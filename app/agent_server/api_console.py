@@ -134,6 +134,10 @@ class _LettingGo(StreamingResponse):
 # How long giving up an installation is waited for: less than the server in front of this one waits for an answer.
 _CANCEL_WAIT_SECONDS = 20.0
 
+# How long what a page asks may be on its way, held up by its connection: a clock that is behind by more than
+# this is another clock (``by_this_clock``).
+_ON_ITS_WAY_SECONDS = 30.0
+
 
 def _refuse(status: int, code: str, **more: Any) -> HTTPException:
     return HTTPException(status, {"code": code, **more})
@@ -2394,7 +2398,9 @@ def build_console_router(
             body["governance_unavailable"] = True
         return body
 
-    async def stop_and_say(host: Any, commission_id: str, *, all_told: bool, run: int | None = None) -> dict[str, Any]:
+    async def stop_and_say(
+        host: Any, commission_id: str, *, all_told: bool, run: int | None = None, since: float | None = None
+    ) -> dict[str, Any]:
         """Stop a commission's work; say how it stands, and whether it was stopped and what worked on it told to close.
 
         ``stopped`` true: it is down as stopped and closing what worked on it
@@ -2409,17 +2415,22 @@ def build_console_router(
         first): ``stopped`` false, ``code`` ``stop_unclosed``, and stopping
         it once more closes what is left. Where ``run`` is given and is not
         its run any more as the stop is written, nothing is stopped:
-        ``stopped`` false, ``code`` ``not_taken``.
+        ``stopped`` false, ``code`` ``not_taken``. The same with ``since``,
+        when the user took it back, where it was told more after that:
+        ``code`` ``told_since``.
         """
-        from nekopower.host.task_brain import NotThisRun
+        from nekopower.host.task_brain import NotThisRun, ToldMoreSince
 
         try:
             # With ``all_told``, also where the plugin server did not take the cancel of a run of it: not stopped, then.
-            stopped = await host.abort(commission_id, reason="stopped", all_told=all_told, run=run)
+            more = {} if since is None else {"unless_told_since": since}
+            stopped = await host.abort(commission_id, reason="stopped", all_told=all_told, run=run, **more)
         except asyncio.CancelledError:
             raise
         except NotThisRun:
             code = "not_taken"
+        except ToldMoreSince:
+            code = "told_since"
         except Exception:  # noqa: BLE001 - told as not stopped; stopped once more, what is left is closed
             logger.warning("stopping a commission did not close all that worked on it", exc_info=True)
             code = "stop_unclosed"
@@ -2450,16 +2461,31 @@ def build_console_router(
         run = (payload or {}).get("run")
         if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
             raise _refuse(400, "bad_number", field="run")
+        return await stop_it(commission_id, run)
+
+    async def stop_it(commission_id: str, run: int | None, since: float | None = None) -> dict[str, Any]:
+        """``stop_commission``; ``since``: as for ``stop_and_say``."""
         host = await get_host()
         try:
-            said = await stop_and_say(host, commission_id, all_told=run is not None, run=run)
+            said = await stop_and_say(host, commission_id, all_told=run is not None, run=run, since=since)
         except LookupError:
             raise _refuse(404, "no_commission") from None
-        if said.get("code") == "not_taken":
-            raise _refuse(409, "not_taken")
+        if said.get("code") in ("not_taken", "told_since"):
+            raise _refuse(409, said["code"])
         if not said["stopped"] and said.get("code"):
             raise HTTPException(500, {"code": said["code"], "status": said["status"]})
         return {"success": True, **said}
+
+    def by_this_clock(moment: float, now: float | None) -> float:
+        """Return a moment told by a page's clock by this machine's; ``now``: as it was by the page's when it asked.
+
+        How far they are apart is not known from how long the request was on
+        its way. One that is behind by no more than ``_ON_ITS_WAY_SECONDS`` is
+        taken for that: then it is this very clock, as it mostly is, and what
+        was said while the request was held up came after the moment.
+        """
+        apart = 0.0 if now is None else time.time() - now
+        return moment if 0 <= apart <= _ON_ITS_WAY_SECONDS else moment + apart
 
     @router.post("/commissions/{commission_id}/take-back")
     async def take_back(commission_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
@@ -2472,16 +2498,18 @@ def build_console_router(
         Without, all of the commission: it is stopped,
         with ``run`` and refused as by ``/stop``; and of one that never began
         its journal shows nothing any more. ``since`` is when the user took it
-        back (seconds, by the clock of this machine), which the page may come
-        to ask for later: told more after that, from another window, it goes
-        on (409 ``told_since``).
+        back, which the page may come to ask for later: told more after that,
+        from another window, it goes on (409 ``told_since``). In seconds by the
+        page's clock, as is ``now``, when it asks: the page may be open on
+        another machine, whose clock is not this one's (``by_this_clock``).
         """
         payload = payload or {}
-        run, entry, since = payload.get("run"), payload.get("entry"), payload.get("since")
+        run, entry, since, now = (payload.get(name) for name in ("run", "entry", "since", "now"))
         if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
             raise _refuse(400, "bad_number", field="run")
-        if since is not None and (isinstance(since, bool) or not isinstance(since, (int, float)) or not math.isfinite(since)):
-            raise _refuse(400, "bad_number", field="since")
+        for name, moment in (("since", since), ("now", now)):
+            if moment is not None and (isinstance(moment, bool) or not isinstance(moment, (int, float)) or not math.isfinite(moment)):
+                raise _refuse(400, "bad_number", field=name)
         host = await get_host()
         if entry is not None:
             whose, _, seq = entry.rpartition(":") if isinstance(entry, str) else ("", "", "")
@@ -2490,9 +2518,7 @@ def build_console_router(
             if not await host.take_back(commission_id, int(seq)):
                 raise _refuse(409, "kept" if int(seq) in await host.ledger.unheard(commission_id) else "begun")
             return {"success": True}
-        if since is not None and await host.ledger.told_since(commission_id, since):
-            raise _refuse(409, "told_since")
-        said = await stop_commission(commission_id, {"run": run})
+        said = await stop_it(commission_id, run, None if since is None else by_this_clock(since, now))
         if said["stopped"]:
             await host.was_taken_back(commission_id)
         return said

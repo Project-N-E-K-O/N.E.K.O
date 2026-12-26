@@ -31,6 +31,7 @@ from .schema import (
     ACTIVE_STATUSES,
     ALLOWED_TRANSITIONS,
     ANOTHER_RUN_REFUSAL,
+    TOLD_SINCE_REFUSAL,
     COMMISSION_OVER_REASON,
     ENDED_STATUSES,
     FINAL_STATUSES,
@@ -674,6 +675,7 @@ class CommissionsMixin:
         reviewed_pr_tree: str | None = None,
         waiting_for_project_pr: bool = False,
         only_run: int | None = None,
+        unless_told_since: float | None = None,
         made: list[dict[str, Any]] | None = None,
         taken_up_for: int | None = None,
     ) -> Transition:
@@ -688,6 +690,8 @@ class CommissionsMixin:
         if only_run is not None and self._run_of(conn, commission_id) != only_run:
             # Before all else: what is said of its status below would be said of another run.
             return Transition(False, current, current.status, ANOTHER_RUN_REFUSAL)
+        if unless_told_since is not None and self._told_since(conn, commission_id, unless_told_since):
+            return Transition(False, current, current.status, TOLD_SINCE_REFUSAL)
         if status == current.status:
             return Transition(False, current, current.status, f"already {status}")
         if only_from is not None and current.status not in only_from:
@@ -914,6 +918,7 @@ class CommissionsMixin:
         reviewed_pr_tree: str | None = None,
         keep_reviewed_pr: bool = False,
         only_run: int | None = None,
+        unless_told_since: float | None = None,
         leveled: LevelTold | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
@@ -934,8 +939,10 @@ class CommissionsMixin:
         work in it, and does not wait for the user. With ``only_run``, it is
         also refused (``ANOTHER_RUN_REFUSAL``) unless that is the run of the
         commission (``run_of``), checked in the same transaction: one that
-        ended and was taken up again a moment before is left alone. None of
-        these refusals is noted as an event.
+        ended and was taken up again a moment before is left alone. With
+        ``unless_told_since`` (a moment, by this clock), it is also refused
+        (``TOLD_SINCE_REFUSAL``) where the user told it more after that. None
+        of these refusals is noted as an event.
 
         With ``reviewed_pr_tree``, the move settles only a blocked or failed commission
         whose own worktree still awaits the pull request's outcome.
@@ -976,7 +983,7 @@ class CommissionsMixin:
         def work(conn: sqlite3.Connection) -> Transition:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources,
-                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run,
+                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run, unless_told_since=unless_told_since,
                 made=archive_artifacts, taken_up_for=taken_up_for,
             )
             if not moved.applied:

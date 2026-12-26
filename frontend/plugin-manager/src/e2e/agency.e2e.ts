@@ -1777,7 +1777,7 @@ for (const [run, told] of [[12, true], [9, false]] as const) {
     const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/take-back'))
     answer()
     await failed
-    expect(asked).toEqual([{ run, since: expect.any(Number) }])
+    expect(asked).toEqual([{ run, since: expect.any(Number), now: expect.any(Number) }])
     // The page has it by then, and has drawn what comes of it.
     await page.evaluate(() => new Promise((done) => setTimeout(() => requestAnimationFrame(done), 50)))
     await expect(page.locator('.heed')).toHaveCount(told ? 1 : 0)
@@ -1922,7 +1922,7 @@ test('words taken back while nothing is heard of them: what the host made of the
   expect(stops()).toEqual([])
   const made = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
   go()
-  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/take-back'))).toEqual([{ method: 'POST', path: `/console/commissions/${made.id}/take-back`, body: { run: made.run, since: expect.any(Number) } }])
+  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/take-back'))).toEqual([{ method: 'POST', path: `/console/commissions/${made.id}/take-back`, body: { run: made.run, since: expect.any(Number), now: expect.any(Number) } }])
   await expect(field(page)).toHaveValue('把厨房再称一遍')
 })
 

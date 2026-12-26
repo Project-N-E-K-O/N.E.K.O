@@ -494,7 +494,7 @@ async def test_a_stop_whose_cancel_the_plugin_server_did_not_take_is_not_said_to
         await wait_status(host, cid, "working")
         working.append(cid)
 
-    async def not_taken(commission_id: str, *, reason: str, notify: bool, run: int | None) -> Any:
+    async def not_taken(commission_id: str, *, reason: str, notify: bool, run: int | None, **_more: Any) -> Any:
         moved = await host.ledger.transition(commission_id, "cancelled", reason=reason)
         return moved.commission, True, _CancelNotTaken("the plugin server did not take the cancel of every run")
 

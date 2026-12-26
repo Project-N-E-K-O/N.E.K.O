@@ -27,6 +27,7 @@ from typing import Any
 
 import pytest
 
+from nekopower.host.ledger import TOLD_SINCE_REFUSAL
 from nekopower.host.page_requests import PageRequests
 from tests.unit.nekopower.fakes import finish, say
 from tests.unit.nekopower.host_fakes import wait_status, wait_until
@@ -231,12 +232,33 @@ async def test_what_is_taken_back_goes_on_where_it_was_told_more_since(tab: Page
 
 
 async def test_what_nobody_is_told_after_all_does_not_keep_what_is_taken_back(tab: Page) -> None:
-    made, _new = await tab.host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent")
+    ledger = tab.host.ledger
+    made, _new = await ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent")
     for more in ({}, {"human": False}):
-        await tab.host.ledger.to_tell_add(made.id, "said" if not more else "note", "the boxes", noted=("told", {"text": "the boxes", **more}))
-    assert await tab.host.ledger.told_since(made.id, 0)
-    await tab.host.ledger.run(lambda conn: conn.execute("UPDATE to_tell SET state = 'void' WHERE kind = 'said'"))
-    assert not await tab.host.ledger.told_since(made.id, 0)
+        await ledger.to_tell_add(made.id, "said" if not more else "note", "the boxes", noted=("told", {"text": "the boxes", **more}))
+    # Asked in the transaction that stops it: nothing said comes between.
+    assert (await ledger.transition(made.id, "cancelled", unless_told_since=0)).refusal == TOLD_SINCE_REFUSAL
+    await ledger.run(lambda conn: conn.execute("UPDATE to_tell SET state = 'void' WHERE kind = 'said'"))
+    assert (await ledger.transition(made.id, "cancelled", unless_told_since=0)).applied
+
+
+@pytest.mark.parametrize("apart", [0, 3600, -3600])
+@pytest.mark.parametrize("told, status", [("before", 200), ("after", 409)])
+async def test_when_it_was_taken_back_is_by_the_clock_of_the_page(tab: Page, apart: int, told: str, status: int) -> None:
+    """Open on another machine, whose clock is behind this one's by ``apart``, or ahead."""
+    await _ready(tab, "tell")
+    path, body = tab.asks("tell")
+    assert (await tab.post(path, **body))[0] == 200
+    at = time.time() + (0.5 if told == "before" else -0.5)
+    assert (await tab.post(f"/commissions/{tab.cid}/take-back", since=at - apart, now=time.time() - apart))[0] == status
+
+
+async def test_a_request_to_take_back_that_was_held_up_goes_by_when_it_was(tab: Page) -> None:
+    await _ready(tab, "tell")
+    path, body = tab.asks("tell")
+    assert (await tab.post(path, **body))[0] == 200
+    held_up = time.time() - 9
+    assert (await tab.post(f"/commissions/{tab.cid}/take-back", since=held_up, now=held_up))[0] == 409
 
 
 @pytest.mark.parametrize("since", [True, "yesterday", float("1e999")])

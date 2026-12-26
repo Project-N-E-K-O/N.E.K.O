@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import request from '@/utils/request'
-import { whatBecameOf } from './console'
+import { takeBackCommission, whatBecameOf } from './console'
 
 vi.mock('@/utils/request', () => ({ default: { request: vi.fn(), get: vi.fn() } }))
 
@@ -28,5 +28,19 @@ describe('what became of a request no reply came to', () => {
     await vi.runAllTimersAsync()
     expect(await answer).toBeNull()
     expect(asked()).toHaveBeenCalledTimes(4)
+  })
+})
+
+describe('what is taken back', () => {
+  beforeEach(() => { vi.useFakeTimers({ now: 5_000_000 }) })
+  afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
+
+  it('goes with how late it is here, where it says when that was: the host has a clock of its own', async () => {
+    asked().mockResolvedValue({ stopped: true })
+    for (const [what, data] of [[{ run: 7, since: 4990 }, { run: 7, since: 4990, now: 5000 }], [{ run: null, since: 4990 }, { run: null, since: 4990, now: 5000 }], [{ run: 7 }, { run: 7 }], [{ run: null }, undefined], [{ entry: 'c:3' }, { entry: 'c:3' }]] as const) {
+      await takeBackCommission('c-1', what)
+      expect(asked().mock.lastCall![0]).toMatchObject({ url: '/console/commissions/c-1/take-back' })
+      expect(asked().mock.lastCall![0]!.data).toEqual(data)
+    }
   })
 })

@@ -138,22 +138,19 @@ class UntoldMixin:
 
         return await self.run(work)
 
-    async def told_since(self, commission_id: str, at: float) -> bool:
+    def _told_since(self, conn: sqlite3.Connection, commission_id: str, at: float) -> bool:
         """Return whether a commission was told more by the user after a moment (``at``, by this clock), or given an answer.
 
-        Not what nobody is to be told after all.
+        Not what nobody is to be told after all. Within a transaction: asked as what the user took back is stopped
+        (``Ledger.transition``'s ``unless_told_since``).
         """
-
-        def work(conn: sqlite3.Connection) -> bool:
-            return conn.execute(
-                "SELECT 1 FROM events WHERE commission_id = ? AND type IN ('told', 'redirected', 'answered') AND ts > ? "
-                "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.human') END IS NOT 0 "
-                "AND COALESCE((SELECT MIN(to_tell.state = 'void') FROM to_tell "
-                "WHERE to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq), 0) = 0 LIMIT 1",
-                (commission_id, at),
-            ).fetchone() is not None
-
-        return await self.run(work)
+        return conn.execute(
+            "SELECT 1 FROM events WHERE commission_id = ? AND type IN ('told', 'redirected', 'answered') AND ts > ? "
+            "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.human') END IS NOT 0 "
+            "AND COALESCE((SELECT MIN(to_tell.state = 'void') FROM to_tell "
+            "WHERE to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq), 0) = 0 LIMIT 1",
+            (commission_id, at),
+        ).fetchone() is not None
 
     async def unheard(self, commission_id: str) -> list[int]:
         """Return the rows (``told``) of what the user said to a commission under way that its task agent is still to hear.

@@ -76,7 +76,7 @@ EXPECTED_MIXIN_BASES = (
 # 263: whether something can be put on record this moment, found out by doing so (takes_writes).
 # 264: a commission with which run of it that is and since which row it stands so, read as one (get_as_of).
 # 265: what is on record of a page's request, by its number (request_on_record).
-# 266: whether a commission was told more since the user took it back (told_since).
+# 266: whether a commission was told more since the user took it back (_told_since).
 EXPECTED_TOTAL_LEDGER_METHODS = 266
 
 # Minimum baseline of configurable/hookable facade symbols routed through
