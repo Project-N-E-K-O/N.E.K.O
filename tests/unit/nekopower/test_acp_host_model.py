@@ -504,6 +504,42 @@ async def test_a_request_given_up_before_it_is_answered_is_counted_for_what_was_
     assert 1_500 < used["input"] < 6_000 and used["output"] == 1
 
 
+async def test_a_request_given_up_before_it_was_sent_is_not_counted() -> None:
+    from nekopower.dsh import forward
+
+    reached, told = asyncio.Event(), []
+
+    async def says_nothing(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # Of a secure connection nothing comes about: the request waits for that, and stays where it is.
+        reached.set()
+        await gone.wait()
+        writer.close()
+
+    async def let(_session_id: str) -> None:
+        return None
+
+    async def receive() -> dict[str, Any]:
+        await reached.wait()
+        await asyncio.sleep(0.2)
+        return {"type": "http.disconnect"}
+
+    async def send(_message: dict[str, Any]) -> None:
+        return None
+
+    gone = asyncio.Event()
+    server = await asyncio.start_server(says_nothing, "127.0.0.1", 0)
+    forwarder = forward.ModelForwarder(lambda *used: told.append(used), gate=let)
+    forwarder.bind("p", forward.ANY_MODEL, "s1", ModelConfig(
+        model="m", base_url=f"https://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1", api_key=KEY,
+    ))
+    body = json.dumps({"model": "x", "stream": True, "messages": [{"role": "user", "content": "a word " * 500}]}).encode()
+    await asyncio.wait_for(forwarder.serve("p", body, receive, send), 10)
+    gone.set()
+    await forwarder.aclose()
+    server.close()
+    assert reached.is_set() and told == []
+
+
 async def test_what_is_known_only_after_the_end_is_not_put_down_to_whoever_has_the_session_then(
     tmp_path: Path, desk, service: Service, monkeypatch, caplog,
 ) -> None:

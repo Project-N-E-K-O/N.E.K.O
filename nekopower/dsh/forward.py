@@ -662,7 +662,9 @@ class ModelForwarder:
         started = False
         # What it was answered with, once it was.
         status: int | None = None
-        # Whoever asked gave it up before that. It may have been read by then, and be paid for.
+        # The whole of it went out. (By way of a proxy, a request of the proxy's own goes before it.)
+        its_own = sent = False
+        # Whoever asked gave it up after that and before it was answered. It may have been read by then, and be paid for.
         given_up = False
         counting: asyncio.Future[None] | None = None
         asked_at = time.monotonic()
@@ -672,6 +674,13 @@ class ModelForwarder:
         # The beginning of what a request was refused with, as far as it may
         # say that the input was too long.
         refusal = bytearray()
+
+        async def note_sent(event: str, info: Mapping[str, Any]) -> None:
+            nonlocal its_own, sent
+            if event.endswith(".send_request_body.started"):
+                its_own = info["request"].method == b"POST"
+            elif event.endswith(".send_request_body.complete"):
+                sent = its_own
 
         async def count() -> None:
             """Hand on what the request cost, once, if the answer has told it. Where it is limited by that, about what it was otherwise."""
@@ -695,7 +704,8 @@ class ModelForwarder:
 
         try:
             async with client.stream(
-                "POST", url, headers=headers, content=json.dumps(body, ensure_ascii=False).encode("utf-8"), timeout=timeout
+                "POST", url, headers=headers, content=json.dumps(body, ensure_ascii=False).encode("utf-8"), timeout=timeout,
+                extensions={"trace": note_sent} if self._gate is not None else None,
             ) as answer:
                 status = answer.status_code
                 content_type = answer.headers.get("content-type") or "application/json"
@@ -727,7 +737,7 @@ class ModelForwarder:
             # dsh hung up. It does so as soon as it has what it needs, which
             # may be before the endpoint ends the answer; what the answer had
             # told of its cost by then was spent all the same.
-            given_up = status is None
+            given_up = sent and status is None
             await count()
             raise
         except httpx.HTTPError as exc:
