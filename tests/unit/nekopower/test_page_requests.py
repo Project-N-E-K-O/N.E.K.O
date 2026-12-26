@@ -280,6 +280,21 @@ async def test_what_the_page_had_is_told_as_it_should_be(tab: Page, more: dict[s
     assert (await tab.post(f"/commissions/{tab.cid}/take-back", **more))[0] == 400
 
 
+@pytest.mark.parametrize("ways, state", [((), "taken"), (("cancelled",), "not_taken"), (("failed",), "not_taken"), (("working", "failed"), "taken")])
+@pytest.mark.parametrize("anew", [False, True], ids=["", "started-anew"])
+async def test_work_that_was_over_before_it_began_is_not_said_to_be_taken_whether_the_host_remembers_or_not(tab: Page, ways: tuple[str, ...], state: str, anew: bool) -> None:
+    async def handed() -> dict[str, Any]:
+        made, _new = await tab.host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent", request=N)
+        return {"success": True, "commission_id": made.id, "run": await tab.host.run_of(made.id, first=True)}
+
+    made = await tab.host.requests.once(N, handed)
+    for way in ways:
+        await tab.host.ledger.transition(made["commission_id"], way)
+    if anew:
+        tab.started_anew()
+    assert (await tab.settle("start"))["state"] == state
+
+
 async def test_work_handed_over_is_known_however_much_was_since(tab: Page) -> None:
     await _ready(tab, "start")
     path, body = tab.asks("start")

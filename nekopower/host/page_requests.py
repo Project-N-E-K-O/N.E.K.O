@@ -107,8 +107,9 @@ class PageRequests:
                 return {"state": "going"}
             failure = asyncio.CancelledError() if first.cancelled() else first.exception()
             if failure is None:
-                # (Said to work that was over before it was heard: nobody will be told it any more.)
-                since = await self._on_record(number, commission_id=commission_id) if commission_id is not None else None
+                # (Said to work that was over before it was heard, or work that was over before it began: nobody will be told it
+                # any more. As it is of a host that was started since, which has nothing but what is on record.)
+                since = await self._on_record(number, commission_id=commission_id)
                 if since is not None and not since["taken"]:
                     return {"state": "not_taken"}
                 return {**first.result(), "state": "taken"}
