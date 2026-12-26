@@ -23,7 +23,7 @@
       <p v-if="trouble.how">{{ trouble.how }}</p>
       <p v-if="unsaid.length" class="trouble__unsaid" data-testid="turn-unsaid">
         <SaidText :text="words.said(`trouble.unsaid.${unsaidWay.way}`, { act: unsaidWay.act }, unsaid.length)" />
-        <button v-if="unsaidWay.way !== 'told' && !row.archived" type="button" class="trouble__back" :disabled="store.isDrafted(row.id, unsaid)" data-testid="turn-unsaid-back" @click="emit('again-said', unsaid)">{{ t('composer.takeBack') }}</button>
+        <button v-if="unsaidWay.back && !row.archived" type="button" class="trouble__back" :disabled="store.isDrafted(row.id, unsaid)" data-testid="turn-unsaid-back" @click="emit('again-said', unsaid)">{{ t('composer.takeBack') }}</button>
       </p>
       <div v-if="ways.length" class="trouble__acts">
         <button v-for="one in ways" :key="one.id" type="button" class="nk-btn nk-btn--sm" :class="one.main ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy || (one.id !== 'signin' && store.handingOver.has(row.id))" :data-testid="`trouble-${one.id}`" @click="act(one.id)">
@@ -137,10 +137,14 @@ const unsaid = computed(() => {
   const later = pieces.flatMap((piece): (BriefEntry | AskEntry)[] => (piece.kind === 'brief' ? (trouble.value ? [piece.entry] : []) : piece.kind === 'process' ? piece.steps.filter((step) => step.type === 'ask') : []))
   return [...(!trouble.value ? [] : again ? briefs.slice(0, -1) : briefs), ...later].filter((entry) => entry.unsaid).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter((text) => text && !store.isSaidSince(props.view.id, text))
 })
-/** Whether the way on that stands below takes it along: what is given to one of the house goes on as the same thing, the other ways begin another one. */
+/**
+ * Whether the way on that stands below takes it along: what is given to one of the house goes on as the same thing, the other ways begin another
+ * one. Only where there is no other way on than that there is nothing to put back.
+ */
 const unsaidWay = computed(() => {
-  const act = ways.value.find((each) => each.id === 'act')
-  return { way: !act ? 'plain' : trouble.value!.kind === 'stuck' ? 'told' : 'left', act: act?.word ?? '' }
+  const house = ways.value.find((each) => each.id === 'house' || (each.id === 'act' && trouble.value!.kind === 'stuck'))
+  const act = house ?? ways.value.find((each) => each.id === 'act')
+  return { way: house ? 'told' : act ? 'left' : 'plain', act: act?.word ?? '', back: !house || ways.value.length > 1 }
 })
 const busy = ref(false)
 const said = ref('')

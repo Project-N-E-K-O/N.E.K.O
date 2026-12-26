@@ -10,7 +10,7 @@ import { getKinds, getSessions, markRead, openStream, startCommission } from './
 import type { Line } from './journal/client'
 import { openJournal } from './journal/journal'
 import type { Journal } from './journal/journal'
-import type { AskEvent, BriefEntry, KindAbilities, SessionRow } from './journal/types'
+import type { AskEvent, BriefEntry, JournalEntry, KindAbilities, SessionRow } from './journal/types'
 import { useOutsideStore } from './outside/store'
 import { HOLD_MS } from './sessions/groups'
 import { askEphemeralCommission, consoleErrorCode, getCommissionDetail, getCommissionEvents, redirectCommission, takeBackCommission, tellCommission } from '@/api/console'
@@ -471,6 +471,8 @@ export const useAgencyStore = defineStore('agency', () => {
   /** On lines of its own, as it is put there: words that merely stand within others are other words. */
   const hasLines = (all: string, text: string) => `\n${all}\n`.includes(`\n${text}\n`)
   const isDrafted = (session: string, texts: readonly string[]) => texts.every((text) => hasLines(drafts[session] ?? '', text))
+  /** What of the user's stands in an entry: what they said and did not take back, or what they answered. */
+  const saidIn = (entry: JournalEntry) => (entry.type === 'ask' ? entry.answer : entry.type === 'brief' && entry.from === 'user' && !entry.gone ? entry.text : null) ?? ''
   /**
    * Whether what was said in a turn was said again after that, by the user or by "try again": then nobody is to say it once more.
    * By what is here of the turns after it: of one that is not read yet only the beginning is known, which may be cut off right
@@ -479,7 +481,7 @@ export const useAgencyStore = defineStore('agency', () => {
   function isSaidSince(turn: string, text: string): boolean {
     const turns = journal.value?.turns.value ?? []
     const at = turns.findIndex((each) => each.id === turn)
-    return at >= 0 && turns.slice(at + 1).some((later) => later.entries.value.some((entry) => entry.type === 'brief' && hasLines(entry.text, text)))
+    return at >= 0 && turns.slice(at + 1).some((later) => later.entries.value.some((entry) => hasLines(saidIn(entry), text)))
   }
   /**
    * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,

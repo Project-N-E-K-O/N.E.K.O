@@ -721,6 +721,25 @@ describe('what is merged instead of the pull request it was meant for, from the 
     expect(document.querySelector('[data-detail="s2"] [data-testid="tree-actions"]')).toBeNull()
     expect(byTest('tree-said')?.textContent).toBe(words.trees.landed.replace('{count}', '1'))
   })
+
+  it('is not shown as it was any more once its familiar was off the board meanwhile', async () => {
+    const waits = tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_asked: true, pr_target: { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' } })
+    const member = card({ id: 's2', name: 'App/worker', state: 'held', tree: waits })
+    api.listWorktrees.mockResolvedValue({ worktrees: [] })
+    api.getProjectBoard.mockResolvedValue(board([card(), member]))
+    let done!: (landing: unknown) => void
+    api.landWorktree.mockReturnValue(new Promise(resolve => { done = resolve }))
+    await mount(FamiliarsPane, { project: 'App', selectedId: 's2' })
+    await click(byTest('tree-land-instead'))
+    await click(byTest('tree-land-instead-confirm'))
+    api.getProjectBoard.mockResolvedValue(board([card()]))
+    await vi.waitFor(() => expect(byTest('familiar-past')).toBeTruthy(), { timeout: 4000 })
+    done({ status: 'landed', files: [{ path: 'a.py' }], more: 0, conflicts: [], resolving: false, detail: '' })
+    api.getProjectBoard.mockResolvedValue(board([card(), { ...member, state: 'idle', tree: null }]))
+    await vi.waitFor(() => expect(byTest('familiar-past')).toBeNull(), { timeout: 4000 })
+    expect(document.querySelector('[data-detail="s2"]')).toBeTruthy()
+    expect(document.querySelector('[data-detail="s2"] [data-testid="tree-actions"]')).toBeNull()
+  })
 })
 
 describe('the landing settings', () => {

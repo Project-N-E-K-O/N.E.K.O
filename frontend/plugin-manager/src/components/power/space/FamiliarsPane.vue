@@ -852,6 +852,8 @@ function onDelivering(tree: string, active: boolean) {
   if (active && treeShown.value?.id === tree) treeHeld.value = treeShown.value
   else if (!active && treeHeld.value?.id === tree) treeHeld.value = null
 }
+// Its familiar off the board, the card is gone with it, and cannot say any more that it is over.
+watch(() => selected.value !== null, there => { if (!there) treeHeld.value = null })
 
 function treeChanged(tree: string, said: string, prUrl = '') {
   treeSaid.value = { tree, said, prUrl }

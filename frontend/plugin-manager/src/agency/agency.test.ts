@@ -631,6 +631,14 @@ it('what the user said and nobody heard says so once that is over, and can be sa
   // Taken up by one of the house it goes on as the same thing, which has them told.
   await set({ row: { ...over('blocked'), commission: { ...over('blocked').commission, stuck_on_runtime: { wanted: 'dsh', reason: 'gone' } } } })
   expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 2 句它没听到，改用家里的办会一起说')
+  // So it does where its sign-in is gone; to give it to another instead leaves the rest behind, and that way stands there as well.
+  const gone = { ...over('blocked'), commission: { ...over('blocked').commission, stuck_on_runtime: { wanted: 'dsh', reason: 'gone', code: 'account_gone', builtin: true } } }
+  await set({ row: gone })
+  expect([get(host, 'trouble-another'), get(host, 'trouble-house')].every(Boolean)).toBe(true)
+  expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 2 句它没听到，改用家里的办会一起说放回输入框')
+  await set({ row: { ...gone, parent_id: 'above' } })
+  expect(get(host, 'trouble-another')).toBeNull()
+  expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 2 句它没听到，改用家里的办会一起说')
   await set({ latest: false, row: over('failed') })
   expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到放回输入框')
   // Done, there is no card: each has the way back beside it.
@@ -703,6 +711,14 @@ it('what was not heard and was said again since is not offered once more', async
   journal.put(word('b4', 7, 't2', '编号也写上'))
   await set({ latest: false })
   expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到')
+  // Neither what somebody else told it nor what the user took back is the user saying it again; to answer it is.
+  journal.put(word('b5', 8, 't2', '编号', { from: 'schedule', human: false }))
+  journal.put(word('b6', 9, 't2', '编号', { gone: true }))
+  await set({ latest: false })
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到')
+  journal.put(at('q1', 10, 't2', { type: 'ask', question_id: 'q', kind: 'questions', summary: '还缺什么？', state: 'answered', answer: '编号' }))
+  await set({ latest: false })
+  expect(get(host, 'turn-unsaid')).toBeNull()
   journal.close()
 })
 it('what somebody else gave it waits as well, and is not the user\'s to take back', () => {
