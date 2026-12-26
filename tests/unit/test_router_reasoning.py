@@ -661,11 +661,14 @@ def test_glm_coding_plan_models_never_send_a_thinking_block(model):
 
 @pytest.mark.unit
 @pytest.mark.parametrize('model', ['glm-5.3', 'glm-5.4'])
-def test_glm_on_the_anthropic_protocol_keeps_the_thinking_block(model):
+@pytest.mark.parametrize('api_protocol', ['anthropic', '', None])
+def test_glm_on_the_anthropic_protocol_keeps_the_thinking_block(model, api_protocol):
     """The Messages API client drops reasoning_effort, which would leave the model at its default
-    max. Zhipu's Anthropic-compatible endpoint runs thinking:{type:disabled} as low."""
+    max. Zhipu's Anthropic-compatible endpoint runs thinking:{type:disabled} as low.
+
+    A manual slot on such a gateway has no dialect, only the provider type."""
     llm = create_chat_llm(model, 'https://open.bigmodel.cn/api/anthropic', 'test-key',
-                          provider_type='anthropic', api_protocol='anthropic')
+                          provider_type='anthropic', api_protocol=api_protocol)
     try:
         messages = [{'role': 'user', 'content': 'Synthetic reasoning test'}]
         regular = llm._build_payload_for_call(messages, {})
