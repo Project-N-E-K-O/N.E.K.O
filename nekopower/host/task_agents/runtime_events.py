@@ -169,12 +169,20 @@ class RuntimeEventsMixin:
             logger.warning("a row of the journal (%s) could not be written", kind, exc_info=True)
             return None
 
-    async def _flush_what_is_left(self, session: _Session) -> None:
-        """Write what an earlier write left in the buffers, where that can be done now: before a row it is not to come after."""
+    async def _flush_what_is_left(self, session: _Session, *, at_the_end: bool = False) -> None:
+        """Write what an earlier write left in the buffers, where that can be done now: before a row it is not to come after.
+
+        ``at_the_end`` of a run, of which nothing more comes for it to go
+        with: tried a few times, as all that is written then. No longer than
+        that: how the commission ended does not wait for its journal.
+        """
         if not (session.text or session.updates):
             return
         try:
-            await self._flush(session)
+            if at_the_end:
+                await self._looked(lambda: self._flush(session), what="to put down what a run said last")
+            else:
+                await self._flush(session)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - it stays there, for the next write
@@ -1739,7 +1747,7 @@ class RuntimeEventsMixin:
             await self._release(commission_id)
             return
         # What it said last is on record before how the commission stands with that.
-        await self._flush_what_is_left(session)
+        await self._flush_what_is_left(session, at_the_end=True)
         if await self._reported_after_all(session):
             return
         commission = await self._looked(lambda: self._ledger.get(commission_id))

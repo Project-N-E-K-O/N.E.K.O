@@ -1782,7 +1782,7 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
         assert await as_it_stands() == (said, None)
 
 
-@pytest.mark.parametrize("busy", ["as-it-says-much", "as-a-call-begins", "as-its-run-ends", "from-then-on"])
+@pytest.mark.parametrize("busy", ["as-it-says-much", "as-a-call-begins", "as-its-run-ends", "for-a-while-then", "from-then-on"])
 async def test_what_it_said_is_in_the_journal_though_the_ledger_was_busy_as_it_was_to_be_written(hosts, tmp_path, monkeypatch, busy):
     """It goes with the next write, whole and once, in the reply it is of; and ahead of how the commission ended."""
     much = ["one " * 600, "two " * 600, "three " * 600]
@@ -1792,7 +1792,7 @@ async def test_what_it_said_is_in_the_journal_though_the_ledger_was_busy_as_it_w
     ]))
     writes, asked = host.ledger.append_events, []
     # Which write of what it said fails: that of a piece alone, of the rest before a call, of its last words.
-    fails = {"as-it-says-much": {1}, "as-a-call-begins": {2}, "as-its-run-ends": {3}, "from-then-on": {1, 2}}[busy]
+    fails = {"as-it-says-much": {1}, "as-a-call-begins": {2}, "as-its-run-ends": {3}, "for-a-while-then": {3, 4, 5}, "from-then-on": {1, 2}}[busy]
 
     async def writing(commission_id: str, rows: Any) -> None:
         if any(kind == "text" for kind, _row in rows):
