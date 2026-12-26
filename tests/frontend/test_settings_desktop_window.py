@@ -249,6 +249,68 @@ def test_with_the_shell_the_app_group_is_desktop_then_shortcuts_then_about(page:
 
 
 @pytest.mark.frontend
+def test_settings_search_holding_enter_does_not_toggle_the_target(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    _forget(page)
+    page.get_by_role("combobox", name="搜索全部设置").fill("串门")
+    for _ in range(4):
+        page.keyboard.down("Enter")
+    page.keyboard.up("Enter")
+    _settle(page)
+    assert _row(page, "串门").evaluate("node => node === document.activeElement")
+    assert _patches(page) == []
+    page.keyboard.press("Enter")
+    _settle(page)
+    assert _patches(page) == [["petPreference", {"key": "visitEnabled", "value": True}]]
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_keeps_the_selection_on_refresh_but_resets_it_on_input(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("形态")
+    titles = page.locator(".nk-set__result-title").all_inner_texts()
+    for _ in range(titles.index("离开后形态")):
+        search.press("ArrowDown")
+    selected = page.get_by_role("option", selected=True)
+    assert "离开后形态" in selected.inner_text()
+    _push(page, {"startupDefaultForm": "cat"})
+    assert "启动形态是猫咪时" in selected.inner_text()
+    search.fill("形态 ")
+    assert selected.locator(".nk-set__result-title").inner_text() == titles[0]
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_focuses_the_row_when_its_track_is_inert(page: Page) -> None:
+    errors = _install(page, snapshot={"startupDefaultForm": "cat"})
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("离开后形态")
+    search.press("Enter")
+    row = _row(page, "离开后形态")
+    assert row.locator("[inert] .nk-track").is_visible()
+    assert row.evaluate("node => node === document.activeElement")
+    assert not _patches(page)
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_shortcut_respects_remapped_latin_letters(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    page.locator("body").dispatch_event("keydown", {"ctrlKey": True, "code": "KeyF", "key": "a"})
+    assert not search.evaluate("node => node === document.activeElement")
+    page.locator("body").dispatch_event("keydown", {"ctrlKey": True, "code": "KeyF", "key": "\u0430"})  # Cyrillic
+    assert search.evaluate("node => node === document.activeElement")
+    assert errors == []
+
+
+@pytest.mark.frontend
 def test_settings_search_highlights_the_account_row_until_tab_reaches_login(page: Page) -> None:
     errors = _install(page)
     page.emulate_media(reduced_motion="reduce")

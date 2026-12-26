@@ -2552,6 +2552,7 @@
 
         let matches = [];
         let active = -1;
+        let jumpedByEnter = false;
         let highlighted = null;
         let timer;
         const clearHighlight = () => {
@@ -2582,7 +2583,8 @@
             target.scrollIntoView({ block: 'center', inline: 'nearest' });
             // 档位线聚焦当前档。登录、重置等操作先定位到行，按 Tab 再选中按钮。
             const control = target.matches('button, [tabindex="0"]') ? target
-                : target.querySelector(':is(input:enabled, button:enabled, [tabindex="0"]):not(.nk-btn, [hidden], [type="hidden"], [tabindex="-1"])');
+                : target.querySelector(':is(input, button, [tabindex="0"])'
+                    + ':not(.nk-btn, :disabled, [hidden], [type="hidden"], [tabindex="-1"], [inert], [inert] *)');
             if (!control) target.tabIndex = -1;
             const focus = control || target;
             // 鼠标点结果时不要继承搜索框的键盘焦点框。键盘跳转则把定位条留到焦点移走。
@@ -2601,13 +2603,14 @@
             input.setAttribute('aria-activedescendant', option.id);
             option.scrollIntoView({ block: 'nearest' });
         };
-        const render = () => {
+        const render = (preserveSelection = false) => {
             const query = searchText(input.value);
             if (!query) { reset(false); return; }
             const next = searchSettings(sections, ensureSection, query);
-            if (!list.hidden && next.length === matches.length && next.every((item, i) =>
+            if (preserveSelection && !list.hidden && next.length === matches.length && next.every((item, i) =>
                 item.target === matches[i].target && item.title === matches[i].title
                 && item.hint === matches[i].hint && item.category === matches[i].category)) return;
+            const selected = preserveSelection ? matches[active]?.target : null;
             matches = next;
             active = -1;
             input.removeAttribute('aria-activedescendant');
@@ -2630,10 +2633,10 @@
             list.hidden = false;
             input.setAttribute('aria-expanded', 'true');
             list.scrollTop = 0;
-            if (matches.length) select(0);
+            if (matches.length) select(Math.max(0, matches.findIndex((item) => item.target === selected)));
         };
-        // 串门等功能的可用性会异步返回。仅在有查询时跟踪各分区，避免保留已经撤掉的目标。
-        const observer = typeof MutationObserver === 'function' ? new MutationObserver(render) : null;
+        // 异步更新可用性或说明时跟住选中的设置，用户改搜索词时从第一项开始。
+        const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => render(true)) : null;
         input.addEventListener('input', () => {
             const opening = list.hidden;
             render();
@@ -2644,14 +2647,21 @@
         list.addEventListener('mousedown', (event) => event.preventDefault());
         input.addEventListener('blur', () => reset());
         const handleKey = (event) => {
+            // 跳转后焦点已经移到控件上，拦住同一次按键的连发，避免切换开关或点击按钮。
+            if (event.key === 'Enter') {
+                if (event.repeat && jumpedByEnter) return true;
+                jumpedByEnter = false;
+            }
             if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
-                && (event.code === 'KeyF' || event.key === 'f' || event.key === 'F')) {
+                && (event.key === 'f' || event.key === 'F'
+                    || (event.code === 'KeyF' && !/^\p{Script=Latin}$/u.test(event.key)))) {
                 pane.querySelector('.nk-select[aria-expanded="true"]')?.click();
                 input.focus();
                 input.select();
             } else if (event.key === 'Escape' && !list.hidden) {
                 reset();
             } else if (event.target === input && matches.length && event.key === 'Enter') {
+                jumpedByEnter = true;
                 jump(matches[active], true);
             } else if (event.target === input && matches.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
                 select((active + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
