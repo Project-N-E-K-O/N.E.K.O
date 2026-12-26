@@ -112,8 +112,10 @@ class UntoldMixin:
         Said to ``commission_id``; without, the work the user handed over
         with it in the agency, by the last of that (its session may have
         given it to another since). ``commission_id``, how that stands
-        (``status``, ``status_reason``), and what became of what was said
-        (``said``: the state of its ``to_tell`` row, None for none).
+        (``status``, ``status_reason``), the ``run`` it was filed for (as
+        ``run_of``; None of what was said), and whether what was said was to
+        be told nobody after all (``void``: each time it was to be, where it
+        went on in another session since).
         """
         if commission_id is not None:
             of, kinds, args = "commissions.id = ?", "('told', 'taken_back', 'redirected')", (commission_id,)
@@ -123,12 +125,13 @@ class UntoldMixin:
 
         def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
             row = conn.execute(
-                "SELECT commissions.id AS commission_id, commissions.status, commissions.status_reason, to_tell.state AS said "
+                "SELECT commissions.id AS commission_id, commissions.status, commissions.status_reason, "
+                "CASE WHEN events.type = 'created' THEN events.rowid END AS run, COALESCE((SELECT MIN(to_tell.state = 'void') FROM to_tell "
+                "WHERE to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq), 0) AS void "
                 "FROM commissions JOIN events ON events.commission_id = commissions.id "
-                "LEFT JOIN to_tell ON to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq "
                 f"WHERE {of} AND events.type IN {kinds} "
                 "AND CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$._request') END = ? "
-                "ORDER BY to_tell.id DESC LIMIT 1",
+                "LIMIT 1",
                 (*args, number),
             ).fetchone()
             return None if row is None else dict(row)

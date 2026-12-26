@@ -1085,6 +1085,22 @@ test('refused and to be stopped, with the reply lost: it was this page, and it s
   expect(answers()).toHaveLength(1)
 })
 
+test('the same where nobody can say for a while: it is said once somebody can', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const elsewhere = await elsewhereSaid(page)
+  mock.state.unstoppable = true
+  await lost(page, '**/answer')
+  let tries = 0
+  await page.route('**/settle', (route) => ((tries += 1) <= 4 ? route.abort() : route.continue()))
+  await page.getByTestId('ask-more').click()
+  await page.locator('[data-answer="stop"]').click()
+  await expect(card(page)).toHaveCount(0)
+  await expect(page.locator('.heed')).toContainText('没能让它停下', { timeout: 15_000 })
+  expect(await elsewhere()).toBe(false)
+  expect(tries).toBeGreaterThan(4)
+})
+
 /** Whether it was said, for however short a while, that a question was answered elsewhere. */
 async function elsewhereSaid(page: Page) {
   await page.evaluate(() => {

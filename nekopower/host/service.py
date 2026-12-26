@@ -880,13 +880,13 @@ class NekoPowerHost:
         )
 
     async def _request_on_record(self, number: str, *, commission_id: str | None = None) -> dict[str, Any] | None:
-        """What came of a page's request that is on record: of which commission it is, and whether it was taken."""
+        """What came of a page's request that is on record: of which commission it is, the run that began with it, and whether it was taken."""
         found = await self.ledger.request_on_record(number, commission_id=commission_id)
         if found is None:
             return None
         # Neither what nobody was told after all, nor work that no task agent was given.
-        taken = found["said"] != "void" and found["status_reason"] != _NOT_HANDED_OVER
-        return {"commission_id": found["commission_id"], "taken": taken}
+        taken = not found["void"] and found["status_reason"] != _NOT_HANDED_OVER
+        return {"commission_id": found["commission_id"], "run": found["run"], "taken": taken}
 
     async def import_space_guides(
         self,

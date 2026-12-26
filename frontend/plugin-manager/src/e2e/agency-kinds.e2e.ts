@@ -104,7 +104,7 @@ test('what one could not go on with for its account is given to another, with an
   await page.getByTestId('summon-make').click()
   await expect(page).toHaveURL(/\/agency\/s\/s-new-/)
   expect(asked('POST', /familiars$/)).toEqual([expect.objectContaining({ name: '接手的', account: 'acc_work', duty: '' })])
-  expect(asked('POST', /commissions$/)).toEqual([{ text: words }])
+  expect(asked('POST', /commissions$/)).toEqual([{ text: words, request: expect.any(String) }])
 })
 
 test('an agent of another maker is not called in by an Enter: the keys stand on the button that refuses', async ({ page }) => {

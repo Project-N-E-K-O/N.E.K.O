@@ -51,8 +51,9 @@ export type Say = 'tell' | 'redirect' | 'aside'
  * has it. It is not shown any more; where it turns out that it has, that is stopped (or, said to one at work, it is said, and is no
  * more to be sent). `commission`: what was made of it. `to`: the one it was said to. `request`: the number it goes by.
  * `known`: what the host said of it since, as no reply came: it does not have it, and will not; or that it cannot say.
+ * `under`: what stood in the input as it was put back there, under that.
  */
-export interface Sent { id: number; request: string; session: string; text: string; how: Say | 'start'; to?: string; state: 'going' | 'there' | 'failed' | 'back'; at: number; after: number; commission?: string; run?: number | null; failure?: unknown; known?: 'not' | 'never' }
+export interface Sent { id: number; request: string; session: string; text: string; how: Say | 'start'; to?: string; state: 'going' | 'there' | 'failed' | 'back'; at: number; after: number; commission?: string; run?: number | null; failure?: unknown; known?: 'not' | 'never'; under?: string }
 /**
  * Something that waits for its turn and is wanted back: from when the user said so until it is known what became of it, and what is
  * shown is of after that. It says only that this was asked for. What became of it the host is asked, each time.
@@ -424,9 +425,10 @@ export const useAgencyStore = defineStore('agency', () => {
       if (found) {
         known.add(mine.id)
         if (mine.state === 'back') {
-          if (mine.how !== 'start') undraft(mine.session, mine.text)
+          if (mine.how !== 'start') undraft(mine)
           else if (found.commission) void callOff(mine.session, found.commission)
-        }
+          // (For whoever waits to hear of it, ``say``.)
+        } else mine.state = 'there'
         // Said twice in the same words: each has an entry of its own.
         for (const other of open) if (other !== mine && same(other)) other.after = Math.max(other.after, found.cursor)
         // Taken by the host, and more than a page has happened since: it stands further up.
@@ -461,7 +463,8 @@ export const useAgencyStore = defineStore('agency', () => {
       const again = before.find((each) => each.state === 'back' && each.text.trim() === text.trim())
       if (again) again.state = 'failed'
       await Promise.all(before.map(settle))
-      if (again?.state === 'there') return
+      // The host has it; or nobody can say yet, and it may still be heard: then it stays here as what did not get through, and is asked about.
+      if (again && (again.state === 'there' || isUnsettled(again))) return void lookSoon()
       if (again) again.state = 'back'
     }
     // Of what was taken back and never heard of again, in the same words: taken for this, this would be stopped. In other words
@@ -517,7 +520,7 @@ export const useAgencyStore = defineStore('agency', () => {
     const { commission_id: made, run } = answer
     if (mine.state === 'back') {
       forget(mine.id)
-      if (mine.how !== 'start') undraft(mine.session, mine.text)
+      if (mine.how !== 'start') undraft(mine)
       else if (made) void callOff(mine.session, made, run)
     } else Object.assign(mine, { state: 'there', failure: undefined, ...(mine.how === 'start' && { commission: made, run }) })
     reconcile()
@@ -530,6 +533,7 @@ export const useAgencyStore = defineStore('agency', () => {
   function takeBack(id: number) {
     const mine = sent.value.find((each) => each.id === id)
     if (!mine) return
+    mine.under = drafts[mine.session] ?? ''
     draft(mine.session, mine.text)
     const { commission, run } = mine
     if (isOpen(mine) && !commission && (mine.how === 'start' || isUnsettled(mine))) mine.state = 'back'
@@ -537,10 +541,14 @@ export const useAgencyStore = defineStore('agency', () => {
     if (commission) void callOff(mine.session, commission, run)
   }
   const draft = (session: string, text: string) => { drafts[session] = [drafts[session], text].filter(Boolean).join('\n') }
-  /** It was said after all: not to be sent once more. As it was put there; changed since, it is something else. */
-  const undraft = (session: string, text: string) => {
-    const all = drafts[session] ?? ''
-    if (hasLines(all, text)) drafts[session] = `\n${all}\n`.replace(`\n${text}\n`, '\n').replace(/^\n|\n$/g, '')
+  const joined = (...parts: (string | undefined)[]) => parts.filter(Boolean).join('\n')
+  /** It was said after all: not to be sent once more. Where it was put, as it was put there; with anything of that changed since, it is something else. */
+  function undraft({ id, session, text, under }: Sent) {
+    const put = joined(under, text)
+    const without = (all: string) => (all === put || all.startsWith(`${put}\n`) ? joined(under, all.slice(put.length + 1)) : all)
+    drafts[session] = without(drafts[session] ?? '')
+    // What was put back after it stands under less now.
+    for (const each of sent.value) if (each.session === session && each.id !== id && each.under !== undefined) each.under = without(each.under)
   }
   /** What nobody heard, back into the input as well. It stays where it was said: nothing of it is taken back. */
   const sayAgain = (session: string, texts: readonly string[]) => { for (const text of texts) if (!isDrafted(session, [text])) draft(session, text) }
@@ -670,6 +678,23 @@ export const useAgencyStore = defineStore('agency', () => {
     }
   }
   const unsure = () => [...takings.values()].filter((each) => each.state === 'unsure')
+  /** Other requests no reply came to, by their numbers: asked about for as long as it takes. */
+  const asking = new Map<string, { commission?: string; tell: (what: Settled | null) => void }>()
+  /** What became of a request, once the host can say; null where it never will. */
+  const whenKnown = (request: string, commission?: string) => new Promise<Settled | null>((tell) => {
+    asking.set(request, { commission, tell })
+    lookSoon()
+  })
+  const askAll = () => Promise.all([...asking].map(async ([request, { commission, tell }]) => {
+    let what: Settled | null = null
+    try {
+      what = await settleRequest(request, commission)
+      if (what.state === 'going') return
+    } catch (reason) {
+      if (!refused(reason)) return
+    }
+    if (asking.delete(request)) tell(what)
+  }))
   /** Of all of which nobody could say. */
   async function lookAgain() {
     if (looking) clearTimeout(looking)
@@ -678,12 +703,13 @@ export const useAgencyStore = defineStore('agency', () => {
     await Promise.all([
       ...[...new Set(open.map((each) => each.commission))].map((commission) => lookUp(open.filter((each) => each.commission === commission))),
       ...sent.value.filter(isUnsettled).map(settle),
+      askAll(),
     ])
-    if (sent.value.some(isUnsettled)) lookSoon()
+    if (sent.value.some(isUnsettled) || asking.size) lookSoon()
   }
   let looking: ReturnType<typeof setTimeout> | null = null
   function lookSoon() {
-    if (started && (unsure().length || sent.value.some(isUnsettled))) looking ??= setTimeout(() => {
+    if (started && (unsure().length || sent.value.some(isUnsettled) || asking.size)) looking ??= setTimeout(() => {
       looking = null
       if (document.hidden) lookSoon()
       else void lookAgain()
@@ -747,7 +773,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
 
   return {
-    rows, sessions, listed, asOf: () => listedTo, wanted, pin, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, unsureOf, hush, settled, abilitiesOf, several, handing, handingOver,
+    rows, sessions, listed, asOf: () => listedTo, wanted, pin, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, unsureOf, whenKnown, hush, settled, abilitiesOf, several, handing, handingOver,
     again, readOn, start, stop, show, loadSessions, loadKinds, say, sayAgain, isDrafted, isSaidSince, takeBack, takeBackWaiting, forget, seen,
   }
 })

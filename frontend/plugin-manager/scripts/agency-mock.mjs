@@ -251,8 +251,13 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     if (request.method !== 'GET') body = await bodyOf(request)
     const settling = /^\/console\/requests\/([^/]+)\/settle$/.exec(path)
     if (settling) state.calls.push({ method: request.method, path, body })
-    if (settling) return json({ success: true, ...(state.requests.get(settling[1]) ?? { state: 'not_taken' }) })
+    if (settling) {
+      // Not here yet, it is not taken any more.
+      if (!state.requests.has(settling[1])) state.requests.set(settling[1], { state: 'not_taken' })
+      return json({ success: true, ...state.requests.get(settling[1]) })
+    }
     if (request.method !== 'GET') state.calls.push({ method: request.method, path, body })
+    if (state.requests.get(body.request)?.state === 'not_taken') return refuse('not_taken')
 
     if (path === '/__mock/scene') { set(body.name); return json({ scene: state.scene }) }
     if (path === '/__mock/push') { push(body.event, body.data); return json({ sent: state.listeners.size }) }

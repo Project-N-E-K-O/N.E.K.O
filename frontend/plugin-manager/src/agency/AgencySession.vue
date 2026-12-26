@@ -67,6 +67,7 @@ import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { answerCommission, consoleErrorCode, recallFamiliar, stopCommission, whatBecameOf } from '@/api/console'
+import type { Settled } from '@/api/console'
 import { randomId } from '@/utils/randomId'
 import type { BoardAsk } from '@/api/console'
 import { answerBody, describeAnswerError } from '@/components/power/ask'
@@ -211,29 +212,40 @@ async function answer(what: GivenAnswer, andStop: boolean) {
   const of = commission.value
   const held = hold.value
   if (!ask) return
+  /** Whether it is taken nobody can say yet. */
+  let pending = false
   const mine = ask.id ?? ''
   answering.value = mine
   // Its reply may come late, when the next question was answered as well: then nothing is said of this one any more.
   const latest = () => answering.value === mine
+  const taken = (done?: Pick<Settled, 'note_taken' | 'stopped' | 'status' | 'code'>) => {
+    if (!latest()) return
+    letGo(held)
+    if (done?.note_taken === false) said.value = tt('power.ask.noteLost')
+    // One that came to its end by itself with the answer was not stopped either: there is nothing left to stop.
+    if (andStop && !done?.stopped && !(done?.status && !done.code)) held.unstopped = t('ask.notStopped')
+    given.value = mine
+  }
+  const request = randomId()
   try {
     // To stop it as well is one thing with the answer: the host knows which run it was that asked.
-    const request = randomId()
-    const done = await answerCommission(of, { ...answerBody(what, ask), ...(andStop && { then_stop: true }), request }).catch(async (failure) => {
+    taken(await answerCommission(of, { ...answerBody(what, ask), ...(andStop && { then_stop: true }), request }).catch(async (failure) => {
       // No reply is no refusal: the host may have it, and says so when it is asked, and whether it was stopped.
       const settled = consoleErrorCode(failure) ? null : await whatBecameOf(request, of)
-      if (settled?.state !== 'taken') throw failure
-      return settled
-    })
-    if (latest()) {
-      letGo(held)
-      if (done?.note_taken === false) said.value = tt('power.ask.noteLost')
-      // One that came to its end by itself with the answer was not stopped either: there is nothing left to stop.
-      if (andStop && !done?.stopped && !(done?.status && !done.code)) held.unstopped = t('ask.notStopped')
-      given.value = mine
-    }
+      if (settled?.state === 'taken') return settled
+      // Not for a while: it can be answered again meanwhile, and what became of this is said once somebody can.
+      if (!settled && !consoleErrorCode(failure)) {
+        void store.whenKnown(request, of).then((later) => {
+          if (later?.state === 'taken') taken(later)
+          else if (latest()) answering.value = ''
+        })
+        pending = true
+      }
+      throw failure
+    }))
   } catch (failure) {
     const last = latest()
-    if (last) answering.value = ''
+    if (last && !pending) answering.value = ''
     // The card says it, where it still stands: answered elsewhere meanwhile, it is gone.
     if (question.value?.id === ask.id) throw failure
     if (last) said.value = describeAnswerError(failure, tt, te)

@@ -67,26 +67,26 @@ class Page:
         self.host.requests = PageRequests(self.host._request_on_record)
 
     async def said(self) -> list[dict[str, Any]]:
-        page = (await self.client.get(f"/console/sessions/{self.sid}/journal", params={"limit": 80}, headers=HEADERS)).json()
-        return [entry for entry in page["entries"] if entry["type"] == "brief" and entry["text"] == "the boxes"]
+        read = (await self.client.get(f"/console/sessions/{self.sid}/journal", params={"limit": 80}, headers=HEADERS)).json()
+        return [entry for entry in read["entries"] if entry["type"] == "brief" and entry["text"] == "the boxes"]
 
     def heard(self) -> int:
         return str(self.llm.requests[-1]).count("the boxes")
 
 
 @pytest.fixture
-async def page(agency: Any) -> Any:  # noqa: F811
+async def tab(agency: Any) -> Any:  # noqa: F811
     made = Page(*agency)
     yield made
     made.gate.set()
 
 
-async def _ready(page: Page, how: str) -> None:
+async def _ready(tab: Page, how: str) -> None:
     if how == "start":
-        page.sid, page.cid = await _session(page.client), ""
-        page.llm.turns.extend([say("ok"), finish()] for _turn in range(3))
+        tab.sid, tab.cid = await _session(tab.client), ""
+        tab.llm.turns.extend([say("ok"), finish()] for _turn in range(3))
     else:
-        await page.at_work()
+        await tab.at_work()
 
 
 ALL = pytest.mark.parametrize("how", ["start", "tell", "redirect"])
@@ -94,88 +94,132 @@ ALL = pytest.mark.parametrize("how", ["start", "tell", "redirect"])
 
 @ALL
 @pytest.mark.parametrize("anew", [False, True], ids=["", "started-anew"])
-async def test_what_was_taken_is_known_as_that_and_shown_by_its_number(page: Page, how: str, anew: bool) -> None:
-    await _ready(page, how)
-    path, body = page.asks(how)
-    status, reply = await page.post(path, request=N, **body)
+async def test_what_was_taken_is_known_as_that_and_shown_by_its_number(tab: Page, how: str, anew: bool) -> None:
+    await _ready(tab, how)
+    path, body = tab.asks(how)
+    status, reply = await tab.post(path, request=N, **body)
     assert status == 200
     if anew:
-        page.started_anew()
-    settled = await page.settle(how)
+        tab.started_anew()
+    settled = await tab.settle(how)
     assert settled["state"] == "taken"
     if how == "start":
         assert (settled["commission_id"], settled["run"]) == (reply["commission_id"], reply["run"])
-        page.cid = reply["commission_id"]
-    page.gate.set()
-    await wait_status(page.host, page.cid, "done")
-    (said,) = await page.said()
-    assert said["request"] == N and page.heard() == 1 and N not in str(page.llm.requests)
+        tab.cid = reply["commission_id"]
+    tab.gate.set()
+    await wait_status(tab.host, tab.cid, "done")
+    (said,) = await tab.said()
+    assert said["request"] == N and tab.heard() == 1 and N not in str(tab.llm.requests)
 
 
 @ALL
-async def test_what_never_came_is_not_taken_should_it_come_yet(page: Page, how: str) -> None:
-    await _ready(page, how)
-    assert (await page.settle(how))["state"] == "not_taken"
-    path, body = page.asks(how)
-    status, reply = await page.post(path, request=N, **body)
+async def test_what_never_came_is_not_taken_should_it_come_yet(tab: Page, how: str) -> None:
+    await _ready(tab, how)
+    assert (await tab.settle(how))["state"] == "not_taken"
+    path, body = tab.asks(how)
+    status, reply = await tab.post(path, request=N, **body)
     assert (status, reply["detail"]["code"]) == (409, "not_taken")
     # Said again by the user, it is another request.
-    assert (await page.post(path, request=N[::-1], **body))[0] == 200
-    page.gate.set()
-    await wait_until(page.said, what="it being on record")
-    assert [said["request"] for said in await page.said()] == [N[::-1]]
+    assert (await tab.post(path, request=N[::-1], **body))[0] == 200
+    tab.gate.set()
+    await wait_until(tab.said, what="it being on record")
+    assert [said["request"] for said in await tab.said()] == [N[::-1]]
 
 
-async def test_what_comes_twice_is_done_once_and_has_the_same_reply(page: Page) -> None:
-    await _ready(page, "tell")
-    path, body = page.asks("tell")
-    replies = await asyncio.gather(*(page.post(path, request=N, **body) for _time in range(3)))
-    assert replies == [(200, {"success": True})] * 3 and len(await page.said()) == 1
+async def test_what_comes_twice_is_done_once_and_has_the_same_reply(tab: Page) -> None:
+    await _ready(tab, "tell")
+    path, body = tab.asks("tell")
+    replies = await asyncio.gather(*(tab.post(path, request=N, **body) for _time in range(3)))
+    assert replies == [(200, {"success": True})] * 3 and len(await tab.said()) == 1
 
 
-async def test_what_the_host_refused_is_not_taken(page: Page) -> None:
-    await _ready(page, "tell")
-    page.gate.set()
-    await wait_status(page.host, page.cid, "done")
-    path, body = page.asks("tell")
-    assert (await page.post(path, request=N, **body))[0] == 409
-    assert (await page.settle("tell"))["state"] == "not_taken"
+@ALL
+async def test_what_comes_again_to_a_host_that_was_started_anew_is_not_done_twice(tab: Page, how: str) -> None:
+    await _ready(tab, how)
+    path, body = tab.asks(how)
+    reply = (await tab.post(path, request=N, **body))[1]
+    tab.started_anew()
+    status, again = await tab.post(path, request=N, **body)
+    assert status == 200 and (how != "start" or (again["commission_id"], again["run"]) == (reply["commission_id"], reply["run"]))
+    tab.gate.set()
+    await wait_until(tab.said, what="it being on record")
+    assert len(await tab.said()) == 1
 
 
-async def test_what_is_on_its_way_is_waited_for(page: Page, monkeypatch: Any) -> None:
-    await _ready(page, "tell")
-    tells, go, came = page.host.tell, asyncio.Event(), asyncio.Event()
+async def test_the_run_is_the_one_that_began_with_it_whichever_is_under_way_by_now(tab: Page) -> None:
+    """Taken back by the page, that one is stopped, and none that began since."""
+    await _ready(tab, "start")
+    path, body = tab.asks("start")
+    reply = (await tab.post(path, request=N, **body))[1]
+    tab.cid = reply["commission_id"]
+    await wait_status(tab.host, tab.cid, "done")
+    await tab.host.ledger.append_event(tab.cid, "status", {"from": "failed", "to": "queued"})
+    tab.started_anew()
+    assert await tab.host.run_of(tab.cid) != reply["run"] == (await tab.settle("start"))["run"]
+
+
+async def test_what_was_taken_once_stays_so_where_it_was_to_be_said_again_and_was_not(tab: Page) -> None:
+    """A copy of its session had it, and it was to be told the session itself, which was stopped before that."""
+    await _ready(tab, "tell")
+    path, body = tab.asks("tell")
+    await tab.post(path, request=N, **body)
+    tab.gate.set()
+    await wait_status(tab.host, tab.cid, "done")
+
+    def said_again(conn: Any) -> None:
+        conn.execute(
+            "INSERT INTO to_tell (commission_id, kind, text, event_seq, state, created_at) "
+            "SELECT commission_id, kind, text, event_seq, 'void', created_at FROM to_tell WHERE text = ?", (body["text"],)
+        )
+
+    await tab.host.ledger.run(said_again)
+    tab.started_anew()
+    assert (await tab.settle("tell"))["state"] == "taken"
+
+
+async def test_what_the_host_refused_is_not_taken(tab: Page) -> None:
+    await _ready(tab, "tell")
+    tab.gate.set()
+    await wait_status(tab.host, tab.cid, "done")
+    path, body = tab.asks("tell")
+    assert (await tab.post(path, request=N, **body))[0] == 409
+    assert (await tab.settle("tell"))["state"] == "not_taken"
+
+
+async def test_what_is_on_its_way_is_waited_for(tab: Page, monkeypatch: Any) -> None:
+    await _ready(tab, "tell")
+    tells, go, came = tab.host.tell, asyncio.Event(), asyncio.Event()
 
     async def slowly(*args: Any, **values: Any) -> bool:
         came.set()
         await go.wait()
         return await tells(*args, **values)
 
-    monkeypatch.setattr(page.host, "tell", slowly)
-    path, body = page.asks("tell")
-    telling = asyncio.ensure_future(page.post(path, request=N, **body))
+    monkeypatch.setattr(tab.host, "tell", slowly)
+    path, body = tab.asks("tell")
+    telling = asyncio.ensure_future(tab.post(path, request=N, **body))
     await came.wait()
     monkeypatch.setattr("nekopower.host.page_requests.SETTLE_WAIT_SECONDS", 0.01)
-    assert (await page.settle("tell"))["state"] == "going"
+    assert (await tab.settle("tell"))["state"] == "going"
     monkeypatch.setattr("nekopower.host.page_requests.SETTLE_WAIT_SECONDS", 10)
-    settling = asyncio.ensure_future(page.settle("tell"))
+    settling = asyncio.ensure_future(tab.settle("tell"))
     go.set()
     assert (await settling)["state"] == "taken" and (await telling)[0] == 200
 
 
-async def test_an_answer_that_was_to_stop_it_says_whether_it_did(page: Page) -> None:
-    page.sid, page.cid = await _asking(page.client, page.host, page.llm)
-    assert (await page.post(f"/commissions/{page.cid}/answer", request=N, text="none", then_stop=True))[0] == 200
-    settled = await page.settle("answer")
+async def test_an_answer_that_was_to_stop_it_says_whether_it_did(tab: Page) -> None:
+    tab.sid, tab.cid = await _asking(tab.client, tab.host, tab.llm)
+    assert (await tab.post(f"/commissions/{tab.cid}/answer", request=N, text="none", then_stop=True))[0] == 200
+    settled = await tab.settle("answer")
     assert (settled["state"], settled["stopped"]) == ("taken", True)
     # Another question is answered elsewhere: that was not this page.
-    assert (await page.post(f"/requests/{N[::-1]}/settle", commission_id=page.cid))[1]["state"] == "not_taken"
+    assert (await tab.post(f"/requests/{N[::-1]}/settle", commission_id=tab.cid))[1]["state"] == "not_taken"
 
 
-async def test_without_a_number_it_is_as_it_was(page: Page) -> None:
-    await _ready(page, "tell")
-    path, body = page.asks("tell")
-    assert [await page.post(path, **body) for _time in range(2)] == [(200, {"success": True})] * 2
-    assert len(await page.said()) == 2 and not any("request" in said for said in await page.said())
+async def test_without_a_number_it_is_as_it_was(tab: Page) -> None:
+    await _ready(tab, "tell")
+    path, body = tab.asks("tell")
+    assert [await tab.post(path, **body) for _time in range(2)] == [(200, {"success": True})] * 2
+    assert len(await tab.said()) == 2 and not any("request" in said for said in await tab.said())
     for bad in ("short", 12345678, "x" * 65):
-        assert (await page.post(path, request=bad, **body))[0] == 400
+        assert (await tab.post(path, request=bad, **body))[0] == 400

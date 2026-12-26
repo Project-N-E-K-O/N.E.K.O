@@ -1076,14 +1076,17 @@ def build_console_router(
             raise _refuse(400, "bad_text", field="request")
         return number
 
-    async def once(number: str, do: Callable[..., Awaitable[dict[str, Any]]]) -> dict[str, Any]:
-        """Do what a page asked for, once where it gave that a number, and return the reply. ``do`` is given ``request`` then."""
+    async def once(number: str, do: Callable[..., Awaitable[dict[str, Any]]], commission_id: str | None = None) -> dict[str, Any]:
+        """Do what a page asked for, once where it gave that a number, and return the reply. ``do`` is given ``request`` then.
+
+        ``commission_id``: what it is said to; None where it hands work over.
+        """
         if not number:
             return await do()
         from nekopower.host.page_requests import CalledOff
 
         try:
-            return await (await get_host()).requests.once(number, lambda: do(request=number))
+            return await (await get_host()).requests.once(number, lambda: do(request=number), commission_id)
         except CalledOff:
             # The page was told already that it was not taken.
             raise _refuse(409, "not_taken") from None
@@ -1100,10 +1103,7 @@ def build_console_router(
         """
         number = number_of({"request": number})
         host = await get_host()
-        reply = await host.requests.settle(number, text_of(payload or {}, "commission_id"))
-        if reply["state"] == "taken" and "run" not in reply and "commission_id" in reply:
-            reply["run"] = await host.run_of(reply["commission_id"])
-        return {"success": True, **reply}
+        return {"success": True, **await host.requests.settle(number, text_of(payload or {}, "commission_id"))}
 
     @router.get("/space/projects")
     async def list_projects() -> dict[str, Any]:
@@ -2091,7 +2091,7 @@ def build_console_router(
                 raise _refuse(409, "not_taken")
             return {"success": True}
 
-        return await once(number_of(payload), told)
+        return await once(number_of(payload), told, commission_id)
 
     @router.post("/commissions/{commission_id}/use-builtin")
     async def give_commission_to_builtin(commission_id: str) -> dict[str, Any]:
@@ -2129,7 +2129,7 @@ def build_console_router(
                 raise _refuse(409, "not_taken")
             return {"success": True}
 
-        return await once(number_of(body), redirected)
+        return await once(number_of(body), redirected, commission_id)
 
     @router.post("/commissions/{commission_id}/ask_ephemeral")
     async def ask_ephemeral_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2214,7 +2214,7 @@ def build_console_router(
             # (Known by its number as long as the host runs: what it asked goes with that.)
             return await take_answer(commission_id, payload)
 
-        return await once(number_of(payload), answered)
+        return await once(number_of(payload), answered, commission_id)
 
     async def take_answer(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """``answer_commission``, but for the number of the request."""
