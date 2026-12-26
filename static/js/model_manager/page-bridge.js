@@ -297,6 +297,7 @@ function captureSettingsSnapshot() {
         ...captureMmdLightingSnapshot(),
         // 待机动作（多选，序列化为 JSON 数组）
         live2dIdleAnimation: document.getElementById('motion-select')?.value ?? '',
+        preserveLive2DIdle: Boolean(document.getElementById('motion-select')?.dataset?.preserveIdle),
         idleAnimation: JSON.stringify(_getSelectedIdleAnimationsGlobal('vrm-idle-animation-multiselect')),
         mmdIdleAnimation: JSON.stringify(_getSelectedIdleAnimationsGlobal('mmd-idle-animation-multiselect')),
         // VRM/MMD 手动动作选择

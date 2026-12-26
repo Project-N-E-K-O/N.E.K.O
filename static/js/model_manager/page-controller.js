@@ -308,7 +308,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             console.log('[Live2D Restore] motionSelect:', motionSelect);
             if (!motionSelect) return false;
 
-            const motionFiles = currentModelFiles?.motion_files || [];
+            const motionFiles = currentModelFiles?.motion_files;
+            if (!Array.isArray(motionFiles)) return false;
+            delete motionSelect.dataset.preserveIdle;
+            delete motionSelect.dataset.idleOwnerUid;
             console.log('[Live2D Restore] motionFiles:', motionFiles);
             if (!live2dIdleAnimation) {
                 if (hasExplicitIdleAnimation) {
@@ -326,8 +329,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             console.log('[Live2D Restore] 检查动作是否在列表中:', motionFiles.includes(live2dIdleAnimation));
             if (!motionFiles.includes(live2dIdleAnimation)) {
-                console.log('[Live2D] 保存的待机动作不在当前模型的动作列表中，跳过恢复:', live2dIdleAnimation);
-                return false;
+                // A different model may never have this action. Its fallback is
+                // preview-only until the user explicitly changes the idle choice.
+                if (typeof live2dIdleAnimation !== 'string') return false;
+                motionSelect.dataset.preserveIdle = '1';
+                // Keep the identity guard even after the user explicitly clears/replaces the fallback.
+                motionSelect.dataset.idleOwnerUid = charData._reserved?.character_uid || charData.character_uid || '';
+                motionSelect.value = motionFiles.length ? '_no_motion_' : '';
+                if (typeof updateMotionSelectButtonText === 'function') updateMotionSelectButtonText();
+                if (typeof updateMotionDropdown === 'function') updateMotionDropdown();
+                return true;
             }
 
             motionSelect.value = live2dIdleAnimation;
@@ -2065,7 +2076,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 console.log('[Live2D Save] motionSelect element:', motionSelect);
                 console.log('[Live2D Save] motionSelect.value:', motionSelect ? motionSelect.value : 'null');
                 console.log('[Live2D Save] currentModelFiles.motion_files:', currentModelFiles?.motion_files);
-                if (motionSelect) {
+                if (motionSelect?.dataset?.idleOwnerUid !== undefined) {
+                    modelData.expected_character_uid = motionSelect.dataset.idleOwnerUid || null;
+                }
+                if (motionSelect && !motionSelect.dataset?.preserveIdle) {
                     const motionVal = motionSelect.value;
                     modelData.live2d_idle_animation = (motionVal && motionVal !== '_no_motion_') ? motionVal : "";
                     console.log('[Live2D Save] Added live2d_idle_animation to modelData:', modelData.live2d_idle_animation);
@@ -2254,6 +2268,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 saveMessage,
                 {
                     characterName,
+                    expectedCharacterUid: modelData.expected_character_uid,
                     lightingFailed,
                     mmdSettingsFailed,
                     settingsSkipped,
@@ -6188,6 +6203,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             // 确保字段存在，防止 undefined 访问导致 TypeError
+            // A failed catalog read must not look like a verified empty catalog.
+            if (options.idleConfig && !Array.isArray(filesData.motion_files)) return false;
             filesData.motion_files = filesData.motion_files || [];
             filesData.expression_files = filesData.expression_files || [];
 
@@ -6593,7 +6610,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
+        delete motionSelect.dataset.preserveIdle;
         if (selectedValue === '_no_motion_') {
+            window.hasUnsavedChanges = true;
             if (live2dModel?.internalModel?.motionManager) {
                 live2dModel.internalModel.motionManager.stopAllMotions();
             }

@@ -439,10 +439,21 @@ async def test_cancelled_card_face_waits_for_active_write(monkeypatch, tmp_path,
         card_faces_dir=tmp_path,
         card_face_meta_path=lambda name: tmp_path / 'face.json',
     )
-    if stage == 'image':
-        monkeypatch.setattr(type(tmp_path), 'write_bytes', block_write)
-    else:
-        monkeypatch.setattr(cards, '_write_card_meta', block_write)
+    write_bytes = type(tmp_path).write_bytes
+    write_meta = cards._write_card_meta
+
+    def write_image(path, content):
+        if stage == 'image':
+            block_write()
+        return write_bytes(path, content)
+
+    def write_metadata(path, meta):
+        if stage == 'metadata':
+            block_write()
+        return write_meta(path, meta)
+
+    monkeypatch.setattr(type(tmp_path), 'write_bytes', write_image)
+    monkeypatch.setattr(cards, '_write_card_meta', write_metadata)
 
     async def store():
         async with lock:
@@ -459,6 +470,9 @@ async def test_cancelled_card_face_waits_for_active_write(monkeypatch, tmp_path,
         with pytest.raises(asyncio.CancelledError):
             await task
     assert not lock.locked()
+    assert (tmp_path / 'A.png').read_bytes() == b'image'
+    meta = json.loads((tmp_path / 'face.json').read_text(encoding='utf-8'))
+    assert meta['origin'] == 'self' and meta['created_at'] and meta['updated_at']
 
 
 @pytest.mark.asyncio

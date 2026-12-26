@@ -124,18 +124,16 @@ function handleCloudsaveCharacterSync(data) {
     });
 })();
 
-// sendBeacon 生命周期
-window.addEventListener('beforeunload', function () {
-    try {
-        navigator.sendBeacon('/api/beacon/shutdown');
-    } catch (e) { /* ignore */ }
-});
-
-window.addEventListener('unload', function () {
-    try {
-        navigator.sendBeacon('/api/beacon/shutdown');
-    } catch (e) { /* ignore */ }
-});
+// sendBeacon 生命周期：内嵌角色卡的刷新和关闭不代表应用退出。
+if (window.top === window) {
+    const notifyShutdown = () => {
+        try {
+            navigator.sendBeacon('/api/beacon/shutdown');
+        } catch (e) { /* ignore */ }
+    };
+    window.addEventListener('beforeunload', notifyShutdown);
+    window.addEventListener('unload', notifyShutdown);
+}
 
 // =========================================================================
 // 清理遗留记忆（Legacy Memory Cleanup）

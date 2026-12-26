@@ -104,7 +104,7 @@ for (const subType of ['vrm', 'mmd']) {
 test('linked Live2D waits for the saved idle motion and rejects incomplete or stale playback', async()=>{
     const motion='wait.motion3.json';
     const config={_reserved:{avatar:{live2d:{idle_animation:motion}}}};
-    const select={value:'_no_motion_'};
+    const select={value:'_no_motion_',dataset:{}};
     let finish, current=true, started=0;
     const motionManager={motionGroups:{PreviewAll:[{}]},stopAllMotions(){},async loadMotion(){}};
     const model={internalModel:{motionManager},motion(){started++;return new Promise(resolve=>{finish=resolve;});}};
@@ -126,7 +126,7 @@ test('linked Live2D waits for the saved idle motion and rejects incomplete or st
     }
     ctx.currentModelFiles.motion_files=[];
     assert.equal(await reload({}),true);
-    assert.equal(await reload(config),false);
+    assert.equal(await reload(config),true,'a model without motions can still finish linking');
     ctx.currentModelFiles.motion_files=[motion];
     motionManager.loadMotion=async()=>{throw Error('motion unavailable');};
     assert.equal(await reload(config),false);
@@ -143,6 +143,51 @@ test('linked Live2D waits for the saved idle motion and rejects incomplete or st
         finish(outcome!=='failed');
         assert.equal(await pending,outcome==='ok');
     }
+});
+
+test('incompatible idle ends link mode without clearing the old action on an unrelated save',async()=>{
+    const select={value:'_no_motion_',dataset:{},addEventListener(_,fn){this.change=fn;}};
+    const model={internalModel:{motionManager:{stopAllMotions(){}}}};
+    const window={live2dManager:{getCurrentModel:()=>model}};
+    const receipt={uid:'uid-b',name:'B',type:'live2d',transferComplete:true};
+    const ctx={window,live2dModel:model,motionSelect:select,playMotionBtn:{},currentModelFiles:{motion_files:['new.motion3.json']},
+        document:{getElementById:id=>id==='motion-select'?select:null},console:{log(){},warn(){},error(){}},
+        updateMotionPlayButtonIcon(){},updateMotionSelectButtonText(){},isCurrentSelection:()=>true,
+        showStatus(){},t:key=>key,modelName:'model',options:{idleConfig:{_reserved:{character_uid:'uid-b'},live2d_idle_animation:'old.motion3.json'}},
+        setControlsDisabled(value){select.disabled=value;},linkedTarget:'B',linkedUid:'uid-b',linkedSaveReceipt:receipt,
+        retry:receipt,restoreOnly:true,bindingOnly:true,modelFullySaved:true,modelSavedAtLeastPartially:true,
+        saveContextStillCurrent:true,isCurrentPreview:()=>true,modelSaveResult:{details:{}},saveContext:{},
+        shouldOfferCardFace:false,showModelManagerToast(){}};
+    vm.runInNewContext(section('async function restoreLive2DIdleAnimation(', '// VRM 鼠标跟踪')
+        + bridge.slice(bridge.indexOf('function _getSelectedIdleAnimationsGlobal('),bridge.indexOf('function modelSelectionChanged('))
+        + section("motionSelect.addEventListener('change', async", '// 当表情选择器值改变时'),ctx);
+    ctx.loadCurrentCharacterModel=()=>vm.runInNewContext('(async()=>{'+section('// 启用其他控件','        } catch (error) {')+'})()',ctx);
+    await vm.runInNewContext('(async()=>{'+section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)')+'})()',ctx);
+    assert.equal(ctx.linkedTarget,null);
+    assert.equal(ctx.linkedSaveReceipt,null);
+    assert.equal(select.disabled,false);
+    assert.equal(select.value,'_no_motion_');
+    const payload=()=>{
+        ctx.modelData={};
+        vm.runInNewContext(section("console.log('[Live2D Save] motionSelect element:", "console.log('[Live2D Save] Final modelData:"),ctx);
+        return ctx.modelData;
+    };
+    assert.deepEqual(payload(),{expected_character_uid:'uid-b'});
+    assert.deepEqual(payload(),{expected_character_uid:'uid-b'});
+    await select.change({target:select});
+    assert.deepEqual(payload(),{expected_character_uid:'uid-b',live2d_idle_animation:''});
+    assert.equal(window.hasUnsavedChanges,true);
+    assert.equal(ctx.snapshotsEqual(window._savedModelSnapshot,ctx.captureSettingsSnapshot()),false);
+    await ctx.loadCurrentCharacterModel();
+    select.value='new.motion3.json';
+    await select.change({target:select});
+    assert.deepEqual(payload(),{expected_character_uid:'uid-b',live2d_idle_animation:'new.motion3.json'});
+    ctx.options.idleConfig={live2d_idle_animation:'old.motion3.json'};
+    await ctx.loadCurrentCharacterModel();
+    assert.deepEqual(payload(),{expected_character_uid:null});
+    ctx.options.idleConfig={live2d_idle_animation:''};
+    await ctx.loadCurrentCharacterModel();
+    assert.deepEqual(payload(),{live2d_idle_animation:''});
 });
 
 test('linked Live2D requires the submitted entry even when a fallback loads successfully', async () => {
@@ -757,6 +802,18 @@ test('only the host frame receives restore tickets, even for simultaneous same-n
     assert.equal(stored.length,3);
     assert.ok(stored.every(data => !('restoreId' in data) && !('verifyRestore' in data)));
     assert.deepEqual(broadcast, stored);
+});
+
+test('embedded character cards cannot shut down the app on unload',()=>{
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/character_card_manager/sync-and-legacy-memory.js'),'utf8');
+    for (const embedded of [true,false]) {
+        const calls=[],window=new EventTarget();
+        window.top=embedded?{}:window;
+        vm.runInNewContext(src.slice(src.indexOf('// sendBeacon 生命周期'),src.indexOf('// 清理遗留记忆（Legacy')),
+            {window,navigator:{sendBeacon:url=>calls.push(url)}});
+        for (const name of ['beforeunload','unload']) window.dispatchEvent(new Event(name));
+        assert.deepEqual(calls,embedded?[]:['/api/beacon/shutdown','/api/beacon/shutdown']);
+    }
 });
 
 test('card list rechecks a slow restore after the cloud iframe closes and deduplicates sync events', async () => {

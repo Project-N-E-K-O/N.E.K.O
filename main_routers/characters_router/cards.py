@@ -1808,12 +1808,16 @@ async def _store_card_face(_config_manager, name: str, png_bytes: bytes):
     _config_manager.ensure_card_faces_directory()
 
     face_path = _config_manager.card_faces_dir / f"{name}.png"
-    await to_thread_through_cancellation(face_path.write_bytes, png_bytes)
-
-    # Update sidecar metadata together
     meta_path = _config_manager.card_face_meta_path(name)
+    # Keep both writes in one worker. Cancellation must not skip metadata
+    # after a successful image write or release the caller's lock early.
+    return await to_thread_through_cancellation(_write_card_face, face_path, png_bytes, meta_path)
+
+
+def _write_card_face(face_path, png_bytes: bytes, meta_path):
+    face_path.write_bytes(png_bytes)
     try:
-        meta = await asyncio.to_thread(_read_card_meta, meta_path)
+        meta = _read_card_meta(meta_path)
         now_iso = datetime.now().isoformat(timespec='seconds')
         # Upload means local creation; refresh creation time if previously imported
         previous_origin = meta.get('origin')
@@ -1821,7 +1825,7 @@ async def _store_card_face(_config_manager, name: str, png_bytes: bytes):
         if previous_origin != 'self' or not meta.get('created_at'):
             meta['created_at'] = now_iso
         meta['updated_at'] = now_iso
-        await to_thread_through_cancellation(_write_card_meta, meta_path, meta)
+        _write_card_meta(meta_path, meta)
     except Exception as meta_err:
         logger.warning(f"[上传卡面] 写入 sidecar 元数据失败: {meta_err}")
         return JSONResponse({
