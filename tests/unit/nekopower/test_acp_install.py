@@ -454,11 +454,14 @@ async def test_removing_is_refused_while_somebody_is_in_it_and_takes_the_node_wi
 
 async def test_neither_installing_nor_removing_waits_for_the_node_of_another(tmp_path: Path, maker: Maker) -> None:
     driver = AcpKindDriver(PLAIN, search=[], programs=maker.programs(tmp_path))
-    async with driver._programs._node_lock:
-        await asyncio.wait_for(driver.install(_idle), 10)
-        assert driver.installed()
-        await asyncio.wait_for(driver.uninstall(_idle), 10)
-        assert not driver.installed()
+    for work, there in ((driver.install, True), (driver.uninstall, False)):
+        async with driver._programs._node_lock:
+            # (Not given up where it waits: it goes on to its end all the same.)
+            task = asyncio.ensure_future(work(_idle))
+            await asyncio.wait({task}, timeout=5)
+            in_time = task.done()
+        await task
+        assert in_time and driver.installed() is there
 
 
 async def test_what_could_not_be_removed_is_said_and_removed_at_the_next_try(
