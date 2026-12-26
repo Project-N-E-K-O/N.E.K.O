@@ -961,6 +961,13 @@ test('世代号声明位置：必须先于初始化首个 switchModelDisplay 调
         'let pngtuberPreviewGeneration = 0;',
         'let pendingPNGTuberPreview = null;',
         'let unfinalizedPNGTuberCommit = null;',
+        'let characterRevision = 0;',
+        'let manualMmdOwner = null;',
+        'let nameLookupSequence = 0;',
+        'let appliedNameLookup = 0;',
+        'let vrmLightingOwner = null;',
+        'let mmdIdleOwner = null;',
+        'let mmdMotionSelection = null;',
     ];
     for (const decl of declarations) {
         const idx = source.indexOf(decl);

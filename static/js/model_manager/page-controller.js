@@ -1330,7 +1330,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // switchModelDisplay 的离开块按此登记代行（同样按条目对象同一性判定）。
     let unfinalizedPNGTuberCommit = null;
 
-    // ⚠️ 位置约束：以下两个世代号声明必须位于初始化处第一个
+    // ⚠️ 位置约束：以下世代号和角色归属声明必须位于初始化处第一个
     // `await switchModelDisplay(savedModelType, savedSubType)` 之前——整个控制器在
     // DOMContentLoaded 的 async 回调里自上而下顺序执行，函数声明虽被提升、
     // let 绑定在声明语句执行前却处于 TDZ，提前调用会抛 ReferenceError，
@@ -1351,6 +1351,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 会在请求返回后以「最新链」的身份预览角色模型 A，反向顶掉用户刚选的 B，
     // 且后续保存的就是 A。
     let userModelSelectionGeneration = 0;
+    let vrmLightingOwner = null;
+    let mmdIdleOwner = null;
+    let mmdMotionSelection = null;
+    let characterRevision = 0;
+    let manualMmdOwner = null;
+    let nameLookupSequence = 0;
+    let appliedNameLookup = 0;
     let live2dModelLoadGeneration = 0;
     const live2dPreviewStillCurrent = loadGeneration =>
         loadGeneration === live2dModelLoadGeneration && currentModelType === 'live2d';
@@ -1770,10 +1777,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 注意：loadCurrentCharacterModel() 的调用已移到所有事件监听器注册之后
     // 这样才能正确触发 change 事件来加载模型
 
-    let characterRevision = 0;
-    let manualMmdOwner = null;
-    let nameLookupSequence = 0;
-    let appliedNameLookup = 0;
     async function getCharacterName() {
         // 优先从 URL 获取
         const search = window.location.search;
@@ -1795,6 +1798,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (lookup < appliedNameLookup && characterName !== window._modelManagerCharacterName) return '';
                     if (selection === userModelSelectionGeneration && lookup > appliedNameLookup) {
                         appliedNameLookup = lookup;
+                        if (mmdMotionSelection?.saved && mmdMotionSelection.owner.name !== characterName) {
+                            mmdMotionSelection = null;
+                        }
                         if (manualMmdOwner?.name && manualMmdOwner.name !== characterName) manualMmdOwner = null;
                         if (window._modelManagerCharacterName && window._modelManagerCharacterName !== characterName) {
                             window._modelManagerParameterEditedSinceSave = false;
@@ -1879,9 +1885,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     let wardrobeInitialLayout = null;
     let linkedTarget = null;
     let linkedUid = null;
-    let vrmLightingOwner = null;
-    let mmdIdleOwner = null;
-    let mmdMotionSelection = null;
     // A confirmed binding, a completed local transfer and a restored preview
     // are separate milestones. Retry only the stages that have not succeeded.
     let linkedSaveReceipt = null;
@@ -2180,6 +2183,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             } else if (saveLighting && !linking && lightingOwner.uid) {
                 modelData.expected_character_uid = lightingOwner.uid;
             }
+            let submittedMotion, submittedIdle;
             if (saveMmdSettings && !identityOnly) {
                 // Catalog defaults are not a character's saved idle selection.
                 // The VMD picker is preview-only until selected or uploaded.
@@ -2230,12 +2234,21 @@ document.addEventListener('DOMContentLoaded', async () => {
                 } else {
                     const owner = loaded?.name === characterName ? loaded : null;
                     const ready = owner && (linking ? owner.uid === uid : !uid || owner.uid === uid);
+                    // A choice made before loading completed can be adopted only
+                    // by the same verified card. Never silently discard an unverified edit.
+                    if (pending.length && (!ready || !owner.uid || !pending.every(edit =>
+                        edit.name === owner.name && edit.uid === owner.uid && edit.revision === characterRevision))) {
+                        throw new Error(t('wardrobe.checkBinding', '无法确认目标绑定。请核对后重试，或重新选择模型再保存。'));
+                    }
                     if (!ready || idle?.name !== characterName || idle.uid !== owner.uid) {
                         delete modelData.mmd_idle_animation;
                     }
-                    if (!ready || motion?.owner !== owner) delete modelData.mmd_animation;
+                    const sameCard = owner?.uid && motion?.owner.name === owner.name && motion.owner.uid === owner.uid;
+                    if (!ready || (motion?.owner !== owner && !sameCard)) delete modelData.mmd_animation;
                     if (!linking && (uid || owner)) modelData.expected_character_uid = uid || owner.uid;
                 }
+                if ('mmd_animation' in modelData) submittedMotion = motion;
+                if ('mmd_idle_animation' in modelData) submittedIdle = idle;
             }
             // 模型与光照分别提交。各自发送时记录对应控件，不用回执到达时的值覆盖。
             const submittedSettings = savingModelType === 'live3d' ? captureSettingsSnapshot() : null;
@@ -2280,6 +2293,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // send the source's controls if the target could not be restored.
                 if (modelData.pngtuber) linkDetails.expectedBinding.metadata = modelResult.pngtuber_layered_metadata;
                 return createModelSaveResult('ok', '', linkDetails);
+            }
+            // Only retire edits confirmed by this PUT. Edits made while waiting
+            // for the response must still block a save to a different character.
+            if (submittedMotion && submittedMotion === mmdMotionSelection) submittedMotion.saved = true;
+            if (submittedIdle && submittedIdle === mmdIdleOwner && isCurrentPreview() &&
+                JSON.stringify(getSelectedIdleAnimations('mmd-idle-animation-multiselect')) === JSON.stringify(modelData.mmd_idle_animation)) {
+                mmdIdleOwner = {name:submittedIdle.name, uid:submittedIdle.uid};
             }
             let lightingResult = null;
             let settingsSkipped = (saveLighting || saveMmdSettings) && !isCurrentPreview();
@@ -6087,10 +6107,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             const data = await RequestHelper.fetchJson('/api/characters');
             const charData = data['猫娘']?.[characterName];
-            if (revision !== characterRevision) return;
-            let mmdIdleAnimation = charData?.mmd_idle_animations ?? charData?.mmd_idle_animation;
+            if (revision !== characterRevision || !charData || !Object.hasOwn(data['猫娘'], characterName)) return;
+            const owner = {name:characterName, uid:charData._reserved?.character_uid || charData.character_uid || null};
+            let mmdIdleAnimation = charData.mmd_idle_animations ?? charData.mmd_idle_animation;
 
-            if (mmdIdleAnimation == null) return;
+            // A first binding keeps the catalog's checked defaults. A failed
+            // roster read cannot authorize them, nor can it replace a manual edit.
+            if (mmdIdleAnimation == null) {
+                mmdIdleOwner ??= owner;
+                return;
+            }
             // 向前兼容: string -> array
             if (typeof mmdIdleAnimation === 'string') mmdIdleAnimation = mmdIdleAnimation ? [mmdIdleAnimation] : [];
             if (!Array.isArray(mmdIdleAnimation)) return;
@@ -6099,7 +6125,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 的 loadCharacterLighting 路径触发, 避免在模型未加载时启动 timer
             console.log('[MMD] restoreMmdIdleAnimation - mmdIdleAnimation:', mmdIdleAnimation);
             setSelectedIdleAnimations('mmd-idle-animation-multiselect', mmdIdleAnimation);
-            mmdIdleOwner = {name:characterName, uid:charData._reserved?.character_uid || charData.character_uid || null};
+            mmdIdleOwner = owner;
         } catch (error) {
             console.error('[MMD] 恢复待机动作失败:', error);
         }
@@ -6197,7 +6223,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     return charData;
                 }
                 let mmdIdleAnims = charData.mmd_idle_animations ?? charData.mmd_idle_animation ?? (options.restore ? [] : null);
-                if (mmdIdleAnims != null) {
+                if (mmdIdleReady && mmdIdleAnims == null) {
+                    mmdIdleOwner = {name:characterName, uid:charData._reserved?.character_uid || charData.character_uid || null};
+                } else if (mmdIdleAnims != null) {
                     // 向前兼容: string -> array
                     if (typeof mmdIdleAnims === 'string') mmdIdleAnims = mmdIdleAnims ? [mmdIdleAnims] : [];
                     if (Array.isArray(mmdIdleAnims)) {
@@ -7160,8 +7188,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                     rememberModelManagerCharacterNameFallback(characterName);
                 }
                 saveTarget.characterName = characterName;
+            } else {
+                // Resolve once before capturing the card-face prompt context.
+                saveTarget.characterName = await getCharacterName();
             }
-            const hasCharacterTarget = previewType !== 'live2d' || Boolean(saveTarget.characterName?.trim());
+            const hasCharacterTarget = Boolean(saveTarget.characterName?.trim());
             const parameterEditedSinceSave = !retry && isCurrentPreview() && hasCharacterTarget
                 && (window._modelManagerParameterEditedSinceSave === true
                     || await restorePendingParameterEditorSaveState(savePositionBtn, { currentModelInfo }));
@@ -7172,6 +7203,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                         : t('live2d.saveFailedGeneral', '保存失败!');
                     showStatus(message, 2000);
                     showModelManagerToast(message, 3200, positionSuccess ? 'warning' : 'error');
+                } else {
+                    const message = t('live2d.saveFailedGeneral', '保存失败!');
+                    showStatus(message, 2000);
+                    showModelManagerToast(message, 3200, 'error');
                 }
                 return;
             }
@@ -9519,7 +9554,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (recoveryPending && !await showConfirm(
             t('wardrobe.sourceRollbackPending', '原分组未能恢复。请检查存储空间和分组冲突，在关闭窗口前重试保存。') + '\n' + t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
             t('dialogs.confirmLeave', '确认离开'), { danger:true })) return false;
+        const url = new URL(location.href);
+        url.searchParams.set('lanlan_name', name);
         if (keepPreview && name === window._modelManagerCharacterName) {
+            // Keep this explicit link pinned even in a window opened without a name.
+            history.replaceState(history.state, '', url);
             // A second confirmation on a cross-card preview still has the source controls.
             const owner = window._modelManagerLoadedOwner;
             window._modelManagerLocalLink = (!linkedTarget || window._modelManagerLocalLink === true)
@@ -9544,8 +9583,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         linkedUid = keepPreview ? uid : null;
         linkedSaveReceipt = null;
         window.hasUnsavedChanges = false;
-        const url = new URL(location.href);
-        url.searchParams.set('lanlan_name', name);
         history.replaceState(history.state, '', url);
         window._modelManagerCharacterName = name;
         window._modelManagerHasSaved = false;

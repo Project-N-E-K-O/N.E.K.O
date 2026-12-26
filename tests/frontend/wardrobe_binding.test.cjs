@@ -532,11 +532,15 @@ test('cross-card binding writes identity only, preserving destination PNG placem
 
 test('same-card links save edited lighting, idle and position with the current UID', async () => {
     const window = { _modelManagerCharacterName: 'A', _modelManagerLoadedOwner:{name:'A',uid:'uid-a'} };
-    const ctx = { window, savingInProgress: false, characterLoading: true, linkedTarget: null, linkedUid: null, linkedSaveReceipt: {name:"A"}, markModelChangedForCardFacePrompt() {} };
+    const location = {href:'https://example.test/model_manager?mode=mmd#preview'};
+    const history = {replaceState(_state,_title,url){location.href=url.href;}};
+    const ctx = { window, URL, location, history, savingInProgress: false, characterLoading: true, linkedTarget: null,
+        linkedUid: null, linkedSaveReceipt: {name:"A"}, markModelChangedForCardFacePrompt() {} };
     vm.runInNewContext(section('window.previewWardrobeCharacter =', 'async function loadCurrentCharacterModel'), ctx);
     assert.equal(await window.previewWardrobeCharacter('B'), false);
     ctx.characterLoading = false;
     assert.equal(await window.previewWardrobeCharacter('A', true, 'uid-a'), true);
+    assert.equal(location.href,'https://example.test/model_manager?mode=mmd&lanlan_name=A#preview');
     assert.equal(ctx.linkedUid, 'uid-a');
     assert.equal(ctx.linkedSaveReceipt, null);
     assert.equal(ctx.linkedTarget, 'A');
@@ -2781,7 +2785,8 @@ function startUnnamedMmdPage(ctx, pageConfig) {
     const request = ctx.RequestHelper.fetchJson;
     ctx.RequestHelper.fetchJson = (url, opts) => url === '/api/config/page_config'
         ? pageConfig() : request(url, opts);
-    vm.runInContext(section('let nameLookupSequence = 0;', '// 动态设置参数编辑器链接')
+    vm.runInContext(section('let nameLookupSequence = 0;', 'let live2dModelLoadGeneration')
+        + section('async function getCharacterName()', '// 动态设置参数编辑器链接')
         + section('async function loadCurrentCharacterModel(', '// 所有事件监听器已注册'), ctx);
     return ctx.loadCurrentCharacterModel();
 }
@@ -2989,6 +2994,64 @@ test('manual legacy MMD edits require the exact active binding and cannot follow
     select();
     await assert.rejects(save(), /checkBinding/);
     assert.equal(writes.length,1);
+});
+
+test('first MMD binding on Live2D keeps checked defaults, but respects an explicit empty selection', async t => {
+    const {ctx,save,target,recover,modelOnly,document} = mmdMotionFixture(t);
+    target.model_type = 'live2d';
+    delete target.mmd_idle_animations;
+    recover();
+    await ctx.loadMmdIdleAnimationOptions();
+    await ctx.restoreMmdIdleAnimation();
+    assert.equal(document.querySelector('input').checked,true);
+    assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd']});
+    target.mmd_idle_animation = [];
+    await ctx.loadMmdIdleAnimationOptions();
+    await ctx.restoreMmdIdleAnimation();
+    assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:[]});
+    ctx.RequestHelper.fetchJson = ((request) => (url,opts) => url === '/api/characters'
+        ? {猫娘:{}} : request(url,opts))(ctx.RequestHelper.fetchJson);
+    await ctx.loadMmdIdleAnimationOptions();
+    await ctx.restoreMmdIdleAnimation();
+    assert.deepEqual(await save(),modelOnly);
+});
+
+test('VMD picked during loading follows a verified UID, never a same-name replacement', async t => {
+    const {ctx,dom,save,modelOnly,writes} = mmdMotionFixture(t);
+    delete ctx.window._modelManagerLoadedOwner;
+    ctx.mmdIdleOwner = null;
+    ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
+    ctx.window._modelManagerLoadedOwner = {name:'B',uid:'replacement'};
+    await assert.rejects(save(), /checkBinding/);
+    assert.equal(writes.length,0);
+    ctx.window._modelManagerLoadedOwner = {name:'B',uid:'uid-b'};
+    assert.deepEqual(await save(),{...modelOnly,mmd_animation:'old.vmd'});
+});
+
+test('a confirmed MMD save releases previous edits on page_config switch but not edits during PUT', async t => {
+    const {ctx,dom,save,document,writes} = mmdMotionFixture(t);
+    let name = 'B';
+    await startUnnamedMmdPage(ctx,()=>({success:true,lanlan_name:name}));
+    ctx.window._modelManagerLoadedOwner = {name:'B',uid:'uid-b'};
+    ctx.getMmdSettingsUid = role => role === 'B' ? 'uid-b' : 'uid-a';
+    await ctx.loadMmdIdleAnimationOptions();
+    document.querySelector('input').click();
+    const choose = () => ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
+    choose();
+    const pending = save();
+    ctx.mmdAnimationSelect.value='_no_motion_';
+    choose();
+    await pending;
+    name='A';
+    ctx.characterName=await ctx.getCharacterName();
+    await assert.rejects(save(),/checkBinding/);
+    name='B';
+    ctx.characterName=await ctx.getCharacterName();
+    assert.equal((await save()).mmd_animation,'');
+    name='A';
+    ctx.characterName=await ctx.getCharacterName();
+    assert.deepEqual(await save(),{mmd:'cat.pmx',expected_character_uid:'uid-a'});
+    assert.equal(writes.length,3);
 });
 
 test('MMD catalog defaults cannot replace saved motions after character reads fail', async t => {

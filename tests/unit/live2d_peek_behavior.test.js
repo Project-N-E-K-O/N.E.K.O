@@ -1545,17 +1545,20 @@ function installModelSaveHandler(context) {
     const resolveRole = bridge.indexOf('async function resolveModelManagerCharacterName(');
     const snapshot = bridge.indexOf('function _getSelectedIdleAnimationsGlobal(');
     const check = bridge.indexOf('function isModelManagerSaveContextCurrent(');
-    const getRole = source.indexOf('let characterRevision = 0;');
+    const roleState = source.indexOf('let characterRevision = 0;');
+    const getRole = source.indexOf('async function getCharacterName()');
     const binding = source.indexOf('async function saveModelToCharacter(');
     const handler = source.indexOf('let savingInProgress = false;');
     const exit = source.indexOf('async function prepareModelManagerExit(');
     context.userModelSelectionGeneration = context.modelDisplaySwitchGeneration = 0;
     context.vrmSelectionLoad = null;
+    context.mmdMotionSelection ??= null;
     context.isVrmUploadPreview = () => false;
     context.characterLoading = false;
     context.linkedTarget = null;
     vm.runInNewContext(bridge.slice(resolveRole, bridge.indexOf('\n}', resolveRole) + 2)
         + '\n' + bridge.slice(snapshot, bridge.indexOf('\n}', check) + 2)
+        + '\n' + source.slice(roleState, source.indexOf('let live2dModelLoadGeneration', roleState))
         + '\n' + source.slice(getRole, source.indexOf('\n    }', getRole) + 6)
         + '\n' + source.slice(binding, source.indexOf('\n    }', binding) + 6)
         + '\n' + source.slice(handler, source.indexOf('\n    });', handler) + 8)
@@ -1818,7 +1821,7 @@ for (const kind of ['vrm', 'mmd']) {
             const messages = [];
             const slider = { value: '1' };
             const sliderId = kind === 'vrm' ? 'ambient-light-slider' : 'mmd-ambient-intensity-slider';
-            let save, result, submitted, cleared = false;
+            let save, result, submitted, promptedFor, cleared = false;
             const change = () => {
                 if (stage !== 'programmatic') context.userModelSelectionGeneration++;
                 if (stage !== 'reselect') context.currentLive3dSubType = kind === 'vrm' ? 'mmd' : 'vrm';
@@ -1827,7 +1830,10 @@ for (const kind of ['vrm', 'mmd']) {
             const context = {
                 console: testConsole, URLSearchParams,
                 document: { getElementById: id => id === sliderId ? slider : id.endsWith('-light-slider') ? { value: '1' } : null },
-                window: { location: { search: '' }, _modelManagerParameterEditedSinceSave: true },
+                window: { location: { search: '' }, _modelManagerParameterEditedSinceSave: true,
+                    _modelManagerCharacterName: stage === 'never' ? 'previous' : '',
+                    _modelManagerModelChangedSinceSave: stage === 'never' },
+                restorePendingParameterEditorSaveState: async () => false,
                 savePositionBtn: { addEventListener(_, fn) { save = fn; } },
                 currentModelType: 'live3d', currentLive3dSubType: kind, live2dModelLoadGeneration: 0,
                 currentModelInfo: { path: model, type: kind },
@@ -1884,7 +1890,8 @@ for (const kind of ['vrm', 'mmd']) {
                 },
                 t: key => key, showStatus() {}, notifyModelManagerCardSaved() { cardNotifications++; },
                 showModelManagerToast(key, _, level) { messages.push([key, level]); },
-                clearPendingParameterEditorSaveState() { cleared = true; }, async offerCardFaceAfterModelSave() {}
+                clearPendingParameterEditorSaveState() { cleared = true; },
+                async offerCardFaceAfterModelSave({saveContext}) { promptedFor = saveContext.characterName; }
             };
             installModelSaveHandler(context);
             const { reloads, unload } = captureModelReloads(context);
@@ -1913,6 +1920,7 @@ for (const kind of ['vrm', 'mmd']) {
                 assert.deepEqual(writes, expected);
             }
             if (success) {
+                if (stage === 'never') assert.equal(promptedFor, 'original');
                 assert.equal(result.details.settingsSkipped, false);
                 assert.equal(messages.at(-1)[1], 'success');
                 assert.equal(submitted, ['edit before send', 'edit back'].includes(stage) ? 2 : 1);
