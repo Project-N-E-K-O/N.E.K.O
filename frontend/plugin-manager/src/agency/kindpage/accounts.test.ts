@@ -513,6 +513,19 @@ describe('the page of a kind', () => {
     expect(openExternal).toHaveBeenCalledWith('https://example.com/install')
     vi.unstubAllGlobals()
   })
+  it('lets what we installed beside a desktop app be removed also once that app has nothing for it, and only then', async () => {
+    const gone = { ...codex, installed: false, managed: false, installable: false, problem: { code: 'runtime_desktop_gone', program: 'Codex', have: null, need: null } }
+    const left = (adapter: boolean) => ({ ...gone, installation: { path: null, install_help: null, install: { can: true, installed: null, adapter, desktop: null, doing: null } } })
+    vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: [gone] })
+    vi.mocked(readKind).mockResolvedValue(left(true))
+    await show('codex')
+    expect(at('kind-uninstall')!.textContent).toBe('移除转接程序')
+    expect(at('kind-update')).toBeNull()
+    unmount!()
+    vi.mocked(readKind).mockResolvedValue(left(false))
+    await show('codex')
+    expect(at('kind-uninstall')).toBeNull()
+  })
   it('asks about the sign-in that was there before us once its program is here, if it was not yet', async () => {
     const away = { ...codex, installed: false, installable: false, problem: { code: 'runtime_not_installed', program: 'codex', have: null, need: null } }
     vi.mocked(listAccounts).mockResolvedValue({ accounts: [{ ...ACCOUNTS.codex![0]!, state: 'unknown' }], default: 'own' })

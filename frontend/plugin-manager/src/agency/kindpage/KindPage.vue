@@ -26,7 +26,7 @@
             </div>
           </dl>
           <DshRemove v-if="row.name === 'dsh' && row.installed" :row="row" @gone="look" />
-          <ManagedKind v-else-if="row.managed" :key="`${row.name} ${row.version} ${row.installation?.install?.adapter} ${row.installation?.install?.update}`" :row="row" :name="name" @changed="look" />
+          <ManagedKind v-else-if="row.managed || row.installation?.install?.adapter" :key="`${row.name} ${row.version} ${row.installation?.install?.adapter} ${row.installation?.install?.update}`" :row="row" :name="name" @changed="look" />
         </section>
       </section>
       <div class="kpage__low">
