@@ -2,6 +2,7 @@ import type { FindMessages } from './en-US'
 
 const messages: FindMessages = {
   find: {
+    close: 'Больше не искать',
     said: 'В сказанном',
     older: 'Искать раньше',
     reading: 'Просматриваю более ранние слова',
@@ -10,7 +11,9 @@ const messages: FindMessages = {
   },
   pin: { group: 'Закреплённые', on: 'Закрепить сверху', off: 'Открепить' },
   notice: {
-    entry: 'Сообщить, когда закончит',
+    entry: 'Сообщать, когда закончит любой',
+    isOn: 'Вкл.',
+    isOff: 'Выкл.',
     ask: 'Сообщить, когда будет готово?',
     yes: 'Сообщить',
     no: 'Не нужно',

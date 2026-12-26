@@ -19,7 +19,8 @@
             <ProseText v-else :text="aside.answer" class="aside__said" />
             <button type="button" class="nk-winbtn aside__x" :aria-label="t('composer.letGo')" @click="store.aside = null"><NekoIcon :icon="iconX" :size="14" /></button>
           </div>
-          <NoticeLine v-if="mayAsk && !quotaSaid && !question && !elsewhere" />
+          <!-- One line at a time stands here: what went wrong comes before what is only asked. -->
+          <NoticeLine v-if="mayAsk && !wrong && !quotaSaid && !question && !elsewhere" />
           <QuotaNote v-if="quotaSaid && !question && !elsewhere && !shut && !row.archived" :said="quotaSaid" @seen="quotaSeen" @another="router.push({ name: 'AgencySummon', query: { kind: row.runtime } })" />
           <div ref="shell" class="session__shell">
             <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" :stopping="hold.stopping" :answer="answer" @stop="stop" />

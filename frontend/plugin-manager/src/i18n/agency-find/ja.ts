@@ -2,6 +2,7 @@ import type { FindMessages } from './en-US'
 
 const messages: FindMessages = {
   find: {
+    close: '探すのをやめる',
     said: '話した内容',
     older: 'もっと前を探す',
     reading: 'もっと前の話を読んでいます',
@@ -10,7 +11,9 @@ const messages: FindMessages = {
   },
   pin: { group: 'ピン留め', on: '上に固定', off: '固定を外す' },
   notice: {
-    entry: '終わったら知らせる',
+    entry: 'だれが終わっても知らせる',
+    isOn: 'オン',
+    isOff: 'オフ',
     ask: '終わったらお知らせしましょうか？',
     yes: '知らせて',
     no: 'いいえ',

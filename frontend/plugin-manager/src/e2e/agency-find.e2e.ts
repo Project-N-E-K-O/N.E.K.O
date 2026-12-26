@@ -26,6 +26,14 @@ async function find(page: Page, words: string) {
 
 test('what was said is found, and leads to where it was said: in the conversation that is shown, and in another', async ({ page }) => {
   await open(page)
+  // What is typed takes the place of the name: nothing below moves for it.
+  const top = () => page.locator('.rail__rows').evaluate((el) => el.getBoundingClientRect().top)
+  const before = await top()
+  await page.getByTestId('agency-find').click()
+  await expect(page.locator('.rail__field input')).toBeFocused()
+  expect(await top()).toBe(before)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.rail__field')).toBeHidden()
   const said = page.locator('[data-entry]', { hasText: '第 121 件事' })
   await expect(said).toHaveCount(0)
   await find(page, '第 121 件事')
@@ -34,7 +42,8 @@ test('what was said is found, and leads to where it was said: in the conversatio
   await found.locator('.found__place').click()
   await expect(said).toBeInViewport()
   // From elsewhere: it is opened there at once, not at its end first.
-  await page.getByTestId('to-colony').click()
+  // (Of the way back the star is left while something is typed over the name.)
+  await page.locator('.rail__star').click()
   await expect(page.getByTestId('agency-home')).toBeVisible()
   await found.locator('.found__place').click()
   await expect(said).toBeInViewport()
@@ -113,7 +122,9 @@ test('that something handed over here is over is told while the window is not in
   expect(await page.evaluate(() => (window as any).brought)).toBe(1)
   // Not any more, once they say so.
   await page.getByTestId('session-more').click()
-  await page.getByRole('menuitem', { name: '办完了叫我' }).click()
+  // It says how it stands, and that it is of all of them.
+  await expect(page.getByRole('menuitem', { name: '谁办完了都叫我' })).toContainText('开着')
+  await page.getByRole('menuitem', { name: '谁办完了都叫我' }).click()
   stands('working', 'working')
   await expect(page.locator('.head__state')).toContainText('在忙')
   stands('failed', 'idle')

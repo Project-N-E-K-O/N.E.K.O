@@ -1,16 +1,15 @@
 <template>
   <aside class="rail nk-glass--sky" :class="{ 'rail--strip': strip }" :aria-label="t('shell.sessions')">
-    <header class="rail__brand">
+    <!-- What is looked for is typed where the name stands: nothing below makes room for it. -->
+    <header class="rail__brand" :class="{ 'is-finding': finding && !strip }">
       <!-- The way back to the colony, from any conversation. -->
       <button type="button" class="rail__home" :aria-label="t('shell.home')" :title="t('shell.home')" :aria-current="current || atUsage || elsewhere ? undefined : 'page'" data-testid="to-colony" @click="emit('home')">
         <i class="nk-star nk-star--mark rail__star" aria-hidden="true" />
         <template v-if="!strip"><span class="rail__name">{{ tt('power.name') }}</span><span class="rail__page">{{ t('title') }}</span></template>
       </button>
-      <button v-if="!strip" type="button" class="nk-winbtn rail__find" :aria-label="t('shell.find')" :title="t('shell.find')" :aria-expanded="finding" data-testid="agency-find" @click="toggleFind"><NekoIcon :icon="iconSearch" :size="16" /></button>
+      <div v-if="!strip" class="rail__field" :inert="!finding || undefined"><input ref="field" v-model="find" type="search" :maxlength="LONGEST" :placeholder="t('shell.findPlaceholder')" :aria-label="t('shell.find')" @keydown.esc.stop="toggleFind"></div>
+      <button v-if="!strip" type="button" class="nk-winbtn rail__find" :aria-label="t(finding ? 'rail.find.close' : 'shell.find')" :title="t(finding ? 'rail.find.close' : 'shell.find')" :aria-expanded="finding" data-testid="agency-find" @click="toggleFind"><NekoIcon :icon="finding ? iconX : iconSearch" :size="16" /></button>
     </header>
-    <FoldBox v-if="!strip" :open="finding">
-      <div class="rail__field"><NekoIcon :icon="iconSearch" :size="15" /><input ref="field" v-model="find" type="search" :maxlength="LONGEST" :placeholder="t('shell.findPlaceholder')" :aria-label="t('shell.find')" @keydown.esc.stop="toggleFind"></div>
-    </FoldBox>
     <div class="rail__summon">
       <button v-if="!strip" type="button" class="nk-btn nk-btn--secondary nk-btn--block" data-testid="agency-summon" @click="emit('summon')"><NekoIcon :icon="iconPlus" :size="16" /><span>{{ t('shell.summon') }}</span></button>
       <button v-else type="button" class="nk-winbtn rail__plus" :aria-label="t('shell.summon')" :title="t('shell.summon')" data-testid="agency-summon" @click="emit('summon')"><NekoIcon :icon="iconPlus" :size="18" /></button>
@@ -55,10 +54,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { iconBox, iconChart, iconChevDown, iconChevLeft, iconChevRight, iconPanel, iconPlus, iconSearch, iconStack } from 'virtual:neko-icons'
+import { iconBox, iconChart, iconChevDown, iconChevLeft, iconChevRight, iconPanel, iconPlus, iconSearch, iconStack, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { describeConsoleError } from '@/components/power/powerFormat'
-import FoldBox from './FoldBox.vue'
 import SessionLine from './SessionLine.vue'
 import type { FoundPlace, SessionRow } from '../journal/types'
 import { useFound } from '../sessions/found'
@@ -149,7 +147,7 @@ defineExpose({ openFind: () => { if (!finding.value) toggleFind(); else field.va
   --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2); --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky);
 }
 .rail::before { mask: linear-gradient(270deg, transparent, #000 66px); }
-.rail__brand { display: flex; flex: none; align-items: center; gap: 10px; height: 56px; padding: 0 14px 0 24px; -webkit-app-region: drag; user-select: none; }
+.rail__brand { position: relative; display: flex; flex: none; align-items: center; gap: 10px; height: 56px; padding: 0 14px 0 24px; -webkit-app-region: drag; user-select: none; }
 .rail__home {
   display: inline-flex; align-items: center; gap: 10px; min-width: 0; height: 34px; margin-left: -8px; padding: 0 8px; border: 0; border-radius: var(--nk-r-row);
   background: none; cursor: pointer; -webkit-app-region: no-drag; transition: background var(--nk-t-fast) var(--nk-ease);
@@ -159,9 +157,16 @@ defineExpose({ openFind: () => { if (!finding.value) toggleFind(); else field.va
 .rail__name { color: var(--nk-ink); font: var(--nk-fw-title-strong) var(--nk-fs-lg)/1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .26em); white-space: nowrap; }
 .rail__page { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-label); line-height: 1.4; letter-spacing: calc(var(--nk-ls) * .3em); }
 .rail__find { flex: none; margin-inline-start: auto; -webkit-app-region: no-drag; color: var(--nk-ink-2); }
-.rail__field { display: flex; align-items: center; gap: 8px; height: 36px; margin: 2px 20px 8px; padding: 0 14px; border: var(--nk-stroke) solid var(--nk-line); border-radius: var(--nk-r-pill); background: var(--nk-card); color: var(--nk-ink-2); }
+.rail__home > span { transition: opacity var(--nk-t-fast) var(--nk-ease); }
+.is-finding .rail__home > span { opacity: 0; }
+/* It opens from the glass over to the star, and closes back into it. */
+.rail__field {
+  position: absolute; inset: 11px 54px 11px 52px; display: flex; align-items: center; padding: 0 14px; border: var(--nk-stroke) solid var(--nk-line); border-radius: var(--nk-r-pill); background: var(--nk-card); color: var(--nk-ink-2);
+  visibility: hidden; opacity: 0; clip-path: inset(-6px -6px -6px 100% round 17px); transition: clip-path var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease), visibility 0s var(--nk-t-base);
+}
+.is-finding .rail__field { visibility: visible; opacity: 1; clip-path: inset(-6px round 17px); transition-delay: 0s; -webkit-app-region: no-drag; }
 .rail__field input { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.rail__field input::placeholder { color: var(--nk-ink-2); opacity: 1; }
+.rail__field input::placeholder { overflow: hidden; text-overflow: ellipsis; color: var(--nk-ink-2); opacity: 1; }
 .rail__field input::-webkit-search-cancel-button { appearance: none; }
 .rail__field:focus-within { border-color: var(--nk-line-strong); }
 .rail__summon { flex: none; padding: 4px 20px 6px; }
@@ -213,5 +218,5 @@ button.rail__head:hover { color: var(--nk-hover-ink); }
 .rail-enter-active { transition: opacity var(--nk-t-base) var(--nk-ease); }
 .rail-leave-active { position: absolute; inset-inline: 0; transition: opacity var(--nk-t-fast) var(--nk-ease); }
 .rail-enter-from, .rail-leave-to { opacity: 0; }
-@media (prefers-reduced-motion: reduce) { .rail-move, .rail-enter-active, .rail-leave-active, .rail__chev, .rail__pin, .rail__item--row :deep(.line__end) { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .rail-move, .rail-enter-active, .rail-leave-active, .rail__chev, .rail__pin, .rail__field, .rail__home > span, .rail__item--row :deep(.line__end) { transition: none; } }
 </style>

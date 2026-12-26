@@ -227,6 +227,32 @@ async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed
     assert (await listed())[made.id]["pinned_at"] is None
 
 
+async def test_a_ledger_of_a_build_that_pinned_nothing_goes_on_with_all_it_has(hosts, tmp_path):
+    from nekopower.host.ledger import _SCHEMA_VERSION, Ledger
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    path = host.paths.ledger_db()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    earlier = Ledger(path)
+    sid = (await earlier.create_session(name="Moving", lanlan_name="Lan", kind="single")).id
+    told, _made = await earlier.create(
+        lanlan_name="Lan", title="t", dispatch_text="the kitchen first", user_text="the kitchen first", source="console", route="task_agent", session_id=sid,
+    )
+
+    def as_it_was(conn: Any) -> None:
+        conn.execute("ALTER TABLE sessions DROP COLUMN pinned_at")
+        conn.execute("PRAGMA user_version=25")
+
+    await earlier.run(as_it_was)
+    await earlier.close()
+    (row,) = (await host.sessions_listing())["sessions"]
+    assert (row["id"], row["name"], row["pinned_at"], row["commission"]["id"]) == (sid, "Moving", None, told.id)
+    assert await host.pin_session(sid, True)
+    assert (await host.sessions_listing())["sessions"][0]["pinned_at"] is not None
+    assert [each["session"] for each in (await host.search_journals("kitchen"))["found"]] == [sid]
+    assert await host.ledger.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0]) == _SCHEMA_VERSION
+
+
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
     done = await _over(host, await _dispatch(host, "tidy the notes"))

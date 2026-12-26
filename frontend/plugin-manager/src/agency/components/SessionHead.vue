@@ -57,7 +57,7 @@ const menu = computed(() => [
   // Of all of them, not of this one alone.
   ...(allowed.value === 'unsupported' ? [] : [{
     id: 'notice', label: t('rail.notice.entry'), icon: iconBell, divided: true,
-    ...(allowed.value === 'denied' ? { disabled: true, note: t('rail.notice.blocked') } : { checked: told.value }),
+    ...(allowed.value === 'denied' ? { disabled: true, note: t('rail.notice.blocked') } : { note: t(told.value ? 'rail.notice.isOn' : 'rail.notice.isOff') }),
   }]),
 ])
 </script>

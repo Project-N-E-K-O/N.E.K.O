@@ -2,6 +2,7 @@ import type { FindMessages } from './en-US'
 
 const messages: FindMessages = {
   find: {
+    close: '不找了',
     said: '说过的话',
     older: '再找更早的',
     reading: '还在翻更早的话',
@@ -10,7 +11,9 @@ const messages: FindMessages = {
   },
   pin: { group: '置顶', on: '置顶', off: '取消置顶' },
   notice: {
-    entry: '办完了叫我',
+    entry: '谁办完了都叫我',
+    isOn: '开着',
+    isOff: '关着',
     ask: '办完了要叫你一声吗？',
     yes: '叫我',
     no: '不用',

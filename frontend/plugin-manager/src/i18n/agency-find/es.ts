@@ -2,6 +2,7 @@ import type { FindMessages } from './en-US'
 
 const messages: FindMessages = {
   find: {
+    close: 'Dejar de buscar',
     said: 'En lo que se dijo',
     older: 'Buscar más atrás',
     reading: 'Aún leyendo lo que se dijo antes',
@@ -10,7 +11,9 @@ const messages: FindMessages = {
   },
   pin: { group: 'Fijados', on: 'Fijar arriba', off: 'Dejar de fijar' },
   notice: {
-    entry: 'Avísame al terminar',
+    entry: 'Avísame cuando termine cualquiera',
+    isOn: 'Activado',
+    isOff: 'Desactivado',
     ask: '¿Te aviso cuando termine?',
     yes: 'Sí, avísame',
     no: 'No, gracias',

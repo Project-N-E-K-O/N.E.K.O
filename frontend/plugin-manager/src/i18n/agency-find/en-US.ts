@@ -1,6 +1,7 @@
 /** Looking for what was said, keeping one at the top, being told that something is over: the words of `agency/sessions/`. */
 const messages = {
   find: {
+    close: 'Stop looking',
     said: 'In what was said',
     older: 'Look further back',
     reading: 'Still reading through what was said earlier',
@@ -9,7 +10,9 @@ const messages = {
   },
   pin: { group: 'Pinned', on: 'Pin to the top', off: 'Unpin' },
   notice: {
-    entry: 'Tell me when it is done',
+    entry: 'Tell me when any of them is done',
+    isOn: 'On',
+    isOff: 'Off',
     ask: 'Want a notification when it is done?',
     yes: 'Yes, tell me',
     no: 'No, thanks',
