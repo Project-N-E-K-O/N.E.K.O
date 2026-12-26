@@ -110,8 +110,8 @@ class UntoldMixin:
         """Return what is on record of a page's request by its number (``PageRequests``); None for nothing.
 
         Said to ``commission_id``; without, the work the user handed over
-        with it in the agency, by the last of that (its session may have
-        given it to another since). ``commission_id``, how that stands
+        with it in the agency, whichever session has it by now.
+        ``commission_id``, how that stands
         (``status``, ``status_reason``), the ``run`` it was filed for (as
         ``run_of``; None of what was said), and whether what was said was to
         be told nobody after all (``void``: each time it was to be, where it
@@ -120,8 +120,8 @@ class UntoldMixin:
         if commission_id is not None:
             of, kinds, args = "commissions.id = ?", "('told', 'taken_back', 'redirected')", (commission_id,)
         else:
-            of = "commissions.id IN (SELECT id FROM commissions WHERE source = 'console' ORDER BY created_at DESC LIMIT 200)"
-            kinds, args = "('created')", ()
+            # (That it was filed is the first row of each.)
+            of, kinds, args = "commissions.source = 'console' AND events.seq = 1", "('created')", ()
 
         def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
             row = conn.execute(

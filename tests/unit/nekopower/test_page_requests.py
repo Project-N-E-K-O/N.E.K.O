@@ -158,6 +158,16 @@ async def test_the_run_is_the_one_that_began_with_it_whichever_is_under_way_by_n
     assert await tab.host.run_of(tab.cid) != reply["run"] == (await tab.settle("start"))["run"]
 
 
+async def test_work_handed_over_is_known_however_much_was_since(tab: Page) -> None:
+    await _ready(tab, "start")
+    path, body = tab.asks("start")
+    reply = (await tab.post(path, request=N, **body))[1]
+    for _commission in range(210):
+        await tab.host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent")
+    tab.started_anew()
+    assert (await tab.settle("start"))["commission_id"] == reply["commission_id"]
+
+
 async def test_what_was_taken_once_stays_so_where_it_was_to_be_said_again_and_was_not(tab: Page) -> None:
     """A copy of its session had it, and it was to be told the session itself, which was stopped before that."""
     await _ready(tab, "tell")
