@@ -67,6 +67,8 @@ class Course:
         self.host, self.manager, self.ledger, self.work = host, host.task_agents, host.ledger, work
         # Which writes fail (the first is 1), and what each was of.
         self.failing: Container[int] = ()
+        # Or every one of these kinds.
+        self.refused: frozenset[str] = frozenset()
         self.wrote: list[str] = []
         self._begun = 0
         # Whoever comes by later for the end of a run (``_stands_later``): called as a test says, and not by the clock.
@@ -81,7 +83,7 @@ class Course:
 
         def writing(what: str) -> None:
             self.wrote.append(what)
-            if len(self.wrote) in self.failing:
+            if len(self.wrote) in self.failing or self.refused & {*what.split("+")}:
                 raise OSError("the ledger is busy")
 
         async def one(commission_id: str, kind: str, *args: Any) -> int:
@@ -96,6 +98,20 @@ class Course:
             writing(to)
             return await moves(commission_id, to, **values)
 
+        async def takes_writes() -> bool:
+            with contextlib.suppress(OSError):
+                writing("anything")
+                return True
+            return False
+
+        updates = self.ledger.update
+
+        async def update(commission_id: str, **values: Any) -> Any:
+            writing("update")
+            return await updates(commission_id, **values)
+
+        monkeypatch.setattr(self.ledger, "takes_writes", takes_writes, raising=False)
+        monkeypatch.setattr(self.ledger, "update", update)
         monkeypatch.setattr(self.ledger, "append_event", one)
         monkeypatch.setattr(self.ledger, "append_events", many)
         monkeypatch.setattr(self.manager._reporter, "transition", move)
@@ -269,6 +285,54 @@ async def test_it_comes_to_the_same_whichever_write_failed(course: Course, repor
         for others in ((), (1,), (2,), *(() if report else (range(1, 7),))):
             failing = {first, *(first + other for other in others)}
             assert await comes_to(failing) == as_it_is, (failing, course.wrote)
+
+
+async def _a_report_and_its_end(course: Course) -> tuple[Any, ...]:
+    await course.begin()
+    await course.ledger.transition(course.child, "done", reason="it is done")
+    await course.says(say("one"), {"type": "report", "status": "ready", "summary": "it is ready", "artifacts": [str(course.made)], "given": 1})
+    await course.says(ended("completed", text="last words"))
+    await course.is_over()
+    return *await course.came_to(), await course.page(all_there=False)
+
+
+async def test_nothing_is_let_go_of_for_as_long_as_the_ledger_takes_nothing(course: Course) -> None:
+    """A disk that is full: longer than it takes to give up on an end that alone cannot be written. (That a transaction can be begun says nothing.)"""
+    from nekopower.host.task_agents import _END_LOOKS
+
+    as_it_is = await _a_report_and_its_end(course)
+    course.failing = range(2, 2 + 8 * (_END_LOOKS + 3))
+    assert await _a_report_and_its_end(course) == as_it_is
+    assert len(course.wrote) > 8 * (_END_LOOKS + 3)
+
+
+async def test_what_it_reported_done_is_not_forgotten_where_that_it_failed_is_not_written_either(course: Course) -> None:
+    """It went on after that report, which is on no record: told with what came of it, once that can be written."""
+    from nekopower.host.task_agents import _END_LOOKS
+
+    await course.begin()
+    await course.ledger.transition(course.child, "done", reason="it is done")
+    course.refused = frozenset({"done", "failed", "update"})
+    await course.says(say("one"), {"type": "report", "status": "ready", "summary": "it is ready", "given": 1})
+    was_sent(course.session, 2)
+    await course.says({"type": "taken", "inputs": 2}, ended("completed", text="and that too", inputs=2, given=2))
+    for _look in range(_END_LOOKS + 2):
+        with contextlib.suppress(OSError):
+            await course.due.pop(0)()
+    assert "failed" in course.wrote
+    course.refused = frozenset()
+    await course.is_over()
+    status, _why, _asked, told = await course.came_to()
+    assert (status, told) == ("done", ["it is ready\n\nand that too"])
+
+
+async def test_a_commission_ends_as_it_did_though_its_words_cannot_be_written(course: Course) -> None:
+    """They alone, however often: the page says that something is missing, and what it came to is told."""
+    as_it_is = await _a_report_and_its_end(course)
+    course.refused = frozenset({"text"})
+    status, why, asked, told, page = await _a_report_and_its_end(course)
+    assert (status, asked, told) == (as_it_is[0], as_it_is[2], as_it_is[3])
+    assert [entry[:3] for entry in page if entry[0] in ("turn", "notice")] == [("turn", 1, "done"), ("notice", 1, "not_on_record")]
 
 
 async def test_the_last_words_of_a_session_that_is_closed_are_tried_again(course: Course) -> None:
