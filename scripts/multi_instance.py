@@ -2924,7 +2924,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
         if committed is None:
             print(f"{name}: profile or launcher changed (or launcher registration "
                   "timed out) while launching; abandoning this port commit without "
-                  "stopping the current instance",
+                  "stopping the current instance. The backend may still be running; "
+                  "run `status` and `stop` before retrying the launch.",
                   file=sys.stderr)
             rc = 1
             continue
@@ -3010,13 +3011,28 @@ def cmd_status(args: argparse.Namespace) -> int:
     for name, profile in manifest["profiles"].items():
         live_list, unverified = _role_views(profile)
         live = dict(live_list)
-        port = int(profile["ports"]["MAIN_SERVER_PORT"])
-        health = fetch_health(port)
         expected = str(profile.get("instance_id") or "")
-        if expected:
-            identity_ok = _health_matches(health, expected)
-        else:
-            identity_ok = isinstance(health, dict) and health.get("service") == "main"
+        port = int(profile["ports"]["MAIN_SERVER_PORT"])
+        health = None
+        identity_ok = False
+        ready_ports = _ready_launcher_ports(profile)
+        if ready_ports is not None:
+            candidate = ready_ports["MAIN_SERVER_PORT"]
+            health = fetch_health(candidate)
+            if expected:
+                if _health_matches(health, expected):
+                    port = candidate
+                    identity_ok = True
+            elif isinstance(health, dict) and health.get("service") == "main":
+                port = candidate
+                identity_ok = True
+        if not identity_ok:
+            port = int(profile["ports"]["MAIN_SERVER_PORT"])
+            health = fetch_health(port)
+            if expected:
+                identity_ok = _health_matches(health, expected)
+            else:
+                identity_ok = isinstance(health, dict) and health.get("service") == "main"
         backend_alive = "owner" in live or "backend" in live
         if unverified:
             state = "unverified"

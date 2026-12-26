@@ -1078,7 +1078,9 @@ def test_launch_generation_change_does_not_stop_successor(tmp_path, monkeypatch,
         assert saved["pid"] == successor.pid
         assert successor.poll() is None
         assert cleanup_calls == []
-        assert "without stopping the current instance" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "without stopping the current instance" in err
+        assert "run `status` and `stop` before retrying the launch" in err
     finally:
         _kill_quietly(successor)
 
@@ -1789,6 +1791,52 @@ def test_shutdown_uses_ready_record_ports_before_manifest_commit(tmp_path, monke
         saved = _read_json(root / "profiles.json")["profiles"]["beta"]
         assert saved["pid"] == sleeper.pid and saved["pid_token"] == token
         assert sleeper.poll() is None
+    finally:
+        _kill_quietly(sleeper)
+
+
+def test_status_uses_ready_launcher_ports_before_manifest_commit(
+    tmp_path, monkeypatch, capsys,
+):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    sleeper = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(sleeper.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "instance_id": "iid", "pid": sleeper.pid, "pid_token": token,
+        }))
+        profile = _read_json(root / "profiles.json")["profiles"]["beta"]
+        alt_ports = mi.ports_for_base(49711)
+        runtime_dir = Path(profile["runtime_dir"])
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        (runtime_dir / "launcher.json").write_text(json.dumps({
+            "state": "ready", "instance_id": "iid", "pid": sleeper.pid,
+            "ports": {
+                "MAIN_SERVER_PORT": alt_ports["MAIN_SERVER_PORT"],
+                "MEMORY_SERVER_PORT": alt_ports["MEMORY_SERVER_PORT"],
+                "TOOL_SERVER_PORT": alt_ports["TOOL_SERVER_PORT"],
+            },
+            "internal_ports": {
+                "USER_PLUGIN_SERVER_PORT": alt_ports["USER_PLUGIN_SERVER_PORT"],
+            },
+        }), encoding="utf-8")
+        calls = []
+        monkeypatch.setattr(
+            mi, "fetch_health",
+            lambda port, timeout=2.0: (
+                calls.append(port) or (
+                    {"service": "main", "instance_id": "iid"}
+                    if port == alt_ports["MAIN_SERVER_PORT"] else None
+                )
+            ),
+        )
+
+        assert mi.main(["--root", str(root), "status"]) == 0
+        out = capsys.readouterr().out
+        assert f"main={alt_ports['MAIN_SERVER_PORT']} running" in out
+        assert alt_ports["MAIN_SERVER_PORT"] in calls
     finally:
         _kill_quietly(sleeper)
 
