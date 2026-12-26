@@ -559,6 +559,12 @@
         return row;
     }
 
+    // 搜索会提前建好未打开的分区。只为控件取值的操作（如枚举设备）仍等到第一次进入该分区。
+    function onFirstShow(section, load) {
+        if (section && section._nkFirstShow) section._nkFirstShow.push(load);
+        else load();
+    }
+
     // 选项多的单选（设备、语言）：名字在左，右边一个下拉框（NekoUI.createSelect）。
     // opts.load()：返回选项数组，或者返回一个 Promise（设备要现查）；opts.get / opts.set 读写当前值
     function selectRow(options) {
@@ -582,9 +588,11 @@
                 select.setValue(opts.get());
             }).catch(() => {});
         };
-        row._nkSync = sync;
-        sync();
-        if (opts.key) follow(row, [opts.key].concat(opts.watch || []));
+        onFirstShow(opts.section, () => {
+            row._nkSync = sync;
+            sync();
+            if (opts.key) follow(row, [opts.key].concat(opts.watch || []));
+        });
         return row;
     }
 
@@ -1316,11 +1324,13 @@
         const devices = groupCard('avatarMenu.settings.voice.deviceGroup', '设备');
         pane.appendChild(devices);
         devices.appendChild(selectRow({
+            section: pane,
             titleKey: 'avatarMenu.settings.voice.micRow', title: '麦克风',
             load: () => listAudioDevices('audioinput', 'microphoneDevices', 'microphone.defaultDevice', '系统默认麦克风', 'microphone.deviceLabel', '麦克风 {{index}}'),
             key: 'selectedMicrophoneId', watch: ['microphoneDevices']
         }));
         devices.appendChild(selectRow({
+            section: pane,
             titleKey: 'avatarMenu.settings.voice.speakerRow', title: '播放设备',
             load: () => listAudioDevices('audiooutput', 'speakerDevices', 'speaker.defaultDevice', '系统默认播放设备', 'speaker.deviceLabel', '播放设备 {{index}}'),
             key: 'selectedSpeakerId', watch: ['speakerDevices'],
@@ -1501,9 +1511,10 @@
             });
         }
         // 这条线路用不用得上独立识别，以后端现在的回答为准（页面缓存可能还没查到）：让读写层去问一次
-        if (store()) {
+        onFirstShow(pane, () => {
+            if (!store()) return;
             store().read().then(() => { if (asr.isConnected) syncAsr(); }).catch(() => {});
-        }
+        });
     }
 
     function buildAvatarSection(manager, prefix, pane) {
@@ -1707,7 +1718,7 @@
         syncCard();
         // 打开窗口时向后端要一次最新的值（可能刚在桌面端设置页里改过）
         const widget = window.nekoWidgetMode;
-        if (widget && typeof widget.refreshState === 'function') void widget.refreshState();
+        if (widget && typeof widget.refreshState === 'function') onFirstShow(pane, () => widget.refreshState());
     }
 
     // 恢复默认模型（桌面端）：把她现在的模型换回默认的那一个。动的是她的模型，所以放在形象最底下单独一张卡；
@@ -2411,6 +2422,7 @@
             let away = petAway();
             const render = () => {
                 // 分区的大标题留着，其余按现在的情况重建
+                if (container._nkFirstShow) container._nkFirstShow.length = 0;
                 Array.from(container.children).forEach((child) => {
                     if (!child.classList.contains('nk-set__title')) child.remove();
                 });
@@ -2480,6 +2492,169 @@
         });
         // 她的设置在前，程序的设置在后；各组里按登记的先后
         return usable.filter((section) => section.group !== 'app').concat(usable.filter((section) => section.group === 'app'));
+    }
+
+    // ── 设置搜索 ────────────────────────────────────────────
+
+    // 只取设置名称和说明。控件的值（设备名、域名等）以及账号的个人资料不参与搜索。
+    const searchText = (text) => text.normalize('NFKC').toLowerCase().trim();
+    function searchSettings(sections, ensureSection, query) {
+        const terms = query.split(/\s+/);
+        const matches = [];
+        for (const section of sections) {
+            const container = ensureSection(section, true);
+            const category = tr(section.titleKey, section.title);
+            for (const target of container.querySelectorAll('.nk-setrow, .nk-check, .nk-topic, .nk-set__card, .nk-disclosure__head')) {
+                // 折叠组可以在跳转时展开。涉及功能开关、平台或权限而隐藏的项则跳过。
+                if (target.closest('[hidden]:not(.nk-set__section, .nk-disclosure__body), [style*="display: none"]')) continue;
+                const account = target.classList.contains('nk-setrow--account');
+                const title = account ? tr('avatarMenu.settings.social.account', '喵宇宙账号')
+                    : target.querySelector('.nk-setrow__title, .nk-check__title, .nk-topic > label, .nk-set__card-title, .nk-disclosure__title')?.textContent;
+                if (!title) continue;
+                const hint = account ? target.querySelector('.nk-btn')?.textContent
+                    : target.querySelector('.nk-setrow__hint:not([hidden]), .nk-check__hint, .nk-set__card-hint, .nk-disclosure__hint')?.textContent;
+                const name = searchText(title);
+                const text = searchText([title, hint, target.title].join(' '));
+                if (!terms.every((term) => text.includes(term))) continue;
+                const rank = name === query ? 0 : name.includes(query) ? 1 : 2;
+                matches.push({ target, section, category, title, hint: hint || target.title, rank });
+            }
+        }
+        return matches.sort((a, b) => a.rank - b.rank);
+    }
+
+    function buildSettingsSearch(box, pane, sections, ensureSection, show) {
+        const key = 'avatarMenu.settings.search.';
+        const field = window.NekoUI.createField({
+            className: 'nk-set__search', placeholderKey: key + 'placeholder', placeholder: '搜索全部设置',
+            ariaLabelKey: key + 'placeholder', ariaLabel: '搜索全部设置'
+        });
+        const input = field.input;
+        input.type = 'search';
+        field.element.insertBefore(icon('search'), input);
+        const platform = navigator.userAgentData?.platform || navigator.platform || '';
+        const shortcut = el('kbd', '', /mac/i.test(platform) ? '⌘ + F' : 'Ctrl + F');
+        shortcut.setAttribute('aria-hidden', 'true');
+        field.element.appendChild(shortcut);
+        box.appendChild(field.element);
+        const list = el('div', 'nk-set__results');
+        list.id = SETTINGS_ROOT_ID + '-results';
+        list.hidden = true;
+        list.setAttribute('role', 'listbox');
+        list.setAttribute('aria-label', tr(key + 'placeholder', '搜索全部设置'));
+        list.setAttribute('data-i18n-aria', key + 'placeholder');
+        input.setAttribute('role', 'combobox');
+        input.setAttribute('aria-autocomplete', 'list');
+        input.setAttribute('aria-expanded', 'false');
+        input.setAttribute('aria-controls', list.id);
+        input.setAttribute('aria-keyshortcuts', 'Control+f Meta+f');
+        box.appendChild(list);
+
+        let matches = [];
+        let active = -1;
+        let highlighted = null;
+        let timer;
+        const clearHighlight = () => {
+            clearTimeout(timer);
+            if (highlighted) highlighted.classList.remove('nk-set__match');
+            highlighted = null;
+        };
+        const reset = (clear = true) => {
+            if (observer) observer.disconnect();
+            list.hidden = true;
+            list.replaceChildren();
+            matches = [];
+            active = -1;
+            if (clear) input.value = '';
+            input.setAttribute('aria-expanded', 'false');
+            input.removeAttribute('aria-activedescendant');
+        };
+        const jump = (item, byKeyboard) => {
+            if (!item || !item.target.isConnected) return;
+            const { target, section } = item;
+            show(section.id);
+            const fold = target.closest('.nk-disclosure__body[hidden]');
+            if (fold) fold.previousElementSibling.click();
+            target.scrollIntoView({ block: 'center', inline: 'nearest' });
+            // 档位线聚焦当前档。登录、重置等操作先定位到行，按 Tab 再选中按钮。
+            const control = target.matches('button, [tabindex="0"]') ? target
+                : target.querySelector('input:enabled, :is(button:enabled, [tabindex="0"]):not(.nk-btn, [tabindex="-1"])');
+            if (!control) target.tabIndex = -1;
+            const focus = control || target;
+            // 鼠标点结果时不要继承搜索框的键盘焦点框。键盘跳转则把定位条留到焦点移走。
+            focus.focus({ preventScroll: true, focusVisible: byKeyboard && !!control });
+            if (control && control.matches(':focus-visible')) target.classList.add('nk-set__match-focus');
+            focus.addEventListener('blur', () => target.classList.remove('nk-set__match', 'nk-set__match-focus'), { once: true });
+            highlighted = target;
+            target.classList.add('nk-set__match');
+            timer = setTimeout(clearHighlight, 2000);
+        };
+        const select = (index) => {
+            if (active >= 0) list.children[active].setAttribute('aria-selected', 'false');
+            active = index;
+            const option = list.children[index];
+            option.setAttribute('aria-selected', 'true');
+            input.setAttribute('aria-activedescendant', option.id);
+            option.scrollIntoView({ block: 'nearest' });
+        };
+        const render = () => {
+            const query = searchText(input.value);
+            if (!query) { reset(false); return; }
+            const next = searchSettings(sections, ensureSection, query);
+            if (!list.hidden && next.length === matches.length && next.every((item, i) =>
+                item.target === matches[i].target && item.title === matches[i].title
+                && item.hint === matches[i].hint && item.category === matches[i].category)) return;
+            matches = next;
+            active = -1;
+            input.removeAttribute('aria-activedescendant');
+            list.replaceChildren();
+            matches.forEach((item, i) => {
+                const option = el('div', 'nk-set__result');
+                option.id = list.id + '-' + i;
+                option.setAttribute('role', 'option');
+                option.appendChild(el('span', 'nk-set__result-title', item.title));
+                option.appendChild(el('span', 'nk-set__result-category', item.category));
+                if (item.hint) option.appendChild(el('span', 'nk-set__result-hint', item.hint));
+                option.addEventListener('click', (event) => jump(item, event.detail === 0));
+                list.appendChild(option);
+            });
+            if (!matches.length) {
+                const empty = textNode('div', 'nk-set__empty', key + 'empty', '没有找到相关设置');
+                empty.setAttribute('role', 'status');
+                list.appendChild(empty);
+            }
+            list.hidden = false;
+            input.setAttribute('aria-expanded', 'true');
+            list.scrollTop = 0;
+            if (matches.length) select(0);
+        };
+        // 串门等功能的可用性会异步返回。仅在有查询时跟踪各分区，避免保留已经撤掉的目标。
+        const observer = typeof MutationObserver === 'function' ? new MutationObserver(render) : null;
+        input.addEventListener('input', () => {
+            const opening = list.hidden;
+            render();
+            if (opening && observer && !list.hidden) {
+                observer.observe(pane, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'style'] });
+            }
+        });
+        list.addEventListener('mousedown', (event) => event.preventDefault());
+        input.addEventListener('blur', () => reset());
+        const handleKey = (event) => {
+            if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+                && (event.code === 'KeyF' || event.key === 'f' || event.key === 'F')) {
+                pane.querySelector('.nk-select[aria-expanded="true"]')?.click();
+                input.focus();
+                input.select();
+            } else if (event.key === 'Escape' && !list.hidden) {
+                reset();
+            } else if (event.target === input && matches.length && event.key === 'Enter') {
+                jump(matches[active], true);
+            } else if (event.target === input && matches.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+                select((active + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
+            } else return false;
+            return true;
+        };
+        return { handleKey, clear: () => { reset(); clearHighlight(); } };
     }
 
     // ── 「设置」窗口本体 ────────────────────────────────────
@@ -2570,6 +2745,8 @@
         title.appendChild(el('i', 'nk-star'));
         title.appendChild(textNode('span', '', 'avatarMenu.quick.tiles.settings', '设置'));
         bar.appendChild(title);
+        const searchBox = el('div', 'nk-set__searchbox');
+        bar.appendChild(searchBox);
         const barCtl = el('div', 'nk-titlebar__ctl');
         const closeButton = el('button', 'nk-winbtn nk-winbtn--close');
         closeButton.type = 'button';
@@ -2594,22 +2771,31 @@
         frame.appendChild(panel);
         root.appendChild(frame);
 
-        // 分区第一次点到时才建；建过的留在页面里只是隐藏（旧开关项的 id 全页只能有一份）
+        // 分区第一次点到或搜索时才建。搜索和导航共用原件，旧开关项的 id 全页只能有一份。
         const built = Object.create(null);
         const navButtons = Object.create(null);
         const sections = visibleSections();
         let shown = null;
-        const show = (id) => {
-            const section = sections.find((candidate) => candidate.id === id) || sections[0];
+        const ensureSection = (section, forSearch = false) => {
             if (!built[section.id]) {
                 const container = el('div', 'nk-set__section');
                 container.setAttribute('data-nk-section', section.id);
+                if (forSearch) {
+                    container.hidden = true;
+                    container._nkFirstShow = [];
+                }
                 // 内容区顶上的大标题：这一屏唯一的大字（细的宋体，30px），和 15px 的设置名拉开落差
                 container.appendChild(textNode('h2', 'nk-set__title', section.titleKey, section.title));
                 section.build(manager, prefix, container);
                 pane.appendChild(container);
                 built[section.id] = container;
             }
+            return built[section.id];
+        };
+        const show = (id) => {
+            const section = sections.find((candidate) => candidate.id === id) || sections[0];
+            search.clear();
+            const current = ensureSection(section);
             sections.forEach((candidate) => {
                 if (built[candidate.id]) built[candidate.id].hidden = candidate.id !== section.id;
                 navButtons[candidate.id].toggleAttribute('aria-current', false);
@@ -2617,6 +2803,11 @@
                 const glyph = navButtons[candidate.id].querySelector(':scope > .nk-icon');
                 if (glyph) glyph.classList.toggle('nk-icon--mono', candidate.id === section.id);   // 点亮的那一项：入口图标收成一个颜色（亮起认的是 aria-current，样式库认不出）
             });
+            if (current._nkFirstShow) {
+                const loads = current._nkFirstShow;
+                delete current._nkFirstShow;
+                loads.forEach((load) => load());
+            }
             navButtons[section.id].setAttribute('aria-current', 'page');
             // 当前所在的那一项带星角（样式库的通用件）
             navButtons[section.id].classList.add('nk-starcorner');
@@ -2625,6 +2816,9 @@
             const currentRect = navButtons[section.id].getBoundingClientRect();
             if (currentRect.bottom > navRect.bottom - 24) nav.scrollTop += currentRect.bottom - navRect.bottom + 24;
             else if (currentRect.top < navRect.top + 12) nav.scrollTop -= navRect.top + 12 - currentRect.top;
+            // 窄窗口里导航横排，搜索跳转也要把选中的分类带进视野。
+            if (currentRect.right > navRect.right - 12) nav.scrollLeft += currentRect.right - navRect.right + 12;
+            else if (currentRect.left < navRect.left + 12) nav.scrollLeft -= navRect.left + 12 - currentRect.left;
             // 勾选格的说明和档位线的步距跟着语言变长变短：每次显示前重新对齐
             window.NekoUI.fitChecks(built[section.id]);
             if (typeof window.NekoUI.fitTracks === 'function') window.NekoUI.fitTracks(built[section.id]);
@@ -2640,6 +2834,7 @@
                 window.dispatchEvent(new CustomEvent('neko-settings-section-changed', { detail: { section: section.id, previous } }));
             }
         };
+        const search = buildSettingsSearch(searchBox, pane, sections, ensureSection, show);
         let separated = false;
         sections.forEach((section) => {
             if (section.group === 'app' && !separated) {
@@ -2670,6 +2865,12 @@
         });
 
         const onKeydown = (event) => {
+            if (event.isComposing || event.keyCode === 229) return;
+            if (search.handleKey(event)) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
             if (event.key !== 'Escape') return;
             // 窗口里有下拉列表开着：这一下 Esc 是收列表的（下拉框自己会处理），不关窗口
             if (root.querySelector('.nk-select__menu')) return;
@@ -2696,6 +2897,7 @@
             document.fonts.ready.then(refitCurrent, () => {});
         }
         const cleanup = () => {
+            search.clear();
             window.removeEventListener('localechange', onLocaleChange);
             if (resizeObserver) resizeObserver.disconnect();
         };
@@ -2725,7 +2927,7 @@
         kit: {
             tr, el, textNode, icon, onActivate,
             store, sget, sdisplay, sset, spreview, savailable, scanRun, srun, bound, follow, put,
-            groupCard, checkGrid, checkCell, rowShell, applyTip,
+            groupCard, checkGrid, checkCell, rowShell, applyTip, onFirstShow,
             pillRow, switchRow, trackRow, sliderRow, selectRow, linkRow, actionRow, buildCard
         }
     };

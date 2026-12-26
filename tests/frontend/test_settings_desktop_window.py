@@ -249,6 +249,53 @@ def test_with_the_shell_the_app_group_is_desktop_then_shortcuts_then_about(page:
 
 
 @pytest.mark.frontend
+def test_settings_search_highlights_the_account_row_until_tab_reaches_login(page: Page) -> None:
+    errors = _install(page)
+    page.emulate_media(reduced_motion="reduce")
+    _open(page, "chat")
+    _forget(page)
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("喵宇宙账号")
+    search.press("Enter")
+    row = _row(page, "喵宇宙账号")
+    assert row.evaluate("node => node === document.activeElement && getComputedStyle(node).outlineStyle === 'none'")
+    assert row.evaluate("""node => {
+        const marker = getComputedStyle(node, '::after');
+        return marker.content !== 'none' && marker.pointerEvents === 'none' && marker.animationName === 'none';
+    }""")
+    page.keyboard.press("Tab")
+    assert row.locator(".nk-btn:focus-visible").is_visible()
+    assert not _shown(page).locator(".nk-set__match").count()
+    assert not _patches(page)
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_tracks_availability_and_opens_folded_desktop_rows(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    _forget(page)
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("跟踪鼠标")
+    results = page.get_by_role("listbox")
+    assert results.get_by_role("option").count() >= 1
+    _push(page, {"isMobileMode": True, "petPrefs": {"available": False}})
+    assert results.get_by_role("status").is_visible()
+    _push(page, {"isMobileMode": False, "petPrefs": {"available": True}})
+    assert results.get_by_role("option").count() >= 1
+    search.fill("主服务端口")
+    assert not _invokes(page)
+    search.press("Enter")
+    assert _shown(page).get_attribute("data-nk-section") == "desktop"
+    field = _shown(page).locator(".nk-disclosure__body .nk-set__match input")
+    assert field.is_visible()
+    assert field.evaluate("node => node === document.activeElement")
+    assert _invokes(page) == [["remoteAccess.get"]]
+    assert not _patches(page)
+    assert errors == []
+
+
+@pytest.mark.frontend
 def test_the_window_can_be_opened_straight_on_a_section_below_the_divider(page: Page) -> None:
     errors = _install(page)
     for section in ("desktop", "hotkeys", "about"):
