@@ -2112,6 +2112,33 @@ async def test_the_user_may_have_merged_what_its_task_agent_wanted_a_pull_reques
     assert (await ledger.get(two.commission_id)).status == "done" and await ledger.get_tree(tree.id) is None
 
 
+async def test_what_clashed_when_merged_instead_and_is_taken_up_by_nobody_is_the_users_to_merge_again(hosts, tmp_path, monkeypatch):
+    """It goes on from what is in the project's directory by then, so that no pull request of before would have all of it: it stays without one."""
+    host, trees, workdir, _one, two, _members = await _two_members(
+        hosts, tmp_path, [_write("links.txt", "repaired"), [say("done"), finish()]],
+    )
+    agents, ledger = host.task_agents, host.ledger
+    await host.set_landing_settings(mode="ask")
+    host.release.set()
+    await wait_status(host, two.commission_id, "blocked")
+    (tree,) = await ledger.trees()
+    await wait_until(lambda: tree.id not in agents._tree_of.values() and tree.id not in agents._trees_in_hand, what="its landing being through")
+    await ledger.update_tree(tree.id, pr_repository="github.com/example/project", pr_remote="origin", pr_base_branch="main", pr_asked=1)
+    trees.results = [MergeResult("conflict", conflicts=("links.txt",))]
+
+    async def nobody(_commission_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(agents, "_take_up_again", nobody)
+    answer = await host.land_worktree(tree.id, instead_of_pr=True)
+    assert (answer["status"], answer["resolving"], answer["conflicts"]) == ("conflict", False, ["links.txt"])
+    row = await ledger.get_tree(tree.id)
+    assert (row.state, row.reason, row.no_pr_any_more, row.pr_asked) == ("unlanded", "conflict", True, 0)
+    # Merged like any other from here on.
+    assert (await host.land_worktree(tree.id))["status"] == "landed" and (workdir / "links.txt").exists()
+    assert (await ledger.get(two.commission_id)).status == "done" and await ledger.get_tree(tree.id) is None
+
+
 @pytest.mark.parametrize(("stands", "refused"), [
     # As its project or the user has it: that is not its task agent's to be overruled in here.
     ({"pr_asked": 0}, "pr_confirmation_required"),

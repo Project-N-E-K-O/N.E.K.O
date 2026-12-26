@@ -30,7 +30,7 @@ import { getWhole, openStream } from './journal/client'
 import { openJournal } from './journal/journal'
 import { measured } from './lengths'
 import { turnView } from './journal/turns'
-import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry } from './journal/types'
+import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry, TurnOutline } from './journal/types'
 import { useRefusals } from './refusals'
 import { useAgencyStore } from './store'
 import type { KindAccount } from './summon/accounts'
@@ -672,6 +672,22 @@ it('an answer nobody heard is told as well, and what was said before it began ha
   store.sayAgain(row.id, ['周五'])
   expect(store.drafts[row.id]).toBe('别忘了周五\n周五')
   journal.close()
+})
+it('what was not heard is still offered where only the beginning of what was said since is here', () => {
+  const long = '甲'.repeat(200)
+  const at = (id: string, cursor: number, turn: string, more: object) => ({ id, cursor, rev: cursor, at: cursor, turn, commission: turn, ...more }) as JournalEntry
+  const early = [at('t1', 1, 't1', { type: 'turn', ended_at: 9, end: 'failed' }), at('b1', 2, 't1', { type: 'brief', from: 'user', human: true, text: long, unsaid: true })]
+  const said = at('b2', 11, 't2', { type: 'brief', from: 'user', human: true, text: `${long}乙` })
+  const outline = { turn: 't2', commission: 't2', first: 10, last: 12, at: 10, from: 'user', human: true, brief: long, end: 'done', ended_at: 12, steps: 0, kinds: {} } as unknown as TurnOutline
+  const hold = (id: string, entries: JournalEntry[], told: TurnOutline | null, loaded: boolean) => markRaw({ id, entries: ref(entries), view: ref(turnView(id, entries, [], told, loaded)) })
+  const store = useAgencyStore()
+  const since = (...later: ReturnType<typeof hold>[]) => { store.journal = markRaw({ turns: ref([hold('t1', early, null, true), ...later]) }) as unknown as typeof store.journal }
+  since(hold('t2', [], outline, false))
+  expect(store.isSaidSince('t1', long)).toBe(false)
+  since(hold('t2', [said], outline, true))
+  expect(store.isSaidSince('t1', long)).toBe(false)
+  expect(store.isSaidSince('t1', `${long}乙`)).toBe(true)
+  store.journal = null
 })
 it('what was not heard and was said again since is not offered once more', async () => {
   const journal = openJournal('s')

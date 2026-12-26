@@ -471,11 +471,15 @@ export const useAgencyStore = defineStore('agency', () => {
   /** On lines of its own, as it is put there: words that merely stand within others are other words. */
   const hasLines = (all: string, text: string) => `\n${all}\n`.includes(`\n${text}\n`)
   const isDrafted = (session: string, texts: readonly string[]) => texts.every((text) => hasLines(drafts[session] ?? '', text))
-  /** Whether what was said in a turn was said again after that, by the user or by "try again": then nobody is to say it once more. */
+  /**
+   * Whether what was said in a turn was said again after that, by the user or by "try again": then nobody is to say it once more.
+   * By what is here of the turns after it: of one that is not read yet only the beginning is known, which may be cut off right
+   * where it would seem to be the same.
+   */
   function isSaidSince(turn: string, text: string): boolean {
     const turns = journal.value?.turns.value ?? []
     const at = turns.findIndex((each) => each.id === turn)
-    return at >= 0 && turns.slice(at + 1).some((later) => [...later.view.value.briefs, ...later.entries.value].some((entry) => entry.type === 'brief' && hasLines(entry.text, text)))
+    return at >= 0 && turns.slice(at + 1).some((later) => later.entries.value.some((entry) => entry.type === 'brief' && hasLines(entry.text, text)))
   }
   /**
    * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,
