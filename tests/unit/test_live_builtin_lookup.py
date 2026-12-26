@@ -327,14 +327,15 @@ async def test_knowledge_hits_reach_live_within_its_update_limit(monkeypatch, li
         effective_material_type="knowledge", source=SimpleNamespace(name="demo", license="CC0"),
         disabled_titles=(),
     )
+    registry = SimpleNamespace(packs={"p": record})
     runtime = SimpleNamespace(
+        _registry=registry,
         _store=SimpleNamespace(fetch_entries=lambda ids: entries),
         _current_packs=lambda ids, registry: {"p"},
     )
     engine = QueryEngine(runtime)
     monkeypatch.setattr(engine, "_excerpt_bodies", lambda entry, chunk: [entry.content])
     ranked = [SimpleNamespace(entry_id=i, semantic_chunk=None) for i in entries]
-    registry = SimpleNamespace(packs={"p": record})
     shown = []
 
     async def post(url, *, json, timeout):

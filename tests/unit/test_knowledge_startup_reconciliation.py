@@ -209,6 +209,40 @@ async def test_a_healthy_index_is_not_rebuilt_at_startup(tmp_path, monkeypatch):
         await restarted.stop()
 
 
+async def test_unchanged_spanish_names_gain_loose_keys_on_upgrade(tmp_path, monkeypatch):
+    from services.knowledge import store
+
+    service = await _started(tmp_path)
+    question = "¿Cómo activo el chat proactivo?"
+    try:
+        with monkeypatch.context() as patch:
+            loose = store.loose_surface
+            patch.setattr(store, "loose_surface", lambda text: "" if text == question else loose(text))
+            await _import(service, _pack("reader", entries=[
+                {"title": "Activar", "content": "Activar", "terms": {"recognition": [question]},
+                 "tags": ["match:sentence-start", "match:sentence-prefixes:cómo|¿cómo",
+                          "match:choice:chat:activo", "match:action:el chat proactivo"]},
+            ]))
+        await service.set_pack_auto_context("reader", True)
+        original_id = service._store.get_entry("reader", "Activar").entry_id
+    finally:
+        await service.stop()
+    with sqlite3.connect(tmp_path / "knowledge.db") as conn:
+        conn.execute("DELETE FROM meta WHERE key='surface_version'")
+    for _ in range(2):
+        service = await _started(tmp_path)
+        try:
+            exact, _ = service._store.lexical_candidates("Como activo el chat proactivo?", pack_ids=["reader"], limit=1)
+            assert exact == [original_id]
+            result = await service.turn_context(text="Como activo el chat proactivo?", language="es")
+            assert result["knowledge"]["card_ids"] == ["reader/activar"]
+            assert service._store.get_entry("reader", "Activar").entry_id == original_id
+            _, actual, expected = service._store.search_row_counts()["reader"]
+            assert actual == expected
+        finally:
+            await service.stop()
+
+
 async def test_an_index_missing_search_rows_is_rebuilt_at_startup(tmp_path):
     service = await _started(tmp_path)
     await _import(service, _pack())

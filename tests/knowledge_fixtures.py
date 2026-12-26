@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from pathlib import Path
 
 import numpy as np
@@ -90,12 +91,13 @@ async def _started(root: Path, embedder=None) -> service_module.KnowledgeService
     return service
 
 
-async def _import(service: service_module.KnowledgeService, payload: dict) -> dict:
+async def _import(service: service_module.KnowledgeService, payload: dict, *, timeout: float = 2.0) -> dict:
     result = await service.import_pack(_raw(payload))
     assert result["ok"] is True, result
     if result.get("unchanged"):
         return result
-    for _ in range(200):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         job = next(job for job in service.list_jobs() if job["job_id"] == result["job_id"])
         if job["state"] not in ("queued", "building"):
             return job

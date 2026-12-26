@@ -51,17 +51,6 @@ def _windows(text: str) -> list[str]:
     return [text[i * stride:i * stride + size] for i in range(count)]
 
 
-def source_windows(paragraph: str) -> list[str]:
-    """Split an existing source paragraph into exact, overlapping substrings.
-
-    Parsed documents already provide paragraph locations. Unlike sentence
-    reflow, exact windows preserve every space and punctuation character so a
-    package can verify that each advertised excerpt occurs in its source.
-    The caller owns the total document/chunk limit; no tail is dropped.
-    """
-    return _windows(paragraph)
-
-
 def _pieces(paragraph: str) -> list[str]:
     paragraph = paragraph.strip()
     if len(paragraph) <= MAX_CHARS:
