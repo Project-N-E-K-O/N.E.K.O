@@ -1950,7 +1950,13 @@ class SchedulingMixin:
             if stuck_on is not None and commission_id in self._starts_awaited:
                 # The task agent that asked for it is told by the tool it called, and decides there.
                 self._starts_awaited[commission_id] = str(exc)
-                await self._ledger.transition(commission_id, "failed", reason=reason)
+
+                def failed() -> Awaitable[Any]:
+                    return self._ledger.transition(commission_id, "failed", reason=reason)
+
+                await self._put_down_at_last(
+                    commission_id, "failed", failed, later=self._unless_it_goes_on(commission_id, failed),
+                )
             else:
                 await self._fail(
                     commission_id, reason, said=said, detail=str(exc), free=session.free,

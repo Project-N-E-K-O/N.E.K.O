@@ -777,6 +777,12 @@ class BillingUsageMixin:
         how much it read from a cache has it all counted as sent; nothing
         is estimated. A ledger that cannot be written does not stop the work.
         """
+        await self._write_usage(*self._used(session_id, commission_id, event))
+
+    def _used(
+        self, session_id: str, commission_id: str | None, event: dict[str, Any]
+    ) -> tuple[tuple[str, str | None], tuple[int, int, int, int, int], int | None, int]:
+        """Return what one model request used as it is written down (``_write_usage``, ``_owe``)."""
 
         def number(key: str) -> int:
             value = event.get(key)
@@ -789,7 +795,7 @@ class BillingUsageMixin:
         if context is not None:
             self._context_said += 1
             said = self._context_said
-        await self._write_usage(
+        return (
             (session_id, commission_id),
             (1, number("input"), number("output"), number("cache_read"), number("cache_write")),
             context,
@@ -1350,18 +1356,31 @@ class BillingUsageMixin:
         self._usage_asks.pop(commission.id, None)
 
     async def _persist_usage_refusal(self, commission_id: str, *, wind_up_left: int | None = None) -> None:
-        """Best-effort ledger write of usage refusal and optional remaining wind-up count."""
-        try:
-            await self._ledger.note_usage_refusal(commission_id, wind_up_left=wind_up_left)
-        except Exception:  # noqa: BLE001 - in-memory state still enforces wind-up for the current process
-            logger.warning("persisting usage refusal state for %s failed", commission_id, exc_info=True)
+        """Put on record that the user refused more, and how many requests are left to wind up: another process goes by that alone."""
+
+        async def later() -> None:
+            left = self._winding_up.get(commission_id)
+            holds = commission_id in self._refused_more if wind_up_left is None else left is not None
+            # (Else that round is over, or the user allowed more since.)
+            if holds:
+                await self._ledger.note_usage_refusal(commission_id, wind_up_left=left)
+
+        await self._put_down_at_last(
+            commission_id, "usage refused",
+            lambda: self._ledger.note_usage_refusal(commission_id, wind_up_left=wind_up_left), later=later,
+        )
 
     async def _persist_usage_wind_up(self, commission_id: str, wind_up_left: int) -> None:
-        """Best-effort ledger write of the remaining wrap-up request count."""
-        try:
-            await self._ledger.set_usage_wind_up(commission_id, wind_up_left)
-        except Exception:  # noqa: BLE001 - in-memory state still tracks remaining steps for this process
-            logger.warning("persisting remaining usage wind-up for %s failed", commission_id, exc_info=True)
+        """Put on record how many requests are left to wind up."""
+
+        async def later() -> None:
+            left = self._winding_up.get(commission_id)
+            if left is not None:
+                await self._ledger.set_usage_wind_up(commission_id, left)
+
+        await self._put_down_at_last(
+            commission_id, "wind up", lambda: self._ledger.set_usage_wind_up(commission_id, wind_up_left), later=later,
+        )
 
     async def _usage_stopped_notice(self, commission: Commission, *, work: bool | None = None) -> tuple[str, str, dict[str, Any]]:
         """Return ``(llm_text, shown_en, ui_notice)`` for a commission stopped at its usage limit.
@@ -1957,6 +1976,7 @@ class BillingUsageMixin:
         said last that it took in all, in whichever session. A ledger that
         cannot be read raises: nothing is sent then (``AcpRuntime._standing``).
         """
+        await self._write_rows_owed(commission_id)
         took = await self._ledger.last_event_of(commission_id, "work")
         limits = await self._work_limits()
         return {**({"took": took} if took else {}), **({"limits": limits} if limits else {})}

@@ -178,6 +178,8 @@ from .types import (  # noqa: F401
     _DUE,
     _END_LOOKS,
     _UNWRITABLE,
+    _OWED_TRIES,
+    _NOT_ON_RECORD_REASON,
     _UNWRITTEN_MAX,
     _TURN_ROWS,
     _CAUGHT_UP_SECONDS,

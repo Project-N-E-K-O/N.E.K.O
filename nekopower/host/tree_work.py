@@ -1754,15 +1754,26 @@ class TreeWork:
             logger.exception("landing what commission %s changed failed", commission_id)
             done = self._dones.pop(commission_id, None)
             tree_id = self._tree_of.get(commission_id)
-            row = await self._ledger.get_tree(tree_id) if tree_id else None
-            commission = await self._ledger.get(commission_id)
-            if row is not None and commission is not None and done is not None:
-                await self._not_landed(row, commission, done, REASON_FAILED, detail="the host could not land it")
-            elif commission is not None and commission.status == "working":
-                # Its changes are landed (or left for the user), and how it ended could not be put on
-                # record: not left at work for nobody. Nothing is merged a second time.
-                await self._fail(commission_id, "what came of it could not be put on record", said="run")
-                await self._wrap_up_in_tree(commission_id)
+            try:
+                row = await self._ledger.get_tree(tree_id) if tree_id else None
+                commission = await self._ledger.get(commission_id)
+                if row is not None and commission is not None and done is not None:
+                    await self._not_landed(row, commission, done, REASON_FAILED, detail="the host could not land it")
+                    return
+                if commission is None or commission.status != "working":
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - nor can that be put on record
+                logger.warning("that what commission %s changed is not landed cannot be put on record", commission_id, exc_info=True)
+                live = self._sessions.get(commission_id)
+                if live is not None and (not live.idle or self._more_to_say(live)):
+                    # More was said to it meanwhile, and it is at work on that: landed once that run is over.
+                    return
+            # Its changes are landed (or left for the user), and how it ended could not be put on
+            # record: not left at work for nobody. Nothing is merged a second time.
+            await self._fail(commission_id, "what came of it could not be put on record", said="run")
+            await self._wrap_up_in_tree(commission_id)
 
     async def _landing_end_written(self, commission_id: str) -> None:
         """Wait until no landing is writing how a commission ends this moment (``_nothing_more_said``)."""
@@ -2367,6 +2378,9 @@ class TreeWork:
             # the run that does that, and it is tried anew when that run is over.
             return await self._at_work_again(row)
         if result.status == "conflict" and row.rounds < settings.LANDING_CONFLICT_ROUNDS:
+            # On record before it is put into its files: should the host end in between, what is
+            # marked there is not taken for merged and written into its project's files.
+            row = await self._ledger.update_tree(row.id, conflicts=result.conflicts) or row
             try:
                 if result.detail not in _CONFLICT_NOT_READY:
                     # (Where markers or unresolved non-text conflicts remain, the worktree holds
@@ -3251,10 +3265,6 @@ class TreeWork:
                     # Where its project has all of it already, it goes on from there as well, should
                     # it stay for what is never carried over: a pull request would not have the rest.)
                     row = await self._merged_as_the_user_says(row, delivered=explicit_delivery)
-                elif instead and result.status == "conflict":
-                    # (On record before it is put into its files: should the host end in between, what
-                    # is marked there is not taken for merged and written into its project's files.)
-                    row = await self._ledger.update_tree(row.id, conflicts=result.conflicts) or row
                 return await self._landed_at_the_users_word(
                     tree_id, row, handle, result, was.state == "kept", explicit_delivery=explicit_delivery
                 )
@@ -3376,6 +3386,8 @@ class TreeWork:
                     await self._settle_after_decision(commission)
             return answer
         if result.status == "conflict":
+            # (On record before it is put into its files, as in ``_landed_or_not``.)
+            row = await self._ledger.update_tree(row.id, conflicts=result.conflicts) or row
             answer["conflicts"] = list(result.conflicts[: settings.TREE_FILES_LISTED])
             taker = await self._ledger.get_session(commission.session_id) if commission is not None else None
             if (

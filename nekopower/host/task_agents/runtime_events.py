@@ -72,6 +72,7 @@ from .types import (
     _SINCE,
     _DUE,
     _NEXT,
+    _NOT_ON_RECORD_REASON,
     _UNWRITABLE,
     _UNWRITTEN_MAX,
     _TURN_ROWS,
@@ -255,13 +256,18 @@ class RuntimeEventsMixin:
                 break
             self._let_go(session, oldest)
 
+    @staticmethod
+    def _is_come_by_for(session: _Session) -> bool:
+        """Whether somebody comes by for the end of a run of a session, and writes what waits of its journal ahead of that (``_stands_later``)."""
+        return session.held_end is not None and _DUE in session.held_end
+
     def _nobody_writes_what_waits(self, session: _Session) -> None:
-        """Let go of the rows of a session that is gone, but where somebody comes by for the end of its run, and writes them ahead of that (``_stands_later``)."""
-        if session.held_end is None or _DUE not in session.held_end:
+        """Let go of the rows of a session that is gone, but where somebody comes by."""
+        if not self._is_come_by_for(session):
             self._let_go_of_all(session)
 
     async def _without_what_waits(self, session: _Session) -> bool:
-        """Let go of the rows that wait, which could not be written right after something else was; returns whether what is left could.
+        """Let go of the rows that wait, which could not be written right after something else was, or are not tried again; returns whether what is left could.
 
         That is where its turns begin and end, with none of the words of
         that, and that something is missing. Where the ledger does not take
@@ -297,7 +303,11 @@ class RuntimeEventsMixin:
             # (Of an end, without the words it came with, which are what cannot be written.)
             bare = row.bare()
             rows[at] = bare if bare.payload != row.payload else _Unwritten(row.kind, {}, row.then)
-        elif row.is_gap or row.kind in _TURN_ROWS or any(rows[beside].is_gap for beside in (at - 1, at + 1) if 0 <= beside < len(rows)):
+            return
+        if session.reply_id:
+            # What is being said began before that, and what comes of it from here on is another entry to a page: not known.
+            session.reply_id = ""
+        if row.is_gap or row.kind in _TURN_ROWS or any(rows[beside].is_gap for beside in (at - 1, at + 1) if 0 <= beside < len(rows)):
             del rows[at]
         else:
             rows[at] = _Unwritten("notice", {"code": NOT_ON_RECORD, "level": "warn"})
@@ -647,18 +657,8 @@ class RuntimeEventsMixin:
             # For the board, and for what limits the work (``_work_so_far``). Put down before anything else
             # looks at it: it is nothing the run says, and no sign that it is at work or took what it was sent.
             # Each says how it stands in all: one that cannot be written is made up for by the next that comes.
-            told = {key: value for key, value in self._compact(event).items() if key != "seq" and value is not None}
-            # How full its context is is of the session, whichever commission it is at: among the rows of its own.
-            of = session.commission_id if kind == "work" else f"{SESSION_ROWS_PREFIX}{session.session_id}"
-            try:
-                # Tried again a few times: it is not told anew before it changes, and the session may be over with it.
-                await self._looked(
-                    lambda: self._ledger.append_event(of, str(kind), told), what=f"to put down what a runtime told of itself ({kind})",
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - what was told before stands; what comes next is acted on all the same
-                logger.warning("what a runtime told of commission %s (%s) could not be put down", session.commission_id, kind, exc_info=True)
+            # But the last: it is not told anew before it changes, and the session may be over with it.
+            await self._put_down_at_last(*self._told_of_itself(session, event))
             return
         if kind == "handed":
             # With the agent, though that says only later that it has it: from here on it is not to be had back.
@@ -1138,22 +1138,25 @@ class RuntimeEventsMixin:
             # (As the host shuts down, ``_settle_at_close`` writes it.)
             self._spawn(self._write_settled())
 
+    def _told_of_itself(self, session: _Session, event: dict[str, Any]) -> tuple[str, str, Callable[[], Awaitable[Any]]]:
+        """Return what puts down how a runtime says that a session stands (``context``, ``work``), and of what that is said."""
+        kind = str(event.get("type"))
+        told = {key: value for key, value in self._compact(event).items() if key != "seq" and value is not None}
+        # How full its context is is of the session, whichever commission it is at: among the rows of its own.
+        of = session.commission_id if kind == "work" else f"{SESSION_ROWS_PREFIX}{session.session_id}"
+        return of, kind, lambda: self._ledger.append_event(of, kind, told)
+
     async def _note_handed(self, session: _Session, numbers: Any) -> None:
         """Put on record which of the user's sentences a session has, or may have: none of them is to be had back from here on, whatever becomes of its turn."""
         given = [given_as(session, _number(number)) for number in (numbers if isinstance(numbers, list) else ())]
         seqs = [word.event_seq for each in given if each is not None for word in each.words if word.event_seq is not None]
         if not seqs:
             return
-        try:
-            # (Tried again a few times. Where it cannot be put down, its runtime gives none of it back all the same; and
-            # with a turn that fails it is put down with that, ``_transition``.)
-            await self._looked(
-                lambda: self._ledger.waits_no_more(session.commission_id, seqs), what="to put down what a task agent was handed",
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - the runtime gives none of it back all the same
-            logger.warning("noting what the agent of commission %s was handed failed", session.commission_id, exc_info=True)
+        # (Where it cannot be put down now, its runtime gives none of it back all the same; and before the user is given any
+        # of the commission's back it is, ``_take_back_unheard``.)
+        await self._put_down_at_last(
+            session.commission_id, ("handed", *seqs), lambda: self._ledger.waits_no_more(session.commission_id, seqs)
+        )
 
     def _mark_what_it_has(self, session: _Session, upto: int | None) -> None:
         """Note on a commission and its session that they hold what was read outside, where one of its texts up to a number brought that.
@@ -1362,7 +1365,17 @@ class RuntimeEventsMixin:
                     # say. A call that changes something after it hands the
                     # commission back anew.
                     session.hand_back, session.hand_back_left, session.findings = None, None, []
-                await self._reporter.question(moved.commission, question)
+                asks = moved.commission
+
+                async def told_later() -> None:
+                    stands = await self._ledger.get(commission_id)
+                    if stands is not None and stands.status == "waiting_user" and (stands.question() or {}).get("id") == question["id"]:
+                        await self._reporter.question(stands, question)
+
+                # (Asked once more, it would not be told: it waits by then.)
+                await self._put_down_at_last(
+                    commission_id, "question told", lambda: self._reporter.question(asks, question), later=told_later,
+                )
             return
         target = _REPORT_TO_STATUS.get(status)
         if target is None:
@@ -1827,9 +1840,12 @@ class RuntimeEventsMixin:
         reported, down = self._reported.pop(commission_id, None), False
         try:
             commission = await self._ledger.get(commission_id)
-            if commission is not None and commission.status == "working":
+            # (Or put down as waiting for its turn on the way to being stuck, ``_fail_once``, and no further: with
+            # nothing to start it, it would wait for good.)
+            waits = commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up
+            if commission is not None and (commission.status == "working" or commission.status == "queued" and not waits):
                 failed = await self._fail(
-                    commission_id, "what came of it could not be put on record", said="run",
+                    commission_id, _NOT_ON_RECORD_REASON, said="run", owe=False,
                     unless=lambda: self._more_to_say(session), of=session,
                 )
                 if not failed and self._more_to_say(session):
@@ -1929,6 +1945,9 @@ class RuntimeEventsMixin:
             self._graceful_wind_up.pop(commission_id, None)
             await self._run_over(commission_id)
             event[_RUN_OVER] = True
+        if reason == "closed" and not self._is_come_by_for(session) and not await self._write_left(session):
+            # Nobody writes what waits any more: where there is no room for all of it, what a page has to have.
+            await self._without_what_waits(session)
         if session.handing_back is not None:
             # A copy that handed its commission back (``_hand_back``): what
             # its run says as it stops decides nothing, and once it is
@@ -2023,6 +2042,9 @@ class RuntimeEventsMixin:
                     of=session,
                 )
             elif commission.status == "working":
+                if commission_id in self._tree_of:
+                    # Done once what it changed is landed: whoever does that writes nothing of its journal.
+                    await self._after_its_journal(session)
                 if self._run_over_in_tree(session, event):
                     # It said it is done, in a git worktree, and what it
                     # changed is being landed: that decides, and its session
@@ -2094,8 +2116,11 @@ class RuntimeEventsMixin:
                 if not ended and since():
                     await self._goes_on(session, event)
                     return
-        elif reason == "error" and _LOOKS in event and commission.status in ENDED_STATUSES:
-            # Down as failed since this was looked at first: only its session was still to be let go.
+        elif reason == "error" and _LOOKS in event and commission.status in ENDED_STATUSES and not (
+            commission.status in ("failed", "blocked") and _STUCK_ON not in event and self._stuck_on_account(session, event) is not None
+        ):
+            # Down as failed since this was looked at first: only its session was still to be let go. (Not one that
+            # failed or was stuck before that, where what it is stuck on now is not on record yet.)
             pass
         elif reason == "error":
             if _COUNTED not in event:
@@ -2140,7 +2165,7 @@ class RuntimeEventsMixin:
                     event[_COUNTED] = self._start_failed(commission.session_id, session.stops_seen)
                 ended = await self._fail(
                     commission_id, error or "the run failed", said=said, detail=error, free=session.free, start_noted=event[_COUNTED],
-                    stuck_on=self._stuck_on_account(session, event), since=since, of=session, once=event,
+                    stuck_on=self._stuck_on_account(session, event), since=since, of=session, once=event, owe=False,
                 )
             else:
                 # A run takes its prompt into the session's transcript before
@@ -2171,7 +2196,7 @@ class RuntimeEventsMixin:
                 error = str(event.get("error") or "")
                 ended = await self._fail(
                     commission_id, error or "the run failed", said="run", detail=error, free=session.free,
-                    stuck_on=self._stuck_on_account(session, event), at_work=True, since=since, of=session, once=event,
+                    stuck_on=self._stuck_on_account(session, event), at_work=True, since=since, of=session, once=event, owe=False,
                 )
             if not ended and since():
                 await self._goes_on(session, event)
@@ -2512,15 +2537,78 @@ class RuntimeEventsMixin:
             raise
 
     async def _fail(
-        self, commission_id: str, reason: str, *, said: str, detail: str = "", free: bool = False,
+        self, commission_id: str, reason: str, *, owe: bool = True, once: dict[str, Any] | None = None, **how: Any
+    ) -> bool:
+        """End a commission as failed for a reason of the host's own (``how``: see ``_fail_once``).
+
+        Where the ledger does not take that this moment, it is owed
+        (``_put_down_at_last``), and whoever calls goes on as if it were
+        written, and lets its place go: nothing else says once more that it
+        failed. Unless it goes on by then: said something to, it is taken up
+        again. Not with ``owe`` False, for the end of a run: that is raised,
+        and looked at again (``_stands_later``). Returns whether it is
+        written (``unless``, ``since``, ``of``: as for ``_end``). ``once``: where
+        it is noted what of this is not done again, for the end of a run that
+        is looked at more than once.
+        """
+        # (Before the ledger is read: everything may be stopped while that is awaited, and a
+        # start that failed before the stop is not noted after it. From whoever calls where
+        # it waited for something before this, with no place taken to tell by: ``submit``.)
+        if how.get("stops_seen") is None:
+            how["stops_seen"] = self._starts_forgotten
+        # What was done of it by a try that did not come through.
+        done: dict[str, Any] = {} if once is None else once
+        if not owe:
+            return await self._fail_once(commission_id, reason, done, **how)
+
+        async def failed() -> None:
+            try:
+                await self._fail_once(commission_id, reason, done, **how)
+            except _UNWRITABLE:
+                # Not with those words, nor with what it reported before that is on no record.
+                self._reported.pop(commission_id, None)
+                await self._fail_once(commission_id, _NOT_ON_RECORD_REASON, done, said="run")
+
+        return await self._put_down_at_last(
+            commission_id, "failed", lambda: self._fail_once(commission_id, reason, done, **how),
+            later=self._unless_it_goes_on(commission_id, failed),
+        )
+
+    def _unless_it_goes_on(self, commission_id: str, write: Callable[[], Awaitable[Any]]) -> Callable[[], Awaitable[None]]:
+        """Return what writes later that a commission failed (``_put_down_at_last``), unless it goes on by then.
+
+        Said something to meanwhile, it is taken up again, and is not put
+        down as failed under that. One that is on record as waiting for its
+        turn, with nothing to start it, is not: it is taken up again once
+        that it failed is written, as where it is said after that.
+        """
+        was, before = self._sessions.get(commission_id), set(self._untold.of(commission_id))
+        had = texts_of(was) if was is not None else frozenset()
+
+        def goes_on() -> bool:
+            live = self._sessions.get(commission_id)
+            if live is not None and (live is not was or sent_since(live, had)):
+                return True
+            return commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up
+
+        async def later() -> None:
+            stands = None if goes_on() else await self._ledger.get(commission_id)
+            if stands is None or stands.status in ENDED_STATUSES or goes_on():
+                return
+            await write()
+            said = next((word for word in self._untold.of(commission_id) if word.by_the_user and word not in before), None)
+            if said is not None and not self._closed:
+                self._spawn(self._pass_on(said, None, True))
+
+        return later
+
+    async def _fail_once(
+        self, commission_id: str, reason: str, done: dict[str, Any], *, said: str, detail: str = "", free: bool = False,
         start_noted: bool | None = None, stops_seen: int | None = None, stuck_on: RuntimeUnavailable | None = None,
         at_work: bool = False, unless: Callable[[], bool] | None = None, since: Callable[[], bool] | None = None,
-        of: _Session | None = None, once: dict[str, Any] | None = None,
+        of: _Session | None = None,
     ) -> bool:
-        """End a commission as failed for a reason of the host's own. Returns whether that was written (``unless``, ``since``, ``of``: as for ``_end``).
-
-        ``once``: where it is noted what of this is not done again, for the
-        end of a run that is looked at more than once.
+        """One try of ``_fail``. ``done``: what an earlier one of the same did, which is not done twice.
 
         As stuck, not failed, with ``stuck_on``: the runtime it was asked to
         run in by name cannot take it, or the account it works with there
@@ -2561,18 +2649,15 @@ class RuntimeEventsMixin:
         from config.prompts import prompts_nekopower_brain as texts
         from nekopower.runtime.model import model_failure_kind
 
-        # (Before the ledger is read: everything may be stopped while that is awaited, and a
-        # start that failed before the stop is not noted after it. From whoever calls where
-        # it waited for something before this, with no place taken to tell by: ``submit``.)
-        if stops_seen is None:
-            stops_seen = self._starts_forgotten
         commission = await self._ledger.get(commission_id)
         again = False
         if said == "start" and commission is not None and commission.session_id:
             if start_noted is None:
+                start_noted = done.get("start_noted")
+            if start_noted is None:
                 # (Not noted by whoever calls: ``_start`` notes it before it awaits anything.)
                 live = self._sessions.get(commission_id)
-                start_noted = self._start_failed(
+                start_noted = done["start_noted"] = self._start_failed(
                     commission.session_id, live.stops_seen if live is not None else stops_seen
                 )
             # Filed for a note, and its session never took the message that brings the note:
@@ -2623,13 +2708,14 @@ class RuntimeEventsMixin:
                         }
                     )
                 ui_notice = {"parts": parts}
-        if stuck_on is not None and _STUCK_ON not in (once or {}):
+        if stuck_on is not None and _STUCK_ON not in done:
+            if of is not None:
+                # (Before anything is changed: it stands as it did, where that cannot be written.)
+                await self._after_its_journal(of)
             if commission is not None and commission.status in ("failed", "blocked"):
                 # Taken up again after it failed of something else, or was stuck before: what it is
                 # stuck on now is on record and told, which a commission that is over goes back for.
                 await self._ledger.transition(commission_id, "queued", reason="taken up again")
-            if of is not None:
-                await self._after_its_journal(of)
             # Before its status: whoever reads that it is stuck finds on what.
             await self._ledger.append_event(
                 commission_id,
@@ -2639,8 +2725,7 @@ class RuntimeEventsMixin:
                     **await self._said_of_account(stuck_on), **({"at_work": True} if at_work else {}),
                 },
             )
-            if once is not None:
-                once[_STUCK_ON] = True
+            done[_STUCK_ON] = True
         return await self._end(
             commission_id,
             "failed" if stuck_on is None else "blocked",

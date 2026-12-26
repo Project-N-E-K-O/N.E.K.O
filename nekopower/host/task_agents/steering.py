@@ -195,7 +195,8 @@ class SteeringMixin:
         return await asyncio.shield(taking)
 
     async def _take_back_unheard(self, commission_id: str, seq: int) -> bool:
-        if seq not in await self._ledger.unheard(commission_id):
+        # What its task agent was handed is on record before it is looked at what that did not hear yet.
+        if not await self._write_rows_owed(commission_id) or seq not in await self._ledger.unheard(commission_id):
             return False
         word = next((word for word in self._untold.of(commission_id) if word.kind == "said" and word.event_seq == seq), None)
         session = self._sessions.get(commission_id)

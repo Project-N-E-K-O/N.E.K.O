@@ -70,6 +70,7 @@ from .types import (
     _NEXT,
     _CAUGHT_UP_SECONDS,
     _SHUT_DOWN_REASON,
+    _OwedRow,
     ModelConfigProvider,
     RuntimeFactory,
     UsageMeter,
@@ -383,6 +384,9 @@ class TaskAgentManager(
         # looked up when they ended (``_return_untaken``), and when that
         # was: looked up again, for what they were handed by then.
         self._ended_unlooked: dict[str, float] = {}
+        # What else the ledger did not take and nobody comes back to, by the commission (or whatever its row is of) and
+        # what is said of it (``_put_down_at_last``): of each the last. Written by the same task that tries again.
+        self._rows_owed: dict[tuple[str, Any], _OwedRow] = {}
         # The last count against the quota was refused. Cleared by the next
         # one that is not, which has what waits for the quota tried again.
         self._quota_out = False
@@ -2160,6 +2164,11 @@ class TaskAgentManager(
                         given.took.extend(wakes)
             elif event.get("type") == "tool_end":
                 self._finish_control_event(session, event)
+            elif event.get("type") == "usage":
+                # Its last requests count against what the user allowed as any do (``_settle_usage``).
+                self._owe(*self._used(session.session_id, session.commission_id, event))
+            elif event.get("type") in ("work", "context"):
+                self._owe_row(*self._told_of_itself(session, event))
             elif event.get("type") == "ended":
                 reached = _reached(event)
                 if reached is not None:
@@ -2195,7 +2204,7 @@ class TaskAgentManager(
             # waits for, and what it holds would be seen by nobody.
             returning.cancel()
             await asyncio.wait({returning}, timeout=max(0.0, limit - loop.time()))
-        if self._turns_owed or self._unconfirmed or self._settles or self._refusals:
+        if self._turns_owed or self._unconfirmed or self._settles or self._refusals or self._rows_owed:
             # Tried once more, a bounded while, with the ledger still open:
             # the notes were taken and are not handed over anew, so what
             # is not written now is told to nobody (a sender that still
