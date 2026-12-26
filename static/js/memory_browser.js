@@ -5259,11 +5259,13 @@
         // 只在等长的分段副本里区分直引号的开合，跳过英文单词内的撇号。显示仍按原文切片。
         let doubleOpen = false;
         let singleOpen = false;
-        const boundaries = text.replace(/"|(?<![a-zA-Z])'|'(?![a-zA-Z])/g, quote => {
+        const boundaries = text.replace(/"|(?<![a-zA-Z])'|'(?![a-zA-Z])/g, (quote, offset) => {
             if (quote === '"') {
                 doubleOpen = !doubleOpen;
                 return doubleOpen ? '“' : '”';
             }
+            // 没有待闭合的单引号时，James' 这类词尾撇号不开始引文；'James' 仍能正常闭合。
+            if (!singleOpen && /[sS]/.test(text.charAt(offset - 1))) return quote;
             singleOpen = !singleOpen;
             return singleOpen ? '‘' : '’';
         });

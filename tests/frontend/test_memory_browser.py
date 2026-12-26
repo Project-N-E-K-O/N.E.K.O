@@ -11490,6 +11490,7 @@ def test_recent_memo_keeps_closing_punctuation(mock_page: Page, running_server: 
     lead = "我们约好周末一起去看电影" * 4
     sentences = [lead + end for end in ("。”", "！」", "？）", "？)")]
     sentences.extend([lead + "。", '"' + lead + '。"', "'Let's go！" + lead + "！'", "她笑着说。" + lead + "。"])
+    sentences.extend(["James' 的建议。'" + lead + "。'", "尾段提到 'James'。" + lead + "。", "'" + lead + "。'"])
     sentences.extend(["真的吗！？" + "”" * 40000, "尾段"])
     rows = [{"type": "system", "data": {"content": "先前对话的备忘录: " + "".join(sentences)}}]
     _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
