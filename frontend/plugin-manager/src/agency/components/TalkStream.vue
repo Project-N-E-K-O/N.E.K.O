@@ -289,23 +289,29 @@ watch([() => latest.value?.id ?? '', () => {
 /** For how long a place that was gone to is kept in sight while what is around it is still being drawn. */
 const FINDING_MS = 500
 let glow: Animation | null = null
+/** Where it is by now: what waited as it was found went into a turn of its own as that began. */
+function whereIs({ turn, entry }: Wanted) {
+  const named = turns.value.findIndex((each) => each.id === turn)
+  return named >= 0 ? named : turns.value.findIndex((each) => each.entries.value.some((other) => other.id === entry))
+}
 /**
  * To something that was said or done, wherever it is: its turn is drawn, the process it is in opens, and it stands a third of the
  * way down. `place` is what `store.wanted` holds, until the user is there: after every wait it is asked whether it still is that.
  * They may have asked for another place, or for the same once more, or have gone somewhere themselves (`letGo`).
  */
 async function show(place: Wanted) {
-  const { turn, entry } = place
+  const { entry } = place
   const el = scroller.value
   // (Nor does one go on, or say that they are there, whose screen gave way to another.)
   const still = () => store.wanted === place && Boolean(el) && scroller.value === el
   const done = () => { if (still()) store.wanted = null }
   glow?.cancel()
-  if (!turns.value.some((each) => each.id === turn)) return done()
+  const turn = turns.value[whereIs(place)]
+  if (!turn) return done()
   follow.value = false
-  await props.journal.ensure(turn)
+  await props.journal.ensure(turn.id)
   if (!el || !still()) return
-  const index = turns.value.findIndex((each) => each.id === turn)
+  const index = whereIs(place)
   const held = turns.value[index]
   if (!held) return done()
   const within = held.view.value.pieces.find((piece) => piece.kind === 'process' && piece.steps.some((step) => step.id === entry))
@@ -333,7 +339,7 @@ async function show(place: Wanted) {
 async function again(turn: string) {
   await props.journal.ensure(turn)
   const place = store.wanted
-  if (place?.session === props.journal.session && place.turn === turn) void show(place)
+  if (place?.session === props.journal.session && turns.value[whereIs(place)]?.id === turn) void show(place)
 }
 defineExpose({ toLatest, show })
 </script>

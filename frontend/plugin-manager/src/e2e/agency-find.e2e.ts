@@ -106,12 +106,14 @@ test.describe('what they do before they are there counts, and not where they ask
   const entryOf = (session: string, type: string, commission?: string) =>
     mock.state.journals.get(session)!.find((each) => each.type === type && (!commission || each.commission === commission))!
   /** These places are what is found, whatever is looked for. */
-  async function finds(page: Page, ...entries: ReturnType<typeof entryOf>[]) {
+  async function finds(page: Page, ...entries: ReturnType<typeof entryOf>[]) { await findsAs(page, entries) }
+  /** `waited`: as it was found it had no turn yet. */
+  async function findsAs(page: Page, entries: ReturnType<typeof entryOf>[], waited = false) {
     const found = entries.map((entry, at) => {
       const session = [...mock.state.journals].find(([, list]) => list.includes(entry))![0]
       const { name, preset, avatar, runtime, project, archived } = rowOf(session)
       return { session, total: 1, theirs: null, who: { id: session, name, preset, avatar, runtime, project, archived, outside: false },
-        places: [{ commission: entry.commission, entry: entry.id, turn: entry.turn, cursor: entry.cursor, at: 9 - at, what: 'brief', from: 'user', pieces: [{ text: `place ${at}`, found: true }] }] }
+        places: [{ commission: entry.commission, entry: entry.id, turn: waited ? null : entry.turn, cursor: entry.cursor, at: 9 - at, what: 'brief', from: 'user', pieces: [{ text: `place ${at}`, found: true }] }] }
     })
     // (Of one session there is one: the places of it are together.)
     const together = found.filter((each, at) => found.findIndex((other) => other.session === each.session) === at)
@@ -202,6 +204,14 @@ test.describe('what they do before they are there counts, and not where they ask
     await place(page, 1).click()
     await page.waitForTimeout(100)
     expect(await lit()).toEqual(['第 62 件事'])
+  })
+
+  test('what waited as it was found is gone to in the turn it is in by now', async ({ page }) => {
+    await open(page)
+    await findsAs(page, [entryOf('s-xiaodi', 'brief', 'c-l191')], true)
+    await expect(said(page, '第 192 件事')).not.toBeInViewport()
+    await place(page, 0).click()
+    await expect(said(page, '第 192 件事')).toBeInViewport()
   })
 
   test('they went on typing', async ({ page }) => {
