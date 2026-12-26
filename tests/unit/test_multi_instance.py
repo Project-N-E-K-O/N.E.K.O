@@ -366,6 +366,7 @@ def test_ps_start_token_keeps_lstart_and_drops_state(monkeypatch):
     second = mi._ps_start_token(424242)
     assert first == second == "Wed Dec 23 10:00:00 2026"
     assert calls[0][1]["env"]["LC_ALL"] == "C"
+    assert calls[0][1]["env"]["TZ"] == "UTC"
 
     monkeypatch.setattr(
         mi.subprocess, "run",
@@ -516,6 +517,40 @@ def test_init_default_source_follows_storage_policy(tmp_path, monkeypatch, capsy
     assert str(moved.resolve()) in capsys.readouterr().out
 
 
+def test_init_copies_subscriptions_from_anchor_after_storage_move(tmp_path, monkeypatch):
+    anchor = tmp_path / "default-data"
+    moved = _make_source(tmp_path / "moved-data")
+    (anchor / "state").mkdir(parents=True)
+    (anchor / "state" / "storage_policy.json").write_text(json.dumps({
+        "first_run_completed": True, "selected_root": str(moved),
+    }), encoding="utf-8")
+    anchor_subscriptions = {
+        "version": 1,
+        "plans": {"anchor-plan": {
+            "enabled": True, "tiers": {"text": "anchor-model"},
+            "api_key": "anchor-secret",
+        }},
+    }
+    (anchor / "state" / "subscriptions.json").write_text(
+        json.dumps(anchor_subscriptions), encoding="utf-8")
+    # A file at selected_root/state is a decoy: subscriptions follow the anchor.
+    (moved / "state").mkdir()
+    (moved / "state" / "subscriptions.json").write_text(json.dumps({
+        "version": 1, "plans": {"selected-plan": {"enabled": True, "tiers": {}}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(mi, "default_data_root", lambda: anchor)
+    monkeypatch.setattr(mi, "default_electron_config", lambda: None)
+
+    root = tmp_path / "instances"
+    assert mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
+                    "--port-base", "49611"]) == 0
+    profile = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert Path(profile["source_data_root"]) == moved.resolve()
+    target = Path(profile["data_root"]) / "state" / "subscriptions.json"
+    assert _read_json(target) == anchor_subscriptions
+    assert _read_json(target)["plans"].keys() == {"anchor-plan"}
+
+
 def test_init_refuses_unregistered_directory(tmp_path):
     source = _make_source(tmp_path / "source-data")
     root = tmp_path / "instances"
@@ -652,6 +687,91 @@ def test_launch_resolves_relative_shell_path(tmp_path, monkeypatch, capsys):
                   "--shell", "shell.exe"])
     assert rc == 1
     assert "unknown profile" in capsys.readouterr().err
+
+
+def test_launch_shell_gets_isolated_profile_env_without_shutdown_token(
+    tmp_path, monkeypatch,
+):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    shell = tmp_path / "shell.exe"
+    shell.write_bytes(b"")
+    for key, value in {
+        "NEKO_RUNTIME_SHUTDOWN_TOKEN": "caller-shutdown-secret",
+        "NEKO_INSTANCE_ID": "caller-instance",
+        "NEKO_BEHIND_PROXY": "1",
+        "NEKO_OWNER_PID": "123",
+        "NEKO_OWNER_START_TOKEN": "stale-owner-token",
+        "NEKO_STORAGE_CLOUDSAVE_ROOT": "/tmp/stale-cloud",
+        "NEKO_CLOUDSAVE_DISABLED": "0",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    actual = mi.ports_for_base(49611)
+    captured = {}
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    def fake_popen(cmd, **kwargs):
+        assert "_owner" in cmd
+        captured["owner_kwargs"] = kwargs
+        pid = os.getpid()
+        token = mi._proc_start_token(pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "owner_pid": pid, "owner_token": token,
+        }))
+        return FakeProc(pid)
+
+    def fake_wait(profile, instance_id, timeout, watch_pid=None):
+        return {"state": "ready"}, dict(actual)
+
+    def fake_spawn(root_, name_, instance_id_, shell_path_, shell_env):
+        captured["env"] = shell_env
+        return FakeProc(os.getpid())
+
+    monkeypatch.setattr(mi.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mi, "wait_for_launch_ready", fake_wait)
+    monkeypatch.setattr(mi, "_spawn_shell_for_generation", fake_spawn)
+    assert mi.main([
+        "--root", str(root), "launch", "beta", "--shell", str(shell),
+        "--social-base", "http://127.0.0.1:48990",
+        "--livekit-dev-url", "ws://127.0.0.1:7880",
+    ]) == 0
+    env = captured["env"]
+    profile = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert profile["ports"] == actual
+    assert env["NEKO_USER_DATA_DIR"] == profile["user_data_dir"]
+    assert env["NEKO_RUNTIME_STATE_DIR"] == profile["runtime_dir"]
+    assert env["NEKO_STORAGE_ANCHOR_ROOT"] == profile["data_root"]
+    assert Path(env["NEKO_STORAGE_SELECTED_ROOT"]).resolve() == Path(profile["data_root"]).resolve()
+    assert {key: env[f"NEKO_{key}"] for key in profile["ports"]} == {
+        key: str(value) for key, value in profile["ports"].items()
+    }
+    assert env["NEKO_SOCIAL_BASE_URL"] == "http://127.0.0.1:48990"
+    assert env["NEKO_VISIT_DEV_LIVEKIT_URL"] == "ws://127.0.0.1:7880"
+    assert env["NEKO_CLOUDSAVE_DISABLED"] == "1"
+    assert env["NEKO_DO_NOT_TRACK"] == "1"
+    assert env["NEKO_OWNER_RELAUNCH"] == "1"
+    assert "NEKO_RUNTIME_SHUTDOWN_TOKEN" not in env
+    assert "NEKO_INSTANCE_ID" not in env
+    assert "NEKO_BEHIND_PROXY" not in env
+    assert "NEKO_OWNER_PID" not in env
+    assert "NEKO_OWNER_START_TOKEN" not in env
+    assert "NEKO_STORAGE_CLOUDSAVE_ROOT" not in env
+    owner_kwargs = captured["owner_kwargs"]
+    if sys.platform == "win32":
+        assert owner_kwargs["creationflags"] == (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        assert owner_kwargs["start_new_session"] is True
 
 
 def test_shutdown_requests_runtime_endpoint_and_kills_shell(tmp_path):

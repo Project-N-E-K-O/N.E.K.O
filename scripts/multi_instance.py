@@ -50,7 +50,8 @@ Typical use::
 
 See ``scripts/multi_instance.md`` for the local-visit walkthrough and design
 notes. The manifest lives in ``<root>/profiles.json``; nothing here touches
-the default N.E.K.O data root except reading config from it on ``init``.
+the default N.E.K.O data root except reading config and the anchor's
+``state/subscriptions.json`` from it on ``init``.
 """
 
 from __future__ import annotations
@@ -777,7 +778,7 @@ def _ps_start_token(pid: int) -> str | None:
         res = subprocess.run(
             ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
             capture_output=True, text=True, timeout=5,
-            env={**os.environ, "LC_ALL": "C"},
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
         )
     except Exception:
         return None
@@ -1450,7 +1451,7 @@ def _copy_private_file(src: Path, dst: Path) -> None:
 
 def _stage_profile_dir(
     root: Path, name: str, source: Path, chars: dict[str, Any], uid: str | None,
-    args: argparse.Namespace, *, build_id: str,
+    args: argparse.Namespace, *, build_id: str, subscription_source: Path,
 ) -> Path:
     """Build the new profile tree in a staging directory, outside the lock."""
     staging = root / f".{name}.staging-{os.getpid()}-{build_id}"
@@ -1476,6 +1477,14 @@ def _stage_profile_dir(
             if src.is_file() and config_name != "characters.json":
                 _copy_private_file(src, data_root / "config" / config_name)
         write_json(data_root / "config" / "characters.json", chars)
+
+        # Subscription plans/tiers/API keys live in the *anchor's* local state.
+        # When storage was relocated the anchor is still the default data root,
+        # while the config files come from selected_root; copy the two from
+        # their respective roots instead of assuming they share one.
+        subscriptions = subscription_source / "state" / "subscriptions.json"
+        if subscriptions.is_file():
+            _copy_private_file(subscriptions, data_root / "state" / "subscriptions.json")
 
         if args.copy_assets:
             for asset_name in ASSET_DIRS:
@@ -1528,7 +1537,14 @@ def cmd_init(args: argparse.Namespace) -> int:
         raise SystemExit(f"profile {args.name!r} already exists (use --force to rebuild)")
 
     prof_dir = root / args.name
-    source = Path(args.from_data).expanduser().resolve() if args.from_data else default_source_data_root()
+    if args.from_data:
+        source = Path(args.from_data).expanduser().resolve()
+        subscription_source = source
+    else:
+        source = default_source_data_root()
+        # subscriptions.json belongs to the anchor, not the relocated
+        # selected_root that holds config/ when storage was moved.
+        subscription_source = default_data_root()
 
     # Validate everything that can be checked without touching the profile
     # first; a bad role/source/port must not stop a running instance.
@@ -1591,7 +1607,10 @@ def cmd_init(args: argparse.Namespace) -> int:
     template = _load_electron_template(args.electron_config)
     root.mkdir(parents=True, exist_ok=True)
     build_id = uuid.uuid4().hex
-    staging = _stage_profile_dir(root, args.name, source, chars, uid, args, build_id=build_id)
+    staging = _stage_profile_dir(
+        root, args.name, source, chars, uid, args, build_id=build_id,
+        subscription_source=subscription_source,
+    )
     backup: Path | None = None
     journal_path = _rebuild_journal_path(root, args.name)
     try:
@@ -1791,8 +1810,12 @@ def _profile_env(
     env.pop("NEKO_OWNER_START_TOKEN", None)
     if instance_id:
         env["NEKO_INSTANCE_ID"] = instance_id
+    else:
+        env.pop("NEKO_INSTANCE_ID", None)
     if shutdown_token:
         env["NEKO_RUNTIME_SHUTDOWN_TOKEN"] = shutdown_token
+    else:
+        env.pop("NEKO_RUNTIME_SHUTDOWN_TOKEN", None)
     if allow_cloudsave:
         env.pop("NEKO_CLOUDSAVE_DISABLED", None)
     else:
@@ -2270,9 +2293,14 @@ def cmd_launch(args: argparse.Namespace) -> int:
             "stdout": out, "stderr": err, "stdin": subprocess.DEVNULL,
         }
         if sys.platform == "win32":
+            # CREATE_NO_WINDOW (not DETACHED_PROCESS): the owner itself gets no
+            # console either way, but with DETACHED_PROCESS its console child
+            # (launcher.py) is launched with no console available and Windows
+            # allocates it a new visible console window.  A hidden console is
+            # inherited by every descendant instead.
             kwargs["creationflags"] = (
                 getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                | getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
             )
         else:
             kwargs["start_new_session"] = True
@@ -2356,9 +2384,15 @@ def cmd_launch(args: argparse.Namespace) -> int:
         print(f"{name}: backend ready (role={profile['role']}, main={main_port})")
         url = f"http://127.0.0.1:{main_port}/"
         if args.shell and shell_path is not None:
-            shell_env = os.environ.copy()
-            shell_env["NEKO_USER_DATA_DIR"] = profile["user_data_dir"]
-            shell_env.pop("NEKO_BEHIND_PROXY", None)
+            # The shell must see exactly the same isolated profile as the
+            # backend (ports, storage, runtime, userdata, visit endpoints,
+            # cloud save/tracking switches), but never the shutdown token.
+            shell_env = _profile_env(
+                profile,
+                social_base=args.social_base or None,
+                livekit_dev_url=args.livekit_dev_url or None,
+                allow_cloudsave=args.allow_cloudsave,
+            )
             try:
                 sproc = _spawn_shell_for_generation(
                     root, name, instance_id, shell_path, shell_env,
