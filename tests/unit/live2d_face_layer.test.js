@@ -1,0 +1,129 @@
+'use strict';
+
+// Face layer (static/live2d/face): sentence timing, text understanding and the
+// generic model adapter. Rendering-dependent parts (calibration, the engine's
+// per-frame writes) need a real Live2D model and are not covered here.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const FACE_DIR = path.join(__dirname, '..', '..', 'static', 'live2d', 'face');
+const bridge = require(path.join(FACE_DIR, 'neko-face-bridge.js'));
+const adapter = require(path.join(FACE_DIR, 'neko-face-adapter.js'));
+require(path.join(FACE_DIR, 'neko-face.js'));
+const NekoFace = globalThis.NekoFace;
+
+test('splitSentences keeps the unfinished tail for the next chunk', () => {
+    const r = bridge.splitSentences('今天下雨了。本来想出去走走的……可是');
+    assert.deepEqual(r.done, ['今天下雨了。', '本来想出去走走的……']);
+    assert.equal(r.rest, '可是');
+});
+
+test('splitSentences drops punctuation-only pieces and keeps closing quotes', () => {
+    const r = bridge.splitSentences('……。“真的吗？”好！');
+    assert.deepEqual(r.done, ['“真的吗？”', '好！']);
+    assert.equal(r.rest, '');
+});
+
+test('Timeline moves to the next sentence on the pause between TTS segments', () => {
+    const tl = new bridge.Timeline();
+    tl.push('今天天气很好。');
+    tl.push('我们出去玩吧。');
+    tl.start(100);
+    assert.equal(tl.line.sentences.length, 1);
+    let t = 100;
+    for (let i = 0; i < 60; i++) { t += 1 / 60; tl.step(t, 1 / 60, true); }        // 1 s voiced
+    assert.equal(tl.line.sentences.length, 1, 'no switch while still talking');
+    for (let i = 0; i < 18; i++) { t += 1 / 60; tl.step(t, 1 / 60, false); }       // 0.3 s pause
+    assert.equal(tl.line.sentences.length, 2);
+    const [a, b] = tl.line.sentences;
+    assert.ok(b.start > 1.2 && b.start < 1.3, `second sentence starts in the pause (${b.start})`);
+    assert.ok(a.end <= b.start + 1e-9);
+});
+
+test('Timeline does not switch on a short breath early in a sentence', () => {
+    const tl = new bridge.Timeline();
+    tl.push('这是一个比较长的句子，中间会换一口气，然后继续说完它。');
+    tl.push('下一句。');
+    tl.start(0);
+    let t = 0;
+    for (let i = 0; i < 30; i++) { t += 1 / 60; tl.step(t, 1 / 60, true); }
+    for (let i = 0; i < 18; i++) { t += 1 / 60; tl.step(t, 1 / 60, false); }
+    assert.equal(tl.line.sentences.length, 1);
+});
+
+test('Timeline learns the speaking rate from finished sentences', () => {
+    const tl = new bridge.Timeline();
+    tl.push('一二三四五六七八九十。');
+    tl.push('一二三四五六七八九十。');
+    tl.start(0);
+    const before = tl.rate;
+    tl.next(1.0);                                     // ten characters in one second
+    assert.ok(tl.rate > before, `rate ${tl.rate} should rise above ${before}`);
+});
+
+test('engine reads sadness and surprise from plain text', () => {
+    const sad = NekoFace.analyze({ text: '唉，今天下雨了，有点难过。', start: 0, end: 2 }, null).dims;
+    assert.ok(sad.sad > sad.joy, JSON.stringify(sad));
+    const wow = NekoFace.analyze({ text: '哇！真的吗？', start: 0, end: 1 }, null).dims;
+    assert.ok(wow.surprise > 0.3, JSON.stringify(wow));
+});
+
+test('engine does not read "哭了我可不管" as sadness', () => {
+    const d = NekoFace.analyze({ text: '你再熬夜，哭了我可不管哦。', start: 0, end: 2 }, null).dims;
+    assert.ok(d.sad < 0.3, JSON.stringify(d));
+});
+
+function fakeSource() {
+    return {
+        n: 8,
+        params: [
+            { id: 'ParamEyeLOpen', name: '左眼 开闭' },
+            { id: 'ParamMouthOpenY', name: '口 开闭' },
+            { id: 'Param12', name: '猫耳 左' },
+            { id: 'Param13', name: '尾巴 1' },
+            { id: 'Param20', name: '泪' },
+            { id: 'Param21', name: '衣服切换' },
+            { id: 'Param22', name: '马尾 摇' },
+            { id: 'Param23', name: '水印' },
+        ],
+        physics: [
+            { name: '猫耳 左', in: ['ParamAngleX'], out: ['Param12'] },
+            { name: '尾巴摇摆', in: ['ParamBodyAngleX'], out: ['Param13'] },
+            { name: '马尾', in: ['ParamAngleX'], out: ['Param22'] },
+        ],
+        expressions: [
+            { name: 'sad_cry', params: [['Param20', 1, 'Add']] },
+            { name: 'exp_07', params: [['ParamEyeLOpen', -0.6, 'Add'], ['ParamMouthOpenY', 0.5, 'Add']] },
+            { name: '常驻_衣服', params: [['Param21', 1, 'Overwrite']] },
+        ],
+    };
+}
+
+test('adapter recognises ears, tail and tears by display name, not by id', () => {
+    const prof = adapter.analyzeStatic(fakeSource());
+    assert.ok(prof.ears.some(e => e.id === 'Param12'), JSON.stringify(prof.ears));
+    const tailIds = prof.tails.flatMap(t => t.segs.map(s => s.id));
+    assert.ok(tailIds.includes('Param13'), JSON.stringify(prof.tails));
+    assert.ok(!tailIds.includes('Param22'), 'a ponytail is not a tail');
+    assert.ok(prof.sym.tear || prof.sym.tearful, JSON.stringify(Object.keys(prof.sym)));
+});
+
+test('adapter never drives costume / watermark / resident-expression params', () => {
+    const prof = adapter.analyzeStatic(fakeSource());
+    for (const name of ['衣服切换', '水印']) {
+        assert.ok(prof.blocked.includes(name), `${name} should be blocked: ${JSON.stringify(prof.blocked)}`);
+    }
+    const driven = [...Object.values(prof.sym).map(s => s.id), ...Object.values(prof.ids).flat()];
+    assert.ok(!driven.includes('Param21') && !driven.includes('Param23'));
+});
+
+test('adapter labels expressions by prefix and skips resident ones', () => {
+    const src = fakeSource();
+    const prof = adapter.analyzeStatic(src);
+    const exps = adapter.classifyExps(src, prof);
+    const byName = Object.fromEntries(exps.map(x => [x.name, x]));
+    assert.equal(byName.sad_cry.label.emo, 'sad');
+    assert.equal(byName['常驻_衣服'], undefined);
+});

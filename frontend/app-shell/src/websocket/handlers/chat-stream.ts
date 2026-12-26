@@ -22,6 +22,20 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                 return;
             }
             var isNewMessage = response.isNewMessage || false;
+            // 表情层（static/live2d/face）按句理解要读的文字；只派发，不改原有流程
+            if (typeof response.text === 'string' && response.text) {
+                try {
+                    window.dispatchEvent(new CustomEvent('neko-assistant-text-delta', {
+                        detail: {
+                            text: response.text,
+                            turnId: response.turn_id || null,
+                            isNewMessage: isNewMessage,
+                            ttsEnabled: response.tts_enabled !== false,
+                            uiEnabled: response.ui_enabled !== false
+                        }
+                    }));
+                } catch (_) { }
+            }
             var hasStreamRoutingMeta = typeof response.ui_enabled === 'boolean'
                 || typeof response.tts_enabled === 'boolean'
                 || typeof response.tts_cutover === 'boolean'

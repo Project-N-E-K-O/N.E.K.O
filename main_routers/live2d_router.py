@@ -2482,3 +2482,83 @@ def get_user_models():
 
 
 router.include_router(upload_router)
+
+
+# ---------------------------------------------------------------------------
+# Expression labelling for the face layer (static/live2d/face/neko-face-adapter.js).
+# Expression files whose names say nothing ("exp_03", "F07") are rendered on the
+# client and sent here once per model; the configured image-capable model says
+# which emotion each one shows. The client caches the result per model.
+
+_EXPRESSION_LABEL_SYSTEM = (
+    "你在给 Live2D 二次元角色的「表情文件」打标签。第 1 张图是这个角色的默认脸（参照），后面每张是同一个角色套上某个表情文件后的样子。"
+    "只比较和参照图的不同（眼睛、眉毛、嘴、脸颊、脸上的符号如泪滴 / 爱心 / 星星 / 汗 / 黑线、手势、道具）。"
+    "对每张表情图给出：emotion（只能从 joy, amuse, affection, shy, sad, anger, sulk, surprise, fear, worry, doubt, weary, excite, sleepy, tease, dizzy, neutral, gesture, costume 里选一个；"
+    "只是换衣服 / 发型 / 颜色 / 道具摆设、脸没变化的选 costume；只是手势动作的选 gesture）、intensity（0~1，表情多强烈）、what（10 个字以内说你看到的变化）。"
+    "只输出 JSON：{\"图片标签\": {\"emotion\": ..., \"intensity\": ..., \"what\": ...}, ...}，不要别的文字。"
+)
+_EXPRESSION_LABEL_MAX_IMAGE = 2_800_000
+_EXPRESSION_LABEL_PREFIXES = ("data:image/jpeg;base64,", "data:image/png;base64,")
+
+
+def _expression_label_content(images) -> list[dict]:
+    """Validate the request and build the multimodal user message (raises ValueError)."""
+    if not isinstance(images, list) or not 2 <= len(images) <= 4:
+        raise ValueError("images must hold 2-4 items")
+    content: list[dict] = [{"type": "text", "text": "按说明给后面每张表情图打标签。"}]
+    for i, item in enumerate(images, 1):
+        if not isinstance(item, dict):
+            raise ValueError("bad image item")
+        url = str(item.get("data_url") or "")
+        if not url.startswith(_EXPRESSION_LABEL_PREFIXES) or len(url) > _EXPRESSION_LABEL_MAX_IMAGE:
+            raise ValueError("bad image data")
+        content.append({"type": "text", "text": f"图 {i}：{str(item.get('label') or '')[:64]}"})
+        content.append({"type": "image_url", "image_url": {"url": url}})
+    return content
+
+
+@router.post("/label_expressions")
+async def label_expressions(request: Request):
+    rejected = _validate_local_mutation_request(request, require_csrf=False, error_defaults={"ok": False})
+    if rejected is not None:
+        return rejected
+    try:
+        body = await request.json()
+        content = _expression_label_content((body or {}).get("images"))
+    except Exception as exc:  # malformed JSON or images
+        return JSONResponse({"ok": False, "reason": str(exc)[:120] or "bad request"}, status_code=400)
+
+    from utils.legacy_vision import aresolve_image_model, run_image_call
+    from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
+    from utils.token_tracker import llm_call_context, set_call_type
+
+    try:
+        choice = await aresolve_image_model(get_config_manager())
+        if not choice.config or not str(choice.config.get("model") or "").strip():
+            return JSONResponse({"ok": False, "reason": "no image-capable model configured"})
+
+        async def _call(cfg):
+            set_call_type("expression_label")
+            llm = await create_chat_llm_async(
+                cfg["model"],
+                cfg.get("base_url") or None,
+                cfg.get("api_key") or None,
+                provider_type=cfg.get("provider_type") or None,
+                api_protocol=cfg.get("api_protocol") or None,
+                max_retries=0,
+                max_completion_tokens=800,
+                timeout=60,
+            )
+            with llm_call_context("vision"):
+                async with llm:
+                    # Fixed instructions plus at most four bounded images (validated above).
+                    return await llm.ainvoke([  # noqa: LLM_INPUT_BUDGET
+                        SystemMessage(content=_EXPRESSION_LABEL_SYSTEM),
+                        HumanMessage(content=content),
+                    ])
+
+        reply = await run_image_call(choice, _call, where="live2d expression label")
+        return JSONResponse({"ok": True, "text": str(getattr(reply, "content", "") or "")})
+    except Exception as exc:  # never echo config or keys, only the error type
+        logger.warning("expression labelling failed: %s", type(exc).__name__)
+        return JSONResponse({"ok": False, "reason": type(exc).__name__})
