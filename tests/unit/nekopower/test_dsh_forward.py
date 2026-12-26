@@ -389,6 +389,20 @@ async def test_what_a_request_is_counted_for_goes_by_how_far_it_came(
     assert abs(used.output - counted[1]) <= (2 if counted[1] == 40 else 0)
 
 
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_what_the_model_called_a_tool_with_is_counted_whatever_it_is_called(streamed: bool) -> None:
+    given = {"data": "word " * 40, "format": "word " * 40, "id": "word " * 40, "lines": [1, 2, 3]}
+    block = {"type": "tool_use", "id": "toolu_0123456789", "name": "write", "input": given}
+    reader = _UsageReader(streamed, keep=True)
+    reader.feed(
+        _sse({"type": "content_block_start", "index": 0, "content_block": block}) if streamed
+        else json.dumps({"type": "message", "content": [block]}).encode()
+    )
+    cost = _Cost({"messages": []}, reader, limited=True)
+    cost.status = 200
+    assert 120 < cost.estimated(cost.settled()[0])["output_tokens"] < 160
+
+
 async def test_one_that_comes_whole_and_breaks_off_is_counted_for_what_there_is_of_it() -> None:
     reader = _UsageReader(False, keep=True)
     cost = _Cost({"messages": [{"role": "user", "content": "said " * 400}]}, reader, limited=True)

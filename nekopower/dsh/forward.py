@@ -408,7 +408,10 @@ def _written_in(value: Any, parts: list[str]) -> None:
             _written_in(item, parts)
     elif isinstance(value, dict):
         for name, item in value.items():
-            if name not in _NOT_WRITTEN:
+            if name == "input" and isinstance(item, (dict, list)):
+                # What it called a tool with is its own altogether, names and numbers too. (Chat completions has that as text.)
+                parts.append(json.dumps(item, ensure_ascii=False) if item else "")
+            elif name not in _NOT_WRITTEN:
                 _written_in(item, parts)
 
 
