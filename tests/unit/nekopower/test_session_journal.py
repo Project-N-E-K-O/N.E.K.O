@@ -1713,8 +1713,9 @@ async def test_work_said_in_the_agency_that_was_begun_and_failed_was_taken(hosts
     [
         (None, None, None, 12000, 12000),
         (0, None, None, None, None), (1, None, None, None, None), (2, None, None, None, None),
-        (None, 0, None, None, None), (None, 1, None, None, None), (0, 0, None, None, None), (1, 1, None, None, None),
-        # The last of them is on no record: what is there is all that was put on it.
+        # What could not be put on record goes with the next. (Where it found no room, it is in no whole then either.)
+        (None, 0, None, 12000, 12000), (None, 1, None, 12000, 12000), (0, 0, None, None, None), (1, 1, None, None, None),
+        # The last of them is on no record yet: what is there is all that was put on it.
         (None, 2, None, 8000, 8000), (2, 2, None, 8000, 8000),
         # On record, and not there: never what is there as if it were all.
         (None, None, 0, 12000, None), (None, None, 1, 12000, None), (None, None, 2, 12000, None),
@@ -1733,7 +1734,7 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     seq = await host.ledger.append_event(cid, "tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}})
     session = SimpleNamespace(
         commission_id=cid, session_id=sid, text=[], text_size=0, updates={}, update_names={}, reply_id=None,
-        output_sizes={}, output_pending={}, call_seqs={"a": seq},
+        output_sizes={}, output_pending={}, call_seqs={"a": seq}, unwritten=[],
     )
     append_events, may_keep = host.ledger.append_events, manager._may_keep
     at = {"piece": 0}
@@ -1741,9 +1742,10 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     async def appending(*args: Any) -> Any:
         if at["piece"] == failing:
             raise OSError("the ledger is busy")
-        await append_events(*args)
+        written = await append_events(*args)
         if at["piece"] == stopped:
             raise asyncio.CancelledError
+        return written
 
     async def keeping(*args: Any) -> bool:
         return at["piece"] != no_room and await may_keep(*args)
@@ -1751,11 +1753,9 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     monkeypatch.setattr(host.ledger, "append_events", appending)
     monkeypatch.setattr(manager, "_may_keep", keeping)
     for at["piece"] in range(3):
-        session.updates["a"] = [str(at["piece"]) * 4000]
+        session.updates.setdefault("a", []).append(str(at["piece"]) * 4000)
         try:
-            await manager._flush(session)
-        except OSError:
-            assert at["piece"] == failing
+            assert await manager._flush(session) is (at["piece"] != failing)
         except asyncio.CancelledError:
             assert at["piece"] == stopped
 
@@ -1779,6 +1779,47 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
 
         monkeypatch.setattr(texts, "read", added_to_first)
         assert await as_it_stands() == (said, None)
+
+
+@pytest.mark.parametrize("busy", ["as-it-says-much", "as-a-call-begins", "as-its-run-ends", "for-a-while-then"])
+async def test_what_it_said_is_in_the_journal_though_the_ledger_was_busy_as_it_was_to_be_written(hosts, tmp_path, monkeypatch, busy):
+    """It goes with the next write, whole and once, in the reply it is of; and ahead of how the commission ended."""
+    much = ["one " * 600, "two " * 600, "three " * 600]
+    monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    host = _builtin(hosts, tmp_path, ScriptedLLM([
+        [*map(say, much), call("glob", {"pattern": "*.md"}), finish("tool_calls")], [say("That is "), say("all."), finish()],
+    ]))
+    writes, asked = host.ledger.append_events, []
+    # Which write of what it said fails: that of a piece alone, of the rest before a call, of its last words.
+    fails = {"as-it-says-much": {1}, "as-a-call-begins": {2}, "as-its-run-ends": {3}, "for-a-while-then": {3, 4, 5}}[busy]
+
+    async def writing(commission_id: str, rows: Any) -> Any:
+        if any(kind == "text" for kind, _row in rows):
+            asked.append(1)
+            if len(asked) in fails:
+                raise OSError("the ledger is busy")
+        return await writes(commission_id, rows)
+
+    monkeypatch.setattr(host.ledger, "append_events", writing)
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    assert len(asked) > max(fails)
+    entries = (await host.journal.page(done.session_id, before=None, limit=80))["entries"]
+    said = [entry["text"] for entry in entries if entry["type"] == "reply"]
+    assert "".join(said) == "".join([*much, "That is all."])
+    rows = [(event.type, event.payload.get("to")) for event in await host.ledger.events(done.id)]
+    assert max(at for at, (kind, _to) in enumerate(rows) if kind == "text") < rows.index(("status", "done"))
+
+
+async def test_what_can_never_be_written_does_not_keep_what_comes_after_it_out_of_the_journal(hosts, tmp_path):
+    """Half a character, say: the ledger takes no such text, however often it is asked."""
+    host = _builtin(hosts, tmp_path, ScriptedLLM([
+        [say("half \ud83d"), call("glob", {"pattern": "*.md"}), finish("tool_calls")], [say("That is all."), finish()],
+    ]))
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    entries = (await host.journal.page(done.session_id, before=None, limit=80))["entries"]
+    # Where it was, the page says that something is missing.
+    shown = [entry.get("code") or entry.get("text") or entry["type"] for entry in entries if entry["type"] in ("reply", "tool", "notice")]
+    assert done.status == "done" and [each for each in shown if each] == ["reply", "not_on_record", "tool", "That is all."]
 
 
 async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):

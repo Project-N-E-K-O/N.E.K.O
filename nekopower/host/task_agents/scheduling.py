@@ -2661,6 +2661,7 @@ class SchedulingMixin:
         self._cancel_control_calls(commission_id)
         session = self._sessions.pop(commission_id, None)
         if session is not None:
+            self._nobody_writes_what_waits(session)
             if session.handing_back is not None and session.session_id in self._tainted_sessions:
                 # Preserve commission-level taint: the session it goes back to is known to hold what came from
                 # outside only if the commission actually goes back to it (``_moved_to``).
@@ -2884,6 +2885,8 @@ class SchedulingMixin:
                 if word.sent_to is session:
                     word.sent_to = None
             self._sessions.pop(commission_id, None)
+            if session is not None:
+                self._nobody_writes_what_waits(session)
             cleanup_commission_state(self, commission_id, CleanupScope.SLOT_EPHEMERAL)
             if (
                 session is not None

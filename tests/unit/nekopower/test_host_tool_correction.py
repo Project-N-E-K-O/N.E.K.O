@@ -143,7 +143,7 @@ def _asking_run_over(host: Any, commission_id: str) -> bool:
     return bool(getattr(host.task_agents._sessions.get(commission_id), "run_ended", False))
 
 
-_MEANWHILE = ("nothing", "the user answers as the question is taken back", "that it was taken back cannot be put on record")
+_MEANWHILE = ("nothing", "the user answers as the question is taken back", "that it was taken back cannot be put on record at once")
 
 
 @pytest.mark.parametrize("meanwhile", _MEANWHILE)
@@ -176,11 +176,13 @@ async def test_a_session_that_said_it_waits_for_what_it_started_is_done_by_its_r
             return await transition(commission_id, status, **kwargs)
 
         monkeypatch.setattr(host.ledger, "transition", answered_meanwhile)
-    if meanwhile == "that it was taken back cannot be put on record":
+    refused: list[str] = []
+    if meanwhile == _MEANWHILE[2]:
         append_event = host.ledger.append_event
 
         async def not_this_one(commission_id: str, kind: str, payload: Any = None) -> Any:
-            if kind == "question_withdrawn":
+            if kind == "question_withdrawn" and not refused:
+                refused.append(kind)
                 raise RuntimeError("the ledger is locked")
             return await append_event(commission_id, kind, payload)
 
@@ -199,8 +201,12 @@ async def test_a_session_that_said_it_waits_for_what_it_started_is_done_by_its_r
     # Told, with what was handed back, that it is no answer to what it asked.
     assert "this is not the answer" in brought and "withdraws your question" in brought
     events = await host.ledger.events(receipt.commission_id)
-    withdrawn = [event.payload["report"] for event in events if event.type == "question_withdrawn"]
-    assert withdrawn == ([] if meanwhile == _MEANWHILE[2] else ["ready"])
+    # Once: what is not on record at once waits, and is written ahead of how the commission ended.
+    kinds = [event.type for event in events]
+    assert [event.payload["report"] for event in events if event.type == "question_withdrawn"] == ["ready"]
+    assert len(refused) == (meanwhile == _MEANWHILE[2])
+    ends = max(at for at, event in enumerate(events) if event.type == "status" and event.payload.get("to") == "done")
+    assert kinds.index("question_withdrawn") < ends
     assert "transition_refused" not in [event.type for event in events]
 
 

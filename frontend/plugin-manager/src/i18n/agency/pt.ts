@@ -178,6 +178,7 @@ const messages: AgencyMessages = {
     mode_changed: 'Agora pergunta menos que antes',
     runtime_error: 'O programa dele não aceitou algo',
     late_result_held: 'Um resultado chegou tarde: ele o recebe com a sua próxima mensagem',
+    not_on_record: 'Falta algo aqui: não foi possível anotar',
     other: 'Aconteceu alguma coisa',
   },
   ask: {

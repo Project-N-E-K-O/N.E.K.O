@@ -2011,10 +2011,12 @@ class BillingUsageMixin:
             ui_notice = {
                 "parts": [{"key": "agent.hudNotice.refusedStopped", "params": values, "fallback": shown}]
             }
-            root = commission.parent_id is None
-
-            async def put_down() -> bool:
-                return await self._end(
+            # What it asked is taken back first, as in ``_takes_its_question_back``: an answer given while the
+            # ledger is written is turned away, and not kept for a run whose commission is over by then.
+            asked, session.question_id = session.question_id, ""
+            waiting, session.awaiting_prompt = session.awaiting_prompt, False
+            try:
+                ended = await self._end(
                     commission_id,
                     "blocked",
                     reason=_REFUSED_REASON,
@@ -2027,16 +2029,8 @@ class BillingUsageMixin:
                     # With the change itself: of one that reports nothing, this is all the user hears.
                     unreported=self._reporter.hud_note(
                         commission.lanlan_name, about="refused_stopped", text=shown, ui_notice=ui_notice,
-                    ) if root else None,
+                    ) if commission.parent_id is None else None,
                 )
-
-            # What it asked is taken back first, as in ``_takes_its_question_back``: an answer given while the
-            # ledger is written is turned away, and not kept for a run whose commission is over by then.
-            asked, session.question_id = session.question_id, ""
-            waiting, session.awaiting_prompt = session.awaiting_prompt, False
-            try:
-                # (One of another commission's is told on after the change is made, which is not to be made twice.)
-                ended = await (self._looked(put_down, what="to put a commission down as stuck") if root else put_down())
             except BaseException:
                 session.awaiting_prompt, session.question_id, session.wound_up = waiting, asked, False
                 raise

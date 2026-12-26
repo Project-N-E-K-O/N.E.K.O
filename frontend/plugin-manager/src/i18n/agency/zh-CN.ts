@@ -176,6 +176,7 @@ const messages: AgencyMessages = {
     mode_changed: '它现在问得比之前少了',
     runtime_error: '有一步它的程序没接受',
     late_result_held: '有一步的结果来晚了，下次跟它说话时一起给它',
+    not_on_record: '这里有几段没记上',
     other: '发生了一件事',
   },
   ask: {

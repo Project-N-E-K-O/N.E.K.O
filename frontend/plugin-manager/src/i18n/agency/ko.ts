@@ -176,6 +176,7 @@ const messages: AgencyMessages = {
     mode_changed: '전보다 덜 물어보게 됐어요',
     runtime_error: '프로그램이 받아들이지 않은 일이 있어요',
     late_result_held: '늦게 온 결과가 있어요. 다음에 말을 걸 때 함께 전해요',
+    not_on_record: '여기 일부는 기록하지 못했어요',
     other: '무슨 일이 있었어요',
   },
   ask: {

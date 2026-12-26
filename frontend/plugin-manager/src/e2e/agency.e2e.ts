@@ -539,8 +539,9 @@ test('a connection that breaks for a moment misses nothing and shows nothing twi
   await expect(scroller(page).getByText('断着的时候说的')).toBeVisible()
   await expect(scroller(page).getByText('断线之前说的')).toHaveCount(1)
   await expect(scroller(page).getByText('又补了半句')).toBeVisible()
-  // Taken from the stream: nothing had to be read again.
-  expect(asked.filter((url) => !url.endsWith('/read'))).toEqual([])
+  // Taken from the stream: nothing had to be read again. (How the familiar stands is no part of the conversation, and is
+  // read by a clock of its own: once a second at most, which may come due in between.)
+  expect(asked.filter((url) => !/\/(read|meter)$/.test(url))).toEqual([])
 })
 
 test('back to the latest: on the edge of the input and in its column, however wide the window is', async ({ page }) => {

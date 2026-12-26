@@ -83,6 +83,8 @@ _NOTICES: dict[str, tuple[str, str]] = {
 }
 # The notice that a task agent it started has handed back what it found or did.
 CHILD_RESULT = "child_result"
+# The notice that stands where something it said or did could not be put on record.
+NOT_ON_RECORD = "not_on_record"
 # A child's state, by the status of the commission it was started for.
 _CHILD_STATE: dict[str, str] = {
     "queued": "working", "working": "working", "waiting_user": "waiting_user",
@@ -942,6 +944,9 @@ class _Builder:
         if values["code"] == CHILD_RESULT:
             # (One that ended before it was started in any runtime is on record with none.)
             values["params"]["runtime"] = values["params"].get("runtime") or "builtin"
+        if values["code"] == NOT_ON_RECORD:
+            # Between what it said before and what it said after it.
+            self.reply = None
         entry = self._entry("notice", row, **values)
         if values["code"] == CHILD_RESULT and self.turn is None:
             # What it hands back begins the next turn.

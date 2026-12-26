@@ -837,8 +837,9 @@ async def test_what_is_said_as_it_is_put_down_as_done(world: World, when: str) -
         if when != "as-its-end-is-looked-at" and status == "done" and not saying:
             saying.append(asyncio.ensure_future(tell()))
             await wait_until(lambda: held_up, what="whoever says it being held up by that")
-            if when == "as-that-cannot-be-written":
-                raise OSError("the disk is full")
+        if when == "as-that-cannot-be-written" and status == "done" and not answers:
+            # (It is tried again soon: not to be written until they are answered.)
+            raise OSError("the disk is full")
         return await writes(of, status, **values)
 
     async def waited(of: str) -> None:
@@ -2032,8 +2033,9 @@ async def test_what_the_user_has_it_do_instead_as_it_is_put_down_as_done(world: 
             if when != "on-its-way":
                 redirects()
             await wait_until(lambda: held_up, what="it being held up by that")
-            if when == "not-written":
-                raise OSError("the disk is full")
+        if when == "not-written" and status == "done" and not instead[0].done():
+            # (It is tried again soon: not to be written until they are answered.)
+            raise OSError("the disk is full")
         return await writes(of, status, **values)
 
     world.monkeypatch.setattr(ledger, "to_tell_add", added)
