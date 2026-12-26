@@ -15,7 +15,7 @@
       <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
       <router-view v-slot="{ Component, route: shown }">
         <Transition name="agency-swap" mode="out-in">
-          <component :is="Component" :key="shown.fullPath" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : shown.name === 'AgencyUsage' || shown.name === 'AgencyElsewhere' ? { open } : {}" />
+          <component :is="Component" :key="`${shown.fullPath} ${anew}`" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : shown.name === 'AgencyUsage' || shown.name === 'AgencyElsewhere' ? { open } : {}" />
         </Transition>
       </router-view>
     </main>
@@ -32,6 +32,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { rememberAsks } from '@/components/power/ask'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
+import type { GoesWithin } from '@/utils/openAgency'
 import { front } from '@/utils/windowFront'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
@@ -75,7 +76,7 @@ const { on: told, turn: tellMe } = useNoticeChoice()
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {
   // (One of another program is a member of no project: there it is among those that belong to none.)
-  const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
+  const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id } } : { path: '/' }
   const console_ = window.open(router.resolve(to).href, 'neko_plugin_dashboard')
   if (console_) front(console_)
 }
@@ -171,12 +172,23 @@ function onKey(event: KeyboardEvent) {
   event.preventDefault()
 }
 
+/** How often the page that is shown was asked for again as its address has it. */
+const anew = ref(0)
+/** Sent to a page by another window (`openAgency`). */
+function goTo(page: string) {
+  const to = router.resolve(`/agency${page}`)
+  // Which kind is chosen there is not in the address: the one that is named has it begin with that one again, whatever was chosen since.
+  if (to.query.kind && to.fullPath === route.fullPath) anew.value += 1
+  else void router.push(to)
+}
+
 const BOOT_SHELL = 'plugin-manager-boot-shell'
 let stopWaiting: (() => void) | null = null
 onMounted(() => {
   void store.start()
   window.addEventListener('resize', fit)
   window.addEventListener('keydown', onKey)
+  ;(window as GoesWithin).nekoAgencyGo = goTo
   // The picture shown before the application was there (index.html) goes once this one stands.
   stopWaiting = waitForPendingPaletteBoot(() => document.getElementById(BOOT_SHELL)?.remove())
 })
@@ -187,6 +199,7 @@ onBeforeUnmount(() => {
   if (losing) clearTimeout(losing)
   window.removeEventListener('resize', fit)
   window.removeEventListener('keydown', onKey)
+  delete (window as GoesWithin).nekoAgencyGo
 })
 </script>
 
