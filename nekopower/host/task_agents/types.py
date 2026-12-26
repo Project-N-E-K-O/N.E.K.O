@@ -516,6 +516,8 @@ class _Session:
     # moment it is started there.
     runtime: Any = None
     runtime_name: str | None = None
+    # The account it works with there, as its row has it.
+    account: str = ""
     # The optional runtime it is being started in, until that opened the
     # session: what it says of a start until then is that it opened none.
     # (The built-in one takes it then, or the start waits to be told why:

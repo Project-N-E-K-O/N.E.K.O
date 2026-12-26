@@ -53,6 +53,7 @@ from nekopower.host.permissions import (
 )
 from nekopower.host.runtimes import (
     ACCOUNT_REFUSALS,
+    HOST_MODEL_REFUSALS,
     RUNTIME_BUILTIN,
     RUNTIME_REFUSALS,
     Destination,
@@ -60,7 +61,7 @@ from nekopower.host.runtimes import (
     unfit_for,
 )
 from nekopower.host.tree_work import PullRequestUnderReview
-from nekopower.runtime_drivers import AccountRefused, accounts_of
+from nekopower.runtime_drivers import HOST_ACCOUNT, AccountRefused, accounts_of
 from .lifecycle import (
     ActiveSetFence,
     CleanupScope,
@@ -1299,10 +1300,13 @@ class SchedulingMixin:
             # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
             driver = self._runtimes.driver_for(runtime_name)
-            account = await self._account_for(kept, runtime_name, begun_in)
-            if self._on_own_account(runtime_name):
+            account = session.account = await self._account_for(kept, runtime_name, begun_in)
+            if account == HOST_ACCOUNT:
+                self._can_use_host_model(driver, model, choice.free)
+            if self._on_own_account(runtime_name, account) or account == HOST_ACCOUNT:
                 # It works on the user's own account there, and not with the model above:
-                # nothing it does goes against the free daily quota.
+                # nothing it does goes against the free daily quota. Nor does what is sent on for
+                # it to that model, which is none that goes with the free key.
                 session.free = False
                 session.fallback_free = False
             # COMPACT-16: before resuming a long transcript of the host's on a new
@@ -1574,7 +1578,7 @@ class SchedulingMixin:
                 session.runtime, session.runtime_name = runtime, runtime_name
                 session.free, session.fallback_free = model_keys
                 await self._ledger.update(commission.id, runtime=runtime_name)
-                account = ""
+                account = session.account = ""
                 await self._ledger.update_session(session.session_id, runtime=runtime_name, account="")
                 if gateway_spec is not None and spec.gateway is None:
                     spec = await spec_for(runtime_name)
@@ -2003,6 +2007,8 @@ class SchedulingMixin:
             return "own"
         try:
             if not wanted:
+                if self.default_account_of is not None:
+                    return await self.default_account_of(runtime_name)
                 return await accounts.default(runtime_name)
             await accounts.account(runtime_name, wanted)
         except AccountRefused as exc:
@@ -2012,6 +2018,22 @@ class SchedulingMixin:
                 ) from exc
             raise RuntimeUnavailable(runtime_name, "the accounts registered for it cannot be read") from exc
         return wanted
+
+    @staticmethod
+    def _can_use_host_model(driver: Any, model: Any, free: bool) -> None:
+        """Raise ``RuntimeUnavailable`` where a runtime cannot use the model the user set up with the host, and why.
+
+        A session keeps the account it was begun with, so it is told so rather than sent to another.
+        """
+        from nekopower.acp.accounts import host_model_refusal
+
+        accounts = accounts_of(driver)
+        refused = host_model_refusal(accounts.host_way(driver.name) if accounts is not None else None, {
+            "model": model.model, "base_url": model.base_url, "provider_type": model.provider_type,
+            "api_protocol": model.api_protocol,
+        }, free=free)
+        if refused is not None:
+            raise RuntimeUnavailable(driver.name, HOST_MODEL_REFUSALS[refused], refused, {"account": HOST_ACCOUNT})
 
     async def _model_of(self, config: dict[str, Any], *, resolve_fallback: bool = True) -> Any:
         """Return the ``ModelConfig`` a session is opened with, from the model as it is configured.

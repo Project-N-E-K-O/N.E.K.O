@@ -26,6 +26,8 @@ the shapes the agents of the catalog take (design ``02``, section 12):
   what it answers when asked who is signed in (nobody, without that file),
   ``quota.json`` what is left. Without the variable it knows neither question.
   With ``late`` there, it answers that it does not know who is signed in, and tells it a moment later.
+* ``FAKE_ACP_MODEL_URL``, ``FAKE_ACP_MODEL_TOKEN``, ``FAKE_ACP_MODEL_INTERFACE`` (``chat`` or ``messages``): the model
+  it asks for ``!ask``, and in what.
 * ``FAKE_ACP_STEPS``: the steps (a JSON list, as below) of a prompt that has none.
 * ``FAKE_ACP_TURNS=<file>``: a JSON list of such lists, one for each prompt that has none, taken from
   the file as they are used; a test may write it anew as it goes. With none left, ``FAKE_ACP_STEPS``.
@@ -73,6 +75,9 @@ with ``!`` is a step, carried out in order::
     !write <name> <text>     it writes a file in the directory its session works in, asking first (a call of kind ``edit``)
     !error <json>            it fails with that error: ``{"code", "message", "data"}``
     !quota <json>            it tells what is left of its account's quota, unasked
+    !ask <json>              it asks its model, ``{"times": 1, "words": "hello"}`` at once, and says what that wrote; refused,
+                             it says so and ends its turn, as OpenCode and Claude Code do
+    !ask-later <seconds>     something it left running asks its model that much later, whatever becomes of the turn
     !crash                   the process exits at once
 
 A prompt without steps is answered with ``echo: <the prompt>``.
@@ -305,6 +310,37 @@ def steps_of(text: str) -> list[str]:
     return steps or next_turn() or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
 
 
+def ask_model(session_id: str, words: str) -> tuple[int, str]:
+    """Ask the model it is pointed at, streamed; returns the status and what was written."""
+    messages = os.environ.get("FAKE_ACP_MODEL_INTERFACE") == "messages"
+    body = {"model": "whatever it calls it", "stream": True, "max_tokens": 1000, "messages": [{"role": "user", "content": words}]}
+    token = os.environ["FAKE_ACP_MODEL_TOKEN"]
+    request = urllib.request.Request(
+        os.environ["FAKE_ACP_MODEL_URL"] + ("/messages" if messages else "/chat/completions"), data=json.dumps(body).encode(),
+        headers={"content-type": "application/json", **(
+            {"x-api-key": token, "anthropic-version": "2023-06-01", "anthropic-beta": "a-feature"} if messages
+            else {"authorization": f"Bearer {token}"}
+        )},
+    )
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=60) as answer:
+            status, raw = answer.status, answer.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read().decode("utf-8")
+    except OSError as exc:
+        status, raw = 0, str(exc)
+    written = raw
+    if status == 200:
+        events = [json.loads(line[5:]) for line in raw.splitlines() if line.startswith("data:") and "[DONE]" not in line]
+        written = "".join(
+            str((event.get("delta") or {}).get("text") or "") if messages
+            else "".join(str((choice.get("delta") or {}).get("content") or "") for choice in event.get("choices") or [])
+            for event in events
+        )
+    record("model-answer", session=session_id, words=words, status=status, written=written)
+    return status, written
+
+
 def run_prompt(session_id: str, session: dict[str, Any], text: str, steps: list[str]) -> dict[str, Any]:
     cancel: threading.Event = session["cancel"]
     cancel.clear()
@@ -354,6 +390,25 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str, steps: list[
             update(session_id, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": rest}})
         elif verb == "update":
             update(session_id, json.loads(rest))
+        elif verb == "ask":
+            spec = json.loads(rest or "{}")
+            answers: list[tuple[int, str]] = []
+            asking = [
+                threading.Thread(target=lambda: answers.append(ask_model(session_id, spec.get("words", "hello"))), daemon=True)
+                for _ in range(spec.get("times", 1))
+            ]
+            for each in asking:
+                each.start()
+            for each in asking:
+                each.join()
+            away = next((answer for answer in answers if answer[0] != 200), None)
+            reply = f"API Error: {away[0]} {away[1]}" if away else answers[0][1]
+            said.append(reply)
+            update(session_id, {"sessionUpdate": "agent_message_chunk", "messageId": uuid.uuid4().hex, "content": {"type": "text", "text": reply}})
+            if away:
+                break
+        elif verb == "ask-later":
+            threading.Timer(float(rest), ask_model, (session_id, "left running")).start()
         elif verb == "stop":
             stopped = True
             break

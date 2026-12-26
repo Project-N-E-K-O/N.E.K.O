@@ -44,6 +44,11 @@ AsksBefore = Literal["every_tool", "writes_and_commands", "none"]
 # of the host's local forwarder, or the runtime on an account of its own.
 ModelRoute = Literal["host", "forwarded", "own"]
 
+# The account of a session that uses the model the user set up with the host, whichever runtime it is in: the host
+# sends its model requests on (``nekopower/acp/accounts.py``). Of any other account, and of none, what the runtime
+# itself does is what holds.
+HOST_ACCOUNT = "host"
+
 EventSink = Callable[[dict[str, Any]], None]
 RuntimeFactory = Callable[[EventSink, Any], Any]
 InstalledRuntimeFactory = Callable[[EventSink, Any, Any], Any]
@@ -193,6 +198,7 @@ class RuntimeAccounts(Protocol):
     async def sign_in(self, runtime: str, account_id: str) -> Any: ...
     async def change_key(self, runtime: str, account_id: str, given: Mapping[str, Any]) -> Any: ...
     async def check(self, runtime: str, account_id: str) -> Any: ...
+    def host_way(self, runtime: str) -> Any: ...
     def points_at(self, runtime: str, account_id: str) -> dict[str, str]: ...
     def held(self, runtime: str, account_id: str) -> AbstractAsyncContextManager[None]: ...
     async def rename(self, runtime: str, account_id: str, name: str) -> Any: ...
@@ -304,6 +310,33 @@ def recorded_capabilities(name: str | None) -> RuntimeCapabilities:
     """
     shipped = _SHIPPED_CAPABILITIES.get(name or RUNTIME_BUILTIN) or _catalog_capabilities().get(name or "")
     return shipped() if shipped is not None else UNKNOWN_CAPABILITIES
+
+
+@dataclass(frozen=True, slots=True)
+class Spending:
+    """Who sends the model requests of a session, and with that who pays for them, and what is told of the tokens they use."""
+
+    route: ModelRoute
+    usage: UsageReport
+
+    @property
+    def counted(self) -> bool:
+        """Whether every request is told with what it used: such work is limited by that, and any other by time and messages."""
+        return self.usage == "full"
+
+
+def spending_of(runtime: str | None, account: str | None, capabilities: RuntimeCapabilities | None = None) -> Spending:
+    """Return who pays for a session, and what is told of its usage. The one place that decides either.
+
+    By what is on the session's own row, its runtime and its account, and by
+    nothing that may be set otherwise since: a session keeps the account it
+    was begun with. ``capabilities``: those of a runtime that is registered,
+    where whoever asks has them; by default those on record for its name.
+    """
+    if account == HOST_ACCOUNT:
+        return Spending(route="forwarded", usage="full")
+    can = capabilities if capabilities is not None else recorded_capabilities(runtime)
+    return Spending(route=can.model_route, usage=can.usage)
 
 
 def legacy_transcript_reason(directory: Path) -> TranscriptReason | None:

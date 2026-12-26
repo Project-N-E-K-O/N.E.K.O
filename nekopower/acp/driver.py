@@ -74,9 +74,10 @@ import uuid
 from collections.abc import Awaitable, Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from config.prompts.prompts_nekopower_partners import PARTNER_TOOL_SCHEMAS
+from nekopower.acp.accounts import HOST as _HOST_ACCOUNT
 from nekopower.acp.accounts import OWN as _OWN_ACCOUNT
 from nekopower.acp.accounts import AccountRefused
 from nekopower.acp.connection import METHOD_NOT_FOUND, AcpClosed, AcpConnection, AcpError
@@ -97,6 +98,7 @@ from nekopower.runtime import protocol
 from nekopower.runtime.host import HostBridge, NoHost
 from nekopower.runtime.protocol import EventSink
 from nekopower.runtime.reported import after, together
+from nekopower.runtime_drivers import spending_of
 from utils.asyncio_executor import to_thread_through_cancellation
 
 if TYPE_CHECKING:
@@ -221,6 +223,8 @@ class AcpProcess:
     signed_out: bool = False
     # What it was started with; None for a subclass that has no use for it.
     launch: AcpLaunch | None = None
+    # What it shows the host's forwarder, where it uses the model the user set up with the host.
+    forwards: str = ""
 
     @property
     def unreleased(self) -> bool:
@@ -393,6 +397,8 @@ class AcpSession:
     winding_up: bool = False
     # The turn under way was stopped by the driver, to go on in the next (once the user answered, or to hand over in).
     cut: bool = False
+    # A model request of the turn under way was not sent on (``_may_ask``): what its agent says of that is not the user's to read.
+    turned_away: bool = False
     # The turn under way, or the last one: counted from 1 as each is sent.
     turn: int = 0
     # Up to which turn the session was stopped (``abort``): what the driver would send of itself
@@ -579,15 +585,17 @@ class AcpRuntime:
         self._build_services()
 
     def _build_services(self) -> None:
-        """Make the host's tools and the listener they are served by."""
+        """Make the host's tools and the listener they are served by, with what sends on the requests for the host's model."""
         from nekopower.dsh.endpoint import LocalEndpoint
+        from nekopower.dsh.forward import ModelForwarder
         from nekopower.dsh.host_tools import HostTools
 
+        self._forwarder = ModelForwarder(self._on_forwarded, gate=self._may_ask) if self._accounts is not None else None
         self._tools = HostTools(
             self._host, offered=OFFERED_TOOLS, call_seconds=self._tool_call_seconds,
             stamp=self._called_in, on_late=self._on_late_result, in_flight=self.call_in_flight,
         )
-        self._endpoint = LocalEndpoint(forwarder=None, tools=self._tools)
+        self._endpoint = LocalEndpoint(forwarder=self._forwarder, tools=self._tools)
 
     # -- the steps a subclass takes in its own way -------------------------
 
@@ -621,6 +629,9 @@ class AcpRuntime:
             # One the user goes on with in its own program as well has a process to itself, which ends
             # with it: another would go on from what it read then, and write over what was said there since.
             return OwnProcess(spec.session_id, spec.workdir, account)
+        if account == _HOST_ACCOUNT:
+            # So does one that uses the host's model: by its process it is told whose request one is.
+            return OwnProcess(spec.session_id, spec.workdir, account)
         return AccountProcess(account) if account else SHARED
 
     @staticmethod
@@ -653,15 +664,106 @@ class AcpRuntime:
         for name in launch.unset:
             base.pop(name, None)
         base.update(launch.env)
+        await self._endpoint.start()
+        settings, forwards = launch.settings, ""
+        if account == _HOST_ACCOUNT:
+            forwards, variables, more = self._pointed_at_host(key)
+            base.update(variables)
+            settings = {**settings, **more}
         if self._kind is not None:
             base.update(self._kind.cautious.settings_in(
-                base, key.workdir if isinstance(key, OwnProcess) else "", launch.settings,
+                base, key.workdir if isinstance(key, OwnProcess) else "", settings,
             ))
-        await self._endpoint.start()
         # A process of one session is started where that session works (some
         # agents work nowhere else); a shared one where no session does, as each says its own.
         cwd = key.workdir if isinstance(key, OwnProcess) else os.path.expanduser("~")
-        return LaunchPlan(argv=list(launch.argv), cwd=cwd, env=base, extra={"launch": launch})
+        return LaunchPlan(argv=list(launch.argv), cwd=cwd, env=base, extra={"launch": launch, "forwards": forwards})
+
+    # -- the model the user set up with the host ---------------------------
+
+    def _pointed_at_host(self, key: Hashable) -> tuple[str, Mapping[str, str], Mapping[str, Any]]:
+        """Have the forwarder take what the process of a session is about to ask; returns its token, and what points the kind there."""
+        from config.providers import is_anthropic_official_dialect
+        from nekopower.acp.accounts import Forwarded, interface_of
+        from nekopower.dsh.forward import ANY_MODEL
+
+        assert isinstance(key, OwnProcess) and self._kind is not None
+        assert self._accounts is not None and self._forwarder is not None
+        way, session = self._accounts.host_way(self._kind.id), self._sessions.get(key.session_id)
+        if way is None or session is None:
+            raise self.Unavailable(f"{self._name} cannot use the model set up with the host", code="host_model_unsupported")
+        model = session.spec.model
+        token = self._endpoint.issue_process_token()
+        self._forwarder.bind(token, ANY_MODEL, session.id, model)
+        variables, settings = way.points(Forwarded(
+            url=self._endpoint.model_url, token=token, model=model.model,
+            interface=interface_of(model.provider_type, model.api_protocol), window=model.context_window,
+            output=model.max_output_tokens,
+            anthropic=is_anthropic_official_dialect(model.api_protocol),
+        ))
+        return token, variables, settings
+
+    async def _may_ask(self, session_id: str) -> Any:
+        """Say whether a model request of a session's process is sent on (``ModelForwarder``); returns why not, or None.
+
+        Only while a turn of the session is under way: what it left running
+        finds the token still, and asks for nobody then. And only where the
+        host lets the commission use more, which the built-in runtime asks
+        before each request as well. That answer never waits for the user:
+        the program would give the request up. Where they are to be asked, the
+        turn is stopped first (``_limit_reached``).
+        """
+        from nekopower.dsh.forward import Refused
+
+        session = self._sessions.get(session_id)
+        if session is None or not session.in_turn or self._stopping(session):
+            return Refused("no turn of this session is under way", "no_turn")
+        if "budget" not in self._host.capabilities:
+            return None
+        turn = session.turn
+        try:
+            reply = await self._host.call(session.id, "budget", {"forwarded": True})
+        except Exception:  # noqa: BLE001 - more is allowed by an answer only; the program tries again
+            logger.warning("asking whether a %s session may use more failed", self._name, exc_info=True)
+            return Refused("the host could not say whether more may be used", "host_unsure", status=503)
+        if self._past(session) or not session.in_turn or session.turn != turn or self._stopping(session):
+            return Refused("the turn is over", "no_turn")
+        reply = reply if isinstance(reply, Mapping) else {}
+        notice = reply.get("notice")
+        if reply.get("stop") is True:
+            over = self.abort(session.id)
+        elif reply.get("ask") is True:
+            over = self._limit_reached(session, "tokens")
+        elif isinstance(notice, str) and notice and not session.winding_up:
+            # Begun in a turn before, or in a process that is gone: it is told so in a turn of its own.
+            over = None
+            self._wind_up(session, notice)
+        else:
+            return None
+        session.turned_away = True
+        if over is not None:
+            task = asyncio.ensure_future(over)
+            self._closing_quietly.add(task)
+            task.add_done_callback(self._closing_quietly.discard)
+            # Begun before the program has its answer: the turn that ends with it is one that was stopped.
+            await asyncio.sleep(0)
+        return Refused("this work has used as much as it may; the user is being asked", "usage_limit")
+
+    def _on_forwarded(self, session_id: str, metadata: dict[str, Any], took: Any) -> None:
+        """Tell what one model request of a session used, as its endpoint said. How full its context is, the program says itself."""
+        from nekopower.runtime.model import usage_from_metadata
+
+        session = self._sessions.get(session_id)
+        if session is None:
+            return
+        usage = usage_from_metadata(metadata)
+        if not (usage.input or usage.cache_read or usage.cache_write or usage.output):
+            return
+        self._emit(session, protocol.UsageEvent(
+            session_id=session.id, input=usage.input, output=usage.output, cache_read=usage.cache_read,
+            cache_write=usage.cache_write, reasoning=usage.reasoning, total_tokens=usage.total_tokens,
+            duration_ms=took.duration_ms, first_output_ms=took.first_output_ms, model=session.spec.model.model,
+        ))
 
     # -- the accounts registered for the kind ------------------------------
 
@@ -688,6 +790,9 @@ class AcpRuntime:
         if self._accounts is None or self._kind is None:
             return None, {}
         account = session.spec.account or _OWN_ACCOUNT
+        if account == _HOST_ACCOUNT:
+            # No account of the kind's: what went wrong is the model's the user set up, and is told as that.
+            return None, {}
         gone = quota_gone(error)
         if gone is not None:
             if gone["resets_at"] is None:
@@ -793,11 +898,17 @@ class AcpRuntime:
         return True
 
     def _make_process(self, key: Hashable, connection: AcpConnection, plan: LaunchPlan) -> AcpProcess:
-        return AcpProcess(key=key, connection=connection, launch=plan.extra.get("launch"))
+        return AcpProcess(
+            key=key, connection=connection, launch=plan.extra.get("launch"), forwards=plan.extra.get("forwards") or "",
+        )
 
     def _release_process(self, process: AcpProcess) -> None:
         """Give back what a process held that is not its sessions' (it did not start, or is gone)."""
-        del process
+        if process.forwards and self._forwarder is not None:
+            from nekopower.dsh.forward import ANY_MODEL
+
+            self._endpoint.revoke_process_token(process.forwards)
+            self._forwarder.release(process.forwards, ANY_MODEL)
 
     async def _accept_agent(self, process: AcpProcess, answer: Any, plan: LaunchPlan) -> None:
         """Read what the agent said it can do; raises ``Unavailable`` when it cannot be used."""
@@ -990,6 +1101,8 @@ class AcpRuntime:
 
     async def _shutdown_done(self) -> None:
         """What is ended once every process is."""
+        if self._forwarder is not None:
+            await self._forwarder.aclose()
 
     # -- state ------------------------------------------------------------
 
@@ -1459,7 +1572,7 @@ class AcpRuntime:
                 self._heard(session, acts=True)
         if kind == "agent_message_chunk":
             text = updates.chunk_text(update)
-            if not text:
+            if not text or session.turned_away:
                 return
             message_id = str(update.get("messageId") or "")
             if message_id or session.last_message_id:
@@ -1708,9 +1821,13 @@ class AcpRuntime:
         """Whether the turn under way is being stopped: what it asks is answered ``cancelled``."""
         return session.aborting or session.closing is not None or session.cut
 
-    def _limits_work(self) -> bool:
-        """Whether how long a commission works and how many messages it gets are limited (``limits.py``)."""
-        return self._kind is not None and self._kind.usage != "full" and "budget" in self._host.capabilities
+    def _limits_work(self, session: AcpSession) -> bool:
+        """Whether how long a commission works and how many messages it gets are limited (``limits.py``): where its tokens are not told."""
+        if self._kind is None or "budget" not in self._host.capabilities:
+            return False
+        from nekopower.acp.provider import capabilities_of
+
+        return not spending_of(self._kind.id, session.spec.account, capabilities_of(self._kind)).counted
 
     def _rest(self, session: AcpSession) -> None:
         if session.meter is not None:
@@ -1775,7 +1892,7 @@ class AcpRuntime:
             if session.clock is asyncio.current_task():
                 session.clock = None
 
-    async def _limit_reached(self, session: AcpSession, measure: "Measure") -> bool:
+    async def _limit_reached(self, session: AcpSession, measure: "Measure | Literal['tokens']") -> bool:
         """Ask the host whether a commission that reached a limit may go on; returns whether it may.
 
         The agent cannot be paused: a turn under way is stopped before the
@@ -1784,18 +1901,22 @@ class AcpRuntime:
         told to go on (``ACP_WORK_GO_ON``) where a turn was stopped. Refused,
         it is given one more turn to hand over what it has (``_wind_up``).
         Asked once at a time.
+
+        ``tokens``: of a session that uses the host's model, which the host
+        counts itself (``_may_ask``): it has no meter here.
         """
         from config.prompts.prompts_nekopower_acp import ACP_WORK_GO_ON
 
         meter = session.meter
-        if meter is None:
+        if meter is None and measure != "tokens":
             return True
         loop = asyncio.get_running_loop()
         if session.limit_asked is not None and not session.limit_asked.done():
             await asyncio.shield(session.limit_asked)
             return not session.winding_up and session.closing is None and not session.aborting
         asked = session.limit_asked = loop.create_future()
-        meter.rest(loop.time())
+        if meter is not None:
+            meter.rest(loop.time())
         process = session.process
         cut = session.in_turn and process is not None and process.connection.alive
         # The turn it stops: one stopped meanwhile (``abort``) does not go on, though its run is over by the answer.
@@ -1821,13 +1942,19 @@ class AcpRuntime:
                 # Its process went while it was being stopped: nobody is asked about it.
                 return False
             try:
-                reply = await self._host.call(session.id, "budget", {
-                    "work": {
-                        "measure": measure,
-                        "used": meter.used(measure, loop.time()),
-                        "more": meter.step(measure),
-                    },
-                })
+                if meter is None:
+                    # As the built-in runtime asks: no answer but these two is that more may be used.
+                    reply = await self._host.call(session.id, "budget", {})
+                    said = reply if isinstance(reply, Mapping) else {}
+                    reply = {**said, "allow": said.get("stop") is not True and not said.get("notice")}
+                else:
+                    reply = await self._host.call(session.id, "budget", {
+                        "work": {
+                            "measure": measure,
+                            "used": meter.used(measure, loop.time()),
+                            "more": meter.step(measure),
+                        },
+                    })
             except Exception:  # noqa: BLE001 - more is allowed by an answer only
                 logger.warning("asking whether a %s commission may go on failed", self._name, exc_info=True)
                 reply = {}
@@ -1847,8 +1974,9 @@ class AcpRuntime:
                 # Stopped by the host, or no answer to be had (the commission is gone, the call failed).
                 await self.abort(session.id)
                 return False
-            meter.allow_more(measure, loop.time())
-            self._tell_work(session)
+            if meter is not None:
+                meter.allow_more(measure, loop.time())
+                self._tell_work(session)
             # Allowed more (a new round, say, after a refusal before): it is at work again, not handing over.
             session.winding_up = False
             if cut and not session.spec.resume_only:
@@ -1906,7 +2034,7 @@ class AcpRuntime:
         by being opened again. The rest is counted against the limits
         (``limits.py``).
         """
-        if self._limits_work():
+        if self._limits_work(session):
             opening = any(isinstance(text, _Given) and text.opening for text in session.queue)
             # (No count: none was begun, or the host could not say whether one may be.)
             unknown = session.turn == 0 or session.meter is None
@@ -2191,7 +2319,7 @@ class AcpRuntime:
         self._seat(session, process, known if resumable else None)
         session.process = process
         process.sessions[session.id] = session
-        if self._kind is not None and self._kind.opens_unsigned:
+        if self._kind is not None and self._kind.opens_unsigned and spec.account != _HOST_ACCOUNT:
             await self._must_be_signed_in(session)
         if spec.resume_only and not (resumable and self._can_take_up(process)):
             raise self.Unavailable(f"{self._name} cannot take this session up again", code="outside_not_taken_up")
@@ -2610,7 +2738,7 @@ class AcpRuntime:
                     session.ended_calls.clear()
                     session.turn += 1
                     session.in_turn = True
-                    session.cut = False
+                    session.cut = session.turned_away = False
                     self._back_at_work(session)
                     try:
                         answer = await process.connection.request(

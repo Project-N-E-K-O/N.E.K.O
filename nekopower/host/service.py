@@ -345,8 +345,9 @@ class NekoPowerHost:
         self.task_agents.outside_ready = self.outside.ready
         self.accounts = FamiliarAccounts(
             self.ledger, self._runtime_drivers, rows=self._rows_by_id, instance=self.task_agents.runtime_instance,
-            let_go_of_outside=self.outside.let_go,
+            let_go_of_outside=self.outside.let_go, host_model=self.task_agents.role_models.agent,
         )
+        self.task_agents.default_account_of = self.accounts.default
         self.space.set_workdir_guard(
             self.task_agents.is_workdir_clearing,
             self.task_agents.wait_workdir_clear,

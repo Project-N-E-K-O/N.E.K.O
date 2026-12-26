@@ -34,23 +34,32 @@ what they leave behind. What is here is data of each kind:
 
 An account with a key has a directory too: what a program writes down of its
 work, and of the key it is given, would otherwise go into the user's own.
+
+Beside these a kind may use the model the user set up with the host
+(``HOST``, ``host_model``): it is pointed at the host's forwarder on the
+loopback (``nekopower/dsh/endpoint.py``) with a token that is good for that
+and for as long as its process lives, and never sees the key. It has a
+directory of its own as well, so that no sign-in of the user's is used, or
+changed.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from nekopower.runtime_drivers import HOST_ACCOUNT as HOST
 from nekopower.runtime_drivers import AccountRefused as AccountRefused
 
 # The sign-in the user already had on this computer, which the host never changes.
 OWN = "own"
 
 LOGIN_OWN = "own"
+LOGIN_HOST = "host"
 LOGIN_SUBSCRIPTION = "subscription"
 LOGIN_KEY = "key"
 
@@ -79,6 +88,42 @@ class KeyField:
         return shown
 
 
+# What a model is asked in: Chat Completions, or Anthropic's Messages.
+ModelInterface = Literal["chat", "messages"]
+# Where a program finds what it shows the host's forwarder. Its settings name the variable, and never hold the token.
+FORWARD_TOKEN = "NEKO_FORWARD_TOKEN"
+
+
+@dataclass(frozen=True, slots=True)
+class Forwarded:
+    """The host's forwarder as one process is pointed at it, and the model behind it."""
+
+    # The address below which each interface has its own path: ``/chat/completions``, ``/messages``.
+    url: str
+    token: str = field(repr=False)
+    model: str
+    interface: ModelInterface
+    # How long a conversation the host manages its sessions for: neither program knows the model by its name.
+    window: int
+    # How much one answer may be, as the host's own runtime asks for it of this model.
+    output: int
+    # It is Anthropic's own service, which takes what is not published yet.
+    anthropic: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class HostModelWay:
+    """How one kind uses the model the user set up with the host."""
+
+    # What it can ask a model in.
+    interfaces: tuple[ModelInterface, ...]
+    # The variables it is started with, and what goes into its settings (``Cautious.settings``).
+    points: Callable[[Forwarded], tuple[Mapping[str, str], Mapping[str, Any]]]
+    # Besides those of ``AccountWays``: what points it at a directory of this account, and what would go before it.
+    home: Mapping[str, str] = field(default_factory=dict)
+    overrides: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True, slots=True)
 class AccountWays:
     """How one kind is given accounts."""
@@ -101,6 +146,8 @@ class AccountWays:
     key_seeds: Mapping[str, str] = field(default_factory=dict)
     # Whether it says how much of the account's quota is left, and from when on.
     quota: QuotaReport = "none"
+    # How it uses the model the user set up with the host; None: it cannot.
+    host_model: HostModelWay | None = None
 
     @property
     def takes_key(self) -> bool:
@@ -114,6 +161,38 @@ class AccountWays:
             "key_fields": [item.to_json() for item in self.key_fields],
             "quota": self.quota,
         }
+
+
+def _claude_code_forwarded(to: Forwarded) -> tuple[dict[str, str], dict[str, Any]]:
+    """code.claude.com/docs/en/llm-gateway-protocol; it puts ``/v1/messages`` after the address itself."""
+    models = ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL")
+    return {
+        "ANTHROPIC_BASE_URL": to.url.removesuffix("/v1"),
+        "ANTHROPIC_AUTH_TOKEN": to.token,
+        **dict.fromkeys(models, to.model),
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        # Another service that speaks this interface may refuse a request with a field it does not know. Nor is its
+        # model one this program knows the window of: it takes a million for granted, and sums up too late.
+        **({} if to.anthropic else {
+            "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1", "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(to.window),
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(to.output),
+        }),
+    }, {}
+
+
+def _opencode_forwarded(to: Forwarded) -> tuple[dict[str, str], dict[str, Any]]:
+    """opencode.ai/docs/providers, "Add a provider"."""
+    speaks = {"chat": "openai-compatible", "messages": "anthropic"}[to.interface]
+    return {FORWARD_TOKEN: to.token}, {
+        # (Not by the model's own name, which may have a slash in it.)
+        "model": "neko/main",
+        "providers": {"neko": {
+            "name": "N.E.K.O", "env": [FORWARD_TOKEN], "package": f"@opencode/ai/providers/{speaks}",
+            "settings": {"baseURL": to.url}, "models": {"main": {"name": to.model, "limit": {"context": to.window, "output": to.output}}},
+        }},
+        # One request more for each session, for a title nobody is shown.
+        "agents": {"title": {"disabled": True}},
+    }
 
 
 # From the makers' documents and the adapters of the versions that were tried (``catalog.CATALOG``).
@@ -157,6 +236,7 @@ _WAYS: dict[str, AccountWays] = {
             KeyField("model", "ANTHROPIC_MODEL", required=False),
         ),
         quota="after_session",
+        host_model=HostModelWay(interfaces=("messages",), points=_claude_code_forwarded),
     ),
     "opencode": AccountWays(
         # Its sign-in is in the first; its settings are under XDG_CONFIG_HOME and stay the user's.
@@ -165,6 +245,11 @@ _WAYS: dict[str, AccountWays] = {
         sign_in=("auth", "login", "--standalone"),
         # Names a database elsewhere.
         overrides=("OPENCODE_DB",),
+        host_model=HostModelWay(
+            interfaces=("chat", "messages"), points=_opencode_forwarded,
+            # Its settings as well: the user's may name other providers, with keys in them.
+            home={"XDG_CONFIG_HOME": "config", "XDG_CACHE_HOME": "cache"}, overrides=("OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"),
+        ),
     ),
     "qwen-code": AccountWays(
         # docs/users/configuration/auth.md, packages/core/src/config/storage.ts: settings and sign-in follow it.
@@ -289,6 +374,53 @@ _WAYS: dict[str, AccountWays] = {
 def ways_of(kind_id: str) -> AccountWays | None:
     """Return how a kind is given accounts, or None where that is not known (it runs on the user's own sign-in only)."""
     return _WAYS.get(kind_id)
+
+
+def interface_of(provider_type: str | None, dialect: str | None) -> ModelInterface:
+    """Return what a model the user set up is asked in. By the provider or protocol they chose, never by the address."""
+    from utils.llm_client import _is_anthropic_endpoint
+
+    return "messages" if _is_anthropic_endpoint(provider_type=provider_type, dialect=dialect) else "chat"
+
+
+def host_model_refusal(way: HostModelWay | None, model: Mapping[str, Any] | None, *, free: bool) -> str | None:
+    """Return why a kind (``AccountWays.host_model``) cannot use a model the user set up with the host, as a code a page
+    has words for; None where it can.
+
+    ``model`` has ``model``, ``base_url``, ``provider_type`` and
+    ``api_protocol``; None or empty where none is set up.
+    """
+    if way is None:
+        return "host_model_unsupported"
+    if not model or not model.get("model") or not model.get("base_url"):
+        return "host_model_none"
+    if str(model.get("provider_type") or "").strip().lower() == "chatgpt":
+        # Its sign-in is the host's client's own, and is not handed on.
+        return "host_model_chatgpt"
+    if free:
+        # The owner, 2026-12-26: not for now.
+        return "host_model_free"
+    if interface_of(model.get("provider_type"), model.get("api_protocol")) not in way.interfaces:
+        return "host_model_interface"
+    return None
+
+
+def host_directory(root: Path, kind_id: str) -> Path:
+    """Where a kind keeps what it writes down as it uses the host's model: the sessions of all of these are there."""
+    return root / f"host-{kind_id}"
+
+
+def host_variables(ways: AccountWays, directory: Path) -> dict[str, str]:
+    """Return the variables that point a kind at its directory for the host's model."""
+    assert ways.host_model is not None
+    return {name: str(directory / below if below else directory) for name, below in {**ways.home, **ways.host_model.home}.items()}
+
+
+def host_environment(ways: AccountWays, environment: Mapping[str, str], directory: Path) -> dict[str, str]:
+    """Return the environment a program uses the host's model in, but for where that is (``HostModelWay.points``)."""
+    assert ways.host_model is not None
+    given = host_variables(ways, directory)
+    return {**without(environment, (*ways.overrides, *ways.host_model.overrides, FORWARD_TOKEN, *given)), **given}
 
 
 def without(environment: Mapping[str, str], names: tuple[str, ...]) -> dict[str, str]:

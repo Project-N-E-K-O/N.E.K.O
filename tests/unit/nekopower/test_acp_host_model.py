@@ -1,0 +1,373 @@
+"""A program of another maker that uses the model the user set up with the host (design ``02``, section 7).
+
+Its requests go by the host's forwarder: which of them are sent on, with what,
+what is counted of them, and what of the user's own the program gets to see.
+Against the fake agent of ``fake_acp.py``, which really asks the address it is
+given, and a made up model service on the loopback.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import http.server
+import json
+import os
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nekopower.acp.account_book import AccountBook
+from nekopower.acp.accounts import HOST, OWN, AccountWays, Forwarded, HostModelWay
+from nekopower.acp.catalog import Detect, Found, Kind
+from nekopower.acp.driver import AcpLaunch, AcpRuntime
+from nekopower.runtime.host import HostCallbacks
+from nekopower.runtime.protocol import ModelConfig
+from tests.unit.nekopower.fakes import Recorder
+from tests.unit.nekopower.test_acp_driver import FAKE, make_spec
+
+pytestmark = pytest.mark.integration_serial
+
+KEY = "the-users-real-key"
+KIND = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="context")
+
+
+def _points(to: Forwarded) -> tuple[dict[str, str], dict[str, Any]]:
+    return {"FAKE_ACP_MODEL_URL": to.url, "FAKE_ACP_MODEL_TOKEN": to.token, "FAKE_ACP_MODEL_INTERFACE": to.interface}, {}
+
+
+WAYS = AccountWays(
+    home={"FAKE_ACP_ACCOUNT": ""}, overrides=("FAKE_ACP_SEEN_KEY",),
+    host_model=HostModelWay(interfaces=("chat", "messages"), points=_points, overrides=("FAKE_ACP_ELSEWHERE",)),
+)
+
+
+class Service:
+    """A model service: what it was asked, how many at once, and what it says a request used."""
+
+    def __init__(self) -> None:
+        self.asked: list[dict[str, Any]] = []
+        self.at_once = self.most = 0
+        self.seconds = 0.0
+        self.status = 200
+        self._lock = threading.Lock()
+        service = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args: object) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                with service._lock:
+                    service.asked.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
+                    service.at_once += 1
+                    service.most = max(service.most, service.at_once)
+                time.sleep(service.seconds)
+                data = service.answer(self.path.endswith("/messages"))
+                with service._lock:
+                    service.at_once -= 1
+                self.send_response(service.status)
+                self.send_header("content-type", "text/event-stream")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    @staticmethod
+    def answer(messages: bool) -> bytes:
+        """A whole answer, as both interfaces stream one."""
+        if messages:
+            usage = {"input_tokens": 10, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 5, "output_tokens": 1}
+            message = {
+                "id": "msg_1", "type": "message", "role": "assistant", "model": "the-model", "content": [], "stop_reason": None,
+                "stop_sequence": None, "usage": usage,
+            }
+            events: list[dict[str, Any]] = [
+                {"type": "message_start", "message": message},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "written"}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 7}},
+                {"type": "message_stop"},
+            ]
+            return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
+        usage = {"prompt_tokens": 100, "completion_tokens": 7, "total_tokens": 107, "prompt_tokens_details": {"cached_tokens": 90}}
+        chunk = {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "the-model"}
+        chunks = [
+            {**chunk, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "written"}, "finish_reason": None}]},
+            {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {**chunk, "choices": [], "usage": usage},
+        ]
+        return ("".join(f"data: {json.dumps(each)}\n\n" for each in chunks) + "data: [DONE]\n\n").encode()
+
+
+@pytest.fixture
+def service() -> Iterator[Service]:
+    made = Service()
+    yield made
+    made.server.shutdown()
+    made.server.server_close()
+
+
+class Desk:
+    def __init__(self, tmp_path: Path, service: Service, host: Any = None, *, interface: str = "chat", kind: Kind = KIND) -> None:
+        self.home = tmp_path / "agent-home"
+        self.events = Recorder()
+        self.model = ModelConfig(
+            model="the-model", base_url=service.url if interface == "messages" else f"{service.url}/v1", api_key=KEY,
+            provider_type="anthropic" if interface == "messages" else None,
+        )
+        everything = {
+            **os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
+            "FAKE_ACP_HOME": str(self.home), "FAKE_ACP_SEEN_KEY": "the user's own", "FAKE_ACP_ELSEWHERE": "their settings",
+        }
+        self.root = tmp_path / "accounts"
+        self.book = AccountBook(
+            self.root, find=lambda _name: Found(command=(sys.executable, str(FAKE)), path=str(FAKE)),
+            kinds={kind.id: kind}, ways={kind.id: WAYS}.get, environment=lambda: everything, window=lambda *_args: None,
+        )
+        self.runtime = AcpRuntime(
+            self.events, host, name=kind.display, kind=kind, accounts=self.book, environment=everything,
+            launch=lambda: AcpLaunch(argv=(sys.executable, str(FAKE)), env={}),
+        )
+
+    def spec(self, tmp_path: Path, session_id: str = "s1", **more: Any) -> Any:
+        return make_spec(tmp_path, session_id, model=self.model, account=HOST, **more)
+
+    def record(self, kind: str) -> list[dict[str, Any]]:
+        try:
+            lines = (self.home / "fake-record.jsonl").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        return [row for row in map(json.loads, lines) if row["kind"] == kind]
+
+    def statuses(self) -> list[int]:
+        return [row["status"] for row in self.record("model-answer")]
+
+    async def started(self, spec: Any) -> dict[str, Any]:
+        position = len(self.events.events)
+        await self.runtime.start(spec)
+        return await self.events.wait_for(
+            lambda event: event["type"] in ("started", "error") and event["session_id"] == spec.session_id, start=position
+        )
+
+    async def run(self, text: str, session_id: str = "s1", timeout: float = 30.0) -> dict[str, Any]:
+        position = len(self.events.events)
+        await self.runtime.prompt(session_id, text)
+        return await self.events.wait_ended(session_id, timeout, start=position)
+
+
+@pytest.fixture
+async def desk(tmp_path: Path, service: Service):
+    made: list[Desk] = []
+
+    def make(host: Any = None, **options: Any) -> Desk:
+        made.append(Desk(tmp_path, service, host, **options))
+        return made[-1]
+
+    yield make
+    for item in made:
+        await item.runtime.shutdown()
+        await item.book.close()
+
+
+async def test_what_it_asks_goes_to_the_users_model_with_their_key_and_is_counted(tmp_path: Path, desk, service: Service) -> None:
+    driver = desk()
+    await driver.started(driver.spec(tmp_path))
+    ended = await driver.run('!ask {"words": "hello"}')
+    assert ended["reason"] == "completed" and ended["text"] == "written"
+    (asked,) = service.asked
+    assert asked["path"] == "/v1/chat/completions" and asked["headers"]["authorization"] == f"Bearer {KEY}"
+    assert asked["body"]["model"] == "the-model" and asked["body"]["messages"] == [{"role": "user", "content": "hello"}]
+    (used,) = driver.events.of("usage")
+    assert (used["input"], used["cache_read"], used["output"], used["model"]) == (10, 90, 7, "the-model")
+    # How long the conversation is the program says itself: a request may be for something beside it.
+    assert used["context_tokens"] == 0
+
+
+async def test_one_that_speaks_messages_is_sent_on_as_it_came(tmp_path: Path, desk, service: Service) -> None:
+    driver = desk(interface="messages")
+    await driver.started(driver.spec(tmp_path))
+    assert (await driver.run("!ask"))["text"] == "written"
+    (asked,) = service.asked
+    assert asked["path"] == "/v1/messages" and asked["headers"]["x-api-key"] == KEY and "authorization" not in asked["headers"]
+    assert asked["headers"]["anthropic-beta"] == "a-feature" and asked["body"]["model"] == "the-model" and asked["body"]["max_tokens"] == 1000
+    (used,) = driver.events.of("usage")
+    assert (used["input"], used["cache_read"], used["cache_write"], used["output"]) == (10, 90, 5, 7)
+
+
+async def test_it_sees_neither_the_key_nor_what_the_user_has_set_for_it_elsewhere(tmp_path: Path, desk, service: Service) -> None:
+    driver = desk()
+    await driver.started(driver.spec(tmp_path))
+    # (The fake writes down what of its environment begins so.)
+    assert driver.record("initialize")[-1]["env"] == {}
+    await driver.run("!ask")
+    # Nothing it wrote down has the key in it.
+    kept = [path.read_text(encoding="utf-8", errors="replace") for base in (driver.home, driver.root) for path in base.rglob("*") if path.is_file()]
+    assert kept and not any(KEY in text for text in kept)
+    # A directory of its own, beside those of the accounts.
+    assert (driver.root / "host-fake").is_dir()
+
+
+async def test_each_session_has_a_process_of_its_own_and_its_token_ends_with_it(tmp_path: Path, desk, service: Service) -> None:
+    driver = desk()
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        await driver.started(driver.spec(tmp_path / name, f"s-{name}"))
+    first, second = (driver.runtime._sessions[f"s-{name}"].process for name in ("a", "b"))
+    assert first is not second and first.forwards and first.forwards != second.forwards
+    await driver.run("!ask", "s-a")
+    await driver.run("!ask", "s-b")
+    assert [event["session_id"] for event in driver.events.of("usage")] == ["s-a", "s-b"]
+    position = len(driver.events.events)
+    await driver.runtime.close("s-a")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    for _ in range(300):
+        if not first.connection.alive:
+            break
+        await asyncio.sleep(0.02)
+    endpoint = driver.runtime.endpoint
+    assert endpoint._process_of(first.forwards) is None and endpoint._process_of(second.forwards) == second.forwards
+    assert driver.runtime._forwarder.route(first.forwards, "x") is None
+
+
+async def test_what_it_left_running_asks_for_nobody_once_the_turn_is_over(tmp_path: Path, desk, service: Service) -> None:
+    driver = desk()
+    await driver.started(driver.spec(tmp_path))
+    assert (await driver.run("!ask-later 0.6\n!say done"))["text"] == "done"
+    for _ in range(300):
+        if driver.statuses():
+            break
+        await asyncio.sleep(0.02)
+    assert driver.statuses() == [402] and service.asked == [] and driver.events.of("usage") == []
+
+
+async def test_only_so_many_are_under_way_at_once_and_the_others_wait(tmp_path: Path, desk, service: Service) -> None:
+    from nekopower.dsh.forward import AT_ONCE
+
+    service.seconds = 0.2
+    driver = desk()
+    await driver.started(driver.spec(tmp_path))
+    ended = await driver.run('!ask {"times": 30}', timeout=60)
+    assert ended["reason"] == "completed" and driver.statuses() == [200] * 30
+    assert service.most <= AT_ONCE and len(driver.events.of("usage")) == 30
+
+
+class Budget:
+    """A host that lets a commission use so many requests, asks the user once, and then lets it hand over in so many more."""
+
+    def __init__(self, allowed: int, answers: list[dict[str, Any] | None]) -> None:
+        self.left, self.answers = allowed, answers
+        self.asked: list[dict[str, Any]] = []
+        self.handing_over: int | None = None
+
+    async def __call__(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        del session_id
+        self.asked.append(payload)
+        if payload == {}:
+            answer = self.answers.pop(0)
+            if answer is None:
+                self.left += 100
+            elif "notice" in answer:
+                self.handing_over = 1
+            return answer
+        assert payload == {"forwarded": True}
+        if self.handing_over is not None:
+            self.handing_over -= 1
+            return None if self.handing_over >= 0 else {"stop": True}
+        self.left -= 1
+        return None if self.left >= 0 else {"ask": True}
+
+
+async def test_at_the_limit_the_turn_is_stopped_the_user_asked_and_allowed_it_goes_on(tmp_path: Path, desk, service: Service) -> None:
+    budget = Budget(1, [None])
+    driver = desk(HostCallbacks(budget=budget))
+    await driver.started(driver.spec(tmp_path))
+    ended = await driver.run("!ask\n!ask\n!say not reached")
+    assert ended["reason"] == "completed"
+    # The one over the limit was not sent on; what its program says of that is nobody's to read.
+    assert driver.statuses() == [200, 402] and len(service.asked) == 1
+    assert "written" in json.dumps(driver.events.events) and "API Error" not in json.dumps(driver.events.events)
+    assert [payload for payload in budget.asked if payload == {}] == [{}]
+    # Told to go on, in a turn of its own: nothing has to be said again.
+    prompts = driver.record("session/prompt")
+    assert len(prompts) == 2 and (await driver.run("!ask"))["text"] == "written"
+
+
+async def test_refused_it_hands_over_in_one_more_turn_and_then_no_more(tmp_path: Path, desk, service: Service) -> None:
+    budget = Budget(1, [{"notice": "[From the host] Hand over now."}])
+    driver = desk(HostCallbacks(budget=budget))
+    await driver.started(driver.spec(tmp_path))
+    ended = await driver.run("!ask\n!ask")
+    assert "Hand over now." in ended["text"] and len(service.asked) == 1
+    # The one it has left for that is sent on, and the next is not.
+    ended = await driver.run("!ask\n!ask")
+    assert len(service.asked) == 2 and driver.statuses()[-1] == 402 and ended["reason"] == "aborted"
+
+
+async def test_a_script_that_asks_a_hundred_times_uses_no_more_than_a_few_over_the_limit(tmp_path: Path, desk, service: Service) -> None:
+    async def budget(_session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        # As the host does: by what is counted so far.
+        if payload == {}:
+            return {"notice": "Hand over."}
+        return {"ask": True} if len(driver.events.of("usage")) >= 5 else None
+
+    service.seconds = 0.05
+    driver = desk(HostCallbacks(budget=budget))
+    await driver.started(driver.spec(tmp_path))
+    await driver.run('!ask {"times": 100}', timeout=60)
+    # Those that were under way as the limit was reached: eight, however many it asks.
+    assert 5 <= len(service.asked) <= 5 + 8
+
+
+async def test_where_the_host_cannot_say_whether_it_may_it_is_not_sent_on(tmp_path: Path, desk, service: Service) -> None:
+    async def budget(_session_id: str, _payload: dict[str, Any]) -> None:
+        raise RuntimeError("the ledger cannot be read")
+
+    driver = desk(HostCallbacks(budget=budget))
+    await driver.started(driver.spec(tmp_path))
+    await driver.run("!ask")
+    assert driver.statuses() == [503] and service.asked == []
+
+
+async def test_time_and_messages_limit_those_on_the_users_own_account_only(tmp_path: Path, desk, service: Service, monkeypatch) -> None:
+    from config import nekopower_settings
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    asked: list[dict[str, Any]] = []
+
+    async def budget(_session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        asked.append(payload)
+        return {"allow": True} if "work" in payload else None
+
+    driver = desk(HostCallbacks(budget=budget))
+    await driver.started(driver.spec(tmp_path))
+    for _ in range(3):
+        await driver.run("!ask")
+    assert asked == [{"forwarded": True}] * 3 and driver.events.of("work") == []
+    await driver.started(make_spec(tmp_path, "s2", account=OWN))
+    await driver.run("one", "s2")
+    assert any("work" in payload for payload in asked)
+
+
+async def test_it_goes_on_where_it_was_once_the_host_has_started_again(tmp_path: Path, desk, service: Service) -> None:
+    driver = desk()
+    spec = driver.spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("!ask")
+    await driver.runtime.shutdown()
+    assert (await driver.started(spec))["resumed"] is True
+    assert (await driver.run("!ask"))["text"] == "written"
+    # The one used last is the one used where none is named, and is in no list of accounts.
+    assert await driver.book.default(KIND.id) == HOST
+    assert [account.id for account in await driver.book.accounts(KIND.id)] == [OWN]

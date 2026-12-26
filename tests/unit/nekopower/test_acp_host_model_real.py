@@ -1,0 +1,80 @@
+"""The real OpenCode and Claude Code with the model the user set up with the host: a made up one, on the loopback.
+
+Skipped unless ``NEKOPOWER_TEST_AGENT_INSTALL`` names the directory the host's
+own installation of them is in (``test_acp_install_real.py`` puts one there).
+Nobody signs in, no model is asked and nothing is spent: what is seen is that
+each is pointed at the host's forwarder, and at nothing else.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nekopower.acp.account_book import AccountBook
+from nekopower.acp.accounts import HOST
+from nekopower.acp.catalog import KINDS
+from nekopower.acp.install import AgentPrograms
+from nekopower.acp.provider import AcpKindDriver
+from nekopower.runtime.host import HostCallbacks
+from nekopower.runtime.protocol import ModelConfig
+from tests.unit.nekopower.fakes import Recorder
+from tests.unit.nekopower.test_acp_driver import make_spec
+from tests.unit.nekopower.test_acp_host_model import KEY, Service, service  # noqa: F401 - a fixture
+from tests.unit.nekopower.test_acp_install_real import _alone
+
+INTO = os.environ.get("NEKOPOWER_TEST_AGENT_INSTALL")
+pytestmark = [pytest.mark.skipif(not INTO, reason="the programs themselves are not here"), pytest.mark.integration_serial]
+
+
+@pytest.mark.parametrize(("name", "interface"), [("opencode", "chat"), ("opencode", "messages"), ("claude-code", "messages")])
+async def test_it_asks_the_model_of_the_host_and_nobody_else(
+    name: str, interface: str, tmp_path: Path, service: Service,  # noqa: F811
+) -> None:
+    kind = KINDS[name]
+    environment = _alone(tmp_path / "home")
+    events = Recorder()
+    asked: list[dict[str, Any]] = []
+
+    async def budget(_session_id: str, payload: dict[str, Any]) -> None:
+        asked.append(payload)
+
+    driver = AcpKindDriver(kind, search=[], environment=environment, programs=AgentPrograms(Path(INTO or "").resolve()))
+    driver.accounts = AccountBook(tmp_path / "accounts", find=lambda _name: driver.finder.found(), environment=lambda: environment)
+    runtime = driver.create(events, HostCallbacks(budget=budget))
+    model = ModelConfig(
+        model="vendor/the-model", base_url=service.url if interface == "messages" else f"{service.url}/v1", api_key=KEY,
+        provider_type="anthropic" if interface == "messages" else None, context_window=64_000,
+    )
+    try:
+        await runtime.start(make_spec(tmp_path, model=model, account=HOST))
+        begun = await events.wait_for(lambda event: event["type"] in ("started", "error"), 90)
+        assert begun["type"] == "started", begun
+        await runtime.prompt("s1", "Say one word.")
+        ended = await events.wait_ended("s1", 45)
+        report = {
+            "reason": ended["reason"], "error": ended.get("error"), "text": ended["text"], "budget": len(asked),
+            "requests": [
+                {"path": each["path"], "tools": len(each["body"].get("tools") or []), "roles": [m["role"] for m in each["body"]["messages"]],
+                 "beta": each["headers"].get("anthropic-beta"), "most": each["body"].get("max_tokens") or each["body"].get("max_completion_tokens"),
+                 "chars": len(json.dumps(each["body"]))}
+                for each in service.asked
+            ],
+            "usage": len(events.of("usage")), "context": [(e["used"], e["window"]) for e in events.of("context")],
+        }
+        print(json.dumps(report, indent=1))
+        assert ended["reason"] == "completed" and "written" in ended["text"]
+        assert service.asked and all(each["body"]["model"] == "vendor/the-model" for each in service.asked)
+        # Each knows how long a conversation with it may get, though it does not know the model.
+        assert all((each["body"].get("max_tokens") or each["body"].get("max_completion_tokens")) <= 8_192 for each in service.asked)
+        assert {event["window"] for event in events.of("context")} <= {64_000}
+        assert len(events.of("usage")) == len(service.asked) == len(asked)
+        kept = [path for base in ("home", "accounts") for path in (tmp_path / base).rglob("*") if path.is_file()]
+        assert not [path for path in kept if KEY.encode() in path.read_bytes()]
+    finally:
+        await runtime.shutdown()
+        await driver.accounts.close()

@@ -29,6 +29,7 @@ from typing import Any
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, USAGE_LIMIT
+from nekopower.runtime_drivers import Spending, spending_of
 from .lifecycle import RefCountFence
 from .types import (
     logger,
@@ -569,7 +570,7 @@ class BillingUsageMixin:
         # Where it goes on: where it was opened last (what was said there stays there),
         # or, opened nowhere yet, where it was asked to run.
         goes_to = (kept.runtime or kept.wanted_runtime) if kept is not None else ""
-        if goes_to and self._on_own_account(goes_to):
+        if goes_to and self._on_own_account(goes_to, kept.account):
             # A runtime that works on the user's own account there.
             return False
         try:
@@ -581,12 +582,21 @@ class BillingUsageMixin:
             return True
         return bool(choice.free)
 
-    def _on_own_account(self, runtime_name: str) -> bool:
-        """Whether a runtime, there to work in, works on the user's own account with its maker (``model_route`` own)."""
-        return (
-            self._runtimes.driver_for(runtime_name) is not None
-            and self._runtimes.capabilities(runtime_name).model_route == "own"
-        )
+    def _spending(self, runtime_name: str, account: str) -> Spending:
+        """Return who pays for what a session does, and what is told of its usage, by the runtime and the account it has (``spending_of``)."""
+        return spending_of(runtime_name, account, self._runtimes.capabilities(runtime_name))
+
+    def _on_own_account(self, runtime_name: str, account: str = "") -> bool:
+        """Whether a session of a runtime that is there to work in works on the user's own account with its maker."""
+        return self._runtimes.driver_for(runtime_name) is not None and self._spending(runtime_name, account).route == "own"
+
+    async def _account_of(self, commission: Commission) -> str:
+        """Return the account the session of a commission works with; "" where it has none, or cannot be read."""
+        live = self._sessions.get(commission.id)
+        if live is not None:
+            return live.account
+        kept = await self._ledger.get_session(commission.session_id) if commission.session_id else None
+        return kept.account if kept is not None else ""
 
     async def _charge(self, free: bool, key: str) -> bool:
         """Count a model request against the free daily quota, for a session whose requests go with the free key.
@@ -1396,7 +1406,7 @@ class BillingUsageMixin:
 
         if work is None:
             # Stopped by the limit of a runtime that counts no tokens: one of how long, or how many messages.
-            work = self._runtimes.capabilities(commission.runtime).usage != "full"
+            work = not self._spending(commission.runtime, await self._account_of(commission)).counted
         if work:
             from config.prompts.prompts_nekopower_brain import WORK_LIMIT_STOPPED_FALLBACK_EN, WORK_LIMIT_STOPPED_TEXT
 
@@ -1753,6 +1763,10 @@ class BillingUsageMixin:
         reported, the commission is put down as stuck and the run ends
         (``stop``). Every task agent of the same commission is told the
         same, and none of them asks the user a second time.
+
+        ``forwarded``: of a request that waits to be sent on, which cannot
+        wait for the user: where they are to be asked, that is the answer
+        (``ask``), and nobody was yet.
         """
         from config.nekopower_settings import TASK_AGENT_USAGE_WIND_UP_REQUESTS
         from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
@@ -1765,10 +1779,12 @@ class BillingUsageMixin:
         ephemeral_ask_id = str(payload.get("ask_id") or "") if isinstance(payload, dict) else ""
         summary_check = bool(payload.get("summary")) if isinstance(payload, dict) else False
         summary_required = bool(payload.get("summary_required")) if isinstance(payload, dict) else False
+        # Asked by whoever sends on the request of another maker's program, in the middle of its turn.
+        forwarded = bool(payload.get("forwarded")) if isinstance(payload, dict) else False
         # Nothing of the run is under way here: where what another task agent
         # changed is being merged into the directory this one writes in, it
         # waits until that is through (``tree_work.py``).
-        if not quota_only:
+        if not quota_only and not forwarded:
             await self._pause_for_landing(session_id)
         limit = 0 if quota_only else await self._usage_limit()
         commission_id = self._held_by.get(session_id)
@@ -1847,6 +1863,10 @@ class BillingUsageMixin:
                 return stop_verdict
             return self._merge_fallback_policy(None, deny_fallback)
 
+        if forwarded and not standing.refused and standing.root not in self._refused_more:
+            # The program would give the request up before the user has answered: its turn is stopped first, and
+            # then this is asked once more, as before any request (``AcpRuntime._limit_reached``).
+            return {"ask": True}
         may_continue, standing = await self._resolve_usage_over_limit(commission_id, standing, limit)
         if may_continue:
             # Intentionally runs after ``_resolve_usage_over_limit`` releases
