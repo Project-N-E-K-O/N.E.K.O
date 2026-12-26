@@ -965,9 +965,10 @@ class DelegationMixin:
         if not taken and not self._closed:
             # Neither started nor queued. Where it is left as it was (not wanted any more by the
             # time it was placed), whoever hands it over says what became of it: that is this,
-            # the second time. (One that failed or was stopped on the way is over already.)
+            # the second time. (One that failed or was stopped on the way is over already, or that
+            # is owed, with why.)
             left = await self._ledger.get(commission_id)
-            if left is not None and left.status == "queued":
+            if left is not None and left.status == "queued" and (commission_id, "failed") not in self._rows_owed:
                 await self._fail(commission_id, "it was not wanted any more by the time it was placed", said="start")
 
     async def _cb_hand_over(self, session_id: str, payload: dict[str, Any], *, ahead: bool = False) -> dict[str, Any]:

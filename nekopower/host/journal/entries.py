@@ -525,6 +525,13 @@ class _Builder:
         self.open_ask = self.answering = None
         return ask
 
+    def _asked_no_more(self, ask: dict[str, Any], state: str, row: Row) -> None:
+        """A question is answered, or withdrawn, as ``row`` says. Since when nobody waits for its answer is of the first row that says so."""
+        ask["state"] = state
+        if ask["ended_at"] is None:
+            ask["ended_at"] = row.ts
+        _bump(ask, row.rowid)
+
     def _on_answered(self, row: Row, payload: Mapping[str, Any]) -> None:
         # What the user said, where the row keeps it apart from what its runtime was given (an answer
         # taken up after its session closed is given as the runtime reads answers).
@@ -535,9 +542,8 @@ class _Builder:
             # (Else shown with its question already, as the tool that asked was given it (``tool_answered``): it was
             # not told after all, and is told the session as the user's words.)
             if ask.get("answer") is None:
-                ask["state"] = "answered"
+                self._asked_no_more(ask, "answered", row)
                 ask["answer"] = said
-                _bump(ask, row.rowid)
             return
         if payload.get("asked_by_tool") is True:
             # What a copy was answered, put on record to go back with the commission: the question
@@ -549,25 +555,21 @@ class _Builder:
         ask = self._answered_one()
         if ask is None:
             return
-        ask["state"] = "answered"
+        self._asked_no_more(ask, "answered", row)
         if payload.get("choice"):
             ask["choice"] = str(payload.get("choice"))
         ask["answer"] = str(payload.get("text") or "")
-        _bump(ask, row.rowid)
 
     def _on_question_withdrawn(self, row: Row, payload: Mapping[str, Any]) -> None:
         ask = self._answered_one()
-        if ask is None:
-            return
-        ask["state"] = "withdrawn"
-        _bump(ask, row.rowid)
+        if ask is not None:
+            self._asked_no_more(ask, "withdrawn", row)
 
     def _on_asked(self, row: Row, payload: Mapping[str, Any]) -> None:
         self.answering = None
         if self.open_ask is not None:
             # Another in its place: the one before is no longer asked.
-            self.open_ask["state"] = "withdrawn"
-            _bump(self.open_ask, row.rowid)
+            self._asked_no_more(self.open_ask, "withdrawn", row)
         tool_kind = payload.get("tool_kind")
         self.open_ask = self._entry(
             "ask",
@@ -577,6 +579,7 @@ class _Builder:
             tool_kind=tool_kind if tool_kind in kinds.TOOL_KINDS else None,
             summary=str(payload.get("summary") or ""),
             state="open",
+            ended_at=None,
         )
 
     def _on_status(self, row: Row, payload: Mapping[str, Any]) -> None:
@@ -608,8 +611,7 @@ class _Builder:
                 # It waits no more: the question is over as of this row (a page is told so before the
                 # session's row that no longer has it). What it was answered is written after it, where so.
                 ask, self.open_ask = self.open_ask, None
-                ask["state"] = "withdrawn" if became in _ENDED else "answered"
-                _bump(ask, row.rowid)
+                self._asked_no_more(ask, "withdrawn" if became in _ENDED else "answered", row)
                 self.answering = ask
         if became not in _ENDED:
             if self.ending is not None and self.turn is not None:
@@ -980,7 +982,8 @@ class _Builder:
             # It has not begun: what it was given stands before that, as new as anything of it.
             _bump(self._given(self.first), self.latest)
         if self.open_ask is not None and self.facts.status != "waiting_user" and self.left_waiting:
-            self.open_ask["state"] = "withdrawn"
+            # (Put on record once nobody waited for it any more: for no while, as far as that says.)
+            self.open_ask.update(state="withdrawn", ended_at=self.open_ask["at"])
             _bump(self.open_ask, self.left_waiting)
         for entry in self.entries if self.moved else ():
             # A page of the session it went to never read any of it: all of it is as new as that.

@@ -2178,6 +2178,52 @@ async def test_what_clashed_when_merged_instead_is_not_merged_with_its_marks_whe
     assert len(trees.merged) == tried and not (workdir / "links.txt").exists()
 
 
+@pytest.mark.parametrize("by", ["the host", "the user", "the user, for a branch"])
+async def test_what_clashed_is_not_merged_with_its_marks_where_the_host_was_gone_before_the_rest_of_it(hosts, tmp_path, monkeypatch, by):
+    """Its files hold the marks, and the next host has to know that: merged as they are, they would be in the project's."""
+    from nekopower.host.worktrees import BranchCommit
+
+    host, trees, workdir, _one, two, _members = await _two_members(
+        hosts, tmp_path, [_write("links.txt", "repaired"), _report("links repaired")],
+    )
+    clash, marked = MergeResult("conflict", conflicts=("links.txt",)), asyncio.Event()
+
+    async def cut_off(worktree: Any, _conflict: Any) -> Any:
+        (worktree.path / "links.txt").write_text("<<<<<<< project\nbroken\n=======\nrepaired\n>>>>>>> worktree\n", encoding="utf-8")
+        marked.set()
+        await asyncio.Event().wait()
+
+    if by == "the host":
+        trees.results = [clash]
+        monkeypatch.setattr(trees, "prepare_conflicts", cut_off)
+        host.release.set()
+        await asyncio.wait_for(marked.wait(), 30)
+    else:
+        await host.set_landing_settings(mode="ask")
+        host.release.set()
+        await wait_status(host, two.commission_id, "blocked")
+        (tree,) = await host.ledger.trees()
+        agents = host.task_agents
+        await wait_until(lambda: tree.id not in agents._tree_of.values() and tree.id not in agents._trees_in_hand, what="its landing being through")
+        trees.results = [clash]
+        monkeypatch.setattr(trees, "prepare_conflicts", cut_off)
+        landing = BranchCommit(branch="links", message="repair the links") if by.endswith("branch") else None
+        landed = asyncio.ensure_future(host.land_worktree(tree.id, landing=landing))
+        await asyncio.wait_for(marked.wait(), 30)
+        landed.cancel()
+        await asyncio.wait([landed])
+    await host.shutdown()
+
+    host, _others = _host(hosts, tmp_path, ScriptedLLM([]))
+    host.task_agents.worktrees = host.task_agents.families._worktrees = trees
+    await host.ledger.open()
+    await host.task_agents.reconcile_trees()
+    (tree,), tried = await host.ledger.trees(), len(trees.merged)
+    answer = await host.land_worktree(tree.id)
+    assert (answer["status"], answer["conflicts"]) == ("conflict", ["links.txt"])
+    assert len(trees.merged) == tried and not (workdir / "links.txt").exists()
+
+
 @pytest.mark.parametrize(("stands", "refused"), [
     # As its project or the user has it: that is not its task agent's to be overruled in here.
     ({"pr_asked": 0}, "pr_confirmation_required"),
@@ -2505,6 +2551,179 @@ async def test_a_commission_whose_end_cannot_be_put_on_record_once_it_landed_is_
     # What it changed is in the project, merged once, and its worktree is gone.
     assert (workdir / "links.txt").exists() and len(trees.merged) == 1 and await host.ledger.trees() == []
     await wait_until(lambda: two.commission_id not in host.task_agents._tree_of, what="its worktree being forgotten")
+
+
+@pytest.mark.parametrize("owed", [False, True], ids=["written", "owed"])
+@pytest.mark.parametrize("at", range(6))
+async def test_what_is_said_as_a_landing_is_put_down_as_failed_takes_it_up_again(hosts, tmp_path, monkeypatch, at, owed):
+    """That it is done could not be written, and its worktree is gone. Said at whichever look at the ledger from then on, it is heard, by a run nobody cuts off."""
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    host, trees, workdir, _one, two, members = await _two_members(hosts, tmp_path, second=[
+        _write("links.txt", "repaired"), _report("links repaired"), _write("more.txt", "as well"), _report("that as well"),
+    ])
+    agents, looks, said, runs, moves = host.task_agents, [], [], host.ledger.run, host.task_agents._reporter.transition
+    _end_fails_once(host, two.commission_id)
+    end = agents._end
+
+    async def ends(ended: str, status: str, *args: Any, **values: Any) -> Any:
+        if ended == two.commission_id and status == "done" and not looks:
+            looks.append(0)
+        return await end(ended, status, *args, **values)
+
+    async def looking(work: Any, **values: Any) -> Any:
+        if looks and not said:
+            looks.append(1)
+            if len(looks) == at + 2:
+                said.append(asyncio.ensure_future(host.tell(two.commission_id, "and that as well")))
+        return await runs(work, **values)
+
+    async def moving(commission_id: str, status: str, **values: Any) -> Any:
+        if owed and commission_id == two.commission_id and status == "failed" and len(looks) < 40:
+            looks.extend([1] * 10)
+            raise OSError("the disk is full")
+        return await moves(commission_id, status, **values)
+
+    monkeypatch.setattr(agents, "_end", ends)
+    monkeypatch.setattr(host.ledger, "run", looking)
+    monkeypatch.setattr(agents._reporter, "transition", moving)
+    host.release.set()
+    await wait_until(lambda: said and said[0].done(), what="that being taken")
+    assert said[0].result()
+    await wait_status(host, two.commission_id, "done")
+    assert str(members["broken links"].requests[-1]).count("and that as well") == 1
+    assert (workdir / "links.txt").exists() and (workdir / "more.txt").exists()
+    await wait_until(lambda: two.commission_id not in agents._tree_of, what="its worktree being forgotten")
+
+
+async def test_one_that_is_at_work_on_what_clashed_is_not_stopped_over_what_could_not_be_written_after_that(hosts, tmp_path, monkeypatch):
+    """It was told what clashed, and whoever told it failed right after: its next end lands it."""
+    hold = asyncio.Event()
+
+    async def wait() -> None:
+        await hold.wait()
+
+    host, trees, workdir, _one, two, members = await _two_members(hosts, tmp_path, second=[
+        _write("links.txt", "repaired"), _report("links repaired"), [wait, *_write("links.txt", "both")], _report("merged by hand"),
+    ])
+    trees.results, agents = [MergeResult("conflict", conflicts=("links.txt",))], host.task_agents
+    says, told = agents._say_to, []
+
+    async def saying(commission_id: str, *args: Any, **values: Any) -> Any:
+        said = await says(commission_id, *args, **values)
+        if commission_id == two.commission_id and not told:
+            told.append(said)
+            await wait_until(lambda: len(members["broken links"].requests) >= 3, what="it being at work on that")
+            raise OSError("the disk is full")
+        return said
+
+    monkeypatch.setattr(agents, "_say_to", saying)
+    host.release.set()
+    await wait_until(lambda: told and two.commission_id not in agents._landings, what="its landing being given up")
+    assert (await host.ledger.get(two.commission_id)).status == "working"
+    hold.set()
+    done = await wait_status(host, two.commission_id, "done")
+    assert done.result_summary.startswith("merged by hand") and (workdir / "links.txt").read_text() == "both"
+
+
+async def test_a_worktree_is_the_users_to_see_to_where_that_it_is_could_not_be_written_as_it_was(hosts, tmp_path, monkeypatch):
+    """That its changes are left for the user could not be put on record, and its commission failed: nobody is at work in it any more."""
+    host, trees, workdir, _one, two, _members = await _two_members(hosts, tmp_path, second=[_write("links.txt", "repaired"), _report("links repaired")])
+    trees.results, updates, full = [MergeResult("failed", detail="links.txt could not be written")], host.ledger.update_tree, [1, 2]
+
+    async def updating(tree_id: str, **values: Any) -> Any:
+        if values.get("state") == "unlanded" and full:
+            full.pop()
+            raise OSError("the disk is full")
+        return await updates(tree_id, **values)
+
+    monkeypatch.setattr(host.ledger, "update_tree", updating)
+    host.release.set()
+    await wait_status(host, two.commission_id, "failed")
+    await wait_until(lambda: two.commission_id not in host.task_agents._tree_of, what="its worktree being left")
+    await wait_until(lambda: not host.task_agents._trees_in_hand, what="it being seen to")
+    (tree,) = await host.ledger.trees()
+    assert (await host.land_worktree(tree.id))["status"] == "landed" and (workdir / "links.txt").exists()
+
+
+@pytest.mark.parametrize("reports", [True, False], ids=["reported", "just-ended"])
+async def test_what_a_run_came_to_is_on_record_before_that_its_commission_is_done_with_it(hosts, tmp_path, monkeypatch, reports):
+    """Whoever lands its changes writes nothing of its journal: a page has what was handed over with the report before the end."""
+    monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    last = _report("links repaired") if reports else [say("links repaired"), finish()]
+    host, _trees, _workdir, _one, two, _members = await _two_members(hosts, tmp_path, second=[_write("links.txt", "repaired"), last])
+    manager, ledger, full = host.task_agents, host.ledger, []
+    writes, over, later = ledger.append_events, manager._run_over_in_tree, manager._stands_later
+
+    async def writing(commission_id: str, rows: Any) -> Any:
+        # (Once it is worked on in its worktree: it was a leader's before that.)
+        if commission_id == two.commission_id in manager._tree_of and any(row[0] in ("report", "ended") for row in rows):
+            full[:] = full or [True]
+        if commission_id == two.commission_id and full == [True]:
+            raise OSError("the disk is full")
+        return await writes(commission_id, rows)
+
+    def well_again(then: Any) -> Any:
+        # As late as it can be: as the landing is told that the run is over, or as this is left for later.
+        def call(*args: Any) -> Any:
+            if full:
+                full[:] = [False]
+            return then(*args)
+
+        return call
+
+    async def one(commission_id: str, kind: str, payload: Any = None) -> int:
+        return (await writing(commission_id, [(kind, payload or {})]))[0]
+
+    monkeypatch.setattr(ledger, "append_events", writing)
+    monkeypatch.setattr(ledger, "append_event", one)
+    monkeypatch.setattr(manager, "_run_over_in_tree", well_again(over))
+    monkeypatch.setattr(manager, "_stands_later", well_again(later))
+    host.release.set()
+    await wait_status(host, two.commission_id, "done")
+    await manager.settle()
+    assert full == [False]
+    rows = [
+        (event.type, event.payload.get("to") or event.payload.get("reason") or event.payload.get("status"))
+        for event in await ledger.events(two.commission_id) if event.type in ("report", "ended", "status")
+    ]
+    before = rows[:rows.index(("status", "done"))]
+    assert before[-1] == ("ended", "completed") and (("report", "ready") in before) is reports, rows
+
+
+@pytest.mark.parametrize("lands", [True, False], ids=["landed", "left-for-the-user"])
+async def test_a_commission_lets_its_place_go_though_nothing_of_how_its_landing_ended_can_be_written(hosts, tmp_path, monkeypatch, lands):
+    """That it is done, that it waits for the user, that it failed: none of it. The last is written once the ledger can be."""
+    monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_MAX_SECONDS", 0.02)
+    host, trees, workdir, one, two, _members = await _two_members(
+        hosts, tmp_path, second=[_write("links.txt", "repaired"), _report("links repaired")]
+    )
+    manager, full = host.task_agents, [True]
+    writes = manager._reporter.transition
+    if not lands:
+        await host.set_landing_settings(mode="ask")
+
+    async def writing(commission_id: str, status: str, **values: Any) -> Any:
+        if full and commission_id == two.commission_id:
+            raise OSError("the disk is full")
+        return await writes(commission_id, status, **values)
+
+    async def takes_anything() -> bool:
+        return not full
+
+    monkeypatch.setattr(manager._reporter, "transition", writing)
+    monkeypatch.setattr(host.ledger, "takes_writes", takes_anything)
+    host.release.set()
+    await wait_until(lambda: manager._rows_owed, timeout=30, what="that it failed being owed")
+    await wait_until(lambda: two.commission_id not in manager.running, timeout=30, what="its place being let go")
+    assert (await host.ledger.get(two.commission_id)).status == "working"
+    full.clear()
+    failed = await wait_status(host, two.commission_id, "failed")
+    assert failed.status_reason == "what came of it could not be put on record"
+    assert len(trees.merged) == int(lands) and (workdir / "links.txt").exists() is lands
 
 
 async def test_a_task_agent_stopped_while_its_worktree_cannot_be_opened_leaves_it_on_record(hosts, tmp_path):

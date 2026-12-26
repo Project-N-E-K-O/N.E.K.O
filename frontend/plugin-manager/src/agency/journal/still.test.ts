@@ -49,19 +49,21 @@ describe('in the midst of a step', () => {
     expect(after(START + 400, LONG_STEP, [long, done])).toEqual({ kind: 'step', minutes: 9 })
     expect(after(START + 200, LONG_STEP, [long, step(START + 200)])).toEqual({ kind: 'step', minutes: 3 })
   })
-  it('the time a question about it was open is not counted, nor that of one before it', () => {
+  it('the time the questions about it were open is not counted, nor that of one before it', () => {
     // Asked for twenty minutes; it went on with the answer.
-    const waited = [step(START - 1200), put('ask', START - 1199, { state: 'answered' })]
+    const waited = [step(START - 1200), put('ask', START - 1199, { state: 'answered', ended_at: START })]
     expect(after(START, LONG_STEP, waited)).toEqual({ kind: 'step', minutes: 3 })
     // Asked in its midst (by a helper it started, say): what it ran before that counts.
-    const midst = [step(START - 1210), put('ask', START - 10, { state: 'answered' })]
+    const midst = [step(START - 1210), put('ask', START - 10, { state: 'answered', ended_at: START })]
     expect(after(START, 200, midst)).toEqual({ kind: 'step', minutes: 23 })
-    // The first wait is counted in: when that was answered is on no record.
-    const twice = [step(START - 1210), put('ask', START - 1000, { state: 'answered' }), put('ask', START - 10, { state: 'answered' })]
-    expect(after(START, 200, twice)).toEqual({ kind: 'step', minutes: 23 })
-    const before = [put('ask', START - 5, { state: 'answered' }), step(START + 60)]
+    // Twice, for ten minutes and for ten seconds; as well where it is not here yet that the last is answered.
+    for (const ended_at of [START, null]) {
+      const twice = [step(START - 1210), put('ask', START - 1000, { state: 'answered', ended_at: START - 400 }), put('ask', START - 10, { state: 'answered', ended_at })]
+      expect(after(START, 200, twice)).toEqual({ kind: 'step', minutes: 13 })
+    }
+    const before = [put('ask', START - 5, { state: 'answered', ended_at: START }), step(START + 60)]
     expect(after(START + 60, LONG_STEP, before)).toEqual({ kind: 'step', minutes: 3 })
     // That something else of its session changed meanwhile did not begin the step anew, whatever was asked before it.
-    expect(stillOf([put('ask', START - 5, { state: 'answered' }), step(START)], { since: START + 300, now: START + 600 })).toEqual({ kind: 'step', minutes: 10 })
+    expect(stillOf([put('ask', START - 5, { state: 'answered', ended_at: START }), step(START)], { since: START + 300, now: START + 600 })).toEqual({ kind: 'step', minutes: 10 })
   })
 })

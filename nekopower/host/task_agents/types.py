@@ -108,10 +108,16 @@ _DUE = "nekopower/due"
 # What the ledger says of a row it can never take, for what is in it (text that is no text, say): trying again
 # would not help. Anything else it says of itself, and of this moment.
 _UNWRITABLE = (ValueError, TypeError, OverflowError, sqlite3.DataError, sqlite3.InterfaceError)
+# After how many tries a row the ledger does not take, though it takes others, is given up (about an hour).
+_OWED_TRIES = 20
+# Why a commission is put down as failed whose end cannot be put on record as it was.
+_NOT_ON_RECORD_REASON = "what came of it could not be put on record"
 # How many rows of a session's journal wait to be written at the most (``_Session.unwritten``). Beyond that the oldest are let
 # go of, but for those that say where a turn begins and ends; what stands in their place says that something is missing.
 _UNWRITTEN_MAX = 400
 _TURN_ROWS = frozenset({"turn_start", "ended"})
+# How much of what went wrong is kept of a run's end that cannot be written as it is (``_Unwritten.bare``), in characters.
+_ERROR_KEPT = 200
 _CAUGHT_UP_SECONDS = 10.0
 _SHUT_DOWN_REASON = HOST_SHUT_DOWN_REASON
 # She reads them when she asks how the commission went: they name no period,
@@ -367,6 +373,18 @@ class _LeaderAsk(Exception):
 
 
 @dataclass(slots=True)
+class _OwedRow:
+    """Something the ledger did not take when it was to be written, and nobody comes back to (``_put_down_at_last``)."""
+
+    # Writes it; asked later on, it sees for itself whether it holds by then.
+    write: Callable[[], Awaitable[Any]]
+    # What it says, for whoever would read it from the ledger (``_work_so_far``).
+    says: dict[str, Any] | None = None
+    # How often it was not taken by a ledger that takes other things.
+    tries: int = 0
+
+
+@dataclass(slots=True)
 class _Unwritten:
     """A row of a session's journal that is not on record yet (``_Session.unwritten``)."""
 
@@ -382,8 +400,14 @@ class _Unwritten:
         return self.kind == "notice" and self.payload.get("code") == NOT_ON_RECORD
 
     def bare(self) -> _Unwritten:
-        """Return the same without the words it came with: of where a turn begins or ends, what a page has to have."""
+        """Return the same without the words it came with: of where a turn begins or ends, what a page has to have.
+
+        Of what went wrong, how that begins, with nothing in it that cannot
+        be written.
+        """
         kept = {name: value for name, value in self.payload.items() if name in ("reason", "redirected")}
+        if self.payload.get("error"):
+            kept["error"] = str(self.payload["error"])[:_ERROR_KEPT].encode("utf-8", "replace").decode("utf-8")
         return _Unwritten(self.kind, kept, self.then)
 
 

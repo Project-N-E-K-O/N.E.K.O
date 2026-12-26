@@ -243,6 +243,8 @@ export interface AskEntry extends EntryBase {
   /** What it wants to do, as with a call. Where that is done to a path or is a command, `summary` is that and nothing else. */
   tool_kind?: ToolKind | null
   state: 'open' | 'answered' | 'withdrawn'
+  /** Since when nobody waits for its answer; null while it is open. */
+  ended_at: number | null
   /** The choice that was made (`once`, `deny`, ...), and the words of the answer. */
   choice?: string
   answer?: string

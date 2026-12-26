@@ -195,7 +195,8 @@ class SteeringMixin:
         return await asyncio.shield(taking)
 
     async def _take_back_unheard(self, commission_id: str, seq: int) -> bool:
-        if seq not in await self._ledger.unheard(commission_id):
+        # What its task agent was handed is on record before it is looked at what that did not hear yet.
+        if not await self._write_rows_owed(handed_to=commission_id) or seq not in await self._ledger.unheard(commission_id):
             return False
         word = next((word for word in self._untold.of(commission_id) if word.kind == "said" and word.event_seq == seq), None)
         session = self._sessions.get(commission_id)
@@ -442,6 +443,10 @@ class SteeringMixin:
                 # (Where it was done, or stopped, this moment, nobody is told it.)
                 return word.said or self._untold.holds(word)
             commission = await self._ledger.get(commission_id)
+            if commission is not None and commission.status not in ENDED_STATUSES and await self._say(commission_id, reason=_WOKEN_REASON):
+                # Taken up again since that was looked at, by whoever else says this (or something else): it comes along
+                # with that, and is not given up under it.
+                return word.said or self._untold.holds(word)
             stuck = commission is not None and commission.status in ("blocked", "failed")
             up_again = stuck and await self._can_be_taken_up(commission, still_wanted)
             if word.said or word.given_to is not None:

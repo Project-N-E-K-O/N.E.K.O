@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import sqlite3
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
@@ -55,7 +56,10 @@ from .types import (
     _clock_time,
     ForkRefused,
     _SessionAction,
+    _OWED_TRIES,
+    _OwedRow,
     _Session,
+    _UNWRITABLE,
     _number,
     _ends_kept,
     _ended_as,
@@ -233,6 +237,7 @@ class MessagingMixin:
         # was added while one of them was awaited is not left behind.
         while (
             self._unreturned or self._unconfirmed or self._turns_owed or self._ended_unlooked or self._settles or self._refusals
+            or self._rows_owed
         ) and not self._closed:
             await asyncio.sleep(retry_delay(failures))
             written = await self._return_unreturned()
@@ -242,13 +247,83 @@ class MessagingMixin:
             written = await self._confirm_taken() and written
             written = await self._look_up_ended() and written
             written = await self._write_settled() and written
+            written = await self._write_rows_owed() and written
             failures = 1 if written else failures + 1
 
     async def _settle_owed(self) -> None:
-        """Write what turns that are over owe, and what their sessions took; neither raises."""
+        """Write what turns that are over owe, what their sessions took, and what else is owed; none raises."""
         await self._tell_turns_owed()
         await self._confirm_taken()
         await self._write_settled()
+        await self._write_rows_owed()
+
+    async def _put_down_at_last(
+        self, of: str, what: Any, write: Callable[[], Awaitable[Any]], says: dict[str, Any] | None = None, *,
+        later: Callable[[], Awaitable[Any]] | None = None,
+    ) -> Any:
+        """Write something that is told once and nobody comes back to; owed where the ledger does not take it this moment.
+
+        Whoever calls goes on as if it were written. ``of`` and ``what`` say
+        what it is: of the same, the last one holds. ``later`` writes it
+        where it is owed by then, and sees for itself whether it holds still
+        (``write`` again, where that needs no look). ``says``: what a reader
+        of the ledger is to go by meanwhile. Returns what ``write`` does,
+        None where it is owed.
+        """
+        self._rows_owed.pop((of, what), None)
+        try:
+            return await write()
+        except asyncio.CancelledError:
+            # The ledger's thread may have written it all the same: written twice, it is as written once.
+            self._owe_row(of, what, later or write, says)
+            raise
+        except Exception:  # noqa: BLE001 - owed from here on
+            logger.warning("putting down %s of %s failed; it is written later", what, of, exc_info=True)
+            self._owe_row(of, what, later or write, says)
+            return None
+
+    def _owe_row(self, of: str, what: Any, write: Callable[[], Awaitable[Any]], says: dict[str, Any] | None = None) -> None:
+        """Have something written once the ledger can be; as the host shuts down, for that to write (``_settle_at_close``)."""
+        self._rows_owed[of, what] = _OwedRow(write, says)
+        if not self._closed and (self._returning is None or self._returning.done()):
+            self._returning = self._spawn(self._return_later())
+
+    async def _write_rows_owed(self, handed_to: str | None = None) -> bool:
+        """Write what is owed; returns whether nothing of it is left to write.
+
+        By the task that tries again, and by nobody else meanwhile. But for
+        what the task agent of one commission was handed (``handed_to``,
+        ``_note_handed``): whoever has to know writes that, which is only
+        ever marked, however often.
+
+        One that the ledger does not take though it takes others is not
+        owed for good: given up after a while (``_OWED_TRIES``), or at once
+        where it cannot be written for what it is.
+        """
+        left = False
+        for key, owed in list(self._rows_owed.items()):
+            if self._rows_owed.get(key) is not owed or handed_to is not None and (key[0] != handed_to or key[1][:1] != ("handed",)):
+                continue
+            try:
+                await owed.write()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - tried again, or given up
+                if self._rows_owed.get(key) is not owed:
+                    continue
+                if isinstance(exc, _UNWRITABLE):
+                    owed.tries = _OWED_TRIES
+                elif getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_FULL and await self._ledger.takes_writes():
+                    # (No room for it is no fault of this one: what tells whether anything can be written needs none.)
+                    owed.tries += 1
+                if owed.tries < _OWED_TRIES:
+                    logger.warning("putting down %s of %s failed again", key[1], key[0], exc_info=True)
+                    left = True
+                    continue
+                logger.error("%s of %s cannot be put down, and is given up", key[1], key[0], exc_info=True)
+            if self._rows_owed.get(key) is owed:
+                del self._rows_owed[key]
+        return not left
 
     async def _look_up_ended(self) -> bool:
         """Look once more for what commissions that are over never took; returns whether none is left to look up."""
@@ -2157,20 +2232,23 @@ class MessagingMixin:
                 for failed_child in filed:
                     self._ask_dialogue_fork_max_requests.pop(failed_child.id, None)
                 if filed:
-                    try:
-                        # Ended the way any of its task agents ends: the one
-                        # that asked is told (``_tell_parent``), so that one
-                        # that ended its turn to wait for the answer is not
-                        # left waiting for it. One that was stopped is not
-                        # woken by this.
-                        await self._end(
+                    # Ended the way any of its task agents ends: the one
+                    # that asked is told (``_tell_parent``), so that one
+                    # that ended its turn to wait for the answer is not
+                    # left waiting for it. One that was stopped is not
+                    # woken by this.
+                    def failed(goes_on: Callable[[], bool] | None = None) -> Awaitable[Any]:
+                        return self._end(
                             filed[0].id,
                             "failed",
                             reason=_ASK_NOT_HANDED_OVER_REASON,
                             text=_ASK_NOT_HANDED_OVER_REASON,
+                            unless=goes_on,
                         )
-                    except Exception:  # noqa: BLE001 - as much as can be done; the error is raised below
-                        logger.warning("ending a question that could not be handed over failed", exc_info=True)
+
+                    await self._put_down_at_last(
+                        filed[0].id, "failed", failed, later=self._unless_it_goes_on(filed[0].id, failed),
+                    )
                 if copies:
                     try:
                         await self._discard_copy(copies[0])
@@ -2554,11 +2632,15 @@ class MessagingMixin:
             queued = commission.id in self._queue
             if queued:
                 self._queue.remove(commission.id)
-            moved = await asyncio.shield(
-                self._ledger.transition(commission.id, "failed", reason=_NOT_HANDED_OVER, only_from=("queued",))
-            )
-            if queued and moved.applied:
-                self._discard_unplaced(commission.id)
+
+            async def not_handed_over(_goes_on: Any = None) -> None:
+                moved = await self._ledger.transition(commission.id, "failed", reason=_NOT_HANDED_OVER, only_from=("queued",))
+                if queued and moved.applied:
+                    self._discard_unplaced(commission.id)
+
+            await asyncio.shield(self._put_down_at_last(
+                commission.id, "not handed over", not_handed_over, later=self._unless_it_goes_on(commission.id, not_handed_over),
+            ))
             raise
         # (Looked at now as well: it may not have got as far as a start, or its start failed as that happened.)
         called_off = called_off or self._closed or (still_wanted is not None and not still_wanted())
@@ -2579,7 +2661,10 @@ class MessagingMixin:
         if refused:
             # No task agent was given it: not left on record as taken. (Most are down as stopped, or as
             # failed for the shutdown, already.)
-            await self._ledger.transition(commission.id, "cancelled", reason=_NOT_HANDED_OVER, only_from=("queued",))
+            await self._put_down_at_last(
+                commission.id, "not handed over",
+                lambda: self._ledger.transition(commission.id, "cancelled", reason=_NOT_HANDED_OVER, only_from=("queued",)),
+            )
             raise ValueError("not_taking_work")
         return commission.id
 

@@ -1964,9 +1964,23 @@ class EventsMixin:
         )
         return int(cursor.lastrowid or 0)
 
-    async def outbox_add(self, commission_id: str | None, kind: str, payload: dict[str, Any], *, held: float = 0.0) -> int:
-        """Store a report for the main server; it is sent afterwards, no sooner than in ``held`` seconds."""
-        return await self.run(lambda conn: self._outbox_insert(conn, commission_id, kind, payload, held))
+    async def outbox_add(
+        self, commission_id: str | None, kind: str, payload: dict[str, Any], *, held: float = 0.0, again: bool = False
+    ) -> int:
+        """Store a report for the main server; it is sent afterwards, no sooner than in ``held`` seconds.
+
+        ``again``: of a question that may be stored already, sent or not. The
+        one with its id stands then, and is returned.
+        """
+
+        def work(conn: sqlite3.Connection) -> int:
+            stored = conn.execute(
+                "SELECT id FROM outbox WHERE commission_id = ? AND kind = ? AND json_extract(payload, '$.question.id') = ?",
+                (commission_id, kind, payload["question"]["id"]),
+            ).fetchone() if again else None
+            return self._outbox_insert(conn, commission_id, kind, payload, held) if stored is None else int(stored["id"])
+
+        return await self.run(work)
 
     async def outbox_let_go(self, session_ids: Iterable[str]) -> int:
         """Make the questions these sessions ask that are held (``outbox_add``) due now; returns how many.

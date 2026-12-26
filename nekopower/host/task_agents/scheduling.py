@@ -384,6 +384,9 @@ class SchedulingMixin:
             return False
         self._sessions[commission_id] = _Session(commission_id, session_id=session_id, stops_seen=self._starts_forgotten)
         self._held_by[session_id] = commission_id
+        # That it failed before, where the ledger did not take it yet (``_fail``), does not hold any more: it goes on,
+        # and may be at rest, with no session open, by the time that would be written.
+        self._rows_owed.pop((commission_id, "failed"), None)
         # It is no longer idle. (One that is being summed up right now is
         # cut short where the commission is started, ``_start``.)
         self._drop_idle_timer(session_id)
@@ -1950,7 +1953,13 @@ class SchedulingMixin:
             if stuck_on is not None and commission_id in self._starts_awaited:
                 # The task agent that asked for it is told by the tool it called, and decides there.
                 self._starts_awaited[commission_id] = str(exc)
-                await self._ledger.transition(commission_id, "failed", reason=reason)
+
+                def failed(_goes_on: Any = None) -> Awaitable[Any]:
+                    return self._ledger.transition(commission_id, "failed", reason=reason)
+
+                await self._put_down_at_last(
+                    commission_id, "failed", failed, later=self._unless_it_goes_on(commission_id, failed),
+                )
             else:
                 await self._fail(
                     commission_id, reason, said=said, detail=str(exc), free=session.free,

@@ -99,6 +99,15 @@ logger = logging.getLogger(__name__)
 _REVIEWED_AT_ONCE = frozenset({"done", "cancelled"})
 _REVIEWABLE = frozenset({"done", "cancelled", "failed"})
 _OUTPUTS_NAME = "outputs"
+
+
+def _beside_the_transcript() -> tuple[str, ...]:
+    """The files that are kept beside a transcript and go with it: the system prompt, and a summary made of all that was said."""
+    from nekopower.runtime.precompact import PRECOMPACT_FILE
+
+    return SYSTEM_SNAPSHOT_NAME, PRECOMPACT_FILE
+
+
 # What became of one session that was looked at. ``_SKIPPED``: left alone
 # because a commission that is worked on in it is still under way (to the
 # scan the same as nothing to remove; to whoever asked for this one session
@@ -2591,27 +2600,28 @@ class SpaceKeeper:
             except OSError:
                 failed = True
                 logger.warning("an old transcript could not be removed", exc_info=True)
-        snapshot = directory / SYSTEM_SNAPSHOT_NAME
-        try:
-            # Goes with the transcript, and only once both plain and archived
-            # copies are gone: a session that still has what was said goes on
-            # with the system prompt it was opened with.
-            gone = all(
-                not (directory / name).exists() and not (directory / name).is_symlink()
-                for name in TRANSCRIPT_NAMES
-            )
-            if gone and snapshot.is_file() and not snapshot.is_symlink():
-                size = 0
-                try:
-                    size = int(snapshot.lstat().st_size)
-                except OSError:
+        for beside in (directory / name for name in _beside_the_transcript()):
+            try:
+                # Goes with the transcript, and only once both plain and archived
+                # copies are gone: a session that still has what was said goes on
+                # with the system prompt it was opened with, and with the summary
+                # that was made of it.
+                gone = all(
+                    not (directory / name).exists() and not (directory / name).is_symlink()
+                    for name in TRANSCRIPT_NAMES
+                )
+                if gone and beside.is_file() and not beside.is_symlink():
                     size = 0
-                snapshot.unlink()
-                freed += size
-                removed = True
-        except OSError:
-            failed = True
-            logger.warning("the system snapshot of an old session could not be removed", exc_info=True)
+                    try:
+                        size = int(beside.lstat().st_size)
+                    except OSError:
+                        size = 0
+                    beside.unlink()
+                    freed += size
+                    removed = True
+            except OSError:
+                failed = True
+                logger.warning("%s of an old session could not be removed", beside.name, exc_info=True)
         for kept_dir, stays in ((_OUTPUTS_NAME, handed), (JOURNAL_DIR_NAME, NOTHING_HANDED)):
             outputs = directory / kept_dir
             removed, failed, freed = SpaceKeeper._remove_kept_dir(outputs, measure_fn, removed, failed, freed, stays)
@@ -3116,7 +3126,7 @@ class SpaceKeeper:
     @staticmethod
     def _record_bytes(directory: Path, measure_fn: Any) -> int:
         total = 0
-        for name in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
+        for name in (*TRANSCRIPT_NAMES, *_beside_the_transcript()):
             path = directory / name
             try:
                 if path.is_file() and not path.is_symlink():

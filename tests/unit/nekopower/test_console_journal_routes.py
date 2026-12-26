@@ -782,6 +782,37 @@ async def test_a_page_that_goes_as_a_question_is_put_has_it_passed_on(agency, mo
     await wait_until(lambda: [item for item in told if item.kind == "question"], what="her being told")
 
 
+async def test_a_page_that_goes_as_a_question_is_put_has_it_passed_on_though_that_fails_at_first(agency, monkeypatch):
+    """The question is on record by then, and held for the page: written once more, it is not held any longer."""
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    client, host, llm = agency
+    told = _told_her(host)
+    sid = await _session(client)
+    hub = await host.journal_hub()
+    page = await hub.connect([sid], None, visible=True)
+    add, let_go, failed = host.ledger.outbox_add, host.ledger.outbox_let_go, []
+
+    async def gone_meanwhile(*args: Any, **kwargs: Any) -> int:
+        if args[1] == "question" and not failed:
+            hub.disconnect(page)
+            await asyncio.sleep(0.05)
+        return await add(*args, **kwargs)
+
+    async def fails_once(*args: Any) -> int:
+        stored = await _stored(host, (await host.ledger.select())[0].id)
+        if stored and not failed:
+            failed.append(True)
+            raise OSError("the disk is full")
+        return await let_go(*args)
+
+    monkeypatch.setattr(host.ledger, "outbox_add", gone_meanwhile)
+    monkeypatch.setattr(host.ledger, "outbox_let_go", fails_once)
+    llm.turns.extend([[call("report", {"status": "waiting", "summary": "Which box?"}), finish("tool_calls")]])
+    await client.post(f"/console/sessions/{sid}/commissions", json={"text": "tidy"}, headers=HEADERS)
+    await wait_until(lambda: [item for item in told if item.kind == "question"], what="her being told")
+    assert failed and len([item for item in told if item.kind == "question"]) == 1
+
+
 async def test_what_could_not_be_delivered_to_her_waits_as_it_did_when_the_page_goes(agency):
     client, host, llm = agency
     sid = await _session(client)

@@ -1048,6 +1048,29 @@ async def test_a_limit_file_that_holds_no_such_number_is_read_as_nothing_set(con
     assert (view["set"], view["tokens"]) == (None, settings.TASK_AGENT_USAGE_LIMIT_TOKENS)
 
 
+async def test_limits_that_cannot_be_read_this_moment_are_read_again_and_not_written_over(tmp_path, monkeypatch):
+    """Its file is open in another program, say: what the user set holds as soon as it can be read."""
+    from nekopower.host.usage_limit import UsageLimitStore
+    from nekopower.host.work_limit import WorkLimitStore
+
+    limits = tmp_path / "limits.json"
+    limits.write_text('{"version": 1, "tokens": 2000000, "seconds": 3600, "messages": 20}', encoding="utf-8")
+    tokens, work = UsageLimitStore(limits), WorkLimitStore(limits)
+    set_by_the_user = (await UsageLimitStore(limits).get(), await WorkLimitStore(limits).get())
+    assert set_by_the_user[0] == 2_000_000 and len(set_by_the_user[1]) == 2
+    with monkeypatch.context() as patch:
+
+        def in_use(*_args, **_values):
+            raise PermissionError("in use")
+
+        patch.setattr(Path, "read_text", in_use)
+        assert (await tokens.get(), await work.get()) == (None, {})
+        # Set now, one of the two would take the other away.
+        with pytest.raises(OSError):
+            await work.put({"messages": 30})
+    assert (await tokens.get(), await work.get()) == set_by_the_user
+
+
 async def test_the_limit_is_read_from_its_file_once_and_what_is_set_since_holds(tmp_path, monkeypatch):
     from nekopower.host.usage_limit import UsageLimitStore
 

@@ -248,7 +248,7 @@ COURSES = [
     *((report, "nothing", end) for report in ("", "ready", "blocked", "waiting") for end in ("done", "failed", "stopped", "gone")),
     *((report, "taken-back", "done") for report in ("ready", "blocked", "waiting")),
     *((report, "refused", end) for report in ("", "blocked") for end in ("failed", "stopped")),
-    ("", "nothing", "no-account"),
+    *((report, "nothing", "no-account") for report in ("", "blocked")),
     # It asked, and then needed no answer.
     ("waiting ready", "nothing", "done"),
 ]
@@ -332,6 +332,17 @@ async def test_what_it_reported_done_is_not_forgotten_where_that_it_failed_is_no
     assert (status, told) == ("done", ["it is ready\n\nso is the other\n\nand that too"])
 
 
+async def test_what_went_wrong_is_on_the_page_though_there_is_no_room_for_all_of_it(course: Course) -> None:
+    """How it begins, that is; and half a character in it, which can never be written, keeps nothing off the page."""
+    await course.begin()
+    course.room = 3000
+    await course.says(say("one"), ended("error", error="no such model \ud83d" + " and so on" * 1000))
+    await course.is_over()
+    assert (await course.came_to())[0] == "failed"
+    (turn,) = [each for each in (await course.host.journal.page(course.sid, before=None, limit=200))["entries"] if each["type"] == "turn"]
+    assert turn["end"] == "failed" and turn["reason"].startswith("no such model ? and so on") and len(turn["reason"]) == 200
+
+
 async def test_a_commission_lets_its_place_go_though_there_is_no_room_for_its_last_words(course: Course) -> None:
     """A disk with little left: it takes that a turn ended, and not with what words."""
     await course.begin()
@@ -390,6 +401,37 @@ async def test_a_commission_ends_as_it_did_though_its_words_cannot_be_written(co
     status, why, asked, told, page = await _a_report_and_its_end(course)
     assert (status, asked, told) == (as_it_is[0], as_it_is[2], as_it_is[3])
     assert [entry[:3] for entry in page if entry[0] in ("turn", "notice")] == [("turn", 1, "done"), ("notice", 1, "not_on_record")]
+
+
+@pytest.mark.parametrize("no_room", ["for-its-journal", "for-what-it-is-stuck-on"])
+async def test_one_that_is_stuck_once_more_does_not_stand_as_waiting_for_its_turn(course: Course, no_room: str) -> None:
+    """It said it is stuck, and then its account ran out; there is no room to say so. Nothing would ever take it from there."""
+    session = await course.begin()
+    session.runtime_name = "builtin"
+    await course.ledger.transition(course.child, "done", reason="it is done")
+    await course.says(say("one"), {"type": "report", "status": "blocked", "summary": "it is stuck", "given": 1})
+    assert (await course.came_to())[0] == "blocked"
+    course.room = 3000
+    long = " and so on" * 1000
+    words, error = (long, "nothing is left of it") if no_room == "for-its-journal" else ("last words", "nothing is left of it" + long)
+    await course.says(ended("error", text=words, error=error, code="account_quota"))
+    if no_room == "for-its-journal":
+        assert (await course.came_to())[0] == "blocked"
+    await course.is_over()
+    status, why, _asked, _told = await course.came_to()
+    assert (status, why) == (
+        ("blocked", "nothing is left of it") if no_room == "for-its-journal" else ("failed", "what came of it could not be put on record")
+    )
+
+
+async def test_a_turn_ends_on_the_page_though_there_is_no_room_for_its_words_as_its_session_is_closed(course: Course) -> None:
+    """As where the user stopped it: nobody comes by for what waits any more."""
+    await course.begin()
+    course.room = 3000
+    await course.says(say("one"), *tool("a"), say("two" * LONG), ended("closed"))
+    assert course.cid not in course.manager._sessions and course.session.unwritten == []
+    page = await course.page(all_there=False)
+    assert [entry[:3] for entry in page if entry[0] in ("turn", "notice")] == [("turn", 1, "closed"), ("notice", 1, "not_on_record")]
 
 
 async def test_the_last_words_of_a_session_that_is_closed_are_tried_again(course: Course) -> None:
@@ -461,6 +503,26 @@ async def test_what_can_never_be_written_keeps_nothing_else_off_the_page(course:
         ("tool", 1, "all of b"),
         ("reply", 1, "two "), ("turn", 2, "done"), ("reply", 2, "three "),
     ]
+
+
+@pytest.mark.parametrize("why", ["cannot-be-written", "too-much-waits"])
+async def test_what_is_said_after_something_missing_is_not_shown_as_more_of_what_was_said_before_it(course: Course, monkeypatch: Any, why: str) -> None:
+    """A page that looks on is handed the words of a reply as they come, by the entry they are of. The gap ends that one, and the next is not known yet."""
+    await course.begin()
+    await course.says(say("one" * LONG))
+    if why == "cannot-be-written":
+        await course.says(say("half \ud83d" * LONG))
+    else:
+        monkeypatch.setattr("nekopower.host.task_agents.runtime_events._UNWRITTEN_MAX", 4)
+        course.failing = range(1, 1000)
+        await course.says(*(say(letter * LONG) for letter in "abcde"))
+        course.failing = ()
+    assert course.live and course.session.reply_id is not None
+    course.live.clear()
+    await course.says(say("two"), say("three" * 1000), say("four"), ended("completed"))
+    replies = [entry[2] for entry in await course.page() if entry[0] == "reply"]
+    assert replies[0].startswith("one") and "two" not in replies[0]
+    assert "two three" in replies[-1] and replies[-1].endswith("three four ")
 
 
 async def test_a_session_may_be_let_go_of_as_its_rows_are_written(course: Course, monkeypatch: Any) -> None:
