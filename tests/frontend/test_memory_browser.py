@@ -6790,8 +6790,10 @@ def test_memory_browser_clear_fades_batch_without_crumpling_and_keeps_system_mem
     assert result["sawClearDisabled"] is True
     expect(clear_button).to_be_disabled()
     assert result["sawDeleteDisabled"] is True
-    assert result["elapsed"] <= 560
-    assert result["scheduledDelays"]
+    # The last row starts at 280 ms. Keep the 260 ms fallback exact, but allow
+    # frame scheduling and layout before the observer sees the cleared list.
+    assert 280 + 260 in result["scheduledDelays"]
+    assert result["elapsed"] <= 700
     assert result["completionTransitions"] == 1
     assert abs(result["finalEditClientWidth"] - result["initialEditClientWidth"]) <= 0.5
     assert len(result["batchHeightSamples"]) >= 4
