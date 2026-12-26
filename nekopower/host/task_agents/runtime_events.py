@@ -1272,7 +1272,7 @@ class RuntimeEventsMixin:
             report_artifacts=report_artifacts,
             unless=told_more if target == "done" else None,
             since=since,
-            hold=True,
+            hold=target == "done",
         )
         if not ended and target == "done" and told_more():
             await self._reported_too_soon(session, event)
@@ -1642,7 +1642,7 @@ class RuntimeEventsMixin:
                 self._reported.pop(commission_id, None)
                 failed = await self._fail(
                     commission_id, "what came of it could not be put on record", said="run",
-                    unless=lambda: self._more_to_say(session), hold=True,
+                    unless=lambda: self._more_to_say(session),
                 )
                 if not failed and self._more_to_say(session):
                     # Something was said to it meanwhile, which begins another run: that one's end decides.
@@ -1882,7 +1882,7 @@ class RuntimeEventsMixin:
             if not session.wound_up:
                 # (One the host ended itself, for what it used, was put
                 # down as stuck before its run was stopped: it stays so.)
-                ended = await self._end(commission_id, "cancelled", reason="the run was stopped", text="", since=since, hold=True)
+                ended = await self._end(commission_id, "cancelled", reason="the run was stopped", text="", since=since)
                 if not ended and since():
                     session.held_end = event
                     return
@@ -1928,7 +1928,7 @@ class RuntimeEventsMixin:
                 said = "start" if session.sent == 0 or session.opening_sent else "run"
                 ended = await self._fail(
                     commission_id, error or "the run failed", said=said, detail=error, free=session.free,
-                    stuck_on=self._stuck_on_account(session, event), since=since, hold=True,
+                    stuck_on=self._stuck_on_account(session, event), since=since,
                 )
             else:
                 # A run takes its prompt into the session's transcript before
@@ -1959,7 +1959,7 @@ class RuntimeEventsMixin:
                 error = str(event.get("error") or "")
                 ended = await self._fail(
                     commission_id, error or "the run failed", said="run", detail=error, free=session.free,
-                    stuck_on=self._stuck_on_account(session, event), at_work=True, since=since, hold=True,
+                    stuck_on=self._stuck_on_account(session, event), at_work=True, since=since,
                 )
             if not ended and since():
                 # Said while that could not be written: it is passed on, as the user was told, and begins another run.
@@ -2278,9 +2278,8 @@ class RuntimeEventsMixin:
         self, commission_id: str, reason: str, *, said: str, detail: str = "", free: bool = False,
         start_noted: bool | None = None, stops_seen: int | None = None, stuck_on: RuntimeUnavailable | None = None,
         at_work: bool = False, unless: Callable[[], bool] | None = None, since: Callable[[], bool] | None = None,
-        hold: bool = False,
     ) -> bool:
-        """End a commission as failed for a reason of the host's own. Returns whether that was written (``unless``, ``since``, ``hold``: as for ``_end``).
+        """End a commission as failed for a reason of the host's own. Returns whether that was written (``unless``, ``since``: as for ``_end``).
 
         As stuck, not failed, with ``stuck_on``: the runtime it was asked to
         run in by name cannot take it, or the account it works with there
@@ -2408,7 +2407,6 @@ class RuntimeEventsMixin:
             result_summary=self._summary(told),
             unless=unless,
             since=since,
-            hold=hold,
         )
 
     def _start_failed(self, session_id: str, stops_seen: int | None = None) -> bool:
@@ -2653,7 +2651,9 @@ class RuntimeEventsMixin:
         it stands then. Said in between and sent on, it would start a run
         that the end closes. A landing's own ends are within its hold
         already and are not given one; held again within it, it is let go
-        once both are through.
+        once both are through. For one that is done alone: a commission held
+        so is taken for one whose landing ends it, which sees to its worktree
+        itself (``_tree_commission_changed``).
 
         Where the ledger cannot be read or written this moment, all of it is
         done again a few times (``_looked``): given up on at once, a run that
