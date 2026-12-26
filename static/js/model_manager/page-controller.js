@@ -6892,7 +6892,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const restoreOnly = retry?.transferComplete === true;
         if (window.wardrobeCanSave) {
             const allowed = await window.wardrobeCanSave(currentModelType, restoreOnly ? retry.name : null,
-                restoreOnly && typeof retry.recoverSource === 'function');
+                restoreOnly && typeof retry.cleanup?.checkSource === 'function');
             if (allowed == null) showStatus(t('live2d.pleaseSelectModel', '请先选择模型'), 2000);
             if (allowed !== true || modelSaveBlocked() || retry !== currentReceipt()) return;
         }
@@ -7186,16 +7186,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                     || modelSelectionChanged(beforeSaveSnapshot, captureSettingsSnapshot())
             );
             function rememberLinkedResult() {
-                // A new selection replaces the binding, but the source may have
-                // already been moved by an earlier selection for the same owner.
+                // A new selection for the same owner can replace the binding
+                // while cleanup for the earlier selection is still pending.
                 const previous = linkedSaveReceipt?.name === saveContext.characterName
                     && linkedSaveReceipt.uid === linkedUid && linkedSaveReceipt.type === saveContext.modelType
                     ? linkedSaveReceipt : null;
                 linkedSaveReceipt = {
                     name: saveContext.characterName, uid: linkedUid, type: saveContext.modelType,
                     selection: selectionGeneration, result: modelSaveResult, transferComplete: false,
-                    groupSaved: !!previous?.groupSaved, recoverSource: previous?.recoverSource,
-                    finishSource: previous?.finishSource
+                    groupSaved: !!previous?.groupSaved, cleanup: previous?.cleanup
                 };
                 return linkedSaveReceipt;
             }
@@ -7240,8 +7239,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     linkedSaveReceipt.transferComplete = true;
                     linkedSaveReceipt.groupSaved ||= transferResult.groupSaved === true;
-                    if (transferResult.recoverSource) linkedSaveReceipt.recoverSource = transferResult.recoverSource;
-                    if (transferResult.finishSource) linkedSaveReceipt.finishSource = transferResult.finishSource;
+                    if (transferResult.finishSource) linkedSaveReceipt.cleanup = transferResult;
                 }
                 if (!restoreOnly) await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {
@@ -7249,24 +7247,28 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expectedBinding, linkedSaveReceipt.uid) !== true
                         || (entry && window.live2dManager?._lastLoadedModelPath !== entry)) {
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
-                        const recovery = await linkedSaveReceipt.recoverSource?.();
+                        const sourceState = await linkedSaveReceipt.cleanup?.checkSource?.();
                         let warning = linkedSaveReceipt.groupSaved
                             ? t('wardrobe.groupSavedPreviewFailed', '皮肤分组已保存，但角色预览恢复失败。请先核对模型绑定。')
                             : t('live2d.loadCurrentModelFailed', '加载当前角色模型失败');
-                        if (recovery === 'restored') {
-                            warning = t('wardrobe.sourceRestored', '目标角色已不存在，皮肤分组已恢复到原角色。');
-                        } else if (recovery === 'conflict') {
-                            warning = t('wardrobe.sourceRecoveryFailed', '目标角色已不存在，无法安全恢复原分组。请检查原角色的衣橱。');
+                        if (sourceState === 'retained') {
+                            warning = t('wardrobe.sourceRestored', '目标角色已不存在，皮肤分组仍保留在原角色中。');
+                        } else if (sourceState === 'conflict') {
+                            warning = t('wardrobe.sourceRecoveryFailed', '目标角色已不存在，无法确认原分组。请检查原角色的衣橱。');
                         }
                         showStatus(warning, 0, 'warning');
                         showModelManagerToast(warning, linkedSaveReceipt.groupSaved ? 6500 : 4000, 'warning');
                         return;
                     }
-                    if (linkedSaveReceipt.finishSource) {
+                    if (linkedSaveReceipt.cleanup) {
                         const receipt = linkedSaveReceipt;
                         const valid = await verifyTransferDestination(receipt).catch(() => null);
                         if (currentReceipt() !== receipt) return;
-                        if (valid !== true || !receipt.finishSource()) {
+                        if (valid !== true || !receipt.cleanup.finishSource()) {
+                            if (receipt.cleanup.retryTransfer) {
+                                receipt.transferComplete = false;
+                                receipt.cleanup = null;
+                            }
                             const warning = t('wardrobe.sourceCleanupPending', '原分组尚未清理。请检查两边的分组后重试。');
                             showStatus(warning, 0, 'warning');
                             showModelManagerToast(warning, 6500, 'warning');

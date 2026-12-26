@@ -228,7 +228,7 @@
         loadGroups();
         window.dispatchEvent(new CustomEvent('wardrobe:error', {detail:tr('retry')}));
     }
-    // Only one link can await legacy source cleanup in this window.
+    // Only one link can await source cleanup in this window.
     let deferredDestination = null;
     function persistGroups() {
         try {
@@ -922,115 +922,95 @@
             const dest = transfer.retry ? readGroups(name, true) : groupSnapshot;
             const entries = transfer.retry ? retrySkins(dest.entries, transfer, choice.key) : groups;
             owned.last = choice.key;
-            const before = dest.raw;
             writeGroups(dest, entries, true);
-            // Recheck just before cleanup. A lost destination write must leave
+            // Check publication immediately. A lost destination write must leave
             // the source intact and all pending keys available for retry.
             if (source && localStorage.getItem(dest.key) !== dest.raw) {
                 throw new WardrobeConflictError('Destination changed before source cleanup');
             }
-            // Keep the pre-cleanup revision for compensation and for safe retries.
-            const cleaned = source && uid && { ...source };
-            if (source && !uid) {
-                // A legacy name disappearing may mean a rename. Keep the original
-                // until the target preview and binding have both been verified.
+            // Keep the original on disk through every await. Closing the window
+            // before the final identity/binding check must not orphan a collection.
+            if (source) {
                 const destination = { key: dest.key, raw: dest.raw };
                 deferredDestination = destination;
+                // A UID partition survives renames. Match only an unchanged,
+                // unambiguous group and leave concurrent siblings untouched.
+                const original = JSON.parse(source.group);
+                function withoutOriginal(raw) {
+                    const entries = parseGroups(raw);
+                    const remaining = entries.filter(group => JSON.stringify(group) !== source.group);
+                    if (remaining.length !== entries.length - 1 || remaining.some(group =>
+                        group.name === original.name || group.keys.some(key => source.keys.includes(key)))) return null;
+                    return remaining;
+                }
                 result.finishSource = () => {
                     const published = destination.raw;
                     const revision = { ...source };
+                    let before = source.raw;
+                    let removed = false;
                     try {
                         if (destination !== deferredDestination || localStorage.getItem(dest.key) !== published) return false;
-                        const owned = JSON.parse(published).find(group => group.card === name);
-                        if (!owned || !transfer.keys.every(key => owned.keys.includes(key))) return false;
-                        writeGroups(revision, transfer.remaining, true);
+                        const owned = parseGroups(published).find(group => group.card === name);
+                        // A retry may have dropped an unrelated added skin. Only
+                        // the collection being removed must be complete here.
+                        if (!owned || !source.keys.every(key => owned.keys.includes(key))) return false;
+                        let remaining = transfer.remaining;
+                        if (source.uid) {
+                            before = localStorage.getItem(source.key);
+                            if (before !== source.raw) {
+                                remaining = withoutOriginal(before);
+                                if (!remaining) return false;
+                                revision.raw = before;
+                            }
+                        }
+                        writeGroups(revision, remaining, true);
+                        removed = true;
                         if (localStorage.getItem(dest.key) !== published) {
-                            restoreSource(revision);
-                            return false;
+                            throw new WardrobeConflictError('Destination changed during source cleanup');
                         }
                         deferredDestination = null;
                         return true;
                     } catch (error) {
-                        console.warn('Cannot finish legacy wardrobe transfer', error);
-                        if (revision.raw !== source.raw) {
-                            try { restoreSource(revision); }
-                            catch (restoreError) { console.warn('Cannot recover source wardrobe', restoreError); }
+                        console.warn('Cannot finish wardrobe transfer', error);
+                        result.conflict = error instanceof WardrobeConflictError;
+                        try {
+                            if (removed && localStorage.getItem(source.key) === revision.raw) {
+                                localStorage.setItem(source.key, before ?? JSON.stringify([...transfer.remaining, original]));
+                            }
+                            // If another writer intervened during the cleanup itself,
+                            // retry only unpublished edits from the same live draft.
+                            if (localStorage.getItem(dest.key) !== published && !pendingTransfer &&
+                                groupSnapshot === dest && groupSnapshot.raw === published) {
+                                transfer.destination = dest;
+                                recordPublishedEdits(transfer);
+                                transfer.retry = true;
+                                pendingTransfer = transfer;
+                                deferredDestination = null;
+                                result.retryTransfer = true;
+                            }
+                        } catch (restoreError) {
+                            console.warn('Cannot recover source wardrobe', restoreError);
                         }
                         return false;
                     }
                 };
-            }
-            try {
-                if (cleaned) writeGroups(cleaned, transfer.remaining);
-            } catch (error) {
-                // Never undo another window's intervening destination edit.
-                let rolledBack = false;
-                try {
-                    if (localStorage.getItem(dest.key) === dest.raw) {
-                        if (before === null) localStorage.removeItem(dest.key);
-                        else localStorage.setItem(dest.key, before);
-                        dest.raw = before;
-                        rolledBack = true;
-                    }
-                } finally {
-                    if (!rolledBack) recordPublishedEdits(transfer);
-                }
-                throw error;
-            }
-            function restoreSource(revision) {
-                if (localStorage.getItem(revision.key) !== revision.raw) return false;
-                localStorage.setItem(revision.key, source.raw ?? JSON.stringify([
-                    ...transfer.remaining, JSON.parse(source.group)
-                ]));
-                return true;
-            }
-            if (cleaned) {
-                try {
-                    if (localStorage.getItem(dest.key) !== dest.raw) {
-                        throw new WardrobeConflictError('Destination changed during source cleanup');
-                    }
-                } catch (error) {
-                    recordPublishedEdits(transfer);
-                    // Compensate only our cleanup. Never overwrite a newer revision on either side.
-                    restoreSource(cleaned);
-                    throw error;
-                }
-                // A deletion can race the preflight. Only compensate a confirmed
-                // orphan, never a rename, an asset load failure or a newer edit.
-                // A restored group or a newer source revision ends this recovery.
-                // Owner presence and storage availability can change before retry.
-                let outcome;
-                result.recoverSource = async () => {
-                    if (outcome) return outcome;
+                // On a failed preview, report an orphan only after a fresh
+                // UID lookup. Never recreate a group another window removed.
+                if (uid) result.checkSource = async () => {
                     const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}).catch(() => null);
                     const cards = data?.['猫娘'];
                     if (!cards || typeof cards !== 'object' || Array.isArray(cards)) return;
                     const ownerUid = card => card?._reserved?.character_uid || card?.character_uid;
                     if (Object.hasOwn(cards, name) && !ownerUid(cards[name])) return;
-                    if (Object.values(cards).some(card => ownerUid(card) === uid)) return 'present';
+                    const owners = Object.values(cards).map(ownerUid);
+                    if (owners.includes(uid)) return 'present';
+                    if (!source.uid || !owners.includes(source.uid)) return 'conflict';
                     try {
-                        if (restoreSource(cleaned)) {
-                            outcome = 'restored';
-                            return outcome;
-                        }
-                        // A different window may have edited unrelated groups after
-                        // cleanup. Merge only into the original UID partition and
-                        // never reclaim a name or skin another group now uses.
-                        if (!source.uid || !Object.hasOwn(cards, source.owner)
-                            || ownerUid(cards[source.owner]) !== source.uid) return 'conflict';
-                        const raw = localStorage.getItem(cleaned.key);
-                        if (raw === null) return 'conflict';
-                        const entries = parseGroups(raw);
-                        const original = JSON.parse(source.group);
-                        if (entries.some(g => g.name === original.name
-                            || g.keys.some(key => original.keys.includes(key)))) return 'conflict';
-                        writeGroups({key:cleaned.key,raw}, [...entries,original]);
-                        outcome = 'restored';
+                        return withoutOriginal(localStorage.getItem(source.key)) ? 'retained' : 'conflict';
                     } catch (error) {
-                        console.warn('Cannot recover source wardrobe', error);
+                        console.warn('Cannot check source wardrobe', error);
                         return 'conflict';
                     }
-                    return outcome;
                 };
             }
             result.groupSaved = true;
@@ -1256,14 +1236,14 @@
         dialog.showModal();
     }
     bindingButton.onclick = () => showBinding();
-    window.wardrobeCanSave = async (type, restoreTarget = null, canRecoverSource = false) => {
+    window.wardrobeCanSave = async (type, restoreTarget = null, canCheckSource = false) => {
         if (!target && !await refreshBindings()) return false;
         if (switching || type !== family() ||
             (new URLSearchParams(location.search).get('lanlan_name') || target) !== target) {
             return null;
         }
         // A read-only restore validates the saved binding, not a possibly empty picker.
-        if (restoreTarget) return restoreTarget === target && (canRecoverSource || Object.hasOwn(roster, target));
+        if (restoreTarget) return restoreTarget === target && (canCheckSource || Object.hasOwn(roster, target));
         const choice = currentChoice();
         if (!choice || selector().disabled) return null;
         // Ordinary saves include the edited settings. Only explicit links transfer identity alone.

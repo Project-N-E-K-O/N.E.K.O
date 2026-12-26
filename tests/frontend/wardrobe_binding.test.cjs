@@ -596,7 +596,9 @@ test('unconfirmed cloud writes refresh cards without a blind retry or a false fa
     };
     await ctx.submitCloudSave('/download',{});
     await ctx.submitCloudSave('/upload',{});
-    assert.deepEqual(events.splice(0),[undefined,60000]);
+    ctx.hostFrame={};
+    await ctx.submitCloudSave('/upload',{force:true});
+    assert.deepEqual(events.splice(0),[undefined,undefined,undefined]);
     ctx.fetch = async () => ({ok:false, status:502, json:async () => { throw new SyntaxError('not JSON'); }});
     await assert.rejects(ctx.submitCloudSave('/download', {}), e => e.unconfirmed === true);
     ctx.fetch = async () => ({ok:false, json:async () => ({code:'ACTIVE_SESSION_BLOCKED'})});
@@ -876,7 +878,7 @@ for (const replaced of [false,true]) {
     });
 }
 
-async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2d', uid = 'uid-b') {
+async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2d', uid = 'uid-b', useUidKeys = false) {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const group = {name:'skin',keys:['skin','alternate']};
     const prior = serverOnly ? (extra.length ? JSON.stringify(extra) : null) : JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
@@ -899,24 +901,44 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
         + src.slice(src.indexOf('function commitChoice('),src.indexOf('function binding(name)'))
         + src.slice(src.indexOf('function mergeKeys('),src.indexOf('function translateIntent('))
         + src.slice(src.indexOf('window.commitWardrobeTransfer ='),src.indexOf('function showBinding(')), ctx);
+    if (useUidKeys) {
+        ctx.roster={A:{character_uid:'uid-a'},B:{character_uid:uid}};
+        vm.runInNewContext(src.slice(src.indexOf('const cardUid ='),src.indexOf('let groupSnapshot = null;'))
+            + 'Object.assign(this,{cardUid,groupKey});'
+            + src.slice(src.indexOf('function readGroups('),src.indexOf('function loadGroups(')),ctx);
+        for (const name of ['A','B']) {
+            data.set(ctx.groupKey(name),data.get(name));
+            data.delete(name);
+        }
+        ctx.groupSnapshot=ctx.readGroups('A');
+    }
     await ctx.linkCard('B', {key:'skin',owner:'A',type,group});
-    assert.deepEqual(JSON.parse(data.get('A')), [group]);
-    assert.equal(data.get('B'),prior);
+    assert.deepEqual(JSON.parse(data.get(ctx.groupKey('A'))), [group]);
+    assert.equal(data.get(ctx.groupKey('B')),prior);
     assert.equal(ctx.ownedGroup().card,'B');
     return { ctx, data, prior, group };
 }
 
+// Simulate the controller's successful preview and final verification in
+// tests concerned with synchronous storage races during the two writes.
+function commitAndFinish(ctx,result={}) {
+    const committed=ctx.window.commitWardrobeTransfer('B','uid-b',result);
+    return committed && (result.finishSource ? result.finishSource() : true);
+}
+
 for (const scenario of ['deleted','replaced','renamed','source-edited','source-conflict','source-replaced','offline','uid-missing','quota']) {
-    test('post-transfer owner recheck: '+scenario, async () => {
+    test('post-publication owner recheck: '+scenario, async () => {
         const {ctx,data,group} = await stageCollectionLink();
         const result = {};
         assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
-        assert.equal(data.get('A'),'[]');
+        assert.deepEqual(JSON.parse(data.get('A')),[group]);
         const published=data.get('B');
-        const edit=JSON.stringify([{name:'external',keys:[scenario==='source-conflict'?'alternate':'x']}]);
-        if (scenario.startsWith('source-')) data.set('A',edit);
-        const write=ctx.localStorage.setItem;
-        if (scenario==='quota') ctx.localStorage.setItem=()=>{throw Error('quota');};
+        if (scenario==='source-edited') data.set('A',JSON.stringify([group,{name:'external',keys:['x']}]));
+        if (scenario==='source-conflict') data.set('A',JSON.stringify([{name:'other',keys:['alternate']}]));
+        const before=data.get('A');
+        ctx.localStorage.setItem=()=>assert.fail('failed previews must never need a compensating write');
+        const read=ctx.localStorage.getItem;
+        if (scenario==='quota') ctx.localStorage.getItem=()=>{throw Error('storage unavailable');};
         ctx.RequestHelper.fetchJson=async (url,options)=>{
             assert.equal(url,'/api/characters');
             assert.equal(options.cache,'no-store');
@@ -928,28 +950,59 @@ for (const scenario of ['deleted','replaced','renamed','source-edited','source-c
             if(scenario==='uid-missing') cards.B={};
             return {'猫娘':cards};
         };
-        const outcome=await result.recoverSource();
-        if (scenario==='deleted' || scenario==='replaced') {
-            assert.equal(outcome,'restored');
-            assert.deepEqual(JSON.parse(data.get('A')),[group]);
-            data.set('A','[]');
-            assert.equal(await result.recoverSource(),'restored');
-            assert.equal(data.get('A'),'[]');
-        } else {
-            if (scenario==='source-edited') {
-                assert.equal(outcome,'restored');
-                assert.deepEqual(JSON.parse(data.get('A')),[...JSON.parse(edit),group]);
-            } else {
-                if (scenario.startsWith('source-') || scenario==='quota') assert.equal(outcome,'conflict');
-                assert.equal(data.get('A'),scenario.startsWith('source-')?edit:'[]');
-            }
-            if (scenario==='quota') {
-                ctx.localStorage.setItem=write;
-                assert.equal(await result.recoverSource(),'restored');
-                assert.deepEqual(JSON.parse(data.get('A')),[group]);
-            }
+        const expected = {deleted:'retained',replaced:'retained',renamed:'present','source-edited':'retained',
+            'source-conflict':'conflict','source-replaced':'conflict',quota:'conflict'};
+        assert.equal(await result.checkSource(),expected[scenario]);
+        if (scenario==='quota') {
+            ctx.localStorage.getItem=read;
+            assert.equal(await result.checkSource(),'retained');
         }
+        assert.equal(data.get('A'),before);
         assert.equal(data.get('B'),published);
+    });
+}
+
+for (const type of ['live2d','live3d','pngtuber']) {
+    test(type+' interruption keeps the source UID partition through rename and concurrent edits', async () => {
+        const {ctx,data,group}=await stageCollectionLink([],false,type,'uid-b',true);
+        const result={};
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+        const source='neko.wardrobe.'+type+'.v2:uid-a';
+        const external={name:'external',keys:['x']};
+        const latest=JSON.parse(data.get(source));
+        latest.push(external);
+        data.set(source,JSON.stringify(latest));
+        ctx.roster={A2:{_reserved:{character_uid:'uid-a'}},A:{character_uid:'new-a'}};
+        ctx.RequestHelper.fetchJson=async()=>({'猫娘':ctx.roster});
+        // A fresh read without any in-memory receipt must already see both groups.
+        assert.equal(ctx.readGroups('A2').key,source);
+        assert.deepEqual(JSON.parse(JSON.stringify(ctx.readGroups('A2').entries)),[group,external]);
+        assert.equal(await result.checkSource(),'retained');
+        assert.equal(data.has(ctx.groupKey('A')),false);
+        assert.equal(data.get(source),JSON.stringify([group,external]));
+    });
+}
+
+for (const mode of ['unrelated','changed','overlap','duplicate','destination-lost']) {
+    test('final cleanup checks the original UID group after a concurrent edit: '+mode, async () => {
+        const {ctx,data,group}=await stageCollectionLink([],false,'live2d','uid-b',true);
+        const result={};
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+        const source=ctx.groupKey('A');
+        const destination=ctx.groupKey('B');
+        const sibling={name:mode==='duplicate'?'skin':'new',keys:[mode==='overlap'?'alternate':'x']};
+        if (mode==='changed') group.keys.push('new-key');
+        const latest=JSON.stringify([group,sibling]);
+        data.set(source,latest);
+        if (mode==='destination-lost') {
+            const write=ctx.localStorage.setItem;
+            ctx.localStorage.setItem=(key,value)=>{
+                write(key,value);
+                if (key===source) write(destination,'[]');
+            };
+        }
+        assert.equal(result.finishSource(),mode==='unrelated');
+        assert.equal(data.get(source),mode==='unrelated'?JSON.stringify([sibling]):latest);
     });
 }
 
@@ -958,7 +1011,7 @@ test('saving a different skin in a linked collection commits the whole collectio
     ctx.selected = 'alternate';
     ctx.persistGroups();
     assert.equal(data.get('B'),prior);
-    ctx.window.commitWardrobeTransfer('B','uid-b');
+    commitAndFinish(ctx);
     const [saved] = JSON.parse(data.get('B'));
     assert.deepEqual(saved.keys, ['original','skin','alternate']);
     assert.equal(saved.last, 'alternate');
@@ -971,7 +1024,7 @@ test('an explicitly added skin is saved with the pending collection after confir
     ctx.commitChoice({key:ctx.selected}, {owner:'B', family:'live2d', mode:'skin', group:ctx.ownedGroup()});
     assert.equal(data.get('B'),prior);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
-    ctx.window.commitWardrobeTransfer('B','uid-b');
+    commitAndFinish(ctx);
     const [saved] = JSON.parse(data.get('B'));
     assert.deepEqual(saved.keys, ['original','skin','alternate','added']);
     assert.equal(saved.last, 'added');
@@ -1002,7 +1055,7 @@ for (const [from, to] of [['live2d','live3d'],['live3d','pngtuber'],['pngtuber',
         ctx.selected = 'added';
         ctx.persistGroups();
         assert.equal(data.get('B'),prior);
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+        assert.equal(commitAndFinish(ctx),true);
         assert.equal(data.get('A'),'[]');
         const saved = JSON.parse(data.get('B'));
         assert.deepEqual(saved[0].keys,['original','skin','alternate','added']);
@@ -1027,7 +1080,7 @@ test('confirmed save in another family leaves the source intact and releases lin
     assert.equal(ctx.linkedTarget,null);
     assert.equal(ctx.linkedUid,null);
     assert.equal(ctx.window.hasUnsavedChanges,false);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),undefined);
+    assert.equal(commitAndFinish(ctx),undefined);
     assert.equal(data.get('B'),prior);
     assert.deepEqual(JSON.parse(data.get('A')),[group]);
 });
@@ -1041,7 +1094,7 @@ for (const type of ['live2d','live3d','pngtuber']) {
         await ctx.linkCard('B',choice);
         assert.equal(data.get('B'),prior);
         assert.deepEqual(JSON.parse(data.get('A')),[group]);
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+        assert.equal(commitAndFinish(ctx),true);
         assert.deepEqual(JSON.parse(data.get('A')),[]);
         assert.deepEqual(JSON.parse(data.get('B'))[0].keys,['original','skin','alternate']);
         assert.equal(ctx.groupSnapshot,draft);
@@ -1053,11 +1106,11 @@ test('same-target relink merges another local group without losing the source cl
     const {ctx,data,group} = await stageCollectionLink([other]);
     const independent = {name:'untouched',keys:['kept']};
     data.set('A',JSON.stringify([group,independent]));
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(commitAndFinish(ctx),false);
     ctx.activeGroup = ctx.groups.find(g=>g.name==='extra');
     ctx.selected = 'more';
     await ctx.linkCard('B',{key:'more',owner:'B',type:'live2d',group:ctx.activeGroup});
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     assert.deepEqual(JSON.parse(data.get('A')),[independent]);
     const saved = JSON.parse(data.get('B'));
     assert.equal(saved.length,1);
@@ -1074,10 +1127,10 @@ test('same-target reconfirmation cannot adopt a replacement UID or bypass reassi
     ctx.cardUid = ()=>'uid-b';
     const changed = JSON.stringify([{name:'other',keys:['skin']}]);
     data.set('B',changed);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(commitAndFinish(ctx),false);
     await ctx.linkCard('B',choice);
     const result = {};
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),false);
+    assert.equal(commitAndFinish(ctx,result),false);
     assert.equal(result.conflict,true);
     assert.deepEqual(JSON.parse(data.get('A')),[group]);
     assert.equal(data.get('B'),changed);
@@ -1090,7 +1143,7 @@ test('reconfirming a staged skin keeps independent edits when saving the origina
     ctx.activeGroup = ctx.ownedGroup();
     await ctx.linkCard('B',{key:'skin',owner:'B',type:'live2d',group:ctx.activeGroup});
     ctx.selected = 'original';
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     assert.deepEqual(JSON.parse(data.get('A')),[group]);
     assert.deepEqual(JSON.parse(data.get('B')).map(g=>g.keys),[['original','added'],['skin'],['independent']]);
 });
@@ -1099,7 +1152,7 @@ test('reconfirming an original destination skin does not consume the source or p
     const {ctx,data,group,prior} = await stageCollectionLink();
     ctx.selected = 'original';
     await ctx.linkCard('B',{key:'original',owner:'B',type:'live2d',group:ctx.ownedGroup()});
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     assert.deepEqual(JSON.parse(data.get('A')),[group]);
     assert.equal(data.get('B'),prior);
 });
@@ -1116,7 +1169,7 @@ test('cancelling a second link leaves independent edits in the first draft', asy
     assert.equal(ctx.target,'B');
     assert.equal(data.get('B'),prior);
     assert.equal(data.has('C'),false);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     assert.ok(JSON.parse(data.get('B')).some(g=>g.name==='extra'));
 });
 
@@ -1125,13 +1178,13 @@ test('saving outside the staged group fails without discarding the transfer', as
     const result = {};
     ctx.activeGroup = ctx.groups.find(g=>g.name==='other');
     ctx.selected = 'spare';
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),false);
+    assert.equal(commitAndFinish(ctx,result),false);
     assert.ok(!result.conflict);
     assert.equal(data.get('B'),prior);
     assert.deepEqual(JSON.parse(data.get('A')),[group]);
     ctx.activeGroup = ctx.ownedGroup();
     ctx.selected = 'skin';
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     assert.equal(data.get('A'),'[]');
 });
 
@@ -1142,12 +1195,12 @@ test('a destination conflict keeps added skins for retry without overwriting unr
     const other = JSON.stringify([{name:'B',card:'B',keys:['original','other']}]);
     data.set('B',other);
     const snapshot = {};
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',snapshot),false);
+    assert.equal(commitAndFinish(ctx,snapshot),false);
     assert.equal(snapshot.conflict,true);
     assert.equal(data.get('B'),other);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     assert.ok(ctx.ownedGroup().keys.includes('added'));
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     const [saved] = JSON.parse(data.get('B'));
     assert.deepEqual(saved.keys, ['original','other','skin','alternate','added']);
     assert.equal(saved.last,'added');
@@ -1161,8 +1214,8 @@ test('retry preserves additions to other groups without reviving deleted skins',
     ctx.commitChoice({key:'new-role',text:'C'}, {owner:'B', family:'live2d', mode:'manage'});
     ctx.activeGroup = ctx.ownedGroup();
     data.set('B',JSON.stringify([{name:'B',card:'B',keys:['other']}, {name:'spare',keys:['kept','external']}]));
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),false);
+    assert.equal(commitAndFinish(ctx),true);
     const saved = JSON.parse(data.get('B'));
     assert.deepEqual(saved.map(g=>g.keys), [['other','skin','alternate'],['kept','external','new-skin'],['new-role']]);
     assert.equal(saved[2].name,'C');
@@ -1173,8 +1226,8 @@ test('retry does not steal a newly assigned skin from another group', async () =
     ctx.commitChoice({key:'added'}, {owner:'B', family:'live2d', mode:'skin', group:ctx.ownedGroup()});
     const concurrent = JSON.stringify([{name:'other',keys:['added']}]);
     data.set('B',concurrent);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(commitAndFinish(ctx),false);
+    assert.equal(commitAndFinish(ctx),false);
     assert.equal(data.get('B'),concurrent);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     assert.ok(ctx.ownedGroup().keys.includes('added'));
@@ -1198,14 +1251,14 @@ for (const outcome of ['retained','deleted','reassigned']) {
             write('B',JSON.stringify(latest));
             throw new Error('source cleanup failed');
         };
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+        assert.equal(commitAndFinish(ctx),false);
         ctx.localStorage.setItem = write;
         const before = data.get('B');
         ctx.activeGroup = local;
         ctx.selected = 'new-role';
         await ctx.linkCard('B',{key:'new-role',owner:'B',type:'live2d',group:local});
         const result = {};
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),outcome === 'retained');
+        assert.equal(commitAndFinish(ctx,result),outcome === 'retained');
         if (outcome !== 'retained') {
             assert.equal(result.conflict,true);
             assert.equal(data.get('B'),before);
@@ -1233,12 +1286,12 @@ test('partial destination commit keeps concurrent deletions and accepts its own 
         write('B',JSON.stringify(changed));
         throw new Error('source write failed');
     };
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(commitAndFinish(ctx),false);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     ctx.localStorage.setItem = write;
     ctx.commitChoice({key:'after-failure'}, {owner:'B', family:'live2d', mode:'skin', group:spare});
     ctx.activeGroup = ctx.ownedGroup();
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     const saved = JSON.parse(data.get('B'));
     assert.deepEqual(saved.find(g=>g.name==='spare').keys, ['kept','external','after-failure']);
     assert.deepEqual(saved.filter(g=>g.name==='C').map(g=>g.keys), [['new-role']]);
@@ -1257,10 +1310,10 @@ for (const removed of ['added','alternate']) {
             write('B',JSON.stringify(changed));
             throw new Error('source write failed');
         };
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+        assert.equal(commitAndFinish(ctx),false);
         ctx.localStorage.setItem = write;
         const canRemoveSource = removed === 'added';
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),canRemoveSource);
+        assert.equal(commitAndFinish(ctx),canRemoveSource);
         assert.equal(JSON.parse(data.get('B'))[0].keys.includes(removed),false);
         assert.deepEqual(JSON.parse(data.get('A')),canRemoveSource ? [] : [group]);
     });
@@ -1272,8 +1325,8 @@ test('a competing new group with the same name still blocks a transfer retry', a
     ctx.activeGroup = ctx.ownedGroup();
     const concurrent = JSON.stringify([{name:'C',keys:['other']}]);
     data.set('B',concurrent);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(commitAndFinish(ctx),false);
+    assert.equal(commitAndFinish(ctx),false);
     assert.equal(data.get('B'),concurrent);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
 });
@@ -1284,12 +1337,12 @@ test('destination overwritten after publication leaves the source available for 
     const other = JSON.stringify([{name:'B',card:'B',keys:['external']}]);
     ctx.localStorage.setItem = (key,value) => write(key,key==='B' ? other : value);
     const beforeCleanup = {};
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',beforeCleanup),false);
+    assert.equal(commitAndFinish(ctx,beforeCleanup),false);
     assert.equal(beforeCleanup.conflict,true);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     assert.equal(data.get('B'),other);
     ctx.localStorage.setItem = write;
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     assert.deepEqual(JSON.parse(data.get('B'))[0].keys,['external','skin','alternate']);
     assert.equal(data.get('A'),'[]');
 });
@@ -1301,7 +1354,7 @@ test('losing the destination during source cleanup restores the exact source and
     data.set('A',before);
     // First detect an unrelated source edit, then retry with its updated snapshot.
     const sourceEdit = {};
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',sourceEdit),false);
+    assert.equal(commitAndFinish(ctx,sourceEdit),false);
     assert.equal(sourceEdit.conflict,true);
     const write = ctx.localStorage.setItem;
     ctx.localStorage.setItem = (key,value) => {
@@ -1309,14 +1362,14 @@ test('losing the destination during source cleanup restores the exact source and
         write(key,value);
     };
     const afterCleanup = {};
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',afterCleanup),false);
+    assert.equal(commitAndFinish(ctx,afterCleanup),false);
     assert.equal(afterCleanup.conflict,true);
     assert.equal(data.get('A'),before);
     assert.equal(data.get('B'),'[]');
     ctx.localStorage.setItem = write;
     // The destination was confirmed before cleanup. A retry must explain the conflict.
     const result = {};
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),false);
+    assert.equal(commitAndFinish(ctx,result),false);
     assert.equal(result.conflict,true);
     const messages = [];
     Object.assign(ctx, {saveContext:{characterName:'B'}, linkedUid:'uid-b', shouldOfferCardFace:false,
@@ -1348,12 +1401,12 @@ for (const removed of ['added','alternate']) {
             changed[0].keys = changed[0].keys.filter(k=>k!==removed);
             write('B',JSON.stringify(changed));
         };
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+        assert.equal(commitAndFinish(ctx),false);
         assert.deepEqual(JSON.parse(data.get('A')),[group]);
         ctx.localStorage.setItem = write;
         ctx.commitChoice({key:'later'},skin);
         const canFinish = removed === 'added';
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),canFinish);
+        assert.equal(commitAndFinish(ctx),canFinish);
         const saved = JSON.parse(data.get('B'));
         assert.equal(saved[0].keys.includes(removed),false);
         assert.equal(saved[0].keys.includes('later'),canFinish);
@@ -1373,7 +1426,7 @@ test('a cleanup conflict does not roll back a newer source edit', async () => {
             write('A',newer);
         }
     };
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(commitAndFinish(ctx),false);
     assert.equal(data.get('A'),newer);
     assert.equal(data.get('B'),'[]');
 });
@@ -1384,7 +1437,7 @@ test('choosing an original destination skin keeps separate edits without transfe
     ctx.commitChoice({key:'independent',text:'C'}, {owner:'B',family:'live2d',mode:'manage'});
     ctx.selected = 'original';
     ctx.commitChoice({key:'original'}, {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     const saved = JSON.parse(data.get('B'));
     assert.deepEqual(saved.map(g=>g.keys), [['original','added'],['skin'],['independent']]);
@@ -1399,7 +1452,7 @@ test('a server-only original skin can save separate edits without reviving remov
         if (mode === 'deleted' || mode === 'serverOnlyDeleted') data.set('B','[]');
         if (mode === 'reassigned') data.set('B',JSON.stringify([{name:'other',keys:['original']}]));
         const prior = data.get('B');
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),mode === 'first');
+        assert.equal(commitAndFinish(ctx),mode === 'first');
         assert.deepEqual(JSON.parse(data.get('A')), [group]);
         if (mode === 'first') {
             assert.deepEqual(JSON.parse(data.get('B')), [{name:'B',card:'B',keys:['original','added'],last:'original'}]);
@@ -1412,7 +1465,7 @@ test('a server-only skin can initialize an unchanged partition alongside existin
     const {ctx, data, group} = await stageCollectionLink([other],true);
     ctx.commitChoice({key:'added'}, {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
     ctx.selected = 'original';
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     assert.deepEqual(JSON.parse(data.get('A')),[group]);
     assert.deepEqual(JSON.parse(data.get('B')),[
         {name:'B',card:'B',keys:['original','added'],last:'original'},other
@@ -1423,14 +1476,14 @@ test('preflight rejects source changes and retry preserves unrelated source edit
     const { ctx, data, group, prior } = await stageCollectionLink();
     const other = {name:'unrelated',keys:['other']};
     data.set('A',JSON.stringify([group,other]));
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(commitAndFinish(ctx),false);
     assert.equal(data.get('B'),prior);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(commitAndFinish(ctx),true);
     assert.deepEqual(JSON.parse(data.get('A')), [other]);
 });
 
 for (const intervening of [false,true]) {
-    test('failed source write rolls back only its own destination write, concurrent edit=' + intervening, async () => {
+    test('failed source cleanup preserves the publication and any newer destination write, concurrent edit=' + intervening, async () => {
         const { ctx, data, group, prior } = await stageCollectionLink();
         ctx.localStorage.setItem = (key,value) => {
             if (key === 'A') {
@@ -1440,10 +1493,16 @@ for (const intervening of [false,true]) {
             data.set(key,value);
         };
         const result = {};
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),false);
+        assert.equal(commitAndFinish(ctx,result),false);
         assert.equal(result.conflict,false);
         assert.deepEqual(JSON.parse(data.get('A')), [group]);
-        assert.equal(data.get('B'),intervening ? '[]' : prior);
+        if (intervening) assert.equal(data.get('B'),'[]');
+        else {
+            assert.deepEqual(JSON.parse(data.get('B'))[0].keys,['original','skin','alternate']);
+            ctx.localStorage.setItem=(key,value)=>data.set(key,value);
+            assert.equal(result.finishSource(),true);
+            assert.equal(data.get('A'),'[]');
+        }
     });
 }
 
@@ -1451,7 +1510,7 @@ test('saving a pre-existing destination skin does not consume an unrelated sourc
     const { ctx, data, prior, group } = await stageCollectionLink();
     ctx.selected = 'original';
     ctx.commitChoice({key:ctx.selected}, {owner:'B', family:'live2d', mode:'skin', group:ctx.ownedGroup()});
-    ctx.window.commitWardrobeTransfer('B','uid-b');
+    commitAndFinish(ctx);
     assert.equal(data.get('B'),prior);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
 });
@@ -2131,7 +2190,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         assert.deepEqual(writes,['transfer','refresh']);
         assert.equal(ctx.linkedSaveReceipt.groupSaved,true);
         assert.equal(ctx.savePositionBtn.disabled,false);
-        assert.equal(staged.data.get('A'),'[]');
+        assert.equal(staged.data.get('A'),originalSource);
         writes.length=0;
         available=true;
         server='another-window';
@@ -2146,8 +2205,8 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         assert.equal(ctx.linkedUid,'uid-b');
         assert.equal(notices.at(-1),'wardrobe.groupSavedPreviewFailed');
 
-        const recoverSource=ctx.linkedSaveReceipt.recoverSource;
-        assert.equal(typeof recoverSource,'function');
+        const cleanup=ctx.linkedSaveReceipt.cleanup;
+        assert.equal(typeof cleanup.finishSource,'function');
         // Explicit selection starts a new binding even for the same card.
         ctx.currentModelInfo={name:'second'};
         ctx.live2dModel={scale:{}};
@@ -2158,7 +2217,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         await save();
         assert.deepEqual(writes,['second','record','notify','transfer','refresh']);
         // The real transfer function has consumed the draft and returns undefined.
-        assert.equal(ctx.linkedSaveReceipt.recoverSource,recoverSource);
+        assert.equal(ctx.linkedSaveReceipt.cleanup,cleanup);
         assert.equal(ctx.linkedSaveReceipt.result.details.expectedBinding.path,'second');
         assert.equal(ctx.linkedSaveReceipt.selection,ctx.userModelSelectionGeneration);
         assert.equal(notices.at(-1),'wardrobe.groupSavedPreviewFailed');
@@ -2171,12 +2230,12 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
             window.wardrobeCanSave=staged.ctx.window.wardrobeCanSave;
             staged.ctx.RequestHelper.fetchJson=async()=>({'猫娘':{A:{character_uid:'uid-a'}}});
             const store=staged.ctx.localStorage;
-            const put=store.setItem;
-            store.setItem=()=>{throw Error('quota');};
+            const get=store.getItem;
+            store.getItem=()=>{throw Error('storage unavailable');};
             await save();
             assert.equal(notices.at(-1),'wardrobe.sourceRecoveryFailed');
-            assert.equal(staged.data.get('A'),'[]');
-            store.setItem=put;
+            assert.equal(staged.data.get('A'),originalSource);
+            store.getItem=get;
             await save();
             assert.equal(notices.at(-1),'wardrobe.sourceRestored');
             assert.equal(staged.data.get('A'),originalSource);
@@ -2191,7 +2250,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         server='second';
         await save();
         assert.deepEqual(reads,['first','first','second','second','second']);
-        assert.deepEqual(checks,Array(type==='live2d'?10:9).fill([url,'no-store',undefined]));
+        assert.deepEqual(checks,Array(type==='live2d'?11:10).fill([url,'no-store',undefined]));
         assert.deepEqual(writes,[]);
         assert.equal(ctx.linkedUid,null);
         assert.equal(ctx.linkedSaveReceipt,null);
@@ -2273,7 +2332,7 @@ test('restore-only retry rechecks an owner that existed on the first failed prev
     const code=section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
     const reload=()=>vm.runInNewContext('(async()=>{'+code+'})()',ctx);
     await reload();
-    assert.equal(data.get('A'),'[]');
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
     const published=data.get('B');
     delete cards.B;
     ctx.retry=ctx.linkedSaveReceipt;
@@ -2286,11 +2345,12 @@ test('restore-only retry rechecks an owner that existed on the first failed prev
     assert.deepEqual(notices,['wardrobe.groupSavedPreviewFailed','wardrobe.sourceRestored']);
     data.set('A','[]');
     await reload();
-    assert.equal(reads,2);
+    assert.equal(reads,3);
+    assert.equal(notices.at(-1),'wardrobe.sourceRecoveryFailed');
     assert.equal(data.get('A'),'[]');
 });
 
-test('failed restore compensates the just-committed move when a new character has taken the name', async () => {
+test('failed preview keeps the original group when a new character has taken the name', async () => {
     const {ctx,data,group}=await stageCollectionLink();
     const notices=[];
     Object.assign(ctx,{
@@ -2301,7 +2361,7 @@ test('failed restore compensates the just-committed move when a new character ha
         modelSaveResult:{details:{}}, shouldOfferCardFace:false, verifyTransferDestination:async()=>true,
         showStatus(){}, showModelManagerToast:key=>notices.push(key), t:key=>key,
         loadCurrentCharacterModel:async()=>{
-            assert.equal(data.get('A'),'[]');
+            assert.deepEqual(JSON.parse(data.get('A')),[group]);
             ctx.RequestHelper.fetchJson=async()=>({'猫娘':{A:{character_uid:'uid-a'},B:{character_uid:'new-b'}}});
             return false;
         }
@@ -2351,10 +2411,11 @@ test('transfer preserves the source until a confirmed matching link and successf
     assert.equal(notices.at(-1),'wardrobe.groupSavedPreviewFailed');
     assert.equal(ctx.restoreOnly,true);
     assert.equal(data.get('B'),committed);
-    assert.equal(data.get('A'), '[]');
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
     assert.equal(ctx.linkedUid,'uid-b');
     ctx.window.live2dManager = {_lastLoadedModelPath:'entry'};
     await reload(true);
+    assert.equal(data.get('A'),'[]');
     assert.equal(ctx.linkedUid,null);
     assert.equal(ctx.linkedSaveReceipt,null);
     assert.equal(ctx.saveContext.modelKey,'entry');

@@ -1348,9 +1348,9 @@
         try {
             return await requestJson(endpoint, {
                 method: 'POST',
-                // A standalone download has no host to finish verification.
-                // Preserve its original wait for the server response.
-                signal: hostFrame || !endpoint.endsWith('/download') ? AbortSignal.timeout(60000) : undefined,
+                // Only embedded downloads can hand off verification to the host.
+                // Uploads must wait for the server to finish exporting the snapshot.
+                signal: hostFrame && endpoint.endsWith('/download') ? AbortSignal.timeout(60000) : undefined,
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload),
             });
