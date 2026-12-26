@@ -56,6 +56,7 @@ class Service:
         self.status = 200
         # Whether it says what a request used.
         self.tells = True
+        self.words = "written"
         self._lock = threading.Lock()
         service = self
 
@@ -96,7 +97,7 @@ class Service:
             events: list[dict[str, Any]] = [
                 {"type": "message_start", "message": message},
                 {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "written"}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": self.words}},
                 {"type": "content_block_stop", "index": 0},
                 {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 7}},
                 {"type": "message_stop"},
@@ -108,7 +109,7 @@ class Service:
         usage = {"prompt_tokens": 100, "completion_tokens": 7, "total_tokens": 107, "prompt_tokens_details": {"cached_tokens": 90}}
         chunk = {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "the-model"}
         chunks = [
-            {**chunk, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "written"}, "finish_reason": None}]},
+            {**chunk, "choices": [{"index": 0, "delta": {"role": "assistant", "content": self.words}, "finish_reason": None}]},
             {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
             *([{**chunk, "choices": [], "usage": usage}] if self.tells else []),
         ]
@@ -342,7 +343,51 @@ async def test_what_a_service_does_not_tell_is_estimated_so_that_there_is_a_limi
     await driver.run(f"!ask {json.dumps({'words': 'a word and another ' * 500})}")
     await driver.run('!ask {"words": "hello"}')
     much, little = driver.events.of("usage")
-    assert 1_500 < much["input"] < 6_000 and 0 < little["input"] < 100 and little["output"] > 0
+    assert 1_500 < much["input"] < 6_000 and 0 < little["input"] < 100 and 0 < little["output"] < 10
+    # By what was written, however few pieces it came in.
+    service.words = "a word and another " * 500
+    await driver.run("!ask")
+    assert 1_500 < driver.events.of("usage")[-1]["output"] < 6_000
+
+
+async def test_what_was_used_is_counted_once_though_whoever_asked_hangs_up_as_it_is(monkeypatch) -> None:
+    import httpx2 as httpx
+
+    from nekopower.dsh import forward
+
+    estimating, may_go_on, told = threading.Event(), threading.Event(), []
+
+    def slowly(_body: dict[str, Any], _reader: Any) -> dict[str, Any]:
+        estimating.set()
+        assert may_go_on.wait(20)
+        return {"input_tokens": 5, "output_tokens": 2}
+
+    async def let(_session_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(forward, "_estimated_usage", slowly)
+    answer = b'data: {"choices": [{"index": 0, "delta": {"content": "x"}}]}\n\ndata: [DONE]\n\n'
+    forwarder = forward.ModelForwarder(
+        lambda *used: told.append(used), gate=let, transport=httpx.MockTransport(lambda _request: httpx.Response(200, content=answer)),
+    )
+    forwarder.bind("p", forward.ANY_MODEL, "s1", ModelConfig(model="m", base_url="http://127.0.0.1:9/v1", api_key=KEY))
+    gone = asyncio.Event()
+
+    async def receive() -> dict[str, Any]:
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(_message: dict[str, Any]) -> None:
+        return None
+
+    asking = asyncio.ensure_future(forwarder.serve("p", json.dumps({"model": "x", "stream": True, "messages": []}).encode(), receive, send))
+    await asyncio.to_thread(estimating.wait, 20)
+    gone.set()
+    await asyncio.sleep(0.05)
+    may_go_on.set()
+    await asyncio.wait_for(asking, 10)
+    await forwarder.aclose()
+    assert [(session, usage) for session, usage, _took in told] == [("s1", {"input_tokens": 5, "output_tokens": 2})]
 
 
 async def test_an_answer_that_is_an_error_is_not_counted(tmp_path: Path, desk, service: Service) -> None:

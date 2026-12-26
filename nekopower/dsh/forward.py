@@ -69,7 +69,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from nekopower.runtime.protocol import ModelConfig
-from utils.asyncio_executor import to_thread_through_cancellation
+from utils.asyncio_executor import finish_through_cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -305,16 +305,17 @@ def _says_something(event: Any) -> bool:
 class _UsageReader:
     """Finds the usage in an answer as it streams by, without holding the answer."""
 
-    def __init__(self, streamed: bool) -> None:
+    def __init__(self, streamed: bool, *, keep: bool = False) -> None:
         self._streamed = streamed
+        # What a streamed answer said, where it may have to be told from that what it used (``written``).
+        self._said: list[bytes] | None = [] if keep else None
+        self._said_size = 0
         self._pending = b""
         self._whole: list[bytes] = []
         self._size = 0
         self.usage: dict[str, Any] | None = None
         # Whether the model has begun to write. An endpoint may open the answer long before that.
         self.begun = False
-        # How many pieces the answer came in: about as many as the model wrote tokens.
-        self.pieces = 0
 
     def feed(self, chunk: bytes) -> None:
         if not self._streamed:
@@ -330,8 +331,9 @@ class _UsageReader:
 
     def _line(self, line: bytes) -> None:
         line = line.strip()
-        if line.startswith(b"data:"):
-            self.pieces += 1
+        if self._said is not None and line.startswith(b"data:") and self._said_size < _ERROR_BODY_MAX_BYTES * 8:
+            self._said.append(line[5:])
+            self._said_size += len(line)
         if not line.startswith(b"data:") or (self.begun and b'"usage"' not in line):
             return
         try:
@@ -361,6 +363,34 @@ class _UsageReader:
         usage = answer.get("usage") if isinstance(answer, dict) else None
         return usage if isinstance(usage, dict) else None
 
+    def written(self) -> str:
+        """Return what the model wrote: its text, its thinking and what it called tools with. Blocking."""
+        parts: list[str] = []
+        for piece in self._said if self._streamed and self._said is not None else (b"".join(self._whole),):
+            try:
+                event = json.loads(piece.decode("utf-8"))
+            except (ValueError, RecursionError):
+                continue
+            _written_in(event, parts)
+        return "".join(parts)
+
+
+# What of an answer is no word of the model's.
+_NOT_WRITTEN = frozenset({"id", "type", "object", "model", "role", "index", "created", "finish_reason", "stop_reason", "signature", "usage"})
+
+
+def _written_in(value: Any, parts: list[str]) -> None:
+    """Collect the texts in a piece of an answer, whatever the interface calls the fields they are in."""
+    if isinstance(value, str):
+        parts.append(value)
+    elif isinstance(value, list):
+        for item in value:
+            _written_in(item, parts)
+    elif isinstance(value, dict):
+        for name, item in value.items():
+            if name not in _NOT_WRITTEN:
+                _written_in(item, parts)
+
 
 def _says_nothing(usage: dict[str, Any] | None) -> bool:
     """Whether an answer did not tell what it used: not at all, or that it was nothing."""
@@ -383,8 +413,10 @@ def _estimated_usage(body: dict[str, Any], reader: _UsageReader) -> dict[str, An
 
     messages = body.get("messages")
     said = [{"system": body.get("system")}, *(messages if isinstance(messages, list) else ())]
-    written = reader.pieces or count_tokens(b"".join(reader._whole).decode("utf-8", "replace"))
-    return {"input_tokens": _estimate_wire_tokens(said, body.get("tools")), "output_tokens": max(1, written)}
+    return {
+        "input_tokens": _estimate_wire_tokens(said, body.get("tools")),
+        "output_tokens": max(1, count_tokens(reader.written())),
+    }
 
 
 def _ms_since(moment: float) -> int:
@@ -597,29 +629,29 @@ class ModelForwarder:
         started = False
         # It was answered, and not with an error.
         answered = False
-        counted = False
+        counting: asyncio.Future[None] | None = None
         asked_at = time.monotonic()
         first_output_ms: int | None = None
         # Fed only with an answer that is no error, so an error counts as no request.
-        reader = _UsageReader(streamed)
+        reader = _UsageReader(streamed, keep=self._gate is not None)
         # The beginning of what a request was refused with, as far as it may
         # say that the input was too long.
         refusal = bytearray()
 
         async def count() -> None:
             """Hand on what the request cost, once, if the answer has told it. Where it is limited by that, about what it was otherwise."""
-            nonlocal counted
-            if counted:
-                return
-            usage = reader.finish()
-            if self._gate is not None and answered and _says_nothing(usage):
-                counted = True
-                usage = await to_thread_through_cancellation(_estimated_usage, body, reader)
-            if usage is None:
-                return
-            counted = True
+            nonlocal counting
+            if counting is None:
+                counting = asyncio.ensure_future(hand_on(reader.finish(), Took(_ms_since(asked_at), first_output_ms)))
+            # To its end, though whoever asked hangs up meanwhile: it was used all the same.
+            await finish_through_cancellation(counting)
+
+        async def hand_on(usage: dict[str, Any] | None, took: Took) -> None:
             try:
-                self._on_usage(route.session_id, usage, Took(_ms_since(asked_at), first_output_ms))
+                if self._gate is not None and answered and _says_nothing(usage):
+                    usage = await asyncio.to_thread(_estimated_usage, body, reader)
+                if usage is not None:
+                    self._on_usage(route.session_id, usage, took)
             except Exception:  # noqa: BLE001 - counting must not fail the request
                 logger.exception("handing on the usage of a model request failed")
 
