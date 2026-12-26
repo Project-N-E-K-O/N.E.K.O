@@ -90,7 +90,7 @@
   const B = {
     face: null, model: null, url: '', session: null, tl: new Timeline(), buf: '', turnId: null,
     speaking: false, envS: 0, fbuf: null, lastNow: 0, raf: 0, gen: 0, wrapped: null, lockRetry: 0, textOnly: null,
-    lastKey: -9,
+    lastKey: -9, lastPointer: -9,
   };
   const now = () => performance.now() / 1000;
   const mgr = () => global.live2dManager || null;
@@ -138,7 +138,11 @@
     } catch (e) { console.warn('[NekoFace] 建档失败，表情层不启用：', e); return; }
     if (gen !== B.gen || m.currentModel !== model || model.destroyed) return;
     B.model = model;
-    B.face = new global.NekoFace(model, Object.assign({ getTime: () => B.tl.time(now()) }, global.NekoAdapter.toFaceOpts(prof)));
+    B.face = new global.NekoFace(model, Object.assign({
+      getTime: () => B.tl.time(now()),
+      // 开了鼠标跟随且鼠标最近 2 秒在动：眼珠让给鼠标；鼠标停着时视线归表情层（移开 / 回看）
+      pointerFollow: () => !!m._mouseTrackingEnabled && now() - B.lastPointer < 2,
+    }, global.NekoAdapter.toFaceOpts(prof)));
     // 眨眼由表情层做（频率 / 随视线 / 随停顿）
     B.wrapped = { blink: m._suspendEyeBlinkOverride, orig: m._applyTemporaryPoseOverride, fn: null };
     m._suspendEyeBlinkOverride = true;
@@ -239,6 +243,7 @@
     global.addEventListener('neko-assistant-speech-end', onSpeechEnd);
     global.addEventListener('neko-assistant-speech-cancel', onSpeechEnd);
     if (global.document) global.document.addEventListener('input', onInput, true);
+    global.addEventListener('pointermove', () => { B.lastPointer = now(); }, { passive: true });
     B.raf = global.requestAnimationFrame(frame);
     // 脚本比模型晚加载：模型已经在了就直接接
     const m = mgr();

@@ -1205,7 +1205,9 @@
       this._setN('mouthForm', mfv);
       if (this.P.mouthUp && this.P.mouthDown) { this._set01('mouthUp', Math.max(0, mfv)); this._set01('mouthDown', Math.max(0, -mfv)); }   // 嘴角上扬 / 下垂分成两个参数的模型
       this._mouthBias = clamp(C.mouthOpen, 0, 0.6);
-      this._setN('eyeBallX', g.x); this._setN('eyeBallY', g.y);
+      if (this.opts.pointerFollow && this.opts.pointerFollow()) {     // 宿主开了鼠标跟随：眼珠让给它，只叠一点我们的视线
+        for (const [k, v] of [['eyeBallX', g.x], ['eyeBallY', g.y]]) { const p = this.P[k]; if (p) this.core.setParameterValueByIndex(p.i, clamp(this.core.getParameterValueByIndex(p.i) + v * .3 * (p.max - p.min) / 2, p.min, p.max)); }
+      } else { this._setN('eyeBallX', g.x); this._setN('eyeBallY', g.y); }
       this._symTick(t, dt, C, lid, sq);
       const H = this.hm, en = clamp(1 + C.energy, 0.35, 1.8);
       const yd = this.nz.yd(t) * (this.state === 'speaking' ? CFG.drift.yaw.talk : CFG.drift.yaw.quiet);
