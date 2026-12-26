@@ -311,7 +311,9 @@ async def force_disable_agent_for_character_switch(current_character: str, previ
             "lanlan_name": current_character,
         }
         # Tool services mark themselves closed before finalizing tasks; a short timeout keeps long-task cleanup from delaying character switching.
-        response = await client.post(f"{TOOL_SERVER_BASE}/agent/command", json=payload, timeout=1.2)
+        response = await client.post(
+            f"{TOOL_SERVER_BASE}/agent/command", json=payload, headers=_launch_token_header(), timeout=1.2,
+        )
         if response.is_success:
             return True
         logger.warning(
@@ -362,6 +364,13 @@ async def _resolve_user_plugin_base() -> str:
     fallback = str(USER_PLUGIN_BASE or _USER_PLUGIN_DEFAULT_BASE).rstrip("/")
     _USER_PLUGIN_BASE_CACHE = (fallback, now)
     return fallback
+
+
+def _launch_token_header() -> dict[str, str]:
+    """The token of this launch, which the agent process asks for where a switch is changed."""
+    from config import AUTOSTART_CSRF_TOKEN
+
+    return {"X-CSRF-Token": AUTOSTART_CSRF_TOKEN}
 
 
 def _get_http_client() -> httpx.AsyncClient:
@@ -435,7 +444,9 @@ async def update_agent_flags(request: Request):
                 forward_payload['user_plugin_enabled'] = bool(flags['user_plugin_enabled'])
             if forward_payload:
                 client = _get_http_client()
-                r = await client.post(f"{TOOL_SERVER_BASE}/agent/flags", json=forward_payload, timeout=0.7)
+                r = await client.post(
+                    f"{TOOL_SERVER_BASE}/agent/flags", json=forward_payload, headers=_launch_token_header(), timeout=0.7,
+                )
                 if not r.is_success:
                     raise Exception(f"tool_server responded {r.status_code}")
         except Exception as e:
@@ -550,7 +561,9 @@ async def post_agent_command(request: Request):
         t_proxy = time.perf_counter()
         client = _get_http_client()
         try:
-            r = await client.post(f"{TOOL_SERVER_BASE}/agent/command", json=data, timeout=8.0)
+            r = await client.post(
+                f"{TOOL_SERVER_BASE}/agent/command", json=data, headers=_launch_token_header(), timeout=8.0,
+            )
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, InternalServiceSigningError):
             # It was never sent: the session's switches go back to what they were.
             # (After a timeout of the answer it is not known whether it was taken; they are left.)
@@ -1455,6 +1468,7 @@ async def _switch_nekopower_on(mgr, character: str) -> str:
                 "enabled": True,
                 "lanlan_name": character,
             },
+            headers=_launch_token_header(),
             timeout=8.0,
         )
         taken = r.is_success

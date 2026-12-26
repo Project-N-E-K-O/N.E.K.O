@@ -15,6 +15,8 @@
 
 """Agent control and intent-restore endpoints."""
 
+from fastapi import Depends
+
 from .api_shared import (  # noqa: F401
     Any,
     Dict,
@@ -71,6 +73,7 @@ from .api_runtime import (  # noqa: F401
     nekopower_brief,
     nekopower_dispatch,
     nekopower_query,
+    require_launch_token,
     shutdown,
     startup,
 )
@@ -331,7 +334,7 @@ def _demote_unready_browser_flag(
     return lifecycle_seq, reason, None
 
 
-@app.post("/agent/flags")
+@app.post("/agent/flags", dependencies=[Depends(require_launch_token)])
 async def set_agent_flags(payload: Dict[str, Any]):
     character_name = (payload or {}).get("lanlan_name")
     cf = (payload or {}).get("computer_use_enabled")
@@ -693,7 +696,7 @@ async def set_agent_flags(payload: Dict[str, Any]):
     return {"success": True, "agent_flags": _agent_flags_snapshot()}
 
 
-@app.post("/agent/command")
+@app.post("/agent/command", dependencies=[Depends(require_launch_token)])
 async def agent_command(payload: Dict[str, Any]):
     t0 = time.perf_counter()
     request_id = (payload or {}).get("request_id") or str(uuid.uuid4())

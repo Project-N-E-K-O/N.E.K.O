@@ -3200,6 +3200,39 @@ async def test_the_console_routes_are_mounted_and_ask_for_the_token_of_this_laun
     assert await host.permission_store.mode("browser") == "deny"
 
 
+async def test_the_switches_are_changed_only_with_the_token_of_this_launch(wiring, monkeypatch):
+    """A program on this computer switches nothing on or off without it; whoever only reads them needs none."""
+    import httpx2 as httpx
+
+    import config
+    from app.agent_server import api_routes
+    from app.agent_server.api_console import TOKEN_HEADER
+    from app.agent_server.api_shared import app
+
+    monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN", "the-launch", raising=False)
+    told: list[int] = []
+
+    async def noted(**_more: object) -> None:
+        told.append(1)
+
+    monkeypatch.setattr(api_routes, "_emit_agent_status_update", noted)
+    before = (wiring.shared.Modules.analyzer_enabled, dict(wiring.shared.Modules.agent_flags or {}))
+    changes = [
+        ("/agent/command", {"command": "set_agent_enabled", "enabled": not before[0]}),
+        ("/agent/command", {"command": "set_flag", "key": "browser_use_enabled", "value": True}),
+        ("/agent/flags", {"computer_use_enabled": True}),
+    ]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        for path, body in changes:
+            for headers in ({}, {TOKEN_HEADER: ""}, {TOKEN_HEADER: "another"}):
+                refused = await client.post(path, json=body, headers=headers)
+                assert refused.status_code == 403 and refused.json()["detail"] == {"code": "forbidden"}
+        assert (wiring.shared.Modules.analyzer_enabled, dict(wiring.shared.Modules.agent_flags or {})) == before and not told
+        assert (await client.get("/agent/flags")).status_code == 200
+        for path, body in (("/agent/command", {"command": "refresh_state"}), ("/agent/flags", {})):
+            assert (await client.post(path, json=body, headers={TOKEN_HEADER: "the-launch"})).status_code == 200
+
+
 async def test_the_console_reads_the_switches_without_using_up_the_notification_for_the_main_page(wiring, monkeypatch):
     import httpx2 as httpx
 

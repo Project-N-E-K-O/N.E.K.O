@@ -14,9 +14,9 @@ Agent Server 是内部环回服务，里面有喵能力宿主（任务大脑、t
 |---|---|---|
 | `GET` | `/health` | N.E.K.O 健康指纹及当前 agent flags |
 | `GET` | `/agent/flags` | 当前总开关和子功能开关 |
-| `POST` | `/agent/flags` | 部分更新 `computer_use_enabled`、`browser_use_enabled`、`headless_browser_enabled`、`user_plugin_enabled` |
+| `POST` | `/agent/flags` | 部分更新 `computer_use_enabled`、`browser_use_enabled`、`headless_browser_enabled`、`user_plugin_enabled`；必须带 `X-CSRF-Token` |
 | `GET` | `/agent/state` | 权威 revision、flags、capabilities、notification 和在办的任务 |
-| `POST` | `/agent/command` | `set_agent_enabled`、`set_flag`、`set_task_hud_visible` 或 `refresh_state` 命令 |
+| `POST` | `/agent/command` | `set_agent_enabled`、`set_flag`、`set_task_hud_visible` 或 `refresh_state` 命令；必须带 `X-CSRF-Token` |
 | `GET` | `/computer_use/availability` | 键鼠的就绪状态及原因 |
 | `GET` | `/browser_use/availability` | 可见浏览器的就绪状态及原因 |
 | `GET` | `/headless_browser/availability` | 静默无头浏览器的就绪状态及原因 |

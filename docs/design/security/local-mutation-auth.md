@@ -18,6 +18,8 @@
 
 喵能力控制台的全部改动（`plugin/server/routes/console_proxy.py`，`/console/*` 的 POST/PUT/PATCH/DELETE）自 2026-12-26 起也在这一档：删除、放行权限这类事要由用户在页面上决定，本机请求不带 token 不再放行；`/console/*` 的读取不变。它只挡住“不带 token 直接发”的本机请求：能在本机发请求的程序仍可以先从引导路由取到 token，能执行命令的程序也可以直接改动磁盘上的文件，这一档不是针对本机进程的隔离。
 
+同一天起，控制台以外的三处也要求 token，规则和限制相同：移除插件项目（`DELETE /plugin-projects/{id}`，`token_router`）；主服务撤回一项设置改动和重试清理它留下的备份（`main_routers/self_settings_router.py`，在原有本机、同源和 JSON 检查之后再查 token）；agent 进程的喵能力开关（`POST /agent/command`、`POST /agent/flags`，`app/agent_server/api_runtime.py` 的 `require_launch_token`），由主服务转发时带上。
+
 ## 插件页面兼容（市场插件优先）
 
 **拍板：优先保障市场中已发布的插件继续可用。** 已发布插件的静态页面直接向 `/runs`、`/uploads`、`ui-api`、配置等路由发写请求，且不带 `X-CSRF-Token`。插件页面路由因此默认只校验来源：可信 `Origin` 即放行，跨站页面仍被拒绝；请求若带了 token，则必须正确，空值或错误值一律拒绝；无 `Origin` 的请求仍只允许本机原生调用。
@@ -51,7 +53,7 @@ token 引导允许可信 Origin、可信完整 Referer（忽略页面路径）�
 
 FastAPI 在解析 JSON/multipart 请求体之后才执行路由依赖，因此带请求体的插件服务器变更路由使用 route class 守卫（各路由模块以 `mutation_router` 注册）。`PluginMutationGuardedRoute` 与 `PluginPageMutationGuardedRoute` 都在读取请求体之前校验，差别只在 token 是否必需；被拒绝的上传不会落盘或进入临时文件。档位按调用方选择，不按是否带请求体选择。
 
-工作台项目（外部源码插件）的生命周期与配置写入和其他插件一样，只经过上述共享守卫；新建、登记项目和“开发中”切换走 token 必需档，其余项目写接口走 `PluginMutationGuardedRoute`（`plugin/server/routes/plugin_projects.py`）。
+工作台项目（外部源码插件）的生命周期与配置写入和其他插件一样，只经过上述共享守卫；新建、登记、移除项目和“开发中”切换走 token 必需档，其余项目写接口走 `PluginMutationGuardedRoute`（`plugin/server/routes/plugin_projects.py`）。
 
 这套保护防止跨站网页借用浏览器执行插件操作，不是远程访问登录认证。公网访问的身份认证、网络隔离、防火墙仍属于部署层责任；这些措施不能替代应用的 CSRF 校验。安全修复不得通过禁用官方 NAS/Docker 访问来规避兼容问题。
 

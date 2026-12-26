@@ -14,9 +14,9 @@ Main and Agent use HTTP for control and queries and ZeroMQ for events in separat
 |---|---|---|
 | `GET` | `/health` | N.E.K.O health fingerprint plus current agent flags |
 | `GET` | `/agent/flags` | Current master/sub-feature flags |
-| `POST` | `/agent/flags` | Partially update `computer_use_enabled`, `browser_use_enabled`, `headless_browser_enabled`, `user_plugin_enabled` |
+| `POST` | `/agent/flags` | Partially update `computer_use_enabled`, `browser_use_enabled`, `headless_browser_enabled`, `user_plugin_enabled`; needs `X-CSRF-Token` |
 | `GET` | `/agent/state` | Authoritative revision, flags, capabilities, notification, and active tasks |
-| `POST` | `/agent/command` | `set_agent_enabled`, `set_flag`, `set_task_hud_visible`, or `refresh_state` command |
+| `POST` | `/agent/command` | `set_agent_enabled`, `set_flag`, `set_task_hud_visible`, or `refresh_state` command; needs `X-CSRF-Token` |
 | `GET` | `/computer_use/availability` | Keyboard-and-mouse readiness and reasons |
 | `GET` | `/browser_use/availability` | Visible browser readiness and reasons |
 | `GET` | `/headless_browser/availability` | Silent headless browser readiness and reasons |

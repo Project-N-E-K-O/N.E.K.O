@@ -14,9 +14,9 @@ Agent Server は内部ループバックサービスです。NekoPower ホスト
 |---|---|---|
 | `GET` | `/health` | N.E.K.O ヘルスフィンガープリントと現在の agent flags |
 | `GET` | `/agent/flags` | 現在のマスター/サブ機能フラグ |
-| `POST` | `/agent/flags` | `computer_use_enabled`、`browser_use_enabled`、`headless_browser_enabled`、`user_plugin_enabled` を部分更新 |
+| `POST` | `/agent/flags` | `computer_use_enabled`、`browser_use_enabled`、`headless_browser_enabled`、`user_plugin_enabled` を部分更新（`X-CSRF-Token` 必須） |
 | `GET` | `/agent/state` | 正式な revision、flags、capabilities、notification、進行中のタスク |
-| `POST` | `/agent/command` | `set_agent_enabled`、`set_flag`、`set_task_hud_visible`、`refresh_state` コマンド |
+| `POST` | `/agent/command` | `set_agent_enabled`、`set_flag`、`set_task_hud_visible`、`refresh_state` コマンド（`X-CSRF-Token` 必須） |
 | `GET` | `/computer_use/availability` | キーボード・マウスの準備状態と理由 |
 | `GET` | `/browser_use/availability` | 可視ブラウザーの準備状態と理由 |
 | `GET` | `/headless_browser/availability` | サイレントヘッドレスブラウザーの準備状態と理由 |
