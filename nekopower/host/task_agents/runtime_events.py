@@ -231,6 +231,14 @@ class RuntimeEventsMixin:
                 break
             self._let_go(session, oldest)
 
+    def _nobody_writes_what_waits(self, session: _Session) -> None:
+        """Let go of the rows of a session that is gone, but where the end of its run is still to be put on record, and they ahead of that (``_stands_later``)."""
+        if session.held_end is None:
+            rows, session.unwritten = session.unwritten, []
+            for row in rows:
+                if row.lost is not None:
+                    row.lost()
+
     @staticmethod
     def _let_go(session: _Session, at: int) -> None:
         """Let go of a row that waits: where it was, the journal says that something is missing. Where a turn begins or ends is said all the same."""
@@ -283,16 +291,22 @@ class RuntimeEventsMixin:
 
     async def _begin_turn(self, session: _Session) -> None:
         """Begin a turn of the journal, where none is under way."""
-        if session.turn_id is not None:
-            return
+        if session.turn_id is None:
+            await self._write_first(session, "turn_id", "turn_start")
+
+    async def _write_first(self, session: _Session, name: str, kind: str) -> None:
+        """Write the row a turn (``turn_id``) or a reply (``reply_id``) begins with; its id is known once that is on record, and "" until then."""
+        row = _Unwritten(kind, {})
 
         def then(seq: int) -> None:
-            # (Not where that turn is over by now. Where another is under way, its own row comes after this one.)
-            if session.turn_id is not None:
-                session.turn_id = f"{session.commission_id}/{seq}"
+            # (Not where that one is over by now, or another is under way, whose own row may still wait.)
+            if session.begun.get(name) is row and getattr(session, name) is not None:
+                setattr(session, name, f"{session.commission_id}{'/' if name == 'turn_id' else ':'}{seq}")
 
-        session.turn_id = ""
-        await self._write_row(session, _Unwritten("turn_start", {}, then))
+        row.then = then
+        session.begun[name] = row
+        setattr(session, name, "")
+        await self._write_row(session, row)
 
     def _journal_delta(self, session: _Session, entry: str, kind: str, offset: int, text: str) -> None:
         """Tell whoever shows the journal a piece of text as it is said; it is on record once its row is."""
@@ -851,13 +865,8 @@ class RuntimeEventsMixin:
 
             delta = str(event.get("delta") or "")
             if session.reply_id is None:
-
-                def replied(seq: int) -> None:
-                    if session.reply_id is not None:
-                        session.reply_id = f"{session.commission_id}:{seq}"
-
-                session.reply_id, session.reply_size = "", 0
-                await self._write_row(session, _Unwritten("reply_start", {}, replied))
+                session.reply_size = 0
+                await self._write_first(session, "reply_id", "reply_start")
             if session.reply_id:
                 self._journal_delta(session, session.reply_id, "reply", session.reply_size, delta)
             session.reply_size += units(delta)
@@ -1726,6 +1735,8 @@ class RuntimeEventsMixin:
             return
         session.held_end = None
         await self._on_ended(session, event)
+        if self._sessions.get(commission_id) is not session:
+            self._nobody_writes_what_waits(session)
 
     async def _given_up_on(self, session: _Session, event: dict[str, Any]) -> bool:
         """Put a commission down as failed whose run's end was looked at often enough: what came of it cannot be put on record as it is.

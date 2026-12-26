@@ -420,13 +420,15 @@ class _Session:
     # The rows of its journal that could not be written yet, in the order they are to have: written all at once with the next
     # (``_write_left``), so that none comes before what it follows.
     unwritten: list[_Unwritten] = field(default_factory=list)
+    begun: dict[str, _Unwritten] = field(default_factory=dict)
     # What the journal of the session is told as the run goes (``nekopower.host.journal``):
     # the turn under way (the id of its entry, from its ``turn_start`` row), the reply being
     # said (the id of its entry, from its ``reply_start`` row, and how long it is so far), the
     # thought being had (the sequence number of its ``thinking`` row, and its words so far),
     # each call by the sequence number of its ``tool_start`` row, and how much output each sent
     # so far. Lengths in UTF-16 code units. Never anything a model is given.
-    # (The turn, or the reply, is "" where it is under way and its row waits in ``unwritten``.)
+    # (The turn, or the reply, is "" where it is under way and its row waits in ``unwritten``; ``begun`` is the row each
+    # of them, by the name it has here, begins with: only that one says its id.)
     turn_id: str | None = None
     reply_id: str | None = None
     reply_size: int = 0

@@ -14,8 +14,8 @@
 
 """Rows of a session's journal that cannot be written wait, in their order: what a page shows is what it would show otherwise.
 
-Every write of a course of two turns fails in turn, once and several times
-running, whatever it writes. The events are handed to the host as a runtime
+Every write of a course of two turns fails in turn, once and several times,
+running or with one between that does not, whatever it writes. The events are handed to the host as a runtime
 says them; the page is read as a page reads it.
 """
 
@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+from collections.abc import Container
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -60,9 +62,12 @@ class Course:
     def __init__(self, host: Any, monkeypatch: Any) -> None:
         self.host, self.manager, self.ledger = host, host.task_agents, host.ledger
         # Which writes fail (the first is 1), and what each was of.
-        self.failing: range = range(0)
+        self.failing: Container[int] = ()
         self.wrote: list[str] = []
         self._begun = 0
+        # What a page that looks on was handed as it was said.
+        self.live: list[dict[str, Any]] = []
+        self.manager.journal_hub = SimpleNamespace(delta=self.live.append)
         self._patch(monkeypatch)
 
     def _patch(self, monkeypatch: Any) -> None:
@@ -103,6 +108,7 @@ class Course:
         was_sent(self.session, 1)
         self.manager._sessions[self.cid], self.manager._held_by[self.sid] = self.session, self.cid
         self.wrote.clear()
+        self.live.clear()
         return self.session
 
     async def says(self, *events: dict[str, Any]) -> None:
@@ -121,11 +127,18 @@ class Course:
         self.failing = range(0)
         await self.says(ended("closed"))
 
-    async def page(self) -> list[tuple[Any, ...]]:
-        """What a page shows of it: each entry with the turn it is in."""
+    async def page(self, *, all_there: bool = True) -> list[tuple[Any, ...]]:
+        """What a page shows of it: each entry with the turn it is in. What was handed on as it was said is in the entry it was said to be of (``all_there``)."""
         turns: list[str] = []
         shown = []
-        for entry in (await self.host.journal.page(self.sid, before=None, limit=200))["entries"]:
+        entries = (await self.host.journal.page(self.sid, before=None, limit=200))["entries"]
+        by_id = {entry["id"]: entry for entry in entries}
+        for piece in self.live if all_there else ():
+            entry, at = by_id[piece["entry"]], piece["offset"]
+            assert piece["turn"] in (None, entry["turn"])
+            if piece["type"] == "reply":
+                assert entry["text"][at : at + len(piece["text"])] == piece["text"]
+        for entry in entries:
             if entry["type"] == "turn":
                 turns.append(entry["id"])
                 shown.append(("turn", len(turns), entry["end"], entry["usage"]["requests"]))
@@ -156,11 +169,11 @@ LAST = {
 
 @pytest.mark.parametrize("last", list(LAST))
 async def test_a_page_shows_the_same_whichever_write_failed(course: Course, last: str) -> None:
-    async def shown(failing: range) -> list[tuple[Any, ...]]:
+    async def shown(failing: Container[int]) -> list[tuple[Any, ...]]:
         course.failing = range(0)
         await course.begin()
         course.failing = failing
-        await course.says(say("one"), say("two"), *tool("a"), {"type": "retrying"}, say("three"), USED, ended("completed"))
+        await course.says(say("one"), say("two"), *tool("a"), say("then"), {"type": "retrying"}, say("three"), USED, ended("completed"))
         await course.says(say("four"), say("five"), USED)
         course.failing, failing_still = range(0), course.failing
         await course.ledger.transition(course.child, "done", reason="it is done")
@@ -175,8 +188,9 @@ async def test_a_page_shows_the_same_whichever_write_failed(course: Course, last
         ("turn", 1, "done", 1), ("turn", 2, {"gone": "failed"}.get(last, last), 1),
     ] and "opened" in writes and len(writes) > 15
     for first in range(1, len(writes) + 1):
-        for times in (1, 2, 4):
-            assert await shown(range(first, first + times)) == as_it_is, (first, times, course.wrote[first - 1 : first + times - 1])
+        for others in ((), (1,), (1, 2, 3), (2,), (1, 3)):
+            failing = {first, *(first + other for other in others)}
+            assert await shown(failing) == as_it_is, (failing, course.wrote)
 
 
 async def test_the_last_words_of_a_session_that_is_closed_are_tried_again(course: Course) -> None:
@@ -188,6 +202,19 @@ async def test_the_last_words_of_a_session_that_is_closed_are_tried_again(course
     assert [entry[:3] for entry in await course.page() if entry[0] in ("turn", "reply")] == [("turn", 1, "closed"), ("reply", 1, "one ")]
 
 
+async def test_what_was_to_be_kept_whole_takes_no_room_once_nobody_writes_the_rows_it_is_of(course: Course) -> None:
+    """The session is closed, and the ledger takes nothing for as long as that is tried."""
+    await course.begin()
+    await course.says(say("one"))
+    course.failing = range(len(course.wrote) + 1, 1000)
+    start, *_rest = tool("a")
+    await course.says({**start, "args": {"pattern": "x" * LONG}})
+    texts = course.manager.journal_texts
+    assert sum(texts._unwritten.values()) > LONG
+    await course.says(ended("closed"))
+    assert course.cid not in course.manager._sessions and not texts._unwritten and course.session.unwritten == []
+
+
 async def test_where_too_much_waits_the_page_says_that_something_is_missing(course: Course, monkeypatch: Any) -> None:
     """The oldest is let go of, and a page is told so where it was; where a turn begins and ends is shown all the same."""
     monkeypatch.setattr("nekopower.host.task_agents.runtime_events._UNWRITTEN_MAX", 8)
@@ -197,7 +224,7 @@ async def test_where_too_much_waits_the_page_says_that_something_is_missing(cour
     assert len(course.session.unwritten) <= 8
     course.failing = range(0)
     await course.says(say("five"), ended("completed"))
-    page = await course.page()
+    page = await course.page(all_there=False)
     assert [entry[:3] for entry in page if entry[0] in ("turn", "notice", "reply")] == [
         ("turn", 1, "done"), ("notice", 1, "not_on_record"), ("turn", 2, "done"), ("notice", 2, "not_on_record"),
         ("reply", 2, "four "), ("reply", 2, "five "),
@@ -212,7 +239,7 @@ async def test_what_can_never_be_written_keeps_nothing_else_off_the_page(course:
     await course.says(say("one"), *tool("a"), say("half \ud83d"), *tool("b"), say("two"), {**ended("completed"), "text": "half \ud83d"})
     course.failing = range(0)
     await course.says(say("three"), ended("completed"))
-    assert [entry[:3] for entry in await course.page() if entry[0] != "brief"] == [
+    assert [entry[:3] for entry in await course.page(all_there=False) if entry[0] != "brief"] == [
         ("turn", 1, "done"), ("reply", 1, "one "), ("tool", 1, "all of a"), ("reply", 1, ""), ("notice", 1, "not_on_record"),
         ("tool", 1, "all of b"),
         ("reply", 1, "two "), ("turn", 2, "done"), ("reply", 2, "three "),
