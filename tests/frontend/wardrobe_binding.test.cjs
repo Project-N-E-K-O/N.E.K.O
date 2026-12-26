@@ -529,6 +529,44 @@ test('a VRM upload taking over during the card-face prompt cancels the capture',
     assert.equal(ctx.window._modelManagerCardFacePromptActive, false);
 });
 
+for (const mode of ['standalone','embedded','dismissed']) {
+    test(mode+' cloud preflight waits for slow detail without submitting twice',async()=>{
+        const src=fs.readFileSync(path.join(__dirname,'../../static/js/cloudsave_manager.js'),'utf8');
+        const back={disabled:false};
+        let release,reads=0,confirmed=0,submitted=0;
+        const frame={id:'card-cloudsave-frame',toggleAttribute(){},closest:()=>mode!=='dismissed'};
+        const item={character_name:'A',available_actions:['upload','download']};
+        const ctx={
+            document:{getElementById:()=>back},window:{frameElement:mode==='standalone'?null:frame},
+            isProviderAvailable:()=>true,isSteamAutoCloudBackend:()=>false,
+            fetch:async(url,options)=>{
+                reads++;
+                assert.equal(url,'/api/cloudsave/character/A');
+                assert.equal(options?.signal,undefined);
+                return new Promise(resolve=>{release=()=>resolve({ok:true,json:async()=>({item})});});
+            },
+            showAlert:async key=>assert.equal(key,'cloudsave.dialog.operationInProgress'),
+            translate:key=>key,buildConfirmMessage:()=>'',showConfirm:async()=>{confirmed++;return true;},
+            submitCloudSave:async()=>{submitted++;assert.equal(back.disabled,mode==='embedded');},
+            _handleDownloadSuccess:async()=>{}
+        };
+        vm.runInNewContext(src.slice(src.indexOf('const state ='),src.indexOf('const CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY'))
+            +src.slice(src.indexOf('async function requestJson('),src.indexOf('function buildConfirmMessage('))
+            +src.slice(src.indexOf('async function performCharacterAction('),src.indexOf('function renderItem(')),ctx);
+        for (const action of ['upload','download']) {
+            const pending=ctx.performCharacterAction(item,action);
+            assert.equal(back.disabled,false);
+            await ctx.performCharacterAction(item,action);
+            release();
+            await pending;
+            assert.equal(back.disabled,false);
+        }
+        assert.equal(reads,2);
+        assert.equal(confirmed,mode==='dismissed'?0:2);
+        assert.equal(submitted,confirmed);
+    });
+}
+
 test('a timeout reading a cloud summary cannot commit an empty result', async () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/cloudsave_manager.js'), 'utf8');
     const ctx = {fetch:async () => ({ok:true, json:async () => { throw new Error('timeout'); }})};
@@ -2255,6 +2293,70 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         assert.equal(ctx.linkedUid,null);
         assert.equal(ctx.linkedSaveReceipt,null);
         assert.equal(notices.at(-1),'wardrobe.saved');
+    });
+}
+
+for (const type of ['live2d','live3d','pngtuber']) {
+    test(type+' linked save exits binding mode after a concurrent destination addition', async () => {
+        const {ctx,data}=await stageCollectionLink([],false,type,'uid-b',true);
+        const key=ctx.groupKey('B');
+        const sibling={name:'external',keys:['other']};
+        let latest;
+        const notices=[];
+        Object.assign(ctx,{
+            retry:null,restoreOnly:false,selectionGeneration:1,modelSavedAtLeastPartially:true,
+            saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,linkedTarget:'B',
+            linkedUid:'uid-b',linkedSaveReceipt:null,saveContext:{characterName:'B',modelType:type},
+            currentReceipt:()=>ctx.linkedSaveReceipt,isCurrentPreview:()=>true,
+            modelSaveResult:{details:{}},shouldOfferCardFace:false,verifyTransferDestination:async()=>true,
+            showStatus(){},showModelManagerToast:key=>notices.push(key),t:key=>key,captureSettingsSnapshot:()=>({}),
+            loadCurrentCharacterModel:async()=>{
+                const entries=JSON.parse(data.get(key));
+                if (type==='live3d') entries[0].last='alternate';
+                if (type==='pngtuber') entries[0].keys.push('external-skin');
+                latest=JSON.stringify([...entries,sibling]);
+                data.set(key,latest);
+                return true;
+            }
+        });
+        const code=section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
+        await vm.runInNewContext('(async()=>{'+code+'})()',ctx);
+        assert.equal(notices.at(-1),'wardrobe.saved');
+        assert.equal(ctx.linkedTarget,null);
+        assert.equal(ctx.linkedUid,null);
+        assert.equal(ctx.linkedSaveReceipt,null);
+        assert.equal(data.get(ctx.groupKey('A')),'[]');
+        assert.equal(data.get(key),latest);
+        assert.equal(ctx.groupSnapshot.raw,latest);
+        assert.equal(ctx.persistGroups(),true);
+        assert.deepEqual(JSON.parse(data.get(key)).at(-1),sibling);
+    });
+}
+
+for (const change of ['removed','reassigned','duplicate','overlap','invalid']) {
+    test('cleanup retains the source on a conflicting destination revision: '+change, async () => {
+        const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true);
+        const source=data.get(ctx.groupKey('A'));
+        const key=ctx.groupKey('B');
+        const result={};
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+        const published=data.get(key);
+        const entries=JSON.parse(published);
+        if (change==='removed') entries.splice(0,1);
+        if (change==='reassigned') entries[0].keys=entries[0].keys.filter(k=>k!=='alternate');
+        if (change==='duplicate') entries.push({card:'B',name:'other',keys:['other']});
+        if (change==='overlap' || change==='reassigned') entries.push({name:'other',keys:['alternate']});
+        const latest=change==='invalid'?'broken':JSON.stringify(entries);
+        data.set(key,latest);
+        assert.equal(result.finishSource(),false);
+        assert.equal(data.get(ctx.groupKey('A')),source);
+        assert.equal(data.get(key),latest);
+        // A retry must recheck the repaired destination, without republishing.
+        const repaired=JSON.stringify([...JSON.parse(published),{name:'extra',keys:['k']}]);
+        data.set(key,repaired);
+        assert.equal(result.finishSource(),true);
+        assert.equal(data.get(key),repaired);
+        assert.equal(data.get(ctx.groupKey('A')),'[]');
     });
 }
 

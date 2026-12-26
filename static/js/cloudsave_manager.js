@@ -7,6 +7,8 @@
         expandedCharacterNames: new Set(),
     };
     const inflightActions = new Set();
+    // Preflight reads are deduplicated, but can be dismissed before confirmation.
+    const pendingDetails = new Set();
     const hostFrame = window.frameElement?.id === 'card-cloudsave-frame' ? window.frameElement : null;
 
     function updateEmbeddedClose() {
@@ -1234,9 +1236,7 @@
     }
 
     async function fetchCharacterDetail(characterName) {
-        return requestJson(`/api/cloudsave/character/${encodeURIComponent(characterName)}`, {
-            signal: AbortSignal.timeout(15000),
-        });
+        return requestJson(`/api/cloudsave/character/${encodeURIComponent(characterName)}`);
     }
 
     function buildConfirmMessage(item, action) {
@@ -1428,7 +1428,7 @@
         }
 
         const actionKey = `${item && item.character_name ? item.character_name : ''}::${action}`;
-        if (inflightActions.has(actionKey)) {
+        if (pendingDetails.has(actionKey) || inflightActions.has(actionKey)) {
             await showAlert(
                 translate(
                     'cloudsave.dialog.operationInProgress',
@@ -1437,9 +1437,7 @@
             );
             return;
         }
-        inflightActions.add(actionKey);
-        updateEmbeddedClose();
-
+        pendingDetails.add(actionKey);
         try {
             let latestDetail;
             try {
@@ -1469,6 +1467,10 @@
                 return;
             }
 
+            if (hostFrame && !hostFrame.closest('dialog[open]')) return;
+            pendingDetails.delete(actionKey);
+            inflightActions.add(actionKey);
+            updateEmbeddedClose();
             const latestItem = latestDetail?.item && {
                 ...latestDetail.item, local_character_uid: latestDetail.local_summary?.character_uid
             };
@@ -1554,6 +1556,7 @@
                 await _handleDownloadError(error, action, latestItem);
             }
         } finally {
+            pendingDetails.delete(actionKey);
             inflightActions.delete(actionKey);
             updateEmbeddedClose();
         }
@@ -2068,7 +2071,11 @@
         };
         let swapped = false;
         try {
-            const summary = await requestJson('/api/cloudsave/summary', { signal: AbortSignal.timeout(15000) });
+            // The initial list and manual refresh must work on slow providers.
+            // Keep background checks and post-write close locks bounded.
+            const summary = await requestJson('/api/cloudsave/summary', {
+                signal: silent || inflightActions.size ? AbortSignal.timeout(15000) : undefined,
+            });
             if (generation !== summaryLoadGeneration) {
                 // Do not drop a fresher summary while a newer superseding request is still in flight
                 // (unless that newer request is already running its own swap leave).

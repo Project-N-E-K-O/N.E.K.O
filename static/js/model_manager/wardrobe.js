@@ -948,12 +948,28 @@
                     const revision = { ...source };
                     let before = source.raw;
                     let removed = false;
+                    let checked;
+                    let refreshed;
                     try {
-                        if (destination !== deferredDestination || localStorage.getItem(dest.key) !== published) return false;
+                        if (destination !== deferredDestination) return false;
+                        checked = localStorage.getItem(dest.key);
                         const owned = parseGroups(published).find(group => group.card === name);
                         // A retry may have dropped an unrelated added skin. Only
                         // the collection being removed must be complete here.
                         if (!owned || !source.keys.every(key => owned.keys.includes(key))) return false;
+                        if (checked !== published) {
+                            // An unrelated group may have changed during preview. Accept
+                            // that revision without republishing our stale destination.
+                            if (!uid || groupKey(name) !== dest.key) return false;
+                            const latest = parseGroups(checked);
+                            const matches = latest.filter(group => group.card === name);
+                            // Check ownership, not incidental changes such as the last
+                            // previewed skin. A removed or reassigned key blocks cleanup.
+                            if (matches.length !== 1 || !source.keys.every(key => matches[0].keys.includes(key)) ||
+                                latest.some(group => group !== matches[0] &&
+                                    group.keys.some(key => source.keys.includes(key)))) return false;
+                            refreshed = {key:dest.key, raw:checked, entries:latest};
+                        }
                         let remaining = transfer.remaining;
                         if (source.uid) {
                             before = localStorage.getItem(source.key);
@@ -963,13 +979,13 @@
                                 revision.raw = before;
                             }
                         }
+                        if (localStorage.getItem(dest.key) !== checked) return false;
                         writeGroups(revision, remaining, true);
                         removed = true;
-                        if (localStorage.getItem(dest.key) !== published) {
+                        if (localStorage.getItem(dest.key) !== checked) {
                             throw new WardrobeConflictError('Destination changed during source cleanup');
                         }
                         deferredDestination = null;
-                        return true;
                     } catch (error) {
                         console.warn('Cannot finish wardrobe transfer', error);
                         result.conflict = error instanceof WardrobeConflictError;
@@ -979,7 +995,7 @@
                             }
                             // If another writer intervened during the cleanup itself,
                             // retry only unpublished edits from the same live draft.
-                            if (localStorage.getItem(dest.key) !== published && !pendingTransfer &&
+                            if (checked === published && localStorage.getItem(dest.key) !== published && !pendingTransfer &&
                                 groupSnapshot === dest && groupSnapshot.raw === published) {
                                 transfer.destination = dest;
                                 recordPublishedEdits(transfer);
@@ -993,6 +1009,12 @@
                         }
                         return false;
                     }
+                    if (refreshed && groupSnapshot?.key === dest.key) {
+                        loadGroups(refreshed);
+                        activeGroup = ownedGroup();
+                        sync();
+                    }
+                    return true;
                 };
                 // On a failed preview, report an orphan only after a fresh
                 // UID lookup. Never recreate a group another window removed.
