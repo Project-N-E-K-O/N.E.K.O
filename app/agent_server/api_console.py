@@ -243,6 +243,12 @@ def _ids_in(told: Any) -> Iterator[str]:
             yield from _ids_in(each)
 
 
+def brings_token(request: Request, expected: str) -> bool:
+    """Whether a request has the token ``expected`` in ``X-CSRF-Token``; never where none is expected."""
+    given = request.headers.get(TOKEN_HEADER) or ""
+    return bool(expected) and secrets.compare_digest(given.encode(), expected.encode())
+
+
 def build_console_router(
     get_host: Callable[[], Awaitable[Any]],
     token: Callable[[], str],
@@ -273,9 +279,7 @@ def build_console_router(
     """
 
     def authorized(request: Request) -> None:
-        given = request.headers.get(TOKEN_HEADER) or ""
-        expected = token() or ""
-        if not expected or not secrets.compare_digest(given.encode(), expected.encode()):
+        if not brings_token(request, token() or ""):
             raise _refuse(403, "forbidden")
 
     def parse_finite_float(raw: Any, field: str) -> float | None:

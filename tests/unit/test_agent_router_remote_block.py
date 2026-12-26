@@ -474,6 +474,9 @@ def _router_under_test(monkeypatch, manager, agent):
         def get_character_data(self):
             return (None, "Lan", None, None, None, None, None, None, None)
 
+        async def aget_character_data(self):
+            return self.get_character_data()
+
         def is_agent_free(self) -> bool:
             return False
 
@@ -547,6 +550,32 @@ async def test_a_command_whose_answer_never_came_does_not_stand_in_the_way_of_th
     assert refused.status_code == 502
     assert manager.agent_flags["browser_use_enabled"] is True
     assert router._unconfirmed._switches == {}
+
+
+@pytest.mark.asyncio
+async def test_every_switch_handed_on_brings_the_token_the_agent_process_asks_for(monkeypatch):
+    """The panel's command and flags, the card that switches on, switching off with the character, and stopping everything."""
+    import httpx2 as httpx
+
+    import config
+
+    monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN", "the-launch")
+    reached: list[str] = []
+
+    def agent(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("X-CSRF-Token") != "the-launch":
+            return httpx.Response(403, json={"detail": {"code": "forbidden"}})
+        reached.append(request.url.path)
+        return httpx.Response(200, json={"success": True})
+
+    manager = _Switches(agent_enabled=False, browser_use_enabled=False)
+    router = _router_under_test(monkeypatch, manager, agent)
+    assert (await router.post_agent_command(_Flag(True)))["success"] is True
+    assert (await router.update_agent_flags(_Asked({"lanlan_name": "Lan", "flags": {"browser_use_enabled": True}})))["success"] is True
+    assert await router._switch_nekopower_on(manager, "Lan") == ""
+    assert await router.force_disable_agent_for_character_switch("Lan") is True
+    assert (await router.proxy_admin_control({"action": "end_all"}))["success"] is True
+    assert reached == ["/agent/command", "/agent/flags", "/agent/command", "/agent/command", "/admin/control"]
 
 
 class _Asked:
