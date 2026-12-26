@@ -69,6 +69,8 @@ class Course:
         self.failing: Container[int] = ()
         # Or every one of these kinds.
         self.refused: frozenset[str] = frozenset()
+        # Or every one that is longer than what is left on the disk.
+        self.room = 1_000_000
         self.wrote: list[str] = []
         self._begun = 0
         # Whoever comes by later for the end of a run (``_stands_later``): called as a test says, and not by the clock.
@@ -81,21 +83,21 @@ class Course:
     def _patch(self, monkeypatch: Any) -> None:
         row, rows, moves = self.ledger.append_event, self.ledger.append_events, self.manager._reporter.transition
 
-        def writing(what: str) -> None:
+        def writing(what: str, whole: Any = None) -> None:
             self.wrote.append(what)
-            if len(self.wrote) in self.failing or self.refused & {*what.split("+")}:
+            if len(self.wrote) in self.failing or self.refused & {*what.split("+")} or len(json.dumps(whole, default=str)) > self.room:
                 raise OSError("the ledger is busy")
 
         async def one(commission_id: str, kind: str, *args: Any) -> int:
-            writing(kind)
+            writing(kind, args)
             return await row(commission_id, kind, *args)
 
         async def many(commission_id: str, items: Any) -> list[int]:
-            writing("+".join(kind for kind, _payload in items))
+            writing("+".join(kind for kind, _payload in items), items)
             return await rows(commission_id, items)
 
         async def move(commission_id: str, to: str, **values: Any) -> Any:
-            writing(to)
+            writing(to, values)
             return await moves(commission_id, to, **values)
 
         async def takes_writes() -> bool:
@@ -307,15 +309,19 @@ async def test_nothing_is_let_go_of_for_as_long_as_the_ledger_takes_nothing(cour
 
 
 async def test_what_it_reported_done_is_not_forgotten_where_that_it_failed_is_not_written_either(course: Course) -> None:
-    """It went on after that report, which is on no record: told with what came of it, once that can be written."""
+    """It went on after each of two reports, the later of which is on no record: told with what came of it, once that can be written."""
     from nekopower.host.task_agents import _END_LOOKS
 
     await course.begin()
     await course.ledger.transition(course.child, "done", reason="it is done")
-    course.refused = frozenset({"done", "failed", "update"})
+    course.refused = frozenset({"done", "failed"})
     await course.says(say("one"), {"type": "report", "status": "ready", "summary": "it is ready", "given": 1})
     was_sent(course.session, 2)
-    await course.says({"type": "taken", "inputs": 2}, ended("completed", text="and that too", inputs=2, given=2))
+    await course.says({"type": "taken", "inputs": 2}, say("two"), {"type": "report", "status": "ready", "summary": "so is the other", "given": 2})
+    course.refused |= {"update"}
+    was_sent(course.session, 3)
+    await course.says({"type": "taken", "inputs": 3}, ended("completed", text="and that too", inputs=3, given=3))
+    assert [part in (await course.ledger.get(course.cid)).reported for part in ("it is ready", "so is the other")] == [True, False]
     for _look in range(_END_LOOKS + 2):
         with contextlib.suppress(OSError):
             await course.due.pop(0)()
@@ -323,7 +329,58 @@ async def test_what_it_reported_done_is_not_forgotten_where_that_it_failed_is_no
     course.refused = frozenset()
     await course.is_over()
     status, _why, _asked, told = await course.came_to()
-    assert (status, told) == ("done", ["it is ready\n\nand that too"])
+    assert (status, told) == ("done", ["it is ready\n\nso is the other\n\nand that too"])
+
+
+async def test_a_commission_lets_its_place_go_though_there_is_no_room_for_its_last_words(course: Course) -> None:
+    """A disk with little left: it takes that a turn ended, and not with what words."""
+    await course.begin()
+    await course.ledger.transition(course.child, "done", reason="it is done")
+    course.room = 3000
+    await course.says(say("one"), ended("completed", text="last words " * 1000))
+    await course.is_over()
+    status, why, _asked, _told = await course.came_to()
+    assert (status, why) == ("failed", "what came of it could not be put on record")
+    assert [entry[:3] for entry in await course.page(all_there=False) if entry[0] in ("turn", "reply")] == [("turn", 1, "failed"), ("reply", 1, "one ")]
+
+
+@pytest.mark.parametrize("written", range(6))
+async def test_what_is_left_of_the_journal_is_written_at_once_or_not_at_all(course: Course, written: int) -> None:
+    """Whichever write is the last the ledger takes: where a turn begins, once on record, is not written with the next try again."""
+    await course.begin()
+    course.failing = range(1, 1000)
+    await course.says(say("one"), *tool("a"), {**ended("completed"), "text": "half \ud83d"})
+    waits = list(course.session.unwritten)
+    assert waits[0].kind == "turn_start" and waits[-1].payload["text"] == "half \ud83d"
+    course.failing = range(len(course.wrote) + 1 + written, 1000)
+    done = await course.manager._without_what_waits(course.session)
+    assert done is bool(written) and course.session.unwritten == ([] if done else waits)
+    course.failing = ()
+    await course.says(ended("closed"))
+    assert [entry[:3] for entry in await course.page(all_there=False) if entry[0] == "turn"] == [("turn", 1, "done")]
+
+
+async def test_what_a_run_it_began_by_itself_has_is_not_let_go_of_with_the_one_before(course: Course) -> None:
+    """The end of that one is looked at again meanwhile, and cannot be written then either."""
+    from config.nekopower_settings import BUILTIN_GROUP_BROWSER
+
+    await course.begin()
+    await course.ledger.transition(course.child, "done", reason="it is done")
+    course.refused = frozenset({"done"})
+    leases = course.host.leases
+    await leases.acquire(BUILTIN_GROUP_BROWSER, course.cid)
+    await course.says(say("one"), ended("completed"))
+    assert not leases.holders(BUILTIN_GROUP_BROWSER)
+    await course.says(say("two"))
+    await leases.acquire(BUILTIN_GROUP_BROWSER, course.cid)
+    looked = len(course.wrote)
+    for _look in range(2):
+        with contextlib.suppress(OSError):
+            await course.due.pop(0)()
+    assert "done" in course.wrote[looked:] and leases.holders(BUILTIN_GROUP_BROWSER)
+    course.refused = frozenset()
+    await course.is_over()
+    assert (await course.came_to())[0] == "done" and not leases.holders(BUILTIN_GROUP_BROWSER)
 
 
 async def test_a_commission_ends_as_it_did_though_its_words_cannot_be_written(course: Course) -> None:

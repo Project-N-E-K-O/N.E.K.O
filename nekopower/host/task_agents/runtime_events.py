@@ -67,6 +67,7 @@ from .types import (
     _END_LOOKS,
     _LOOKS,
     _COUNTED,
+    _RUN_OVER,
     _STUCK_ON,
     _SINCE,
     _DUE,
@@ -182,23 +183,32 @@ class RuntimeEventsMixin:
         if not rows:
             return True
         try:
-            seqs = await self._ledger.append_events(session.commission_id, [(row.kind, row.payload) for row in rows])
-        except asyncio.CancelledError:
-            self._waits_no_more(session, rows)
-            for row in rows:
-                if row.lost is not None:
-                    row.lost()
-            raise
+            await self._write_for(session, rows, rows)
         except _UNWRITABLE:
             return await self._write_one_by_one(session)
         except Exception:  # noqa: BLE001 - they go with the next
             logger.warning("%d rows of the journal of commission %s could not be written yet", len(rows), session.commission_id, exc_info=True)
             return False
-        self._waits_no_more(session, rows)
+        return True
+
+    async def _write_for(self, session: _Session, waits: list[_Unwritten], rows: list[_Unwritten]) -> None:
+        """Write ``rows`` for those that wait, in one transaction: where that raises, nothing is written and all of them wait on."""
+        try:
+            seqs = await self._ledger.append_events(session.commission_id, [(row.kind, row.payload) for row in rows])
+        except asyncio.CancelledError:
+            # (They are written all the same, ``_write_row``. What is kept whole is not.)
+            self._waits_no_more(session, waits)
+            for row in waits:
+                if row.lost is not None:
+                    row.lost()
+            raise
+        self._waits_no_more(session, waits)
+        for row in waits:
+            if row.lost is not None and not any(row is each for each in rows):
+                row.lost()
         for row, seq in zip(rows, seqs):
             if row.then is not None:
                 row.then(seq)
-        return True
 
     async def _after_its_journal(self, session: _Session) -> None:
         """Put on record what waits of a session's journal, before something the page places by what is there: raises where that cannot be done."""
@@ -253,22 +263,21 @@ class RuntimeEventsMixin:
     async def _without_what_waits(self, session: _Session) -> bool:
         """Let go of the rows that wait, which could not be written right after something else was; returns whether what is left could.
 
-        That is where its turns begin and end, and that something is
-        missing. Where the ledger does not take that either, it takes
-        nothing any more, and all of them wait on.
+        That is where its turns begin and end, with none of the words of
+        that, and that something is missing. Where the ledger does not take
+        that either, it takes nothing any more, and all of them wait on.
         """
-        waits, left = session.unwritten, _Session(session.commission_id)
+        waits, rows = list(session.unwritten), []
         for row in waits:
-            left.unwritten.append(row)
-            if row.kind not in _TURN_ROWS and not row.is_gap:
-                self._let_go(left, len(left.unwritten) - 1, forgo=False)
-        session.unwritten = left.unwritten
-        if not await self._write_left(session):
-            session.unwritten = waits
+            if row.kind in _TURN_ROWS:
+                rows.append(row.bare())
+            elif not (rows and rows[-1].is_gap):
+                rows.append(_Unwritten("notice", {"code": NOT_ON_RECORD, "level": "warn"}))
+        try:
+            await self._write_for(session, waits, rows)
+        except Exception:  # noqa: BLE001 - looked at again
+            logger.warning("not even where the turns of commission %s begin and end could be written yet", session.commission_id, exc_info=True)
             return False
-        for row in waits:
-            if row.lost is not None:
-                row.lost()
         return True
 
     @staticmethod
@@ -279,18 +288,15 @@ class RuntimeEventsMixin:
                 row.lost()
 
     @staticmethod
-    def _let_go(session: _Session, at: int, *, forgo: bool = True) -> None:
-        """Let go of a row that waits: where it was, the journal says that something is missing. Where a turn begins or ends is said all the same.
-
-        ``forgo``: what was to be kept whole beside it takes no room any more.
-        """
+    def _let_go(session: _Session, at: int) -> None:
+        """Let go of a row that waits: where it was, the journal says that something is missing. Where a turn begins or ends is said all the same."""
         rows, row = session.unwritten, session.unwritten[at]
-        if forgo and row.lost is not None:
+        if row.lost is not None:
             row.lost()
         if row.kind in _TURN_ROWS and row.payload:
             # (Of an end, without the words it came with, which are what cannot be written.)
-            bare = {name: value for name, value in row.payload.items() if name == "reason"}
-            rows[at] = _Unwritten(row.kind, {} if bare == row.payload else bare, row.then)
+            bare = row.bare()
+            rows[at] = bare if bare.payload != row.payload else _Unwritten(row.kind, {}, row.then)
         elif row.is_gap or row.kind in _TURN_ROWS or any(rows[beside].is_gap for beside in (at - 1, at + 1) if 0 <= beside < len(rows)):
             del rows[at]
         else:
@@ -1816,7 +1822,8 @@ class RuntimeEventsMixin:
             logger.warning("what came of commission %s cannot be put on record", commission_id, exc_info=True)
         if self._more_to_say(session):
             return False
-        # Not with what it reported before that, which may be what cannot be put on record.
+        # Told with what it reported before that as far as that is on record (``_reported_before``): the rest may be what
+        # cannot be.
         reported, down = self._reported.pop(commission_id, None), False
         try:
             commission = await self._ledger.get(commission_id)
@@ -1841,7 +1848,7 @@ class RuntimeEventsMixin:
             return False
         finally:
             if not down and reported is not None:
-                self._reported.setdefault(commission_id, reported)
+                self._reported[commission_id] = reported
         return True
 
     async def _put_back_dropped(self, session: _Session, event: dict[str, Any]) -> None:
@@ -1918,9 +1925,10 @@ class RuntimeEventsMixin:
         # by another run, which may be under way already and using what this
         # one would let go of. Only an end that leaves the session idle, or
         # gone, ends what lasted for the run.
-        if not (reason == "completed" and isinstance(inputs, int) and inputs < session.sent):
+        if _RUN_OVER not in event and not (reason == "completed" and isinstance(inputs, int) and inputs < session.sent):
             self._graceful_wind_up.pop(commission_id, None)
             await self._run_over(commission_id)
+            event[_RUN_OVER] = True
         if session.handing_back is not None:
             # A copy that handed its commission back (``_hand_back``): what
             # its run says as it stops decides nothing, and once it is

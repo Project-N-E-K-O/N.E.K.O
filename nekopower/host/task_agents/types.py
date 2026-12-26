@@ -98,6 +98,9 @@ _END_LOOKS = 6
 _COUNTED = "nekopower/counted"
 # In the same: that what its commission is stuck on is on record (``_fail``), which a page shows as often as it is.
 _STUCK_ON = "nekopower/stuck-on"
+# In the end of any run: that what lasted for that run was let go of (``_run_over``). Looked at again, another one may be
+# under way, which has the like of it.
+_RUN_OVER = "nekopower/run-over"
 # In the same: what tells whether something was said to the session since it was first looked at (``_said_since``).
 _SINCE = "nekopower/since"
 # In the same, for as long as somebody comes by to look at it again (``_stands_later``).
@@ -377,6 +380,11 @@ class _Unwritten:
     def is_gap(self) -> bool:
         """Whether it stands for what was let go of."""
         return self.kind == "notice" and self.payload.get("code") == NOT_ON_RECORD
+
+    def bare(self) -> _Unwritten:
+        """Return the same without the words it came with: of where a turn begins or ends, what a page has to have."""
+        kept = {name: value for name, value in self.payload.items() if name in ("reason", "redirected")}
+        return _Unwritten(self.kind, kept, self.then)
 
 
 @dataclass(slots=True)
