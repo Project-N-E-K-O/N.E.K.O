@@ -1593,8 +1593,14 @@ def require_launch_token(request: Request) -> None:
 
     For what is the user's to switch: the main server, which the pages ask, brings it. A program on this
     computer that asks for the token first is not kept out by this.
+
+    Where this process was given no token (the servers started one by one from the source, without a common
+    ``NEKO_INSTANCE_ID``), nothing is asked for: the main server made up another one of its own, and the
+    switches of the pages would not work. The launcher, the desktop app and Docker always give one.
     """
-    if not brings_token(request, _console_token()):
+    from config import AUTOSTART_CSRF_TOKEN_IS_SHARED
+
+    if AUTOSTART_CSRF_TOKEN_IS_SHARED and not brings_token(request, _console_token()):
         raise HTTPException(403, {"code": "forbidden"})
 
 

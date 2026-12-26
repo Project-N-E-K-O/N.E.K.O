@@ -46,7 +46,7 @@ When run from source, the standalone main server warns about missing or empty fr
 
 The main UI can load with memory and main, but Agent, hosted-plugin, browser/computer-use, and related capabilities require agent/tool. Split mode does not reproduce launcher fallback ports or coordinated lifecycle behavior.
 
-When launching services manually in split mode, export the same `NEKO_INSTANCE_ID` across all three terminals (or set `NEKO_AUTOSTART_CSRF_TOKEN`). Otherwise each process derives its own random `AUTOSTART_CSRF_TOKEN`, causing internal forwarding from `agent_server` and plugin `console_proxy` to `main_server`, and the Agent switches `main_server` hands on to `agent_server`, to fail with `403` / `502`.
+When launching services manually in split mode, export the same `NEKO_INSTANCE_ID` across all three terminals (or set `NEKO_AUTOSTART_CSRF_TOKEN`). Otherwise each process derives its own random `AUTOSTART_CSRF_TOKEN`, causing internal forwarding from `agent_server` and plugin `console_proxy` to `main_server` to fail with `403` / `502`. The Agent switches keep working when no process is given a value, because `agent_server` then does not ask for a token; they fail the same way when `agent_server` is given one and `main_server` holds another.
 
 ## Cloud-save notes
 
