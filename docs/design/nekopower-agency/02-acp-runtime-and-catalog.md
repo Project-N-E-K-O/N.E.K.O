@@ -208,7 +208,7 @@ dsh 的两个数：宿主工具单次 50 秒，dsh 自己对 MCP 调用 60 秒�
 
 ## 7. 模型和账号
 
-> 待定（第 5 件）。下面按建议写：先用它自己的。
+> 两档都已做。哪几家有乙档见 7.2；免费模型暂时不给乙档用（负责人 2026-12-26 定）。
 
 ### 7.1 两档
 
@@ -217,8 +217,8 @@ dsh 的两个数：宿主工具单次 50 秒，dsh 自己对 MCP 调用 60 秒�
 | 模型和 key | 用户在这一家自己配好、登录好的 | 我们「AI 服务」里配的；key 不交给它 |
 | 我们做什么 | 只起它，不碰它的配置。多登记的账号各用宿主目录下的一份配置目录（[07](07-accounts.md)） | 用一份只属于我们的配置目录或环境变量起它，把模型地址指到本机转发 |
 | 用量 | 只有它愿意报的 | 我们自己读，和内置一样全 |
-| 能力表 | `model_route="own"` | `model_route="forwarded"` |
-| 什么时候做 | 已做 | 以后。逐家验证过才开 |
+| 怎么认 | 会话的账号是别的 | 会话的账号是 `host`（[07](07-accounts.md) 第 4 节）。同一种里两档可以同时有 |
+| 什么时候做 | 已做 | OpenCode、Claude Code 已做。别家要逐家验证过才开 |
 
 乙档不碰用户自己的全局配置：每一家在我们的数据目录下有一份自己的配置目录，起它的时候用环境变量指过去。这样用户平时在终端里用这一家，和我们起的这一家互不影响。和 dsh 现在的做法一致（dsh 的 home 在我们的目录里）。
 
@@ -226,19 +226,40 @@ dsh 的两个数：宿主工具单次 50 秒，dsh 自己对 MCP 调用 60 秒�
 
 | 种类 | 甲档靠什么 | 乙档可不可行 | 核实情况 |
 |---|---|---|---|
-| OpenCode | 它自己的 `opencode.json` 和登录 | 可行：配置里能写 OpenAI 兼容的提供方和地址 | 设置用 `OPENCODE_CONFIG_CONTENT` 传，登录放在 `XDG_DATA_HOME` 下 |
+| OpenCode | 它自己的 `opencode.json` 和登录 | **已做**，两种接口都行。设置里加一个提供方 | 设置用 `OPENCODE_CONFIG_CONTENT` 传，登录放在 `XDG_DATA_HOME` 下 |
 | Qwen Code | `~/.qwen/settings.json` 或它的登录 | 可行，最简单：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL` 三个环境变量 | 文档有写；没实测 |
 | Kimi Code | `kimi login` 或它配的提供方 | 可能：有独立的配置目录 `KIMI_CODE_HOME`，提供方能加自定义地址 | 自定义提供方讲哪种接口未核实 |
 | CodeBuddy | 它的登录 | 可能：`models.json` 里能写完整的 `/chat/completions` 地址 | 能换目录（`CODEBUDDY_CONFIG_DIR`），登录不跟着走 |
 | ZCode | 只能是它设置里填的 API Key（第 11 节） | 可行：`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 指到我们的文件，接口类型选 `openai-chat-completions` | 文档有写；没实测 |
-| Codex | ChatGPT 登录或 `CODEX_API_KEY` | 现在不行：它讲 Responses 接口，我们的转发只讲 Chat Completions | — |
-| Claude Code | 用户自己的登录或 `ANTHROPIC_API_KEY` | 现在不行：它讲 Anthropic Messages，转发不讲（`forward.py:87-88`） | — |
+| Codex | ChatGPT 登录或 `CODEX_API_KEY` | 不做：它只讲 Responses 接口，要整套翻译 | 2026-12-26 实测过，请求里有 Chat Completions 没有的东西 |
+| Claude Code | 用户自己的登录或 `ANTHROPIC_API_KEY` | **已做**，只限本来就走 Anthropic 接口的模型 | `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` 指过去 |
 | Qoder（国际版、国内版） | `qoder login` | 不行：自定义模型只能在它的向导里配 | — |
 | Antigravity | 它的登录，全机一份 | 没查 | — |
 
-转发加 Responses 和 Messages 两种方言是以后的事，不在这次工程里。
+转发收两种接口：Chat Completions 和 Anthropic Messages，都是原样转，不在两种之间翻译。翻译是大活（参考的开源实现各要几千行），而且外部程序的提示词是照自家模型写的，翻译过来效果如何没人知道。想用自己模型的，用 OpenCode。
 
-### 7.3 Claude Code 的登录边界
+### 7.3 乙档怎么转
+
+- **一个会话一个进程。** 靠进程的口令认出是哪个会话在花钱，不用给模型起假名字。口令在环境变量里，进程没了就作废，只对本机这个端口有用；真的 key 只在转发处换上，不写进它的设置、日志和任何文件。它跑的命令看得到这个口令，看不到 key。
+- **模型的窗口和单次输出要告诉它**：两家都不认识用户配的模型，会按 20 万、100 万算窗口，压缩得太晚。
+- **关掉没用的请求**：OpenCode 起标题那一次关得掉；Claude Code 的关不掉，每个会话多一次，约 1 千 token。
+- **每个请求转出去之前过四关**，因为它跑的脚本能拿着口令一直打：
+
+| 关 | 不过时 |
+|---|---|
+| 口令对得上一个活着的进程 | 401 |
+| 这个会话此刻有一轮在跑 | 402。一轮结束以后，留在后台的脚本就用不了了 |
+| 这件委托没到用量上限 | 402，并停下这一轮，再去问用户 |
+| 这个进程同时在路上的请求不超过 8 个 | 排队。用量要等回答回来才知道，所以最多多花 8 个请求 |
+
+  回 402 是实测定的：两家收到 402 都当场结束这一轮；403、429 会让 OpenCode 误报「要登录」，429 会让 Claude Code 一直重试。
+- **到上限时**和内置一样：停下，问用户要不要再给同样多；同意就接着办，不同意给它最多 4 次请求交代清楚。它自己报的那句「API Error: 402」不显示。
+- dsh 走同一个转发，但没有后三关，行为没变。
+
+**谁付钱、报不报用量，只在一处判**：`runtime_drivers.spending_of(runtime, account)`，凭会话行上的种类和账号两列。别处不许再直接读能力表的 `usage`、`model_route` 来判断，有测试守着。
+
+
+### 7.4 Claude Code 的登录边界
 
 Anthropic 的文档写明：未经批准，第三方产品不能提供 claude.ai 登录或它的订阅限额。所以：
 
