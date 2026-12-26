@@ -17,7 +17,7 @@ const messages = {
     yes: 'Yes, tell me',
     no: 'No, thanks',
     blocked: 'The system does not allow it',
-    over: { done: '{name} is done', failed: '{name} did not get it done', stuck: '{name} is stuck' },
+    over: { done: '{name} is done', failed: '{name} did not get it done', stuck: '{name} is stuck', changes: '{name} has changes for you to look at' },
   },
 }
 

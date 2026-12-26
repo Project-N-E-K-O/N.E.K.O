@@ -18,7 +18,7 @@ const messages: FindMessages = {
     yes: '叫我',
     no: '不用',
     blocked: '系统没放行',
-    over: { done: '{name}办完了', failed: '{name}没办成', stuck: '{name}卡住了' },
+    over: { done: '{name}办完了', failed: '{name}没办成', stuck: '{name}卡住了', changes: '{name}有改动等你看' },
   },
 }
 

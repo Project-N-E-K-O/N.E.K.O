@@ -235,12 +235,12 @@ describe('what was over before the list was read', () => {
     read.value = null
     rows.value = [row('a', 'done', 90), row('b', 'done', 110)]
     await nextTick()
-    expect(shown).toEqual(['rail.notice.over.done neko-agency:b'])
+    expect(shown).toEqual(['rail.notice.over.done neko-agency:b:110'])
     // Also of what nothing was heard of: it goes by where the list was as it was read first, and not by where it is now.
     read.value = 300
     rows.value = [row('b', 'done', 110), row('c', 'done', 200), row('d', 'done', 50)]
     await nextTick()
-    expect(shown.slice(1)).toEqual(['rail.notice.over.done neko-agency:c'])
+    expect(shown.slice(1)).toEqual(['rail.notice.over.done neko-agency:c:200'])
     app.unmount()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
@@ -268,6 +268,8 @@ describe('what is over', () => {
     expect(told(row('b', 'working', 124), row('b', 'failed', 123), row('b', 'done', 125))).toEqual([])
     // What the user stopped themselves is none either, nor how it stood before that.
     expect(told(row('c', 'cancelled', 130), row('c', 'blocked', 129))).toEqual([])
+    // One that left changes to be decided on is not stuck, whatever the ledger has it as.
+    expect(told({ ...row('g', 'blocked', 126), tree: 'held' }, { ...row('h', 'blocked', 127), tree: 'pr_open' })).toEqual([['g', 'changes'], ['h', 'changes']])
     // One that came and went while nothing could be read is; one that comes into the list and was over before it was first read is not.
     expect(told(row('new', 'done', 131), row('old', 'failed', 99))).toEqual([['new', 'done']])
   })

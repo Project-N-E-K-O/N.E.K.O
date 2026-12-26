@@ -179,6 +179,9 @@ async def _rows_of(
     ids = [card["id"] for card, _project in cards]
     if not ids:
         return []
+    # How each commission stands is read before its worktree: that the user is to see to what is in that is put down first, and that the
+    # commission stands still for it after. So none is told as stuck without the changes it left.
+    commissions = {card["id"]: await _commission_of(host, card["id"], card.get("commission")) for card, _project in cards}
     marks = await host.ledger.run(lambda conn: _marks(conn, ids))
     for found in marks.values():
         found["rev"] = min(found["rev"], read_at)
@@ -186,7 +189,7 @@ async def _rows_of(
     rows = []
     for card, project in cards:
         card = dict(card)
-        card["_commission"] = await _commission_of(host, card["id"], card.get("commission"))
+        card["_commission"] = commissions[card["id"]]
         mark = marks.get(card["id"])
         if mark is not None:
             mark["account"] = await host.accounts.named(mark["runtime"], mark["account"])

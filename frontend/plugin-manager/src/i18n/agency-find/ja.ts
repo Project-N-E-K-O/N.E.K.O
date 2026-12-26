@@ -18,7 +18,7 @@ const messages: FindMessages = {
     yes: '知らせて',
     no: 'いいえ',
     blocked: 'システムが許可していません',
-    over: { done: '{name}が終わりました', failed: '{name}はうまくいきませんでした', stuck: '{name}が行き詰まっています' },
+    over: { done: '{name}が終わりました', failed: '{name}はうまくいきませんでした', stuck: '{name}が行き詰まっています', changes: '{name}の変更が確認を待っています' },
   },
 }
 

@@ -18,7 +18,7 @@ const messages: FindMessages = {
     yes: 'Сообщить',
     no: 'Не нужно',
     blocked: 'Система не разрешает',
-    over: { done: '{name}: всё готово', failed: '{name}: не получилось', stuck: '{name}: застрял на месте' },
+    over: { done: '{name}: всё готово', failed: '{name}: не получилось', stuck: '{name}: застрял на месте', changes: '{name}: есть изменения, взгляните' },
   },
 }
 

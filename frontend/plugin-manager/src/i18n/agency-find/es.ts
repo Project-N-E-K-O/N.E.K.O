@@ -18,7 +18,7 @@ const messages: FindMessages = {
     yes: 'Sí, avísame',
     no: 'No, gracias',
     blocked: 'El sistema no lo permite',
-    over: { done: '{name} ha terminado', failed: '{name} no lo ha logrado', stuck: '{name} se ha atascado' },
+    over: { done: '{name} ha terminado', failed: '{name} no lo ha logrado', stuck: '{name} se ha atascado', changes: '{name} ha dejado cambios para revisar' },
   },
 }
 

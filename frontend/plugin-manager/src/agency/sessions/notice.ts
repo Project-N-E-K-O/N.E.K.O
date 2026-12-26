@@ -8,7 +8,8 @@ import type { SessionRow } from '../journal/types'
 import { spriteOf } from '../sprites'
 import type { Words } from '../words'
 
-export type How = 'done' | 'failed' | 'stuck'
+/** `changes`: it left some that wait to be decided on, or as a pull request. The ledger has such a one as stuck; nowhere here is it called so (`standingOf`). */
+export type How = 'done' | 'failed' | 'stuck' | 'changes'
 const OVER: Record<string, How> = { done: 'done', failed: 'failed', blocked: 'stuck' }
 
 /**
@@ -26,7 +27,7 @@ export function overSince(ended: Map<string, number>, rows: Iterable<SessionRow>
     const at = held.status_rev ?? 0
     if (at <= (ended.get(held.id) ?? since)) continue
     ended.set(held.id, at)
-    if (how) found.push({ row, how })
+    if (how) found.push({ row, how: how === 'stuck' && row.tree ? 'changes' : how })
   }
   return found
 }
@@ -66,9 +67,10 @@ export function useNotice(rows: () => Iterable<SessionRow>, asOf: () => number |
   onBeforeUnmount(() => window.removeEventListener('focus', look))
 
   function tell(row: SessionRow, how: How) {
-    // (By what it is of: of two windows that both tell, one is shown.)
+    // (By which end it is of: of two windows that both tell of it, one is shown. Another end of the same is another one: it would
+    // take the place of the one before without a sound.)
     const shown = new Notification(t(`rail.notice.over.${how}`, { name: row.name }), {
-      body: row.commission?.title ?? '', tag: `neko-agency:${row.commission?.id}`, icon: new URL(spriteOf(row.avatar, row.preset, how === 'done' ? 'success' : 'unlanded'), window.location.href).href,
+      body: row.commission?.title ?? '', tag: `neko-agency:${row.commission?.id}:${row.commission?.status_rev}`, icon: new URL(spriteOf(row.avatar, row.preset, how === 'done' ? 'success' : 'unlanded'), window.location.href).href,
     })
     shown.onclick = () => {
       shown.close()

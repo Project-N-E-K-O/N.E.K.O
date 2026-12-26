@@ -91,9 +91,10 @@ test('the place that was asked for last is the one that is gone to, and one that
   // (Those around it could not be read either.)
   const again = page.locator('.stream__turns > *').filter({ has: said('第 60 件事') }).locator('.turn__failed .textlink')
   await expect(again).toBeInViewport()
-  how = ''
-  // (With the keys: the space bar presses it, and is not to go down with.)
+  // (With the keys: the space bar presses it, and is not to go down with. Refused until then: read for one beside it, it would be
+  // here as well, and there would be nothing left to press.)
   await again.focus()
+  how = ''
   await page.keyboard.press('Space')
   // As one that is gone to stands: a third of the way down, and not where its turn begins.
   const there = page.locator('[data-entry]:not([data-entry^="outline:"])', { hasText: '第 60 件事' }).first()
@@ -302,23 +303,42 @@ test('one that is pinned goes to the top and stays there, and back', async ({ pa
   await expect(time).toHaveCSS('opacity', '1')
 })
 
+test.describe('with a finger', () => {
+  test.use({ hasTouch: true })
+  for (const reducedMotion of ['no-preference', 'reduce'] as const) test(`the end of a line opens it, and does not pin it unseen (motion: ${reducedMotion})`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion })
+    await open(page)
+    const pin = await page.locator('[data-pin="s-sanhuo"]').boundingBox()
+    const tap = () => page.touchscreen.tap(pin!.x + pin!.width / 2, pin!.y + pin!.height / 2)
+    const asked = () => mock.state.calls.filter((each) => each.path.endsWith('/pin')).map((each) => each.body)
+    await tap()
+    await expect(page).toHaveURL(/s-sanhuo$/)
+    await page.waitForTimeout(200)
+    expect(asked()).toEqual([])
+    // By now it is to be seen there, and is what the finger comes down on.
+    await expect(page.locator('[data-pin="s-sanhuo"]')).toHaveCSS('opacity', '1')
+    await tap()
+    await expect.poll(asked).toEqual([{ pinned: true }])
+  })
+})
+
 test('that something handed over here is over is told while the window is not in front, once the user agreed', async ({ page }) => {
   await page.addInitScript(() => {
-    const told: { title: string; body: string }[] = []
+    const told: { title: string; body: string; tag: string }[] = []
     class Told {
       static permission = 'default'
       static requestPermission = async () => { Told.permission = 'granted'; return 'granted' }
       onclick: (() => void) | null = null
-      constructor(title: string, { body }: { body: string }) { told.push({ title, body }); Object.assign(window, { last: this }) }
+      constructor(title: string, { body, tag }: { body: string; tag: string }) { told.push({ title, body, tag }); Object.assign(window, { last: this }) }
       close() {}
     }
     Object.assign(window, { Notification: Told, told, away: false, brought: 0, nekoWindowControl: { restore: () => { (window as any).brought += 1 } } })
     document.hasFocus = () => !(window as any).away
   })
   const row = rowOf('s-xiaodi')
-  const stands = (status: string, state: string) => {
+  const stands = (status: string, state: string, tree: string | null = null) => {
     const rev = mock.state.cursor += 1
-    Object.assign(row, { state, ask: null, subagents_running: 0, last_active_at: Date.now() / 1000, commission: { ...row.commission, id: 'c-mine', title: '厨房那几箱', status, status_rev: rev, by_user: true }, rev })
+    Object.assign(row, { state, tree, ask: null, subagents_running: 0, last_active_at: Date.now() / 1000, commission: { ...row.commission, id: 'c-mine', title: '厨房那几箱', status, status_rev: rev, by_user: true }, rev })
     mock.push('sessions', { sessions: [row] })
   }
   stands('working', 'working')
@@ -335,10 +355,16 @@ test('that something handed over here is over is told while the window is not in
   await page.evaluate(() => { (window as any).away = true })
   await page.getByTestId('to-colony').click()
   stands('done', 'idle')
-  await expect.poll(told).toEqual([{ title: `${row.name}办完了`, body: '厨房那几箱' }])
+  const mark = () => `neko-agency:c-mine:${(row.commission as any).status_rev}`
+  await expect.poll(told).toEqual([{ title: `${row.name}办完了`, body: '厨房那几箱', tag: mark() }])
   await page.evaluate(() => (window as any).last.onclick())
   await expect(page).toHaveURL(/s-xiaodi$/)
   expect(await page.evaluate(() => (window as any).brought)).toBe(1)
+  // Over once more is another one, and does not take the place of the first unheard; with changes left to see to, it is not stuck.
+  stands('working', 'working')
+  await expect(page.locator('.head__state')).toContainText('在忙')
+  stands('blocked', 'idle', 'held')
+  await expect.poll(async () => (await told()).slice(1)).toEqual([{ title: `${row.name}有改动等你看`, body: '厨房那几箱', tag: mark() }])
   // Not any more, once they say so.
   await page.getByTestId('session-more').click()
   // It says how it stands, and that it is of all of them.
@@ -348,5 +374,5 @@ test('that something handed over here is over is told while the window is not in
   await expect(page.locator('.head__state')).toContainText('在忙')
   stands('failed', 'idle')
   await expect(page.locator('.head__state')).not.toContainText('在忙')
-  expect(await told()).toHaveLength(1)
+  expect(await told()).toHaveLength(2)
 })

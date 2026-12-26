@@ -288,6 +288,40 @@ async def test_how_a_commission_stands_since_when_and_which_run_of_it_that_is_ar
     assert seen == {"working", "failed"}
 
 
+async def test_one_is_not_told_as_stuck_without_the_changes_it_left(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    ledger = host.ledger
+    sid = (await ledger.create_session(name="Moving", lanlan_name="Lan", kind="single")).id
+    commission, _made = await ledger.create(
+        lanlan_name="Lan", title="t", dispatch_text="x", user_text="x", source="console", route="task_agent", session_id=sid,
+    )
+    path = str(tmp_path / "tree")
+    await ledger.add_tree(id="t", project_dir=str(tmp_path), path=path, workdir=path, state="active", session_id=sid, commission_id=commission.id)
+    seen, after, more = set(), 0, True
+    while more:
+        assert (await ledger.transition(commission.id, "working")).applied
+        await ledger.update_tree("t", state="active")
+        after, reads, run = after + 1, 0, ledger.run
+
+        async def reading(work: Any) -> Any:
+            nonlocal reads
+            reads += 1
+            if reads == after:
+                # As a decision is left to the user (``_left_for_the_user``), just before the list reads in the ledger for that time.
+                monkeypatch.setattr(ledger, "run", run)
+                await ledger.update_tree("t", state="held")
+                assert (await ledger.transition(commission.id, "blocked")).applied
+            return await run(work)
+
+        monkeypatch.setattr(ledger, "run", reading)
+        (row,) = (await host.sessions_listing())["sessions"]
+        monkeypatch.setattr(ledger, "run", run)
+        if more := reads >= after:
+            seen.add((row["commission"]["status"], row["tree"]))
+    # (That there are changes may be told a moment before.)
+    assert ("blocked", None) not in seen and {("blocked", "held"), ("working", None)} <= seen
+
+
 async def test_that_one_is_wanted_at_the_top_goes_with_it_and_not_to_the_one_it_is_merged_into(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
     gone, stays = [

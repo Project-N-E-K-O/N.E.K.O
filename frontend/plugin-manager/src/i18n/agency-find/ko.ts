@@ -18,7 +18,7 @@ const messages: FindMessages = {
     yes: '알려 줘',
     no: '괜찮아요',
     blocked: '시스템이 허용하지 않아요',
-    over: { done: '{name}: 다 끝났어요', failed: '{name}: 해내지 못했어요', stuck: '{name}: 막혀 있어요' },
+    over: { done: '{name}: 다 끝났어요', failed: '{name}: 해내지 못했어요', stuck: '{name}: 막혀 있어요', changes: '{name}: 확인할 변경이 있어요' },
   },
 }
 

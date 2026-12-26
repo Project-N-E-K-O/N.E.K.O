@@ -30,7 +30,7 @@
           </template>
           <template v-else-if="item.type === 'row'">
             <SessionLine data-line :row="item.row" :current="item.row.id === current" :strip="strip" :nested="nestedAt.get(item.row.id)" @click="emit('open', item.row.id)" />
-            <PinButton v-if="!strip && !shelf && item.row.lasts" class="rail__pin" :row="item.row" @flip="flip(item.row)" />
+            <PinButton v-if="!strip && !shelf && item.row.lasts" class="rail__pin" :row="item.row" @flip="flip(item.row)" @past="emit('open', item.row.id)" />
           </template>
           <button v-else type="button" class="rail__more" :data-more="item.group.key" :aria-label="strip ? moreWords(item.group) : undefined" :title="strip ? moreWords(item.group) : undefined" @click="toggleAll(item.group.key)">{{ !strip ? moreWords(item.group) : opened.has(item.group.key) ? '−' : `+${item.group.hidden}` }}</button>
         </li>
@@ -60,7 +60,7 @@ import { describeConsoleError } from '@/components/power/powerFormat'
 import SessionLine from './SessionLine.vue'
 import type { FoundPlace, SessionRow } from '../journal/types'
 import { useFound } from '../sessions/found'
-import { groupSessions, SHOWN } from '../sessions/groups'
+import { groupSessions, SHOWN, standsUnder } from '../sessions/groups'
 import type { SessionGroup } from '../sessions/groups'
 import PinButton from '../sessions/PinButton.vue'
 import { useForAWhile } from '../useForAWhile'
@@ -95,8 +95,10 @@ const flip = ({ id, pinned_at }: SessionRow) => void store.pin(id, !pinned_at).c
 
 const folded = reactive(new Set<string>())
 /** Drawn below the one that sent them: both are in one group. */
-const nestedAt = computed(() => new Map(groups.value.flatMap((group) => group.rows.flatMap((row, at): [string, 'first' | 'more'][] =>
-  (row.parent_id && group.rows.some((each) => each.id === row.parent_id) ? [[row.id, group.rows[at - 1]?.id === row.parent_id ? 'first' : 'more']] : [])))))
+const nestedAt = computed(() => new Map(groups.value.flatMap((group) => group.rows.flatMap((row, at): [string, 'first' | 'more'][] => {
+  const under = standsUnder(row, group.kind)
+  return under && group.rows.some((each) => each.id === under) ? [[row.id, group.rows[at - 1]?.id === under ? 'first' : 'more']] : []
+}))))
 const opened = reactive(new Set<string>())
 const fold = (key: string) => { if (!folded.delete(key)) folded.add(key) }
 const moreWords = (group: SessionGroup) => (opened.has(group.key) ? t('groups.fewer') : n('groups.more', group.hidden))
@@ -174,9 +176,10 @@ defineExpose({ openFind: () => { if (!finding.value) toggleFind(); else field.va
 .rail__list { flex: 1; min-height: 0; padding: 12px 12px 12px; overflow-y: auto; }
 .rail__rows { position: relative; margin: 0; padding: 0; list-style: none; }
 .rail__item--row { position: relative; padding-top: 2px; }
-/* In the place of the time, while the line is pointed at or gone to with the keys: nothing moves for it. */
-.rail__pin { position: absolute; right: 8px; top: 17px; opacity: 0; transition: opacity var(--nk-t-fast) var(--nk-ease); }
-.rail__item--row:is(:hover, :focus-within) > .rail__pin { opacity: 1; }
+/* In the place of the time, while the line is pointed at or gone to with the keys: nothing moves for it. Until it is seen, what comes
+   down there comes down on the line (see `past`). */
+.rail__pin { position: absolute; right: 8px; top: 17px; opacity: 0; pointer-events: none; transition: opacity var(--nk-t-fast) var(--nk-ease); }
+.rail__item--row:is(:hover, :focus-within) > .rail__pin { opacity: 1; pointer-events: auto; }
 .rail__item--row :deep(.line__end) { transition: opacity var(--nk-t-fast) var(--nk-ease); }
 .rail__item--row:has(> .rail__pin):is(:hover, :focus-within) > :deep(.line .line__end) { opacity: 0; }
 .rail__item--head:not(:first-child) { padding-top: 14px; }
