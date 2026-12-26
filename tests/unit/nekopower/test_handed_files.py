@@ -217,7 +217,7 @@ class Desk:
         self.manager = TaskAgentManager.__new__(TaskAgentManager)
         self.manager._ledger, self.manager._reporter, self.manager._paths = host.ledger, Reporter(host.ledger), host.paths
         self.manager._tainted_commissions, self.manager._tainted_sessions = set(), set()
-        self.manager._looked = lambda read: read()
+        self.manager._looked = lambda read, **_what: read()
         self.manager._reported, self.manager._settles, self.manager._refusals = {}, {}, {}
 
     async def begin(self) -> str:

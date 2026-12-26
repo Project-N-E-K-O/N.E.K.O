@@ -67,6 +67,7 @@ from .types import (
     _FORK_REMOVE_RETRIES,
     _REACHED,
     _THEN,
+    _NEXT,
     _CAUGHT_UP_SECONDS,
     _SHUT_DOWN_REASON,
     ModelConfigProvider,
@@ -1837,6 +1838,10 @@ class TaskAgentManager(
                             # sees is as things stand at this point.
                             then()
                         reached.set_result(None)
+                    continue
+                do_next = event.get(_NEXT)
+                if do_next is not None:
+                    await do_next()
                     continue
                 await self._handle(event)
             except asyncio.CancelledError:

@@ -2717,6 +2717,26 @@ class SchemaLifecycleMixin:
 
         return await loop.run_in_executor(executor, call)
 
+    async def takes_writes(self) -> bool:
+        """Whether something can be put on record this moment, found out by doing so: the version it has is written once more.
+
+        That a transaction can be begun, and ended with nothing in it, says
+        only that nobody else holds the ledger: a full disk shows as
+        something is written.
+        """
+
+        def work(conn: sqlite3.Connection) -> None:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            conn.execute(f"PRAGMA user_version={version}")
+
+        try:
+            await self.run(work)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the answer
+            return False
+        return True
+
     async def read(self, work: Callable[[sqlite3.Connection], T]) -> T:
         """Run ``work(connection)`` on a worker thread, over a connection of its own that only reads.
 

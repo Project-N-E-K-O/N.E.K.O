@@ -1677,3 +1677,24 @@ async def test_a_ledger_with_sessions_of_the_build_before_gets_the_new_columns_a
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 26
     finally:
         conn.close()
+
+
+async def test_whether_anything_can_be_put_on_record_is_found_out_by_doing_so(tmp_path, monkeypatch):
+    """Not by beginning a transaction, which a full disk keeps nobody from."""
+    book = Ledger(tmp_path / "ledger.db")
+    await book.open()
+    written = tmp_path / "ledger.db-wal"
+    try:
+        before = written.stat().st_size
+        await book.run(lambda _conn: None)
+        assert written.stat().st_size == before
+        assert await book.takes_writes() is True and written.stat().st_size > before
+
+        async def full(_work: Any) -> None:
+            raise sqlite3.OperationalError("database or disk is full")
+
+        monkeypatch.setattr(book, "run", full)
+        assert await book.takes_writes() is False
+        monkeypatch.undo()
+    finally:
+        await book.close()

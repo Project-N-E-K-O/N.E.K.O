@@ -276,6 +276,16 @@ def taken_up_to(session: Any, upto: int) -> None:
         given.open = False
 
 
+def texts_of(session: Any) -> frozenset[int]:
+    """Return which texts a session was sent and has, or may have, by the numbers they were sent under."""
+    return frozenset(given.serial for given in session.given if not given.withdrawn)
+
+
+def sent_since(session: Any, had: frozenset[int]) -> bool:
+    """Whether a session was sent something besides those it ``had`` (``texts_of``). That it has fewer says nothing: one was turned away, or taken back."""
+    return not texts_of(session) <= had
+
+
 def turned_away(session: Any, serial: int | None) -> Given | None:
     """Take a text the session did not get out of those it was given, and return it.
 
