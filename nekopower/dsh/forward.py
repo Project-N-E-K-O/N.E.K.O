@@ -580,7 +580,9 @@ class ModelForwarder:
             await respond_json(send, 400, _error("the request body is not JSON"))
             return
         route = self.route(process, str(payload.get("model"))) if isinstance(payload, dict) else None
-        if route is None or (interface == MESSAGES) != _is_messages(route.model):
+        # dsh, whose requests nobody is asked about, has the one interface it always had, whatever its model is set up as.
+        fits = route is not None and interface == (MESSAGES if self._gate is not None and _is_messages(route.model) else CHAT)
+        if route is None or not fits:
             await respond_json(send, 404, _error("no session is bound to this model name", "model_not_found"))
             return
         streamed = bool(payload.get("stream"))
@@ -658,8 +660,10 @@ class ModelForwarder:
             pool=DSH_FORWARD_CONNECT_SECONDS,
         )
         started = False
-        # It was answered, and not with an error.
-        answered = False
+        # What it was answered with, once it was.
+        status: int | None = None
+        # Whoever asked gave it up before that. It may have been read by then, and be paid for.
+        given_up = False
         counting: asyncio.Future[None] | None = None
         asked_at = time.monotonic()
         first_output_ms: int | None = None
@@ -679,7 +683,7 @@ class ModelForwarder:
 
         async def hand_on(usage: dict[str, Any] | None, took: Took) -> None:
             try:
-                if self._gate is not None and answered:
+                if self._gate is not None and (given_up or status is not None and status < 400):
                     if _says_nothing(usage):
                         usage = await asyncio.to_thread(_estimated_usage, body, reader)
                     elif reader.half_told:
@@ -693,6 +697,7 @@ class ModelForwarder:
             async with client.stream(
                 "POST", url, headers=headers, content=json.dumps(body, ensure_ascii=False).encode("utf-8"), timeout=timeout
             ) as answer:
+                status = answer.status_code
                 content_type = answer.headers.get("content-type") or "application/json"
                 await send(
                     {
@@ -702,7 +707,6 @@ class ModelForwarder:
                     }
                 )
                 started = True
-                answered = answer.status_code < 400
                 async for chunk in answer.aiter_bytes():
                     if not chunk:
                         continue
@@ -723,6 +727,7 @@ class ModelForwarder:
             # dsh hung up. It does so as soon as it has what it needs, which
             # may be before the endpoint ends the answer; what the answer had
             # told of its cost by then was spent all the same.
+            given_up = status is None
             await count()
             raise
         except httpx.HTTPError as exc:

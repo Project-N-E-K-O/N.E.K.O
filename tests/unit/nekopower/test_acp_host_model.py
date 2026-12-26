@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from config import nekopower_settings
 from nekopower.acp.account_book import AccountBook
 from nekopower.acp.accounts import HOST, OWN, AccountWays, Forwarded, HostModelWay
 from nekopower.acp.catalog import Detect, Found, Kind
@@ -482,6 +483,59 @@ async def test_what_was_under_way_as_the_session_ended_is_counted_before_its_end
         # What went in was told already: that is taken, and not estimated.
         assert (used["input"], used["cache_read"], used["cache_write"]) == (10, 90, 5)
     assert driver.runtime._forwarder._under_way == {}
+
+
+async def test_a_request_given_up_before_it_is_answered_is_counted_for_what_was_sent(tmp_path: Path, desk, service: Service) -> None:
+    service.seconds = 2
+    driver = desk()
+    await driver.started(driver.spec(tmp_path))
+    await driver.runtime.prompt("s1", f"!ask {json.dumps({'words': 'a word and another ' * 500})}")
+    async with asyncio.timeout(20):
+        while not service.asked:
+            await asyncio.sleep(0.01)
+        await asyncio.to_thread(driver.runtime._sessions["s1"].process.connection.kill)
+        await driver.events.wait_for(lambda event: event["type"] == "ended" and event["reason"] == "error")
+    (used,) = driver.events.of("usage")
+    assert 1_500 < used["input"] < 6_000 and used["output"] == 1
+
+
+async def test_what_is_known_only_after_the_end_is_not_put_down_to_whoever_has_the_session_then(
+    tmp_path: Path, desk, service: Service, monkeypatch, caplog,
+) -> None:
+    from nekopower.dsh import forward
+
+    estimate, may_go_on, done = forward._estimated_usage, threading.Event(), threading.Event()
+
+    def slowly(*args: Any) -> dict[str, Any]:
+        assert may_go_on.wait(30)
+        done.set()
+        return estimate(*args)
+
+    monkeypatch.setattr(forward, "_estimated_usage", slowly)
+    monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 0.5)
+    service.holds = threading.Event()
+    driver = desk()
+    await driver.started(driver.spec(tmp_path))
+    await driver.runtime.prompt("s1", "!ask")
+    async with asyncio.timeout(20):
+        while not driver.runtime._forwarder._under_way:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.3)
+        # Its end does not wait for it for ever.
+        await driver.runtime.close("s1")
+        await driver.events.wait_for(lambda event: event["type"] == "ended" and event["reason"] == "closed")
+    # The next commission of the session is at work by now.
+    service.holds.set()
+    service.holds = None
+    await driver.started(driver.spec(tmp_path))
+    may_go_on.set()
+    async with asyncio.timeout(20):
+        while driver.runtime._forwarder._under_way:
+            await asyncio.sleep(0.01)
+    assert done.is_set() and driver.events.of("usage") == [] and "known only after its end" in caplog.text
+    # Its own are counted.
+    await driver.run("!ask")
+    assert len(driver.events.of("usage")) == 1
 
 
 async def test_an_answer_that_is_an_error_is_not_counted(tmp_path: Path, desk, service: Service) -> None:

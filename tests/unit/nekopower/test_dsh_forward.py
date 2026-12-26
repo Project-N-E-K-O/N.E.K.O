@@ -10,6 +10,8 @@ import httpx2 as httpx
 import pytest
 
 from nekopower.dsh.forward import (
+    CHAT,
+    MESSAGES,
     ModelForwarder,
     Took,
     follows_final_report,
@@ -285,6 +287,27 @@ async def test_an_answer_is_passed_back_as_it_came_and_its_usage_handed_on() -> 
     sent = json.loads(seen[0].content)
     assert str(seen[0].url) == "http://model.test/v1/chat/completions" and sent["model"] == "real-model"
     assert seen[0].headers["authorization"] == "Bearer sk-real"
+
+
+async def test_dsh_asks_in_chat_completions_whatever_its_model_is_set_up_as_and_in_nothing_else() -> None:
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return httpx.Response(200, content=_sse({"choices": [{"index": 0, "delta": {"content": "x"}}]}))
+
+    forwarder = _forwarder(handler, [])
+    # An address that answers at both.
+    forwarder.bind(PROCESS, "slot-3", "commission-1", ModelConfig(
+        model="real-model", base_url="http://model.test/v1", api_key="sk-real", provider_type="anthropic", auto_extra_body=False,
+    ))
+    statuses = []
+    for interface in (CHAT, MESSAGES):
+        asgi = _Asgi()
+        await forwarder.serve(PROCESS, json.dumps(_payload()).encode(), asgi.receive, asgi.send, interface=interface)
+        statuses.append(asgi.status)
+    await forwarder.aclose()
+    assert statuses == [200, 404] and asked == ["http://model.test/v1/chat/completions"]
 
 
 async def test_usage_is_found_whatever_way_the_answer_is_cut_into_pieces() -> None:

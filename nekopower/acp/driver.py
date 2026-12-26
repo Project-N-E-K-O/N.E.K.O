@@ -396,6 +396,8 @@ class AcpSession:
     # That, where it was begun for a request that was turned away (``_may_ask``). It waits for the user, so nothing
     # may wait for it: it ends with the session (``_stop_asking``).
     asking: asyncio.Task[bool] | None = None
+    # What its requests used is counted, and its end is told next: nothing is put down to it any more (``_all_counted``).
+    counted_up: bool = False
     # The user allowed no more: the session has the turn it hands over in, and no other.
     winding_up: bool = False
     # The turn under way was stopped by the driver, to go on in the next (once the user answered, or to hand over in).
@@ -764,6 +766,10 @@ class AcpRuntime:
         usage = usage_from_metadata(metadata)
         if not (usage.input or usage.cache_read or usage.cache_write or usage.output):
             return
+        if session.counted_up:
+            # By its id it would be put down to whatever commission has the session by now.
+            logger.warning("what a request of a %s session used was known only after its end, and is not counted", self._name)
+            return
         self._emit(session, protocol.UsageEvent(
             session_id=session.id, input=usage.input, output=usage.output, cache_read=usage.cache_read,
             cache_write=usage.cache_write, reasoning=usage.reasoning, total_tokens=usage.total_tokens,
@@ -774,13 +780,20 @@ class AcpRuntime:
         ))
 
     async def _all_counted(self, session: AcpSession) -> None:
-        """Have what a session that is over still has under way given up, and told, before its end is: after that nobody hears of it."""
+        """Have what a session that is over still has under way given up, and told, before its end is.
+
+        For as long as a close may take at most. What is known only later is
+        not told: the host would take it for the next commission's.
+        """
         process = session.process
-        if process is not None and process.forwards and self._forwarder is not None:
-            ending = asyncio.ensure_future(self._forwarder.end(process.forwards))
-            self._closing_quietly.add(ending)
-            ending.add_done_callback(self._closing_quietly.discard)
-            await asyncio.wait({ending}, timeout=self._timeouts().close)
+        try:
+            if process is not None and process.forwards and self._forwarder is not None:
+                ending = asyncio.ensure_future(self._forwarder.end(process.forwards))
+                self._closing_quietly.add(ending)
+                ending.add_done_callback(self._closing_quietly.discard)
+                await asyncio.wait({ending}, timeout=self._timeouts().close)
+        finally:
+            session.counted_up = True
 
     # -- the accounts registered for the kind ------------------------------
 
