@@ -311,6 +311,36 @@ def test_settings_search_shortcut_respects_remapped_latin_letters(page: Page) ->
 
 
 @pytest.mark.frontend
+def test_settings_search_waits_for_social_before_loading_the_latest_avatar(page: Page) -> None:
+    first = "https://avatar.example.test/first.png"
+    latest = "https://avatar.example.test/latest.png"
+    errors = _install(page, snapshot={"desktopAccount": {"loggedIn": True, "avatarUrl": first}})
+    requested = []
+
+    def serve_avatar(route):
+        requested.append(route.request.url)
+        route.fulfill(content_type="image/png", body=PNG_1X1)
+
+    page.route("https://avatar.example.test/**", serve_avatar)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("画质")
+    _push(page, {"desktopAccount": {"avatarUrl": latest}})
+    search.fill("退出登录")
+    assert page.get_by_role("option", name=re.compile("喵宇宙账号")).is_visible()
+    assert requested == []
+    assert not page.locator(".nk-setrow--account img[src]").count()
+
+    with page.expect_request(latest):
+        search.press("Enter")
+    _go(page, "chat")
+    _go(page, "social")
+    assert _shown(page).locator(".nk-setrow--account img").get_attribute("src") == latest
+    assert requested == [latest]
+    assert errors == []
+
+
+@pytest.mark.frontend
 def test_settings_search_highlights_the_account_row_until_tab_reaches_login(page: Page) -> None:
     errors = _install(page)
     page.emulate_media(reduced_motion="reduce")

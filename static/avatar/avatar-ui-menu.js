@@ -2128,10 +2128,17 @@
             else node.removeAttribute('data-i18n');
         };
         const rowSync = row._nkSync;
+        let profileReady = false;
         row._nkSync = () => {
             rowSync();
             const current = account();
             const signedIn = current.loggedIn === true;
+            row._nkSetButton(
+                signedIn ? 'avatarMenu.settings.social.accountLogout' : 'avatarMenu.settings.social.accountLogin',
+                signedIn ? '退出登录' : '登录'
+            );
+            // 搜索只需要按钮文案。首次进入喵宇宙前，壳推送账号变化也不加载头像。
+            if (!profileReady) return;
             const contact = String(current.email || current.phone || '');
             const name = signedIn ? String(current.displayName || contact) : '';
             if (signedIn && name) say(title, '', '', name);
@@ -2139,10 +2146,6 @@
             if (!signedIn) say(hint, 'avatarMenu.settings.social.accountSignedOut', '还没有登录');
             else if (contact && contact !== name) say(hint, '', '', contact);
             else say(hint, 'avatarMenu.settings.social.accountSignedIn', '已登录');
-            row._nkSetButton(
-                signedIn ? 'avatarMenu.settings.social.accountLogout' : 'avatarMenu.settings.social.accountLogin',
-                signedIn ? '退出登录' : '登录'
-            );
             // 头像：有图用图；壳给的是一个色相（'hue:数字'）就用那个颜色垫底；都没有就是名字的第一个字
             const image = signedIn && typeof current.avatarUrl === 'string' ? current.avatarUrl : '';
             const initial = (name.trim().slice(0, 1) || 'N').toUpperCase();
@@ -2165,7 +2168,11 @@
                 avatar.appendChild(picture);
             }
         };
-        row._nkSync();
+        onFirstShow(pane, () => {
+            profileReady = true;
+            row._nkSync();
+        });
+        if (!profileReady) row._nkSync();
         card.appendChild(row);
     }
 
