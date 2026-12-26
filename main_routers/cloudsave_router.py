@@ -28,6 +28,7 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 import asyncio
 import logging
 import threading
+from collections import Counter
 from pathlib import Path
 
 from fastapi import APIRouter, Request
@@ -67,6 +68,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/cloudsave", tags=["cloudsave"])
 _character_download_apply_lock = asyncio.Lock()
+# Track queued and active restores per character on the event loop.
+_character_downloads: Counter[str] = Counter()
 # Held by worker threads, always before the cloud apply fence taken inside.
 _character_upload_lock = threading.Lock()
 _claim_recovery_tasks: set[asyncio.Task] = set()
@@ -490,7 +493,7 @@ async def get_cloudsave_character_detail(name: str):
         )
     # Sample before yielding. An imported snapshot can already match here
     # while the runtime reload is still able to roll it back.
-    if _character_download_apply_lock.locked():
+    if _character_downloads[name]:
         detail["download_in_progress"] = True
     detail["sync_backend"] = STEAM_AUTO_CLOUD_SYNC_BACKEND
     detail["steam_autocloud"] = await asyncio.to_thread(_build_steam_autocloud_payload, config_manager)
@@ -817,6 +820,7 @@ async def post_cloudsave_character_download(name: str, request: Request):
                 character_name=name,
             )
 
+    _character_downloads[name] += 1
     try:
         # Serialize same-process apply work task-wise. Cross-process contention
         # is polled without blocking the event loop; Windows mutex ownership
@@ -883,6 +887,9 @@ async def post_cloudsave_character_download(name: str, request: Request):
             character_name=name,
         )
     finally:
+        _character_downloads[name] -= 1
+        if not _character_downloads[name]:
+            del _character_downloads[name]
         if release_needs_resume:
             _, resume_cancelled = await await_completion_with_cancel(
                 _withdraw_download_claim(name, release_claim_token, f"云存档下载中止，恢复角色派生任务: {name}")

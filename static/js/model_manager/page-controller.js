@@ -7309,6 +7309,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                             window.hasUnsavedChanges = true;
                             window._savedModelSnapshot = null;
                             if (cleanup.reselectTarget) {
+                                // Keep the link guard until explicit re-selection.
+                                // wardrobeCanSave blocks the detached draft across all families.
                                 linkedSaveReceipt = null;
                                 const warning = t('wardrobe.transferConflict', '分组已更改，草稿已保留。')
                                     + ' ' + t('wardrobe.unlinked', '未绑定 · 关联角色卡');

@@ -1232,10 +1232,23 @@ for (const destination of ['B','D']) {
         assert.equal(ctx.window.commitWardrobeTransfer('B',null,{}),false);
         const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
         let prompts=0;
-        Object.assign(ctx,{location:{search:'?lanlan_name=B'},URLSearchParams,showBinding:()=>prompts++});
+        Object.assign(ctx,{location:{search:'?lanlan_name=B'},URLSearchParams,showBinding:()=>prompts++,
+            selector:()=>({disabled:false})});
         vm.runInNewContext(src.slice(src.indexOf('window.wardrobeCanSave ='),src.indexOf('function openCards(')),ctx);
         assert.equal(await ctx.window.wardrobeCanSave('live2d','B',true),false);
         assert.equal(prompts,1);
+        // Changing avatar family cannot revive the old name-only link.
+        const family=ctx.family;
+        for (const mode of ['live3d','pngtuber']) {
+            ctx.family=()=>mode;
+            assert.equal(await ctx.window.wardrobeCanSave(mode),false);
+            const choice=ctx.currentChoice;
+            ctx.currentChoice=()=>null;
+            assert.equal(await ctx.window.wardrobeCanSave(mode),null);
+            ctx.currentChoice=choice;
+        }
+        assert.equal(prompts,3);
+        ctx.family=family;
         assert.equal(ctx.persistGroups(),true);
         assert.equal(data.has(newB),false);
         const choice={owner:'B',type:'live2d',key:'skin',group:ctx.activeGroup};
@@ -1251,6 +1264,35 @@ for (const destination of ['B','D']) {
         if (destination==='D') assert.equal(data.has(newB),false);
     });
 }
+
+test('linking a separate recovered group keeps later main skin edits through retry',async()=>{
+    const {ctx,data,group}=await stageCollectionLink([],false,'live2d',null,true);
+    const a=ctx.groupKey('A'),result={};
+    ctx.commitChoice({key:'third',text:'C'},{owner:'B',family:'live2d',mode:'manage'});
+    ctx.activeGroup=ctx.ownedGroup();
+    assert.equal(ctx.window.commitWardrobeTransfer('B',null,result),true);
+    assert.equal(result.finishSource(),true);
+    ctx.RequestHelper.fetchJson=async()=>({'猫娘':{B:{character_uid:'new-b'}}});
+    assert.equal(await result.verifyCleanup(),false);
+    ctx.roster.D={character_uid:'uid-d'};
+    const d=ctx.groupKey('D');
+    for (const key of ['extra','last-extra']) {
+        ctx.commitChoice({key,text:key},{owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
+    }
+    ctx.selected='third';
+    ctx.activeGroup=ctx.groups.find(g=>g.name==='C');
+    await ctx.linkCard('D',{owner:'B',type:'live2d',key:ctx.selected,group:ctx.activeGroup});
+    assert.equal(data.has(d),false);
+    data.set(d,JSON.stringify([{name:'other',keys:['sibling']}]));
+    assert.equal(ctx.window.commitWardrobeTransfer('D','uid-d',{}),false);
+    assert.equal(ctx.window.commitWardrobeTransfer('D','uid-d',{}),true);
+    const saved=JSON.parse(data.get(d));
+    assert.deepEqual(saved.find(g=>g.card==='D').keys,['third']);
+    assert.deepEqual(saved.find(g=>g.name==='other').keys,['sibling']);
+    assert.deepEqual(saved.find(g=>g.name==='B'),{name:'B',keys:['extra','last-extra'],last:'last-extra'});
+    assert.deepEqual(JSON.parse(data.get(a)),[group]);
+    assert.equal(data.has(ctx.groupKey('B')),false);
+});
 
 test('legacy recovery checks the current source owner again before each write', async()=>{
     const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true,null);

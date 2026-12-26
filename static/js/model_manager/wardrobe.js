@@ -627,7 +627,7 @@
         name.textContent = selected && activeGroup?.keys.includes(modelKey(selected))
             ? selected.text : activeGroup?.name || target;
         const choice = currentChoice();
-        const bound = !!choice && choice.group.card === target && !(pendingTransfer?.detached && pendingTransfer.destination === groupSnapshot);
+        const bound = !!choice && choice.group.card === target && !pendingTransfer?.detached;
         bindingButton.disabled = !choice || selector().disabled;
         bindingButton.textContent = !choice ? (tr('loading')) :
             bound ? (tr('linked') + ' · ') + target : (tr('unlinked'));
@@ -1189,7 +1189,7 @@
         if (!additions.length) return null;
         const keys = [...transfer.source.keys];
         const preview = {name:transfer.name, card:transfer.name, keys, last:keys[0]};
-        return {name:transfer.name, type:transfer.type, keys, detached:true,
+        return {name:transfer.name, type:transfer.type, keys, detached:true, restoredKeys:new Set(keys),
             destination:{entries:[preview, ...additions]}};
     }
 
@@ -1323,6 +1323,22 @@
             const originalOwners = new Map(destination.entries.flatMap(g => g.keys.map(key => [key, g])));
             destination.entries = stageSkins(destination.entries, name, keys, choice.key);
             const recovered = recovering ? groups.filter(group => !group.card && group !== choice.group) : [];
+            if (recovering && !choice.group.card) {
+                // The restored source still belongs to its original card. Only
+                // carry skins added to the preview after the rollback.
+                const main = ownedGroup();
+                const added = main.keys.filter(key => !pendingTransfer.restoredKeys.has(key));
+                if (added.length) {
+                    const index = recovered.findIndex(group => group.name === main.name);
+                    const prior = recovered[index];
+                    const extra = {
+                        name:main.name, keys:[...(prior?.keys || []), ...added],
+                        last:added.includes(main.last) ? main.last : prior?.last || added[0]
+                    };
+                    if (prior) recovered[index] = extra;
+                    else recovered.push(extra);
+                }
+            }
             if (recovered.some(group => destination.entries.some(entry =>
                 (entry.name === group.name && !entry.card) || group.keys.some(key => entry.keys.includes(key))))) {
                 throw new WardrobeConflictError('Recovery destination already has these groups or skins');
@@ -1411,7 +1427,9 @@
             (new URLSearchParams(location.search).get('lanlan_name') || target) !== target) {
             return null;
         }
-        if (pendingTransfer?.detached && pendingTransfer.type === type) {
+        // Switching model families does not confirm the identity of a replaced card.
+        if (pendingTransfer?.detached) {
+            if (!currentChoice() || selector().disabled) return null;
             showBinding();
             return false;
         }

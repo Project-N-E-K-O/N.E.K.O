@@ -73,7 +73,11 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
             ), patch.object(
                 module,
                 "_enrich_cloudsave_payload_with_workshop_status",
-                AsyncMock(return_value={}),
+                AsyncMock(side_effect=lambda payload: payload),
+            ), patch.object(
+                module, "build_cloudsave_character_detail", side_effect=lambda *_: {},
+            ), patch.object(
+                module, "_build_steam_autocloud_payload", return_value={},
             ):
                 first = asyncio.create_task(
                     module.post_cloudsave_character_download(
@@ -81,6 +85,9 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
                     )
                 )
                 assert await asyncio.to_thread(first_started.wait, 3)
+                # Only A is being restored. B may still submit and wait for the same lock.
+                assert (await module.get_cloudsave_character_detail("A"))["download_in_progress"]
+                assert not (await module.get_cloudsave_character_detail("B")).get("download_in_progress")
                 second = asyncio.create_task(
                     module.post_cloudsave_character_download(
                         "B", _DummyRequest({}),
@@ -91,6 +98,7 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
                 release_first.set()
                 await asyncio.gather(first, second)
 
+        assert not module._character_downloads
         assert fence_entries == 2
 from utils.config_manager import ConfigManager, get_character_uid
 from utils.cloudsave_runtime import (
