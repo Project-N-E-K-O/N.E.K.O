@@ -7,7 +7,7 @@
       <NekoIcon :icon="icon" class="step__icon" />
       <span class="step__verb">{{ verb }}</span>
       <span v-if="subject" class="step__what" :class="{ 'is-code': code }">{{ subject }}</span>
-      <span class="step__end">
+      <span class="step__end" :class="{ 'is-asking': entry.type === 'ask' && entry.unsaid }">
         <span v-if="changed" class="pm"><span v-if="changed.added" class="plus">+{{ changed.added }}</span><span v-if="changed.deleted" class="minus">−{{ changed.deleted }}</span></span>
         <span v-for="word in ends" :key="word">{{ word }}</span>
       </span>
@@ -122,6 +122,7 @@ const ends = computed(() => {
     if (entry.state === 'open') words.push(t('step.yourWord'))
     else if (entry.state === 'withdrawn') words.push(t('step.withdrawn'))
     else words.push(entry.choice && has(`ask.choices.${entry.choice}`) ? t(`ask.choices.${entry.choice}`) : entry.answer ?? '')
+    if (entry.unsaid) words.push(t('turn.unsaid'))
     return words.filter(Boolean)
   }
   if (entry.type !== 'tool' && entry.type !== 'thinking') return words

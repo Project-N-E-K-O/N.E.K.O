@@ -32,7 +32,8 @@ export function statusOf(row: Facts): RowStatus {
 export function standingOf(row: Facts & Partial<Pick<SessionRow, 'tree'>>): RowStatus | 'stuck' {
   const status = statusOf(row)
   if (isStuck(row)) return status === 'waiting' ? status : 'stuck'
-  if (status !== 'idle') return status
+  // Over, most of them are asleep: nothing has them open any more. One that rests until a time it set has that in hand.
+  if (status !== 'idle' && status !== 'asleep') return status
   const ended = row.commission?.status
   return ended === 'failed' ? 'failed' : ended === 'blocked' && !row.tree ? 'stuck' : status
 }

@@ -642,6 +642,24 @@ it('what the user said and nobody heard says so once that is over, and can be sa
   expect(again).toHaveBeenLastCalledWith(['b2 的话'])
   journal.close()
 })
+it('an answer nobody heard is told as well, and what was said before it began has a way back once nothing says it again', async () => {
+  const journal = openJournal('s')
+  const at = (id: string, cursor: number, more: object) => ({ id, cursor, rev: cursor, at: cursor, turn: 't1', commission: 'c', ...more }) as JournalEntry
+  journal.put(at('t1', 1, { type: 'turn', ended_at: 9, end: 'failed', reason: '没有回音' }))
+  journal.put(at('b1', 2, { type: 'brief', from: 'user', human: true, text: '排一下清单' }))
+  journal.put(at('b2', 3, { type: 'brief', from: 'user', human: true, text: '编号也写上', unsaid: true }))
+  journal.put(at('q1', 4, { type: 'ask', question_id: 'q', kind: 'questions', summary: '周报按哪天截？', state: 'answered', answer: '周五', unsaid: true }))
+  const again = vi.fn()
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: { ...row, commission: { ...row.commission!, id: 'c', status: 'failed' } }, latest: true, fresh: false, onAgainSaid: again })
+  expect(host.querySelector('[data-step="ask"]')!.textContent).toContain('周五没听到')
+  // "Try again" says the last of what it was told before it began: only the answer is left.
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到，再试一次也不会带上')
+  await set({ latest: false })
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到放回输入框')
+  get(host, 'turn-unsaid-back')!.click()
+  expect(again.mock.calls).toEqual([[['编号也写上', '周五']]])
+  journal.close()
+})
 it('what somebody else gave it waits as well, and is not the user\'s to take back', () => {
   const journal = openJournal('s')
   journal.put({ type: 'brief', id: 'b1', cursor: 9, rev: 9, at: 1, turn: null, commission: 'c', from: 'character', human: false, given: true, text: '把清单排一下' })

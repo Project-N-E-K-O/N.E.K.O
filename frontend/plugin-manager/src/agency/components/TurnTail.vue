@@ -21,8 +21,8 @@
         <SaidText :text="words.said(`trouble.unsaid.${unsaidWay.way}`, { act: unsaidWay.act }, unsaid.length)" />
         <button v-if="unsaidWay.way !== 'told' && !row.archived" type="button" class="trouble__back" :disabled="store.isDrafted(row.id, unsaid)" data-testid="turn-unsaid-back" @click="emit('again-said', unsaid)">{{ t('composer.takeBack') }}</button>
       </p>
-      <div v-if="latest && !row.archived && trouble.acts.length" class="trouble__acts">
-        <button v-for="one in trouble.acts" :key="one.id" type="button" class="nk-btn nk-btn--sm" :class="one.main ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy || (one.id !== 'signin' && store.handingOver.has(row.id))" :data-testid="`trouble-${one.id}`" @click="act(one.id)">
+      <div v-if="ways.length" class="trouble__acts">
+        <button v-for="one in ways" :key="one.id" type="button" class="nk-btn nk-btn--sm" :class="one.main ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy || (one.id !== 'signin' && store.handingOver.has(row.id))" :data-testid="`trouble-${one.id}`" @click="act(one.id)">
           <span>{{ one.word }}</span>
         </button>
         <span v-if="said" class="trouble__said" role="status">{{ said }}</span>
@@ -44,7 +44,7 @@ import MadeList from '../board/MadeList.vue'
 import { VIEW } from '../here'
 import { useBuiltin } from '../journal/client'
 import type { TurnView } from '../journal/turns'
-import type { SessionRow } from '../journal/types'
+import type { AskEntry, BriefEntry, SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
 import { accountStop } from '../sessions/status'
 import { useAgencyStore } from '../store'
@@ -121,15 +121,18 @@ const trouble = computed((): Trouble | null => {
   if (end === 'stopped') return { kind: 'stopped', what: t('trouble.stopped'), why: '', how: '', acts: [] }
   return null
 })
-/** What the user said and it does not have. The last it was told before it began is what "try again" says once more. */
+/** The ways on that stand below. */
+const ways = computed(() => (props.latest && !props.row.archived ? trouble.value?.acts ?? [] : []))
+/** What the user said, or answered, and it does not have. The last it was told before it began is left out only where a way on below says it once more. */
 const unsaid = computed(() => {
   const { briefs, pieces } = props.view
-  const later = pieces.flatMap((piece) => (piece.kind === 'brief' ? [piece.entry] : []))
-  return [...briefs.slice(0, -1), ...later].filter((entry) => entry.unsaid).map((entry) => entry.text)
+  const again = ways.value.some((each) => each.id === 'another' || (each.id === 'act' && trouble.value!.kind !== 'stuck'))
+  const later = pieces.flatMap((piece): (BriefEntry | AskEntry)[] => (piece.kind === 'brief' ? [piece.entry] : piece.kind === 'process' ? piece.steps.filter((step) => step.type === 'ask') : []))
+  return [...(again ? briefs.slice(0, -1) : briefs), ...later].filter((entry) => entry.unsaid).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter(Boolean)
 })
 /** Whether the way on that stands below takes it along: what is given to one of the house goes on as the same thing, the other ways begin another one. */
 const unsaidWay = computed(() => {
-  const act = props.latest && !props.row.archived ? trouble.value?.acts.find((each) => each.id === 'act') : undefined
+  const act = ways.value.find((each) => each.id === 'act')
   return { way: !act ? 'plain' : trouble.value!.kind === 'stuck' ? 'told' : 'left', act: act?.word ?? '' }
 })
 const busy = ref(false)

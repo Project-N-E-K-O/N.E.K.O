@@ -210,6 +210,8 @@ export interface AskEntry extends EntryBase {
   /** The choice that was made (`once`, `deny`, ...), and the words of the answer. */
   choice?: string
   answer?: string
+  /** Its familiar does not have the answer, and what asked is over or stuck; as with what the user said (`BriefEntry`). */
+  unsaid?: boolean
 }
 export interface Artifact { id: string; name: string; mime: string; bytes: number }
 export interface ReportEntry extends EntryBase {

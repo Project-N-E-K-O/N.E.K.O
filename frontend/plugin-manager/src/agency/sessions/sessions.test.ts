@@ -32,6 +32,8 @@ describe('what a line shows', () => {
     expect(['done', 'cancelled', 'failed', 'blocked'].map((status) => ended(status))).toEqual(['idle', 'idle', 'failed', 'stuck'])
     // It did what it was asked, and left what it changed to be decided on: that is no trouble.
     expect(ended('blocked', { tree: 'held' })).toBe('idle')
+    // As the host has nearly all of them that are over: nothing has them open.
+    expect(['done', 'failed', 'blocked', 'resting'].map((status) => ended(status, { state: 'asleep' }))).toEqual(['asleep', 'failed', 'stuck', 'asleep'])
     expect(ended('failed', { state: 'working' })).toBe('working')
     expect(ended('failed', { subagents_running: 1 })).toBe('helpers')
     const commission = { ...rows[0]!.commission!, status: 'blocked', stuck_on_runtime: { wanted: 'dsh', reason: 'gone' } }
