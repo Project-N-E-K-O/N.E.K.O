@@ -75,7 +75,8 @@ EXPECTED_MIXIN_BASES = (
 # 262: what the user said that is not heard yet, and that it waits no more (unheard, _unheard, waits_no_more, _waits_no_more).
 # 263: whether something can be put on record this moment, found out by doing so (takes_writes).
 # 264: a commission with which run of it that is and since which row it stands so, read as one (get_as_of).
-EXPECTED_TOTAL_LEDGER_METHODS = 264
+# 265: what is on record of a page's request, by its number (request_on_record).
+EXPECTED_TOTAL_LEDGER_METHODS = 265
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all five domain submodules. Any additional

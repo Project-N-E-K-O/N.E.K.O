@@ -1067,6 +1067,44 @@ def build_console_router(
             raise _refuse(400, "bad_text", field=name)
         return value
 
+    def number_of(payload: dict[str, Any]) -> str:
+        """The number a page gave its request (``PageRequests``); "" for none."""
+        number = payload.get("request")
+        if number is None:
+            return ""
+        if not isinstance(number, str) or not 8 <= len(number) <= 64:
+            raise _refuse(400, "bad_text", field="request")
+        return number
+
+    async def once(number: str, do: Callable[..., Awaitable[dict[str, Any]]], commission_id: str | None = None) -> dict[str, Any]:
+        """Do what a page asked for, once where it gave that a number, and return the reply. ``do`` is given ``request`` then.
+
+        ``commission_id``: what it is said to; None where it hands work over.
+        """
+        if not number:
+            return await do()
+        from nekopower.host.page_requests import CalledOff
+
+        try:
+            return await (await get_host()).requests.once(number, lambda: do(request=number), commission_id)
+        except CalledOff:
+            # The page was told already that it was not taken.
+            raise _refuse(409, "not_taken") from None
+
+    @router.post("/requests/{number}/settle")
+    async def settle_request(number: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Say what became of a request of which the page never heard back: ``state``.
+
+        ``taken`` with what it was answered with (``commission_id``, ``run``,
+        ``stopped``, ...: after a restart the first two alone);
+        ``not_taken``, and it will not be, should it come yet; or ``going``:
+        to be asked again. ``commission_id``: what was said to that one;
+        without it, work that was handed over.
+        """
+        number = number_of({"request": number})
+        host = await get_host()
+        return {"success": True, **await host.requests.settle(number, text_of(payload or {}, "commission_id"))}
+
     @router.get("/space/projects")
     async def list_projects() -> dict[str, Any]:
         """Return the projects, the archived ones last."""
@@ -1534,15 +1572,19 @@ def build_console_router(
         if not text.strip():
             raise _refuse(400, "bad_text", field="text")
         host = await get_host()
-        try:
-            commission_id = await host.commission_in_session(session_id, text, character=character)
-        except LookupError:
-            raise _refuse(404, "no_session") from None
-        except ValueError as exc:
-            code = str(exc)
-            known = ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long", "no_character")
-            raise _refuse(409, code if code in known or code.startswith("outside_") else "not_taken") from None
-        return {"success": True, "commission_id": commission_id, "run": await host.run_of(commission_id)}
+
+        async def handed(**by: Any) -> dict[str, Any]:
+            try:
+                commission_id = await host.commission_in_session(session_id, text, character=character, **by)
+            except LookupError:
+                raise _refuse(404, "no_session") from None
+            except ValueError as exc:
+                code = str(exc)
+                known = ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long", "no_character")
+                raise _refuse(409, code if code in known or code.startswith("outside_") else "not_taken") from None
+            return {"success": True, "commission_id": commission_id, "run": await host.run_of(commission_id)}
+
+        return await once(number_of(payload or {}), handed)
 
     # -- the sessions the user has in other programs -----------------------------
     #
@@ -2042,10 +2084,14 @@ def build_console_router(
                 raise _refuse(400, "bad_text", field="question_id")
             seen["seen_question"] = payload["question_id"]
         host = await get_host()
-        if not await host.tell(commission_id, text, **seen):
-            # It is over, or not one a task agent works on: nothing took the sentence.
-            raise _refuse(409, "not_taken")
-        return {"success": True}
+
+        async def told(**by: Any) -> dict[str, Any]:
+            if not await host.tell(commission_id, text, **seen, **by):
+                # It is over, or not one a task agent works on: nothing took the sentence.
+                raise _refuse(409, "not_taken")
+            return {"success": True}
+
+        return await once(number_of(payload), told, commission_id)
 
     @router.post("/commissions/{commission_id}/use-builtin")
     async def give_commission_to_builtin(commission_id: str) -> dict[str, Any]:
@@ -2075,11 +2121,15 @@ def build_console_router(
         if spare is not None and not isinstance(spare, bool):
             raise _refuse(400, "bad_option", field="spare_background_jobs")
         host = await get_host()
-        if not await host.redirect(
-            commission_id, text, spare_background_jobs=True if spare is None else spare
-        ):
-            raise _refuse(409, "not_taken")
-        return {"success": True}
+
+        async def redirected(**by: Any) -> dict[str, Any]:
+            if not await host.redirect(
+                commission_id, text, spare_background_jobs=True if spare is None else spare, **by
+            ):
+                raise _refuse(409, "not_taken")
+            return {"success": True}
+
+        return await once(number_of(body), redirected, commission_id)
 
     @router.post("/commissions/{commission_id}/ask_ephemeral")
     async def ask_ephemeral_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2159,6 +2209,15 @@ def build_console_router(
         on).
         """
         payload = payload or {}
+
+        async def answered(request: str = "") -> dict[str, Any]:
+            # (Known by its number as long as the host runs: what it asked goes with that.)
+            return await take_answer(commission_id, payload)
+
+        return await once(number_of(payload), answered, commission_id)
+
+    async def take_answer(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """``answer_commission``, but for the number of the request."""
         text = text_of(payload, "text") or ""
         note = (text_of(payload, "note") or "").strip()
         then_stop = payload.get("then_stop")

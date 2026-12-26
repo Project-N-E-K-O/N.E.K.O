@@ -2567,6 +2567,7 @@ class MessagingMixin:
         *,
         still_wanted: Callable[[], bool] | None = None,
         room_to_work: Callable[[Any], Awaitable[bool]] | None = None,
+        request: str = "",
     ) -> str:
         """File what the user said to one session in the agency as a commission of it, and hand it over. Returns its id.
 
@@ -2596,9 +2597,10 @@ class MessagingMixin:
 
         Done as a task of its own (``_spawn``): whoever asked may be gone
         before it is (a page closed), and what is filed is handed over, or
-        put down as failed, all the same, not left half way.
+        put down as failed, all the same, not left half way. ``request``: the
+        number of the page's request, on record with it.
         """
-        return await asyncio.shield(self._spawn(self._commission_in_session(session_id, text, still_wanted, room_to_work)))
+        return await asyncio.shield(self._spawn(self._commission_in_session(session_id, text, still_wanted, room_to_work, request)))
 
     async def _commission_in_session(
         self,
@@ -2606,10 +2608,11 @@ class MessagingMixin:
         text: str,
         still_wanted: Callable[[], bool] | None,
         room_to_work: Callable[[Any], Awaitable[bool]] | None,
+        request: str,
     ) -> str:
         """``commission_in_session``, as the task it is done in."""
         async with self.families.placing:
-            commission = await self._file_in_session(session_id, text, still_wanted)
+            commission = await self._file_in_session(session_id, text, still_wanted, request)
         # What its start came to, where it got as far as one: whether a task agent was given the work,
         # and if not, whether it was called off before that (not wanted any more, or the host shutting down).
         sent = called_off = False
@@ -2668,7 +2671,9 @@ class MessagingMixin:
             raise ValueError("not_taking_work")
         return commission.id
 
-    async def _file_in_session(self, session_id: str, text: str, still_wanted: Callable[[], bool] | None) -> Commission:
+    async def _file_in_session(
+        self, session_id: str, text: str, still_wanted: Callable[[], bool] | None, request: str
+    ) -> Commission:
         """``commission_in_session`` up to the filing, under the placing lock."""
         from config.nekopower_settings import (
             AGENCY_COMMISSION_TEXT_MAX_TOKENS,
@@ -2705,6 +2710,7 @@ class MessagingMixin:
 
         commission, filed = await self._ledger.create(
             unless=at_something,
+            request=request,
             lanlan_name=target.lanlan_name,
             title=truncate_to_tokens(words, COMMISSION_TITLE_MAX_TOKENS),
             dispatch_text=truncate_to_tokens(text, DISPATCH_TEXT_MAX_TOKENS),

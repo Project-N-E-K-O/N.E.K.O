@@ -106,6 +106,38 @@ class UntoldMixin:
 
         return await self.run(work)
 
+    async def request_on_record(self, number: str, *, commission_id: str | None = None) -> dict[str, Any] | None:
+        """Return what is on record of a page's request by its number (``PageRequests``); None for nothing.
+
+        Said to ``commission_id``; without, the work the user handed over
+        with it in the agency, whichever session has it by now.
+        ``commission_id``, how that stands
+        (``status``, ``status_reason``), the ``run`` it was filed for (as
+        ``run_of``; None of what was said), and whether what was said was to
+        be told nobody after all (``void``: each time it was to be, where it
+        went on in another session since).
+        """
+        if commission_id is not None:
+            of, kinds, args = "commissions.id = ?", "('told', 'taken_back', 'redirected')", (commission_id,)
+        else:
+            # (That it was filed is the first row of each.)
+            of, kinds, args = "commissions.source = 'console' AND events.seq = 1", "('created')", ()
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute(
+                "SELECT commissions.id AS commission_id, commissions.status, commissions.status_reason, "
+                "CASE WHEN events.type = 'created' THEN events.rowid END AS run, COALESCE((SELECT MIN(to_tell.state = 'void') FROM to_tell "
+                "WHERE to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq), 0) AS void "
+                "FROM commissions JOIN events ON events.commission_id = commissions.id "
+                f"WHERE {of} AND events.type IN {kinds} "
+                "AND CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$._request') END = ? "
+                "LIMIT 1",
+                (*args, number),
+            ).fetchone()
+            return None if row is None else dict(row)
+
+        return await self.run(work)
+
     async def unheard(self, commission_id: str) -> list[int]:
         """Return the rows (``told``) of what the user said to a commission under way that its task agent is still to hear.
 

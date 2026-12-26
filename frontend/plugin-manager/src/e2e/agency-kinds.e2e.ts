@@ -36,7 +36,7 @@ test('one of another program is summoned with an account, given somebody to call
 
   await page.getByTestId('composer-field').fill('先排客厅的')
   await page.keyboard.press('Enter')
-  await expect.poll(() => asked('POST', /commissions$/)).toEqual([{ text: '先排客厅的' }])
+  await expect.poll(() => asked('POST', /commissions$/)).toEqual([{ text: '先排客厅的', request: expect.any(String) }])
 })
 
 test('a second account is signed in to in its own window, and is there to pick once that is done', async ({ page }) => {
@@ -104,7 +104,7 @@ test('what one could not go on with for its account is given to another, with an
   await page.getByTestId('summon-make').click()
   await expect(page).toHaveURL(/\/agency\/s\/s-new-/)
   expect(asked('POST', /familiars$/)).toEqual([expect.objectContaining({ name: '接手的', account: 'acc_work', duty: '' })])
-  expect(asked('POST', /commissions$/)).toEqual([{ text: words }])
+  expect(asked('POST', /commissions$/)).toEqual([{ text: words, request: expect.any(String) }])
 })
 
 test('an agent of another maker is not called in by an Enter: the keys stand on the button that refuses', async ({ page }) => {

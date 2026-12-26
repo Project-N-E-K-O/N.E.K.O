@@ -25,12 +25,13 @@ import './catalog'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { consoleErrorCode, draftFamiliar, getCommissionDetail, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
+import { consoleErrorCode, draftFamiliar, getCommissionDetail, getTemplates, makeFamiliar, pickDirectory, whatBecameOf } from '@/api/console'
 import type { FamiliarTemplate } from '@/api/console'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
 import { startCommission } from '../journal/client'
+import { randomId } from '@/utils/randomId'
 import { kindOf } from '../kinds'
 import { useAgencyStore } from '../store'
 import { strong } from '../strong'
@@ -196,7 +197,12 @@ async function make() {
     // It is here either way. What it did not get to hear waits in its input: it was refused, or no answer came and it has nothing in hand.
     // (What was refused may be on record all the same, as stopped or failed.)
     const text = hand ? about.trim() : ''
-    const heard = !text || await startCommission(one.session_id, text).then(() => true, (error) => (consoleErrorCode(error) ? false : null))
+    const request = randomId()
+    const heard = !text || await startCommission(one.session_id, text, request).then(() => true, async (error) => {
+      if (consoleErrorCode(error)) return false
+      const settled = await whatBecameOf(request)
+      return settled && settled.state === 'taken'
+    })
     // What found no room in what it is there for, or was said beside that, is not lost either: it waits there as well.
     const rest = hand || about.trim() === madeOf ? '' : about.trim()
     if (rest && rest !== asked.duty) leave(one.session_id, rest)

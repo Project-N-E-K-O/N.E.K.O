@@ -34,9 +34,9 @@ export const findSaid = (words: string, { session, offset }: { session?: string;
 /** Answers with its row as it is by then; none for one that went on in another session, or came to its end, meanwhile. */
 export const pinSession = (session: string, pinned: boolean) => post<{ success: boolean; session: SessionRow | null }>(`${of(session)}/pin`, { pinned })
 export const markRead = (session: string, cursor: number) => post<{ success: boolean }>(`${of(session)}/read`, { cursor })
-/** Give a familiar that has nothing in hand something to do. `run`: which run of it that begins. */
-export const startCommission = (session: string, text: string) =>
-  post<{ commission_id: string; run?: number | null }>(`${of(session)}/commissions`, { text }, PATIENCE)
+/** Give a familiar that has nothing in hand something to do. `run`: which run of it that begins. `request`: the number it goes by, should no reply come (`settleRequest`). */
+export const startCommission = (session: string, text: string, request: string) =>
+  post<{ commission_id: string; run?: number | null }>(`${of(session)}/commissions`, { text, request }, PATIENCE)
 /** Have what is stuck on a kind that cannot be started done by a familiar of the house. */
 export const useBuiltin = (commission: string) =>
   post<{ success: boolean }>(`/console/commissions/${encodeURIComponent(commission)}/use-builtin`, {})

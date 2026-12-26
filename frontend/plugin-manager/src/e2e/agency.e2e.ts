@@ -76,7 +76,7 @@ async function notStopped(page: Page, more: Record<string, unknown> = {}) {
   })
 }
 const stops = () => mock.state.calls.filter((call) => call.path.endsWith('/stop')).map((call) => call.path)
-const answers = () => mock.state.calls.filter((call) => call.path.endsWith('/answer')).map((call) => call.body)
+const answers = () => mock.state.calls.filter((call) => call.path.endsWith('/answer')).map((call) => ({ ...call.body, request: undefined }))
 
 test('one thing from being told to being done: the steps, a question, the answer, the reply', async ({ page }) => {
   const errors: string[] = []
@@ -1047,6 +1047,58 @@ test('refused and to be stopped: it says so when it did not stop, and can be sto
   await page.getByTestId('composer-stop').click()
   await expect(page.locator('.heed')).toHaveCount(0)
   await expect.poll(stops).toEqual(['/console/commissions/c-2/stop'])
+})
+
+/** The host does what it is asked, once, and the reply to that is lost on its way. */
+async function lost(page: Page, path: string) {
+  await page.route(path, async (route) => { await route.fetch(); await route.abort() }, { times: 1 })
+}
+
+for (const [scene, path] of [['working', '/tell'], ['idle', '/commissions']] as const) {
+  test(`what the host has, though its reply was lost, is said once, and not said to have gone nowhere: ${path}`, async ({ page }) => {
+    mock.set(scene)
+    await open(page)
+    await lost(page, `**${path}`)
+    const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith(path))
+    await field(page).fill('先称厨房')
+    await field(page).press('Enter')
+    await failed
+    const said = page.getByTestId('brief').filter({ hasText: '先称厨房' })
+    await expect(said).toHaveCount(1)
+    await expect(page.locator('.stream__lost')).toHaveCount(0)
+    await expect(said).toHaveCount(1)
+    expect(mock.state.calls.filter((call) => call.path.endsWith(path))).toHaveLength(1)
+  })
+}
+
+test('refused and to be stopped, with the reply lost: it was this page, and it says that it did not stop', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const elsewhere = await elsewhereSaid(page)
+  mock.state.unstoppable = true
+  await lost(page, '**/answer')
+  await page.getByTestId('ask-more').click()
+  await page.locator('[data-answer="stop"]').click()
+  await expect(card(page)).toHaveCount(0)
+  await expect(page.locator('.heed')).toContainText('没能让它停下')
+  expect(await elsewhere()).toBe(false)
+  expect(answers()).toHaveLength(1)
+})
+
+test('the same where nobody can say for a while: it is said once somebody can', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const elsewhere = await elsewhereSaid(page)
+  mock.state.unstoppable = true
+  await lost(page, '**/answer')
+  let tries = 0
+  await page.route('**/settle', (route) => ((tries += 1) <= 4 ? route.abort() : route.continue()))
+  await page.getByTestId('ask-more').click()
+  await page.locator('[data-answer="stop"]').click()
+  await expect(card(page)).toHaveCount(0)
+  await expect(page.locator('.heed')).toContainText('没能让它停下', { timeout: 15_000 })
+  expect(await elsewhere()).toBe(false)
+  expect(tries).toBeGreaterThan(4)
 })
 
 /** Whether it was said, for however short a while, that a question was answered elsewhere. */

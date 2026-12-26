@@ -83,6 +83,7 @@ from nekopower.host.governance import GovernanceEngine, approval_id_from_task_id
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
 from nekopower.host.shared_artifacts import SharedArtifactStore
 from nekopower.host.task_agents import (
+    _NOT_HANDED_OVER,
     TaskAgentManager,
     LessonSink,
     ModelConfigProvider,
@@ -109,6 +110,7 @@ from nekopower.host.ledger import (
 from nekopower.host.model_capabilities import ModelCapabilityStore
 from nekopower.host.orchestrator import WORKING_PRESET
 from nekopower.host.outbox import OutboxSender, SendReport
+from nekopower.host.page_requests import PageRequests
 from nekopower.host.paths import DEFAULT_PROJECT, HostPaths
 from nekopower import runtime_drivers
 from nekopower.host.delivery import ManagedDelivery
@@ -343,6 +345,8 @@ class NekoPowerHost:
             working=self._at_work_in, removed=lambda outside_id: self.journal_search.forget_theirs(outside_id),
         )
         self.task_agents.outside_ready = self.outside.ready
+        # What pages asked for, by the numbers they gave that: for one that never heard back.
+        self.requests = PageRequests(self._request_on_record)
         self.accounts = FamiliarAccounts(
             self.ledger, self._runtime_drivers, rows=self._rows_by_id, instance=self.task_agents.runtime_instance,
             let_go_of_outside=self.outside.let_go,
@@ -867,12 +871,22 @@ class NekoPowerHost:
         text: str,
         *,
         spare_background_jobs: bool = True,
+        **by: Any,
     ) -> bool:
         """Soft-interrupt a working task agent and redirect it in the same hot session."""
         self._first_use()
         return await self.task_agents.redirect(
-            commission_id, text, spare_background_jobs=spare_background_jobs
+            commission_id, text, spare_background_jobs=spare_background_jobs, **by
         )
+
+    async def _request_on_record(self, number: str, *, commission_id: str | None = None) -> dict[str, Any] | None:
+        """What came of a page's request that is on record: of which commission it is, the run that began with it, and whether it was taken."""
+        found = await self.ledger.request_on_record(number, commission_id=commission_id)
+        if found is None:
+            return None
+        # Neither what nobody was told after all, nor work that no task agent was given.
+        taken = not found["void"] and found["status_reason"] != _NOT_HANDED_OVER
+        return {"commission_id": found["commission_id"], "run": found["run"], "taken": taken}
 
     async def import_space_guides(
         self,
@@ -1239,7 +1253,7 @@ class NekoPowerHost:
         ).fetchone() is not None)
 
     async def commission_in_session(
-        self, session_id: str, text: str, *, character: Callable[[], Awaitable[str | None]] | None = None,
+        self, session_id: str, text: str, *, character: Callable[[], Awaitable[str | None]] | None = None, request: str = "",
     ) -> str:
         """File what the user said in the agency as a commission of one session, and start it. Returns its id.
 
@@ -1258,7 +1272,8 @@ class NekoPowerHost:
 
         One the user began in another program becomes a session of the host's
         own with this (``OutsideSessions.before_work``, with the codes it
-        refuses it with), ``character``'s.
+        refuses it with), ``character``'s. ``request``: the number of the
+        page's request, on record with the commission.
         """
         self._first_use()
         if not self._agency_takes_work():
@@ -1287,7 +1302,7 @@ class NekoPowerHost:
 
         try:
             commission_id = await self.task_agents.commission_in_session(
-                session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work
+                session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work, request=request,
             )
         except ValueError as refused:
             if str(refused) == "not_taking_work" and not self._agency_takes_work():

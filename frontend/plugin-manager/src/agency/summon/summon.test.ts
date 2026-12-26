@@ -4,7 +4,7 @@ import { createPinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { draftFamiliar, getCommissionDetail, getRuntime, getTemplates, installDsh, makeFamiliar, pickDirectory, setDefaultRuntime } from '@/api/console'
+import { draftFamiliar, getCommissionDetail, getRuntime, getTemplates, installDsh, makeFamiliar, pickDirectory, setDefaultRuntime, whatBecameOf } from '@/api/console'
 import { i18n } from '@/i18n'
 import { openExternalUrl } from '@/utils/openExternal'
 import UnderBar from '../components/UnderBar.vue'
@@ -39,7 +39,7 @@ vi.mock('@/utils/openExternal', () => ({ openExternalUrl: vi.fn() }))
 vi.mock('./client', () => ({ readInstall: vi.fn(), startInstall: vi.fn(async () => ({})), askOwn: vi.fn(async () => null), listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), changePartners: vi.fn() }))
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
-  draftFamiliar: vi.fn(), getCommissionDetail: vi.fn(async () => ({ user_text: '把总表按重量排一下' })), getRuntime: vi.fn(), getTemplates: vi.fn(), installDsh: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(), setDefaultRuntime: vi.fn(),
+  draftFamiliar: vi.fn(), whatBecameOf: vi.fn(async () => null), getCommissionDetail: vi.fn(async () => ({ user_text: '把总表按重量排一下' })), getRuntime: vi.fn(), getTemplates: vi.fn(), installDsh: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(), setDefaultRuntime: vi.fn(),
 }))
 
 const ROWS = [...runtimes.runtimes, ...kinds.runtimes] as unknown as KindRow[]
@@ -543,7 +543,7 @@ describe('summoning another to take something over', () => {
     await press('summon-make')
     // What it is to do once is not what it looks after.
     expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'codex', account: 'acc_work', workdir: 'D:/搬家', duty: '' }))
-    expect(startCommission).toHaveBeenCalledWith('s-new', '把总表按重量排一下')
+    expect(startCommission).toHaveBeenCalledWith('s-new', '把总表按重量排一下', expect.any(String))
     expect(held.handing).toBeNull()
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
   })
@@ -569,6 +569,23 @@ describe('summoning another to take something over', () => {
     await press('summon-make')
     expect(getCommissionDetail).toHaveBeenLastCalledWith('c-theirs')
     expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
+  })
+  it('is where the host says it is, where no answer came and it can be asked: whatever it is at by then', async () => {
+    for (const [state, left] of [['taken', {}], ['not_taken', { 's-new': '把总表按重量排一下' }]] as const) {
+      handing()
+      held.drafts = {}
+      vi.mocked(startCommission).mockRejectedValueOnce({ message: 'timeout' })
+      vi.mocked(whatBecameOf).mockResolvedValueOnce({ state })
+      vi.mocked(getCommissionDetail).mockClear()
+      show(SummonScreen)
+      await settle()
+      await filled()
+      await press('summon-make')
+      expect(whatBecameOf).toHaveBeenLastCalledWith(vi.mocked(startCommission).mock.lastCall![2])
+      expect(getCommissionDetail).not.toHaveBeenCalled()
+      expect(held.drafts).toEqual(left)
+      unmount!()
+    }
   })
   it('is put under what the user wrote to it meanwhile, and not in place of that', async () => {
     handing()

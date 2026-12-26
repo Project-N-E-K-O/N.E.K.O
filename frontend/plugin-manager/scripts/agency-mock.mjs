@@ -46,7 +46,7 @@ const RM_ASK = read('stream').find((each) => each.event === 'ask' && each.data.s
 const REFUSED = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080])
 
 export function createMock({ scene = 'working', pace = 260 } = {}) {
-  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8, left: { trees: [], pullRequest: null }, files: new Map(), folders: [], pdf: PDF, searches: [] }
+  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8, left: { trees: [], pullRequest: null }, files: new Map(), folders: [], pdf: PDF, searches: [], requests: new Map(), unstoppable: false }
   const nowSeconds = () => Date.now() / 1000
 
   function set(name) {
@@ -241,13 +241,23 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
 
   async function answer(request, response, url) {
     const path = decodeURIComponent(url.pathname)
+    let body = {}
     const json = (value, status = 200) => {
+      if (status === 200 && body?.request) state.requests.set(body.request, { ...value, state: 'taken' })
       response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       response.end(JSON.stringify(value))
     }
     const refuse = (code, status = 409) => json({ detail: { code } }, status)
-    const body = request.method === 'GET' ? {} : await bodyOf(request)
+    if (request.method !== 'GET') body = await bodyOf(request)
+    const settling = /^\/console\/requests\/([^/]+)\/settle$/.exec(path)
+    if (settling) state.calls.push({ method: request.method, path, body })
+    if (settling) {
+      // Not here yet, it is not taken any more.
+      if (!state.requests.has(settling[1])) state.requests.set(settling[1], { state: 'not_taken' })
+      return json({ success: true, ...state.requests.get(settling[1]) })
+    }
     if (request.method !== 'GET') state.calls.push({ method: request.method, path, body })
+    if (state.requests.get(body.request)?.state === 'not_taken') return refuse('not_taken')
 
     if (path === '/__mock/scene') { set(body.name); return json({ scene: state.scene }) }
     if (path === '/__mock/push') { push(body.event, body.data); return json({ sent: state.listeners.size }) }
@@ -408,7 +418,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       if (what === 'tell' || what === 'redirect') {
         // Not what the user saw when they said it: it is not taken for an answer.
         if ('question_id' in body && body.question_id !== (row.ask?.id ?? null)) return refuse('not_taken')
-        put(row.id, entry('brief', turn, id, { from: 'user', human: true, text: body.text }))
+        put(row.id, entry('brief', turn, id, { from: 'user', human: true, text: body.text, ...(body.request && { request: body.request }) }))
         return json({ success: true })
       }
       if (what === 'ask_ephemeral') { setTimeout(() => json({ success: true, answer: '还剩 **12 箱**没核对，大概要五分钟。' }), pace); return undefined }
@@ -420,9 +430,9 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         if (open) put(row.id, { ...open, state: 'answered', choice: body.choice, answer: body.text ?? Object.values(body.selected ?? {}).flat().join('，') })
         push('ask', { session: row.id, commission: id, question_id: question, state: 'answered', choice: body.choice })
         change(row.id, { state: 'working', ask: null, asks_behind: 0, doing: '接着办', commission: { ...row.commission, status: 'working' } })
-        if (body.then_stop) stop()
+        if (body.then_stop && !state.unstoppable) stop()
         else acting?.next(body.choice)
-        return json({ success: true, note_taken: body.note ? true : null, ...(body.then_stop && { stopped: true }) })
+        return json({ success: true, note_taken: body.note ? true : null, ...(body.then_stop && { stopped: !state.unstoppable }) })
       }
       if (what === 'stop') {
         // Another run of it than the page means is not stopped.
