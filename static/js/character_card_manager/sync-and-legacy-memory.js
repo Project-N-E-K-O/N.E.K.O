@@ -7,8 +7,10 @@ const CLOUDSAVE_CHARACTER_SYNC_CHANNEL_NAME = 'neko_cloudsave_character_sync';
 // The cloud iframe can close after a timeout while the server is still restoring.
 // Let the card list own the follow-up reads. Never replay a download.
 const pendingRestoreChecks = new Map();
-function isCloudsaveRestorePending(name) {
-    return Array.from(pendingRestoreChecks.values()).includes(name);
+function isCloudsaveRestorePending(name, uid) {
+    // Only distinct, known identities can safely bypass a same-name ticket.
+    return Array.from(pendingRestoreChecks.values()).some(ticket =>
+        ticket.character_name === name && (!uid || !ticket.expectedUid || ticket.expectedUid === uid));
 }
 let cloudsaveCardRefreshPending = false;
 
@@ -94,7 +96,7 @@ function checkEmbeddedRestore(data) {
     if (typeof name !== 'string' || !name || !data.restoreId) return;
     const key = JSON.stringify([name, data.restoreId]);
     if (pendingRestoreChecks.has(key)) return;
-    pendingRestoreChecks.set(key, name);
+    pendingRestoreChecks.set(key, data);
     verifyCloudsaveRestore(name, key, data)
         .catch(e => console.warn('Cloudsave refresh failed:', e));
 }

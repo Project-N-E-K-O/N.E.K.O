@@ -58,6 +58,16 @@ function fixture(options = {}) {
     manager.recordInitialParameters();
     return { manager, context, advance: value => { now = value; } };
 }
+test('explicitly cleared emotions skip stale prefix references, missing groups still use legacy files', async () => {
+    const { manager } = fixture();
+    manager.fileReferences = { Expressions:[{Name:'happy_old',File:'old.exp3.json'}] };
+    manager.emotionMapping = { expressions:{happy:[]} };
+    assert.equal(await manager._playExpressionNow('happy'),false);
+    assert.deepEqual([...manager._expressionFilesForEmotion('happy')],[]);
+    delete manager.emotionMapping.expressions.happy;
+    assert.deepEqual([...manager._expressionFilesForEmotion('happy')],['old.exp3.json']);
+});
+
 function resident(manager) {
     manager.persistentExpressionNames = ['resident'];
     manager.persistentExpressionParamsByName = { resident: parameters };

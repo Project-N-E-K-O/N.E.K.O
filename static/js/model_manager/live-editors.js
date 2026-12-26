@@ -13,7 +13,8 @@ window.createLiveEditors = function (panel, tr, framePreview) {
     const save = panel.querySelector('.le-save');
     const note = text => root.querySelector('.le-note').textContent = text;
     const drafts = new Map();
-    window.hasWardrobeEditorDrafts = () => drafts.size > 0 ||
+    const pendingMirrors = new Set();
+    window.hasWardrobeEditorDrafts = () => drafts.size > 0 || pendingMirrors.size > 0 ||
         !!window.wardrobeHasRecoveryDraft?.() || !!window.wardrobeRollbackPending?.();
     const pending = new Map();
     let session;
@@ -71,7 +72,7 @@ window.createLiveEditors = function (panel, tr, framePreview) {
             else await emotions(s);
             if (!current(s)) return;
             reset.disabled = false;
-            save.disabled = !drafts.has(s.key);
+            save.disabled = !drafts.has(s.key) && !pendingMirrors.has(s.key);
             save.onclick = async () => {
                 if (!current(s) || save.disabled) return;
                 save.disabled = reset.disabled = body.inert = true;
@@ -207,14 +208,22 @@ window.createLiveEditors = function (panel, tr, framePreview) {
             for (const [key, changes] of Object.entries(s.draft)) {
                 config[key] ||= {};
                 for (const [name, list] of Object.entries(changes)) {
-                    if (list.length) config[key][name] = list;
-                    else delete config[key][name];
+                    // An explicit [] clears the server's matching FileReferences too.
+                    config[key][name] = list;
                     if (config[name]) delete config[name][key.slice(0,-1)];
                 }
             }
             await request(s.mappingUrl,config);
             base = config;
-            if (current(s)) await s.reloadMapping();
+            // A panel switch can finish before the write. Update only the
+            // committed model and leave its verified, unrelated groups intact.
+            if (window.getWardrobeLiveModel()?.model === s.model) {
+                const mapping = window.live2dManager.emotionMapping ||= {};
+                for (const [key, changes] of Object.entries(s.draft)) {
+                    Object.assign(mapping[key] ||= {}, changes);
+                }
+                await s.reloadMapping();
+            }
         };
         render();
         note(drafts.has(s.key) ? tr('unsaved') : '');
@@ -309,7 +318,8 @@ window.createLiveEditors = function (panel, tr, framePreview) {
         }
         body.replaceChildren(tabBar,list);
         render();
-        note(drafts.has(s.key) ? tr('unsaved') : '');
+        const mirrorNote = () => pendingMirrors.has(s.key) ? tr('syncFailed') : '';
+        note(drafts.has(s.key) ? tr('unsaved') : mirrorNote());
         reset.onclick = () => {
             s.draft = {};
             for (const p of groups.flat()) {
@@ -320,27 +330,50 @@ window.createLiveEditors = function (panel, tr, framePreview) {
             if (Object.keys(s.draft).length) changed(s);
             else {
                 drafts.delete(s.key);
-                save.disabled = true;
-                note('');
+                save.disabled = !pendingMirrors.has(s.key);
+                note(mirrorNote());
             }
             render();
         };
+        async function syncMirror(values) {
+            try {
+                await request('/api/live2d/save_model_parameters/'+id, {parameters:values});
+                pendingMirrors.delete(s.key);
+            } catch {
+                throw new Error(tr('syncFailed'));
+            }
+        }
         s.persist = async () => {
-            const values = {...saved};
+            const prefs = await RequestHelper.fetchJson('/api/config/preferences');
+            if (!Array.isArray(prefs)) throw new Error(tr('saveFailed'));
+            const stored = manager._findModelPreference(prefs, s.path);
+            const snapshot = stored?.parameters_mode === 'replace' && stored.parameters &&
+                typeof stored.parameters === 'object' && !Array.isArray(stored.parameters);
+            if (pendingMirrors.has(s.key) && !Object.keys(s.draft).length) {
+                // A retry must mirror the latest committed snapshot, never replay
+                // the old draft or write another window's layout back.
+                if (!snapshot) throw new Error(tr('syncFailed'));
+                return syncMirror(stored.parameters);
+            }
+            const directory = snapshot ? {} : s.workshop ? saved : await manager._loadModelDirectoryParameters(s.name);
+            if (s.model.internalModel?.coreModel !== core) throw new Error(tr('saveFailed'));
+            const values = manager._mergeEffectiveModelParameters(directory, stored?.parameters, core, stored?.parameters_mode);
             for (const [key,val] of Object.entries(s.draft)) {
                 if (val == null) delete values[key];
                 else values[key] = val;
             }
             for (const p of groups.flat()) if (p.blink) delete values[p.key];
             // Never commit a transient wardrobe drag when saving face parameters.
-            const prefs = await RequestHelper.fetchJson('/api/config/preferences');
-            if (!Array.isArray(prefs)) throw new Error(tr('saveFailed'));
-            const stored = prefs.find(item => item.model_path === s.path);
             const layout = stored?.position && stored.scale ? stored : s.layout;
             if (!layout) throw new Error(tr('saveFailed'));
             const ok = await manager.saveUserPreferences(s.path, layout.position,
                 layout.scale, values, layout.display, layout.viewport, 'replace');
             if (!ok) throw new Error(tr('saveFailed'));
+            // Preferences are authoritative. Keep only a per-model mirror retry
+            // after commit so additional edits start with a clean delta.
+            drafts.delete(s.key);
+            s.draft = {};
+            if (!s.workshop) pendingMirrors.add(s.key);
             if (s.character) {
                 const key = await getModelManagerParameterSaveMarkKey(s.character);
                 const mark = JSON.stringify({lanlanName:s.character, modelName:s.name,
@@ -353,14 +386,15 @@ window.createLiveEditors = function (panel, tr, framePreview) {
                     window.hasUnsavedChanges = true;
                 }
             }
-            const mirror = !s.workshop && await request('/api/live2d/save_model_parameters/'+id,{parameters:values}).catch(() => null);
             if (window.getWardrobeLiveModel()?.model === s.model) {
                 manager._applyEffectiveModelParameters(s.model,{},values,null,'replace');
                 for (const key of Object.keys(saved)) delete saved[key];
                 Object.assign(saved,values);
+                for (const p of groups.flat()) if (!p.blink) overrides.delete(p.index);
+                if (current(s)) render();
             }
             sendMessageToMainPage('reload_model_parameters',{lanlan_name:s.character || '',model_name:s.name,model_path:s.path});
-            if (!s.workshop && !mirror) return tr('syncFailed');
+            if (!s.workshop) await syncMirror(values);
         };
     }
     window.addEventListener('wardrobe:model-ready', () => {

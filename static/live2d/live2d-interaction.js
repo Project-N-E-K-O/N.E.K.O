@@ -3675,19 +3675,18 @@ Live2DManager.prototype._playTemporaryClickEffect = async function(emotion, dura
     
     try {
         // 准备表情兜底：动作不可用或播放失败时才播放
-        let expressionFiles = [];
-        if (this.emotionMapping && this.emotionMapping.expressions && this.emotionMapping.expressions[emotion]) {
-            expressionFiles = this.emotionMapping.expressions[emotion];
-        }
+        const mapped = this.emotionMapping?.expressions?.[emotion];
+        const cleared = Array.isArray(mapped) && mapped.length === 0;
+        let expressionFiles = mapped || [];
         
         // 兼容旧结构：按 emotion 前缀匹配
-        if (expressionFiles.length === 0 && this.fileReferences && Array.isArray(this.fileReferences.Expressions)) {
+        if (!cleared && expressionFiles.length === 0 && this.fileReferences && Array.isArray(this.fileReferences.Expressions)) {
             const candidates = this.fileReferences.Expressions.filter(e => (e.Name || '').startsWith(emotion));
             expressionFiles = candidates.map(e => e.File).filter(Boolean);
         }
 
         // 最终兜底：如果仍然没有匹配到，使用全部可用表情随机播放
-        if (expressionFiles.length === 0 && this.fileReferences && Array.isArray(this.fileReferences.Expressions) && this.fileReferences.Expressions.length > 0) {
+        if (!cleared && expressionFiles.length === 0 && this.fileReferences && Array.isArray(this.fileReferences.Expressions) && this.fileReferences.Expressions.length > 0) {
             expressionFiles = this.fileReferences.Expressions.map(e => e.File).filter(Boolean);
         }
 

@@ -1064,13 +1064,17 @@ test('cloud restore cannot be submitted again during host verification or server
     const item={character_name:'A',available_actions:['download']};
     const events=[];
     let pending=true, applying=false;
-    const ctx={hostFrame:{closest:()=>true,isRestorePending:()=>pending},state:{},pendingDetails:new Set(),
+    const ctx={hostFrame:{closest:()=>true,isRestorePending:(name,uid)=>{
+            assert.equal(name,'A');
+            assert.equal(uid,'fresh');
+            return pending;
+        }},state:{},pendingDetails:new Set(),
         inflightActions:new Set(),updateEmbeddedClose(){},isProviderAvailable:()=>true,translate:key=>key,
         showAlert:key=>events.push(key),showConfirm:()=>{events.push('confirm');return true;},
         buildConfirmMessage(){},isSteamAutoCloudBackend:()=>false,submitCloudSave:()=>events.push('write'),
         _handleDownloadSuccess(){},requestJson:async(url,opts)=>{
             assert.equal(opts.cache,'no-store');
-            return {item,download_in_progress:applying};
+            return {item,local_summary:{character_uid:'fresh'},download_in_progress:applying};
         }};
     vm.runInNewContext(src.slice(src.indexOf('async function fetchCharacterDetail('),src.indexOf('function buildConfirmMessage('))
         +src.slice(src.indexOf('async function performCharacterAction('),src.indexOf('function renderItem(')),ctx);
@@ -1161,6 +1165,7 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
     ctx.checkEmbeddedRestore({...signal, restoreId:'first'});
     assert.equal(timers.length, 1);
     assert.equal(ctx.isCloudsaveRestorePending('A B'),true);
+    assert.equal(ctx.isCloudsaveRestorePending('A B','uid-a'),true);
     assert.equal(ctx.isCloudsaveRestorePending('other'),false);
     for (let i=0; i<3; i++) {
         timers.shift()();
@@ -1197,7 +1202,15 @@ test('a matched same-name replacement or a different snapshot cannot end the ori
     vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')),ctx);
     ctx.checkEmbeddedRestore({character_name:'A',restoreId:'test',expectedUid:'original',expectedFingerprint:'old'});
     const tick=async()=>{timers.shift()();await new Promise(resolve=>setImmediate(resolve));};
+    assert.equal(ctx.isCloudsaveRestorePending('A', 'original'), true);
+    assert.equal(ctx.isCloudsaveRestorePending('A'), true);
+    assert.equal(ctx.isCloudsaveRestorePending('A', 'successor'), false);
+    ctx.checkEmbeddedRestore({character_name:'A',restoreId:'next',expectedUid:'successor',expectedFingerprint:'old'});
+    assert.equal(ctx.isCloudsaveRestorePending('A', 'successor'), true);
     await tick();
+    await tick();
+    assert.equal(ctx.isCloudsaveRestorePending('A', 'successor'), false);
+    assert.equal(ctx.isCloudsaveRestorePending('A', 'original'), true);
     assert.equal(timers.length,1);
     uid='original';
     fingerprint='different';
@@ -1220,6 +1233,7 @@ test('fingerprint change on the last restore check schedules only one final refr
     vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')),ctx);
     ctx.handleCloudsaveCharacterSync({type:'cloudsave_character_changed'});
     ctx.checkEmbeddedRestore({character_name:'A', restoreId:'test', previousFingerprint:'old'});
+    assert.equal(ctx.isCloudsaveRestorePending('A','known'), true);
     for (let i=0; i<8; i++) {
         timers.shift()();
         await new Promise(resolve=>setImmediate(resolve));

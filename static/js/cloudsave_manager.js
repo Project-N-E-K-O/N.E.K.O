@@ -1469,7 +1469,7 @@
 
             if (hostFrame && !hostFrame.closest('dialog[open]')) return;
             if (action === 'download' && (latestDetail?.download_in_progress ||
-                hostFrame?.isRestorePending?.(item.character_name))) {
+                hostFrame?.isRestorePending?.(item.character_name, latestDetail?.local_summary?.character_uid))) {
                 await showAlert(translate('cloudsave.dialog.operationInProgress',
                     'An operation for this character is already in progress. Please wait a moment.'));
                 return;
