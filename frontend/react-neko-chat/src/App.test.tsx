@@ -8047,7 +8047,48 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(layer.style.getPropertyValue('--compact-choice-surface-top')).toBe(`${shellTop - 90}px`);
   });
 
-  describe('moving the bar or resizing the window while the drawer is open', () => {
+  describe('moving the bar or resizing the window', () => {
+    it.each(['closed', 'up', 'down'])('anchors choices before the desktop DOM catches up with the drawer %s', async (direction) => {
+      const up = direction === 'up';
+      const shell = { left: 100, top: up ? window.innerHeight - 105 : 100, width: 430, height: 58 };
+      const drawer = { ...shell, top: shell.top + (up ? -140 : shell.height), height: 140 };
+      stubRectsByClass({
+        'compact-chat-surface-shell': shell,
+        'compact-chat-surface-frame': shell,
+        'compact-input-tool-drawer': drawer,
+      });
+      render(
+        <App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled
+          galgameOptions={[{ label: 'A', text: 'Option A' }]} />,
+      );
+      if (direction !== 'closed') {
+        fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+        expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', direction);
+      }
+      const layer = document.body.querySelector<HTMLElement>('.compact-chat-choice-anchor')!;
+      for (const dy of [30, -30]) {
+        const surface = { ...shell, top: shell.top + dy };
+        const layout = { surface, dragging: true };
+        vi.stubGlobal('__nekoDesktopCompactLayout', layout);
+        // 桌面布局已变，宿主排队的回调要到下一帧才把页面上的聊天条和工具栏一起挪过去。
+        window.requestAnimationFrame(() => {
+          shell.top = surface.top;
+          drawer.top += dy;
+          window.dispatchEvent(new CustomEvent('neko:compact-surface-layout-change', { detail: surface }));
+        });
+        fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
+        const expected = {
+          '--compact-choice-surface-top': `${surface.top - (up ? drawer.height : 0)}px`,
+          '--compact-choice-surface-height': `${surface.height + (direction === 'closed' ? 0 : drawer.height)}px`,
+        };
+        expect(layer).toHaveStyle(expected);
+        await act(async () => {
+          await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+        });
+        expect(layer).toHaveStyle(expected);
+      }
+    });
+
     it.each([
       ['up', 'desktop'], ['down', 'desktop'],
       ['up', 'web'], ['down', 'web'],

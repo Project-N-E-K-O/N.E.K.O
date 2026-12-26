@@ -120,25 +120,29 @@ export function useCompactChoicePlacement({
       const layerNode = compactChoiceLayerRef.current;
       if (!nextShellNode || !layerNode) return null;
 
-      const rect = getDesktopLayoutSurfaceRect(layout) ?? nextShellNode.getBoundingClientRect();
+      const shellRect = nextShellNode.getBoundingClientRect();
+      const desktopRect = getDesktopLayoutSurfaceRect(layout);
+      const rect = desktopRect ?? shellRect;
       let top = rect.top;
       let bottom = rect.top + rect.height;
+      // 桌面布局可能先于 DOM 更新。宿主按底边对齐，先把条内各部分的实测坐标移到同一底边。
+      const offsetY = desktopRect && shellRect.height > 0 ? bottom - shellRect.bottom : 0;
       const frameRect = compactFrameRef.current?.getBoundingClientRect();
       if (frameRect && frameRect.height > 0) {
-        top = Math.min(top, frameRect.top);
-        bottom = Math.max(bottom, frameRect.bottom);
+        top = Math.min(top, frameRect.top + offsetY);
+        bottom = Math.max(bottom, frameRect.bottom + offsetY);
       }
       const hangers = nextShellNode.querySelector<HTMLElement>('.compact-input-tool-drawer[data-compact-input-tool-drawer-open="true"]');
       const hangersRect = hangers?.getBoundingClientRect();
       const hangDown = hangers?.getAttribute('data-compact-input-tool-drawer-direction') === 'down';
       if (hangersRect && hangersRect.height > 0) {
-        if (hangDown) bottom = Math.max(bottom, hangersRect.bottom);
-        else top = Math.min(top, hangersRect.top);
+        if (hangDown) bottom = Math.max(bottom, hangersRect.bottom + offsetY);
+        else top = Math.min(top, hangersRect.top + offsetY);
       }
       const speechNode = compactSpeechRef.current;
       if (speechNode?.getAttribute('data-speech-position') === 'ticker') {
         const labelRect = speechNode.querySelector('.compact-chat-speech-label')?.getBoundingClientRect();
-        if (labelRect && labelRect.height > 0) top = Math.min(top, labelRect.top);
+        if (labelRect && labelRect.height > 0) top = Math.min(top, labelRect.top + offsetY);
       }
       layerNode.toggleAttribute('data-compact-choice-beside-buttons', hangDown);
       layerNode.style.setProperty('--compact-choice-surface-left', `${rect.left}px`);
