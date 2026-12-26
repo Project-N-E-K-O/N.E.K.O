@@ -161,6 +161,7 @@ const messages: AgencyMessages = {
       account_quota: '계정 한도를 다 썼어요',
       host_model_free: '무료 모델은 아직 쓸 수 없어요',
       host_model_interface: 'Anthropic API 모델만 쓸 수 있어요',
+      host_model_gemini: 'Gemini 자체 API는 쓸 수 없어요',
       host_model_chatgpt: '‘AI 서비스’가 ChatGPT 구독이라 쓸 수 없어요',
       host_model_none: '‘AI 서비스’에 설정한 모델이 없어요',
       host_model_unsupported: '‘AI 서비스’의 모델은 쓸 수 없어요',

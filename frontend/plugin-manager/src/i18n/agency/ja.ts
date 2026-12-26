@@ -161,6 +161,7 @@ const messages: AgencyMessages = {
       account_quota: 'アカウントの利用枠を使い切りました',
       host_model_free: '無料モデルは今のところ使えません',
       host_model_interface: 'Anthropic API のモデルにだけ対応しています',
+      host_model_gemini: 'Gemini 独自の API には対応していません',
       host_model_chatgpt: '「AIサービス」が ChatGPT サブスクリプションのため使えません',
       host_model_none: '「AIサービス」にモデルが未設定です',
       host_model_unsupported: '「AIサービス」のモデルは使えません',

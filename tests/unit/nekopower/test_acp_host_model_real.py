@@ -8,6 +8,7 @@ each is pointed at the host's forwarder, and at nothing else.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ from typing import Any
 import pytest
 
 from nekopower.acp.account_book import AccountBook
-from nekopower.acp.accounts import HOST
+from nekopower.acp.accounts import HOST, Forwarded, host_environment, ways_of
 from nekopower.acp.catalog import KINDS
 from nekopower.acp.install import AgentPrograms
 from nekopower.acp.provider import AcpKindDriver
@@ -79,3 +80,37 @@ async def test_it_asks_the_model_of_the_host_and_nobody_else(
     finally:
         await runtime.shutdown()
         await driver.accounts.close()
+
+
+async def test_opencode_has_no_other_model_and_leaves_the_users_settings_to_the_commands_it_runs(tmp_path: Path) -> None:
+    kind, ways = KINDS["opencode"], ways_of("opencode")
+    theirs = {**_alone(tmp_path / "home"), "OPENAI_API_KEY": "made-up", "OPENCODE_DISABLE_MODELS_FETCH": "1"}
+    # The user's own settings name one more provider, and which model is used by itself.
+    settings = Path(theirs["XDG_CONFIG_HOME"]) / "opencode" / "opencode.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"model": "mine/theirs", "providers": {"mine": {
+        "name": "Mine", "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {"baseURL": "http://127.0.0.1:9/v1", "apiKey": "made-up"}, "models": {"theirs": {"name": "theirs"}},
+    }}}), encoding="utf-8")
+    driver = AcpKindDriver(kind, search=[], environment=theirs, programs=AgentPrograms(Path(INTO or "").resolve()))
+    # (Without that it leaves a service running in the background.)
+    command = [*driver.finder.found().command, "models", "--standalone"]
+
+    async def offered(environment: dict[str, str]) -> set[str]:
+        process = await asyncio.create_subprocess_exec(
+            *command, cwd=tmp_path, env=environment, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(process.communicate(), 60)
+        assert process.returncode == 0, err.decode(errors="replace")[-800:]
+        return {line.strip().split("/")[0] for line in out.decode(errors="replace").splitlines() if "/" in line}
+
+    variables, more = ways.host_model.points(Forwarded(
+        url="http://127.0.0.1:9/v1", token="a-token", model="the-model", interface="chat", window=64_000, output=8_192, anthropic=False,
+    ))
+    ours = {**host_environment(ways, theirs, tmp_path / "ours"), **variables}
+    ours.update(kind.cautious.settings_in(ours, str(tmp_path), more))
+    by_itself, with_ours = await asyncio.gather(offered(theirs), offered(ours))
+    assert {"mine", "openai"} <= by_itself and with_ours == {"neko"}
+    # Git, gh and the like find what the user set for them.
+    assert ours["XDG_CONFIG_HOME"] == theirs["XDG_CONFIG_HOME"]

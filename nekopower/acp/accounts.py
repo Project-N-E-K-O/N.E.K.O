@@ -252,8 +252,9 @@ _WAYS: dict[str, AccountWays] = {
         overrides=("OPENCODE_DB",),
         host_model=HostModelWay(
             interfaces=("chat", "messages"), points=_opencode_forwarded,
-            # Its settings as well: the user's may name other providers, with keys in them.
-            home={"XDG_CONFIG_HOME": "config", "XDG_CACHE_HOME": "cache"}, overrides=("OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"),
+            # Its settings as well: the user's may name other providers, with keys in them. By its own variable, and not
+            # XDG_CONFIG_HOME: the commands it runs have that too, and git and gh would not find the user's settings.
+            home={"OPENCODE_CONFIG_DIR": "config"}, overrides=("OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"),
         ),
     ),
     "qwen-code": AccountWays(
@@ -415,8 +416,10 @@ def host_model_refusal(way: HostModelWay | None, model: Mapping[str, Any] | None
     if free:
         # The owner, 2026-12-26: not for now.
         return "host_model_free"
-    if interface_of(model.get("provider_type"), model.get("api_protocol"), model.get("base_url")) not in way.interfaces:
-        return "host_model_interface"
+    interface = interface_of(model.get("provider_type"), model.get("api_protocol"), model.get("base_url"))
+    if interface not in way.interfaces:
+        # (One that speaks chat completions as well has another way out than a model of Anthropic's interface.)
+        return "host_model_gemini" if interface is None and "chat" in way.interfaces else "host_model_interface"
     return None
 
 

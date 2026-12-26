@@ -169,6 +169,7 @@ const messages = {
       account_quota: 'Its account has no quota left',
       host_model_free: 'The free model can’t be used here for now',
       host_model_interface: 'It only works with models on the Anthropic API',
+      host_model_gemini: 'It can’t use Gemini’s own API',
       host_model_chatgpt: 'AI Service uses a ChatGPT subscription, which it can’t share',
       host_model_none: 'No model is set up in AI Service yet',
       host_model_unsupported: 'It can’t use the model from AI Service',

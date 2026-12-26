@@ -163,6 +163,7 @@ const messages: AgencyMessages = {
       account_quota: 'Лимит его аккаунта исчерпан',
       host_model_free: 'Бесплатная модель ему пока недоступна',
       host_model_interface: 'Работает только с моделями через Anthropic API',
+      host_model_gemini: 'Не работает с собственным API Gemini',
       host_model_chatgpt: 'В «ИИ-сервисе» подписка ChatGPT — ему она недоступна',
       host_model_none: 'В «ИИ-сервисе» ещё нет модели',
       host_model_unsupported: 'Модель из «ИИ-сервиса» ему недоступна',

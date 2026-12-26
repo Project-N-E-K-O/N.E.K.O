@@ -159,15 +159,16 @@ class FamiliarAccounts:
         """Return the account that is used where none is named: the one used last, where it can be used.
 
         The user's own sign-in in place of the host's model where that
-        cannot be used just now; and that model in place of a sign-in nobody
-        made, where no other account is there to work with.
+        cannot be used just now; and that model where no account of the
+        runtime's can be worked with before somebody signs in, whichever
+        was used last.
         """
         book = self.of(runtime)
         used, host = await book.default(runtime), await self.host_model(runtime)
         usable = host is not None and host["code"] is None
         if used == HOST_ACCOUNT:
             return used if usable else OWN
-        if usable and used == OWN and (await book.summary(runtime) or {}).get("signed_in") == "no":
+        if usable and (await book.summary(runtime) or {}).get("signed_in") == "no":
             return HOST_ACCOUNT
         return used
 

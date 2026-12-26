@@ -9,6 +9,7 @@ given, and a made up model service on the loopback.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import http.server
 import json
 import os
@@ -24,6 +25,7 @@ import pytest
 from nekopower.acp.account_book import AccountBook
 from nekopower.acp.accounts import HOST, OWN, AccountWays, Forwarded, HostModelWay
 from nekopower.acp.catalog import Detect, Found, Kind
+from nekopower.acp.connection import AcpError
 from nekopower.acp.driver import AcpLaunch, AcpRuntime
 from nekopower.runtime.host import HostCallbacks
 from nekopower.runtime.protocol import ModelConfig
@@ -208,6 +210,8 @@ async def test_what_it_asks_goes_to_the_users_model_with_their_key_and_is_counte
     assert (used["input"], used["cache_read"], used["output"], used["model"]) == (10, 90, 7, "the-model")
     # How long the conversation is the program says itself: a request may be for something beside it.
     assert used["context_tokens"] == 0
+    # For the same reason nothing is learned from it of how long the model's cache lasts.
+    assert used["prefix_changed"] is True
 
 
 async def test_one_that_speaks_messages_is_sent_on_as_it_came(tmp_path: Path, desk, service: Service) -> None:
@@ -317,6 +321,49 @@ async def test_at_the_limit_the_turn_is_stopped_the_user_asked_and_allowed_it_go
     # Told to go on, in a turn of its own: nothing has to be said again.
     prompts = driver.record("session/prompt")
     assert len(prompts) == 2 and (await driver.run("!ask"))["text"] == "written"
+
+
+@pytest.mark.parametrize("over", ["shut down", "closed", "killed"])
+async def test_a_session_ends_though_the_user_has_not_answered_whether_it_may_use_more(tmp_path: Path, desk, over: str) -> None:
+    asked, given_up = asyncio.Event(), asyncio.Event()
+
+    async def budget(_session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not payload.get("ask"):
+            return {"ask": True}
+        asked.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            given_up.set()
+        raise AssertionError("nobody answers")
+
+    driver = desk(HostCallbacks(budget=budget))
+    await driver.started(driver.spec(tmp_path))
+    await driver.runtime.prompt("s1", "!ask")
+    await asyncio.wait_for(asked.wait(), 20)
+    process = driver.runtime._sessions["s1"].process
+    began = time.monotonic()
+    if over == "shut down":
+        await asyncio.wait_for(driver.runtime.shutdown(), 20)
+    elif over == "closed":
+        await asyncio.wait_for(driver.runtime.close("s1"), 20)
+    else:
+        await asyncio.to_thread(process.connection.kill)
+        await driver.events.wait_for(lambda event: event["type"] == "ended" and event["reason"] == "error")
+    await asyncio.wait_for(given_up.wait(), 5)
+    # Without waiting for as long as a close may take.
+    assert time.monotonic() - began < driver.runtime._timeouts().close
+
+
+@pytest.mark.parametrize("offline", [True, False])
+async def test_a_model_that_refuses_is_not_told_as_a_sign_in_that_is_missing(tmp_path: Path, desk, offline: bool) -> None:
+    driver = desk(kind=dataclasses.replace(KIND, asks_sign_in_offline=offline))
+    await driver.started(driver.spec(tmp_path))
+    ended = await driver.run('!error {"code": -32000, "message": "Authentication required"}')
+    assert "AI Service" in ended["error"] and "Authentication required" in ended["error"] and "sign" not in ended["error"]
+    # Nor where it refuses to begin. Of an account of its own it is the sign-in.
+    error = AcpError(-32000, "Authentication required")
+    assert "AI Service" in driver.runtime._refusal(error, HOST) and "not signed in" in driver.runtime._refusal(error, OWN)
 
 
 async def test_refused_it_hands_over_in_one_more_turn_and_then_no_more(tmp_path: Path, desk, service: Service) -> None:

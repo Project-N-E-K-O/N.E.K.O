@@ -213,7 +213,7 @@ class UsageBoard:
 
     async def meter(self, session_id: str) -> dict[str, Any] | None:
         """Return ``{"kind", "reports", "context", "speed", "allowance", "helpers"}`` of a session; None for an unknown one."""
-        from nekopower.runtime_drivers import RUNTIME_BUILTIN, recorded_capabilities, spending_of
+        from nekopower.runtime_drivers import HOST_ACCOUNT, RUNTIME_BUILTIN, recorded_capabilities, spending_of
 
         found = await self._ledger.usage_in_hand(session_id)
         if found is None:
@@ -234,8 +234,10 @@ class UsageBoard:
             told["context"] = rows["context"]
             told["allowance"] = {"commission": None, "own": own, "daily": None} if own is not None else None
         else:
-            # (One that uses the host's model says itself how full its context is; the host counts the rest.)
-            told["context"] = rows["context"] or await self._context(session, latest, can, rows["last"])
+            # One that uses the host's model in the program of another maker is told by that how full its context is, and
+            # the host counts the rest. Of any other, what such a program said was before it came to where it is now.
+            said = rows["context"] if session.account == HOST_ACCOUNT else None
+            told["context"] = said or await self._context(session, latest, can, rows["last"])
             told["speed"] = rows["speed"]
             told["allowance"] = await self._allowance(session, held or latest, standing, own)
         return told

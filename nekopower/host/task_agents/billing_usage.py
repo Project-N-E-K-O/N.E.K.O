@@ -1789,7 +1789,7 @@ class BillingUsageMixin:
         # Nothing of the run is under way here: where what another task agent
         # changed is being merged into the directory this one writes in, it
         # waits until that is through (``tree_work.py``).
-        if not quota_only and not forwarded:
+        if not quota_only and (not forwarded or asking):
             await self._pause_for_landing(session_id)
         limit = 0 if quota_only else await self._usage_limit()
         commission_id = self._held_by.get(session_id)

@@ -105,6 +105,7 @@ HOST_MODEL_REFUSALS: Mapping[str, str] = {
     "host_model_none": "no model is set up with the host",
     "host_model_chatgpt": "the model set up with the host is reached through a ChatGPT subscription, which it is not given",
     "host_model_free": "it cannot use the free model of the host for now",
+    "host_model_gemini": "it cannot speak Gemini's own interface, which the model set up with the host is reached through",
     "host_model_interface": "it cannot speak the interface the model set up with the host is reached through",
 }
 ACCOUNT_REFUSALS: frozenset[str] = frozenset(

@@ -393,6 +393,9 @@ class AcpSession:
     clock: asyncio.Task[None] | None = None
     # Done once the user answered whether the commission may go on; while it is not, nothing is decided.
     limit_asked: asyncio.Future[None] | None = None
+    # That, where it was begun for a request that was turned away (``_may_ask``). It waits for the user, so nothing
+    # may wait for it: it ends with the session (``_stop_asking``).
+    asking: asyncio.Task[bool] | None = None
     # The user allowed no more: the session has the turn it hands over in, and no other.
     winding_up: bool = False
     # The turn under way was stopped by the driver, to go on in the next (once the user answered, or to hand over in).
@@ -733,23 +736,26 @@ class AcpRuntime:
         reply = reply if isinstance(reply, Mapping) else {}
         notice = reply.get("notice")
         if reply.get("stop") is True:
-            over = self.abort(session.id)
+            stopping = asyncio.ensure_future(self.abort(session.id))
+            self._closing_quietly.add(stopping)
+            stopping.add_done_callback(self._closing_quietly.discard)
         elif reply.get("ask") is True:
-            over = self._limit_reached(session, "tokens")
+            session.asking = asyncio.ensure_future(self._limit_reached(session, "tokens"))
         elif isinstance(notice, str) and notice and not session.winding_up:
             # Begun in a turn before, or in a process that is gone: it is told so in a turn of its own.
-            over = None
             self._wind_up(session, notice)
         else:
             return None
         session.turned_away = True
-        if over is not None:
-            task = asyncio.ensure_future(over)
-            self._closing_quietly.add(task)
-            task.add_done_callback(self._closing_quietly.discard)
-            # Begun before the program has its answer: the turn that ends with it is one that was stopped.
-            await asyncio.sleep(0)
+        # What was begun is, before the program has its answer: the turn that ends with it is one that was stopped.
+        await asyncio.sleep(0)
         return Refused("this work has used as much as it may; the user is being asked", "usage_limit")
+
+    @staticmethod
+    def _stop_asking(session: AcpSession) -> None:
+        """A session is over: the user is asked no more whether it may use more."""
+        if session.asking is not None and session.asking is not asyncio.current_task():
+            session.asking.cancel()
 
     def _on_forwarded(self, session: AcpSession, metadata: dict[str, Any], took: Any) -> None:
         """Tell what one model request of a session used, as its endpoint said. How full its context is, the program says itself."""
@@ -762,6 +768,9 @@ class AcpRuntime:
             session_id=session.id, input=usage.input, output=usage.output, cache_read=usage.cache_read,
             cache_write=usage.cache_write, reasoning=usage.reasoning, total_tokens=usage.total_tokens,
             duration_ms=took.duration_ms, first_output_ms=took.first_output_ms, model=session.spec.model.model,
+            # Not known to go on from the request before: its helpers ask as well, each with a conversation of its own.
+            # So nothing is learned from it of how long the model's cache lasts.
+            prefix_changed=True,
         ))
 
     async def _all_counted(self, session: AcpSession) -> None:
@@ -824,8 +833,11 @@ class AcpRuntime:
         and says what went wrong just before, as the last paragraph of a
         message without a number. That goes with it then.
         """
-        if error.code == _AUTH_REQUIRED and self._kind is not None and self._kind.asks_sign_in_offline:
-            return self._refusal(error)
+        account = session.spec.account
+        if error.code == _AUTH_REQUIRED and self._kind is not None and (
+            self._kind.asks_sign_in_offline or account == _HOST_ACCOUNT
+        ):
+            return self._refusal(error, account)
         said = ""
         if (
             error.code == _INTERNAL_ERROR and error.detail.strip(" .").casefold() == "internal error"
@@ -2159,6 +2171,7 @@ class AcpRuntime:
             session.clock = None
         for task in list(session.asks):
             task.cancel()
+        self._stop_asking(session)
 
     def _abandon(self, session: AcpSession) -> None:
         """Give up a session whose creation failed part way: the agent is told if it knows of it."""
@@ -2274,7 +2287,7 @@ class AcpRuntime:
         except AcpError as exc:
             self._abandon(session)
             code, params = await self._over_account(session, exc)
-            self._reject(session_id, "start", self._refusal(exc), code=code, params=params)
+            self._reject(session_id, "start", self._refusal(exc, session.spec.account), code=code, params=params)
         except Exception as exc:  # noqa: BLE001 - reported to the host, never raised
             logger.exception("could not start %s session %s", self._name, session_id)
             self._abandon(session)
@@ -2295,8 +2308,14 @@ class AcpRuntime:
             session.opener = None
             session.opening.set_result(None)
 
-    def _refusal(self, error: AcpError) -> str:
+    def _refusal(self, error: AcpError, account: str | None = None) -> str:
         """What a start the agent refused is reported with."""
+        if error.code == _AUTH_REQUIRED and account == _HOST_ACCOUNT:
+            # What it says of a model that answers 401, 403 or 429. Nobody signs in to it for that one.
+            return (
+                f"{self._name} got no answer from the model set in AI Service: see to its settings there, or try again later"
+                f" ({error.detail})"
+            )
         if error.code == _AUTH_REQUIRED and self._kind is not None:
             # Signing in is done in the agent's own program, never by the host.
             if self._kind.asks_sign_in_offline:
@@ -3053,6 +3072,7 @@ class AcpRuntime:
             self._wake(session)
             for task in list(session.asks):
                 task.cancel()
+            self._stop_asking(session)
             process = session.process
             if process is not None and process.connection.alive and session.agent_id:
                 if self._can_close(process):
@@ -3086,7 +3106,11 @@ class AcpRuntime:
             logger.exception("closing %s session %s failed", self._name, session.id)
         finally:
             try:
+                counting = asyncio.get_running_loop().time()
                 await self._all_counted(session)
+                if until is not None:
+                    # The time for noting is for that alone.
+                    until += asyncio.get_running_loop().time() - counting
                 await self._keep_owed(session, until=until)
             finally:
                 self._forget(session, let_go=let_go)

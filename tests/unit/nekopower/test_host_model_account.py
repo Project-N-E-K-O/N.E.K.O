@@ -8,6 +8,7 @@ themselves are in ``test_acp_host_model.py``.
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,8 +18,11 @@ import pytest
 
 from config import nekopower_settings
 from nekopower import runtime_drivers
-from nekopower.acp.accounts import HOST, AccountWays, HostModelWay, KeyField, interface_of, ways_of
+from nekopower.acp.accounts import (
+    HOST, AccountWays, HostModelWay, KeyField, host_environment, host_model_refusal, interface_of, ways_of,
+)
 from nekopower.acp.catalog import KINDS, Detect, Kind
+from nekopower.host.ledger.schema import SESSION_ROWS_PREFIX
 from nekopower.host.task_agents.types import _USAGE_REASON
 from nekopower.host.usage_board import UsageBoard
 from nekopower.runtime_drivers import RUNTIME_BUILTIN, RUNTIME_DSH, spending_of
@@ -95,7 +99,7 @@ async def test_a_familiar_works_with_the_users_model_and_what_it_used_is_counted
     ({"model": "free", "api_key": "free-access", "base_url": "https://free.test/v1"}, "host_model_free"),
     ({"model": "x", "api_key": KEY, "base_url": "https://a.test", "provider_type": "anthropic"}, "host_model_interface"),
     ({"model": "x", "api_key": KEY, "base_url": "https://a.test", "provider_type": "chatgpt"}, "host_model_chatgpt"),
-    ({"model": "x", "api_key": KEY, "base_url": "https://google.test/v1beta", "api_protocol": "gemini"}, "host_model_interface"),
+    ({"model": "x", "api_key": KEY, "base_url": "https://google.test/v1beta", "api_protocol": "gemini"}, "host_model_gemini"),
     (None, "host_model_none"),
 ])
 async def test_a_model_it_cannot_use_is_shown_with_why_and_not_the_one_a_new_one_gets(at, service: Service, model, code) -> None:  # noqa: F811
@@ -126,6 +130,14 @@ async def test_where_nobody_is_signed_in_the_users_model_is_what_a_new_one_gets(
     await at.driver.accounts.note_used("fake", "own")
     await at.driver.accounts.note_not_signed_in("fake", "own")
     assert await accounts.default("fake") == HOST
+    # Nor in to the one registered with us, though that was used last.
+    work = (await at.driver.accounts.add_key("fake", {"key": "a key"}, name="work")).id
+    await at.driver.accounts.note_used("fake", work)
+    assert await accounts.default("fake") == work
+    await at.driver.accounts.note_not_signed_in("fake", work)
+    assert await accounts.default("fake") == HOST
+    await at.driver.accounts.note_used("fake", "own")
+    await at.driver.accounts.note_not_signed_in("fake", "own")
     at.model = {"model": "free", "api_key": "free-access", "base_url": "https://free.test/v1"}
     assert await accounts.default("fake") == "own" and (await accounts.summary("fake"))["signed_in"] == "no"
 
@@ -149,6 +161,14 @@ async def test_before_a_request_is_sent_on_the_host_says_that_the_user_is_to_be_
     monkeypatch.setattr(nekopower_settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 100)
     assert await agents._cb_budget(session_id, {"forwarded": True}) == {"ask": True} and asked == []
     # Now they are, no request waiting for it, and allow no more: it is told to hand over, in so many requests.
+    # Not before what is being merged into the directory it works in is through; no request waits for that.
+    landing: list[str] = []
+
+    async def pause(session: str) -> None:
+        landing.append(session)
+
+    monkeypatch.setattr(agents, "_pause_for_landing", pause)
+
     async def refuses(*args: Any, **more: Any) -> Any:
         asked.append(more.get("detail"))
         return SimpleNamespace(allow=False)
@@ -156,6 +176,7 @@ async def test_before_a_request_is_sent_on_the_host_says_that_the_user_is_to_be_
     monkeypatch.setattr(host.permissions, "ask_each_time", refuses)
     left = nekopower_settings.TASK_AGENT_USAGE_WIND_UP_REQUESTS
     assert f"{left}" in (await agents._cb_budget(session_id, {"forwarded": True, "ask": True}))["notice"] and len(asked) == 1
+    assert landing == [session_id]
     # A session of it that was not told (the host has started again) is, before it makes any.
     assert f"{left}" in (await agents._cb_budget(session_id, {"forwarded": True, "told": False}))["notice"]
     # It has all of those, and not one more.
@@ -163,6 +184,26 @@ async def test_before_a_request_is_sent_on_the_host_says_that_the_user_is_to_be_
     assert answers == [None] * left + [{"stop": True}]
     # And it is said that it used what it may, not that it took too long.
     assert (await wait_status(host, commission_id, "blocked")).status_reason == _USAGE_REASON
+    assert landing == [session_id]
+
+
+async def test_the_host_shuts_down_while_the_user_is_asked_whether_it_may_use_more(at, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 100)
+    session_id = await at.familiar("Shop site", HOST)
+    at.driver.environment["FAKE_ACP_STEPS"] = json.dumps(["ask", "ask", REPORT])
+    await wait_status(at.host, await at.host.commission_in_session(session_id, "tidy up"), "waiting_user", timeout=30)
+    await asyncio.wait_for(at.host.shutdown(), 15)
+
+
+async def test_what_another_program_said_of_the_context_is_not_told_of_one_that_works_in_the_built_in_runtime(at) -> None:
+    session_id = await at.familiar("Shop site", HOST)
+    await at.worked(session_id)
+    ledger, board = at.host.ledger, UsageBoard(at.host)
+    await ledger.append_event(f"{SESSION_ROWS_PREFIX}{session_id}", "context", {"used": 150_000, "window": 200_000})
+    assert (await board.meter(session_id))["context"]["used"] == 150_000
+    # Gone over to the built-in one since.
+    await ledger.update_session(session_id, runtime=RUNTIME_BUILTIN, account="")
+    assert ((await board.meter(session_id))["context"] or {}).get("used") != 150_000
 
 
 # -- who pays, and what is told of it: one place decides ---------------------------------
@@ -182,6 +223,19 @@ def test_who_pays_and_what_is_told_goes_by_the_kind_and_the_account() -> None:
             assert spending == ("forwarded", "full")
         else:
             assert spending[0] == "own" and spending[1] in ("context", "none"), name
+
+
+def test_what_opencode_runs_finds_the_users_settings_of_other_programs(tmp_path: Path) -> None:
+    had = {"XDG_CONFIG_HOME": "theirs", "XDG_CACHE_HOME": "theirs", "OPENCODE_CONFIG_DIR": "theirs", "OPENAI_API_KEY": "theirs"}
+    given = host_environment(ways_of("opencode"), had, tmp_path)
+    assert {name: given[name] for name in had} == {**had, "OPENCODE_CONFIG_DIR": str(tmp_path / "config")}
+
+
+def test_a_model_in_geminis_own_interface_is_refused_with_the_way_out_each_kind_has() -> None:
+    model = {"model": "x", "api_key": KEY, "base_url": "https://google.test/v1beta", "api_protocol": "gemini"}
+    assert {name: host_model_refusal(ways_of(name).host_model, model, free=False) for name in ("opencode", "claude-code")} == {
+        "opencode": "host_model_gemini", "claude-code": "host_model_interface",
+    }
 
 
 @pytest.mark.parametrize(("dialect", "url", "interface"), [

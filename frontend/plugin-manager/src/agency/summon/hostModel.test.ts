@@ -36,7 +36,7 @@ beforeEach(() => { i18n.global.locale.value = 'zh-CN' })
 afterEach(() => { unmount?.(); unmount = null })
 
 const WHY: [string, string][] = [
-  ['host_model_free', '免费模型暂时给不了它'], ['host_model_interface', '只能用 Anthropic 接口'], ['host_model_chatgpt', 'ChatGPT'], ['host_model_none', '还没配模型'], ['host_model_unsupported', '用不了'],
+  ['host_model_free', '免费模型暂时给不了它'], ['host_model_interface', '只能用 Anthropic 接口'], ['host_model_gemini', 'Gemini 自己的接口'], ['host_model_chatgpt', 'ChatGPT'], ['host_model_none', '还没配模型'], ['host_model_unsupported', '用不了'],
 ]
 
 describe('the model the user set up with us, as one of the ways a kind can work', () => {
