@@ -282,8 +282,15 @@ function captureMmdLightingSnapshot() {
 function captureSettingsSnapshot() {
     const modelSelect = document.getElementById('model-select');
     const vrmModelSelect = document.getElementById('vrm-model-select');
+    const modelType = typeof currentModelType !== 'undefined' ? currentModelType : window._modelManagerCurrentAvatarType || '';
+    const png = modelType === 'pngtuber' && window.pngtuberManager?.config;
     return {
-        modelType: typeof currentModelType !== 'undefined' ? currentModelType : '',
+        modelType,
+        // Freeze the persisted values, not the mutable config or the centered preview.
+        pngPlacement: png ? JSON.stringify([
+            png.scale, png.offset_x, png.offset_y, png.mobile_scale, png.mobile_offset_x,
+            png.mobile_offset_y, png.position_anchor, png.mirror
+        ]) : '',
         live2d: modelSelect ? modelSelect.value : '',
         live3d: vrmModelSelect ? vrmModelSelect.value : '',
         ...captureVrmLightingSnapshot(),
@@ -533,6 +540,7 @@ function openCardMakerFromModelManager(characterName, options = {}) {
         source: 'model_manager'
     });
     if (options.expectedCharacterUid) params.set('expected_character_uid', options.expectedCharacterUid);
+    else if (options.expectedCharacterUid === null) params.set('expect_missing_character_uid', '1');
     if (options.fallbackDefaultOnClose) {
         params.set('fallback_default_on_close', '1');
     }

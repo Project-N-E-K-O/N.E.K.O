@@ -1740,6 +1740,7 @@ async def put_card_face(
     name: str,
     image: UploadFile = File(...),
     expected_character_uid: Annotated[str | None, Form()] = None,
+    expect_missing_character_uid: Annotated[bool, Form()] = False,
 ):
     """Save the character's custom card-face image."""
     _config_manager = get_config_manager()
@@ -1793,7 +1794,11 @@ async def put_card_face(
         target = characters.get('猫娘', {}).get(name)
         if target is None:
             return JSONResponse({'success': False, 'error': '猫娘不存在'}, status_code=404)
-        if expected_character_uid is not None and expected_character_uid != get_character_uid(target):
+        # Multipart has no JSON null. Preserve the explicit legacy-card precondition.
+        owner_uid = get_character_uid(target)
+        if (expect_missing_character_uid and owner_uid is not None) or (
+            expected_character_uid is not None and expected_character_uid != owner_uid
+        ):
             return JSONResponse({'success': False, 'error': '角色已变更，请刷新后重试'}, status_code=409)
         return await _store_card_face(_config_manager, name, png_bytes)
 

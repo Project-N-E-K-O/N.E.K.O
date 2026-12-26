@@ -6845,6 +6845,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     let savingInProgress = false;
     let pendingModelReload = null;
 
+    async function restoreWardrobeSource(cleanup) {
+        // A legacy source requires a fresh owner read. Serialize it with saves and switches.
+        savingInProgress = true;
+        try {
+            return await cleanup.restoreSource();
+        } finally {
+            savingInProgress = false;
+        }
+    }
+
     function modelSaveBlocked() {
         return savingInProgress || characterLoading || (currentModelType === 'live3d' && Boolean(vrmSelectionLoad))
             || isVrmUploadPreview();
@@ -6890,7 +6900,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             && linkedSaveReceipt.type === currentModelType && linkedSaveReceipt.selection === userModelSelectionGeneration
             ? linkedSaveReceipt : null;
         // Finish an interrupted rollback even if the linked card has vanished.
-        if (linkedTarget && linkedSaveReceipt?.cleanup?.restoreSource && !linkedSaveReceipt.cleanup.restoreSource()) {
+        if (linkedTarget && linkedSaveReceipt?.cleanup?.restoreSource && !await restoreWardrobeSource(linkedSaveReceipt.cleanup)) {
             const warning = t('wardrobe.sourceRollbackPending', '原分组未能恢复。请检查存储空间和分组冲突，在关闭窗口前重试保存。');
             showStatus(warning, 0, 'warning');
             showModelManagerToast(warning, 6500, 'warning');
@@ -9285,7 +9295,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         t('dialogs.confirmLeave', '确认离开'), { danger: true });
     window.previewWardrobeCharacter = async function (name, keepPreview = false, uid = null) {
         if (savingInProgress || characterLoading) return false;
-        const recoveryPending = linkedSaveReceipt?.cleanup?.restoreSource && !linkedSaveReceipt.cleanup.restoreSource();
+        const recoveryPending = linkedSaveReceipt?.cleanup?.restoreSource && !await restoreWardrobeSource(linkedSaveReceipt.cleanup);
         if (recoveryPending && !await showConfirm(
             t('wardrobe.sourceRollbackPending', '原分组未能恢复。请检查存储空间和分组冲突，在关闭窗口前重试保存。') + '\n' + t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
             t('dialogs.confirmLeave', '确认离开'), { danger:true })) return false;

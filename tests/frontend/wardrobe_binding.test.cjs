@@ -518,6 +518,28 @@ test('a superseded VRM job does not block the active selection', () => {
     assert.equal(ctx.window.wardrobeSaving(), false);
 });
 
+test('card maker and default face uploads preserve missing, known and unrestricted identity conditions',()=>{
+    const face=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/card-face.js'),'utf8');
+    const maker=fs.readFileSync(path.join(__dirname,'../../static/js/card_maker.js'),'utf8');
+    const ctx={window:{open:url=>new URL(url,'https://local').searchParams}, URLSearchParams};
+    vm.runInNewContext(bridge.slice(bridge.indexOf('const MODEL_MANAGER_CARD_MAKER_WINDOW_NAME'),
+        bridge.indexOf('function notifyCardFaceUpdatedFromModelManager(')),ctx);
+    const start=face.indexOf('if (state.expectedCharacterUid)');
+    const upload=face.slice(start,face.indexOf('const controller =',start));
+    const field=maker.indexOf("const expectedUid = _urlParams.get('expected_character_uid')");
+    const viaMaker=maker.slice(field,maker.indexOf('const response =',field));
+    for (const [uid,expected] of [[undefined,{}],[null,{expect_missing_character_uid:'1'}],
+        ['uid-b',{expected_character_uid:'uid-b'}]]) {
+        const state={expectedCharacterUid:uid};
+        const params=ctx.openCardMakerFromModelManager('B',state);
+        for (const [code,name] of [[upload,'B'],[viaMaker,'B'],[viaMaker,'C']]) {
+            const formData=new URLSearchParams();
+            vm.runInNewContext(code,{formData,state,_urlParams:params,currentCharaName:name,fallbackPageName:'B'});
+            assert.deepEqual(Object.fromEntries(formData),name==='B'?expected:{});
+        }
+    }
+});
+
 test('a VRM upload taking over during the card-face prompt cancels the capture', async () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/card-face.js'), 'utf8');
     let current = true, prompted = false, captured = false;
@@ -923,7 +945,7 @@ for (const replaced of [false,true]) {
     });
 }
 
-async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2d', uid = 'uid-b', useUidKeys = false) {
+async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2d', uid = 'uid-b', useUidKeys = false, sourceUid = 'uid-a') {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const group = {name:'skin',keys:['skin','alternate']};
     const prior = serverOnly ? (extra.length ? JSON.stringify(extra) : null) : JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
@@ -947,7 +969,7 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
         + src.slice(src.indexOf('function mergeKeys('),src.indexOf('function translateIntent('))
         + src.slice(src.indexOf('window.commitWardrobeTransfer ='),src.indexOf('function showBinding(')), ctx);
     if (useUidKeys) {
-        ctx.roster={A:{character_uid:'uid-a'},B:{character_uid:uid}};
+        ctx.roster={A:{character_uid:sourceUid},B:{character_uid:uid}};
         vm.runInNewContext(src.slice(src.indexOf('const cardUid ='),src.indexOf('let groupSnapshot = null;'))
             + 'Object.assign(this,{cardUid,groupKey});'
             + src.slice(src.indexOf('function readGroups('),src.indexOf('function loadGroups(')),ctx);
@@ -963,6 +985,43 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
     assert.equal(ctx.ownedGroup().card,'B');
     return { ctx, data, prior, group };
 }
+
+test('legacy recovery checks the current source owner again before each write', async()=>{
+    const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true,null);
+    const a=ctx.groupKey('A'),before=data.get(a),result={};
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+    assert.equal(result.finishSource(),true);
+    let cards={A:{_reserved:{character_uid:'new-a'}}};
+    ctx.RequestHelper.fetchJson=async()=>({'猫娘':cards});
+    assert.equal(await result.verifyCleanup(),false);
+    assert.equal(data.get(a),'[]');
+    for (cards of [{A2:{}},null,{A:{character_uid:'replacement'}}]) {
+        assert.equal(await result.restoreSource(),false);
+        assert.equal(data.get(a),'[]');
+    }
+    cards={A:{}};
+    assert.equal(await result.restoreSource(),true);
+    assert.equal(data.get(a),before);
+});
+
+test('placement snapshots follow the active PNG model, including mobile placement',()=>{
+    const config={};
+    const window={pngtuberManager:{config},_modelManagerCurrentAvatarType:'pngtuber'};
+    const ctx={window,document:{getElementById:()=>null}};
+    vm.runInNewContext(bridge.slice(bridge.indexOf('function _getSelectedIdleAnimationsGlobal('),
+        bridge.indexOf('function modelSelectionChanged(')),ctx);
+    const original=ctx.captureSettingsSnapshot();
+    for (const key of ['scale','offset_x','offset_y','mobile_scale','mobile_offset_x','mobile_offset_y','mirror','position_anchor']) {
+        config[key]=key==='mirror'?true:key==='position_anchor'?'center':2;
+        assert.equal(snapshotsEqual(original,ctx.captureSettingsSnapshot()),false,key);
+        delete config[key];
+        assert.equal(snapshotsEqual(original,ctx.captureSettingsSnapshot()),true);
+    }
+    window._modelManagerCurrentAvatarType='live2d';
+    const live=ctx.captureSettingsSnapshot();
+    config.scale=2;
+    assert.equal(snapshotsEqual(live,ctx.captureSettingsSnapshot()),true);
+});
 
 // Simulate the controller's successful preview and final verification in
 // tests concerned with synchronous storage races during the two writes.
@@ -1145,7 +1204,8 @@ for (const mode of ['deleted','replaced','renamed','unavailable','lost-skins','q
             mode==='quota'?'wardrobe.sourceRollbackPending':'wardrobe.sourceCleanupPending');
         assert.equal(data.get(a),mode==='renamed'||mode==='quota'?'[]':before);
         if (mode==='quota') {
-            const start=section('// Finish an interrupted rollback', 'const retry = currentReceipt();');
+            const start=section('async function restoreWardrobeSource(', 'function modelSaveBlocked(')
+                + section('// Finish an interrupted rollback', 'const retry = currentReceipt();');
             const retry=()=>vm.runInNewContext('(async()=>{'+start+'return true;})()',ctx);
             assert.equal(await retry(),undefined);
             assert.equal(notices.at(-1),'wardrobe.sourceRollbackPending');
@@ -2328,16 +2388,34 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         if (scenario==='edit-during-cleanup') {
             available=true;
             destination={_reserved:{character_uid:'uid-b',get avatar(){return avatar();}}};
-            let setting='preview';
-            ctx.captureSettingsSnapshot=()=>({setting});
+            const field={live2d:'live2dIdleAnimation',vrm:'ambient',mmd:'mmdExposure',pngtuber:'pngPlacement'}[mode];
+            const controls={'motion-select':{},'ambient-light-slider':{},'mmd-exposure-slider':{}};
+            const config={scale:1,offset_x:0,offset_y:0};
+            window.pngtuberManager={config};
+            window._modelManagerCurrentAvatarType=type;
+            Object.assign(ctx,{document:{getElementById:id=>controls[id]},CustomEvent:class {},
+                markModelChangedForCardFacePrompt(){},modelManagerText:key=>key});
+            window.dispatchEvent=()=>{};
+            vm.runInNewContext(bridge.slice(bridge.indexOf('function _getSelectedIdleAnimationsGlobal('),
+                bridge.indexOf('function modelSelectionChanged(')) +
+                section('function mergePNGTuberConfigForSave(', 'let wardrobeInitialLayout'),ctx);
+            let restored;
             const load=ctx.loadCurrentCharacterModel;
             ctx.loadCurrentCharacterModel=async (...args)=>{
-                setting='restored';
+                for (const control of Object.values(controls)) control.value='restored';
+                config.scale=1.1;
+                restored=ctx.captureSettingsSnapshot();
                 return load(...args);
             };
             staged.ctx.RequestHelper.fetchJson=async()=>{
-                setting='edited';
-                window.hasUnsavedChanges=true;
+                if (type==='pngtuber') {
+                    config.offset_x=24;
+                    window.stageModelManagerPNGTuberPlacement(config);
+                } else {
+                    const id={live2d:'motion-select',vrm:'ambient-light-slider',mmd:'mmd-exposure-slider'}[mode];
+                    controls[id].value='edited';
+                    window.hasUnsavedChanges=true;
+                }
                 return {'猫娘':{B:destination}};
             };
             await save();
@@ -2345,8 +2423,8 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
             assert.equal(ctx.linkedSaveReceipt,null);
             assert.equal(ctx.linkedTarget,null);
             assert.equal(window.hasUnsavedChanges,true);
-            assert.equal(window._savedModelSnapshot.setting,'restored');
-            assert.equal(ctx.captureSettingsSnapshot().setting,'edited');
+            assert.equal(window._savedModelSnapshot[field],restored[field]);
+            assert.notEqual(ctx.captureSettingsSnapshot()[field],restored[field]);
             assert.equal(notices.at(-1),'wardrobe.unsaved');
             return;
         }

@@ -969,7 +969,7 @@
                 // Recovery must not require a working preview or a live target.
                 function rollback(cleaned, before) {
                     const prior = before ?? JSON.stringify([...transfer.remaining, original]);
-                    result.restoreSource = () => {
+                    const restore = () => {
                         try {
                             const current = localStorage.getItem(source.key);
                             if (current === cleaned || (current === null && source.uid)) {
@@ -984,7 +984,27 @@
                             return false;
                         }
                     };
-                    return result.restoreSource();
+                    if (source.uid) {
+                        result.restoreSource = restore;
+                        return restore();
+                    }
+                    // A name partition may now belong to a different card. Never
+                    // reuse a previous owner check, including on quota retries.
+                    result.restoreSource = async () => {
+                        try {
+                            const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'});
+                            const cards = data?.['猫娘'];
+                            const card = cards && Object.hasOwn(cards, source.owner) && cards[source.owner];
+                            if (!card || typeof card !== 'object' || Array.isArray(card) ||
+                                card._reserved?.character_uid || card.character_uid) return false;
+                            return restore();
+                        } catch (error) {
+                            console.warn('Cannot verify legacy wardrobe owner', error);
+                            return false;
+                        }
+                    };
+                    // Synchronous storage failures leave this recovery on the receipt.
+                    return false;
                 }
                 function ownsCollection(latest) {
                     const matches = latest.filter(group => group.card === name);
@@ -993,7 +1013,7 @@
                             group.keys.some(key => source.keys.includes(key)));
                 }
                 result.finishSource = () => {
-                    if (result.restoreSource && !result.restoreSource()) return false;
+                    if (result.restoreSource && (!source.uid || !result.restoreSource())) return false;
                     const published = destination.raw;
                     const revision = { ...source };
                     let before = source.raw;
@@ -1044,6 +1064,7 @@
                                     console.warn('Cannot verify wardrobe cleanup', error);
                                 }
                                 rollback(revision.raw, before);
+                                if (!source.uid) await result.restoreSource();
                                 return false;
                             };
                         } else {

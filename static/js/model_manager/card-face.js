@@ -461,6 +461,7 @@ async function generateDefaultCardFaceFromModelManager(characterName, state = {}
         const formData = new FormData();
         formData.append('image', cardBlob, 'card_face.png');
         if (state.expectedCharacterUid) formData.append('expected_character_uid', state.expectedCharacterUid);
+        else if (state.expectedCharacterUid === null) formData.append('expect_missing_character_uid', '1');
 
         const controller = new AbortController();
         const abortFallbackUpload = () => controller.abort();

@@ -364,7 +364,8 @@ async def test_live2d_idle_only_update_skips_current_live3d_model(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('replaced', [False, True])
-async def test_linked_card_face_checks_uid_after_image_decode(monkeypatch, replaced):
+@pytest.mark.parametrize('legacy', [False, True])
+async def test_linked_card_face_checks_uid_after_image_decode(monkeypatch, replaced, legacy):
     import io
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -378,7 +379,7 @@ async def test_linked_card_face_checks_uid_after_image_decode(monkeypatch, repla
 
     cards = importlib.import_module('main_routers.characters_router.cards')
     original = _build_characters_fixture()
-    uid = assign_new_character_uid(original['猫娘']['测试角色'])
+    uid = None if legacy else assign_new_character_uid(original['猫娘']['测试角色'])
     validate = screenshot_utils._validate_image_data
     decoded = False
 
@@ -409,7 +410,9 @@ async def test_linked_card_face_checks_uid_after_image_decode(monkeypatch, repla
     Image.new('RGB', (16, 16)).save(data, format='PNG')
     data.seek(0)
     image = UploadFile(data, headers=Headers({'content-type': 'image/png'}))
-    response = await cards.put_card_face('测试角色', image, expected_character_uid=uid)
+    response = await cards.put_card_face(
+        '测试角色', image, expected_character_uid=uid, expect_missing_character_uid=legacy,
+    )
     assert response.status_code == (409 if replaced else 200)
     assert reads == [(False, False), (True, True)]
     assert store.await_count == (0 if replaced else 1)
