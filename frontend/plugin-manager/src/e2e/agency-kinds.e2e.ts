@@ -150,6 +150,36 @@ test('whom one may call in is asked of the familiar it was opened for, and of no
   await expect(page.locator('.mates')).toHaveCount(0)
 })
 
+test('the program of another maker is fetched at a press, given up, fetched after all, and removed again', async ({ page }) => {
+  const kinds = mock.state.kinds!
+  await page.goto(`${origin}/ui/agency/kinds/opencode`)
+  await page.getByTestId('bring-fetch').click()
+  await expect(page.getByTestId('bring-cancel')).toBeVisible()
+  kinds.installation.opencode.install.doing.done_bytes = 54 * 1024 * 1024
+  await expect(page.locator('[data-step="fetch"]')).toContainText('下了 54.0 MB，共 125 MB')
+  // It goes on over there: whoever comes back finds it as far as it is.
+  await page.reload()
+  await expect(page.locator('[data-step="fetch"]')).toContainText('下了 54.0 MB')
+  await page.getByTestId('bring-cancel').click()
+  await expect(page.getByTestId('bring-fetch')).toBeVisible()
+  expect(asked('POST', /opencode\/install\/cancel$/)).toHaveLength(1)
+
+  await page.getByTestId('bring-fetch').click()
+  await expect(page.getByTestId('bring-cancel')).toBeVisible()
+  kinds.failed('opencode', { code: 'runtime_install_disk', short: 300 * 1024 * 1024 })
+  await expect(page.locator('[data-step="fetch"]')).toContainText('还差 300 MB')
+  await page.getByTestId('bring-fetch').click()
+  await expect(page.getByTestId('bring-cancel')).toBeVisible()
+  kinds.arrived('opencode')
+  await expect(page.locator('[data-fact="by"]')).toContainText('我们装的')
+  await expect(page.locator('[data-step="fetch"]')).toHaveCount(0)
+
+  await page.getByTestId('kind-uninstall').click()
+  await page.getByTestId('kind-uninstall-confirm').click()
+  await expect(page.getByTestId('bring-fetch')).toBeVisible()
+  expect(asked('POST', /opencode\/uninstall$/)).toHaveLength(1)
+})
+
 test('a key that no longer holds is changed, and the kind can come again', async ({ page }) => {
   await page.goto(`${origin}/ui/agency/kinds/codebuddy`)
   await expect(page.getByTestId('bring-signin')).toBeVisible()

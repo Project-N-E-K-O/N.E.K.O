@@ -704,6 +704,10 @@ class AccountBook:
     # -- signing in --------------------------------------------------------
 
     async def _begin_sign_in(self, account: Account, ways: AccountWays, program: Found) -> SignIn:
+        with contextlib.suppress(AccountRefused):
+            # Looked for once more: the one found before may have been replaced and removed since. From here
+            # on, as it is on record that somebody signs in, none is removed (``AcpKindDriver._tidy``).
+            program = await self._program(account.runtime)
         directory = await asyncio.to_thread(_make_directory, self._root(), account, ways)
         argv = (*program.command, *ways.sign_in)
         environment = {**environment_of(ways, self._environment(), directory), **program.env}

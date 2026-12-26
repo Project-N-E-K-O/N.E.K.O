@@ -69,6 +69,37 @@ function changeAccounts(kinds, name, id, does, method, body, refuse) {
   return [{ success: true, account }]
 }
 
+/**
+ * Having the host fetch the program of a kind, or remove it. What is begun stays so until the test says how far it is
+ * (`installation[name].install.doing`), that it is there (`kinds.arrived(name)`), or why it is not (`kinds.failed(name, problem)`).
+ */
+function changeProgram(kinds, name, how, refuse) {
+  const row = kinds.rows.find((each) => each.name === name)
+  if (!row || name === 'builtin') return refuse('no_runtime', 404)
+  const installation = kinds.installation[name]
+  const install = installation?.install ?? null
+  const ends = (which, rest) => { Object.assign(kinds.rows.find((each) => each.name === which), { installing: false, ...rest }); if (kinds.installation[which]?.install) kinds.installation[which].install.doing = null }
+  kinds.failed = (which, problem) => ends(which, { install_error: problem.code, install_problem: problem })
+  kinds.arrived = (which) => {
+    const { install: made } = kinds.installation[which]
+    ends(which, { installed: true, managed: true, version: made.version, problem: null })
+    Object.assign(made, { installed: made.version, update: false })
+    Object.assign(kinds.installation[which], { path: `C:\\Users\\me\\AppData\\Local\\N.E.K.O\\nekopower\\agents\\${which}\\${made.version}`, sign_in: { command: `& '${which}' 'login'`, then: null } })
+  }
+  if (how === 'install' && install?.can) {
+    Object.assign(row, { installing: true, install_error: null, install_problem: null })
+    install.doing ??= { done_bytes: 0, total_bytes: install.download_bytes, unpacking: false }
+  }
+  if (how === 'install/cancel') ends(name, {})
+  if (how === 'uninstall') {
+    if (row.sessions) return refuse('runtime_in_use', 409)
+    Object.assign(row, { installed: false, managed: false, version: null, problem: { code: 'runtime_not_installed', program: name, have: null, need: null } })
+    Object.assign(install, { installed: null, update: false })
+    installation.path = null
+  }
+  return [{ success: true, name, installing: !!row.installing, install, install_error: row.install_error ?? null, install_problem: row.install_problem ?? null }]
+}
+
 /** As the host reckons it from the accounts there are. */
 function signedIn(kinds, row) {
   const there = (kinds.accounts[row.name] ?? []).filter((each) => each.state !== 'refused')
@@ -104,6 +135,8 @@ export function answerKinds(kinds, method, path, body) {
     }
     return [{ success: true, ...kinds.limit }]
   }
+  const [, fetched, how] = /^\/console\/runtimes\/([^/]+)\/(install(?:\/cancel)?|uninstall)$/.exec(path) ?? []
+  if (fetched) return changeProgram(kinds, fetched, method === 'GET' ? '' : how, refuse)
   const [, ofKind, id, does] = /^\/console\/runtimes\/([^/]+)\/accounts(?:\/([^/]+)(?:\/(check|login))?)?$/.exec(path) ?? []
   if (ofKind && method !== 'GET') return changeAccounts(kinds, ofKind, id, does, method, body, refuse)
   const [, name, what] = /^\/console\/runtimes\/([^/]+)(\/accounts)?$/.exec(path) ?? []

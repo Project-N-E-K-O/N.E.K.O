@@ -320,6 +320,7 @@ const messages = {
         worktrees: 'Git copies (worktrees) of familiars',
         space: 'Familiar space',
         dsh: 'DeepSeek Harness',
+        agents: 'Programs of other makers installed for you here',
         browser_profile: 'Browser profile of familiars',
         browser_headless_profile: 'Headless browser profile of familiars',
         account_backups: 'Session backups of removed accounts',

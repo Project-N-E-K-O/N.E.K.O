@@ -4,7 +4,7 @@
     <div v-if="row" class="summon__cols">
       <KindRoster v-if="step === 'who'" :rows="rows" :model-value="chosen" @update:model-value="choose" @take="take" />
       <FamiliarForm v-else-if="step === 'what'" :model-value="form" class="summon__form" :busy="busy" :presets="presets" @fill="fill" @pick="pick" />
-      <BringIn v-else :key="row.name" :row="row" :looking="looking" class="summon__form" @look="look" />
+      <BringIn v-else :key="`${row.name} ${state === 'signin'}`" :row="row" :looking="looking" class="summon__form" @look="look" />
       <KindStage v-if="step === 'who'" :key="row.name" :row="row" :accounts="accounts" :account="account" :standing="hasSignIns(row) ? standing : 'there'" @again="reread" @update:account="pickAccount" @take="take" @more="router.push({ name: 'AgencyKind', params: { kind: row.name }, query: hand ? { hand: hand.session } : {} })" />
       <section v-else class="summon__one">
         <KindFigure :kind="row.name" :state="state" />

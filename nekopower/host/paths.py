@@ -403,6 +403,14 @@ class HostPaths:
         """
         return self.root() / "dsh"
 
+    def agents(self) -> Path:
+        """Return where the agents of other makers are that the user had the host install (``nekopower.acp.install``).
+
+        Their programs only: accounts are in ``familiar_accounts``. Left out
+        of a change of the storage location, as with ``dsh``.
+        """
+        return self.root() / "agents"
+
     def worktrees_dir(self) -> Path:
         """Return where the git worktrees side sessions work in are made (``nekopower.host.worktrees``).
 

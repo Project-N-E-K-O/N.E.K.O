@@ -39,6 +39,8 @@ Agent Server 是内部环回服务，里面有喵能力宿主（任务大脑、t
 
 `/api/agent/tasks/{task_id}/complete` 和 `/notify_config_changed` 属于进程内部。不得把 `/admin/control` 和 `/nekopower/*` 路由暴露到不可信网络。
 
+Agent Server 启动时 `NEKO_INSTANCE_ID` 和 `NEKO_AUTOSTART_CSRF_TOKEN` 都没设的话（比如从源码逐个启动几个服务），上面写着必须带 `X-CSRF-Token` 的路由不查它，但拒绝浏览器直接发来的请求。launcher、桌面版和 Docker 总会设好。
+
 ## 喵能力路由
 
 前三个路由由同一台机器上的主服务器替主对话模型调用，不代理给浏览器；`POST /nekopower/system_resume` 由本机主服务器代理（`POST /api/agent/system_resume`）在系统休眠恢复或解锁时调用。

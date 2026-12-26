@@ -150,6 +150,18 @@ async def test_a_program_on_this_computer_changes_nothing_without_the_token(app,
     assert let_in.status_code != 403
 
 
+@pytest.mark.parametrize("what", ["install", "install/cancel", "uninstall"])
+async def test_no_program_on_this_computer_has_an_agent_installed_or_removed_without_the_token(app, agent, what):
+    """A task agent that can run commands can send this very request: what is on the user's computer is theirs to say."""
+    path = f"/console/runtimes/codex/{what}"
+    async with _client(app) as client:
+        for headers in ({}, {"X-CSRF-Token": "guess"}):
+            refused = await client.post(path, headers=headers)
+            assert refused.status_code == 403 and agent.requests == []
+        let_in = await client.post(path, headers={"X-CSRF-Token": mutation_auth.AUTOSTART_CSRF_TOKEN})
+    assert let_in.status_code != 403 and [request.url.path for request in agent.requests] == [path]
+
+
 async def test_with_the_backend_away_from_the_user_things_are_read_and_not_changed(app, agent, monkeypatch):
     monkeypatch.setattr(console_proxy, "_remote", lambda: True)
     async with _client(app, _page_changes()) as client:
