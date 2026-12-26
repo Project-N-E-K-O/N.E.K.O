@@ -165,6 +165,40 @@ async def test_one_that_goes_on_as_that_it_failed_is_about_to_be_written_is_not_
     assert told_in(world.heard(), A) == [A]
 
 
+async def test_what_two_say_at_once_is_not_given_up_by_one_as_the_other_has_it_come_along(world: World) -> None:
+    """Whoever was told it, who found the commission at work; and whoever wrote that it failed, who finds it queued again."""
+    agents = world.host.task_agents
+    _will_not_start(world)
+    disk = Disk(world, "transition", lambda _of, status: status == "failed", of=agents._reporter)
+    commission_id = await world.dispatch()
+    await wait_until(lambda: agents._rows_owed, what="that it failed being owed")
+    queues, says, held_up, go, queued = agents._queue_again, agents._say, asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def queueing(*args: Any, **values: Any) -> bool:
+        held_up.set()
+        await go.wait()
+        done = await queues(*args, **values)
+        queued.set()
+        return done
+
+    async def saying(*args: Any, **values: Any) -> bool:
+        said = await says(*args, **values)
+        if not said and not go.is_set():
+            # It is down as failed: looked at once more only when the other has queued it.
+            go.set()
+            await queued.wait()
+        return said
+
+    world.monkeypatch.setattr(agents, "_queue_again", queueing)
+    world.monkeypatch.setattr(agents, "_say", saying)
+    telling = asyncio.ensure_future(world.host.tell(commission_id, A))
+    await asyncio.wait_for(held_up.wait(), 10)
+    disk.full = False
+    assert await asyncio.wait_for(telling, 10)
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A) == [A]
+
+
 async def test_whoever_puts_down_that_it_failed_is_told_whether_that_was_written(world: World) -> None:
     """One that goes on is left as it is, and so is what it started: not written is not the same as nothing having failed."""
     agents, ledger = world.host.task_agents, world.host.ledger

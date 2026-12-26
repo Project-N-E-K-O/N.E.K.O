@@ -443,6 +443,10 @@ class SteeringMixin:
                 # (Where it was done, or stopped, this moment, nobody is told it.)
                 return word.said or self._untold.holds(word)
             commission = await self._ledger.get(commission_id)
+            if commission is not None and commission.status not in ENDED_STATUSES and await self._say(commission_id, reason=_WOKEN_REASON):
+                # Taken up again since that was looked at, by whoever else says this (or something else): it comes along
+                # with that, and is not given up under it.
+                return word.said or self._untold.holds(word)
             stuck = commission is not None and commission.status in ("blocked", "failed")
             up_again = stuck and await self._can_be_taken_up(commission, still_wanted)
             if word.said or word.given_to is not None:

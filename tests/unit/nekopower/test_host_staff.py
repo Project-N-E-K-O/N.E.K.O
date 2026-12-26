@@ -2125,6 +2125,53 @@ async def test_asked_about_a_leader_and_not_wanted_any_more_by_the_answer_it_get
     assert host.task_agents._leader_rulings == {} and host.task_agents._asking_beside == {}
 
 
+async def test_asked_about_a_leader_and_not_placed_it_is_told_why_though_that_was_not_to_be_written_at_once(hosts, tmp_path, monkeypatch):
+    """On record it is queued still, and that it failed is owed: that is not for want of anybody who wants it."""
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="fix the header of the Shop site", dispatch_text="fix the header of the Shop site",
+        source="dispatch", route="task_agent", project="Shop site", lang="en",
+    )
+    agents, full = host.task_agents, [True]
+    place, moves, looked = agents.families.place, agents._reporter.transition, asyncio.Event()
+
+    async def out_of_order(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("derive") is not None:
+            raise RuntimeError("its place is out of order")
+        return await place(*args, **kwargs)
+
+    async def writing(commission_id: str, status: str, **values: Any) -> Any:
+        if full and status == "failed":
+            raise OSError("the disk is full")
+        return await moves(commission_id, status, **values)
+
+    async def takes_anything() -> bool:
+        return not full
+
+    monkeypatch.setattr(agents.families, "place", out_of_order)
+    monkeypatch.setattr(agents._reporter, "transition", writing)
+    monkeypatch.setattr(host.ledger, "takes_writes", takes_anything)
+    asks = agents._ask_for_leader
+
+    async def asking(*args: Any, **values: Any) -> None:
+        try:
+            await asks(*args, **values)
+        finally:
+            looked.set()
+
+    monkeypatch.setattr(agents, "_ask_for_leader", asking)
+    assert await agents.submit(commission)
+    await wait_status(host, commission.id, "waiting_user")
+    assert await host.answer(commission.id, "no", choice="deny")
+    await asyncio.wait_for(looked.wait(), 15)
+    full.clear()
+    failed = await wait_status(host, commission.id, "failed")
+    assert "out of order" in failed.status_reason
+    await let_go(host)
+
+
 async def test_asked_about_a_leader_and_not_wanted_any_more_as_it_is_placed_it_is_not_left_queued(hosts, tmp_path, monkeypatch):
     host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
     commission, _ = await host.ledger.create(
