@@ -693,6 +693,11 @@ class UsageEvent(_SessionEvent):
     # changed since the prior main request, so a cache miss does not indicate
     # provider cache TTL expiry.
     prefix_changed: bool = False
+    # True for a request that the program of another maker sent by way of the host's
+    # forwarder. It may be of something the program left running, and it is told once
+    # it is counted: either may be after the run it was made in ended. So it is no
+    # sign that a run is at work; what the program says itself is.
+    forwarded: bool = Field(default=False, exclude_if=lambda value: not value)
     # Wall-clock epoch seconds when this model request began (used by host
     # prompt-cache TTL learning so generation latency never inflates ttl_low).
     request_started_at: float | None = None

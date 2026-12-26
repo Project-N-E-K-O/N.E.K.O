@@ -38,7 +38,7 @@ function normalizeOrigin(value: string): string {
   }
 }
 
-function isLoopbackOrigin(origin: string): boolean {
+export function isLoopbackOrigin(origin: string): boolean {
   try {
     const url = new URL(origin)
     const hostname = url.hostname.toLowerCase()

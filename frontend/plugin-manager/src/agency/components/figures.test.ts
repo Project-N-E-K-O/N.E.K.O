@@ -5,6 +5,10 @@ import type { Component } from 'vue'
 import type { KindState } from '../summon/kindRow'
 import FamiliarBadge from './FamiliarBadge.vue'
 import KindFigure from './KindFigure.vue'
+// The figure imports these two when it is first drawn, which takes as long as the machine is busy. They are loaded with
+// this file instead, so that no wait below runs out of time over it.
+import '@/components/power/colony/figure/FamiliarFigure.vue'
+import '@/components/power/colony/figure/familiarRig'
 
 let cleanup: (() => void) | undefined
 function mount(component: Component, props: Record<string, unknown>) {
@@ -45,19 +49,21 @@ describe('the familiars of the agency', () => {
   })
 
   it('shows its picture until all the layers are read, then the layers, and the picture again for a pose that is not read yet', async () => {
-    let read: () => void = () => {}
-    pictures(() => new Promise((resolve) => { const before = read; read = () => { before(); resolve() } }))
+    const reading: (() => void)[] = []
+    pictures(() => new Promise((resolve) => { reading.push(resolve) }))
+    const isReading = () => vi.waitFor(() => expect(reading).not.toHaveLength(0))
+    const read = () => { for (const done of reading.splice(0)) done() }
     const props = reactive<{ kind: string; state: KindState }>({ kind: 'codex', state: 'away' })
     const host = mount(KindFigure, props)
     const now = () => [host.querySelector('.figure > img')?.getAttribute('src')?.match(/general-\w+/)?.[0] ?? null, host.querySelector('.figure__rig .sprite')?.getAttribute('data-state') ?? null]
-    await vi.waitFor(() => expect(read.toString()).toContain('before'))
+    await isReading()
     expect(now()).toEqual(['general-sleeping', null])
     read()
     await vi.waitFor(() => expect(now()).toEqual([null, 'sleeping']))
     props.state = 'house'
     await nextTick()
     expect(now()).toEqual(['general-success', null])
-    await new Promise((resolve) => setTimeout(resolve))
+    await isReading()
     read()
     await vi.waitFor(() => expect(now()).toEqual([null, 'success']))
   })

@@ -1814,7 +1814,7 @@ def build_console_router(
                 character_name or "", fields["name"], preset=fields["preset"] or "general", title=fields["title"],
                 duty=fields["duty"], description=fields["description"], workdir=workdir or None, rules=fields["rules"],
                 runtime=fields["runtime"].strip(), account=fields["account"].strip(),
-                partners=(payload or {}).get("partners"),
+                account_unasked=payload.get("account_unasked") is True, partners=(payload or {}).get("partners"),
             )
         except ValueError as exc:
             from nekopower.host.runtimes import RUNTIME_REFUSALS

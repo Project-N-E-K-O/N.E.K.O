@@ -1455,6 +1455,19 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         };
     }
 
+    // 聊天藏着时也可能被收成球（游戏自动收起），这时整层不参与排版，量不到按钮。
+    // 在同一个任务里放开、量完、藏回去，中间不会画出来。
+    function measureCompactMinimizeBallTargetRect() {
+        var overlay = requireBinding(I, 'getOverlay')();
+        if (!overlay || !overlay.hidden) return getCompactMinimizeBallTargetRect();
+        overlay.hidden = false;
+        try {
+            return getCompactMinimizeBallTargetRect();
+        } finally {
+            overlay.hidden = true;
+        }
+    }
+
     I.rememberCompactMinimizeBallTargetAnchor = function rememberCompactMinimizeBallTargetAnchor() {
         I.compactMinimizeBallTargetAnchor = null;
         if (requireBinding(I, 'getCurrentChatSurfaceMode')() !== 'compact') return null;
@@ -3063,6 +3076,11 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (opts && opts.forceReconcile === true) {
             cancelActiveAnimation();
             I.isMinimizeTransitioning = false;
+            // 球落在条上毛线球按钮的位置。cancelActiveAnimation 会清掉记下的球位，所以要在它之后量；
+            // 量早了落球时拿不到，会退回外壳左下角，球就往上跳一截。
+            if (nextMinimized && !shellMinimizedApplied && usesPageBall()) {
+                I.compactMinimizeBallTargetAnchor = measureCompactMinimizeBallTargetRect();
+            }
         } else if (!nextMinimized && I.isMinimizeTransitioning && pendingMinimizedSurfaceCommit) {
             var shell = requireBinding(I, 'getShell')();
             cancelActiveAnimation();
@@ -3452,11 +3470,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (document.body && document.body.classList) {
             document.body.classList.add('react-chat-window-open');
         }
-        // 收起还是展开由主进程定，这里照着画，但和本地切换一样要做前后的事：球落在条上毛线球按钮的位置、
-        // 展开前先把视图撑回去。
-        if (!shellMinimizedApplied && nextMinimized) {
-            I.compactMinimizeBallTargetAnchor = getCompactMinimizeBallTargetRect();
-        } else if (shellMinimizedApplied && nextMode === 'compact') {
+        // 收起还是展开由主进程定，这里照着画，但和本地切换一样要做前后的事：展开前先把视图撑回去，
+        // 收起时球落在条上毛线球按钮的位置（applyMinimizedShellState 里量）。
+        if (shellMinimizedApplied && nextMode === 'compact') {
             prepareCompactExpandFromBall();
         }
         if (shellMinimizedApplied !== nextMinimized || I.isMinimizeTransitioning) {

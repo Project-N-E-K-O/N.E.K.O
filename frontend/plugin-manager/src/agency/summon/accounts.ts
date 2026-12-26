@@ -12,8 +12,8 @@ export type AccountKey = Partial<Record<'key' | 'base_url' | 'model' | 'region',
 export interface KindAccount {
   id: string
   name: string
-  /** `own`: the sign-in its program had before we came; it is not ours to rename or take away. */
-  login: 'own' | 'subscription' | 'key'
+  /** `own`: the sign-in its program had before we came; it is not ours to rename or take away. `host`: none, it uses the model the user set up with us. */
+  login: 'own' | 'subscription' | 'key' | 'host'
   state: 'ok' | 'unknown' | 'signing_in' | 'needs_login' | 'refused'
   code: string | null
   same_as: string | null
@@ -21,6 +21,8 @@ export interface KindAccount {
   quota: { read_at: number; pools: { id: string; label: string; state: 'available' | 'exhausted' | 'unavailable'; meters: Meter[] }[] } | null
   used_by: { session_id: string; name: string; state: string }[]
   can: { rename: boolean; sign_in: boolean; delete: boolean; check: boolean }
+  /** Of `host` only: what that model is called. `code` says why it cannot be used just now. */
+  model?: string | null
 }
 
 /** It was full again since it was read: what was read then is no longer so. */
@@ -76,17 +78,26 @@ export function usedUp(each: KindAccount, { at, since }: { at: number | null; si
   const meters: Meter[] = [{ id: 'stopped', label: '', used_percent: 100, window: null, resets_at: at, status: 'exceeded' }]
   return { ...each, quota: { read_at: since, pools: [{ id: 'stopped', label: '', state: 'exhausted', meters }] } }
 }
-export const usable = (each: KindAccount) => (each.state === 'ok' || each.state === 'unknown') && !spentUntil(each)
-/** The one to begin with: nobody works with it, and it has the most left. Where nothing is said of what is left: the one used last (`last`), or the first that is free. */
+/** The model the user set up with us, and this kind cannot use it as it is: why, as a code there are words for. */
+export const hostAmiss = (each: KindAccount): string | null => (each.login === 'host' ? each.code : null)
+export const usable = (each: KindAccount) => (each.state === 'ok' || each.state === 'unknown') && !hostAmiss(each) && !spentUntil(each)
+/**
+ * The one to begin with: nobody works with it, and it has the most left. Where nothing is said of what is left: the one used last (`last`), or the first that is free.
+ * The model the user set up with us costs them something else: it is taken only where it was used last, or nothing else can be.
+ */
 export function bestOf(accounts: readonly KindAccount[], last?: string | null): KindAccount | null {
   const left = (each: KindAccount) => { const meter = mainMeter(each); return meter ? leftIn(meter) : -1 }
-  return accounts.filter(usable).sort((a, b) => Number(!!a.used_by.length) - Number(!!b.used_by.length) || left(b) - left(a) || Number(b.id === last) - Number(a.id === last))[0] ?? null
+  const can = accounts.filter(usable)
+  const signedIn = can.filter((each) => each.login !== 'host')
+  if (can.length > signedIn.length && (last === 'host' || !signedIn.length)) return can.find((each) => each.login === 'host')!
+  return signedIn.sort((a, b) => Number(!!a.used_by.length) - Number(!!b.used_by.length) || left(b) - left(a) || Number(b.id === last) - Number(a.id === last))[0] ?? null
 }
+const UNNAMED: Record<string, string> = { own: 'kinds.page.ownAccount', host: 'kinds.page.hostModel' }
 export function accountName(each: KindAccount, { t }: Pick<Words, 't'>): string {
-  return each.name || t(each.login === 'own' ? 'kinds.page.ownAccount' : 'kinds.page.noName')
+  return each.name || t(UNNAMED[each.login] ?? 'kinds.page.noName')
 }
 /** The same where all that is known of it is its number and what it is called, as on a session's line. */
-export const signInName = (each: { id: string; name: string }, { t }: Pick<Words, 't'>) => each.name || t(each.id === 'own' ? 'kinds.page.ownAccount' : 'kinds.page.noName')
+export const signInName = (each: { id: string; name: string }, { t }: Pick<Words, 't'>) => each.name || t(UNNAMED[each.id] ?? 'kinds.page.noName')
 /** Who works with it now; of several, the one last moved and how many. */
 export function usingWords(each: KindAccount, { t, n }: Pick<Words, 't' | 'n'>): string {
   const [first, ...more] = each.used_by

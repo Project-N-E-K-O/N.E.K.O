@@ -34,6 +34,8 @@ export interface KindRow {
     subscription: 'many' | 'own_only' | 'none'; key: boolean; key_fields: KeyField[]; quota: 'none' | 'before_session' | 'after_session'; count: number; default: string
     /** `unknown` is not `no`: nobody has asked yet. */
     signed_in: 'yes' | 'no' | 'unknown'
+    /** The model the user set up with us, for a kind that can use one: what it is called, and why it cannot be used just now. */
+    host?: { model: string | null; code: string | null }
   } | null
   /** Asked for one kind by its name only. */
   installation?: { path: string | null; install_help: string | null; sign_in?: { command: string; then: string | null } | null; install?: InstallState | null } | null

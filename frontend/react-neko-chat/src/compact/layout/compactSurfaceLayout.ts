@@ -60,7 +60,7 @@ export function getCompactSurfaceGeometry(input: CompactSurfaceGeometryInput): C
   };
 }
 
-// 附加的东西（附件、挂着的按钮）从无到有的那一刻定往哪边长：下方放得下就往下，否则往上。开着的时候不翻。
+// 附件和工具栏优先往下展开，放不下时往上。
 export function chooseCompactGrowDirection(spaceBelow: number, needed: number): CompactGrowDirection {
   return spaceBelow >= needed ? 'down' : 'up';
 }

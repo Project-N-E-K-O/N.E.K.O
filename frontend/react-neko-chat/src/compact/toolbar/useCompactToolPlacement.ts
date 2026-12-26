@@ -5,7 +5,7 @@ import {
   NO_TOOLBAR_INSETS,
 } from './compactToolbarGeometry';
 import { COMPACT_TOOLBAR_MAX_ITEMS } from './compactToolbarItems';
-import type { CompactGrowDirection, CompactSurfaceGeometry } from '../layout/compactSurfaceLayout';
+import { chooseCompactGrowDirection, type CompactGrowDirection, type CompactSurfaceGeometry } from '../layout/compactSurfaceLayout';
 import type { CompactToolDrawerState } from './useCompactToolDrawer';
 
 type CompactToolPlacementOptions = {
@@ -86,25 +86,33 @@ export function useCompactToolPlacement({
     ? `${compactGrowDirection}:${compactToolbarLayout.box.top}:${compactToolbarLayout.box.height}:${compactToolbarLayout.width}`
     : '';
   if (compactToolbarNextFootprint !== compactToolbarFootprint) setCompactToolbarFootprint(compactToolbarNextFootprint);
-  // 往下挂着时，多出一排、加了附件，或者条被挪动、窗口变小：往下已经放不下就整块翻到上面；还放得下就不动
+  // 展开期间始终按往下挂的排布量空间。往上挂时会避开侧边按钮，排数可能不同。
   useLayoutEffect(() => {
-    if (!compactToolDrawerOpen || compactGrowDirection !== 'down') return undefined;
-    const needed = getCompactToolbarDepth(compactToolbarLayout);
-    const fitsBelow = () => {
+    if (!compactToolDrawerOpen) return undefined;
+    const downLayout = getCompactToolbarLayout({
+      width: compactSurfaceMeasuredWidth,
+      count: compactToolbarHungCount,
+      direction: 'down',
+      glassEdge: compactGeometry.attachmentHeight,
+    });
+    // 圆钮放不下就翻上去，连名字牌都放得下才翻回来，避免在边界反复换向。
+    const needed = compactGrowDirection === 'up'
+      ? downLayout.box.top + downLayout.box.height
+      : getCompactToolbarDepth(downLayout);
+    const recheck = () => {
       const room = Math.floor(measureCompactSpaceBelow());
-      setCompactRoomBelow(room);
-      return room >= needed;
+      if (!Number.isFinite(room)) return;
+      const direction = chooseCompactGrowDirection(room, needed);
+      if (direction === 'down') setCompactRoomBelow(room);
+      if (direction !== compactGrowDirection) setCompactGrowDirection(direction);
     };
-    if (!fitsBelow()) {
-      setCompactGrowDirection('up');
-      return undefined;
-    }
+    recheck();
     let frameId = 0;
     const scheduleRecheck = () => {
       if (frameId) return;
       frameId = window.requestAnimationFrame(() => {
         frameId = 0;
-        if (!fitsBelow()) setCompactGrowDirection('up');
+        recheck();
       });
     };
     const visualViewport = window.visualViewport;
@@ -119,7 +127,14 @@ export function useCompactToolPlacement({
       window.removeEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
       visualViewport?.removeEventListener('resize', scheduleRecheck);
     };
-  }, [compactGrowDirection, compactToolDrawerOpen, compactToolbarLayout, measureCompactSpaceBelow]);
+  }, [
+    compactGeometry.attachmentHeight,
+    compactGrowDirection,
+    compactSurfaceMeasuredWidth,
+    compactToolDrawerOpen,
+    compactToolbarHungCount,
+    measureCompactSpaceBelow,
+  ]);
   // 往上挂着或弹出向上浮层时，条上方的东西（历史、音乐条、串门条、推荐卡）整体顺滑上移避让
   const compactToolbarHangersReserve = compactDrawerShown && compactGrowDirection === 'up'
     ? Math.ceil(compactGlassTop - compactToolbarLayout.highest) + 12

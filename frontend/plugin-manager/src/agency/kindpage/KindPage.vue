@@ -62,7 +62,7 @@ import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
 import { kindOf } from '../kinds'
-import { useAccounts } from '../summon/accounts'
+import { hostAmiss, useAccounts } from '../summon/accounts'
 import type { KindAccount } from '../summon/accounts'
 import BringIn from '../summon/BringIn.vue'
 import { aboutOf } from '../summon/catalog'
@@ -146,7 +146,9 @@ function stale() {
 }
 /** Whether it can come goes by its accounts: once one holds where none did, or none where one did, it is read anew. What is on the page stays until then. */
 let restated = 0
-watch(accounts, async (now) => {
+watch(accounts, async (all) => {
+  // (The model set up with us that cannot be used just now is none that holds.)
+  const now = all.filter((each) => !hostAmiss(each))
   // What was asked for before the accounts changed once more says nothing of them.
   const mine = ++restated
   const name = props.kind

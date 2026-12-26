@@ -287,6 +287,29 @@ test('familiars are opened with Enter and their group is moved with the arrow ke
   expect(d.manual).toBe(true)
   await expect(page.getByTestId('colony-tidy')).toBeVisible()
   await expect(cat).toBeFocused()
+  // What was said in it is in the agency's window; this one stays where it is.
+  const opened = page.waitForEvent('popup')
   await page.keyboard.press('Enter')
-  await expect(page).toHaveURL(/\/familiars\/space\?.*familiar=a/)
+  expect(new URL((await opened).url()).pathname).toBe('/ui/agency/s/a')
+  await expect(page).toHaveURL(/\/ui\/$/)
+})
+
+test('a familiar is opened with the mouse in the agency, and summoned there', async ({ page }) => {
+  await setup(page)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await colonyReady(page)
+  await quietColony(page)
+  const opened = page.waitForEvent('popup')
+  await page.locator('[data-cat="b"]').click()
+  expect(new URL((await opened).url()).pathname).toBe('/ui/agency/s/b')
+  // The window is one, and goes there by itself when it is open: what is under way in it is not cut off by its being loaded anew.
+  const agency = await opened
+  await agency.waitForFunction(() => 'nekoAgencyGo' in window)
+  await agency.evaluate(() => Object.assign(window, { loadedOnce: true }))
+  await page.getByTestId('familiar-create').click()
+  await expect(agency).toHaveURL(/\/ui\/agency\/summon$/)
+  await page.locator('[data-cat="a"]').click()
+  await expect(agency).toHaveURL(/\/ui\/agency\/s\/a$/)
+  expect(await agency.evaluate(() => 'loadedOnce' in window)).toBe(true)
+  await expect(page).toHaveURL(/\/ui\/$/)
 })

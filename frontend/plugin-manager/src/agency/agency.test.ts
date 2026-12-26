@@ -850,6 +850,9 @@ describe('why one is stuck', () => {
     // With its account gone it is somebody else's; the house's only where nothing was said to it already: no button that is bound to fail.
     expect(offered('account_gone', { builtin: true })).toEqual(['另请一只', '改用家里的办'])
     expect(offered('account_gone', { builtin: false })).toEqual(['另请一只'])
+    // The model set up with us: once the user has seen to that, it goes on where it was.
+    expect(offered('host_model_free', { builtin: true })).toEqual(['接着办', '改用家里的办'])
+    expect(offered('host_model_none', { builtin: false })).toEqual(['接着办'])
   })
 })
 
@@ -936,6 +939,11 @@ describe('a turn its sign-in stopped', () => {
     expect(key.words).toContain('换密钥')
     expect(key.words).not.toContain('登录')
     expect(key.ways).toEqual(['trouble-signin', 'trouble-act'])
+    const model = told(stopped('host_model_free'), { account: { id: 'host', name: '' } })
+    expect(model.words).toContain('「AI 服务」里的模型它用不了')
+    expect(model.words).toContain('免费模型暂时给不了它')
+    expect(model.words).not.toMatch(/起不来|登录|用的是/)
+    expect(model.ways).toEqual(['trouble-act'])
     // One that is gone cannot go on; and what another sent out is not the user's to give to somebody else.
     expect(told(stopped('account_gone')).ways).toEqual(['trouble-another'])
     expect(told(stopped('account_quota'), { parent_id: 's-boss' }).ways).toEqual(['trouble-act'])
@@ -1179,10 +1187,10 @@ describe('its window', () => {
     openAgency()
     expect(open).toHaveBeenCalledTimes(1)
     expect(there.focus).toHaveBeenCalledTimes(2)
-    // Minimized, that does not bring it back: it is told to ask the shell for that itself, as the windows of the main page are.
+    // On the desktop that does not raise it: it is told to ask the shell for that itself, as the windows of the main page are.
     openAgency('s-xiaodi')
     expect(open).toHaveBeenCalledTimes(2)
-    expect(there.postMessage.mock.calls).toEqual(Array(3).fill([{ type: 'neko:restore-window-if-minimized' }, window.location.origin]))
+    expect(there.postMessage.mock.calls).toEqual(Array(3).fill([{ type: 'neko:restore-window' }, window.location.origin]))
     there.closed = true
     openAgency()
     expect(open).toHaveBeenCalledTimes(3)
