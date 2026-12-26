@@ -878,14 +878,14 @@ def find(
 
 
 class Finder:
-    """What was found of one kind, kept a short while: looking starts the program.
+    """Says which program of a kind is used now. Whoever starts, shows or compares one asks here each time, and keeps no path.
 
     ``managed`` returns what the host installed of it, which goes before what
-    the user has elsewhere. That one is not started for it: what it is was
-    known before it was fetched. It raises ``AcpUnavailable`` where what the
-    host installed cannot be used: that is said where the user has none
-    elsewhere. A program of a desktop app is not taken for there once it is
-    gone, however short that is: the app removes one as it updates. Blocking.
+    the user has elsewhere. It is asked each time: it starts nothing, and a
+    desktop app removes the program an adapter drives as it updates itself.
+    It raises ``AcpUnavailable`` where what the host installed cannot be used:
+    that is said where the user has none elsewhere. What was found elsewhere
+    is kept a short while: looking there starts the program. Blocking.
     """
 
     def __init__(
@@ -901,26 +901,30 @@ class Finder:
         self._forgotten = 0
 
     def look(self, *, again: bool = False) -> tuple[Found | None, AcpUnavailable | None]:
-        """Return what was found, or None and why not (its text, code and facts). Blocking."""
+        """Return what is used now, or None and why there is none (its text, code and facts). Blocking."""
+        ours: AcpUnavailable | None = None
+        try:
+            found = self._managed() if self._managed is not None else None
+        except AcpUnavailable as exc:
+            found, ours = None, exc.with_traceback(None)
+        if found is not None:
+            return found, None
+        theirs, unfit = self._elsewhere(again=again)
+        return theirs, None if theirs is not None else ours or unfit
+
+    def _elsewhere(self, *, again: bool) -> tuple[Found | None, AcpUnavailable | None]:
+        """What the user has of it, as it was found a moment ago; ``again``: as it is now."""
         now = time.monotonic()
         if not again and self._kept is not None and now - self._kept[0] < _FOUND_KEPT_SECONDS:
-            kept = self._kept[1]
-            if kept is None or not kept.desktop or os.path.isfile(kept.desktop):
-                return kept, self._kept[2]
+            return self._kept[1], self._kept[2]
         forgotten = self._forgotten
         found: Found | None = None
         unfit: AcpUnavailable | None = None
         try:
-            found = self._managed() if self._managed is not None else None
+            found = find(self.kind, search=self._search, environment=self._environment)
         except AcpUnavailable as exc:
             # Kept without where it was raised: that holds on to what the look had in hand.
             unfit = exc.with_traceback(None)
-        if found is None:
-            try:
-                found = find(self.kind, search=self._search, environment=self._environment)
-                unfit = None
-            except AcpUnavailable as exc:
-                unfit = unfit or exc.with_traceback(None)
         if forgotten == self._forgotten:
             self._kept = (now, found, unfit)
         return found, unfit

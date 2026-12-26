@@ -321,7 +321,8 @@ class Talks:
         """Have the talk ``name`` of a place, begun by ``begin`` where none is up; it stays up a while after."""
         if self._closed:
             raise OutsideRefused("failed", "the host is shutting down")
-        key = (*place.key, name)
+        # One that is up with another program than is used now is left to end by itself.
+        key = (*place.key, name, place.program)
         while True:
             await self.may_begin(place.kind)
             async with self._locks.setdefault(key, asyncio.Lock()):

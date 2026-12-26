@@ -100,6 +100,8 @@ class Place:
     # The directory this account's data is in, where that is known.
     home: Path | None = None
     version: str = ""
+    # Which program that is, with whatever says so: one that is up is not asked for another (``Talks``).
+    program: tuple[Any, ...] = ()
     # Where ``command`` is empty (``Way.alone``): why, as ``OutsideRefused`` has it.
     unfit: tuple[str, str] = ("not_installed", "")
 

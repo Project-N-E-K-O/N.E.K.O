@@ -105,6 +105,23 @@ def test_one_that_says_nothing_is_passed_over_and_not_asked_again_at_once(app: A
     assert app.programs.look(app.kind).path == silent and app.asked == [silent, older, silent]
 
 
+def test_one_that_hangs_does_not_hold_up_every_look(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    patch_module_clock(monkeypatch, desktop_module, monotonic=lambda: now[0])
+    path = app.brings("2.0.0", says="")
+
+    def hangs(command: tuple[str, ...], args: tuple[str, ...], environment: dict[str, str]) -> str:
+        now[0] += 15
+        return app.ask(command, args, environment)
+
+    programs = DesktopPrograms(packages=lambda *_app: [], ask=hangs)
+    assert programs.look(app.kind) is None and app.asked == [path]
+    now[0] += 55
+    assert programs.look(app.kind) is None and app.asked == [path]
+    now[0] += 10
+    assert programs.look(app.kind) is None and app.asked == [path] * 2
+
+
 def test_where_all_are_too_old_the_newest_of_them_is_told_of(app: App) -> None:
     app.brings("1.2.0")
     newest = app.brings("1.3.9")
@@ -332,18 +349,6 @@ async def test_once_the_program_is_gone_the_next_session_is_in_the_users_own(
     # Back in the one of the app once that has it again.
     app.brings("1.9.0")
     assert driver.superseded(after)
-
-
-async def test_what_was_found_a_moment_ago_is_not_used_once_the_app_removed_it(tmp_path: Path, maker: Maker, app: App) -> None:
-    first = app.brings("1.7.0")
-    driver = AcpKindDriver(app.kind, search=[], programs=_with(maker, tmp_path / "agents", app))
-    await driver.install(_idle, desktop=True)
-    # As the window for signing in looks for it.
-    assert driver.finder.found().env["PROGRAM_PATH"] == first
-    second = app.brings("1.8.0")
-    assert driver.finder.found().env["PROGRAM_PATH"] == first
-    app.drops(first)
-    assert driver.finder.found().env["PROGRAM_PATH"] == second
 
 
 async def test_it_is_not_fetched_whole_where_the_program_went_after_the_page_was_drawn(tmp_path: Path, maker: Maker, app: App) -> None:

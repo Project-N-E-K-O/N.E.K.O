@@ -48,8 +48,10 @@ logger = logging.getLogger(__name__)
 _STORE_PACKAGES = (
     r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
 )
-# How long one that did not say its version is not asked again, in seconds: it may have taken its time to say nothing.
-_SILENT_KEPT_SECONDS = 60.0
+# How long one that did not say its version is not asked again: this many seconds, or this many times as long as it took to
+# say nothing. A virus scanner has a new one for a moment only; one that hangs is not to hold up every look.
+_SILENT_KEPT_SECONDS = 5.0
+_SILENT_KEPT_TIMES = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +110,7 @@ class DesktopPrograms:
         self._packages = packages
         self._ask = ask
         self._lock = threading.Lock()
-        # By its path: which file it was, what it said, and when.
+        # By its path: which file it was, what it said, and till when that holds where it said nothing.
         self._said: dict[str, tuple[tuple[int, int], str, float]] = {}
 
     def look(self, kind: Kind) -> DesktopCopy | None:
@@ -159,10 +161,12 @@ class DesktopPrograms:
             return None
         file = (about.st_mtime_ns, about.st_size)
         kept = self._said.get(str(path))
-        if kept is not None and kept[0] == file and (kept[1] or time.monotonic() - kept[2] < _SILENT_KEPT_SECONDS):
+        began = time.monotonic()
+        if kept is not None and kept[0] == file and (kept[1] or began < kept[2]):
             return kept[1] or None
         # As any program is asked: with nobody's secrets.
         said = self._ask((str(path),), desktop.version_args, env_without_secrets(env_for_task_agent_subprocess(os.environ)))
         version = number_of(said) or ""
-        self._said[str(path)] = (file, version, time.monotonic())
+        now = time.monotonic()
+        self._said[str(path)] = (file, version, now + max(_SILENT_KEPT_SECONDS, _SILENT_KEPT_TIMES * (now - began)))
         return version or None

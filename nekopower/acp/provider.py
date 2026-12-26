@@ -141,18 +141,12 @@ class AcpKindDriver:
         )
 
     def superseded(self, launch: Any) -> bool:
-        """Whether the next session is for another program than a process was started with. Blocking.
+        """Whether another program is used now than a process was started with: the next session is not for that process. Blocking.
 
-        The host installed another one since; or the desktop app whose program
-        it drives has another, or none any more, and the user has one of their own.
+        Not where there is none now: nobody is given work in the kind then.
         """
-        try:
-            ours = self._programs.found(self.kind) if self._programs is not None else None
-        except AcpUnavailable:
-            # Ours is of no use just now: the next is the user's own, where there is one (``Finder.look``).
-            theirs = self.finder.look()[0]
-            return theirs is not None and theirs.path != launch.path
-        return ours is not None and (ours.path != launch.path or any(launch.env.get(name) != value for name, value in ours.env.items()))
+        now = self.finder.look()[0]
+        return now is not None and (now.path != launch.path or any(launch.env.get(name) != value for name, value in now.env.items()))
 
     def launch(self) -> Any:
         """Return how to start the kind's program; raises ``AcpUnavailable`` when it is not there or not fit. Blocking."""
