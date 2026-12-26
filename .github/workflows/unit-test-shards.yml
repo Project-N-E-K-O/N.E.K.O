@@ -242,6 +242,7 @@ jobs:
           node --test tests/frontend/asr_input_delivery_status.test.cjs
           node --test tests/frontend/audio_message_host.test.cjs
           node --test tests/frontend/audio_message_visit.test.cjs
+          node --test static/react-chat-surface-visibility.test.cjs tests/frontend/idle_chat_terminal_state.test.cjs
           node --test tests/frontend/mic_recovery_route.test.cjs
           node --test tests/frontend/voice_preparing_toast.test.cjs
           node --test tests/frontend/pngtuber_tracked_animation.test.cjs
