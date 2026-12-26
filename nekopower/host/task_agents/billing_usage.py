@@ -1741,6 +1741,47 @@ class BillingUsageMixin:
             await self._persist_usage_refusal(standing.root)
             return False, standing
 
+    async def _begin_wind_up(
+        self, commission_id: str, session: _Session, used: int, deny_fallback: bool, *, forwarded: bool, unsent: bool,
+    ) -> dict[str, Any] | None:
+        """Tell a task agent that may use no more to hand over what it has, and give it the requests it has left for that.
+
+        The last of ``_cb_budget``, once more was refused (``forwarded``,
+        ``unsent``: as there).
+        """
+        from config.nekopower_settings import TASK_AGENT_USAGE_WIND_UP_REQUESTS
+        from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
+
+        if not self._is_live_session(commission_id, session):
+            return {"stop": True}
+        try:
+            await self._ledger.append_event(
+                commission_id, "usage_refused", {"used": used, "requests_left": TASK_AGENT_USAGE_WIND_UP_REQUESTS}
+            )
+        except Exception:  # noqa: BLE001 - the note is for the record; the task agent is told all the same
+            logger.warning("noting that more usage was refused failed", exc_info=True)
+        stop_verdict, deny_fallback = await self._recheck_free_quota_after_wait(
+            commission_id, session, deny_fallback
+        )
+        if stop_verdict is not None:
+            return stop_verdict
+        if not self._is_live_session(commission_id, session):
+            return {"stop": True}
+        if session.wind_up_left is not None:
+            # Another request of the session was refused while this was awaited (a program may make several
+            # at once), and some of those it has left may be made by now: it does not have all of them again.
+            return self._merge_fallback_policy(await self._wind_up_step(session, unsent=unsent), deny_fallback)
+        # The request this is asked before is the first of those it has left, where it is made (see ``forwarded``).
+        session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - (0 if forwarded else 1))
+        self._winding_up[commission_id] = session.wind_up_left
+        await self._persist_usage_refusal(commission_id, wind_up_left=session.wind_up_left)
+        if not self._is_live_session(commission_id, session):
+            return {"stop": True}
+        return self._merge_fallback_policy(
+            {"notice": TASK_AGENT_USAGE_WIND_UP.format(requests=TASK_AGENT_USAGE_WIND_UP_REQUESTS)},
+            deny_fallback,
+        )
+
     async def _cb_budget(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Say, before a model request of a session, whether the work it belongs to may use more.
 
@@ -1774,9 +1815,6 @@ class BillingUsageMixin:
         to hand over has all of the requests it is told of. The same where it
         was told before, and this session of it was not yet (not ``told``).
         """
-        from config.nekopower_settings import TASK_AGENT_USAGE_WIND_UP_REQUESTS
-        from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
-
         work = payload.get("work") if isinstance(payload, dict) else None
         if isinstance(work, dict):
             return await self._cb_budget_work(session_id, work)
@@ -1890,34 +1928,8 @@ class BillingUsageMixin:
                 return stop_verdict
             return self._merge_fallback_policy(None, deny_fallback)
 
-        if not self._is_live_session(commission_id, session):
-            return {"stop": True}
-        try:
-            await self._ledger.append_event(
-                commission_id, "usage_refused", {"used": standing.used, "requests_left": TASK_AGENT_USAGE_WIND_UP_REQUESTS}
-            )
-        except Exception:  # noqa: BLE001 - the note is for the record; the task agent is told all the same
-            logger.warning("noting that more usage was refused failed", exc_info=True)
-        stop_verdict, deny_fallback = await self._recheck_free_quota_after_wait(
-            commission_id, session, deny_fallback
-        )
-        if stop_verdict is not None:
-            return stop_verdict
-        if not self._is_live_session(commission_id, session):
-            return {"stop": True}
-        if session.wind_up_left is not None:
-            # Another request of the session was refused while this was awaited (a program may make several
-            # at once), and some of those it has left may be made by now: it does not have all of them again.
-            return self._merge_fallback_policy(await self._wind_up_step(session, unsent=unsent), deny_fallback)
-        # The request this is asked before is the first of those it has left, where it is made (see ``forwarded``).
-        session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - (0 if forwarded else 1))
-        self._winding_up[commission_id] = session.wind_up_left
-        await self._persist_usage_refusal(commission_id, wind_up_left=session.wind_up_left)
-        if not self._is_live_session(commission_id, session):
-            return {"stop": True}
-        return self._merge_fallback_policy(
-            {"notice": TASK_AGENT_USAGE_WIND_UP.format(requests=TASK_AGENT_USAGE_WIND_UP_REQUESTS)},
-            deny_fallback,
+        return await self._begin_wind_up(
+            commission_id, session, standing.used, deny_fallback, forwarded=forwarded, unsent=unsent
         )
 
     async def _cb_budget_work(self, session_id: str, work: dict[str, Any]) -> dict[str, Any] | None:

@@ -97,20 +97,6 @@ from .untold import Given, Word, turned_away, wakes_taken_back
 from nekopower.host import task_agents as _task_agents_facade
 
 
-def _config_of(choice: Any, kept: Any) -> dict[str, Any]:
-    """Return the model a session is started with; raises where none is set up."""
-    config = choice.config
-    if config and config.get("model"):
-        return config
-    if kept.account == HOST_ACCOUNT:
-        # It uses that model in the program of another maker, and is stuck on it as on an account.
-        raise RuntimeUnavailable(
-            kept.runtime or kept.wanted_runtime, HOST_MODEL_REFUSALS["host_model_none"], "host_model_none",
-            {"account": HOST_ACCOUNT},
-        )
-    raise RuntimeError("no model is configured for task agents")
-
-
 class SchedulingMixin:
     # -- starting ---------------------------------------------------------
 
@@ -1123,7 +1109,7 @@ class SchedulingMixin:
             # The model the session is sent to: settled when it was made
             # (now, where it was not), and read anew.
             choice = await self.session_model(kept)
-            config = _config_of(choice, kept)
+            config = self._config_of(choice, kept)
             chosen_as = kept.preset
             await self._use_project(commission)
             kept = await self._ledger.get_session(session.session_id)
@@ -1134,7 +1120,7 @@ class SchedulingMixin:
                 # one (``change_duty``): this start opens it as what is on this row, below, and
                 # sends it where this row says, not where the preset it had was sent.
                 choice = await self.session_model(kept)
-                config = _config_of(choice, kept)
+                config = self._config_of(choice, kept)
             session.cleared_before = kept.status == "cleared"
             if session.cleared_before:
                 self._bump_session_taint_gen(session.session_id)
@@ -1276,7 +1262,7 @@ class SchedulingMixin:
                 if not choice.agent and not capabilities.per_session_model:
                     # It goes on where it was begun, with the model that runtime has.
                     choice = await self.role_models.agent()
-                    config = _config_of(choice, kept)
+                    config = self._config_of(choice, kept)
                     # On record as what it is sent to, for whoever reads it.
                     await self._keep_model(kept, choice, True)
             if where.by != "owner" and not outside:
@@ -2026,6 +2012,20 @@ class SchedulingMixin:
                 ) from exc
             raise RuntimeUnavailable(runtime_name, "the accounts registered for it cannot be read") from exc
         return wanted
+
+    @staticmethod
+    def _config_of(choice: Any, kept: Any) -> dict[str, Any]:
+        """Return the model a session is started with; raises where none is set up."""
+        config = choice.config
+        if config and config.get("model"):
+            return config
+        if kept.account == HOST_ACCOUNT:
+            # It uses that model in the program of another maker, and is stuck on it as on an account.
+            raise RuntimeUnavailable(
+                kept.runtime or kept.wanted_runtime, HOST_MODEL_REFUSALS["host_model_none"], "host_model_none",
+                {"account": HOST_ACCOUNT},
+            )
+        raise RuntimeError("no model is configured for task agents")
 
     @staticmethod
     def _can_use_host_model(driver: Any, model: Any, free: bool) -> None:
