@@ -6823,7 +6823,11 @@ def test_memory_browser_clear_fades_batch_without_crumpling_and_keeps_system_mem
         "aria-describedby",
         "memory-unsaved-status",
     )
-    assert clear_button.bounding_box() == actions_before
+    # In the centered toolbar, changing 8 to 0 can shift the button by a fraction of a pixel.
+    assert clear_button.bounding_box() == {
+        **actions_before,
+        "x": pytest.approx(actions_before["x"], abs=0.5),
+    }
     expect(status).to_be_empty(timeout=5000)
     expect(status).to_be_hidden()
     expect(unsaved).to_be_visible()
