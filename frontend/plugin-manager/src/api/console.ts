@@ -741,18 +741,24 @@ const SETTLE_PAUSE_MS = 1500
 /** The same, tried for a few seconds in all, however long the host takes to say anything. Null where nobody could say by then. */
 export async function whatBecameOf(request: string, commission?: string): Promise<Settled | null> {
   const until = Date.now() + SETTLE_MOST_MS
-  for (;;) {
-    try {
-      const settled = await settleRequest(request, commission, until - Date.now())
-      if (settled.state !== 'going') return settled
-    } catch (failure) {
-      // The host has no answer to that, and will have none.
-      const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
-      if ((status >= 400 && status < 500) || status === 501) return null
+  const ask = async () => {
+    for (;;) {
+      try {
+        const settled = await settleRequest(request, commission, until - Date.now())
+        if (settled.state !== 'going') return settled
+      } catch (failure) {
+        // The host has no answer to that, and will have none.
+        const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
+        if ((status >= 400 && status < 500) || status === 501) return null
+      }
+      if (Date.now() + SETTLE_PAUSE_MS >= until) return null
+      await new Promise((next) => setTimeout(next, SETTLE_PAUSE_MS))
     }
-    if (Date.now() + SETTLE_PAUSE_MS >= until) return null
-    await new Promise((next) => setTimeout(next, SETTLE_PAUSE_MS))
   }
+  // (One that failed is not over at its own limit: whether the server is there at all is looked at first, `utils/request.ts`.)
+  let limit: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((tell) => { limit = setTimeout(() => tell(null), SETTLE_MOST_MS) })
+  return Promise.race([ask(), late]).finally(() => clearTimeout(limit))
 }
 export interface EphemeralAnswer {
   success: boolean

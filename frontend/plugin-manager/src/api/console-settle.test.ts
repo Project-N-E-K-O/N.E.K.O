@@ -29,13 +29,15 @@ describe('what became of a request no reply came to', () => {
     expect(await answer).toBeNull()
     expect(asked()).toHaveBeenCalledTimes(4)
   })
-  it('is not waited for longer than that where the host is stuck: whoever asks has the user wait', async () => {
-    asked().mockImplementation((what) => new Promise((_said, fail) => { setTimeout(() => fail(offline), what.timeout ?? 30_000) }))
+  // (5000: a request that failed is held on to while it is looked whether the server is there, past its own limit.)
+  it.each([0, 5000])('is not waited for longer than that where the host is stuck: whoever asks has the user wait (%i more)', async (more) => {
+    asked().mockImplementation((what) => new Promise((_said, fail) => { setTimeout(() => fail(offline), (what.timeout ?? 30_000) + more) }))
     const began = Date.now()
-    const answer = whatBecameOf('n-1')
+    const answer = whatBecameOf('n-1').then((what) => [what, Date.now() - began])
     await vi.runAllTimersAsync()
-    expect(await answer).toBeNull()
-    expect(Date.now() - began).toBeLessThanOrEqual(6000)
+    const [what, took] = await answer
+    expect(what).toBeNull()
+    expect(took).toBeLessThanOrEqual(6000)
   })
 })
 
