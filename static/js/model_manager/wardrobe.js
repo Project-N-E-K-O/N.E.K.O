@@ -170,8 +170,9 @@
                 if (previewOnly) {
                     migration = { key: legacy, raw: old };
                 } else {
-                    localStorage.setItem(key, old);
-                    localStorage.removeItem(legacy);
+                    const snapshot = {key, raw, migration:{key:legacy, raw:old}};
+                    storeGroupRaw(snapshot, old);
+                    finishMigration(snapshot);
                     raw = old;
                 }
             }
@@ -207,20 +208,42 @@
     }
     class WardrobeConflictError extends Error {}
 
-    function writeGroups(snapshot, entries, deferMigration = false) {
-        if (!snapshot || localStorage.getItem(snapshot.key) !== snapshot.raw ||
-            (snapshot.migration && localStorage.getItem(snapshot.migration.key) !== snapshot.migration.raw)) {
-            throw new WardrobeConflictError('Wardrobe changed in another window');
+    const previewPrefix = 'neko.skin.preview:';
+    function storeGroupRaw(snapshot, raw, destination = null) {
+        let previews;
+        // Revision checks limit stale writes but cannot make localStorage
+        // compare-and-set atomic across windows, including during rollback.
+        for (;;) {
+            if (!snapshot || (destination && localStorage.getItem(destination.key) !== destination.raw) ||
+                (snapshot.migration && localStorage.getItem(snapshot.migration.key) !== snapshot.migration.raw) ||
+                localStorage.getItem(snapshot.key) !== snapshot.raw) {
+                throw new WardrobeConflictError('Wardrobe changed in another window');
+            }
+            try {
+                localStorage.setItem(snapshot.key, raw);
+                snapshot.raw = raw;
+                return;
+            } catch (error) {
+                if (error.name !== 'QuotaExceededError') throw error;
+                // Snapshot keys once so retries are bounded even if another
+                // window is capturing portraits. Never evict user settings.
+                previews ??= Array.from({length:localStorage.length}, (_, i) => localStorage.key(i))
+                    .filter(key => key?.startsWith(previewPrefix));
+                if (!previews.length) throw error;
+                localStorage.removeItem(previews.pop());
+            }
         }
-        const raw = JSON.stringify(entries);
-        localStorage.setItem(snapshot.key, raw);
-        snapshot.raw = raw;
+    }
+
+    function writeGroups(snapshot, entries, deferMigration = false, destination = null) {
+        storeGroupRaw(snapshot, JSON.stringify(entries), destination);
         if (!deferMigration) finishMigration(snapshot);
     }
     function finishMigration(snapshot) {
         const legacy = snapshot.migration;
         if (!legacy) return;
-        if (localStorage.getItem(legacy.key) === legacy.raw) localStorage.removeItem(legacy.key);
+        if (localStorage.getItem(snapshot.key) === snapshot.raw &&
+            localStorage.getItem(legacy.key) === legacy.raw) localStorage.removeItem(legacy.key);
         snapshot.migration = null;
     }
     function groupWriteFailed(error) {
@@ -252,7 +275,7 @@
     function thumbnail(key) {
         if (!portraits.has(key)) {
             try {
-                const url = localStorage.getItem('neko.skin.preview:' + key);
+                const url = localStorage.getItem(previewPrefix + key);
                 if (url?.startsWith('data:image/webp')) portraits.set(key, url);
             } catch { /* Optional browser cache. */ }
         }
@@ -554,7 +577,7 @@
                 shape:'square',radius:0,cropMode:'headshot',background:'transparent'});
             if (!result?.canvas || picker !== selector() || !option.selected || picker.selectedOptions[0] !== option) return;
             portraits.set(key, result.canvas.toDataURL('image/webp'));
-            try { localStorage.setItem('neko.skin.preview:' + key, portraits.get(key)); }
+            try { localStorage.setItem(previewPrefix + key, portraits.get(key)); }
             catch { /* Keep the in-memory thumbnail if storage is full. */ }
             stripSignature = '';
             if (activeGroup && picker === selector()) renderStrip(catalog());
@@ -979,8 +1002,7 @@
                                 revision.raw = before;
                             }
                         }
-                        if (localStorage.getItem(dest.key) !== checked) return false;
-                        writeGroups(revision, remaining, true);
+                        writeGroups(revision, remaining, true, {key:dest.key, raw:checked});
                         removed = true;
                         if (localStorage.getItem(dest.key) !== checked) {
                             throw new WardrobeConflictError('Destination changed during source cleanup');
@@ -990,9 +1012,13 @@
                         console.warn('Cannot finish wardrobe transfer', error);
                         result.conflict = error instanceof WardrobeConflictError;
                         try {
-                            if (removed && localStorage.getItem(source.key) === revision.raw) {
-                                localStorage.setItem(source.key, before ?? JSON.stringify([...transfer.remaining, original]));
+                            if (removed) {
+                                storeGroupRaw(revision, before ?? JSON.stringify([...transfer.remaining, original]));
                             }
+                        } catch (restoreError) {
+                            console.warn('Cannot recover source wardrobe', restoreError);
+                        }
+                        try {
                             // If another writer intervened during the cleanup itself,
                             // retry only unpublished edits from the same live draft.
                             if (checked === published && localStorage.getItem(dest.key) !== published && !pendingTransfer &&
@@ -1004,8 +1030,8 @@
                                 deferredDestination = null;
                                 result.retryTransfer = true;
                             }
-                        } catch (restoreError) {
-                            console.warn('Cannot recover source wardrobe', restoreError);
+                        } catch (retryError) {
+                            console.warn('Cannot stage wardrobe retry', retryError);
                         }
                         return false;
                     }
@@ -1308,8 +1334,10 @@
                             group.card = name;
                             if (group.name === renamedFrom) group.name = name;
                         }
-                        localStorage.setItem(prefix + name, JSON.stringify(entries));
-                        localStorage.removeItem(prefix + renamedFrom);
+                        writeGroups({
+                            key: prefix + name, raw: null,
+                            migration: {key: prefix + renamedFrom, raw}
+                        }, entries);
                     } catch (error) { console.warn('Cannot migrate wardrobe', error); }
                 }
             }

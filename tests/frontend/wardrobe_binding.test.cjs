@@ -925,7 +925,7 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
         modelKey:option=>option.key, addMode:'', selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
         groupKey:name=>name, cardUid:name=>name==='A'?'uid-a':uid,
         RequestHelper:{fetchJson:async()=>({'猫娘':{B:{character_uid:uid}}})},
-        groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)},
+        groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k) ?? null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)},
         window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
         readGroups:key=>({key, raw:data.get(key), entries:JSON.parse(data.get(key) || '[]')}),
         forms:{replaceChildren(){}}, wide:{matches:true}, savedOptions:options=>options.slice(0,1),
@@ -962,6 +962,110 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
 function commitAndFinish(ctx,result={}) {
     const committed=ctx.window.commitWardrobeTransfer('B','uid-b',result);
     return committed && (result.finishSource ? result.finishSource() : true);
+}
+
+function simulateQuota(ctx,data,blockedKey,{failures=1,error='QuotaExceededError',onRemove}={}) {
+    const store=ctx.localStorage;
+    const write=store.setItem;
+    Object.defineProperty(store,'length',{get:()=>data.size});
+    store.key=i=>Array.from(data.keys())[i] ?? null;
+    store.removeItem=key=>{
+        data.delete(key);
+        onRemove?.(key);
+    };
+    store.setItem=(key,value)=>{
+        if (key===blockedKey && failures-- > 0) throw Object.assign(new Error('blocked'),{name:error});
+        write(key,value);
+    };
+}
+
+for (const type of ['live2d','live3d','pngtuber']) {
+    test(type+' group transfer reclaims only needed preview cache on quota failure',async()=>{
+        const {ctx,data}=await stageCollectionLink([],false,type,'uid-b',true);
+        const dest=ctx.groupKey('B');
+        for (let index=0;index<3;index++) data.set('neko.skin.preview:'+index,'data:image/webp;base64,AA==');
+        data.set('other.neko.skin.preview:1','keep');
+        data.set('neko.wardrobe.live2d.v2:other','keep');
+        simulateQuota(ctx,data,dest,{failures:2});
+        assert.equal(commitAndFinish(ctx),true);
+        assert.equal([...data.keys()].filter(key=>key.startsWith('neko.skin.preview:')).length,1);
+        assert.equal(data.get('other.neko.skin.preview:1'),'keep');
+        assert.equal(data.get('neko.wardrobe.live2d.v2:other'),'keep');
+        assert.equal(data.get(ctx.groupKey('A')),'[]');
+        assert.deepEqual(JSON.parse(data.get(dest))[0].keys,['original','skin','alternate']);
+    });
+}
+
+for (const scenario of ['changed','exhausted','denied']) {
+    test('quota recovery preserves source on '+scenario,async()=>{
+        const {ctx,data,prior,group}=await stageCollectionLink();
+        data.set('neko.skin.preview:x','data:image/webp;base64,AA==');
+        simulateQuota(ctx,data,'B',{
+            failures:scenario==='exhausted'?Infinity:1,
+            error:scenario==='denied'?'SecurityError':'QuotaExceededError',
+            onRemove:()=>{if (scenario==='changed') data.set('B','[]');}
+        });
+        const result={};
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),false);
+        assert.equal(result.conflict,scenario==='changed');
+        assert.equal(data.get('B'),scenario==='changed'?'[]':prior);
+        assert.deepEqual(JSON.parse(data.get('A')),[group]);
+        assert.equal(data.has('neko.skin.preview:x'),scenario==='denied');
+    });
+}
+
+test('source cleanup rechecks the destination after preview eviction',async()=>{
+    const {ctx,data,group}=await stageCollectionLink();
+    const result={};
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+    data.set('neko.skin.preview:x','data:image/webp;base64,AA==');
+    simulateQuota(ctx,data,'A',{onRemove:()=>data.set('B','[]')});
+    assert.equal(result.finishSource(),false);
+    assert.equal(data.get('B'),'[]');
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
+});
+
+for (const changed of [true,false]) {
+    test('quota retry checks the legacy revision before UID migration, changed='+changed,async()=>{
+        const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true);
+        const key=ctx.groupKey('A');
+        const legacy='neko.wardrobe.live2d.v1:A';
+        const original=data.get(key);
+        data.delete(key);
+        data.set(legacy,original);
+        data.set('neko.skin.preview:x','data:image/webp;base64,AA==');
+        simulateQuota(ctx,data,key,{onRemove:()=>{if (changed) data.set(legacy,'[]');}});
+        if (changed) {
+            assert.throws(()=>ctx.readGroups('A'),/another window/);
+            assert.equal(data.get(legacy),'[]');
+            assert.equal(data.has(key),false);
+        } else {
+            assert.equal(ctx.readGroups('A').raw,original);
+            assert.equal(data.get(key),original);
+            assert.equal(data.has(legacy),false);
+        }
+    });
+
+    test('quota retry checks the cleaned source before rollback, changed='+changed,async()=>{
+        const {ctx,data}=await stageCollectionLink();
+        const original=data.get('A');
+        const newer=JSON.stringify([{name:'external',keys:['other']}]);
+        const result={};
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+        data.set('neko.skin.preview:x','data:image/webp;base64,AA==');
+        const store=ctx.localStorage;
+        const write=store.setItem;
+        store.setItem=(key,value)=>{
+            write(key,value);
+            if (key==='A' && value==='[]') {
+                data.set('B','[]');
+                simulateQuota(ctx,data,'A',{onRemove:()=>{if (changed) data.set('A',newer);}});
+            }
+        };
+        assert.equal(result.finishSource(),false);
+        assert.equal(data.get('B'),'[]');
+        assert.equal(data.get('A'),changed?newer:original);
+    });
 }
 
 for (const scenario of ['deleted','replaced','renamed','source-edited','source-conflict','source-replaced','offline','uid-missing','quota']) {
