@@ -96,29 +96,28 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
     return found
 
 
-async def _commission_of(host: Any, session_id: str, card_commission: dict[str, Any] | None, read_at: int) -> dict[str, Any] | None:
+async def _commission_of(host: Any, session_id: str, card_commission: dict[str, Any] | None) -> dict[str, Any] | None:
     """The commission a row tells of: the one in hand, else the one it had last; with what it is stuck on."""
     if card_commission is not None:
-        commission = await host.ledger.get(card_commission["id"])
-        told = {key: card_commission.get(key) for key in ("id", "title", "status", "started_at")}
+        commission_id = card_commission["id"]
     else:
-        commission = await host.ledger.last_commission(session_id)
-        if commission is None:
+        last = await host.ledger.last_commission(session_id)
+        if last is None:
             return None
-        told = {
-            "id": commission.id, "title": commission.title,
-            "status": "resting" if commission.resting else commission.status, "started_at": commission.started_at,
-        }
-    stuck = None
-    if commission is not None and commission.status == "blocked":
-        stuck = await host.task_agents.stuck_on_runtime(commission)
-    told["stuck_on_runtime"] = stuck
-    # The user handed it over in the agency: that it is over is told there, and by nobody else.
-    told["by_user"] = commission is not None and commission.source == "console"
-    # Which run of it this is: a stop that names it stops this one and no later (``Ledger.run_of``). As of before its status
-    # was read: that one is over is not to be told of the run that began since, as if that were over too.
-    told["run"] = await host.ledger.run_of(told["id"], read_at)
-    return told
+        commission_id = last.id
+    # Which run of it this is: a stop that names it stops this one and no later (``Ledger.run_of``), and that it is over is told of
+    # it once. So both are of one moment, whatever it was at as the card was made.
+    commission, run = await host.ledger.get_with_run(commission_id)
+    if commission is None:
+        return None
+    return {
+        "id": commission.id, "title": commission.title,
+        "status": "resting" if commission.resting else commission.status, "started_at": commission.started_at,
+        "stuck_on_runtime": await host.task_agents.stuck_on_runtime(commission) if commission.status == "blocked" else None,
+        # The user handed it over in the agency: that it is over is told there, and by nobody else.
+        "by_user": commission.source == "console",
+        "run": run,
+    }
 
 
 def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], standing: dict[str, Any], *, archived: bool) -> dict[str, Any]:
@@ -185,7 +184,7 @@ async def _rows_of(
     rows = []
     for card, project in cards:
         card = dict(card)
-        card["_commission"] = await _commission_of(host, card["id"], card.get("commission"), read_at)
+        card["_commission"] = await _commission_of(host, card["id"], card.get("commission"))
         mark = marks.get(card["id"])
         if mark is not None:
             mark["account"] = await host.accounts.named(mark["runtime"], mark["account"])

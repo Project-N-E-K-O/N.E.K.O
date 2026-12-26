@@ -243,33 +243,48 @@ async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed
     assert (await listed())[made.id]["pinned_at"] is None
 
 
-async def test_a_row_does_not_tell_that_the_run_which_began_as_it_was_read_is_over(hosts, tmp_path, monkeypatch):
+async def test_how_a_commission_stands_and_which_run_of_it_that_is_are_told_of_one_moment(hosts, tmp_path, monkeypatch):
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
     ledger = host.ledger
     sid = (await ledger.create_session(name="Moving", lanlan_name="Lan", kind="single")).id
     commission, _made = await ledger.create(
         lanlan_name="Lan", title="t", dispatch_text="x", user_text="x", source="console", route="task_agent", session_id=sid,
     )
-    for status in ("working", "failed"):
+    # Each it was in by turns, as the ledger has it.
+    been: set[tuple[str, int | None]] = set()
+
+    async def comes_to(status: str) -> None:
         assert (await ledger.transition(commission.id, status)).applied
-    first, look = await ledger.run_of(commission.id), ledger.run_of
+        been.add((status, await ledger.run_of(commission.id)))
 
-    async def told() -> tuple[str, int]:
+    async def told(after: int) -> tuple[str, int | None]:
+        """As the list tells it, where it is gone on with just before the list reads in the ledger for that time; ``""`` if it reads no more."""
+        reads, run = 0, ledger.run
+
+        async def reading(work: Any) -> Any:
+            nonlocal reads
+            reads += 1
+            if reads == after:
+                monkeypatch.setattr(ledger, "run", run)
+                await comes_to("working")
+            return await run(work)
+
+        monkeypatch.setattr(ledger, "run", reading)
         (row,) = (await host.sessions_listing())["sessions"]
-        return row["commission"]["status"], row["commission"]["run"]
+        monkeypatch.setattr(ledger, "run", run)
+        return (row["commission"]["status"], row["commission"]["run"]) if reads >= after else ("", None)
 
-    async def gone_on_with(*which: Any) -> int | None:
-        monkeypatch.setattr(ledger, "run_of", look)
-        assert (await ledger.transition(commission.id, "working")).applied
-        return await look(*which)
-
-    # Taken up again once its status was read, and before which run of it that is.
-    monkeypatch.setattr(ledger, "run_of", gone_on_with)
-    assert await told() == ("failed", first)
-    status, second = await told()
-    assert status == "working" and second > first
-    assert (await ledger.transition(commission.id, "failed")).applied
-    assert await told() == ("failed", second)
+    await comes_to("working")
+    seen, after = set(), 0
+    while True:
+        await comes_to("failed")
+        pair = await told(after := after + 1)
+        if not pair[0]:
+            break
+        assert pair in been, after
+        seen.add(pair[0])
+    # (It was gone on with before that was read, and after it as well.)
+    assert seen == {"working", "failed"}
 
 
 async def test_that_one_is_wanted_at_the_top_goes_with_it_and_not_to_the_one_it_is_merged_into(hosts, tmp_path):

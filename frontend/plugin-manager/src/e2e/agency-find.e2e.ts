@@ -317,7 +317,10 @@ test('that something handed over here is over is told while the window is not in
   })
   const row = rowOf('s-xiaodi')
   const stands = (status: string, state: string) => {
-    Object.assign(row, { state, ask: null, subagents_running: 0, last_active_at: Date.now() / 1000, commission: { ...row.commission, id: 'c-mine', title: '厨房那几箱', status, by_user: true }, rev: mock.state.cursor += 1 })
+    const rev = mock.state.cursor += 1
+    // (Gone on with, it is another run.)
+    const run = status === 'working' ? rev : row.commission!.run
+    Object.assign(row, { state, ask: null, subagents_running: 0, last_active_at: Date.now() / 1000, commission: { ...row.commission, id: 'c-mine', title: '厨房那几箱', status, run, by_user: true }, rev })
     mock.push('sessions', { sessions: [row] })
   }
   stands('working', 'working')

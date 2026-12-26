@@ -544,6 +544,19 @@ class CommissionsMixin:
             )
         )
 
+    async def get_with_run(self, commission_id: str) -> tuple[Commission | None, int | None]:
+        """Return a commission, and which run of it that is (``run_of``), read as one.
+
+        Read one after the other, that a run is over might be told of the
+        next, which began in between.
+        """
+
+        def work(conn: sqlite3.Connection) -> tuple[Commission | None, int | None]:
+            row = conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            return _commission(row), self._run_of(conn, commission_id)
+
+        return await self.run(work)
+
     async def permission_parent(self, commission_id: str) -> tuple[str | None, bool]:
         """Return the active parent link and whether this commission received another session's words."""
         row = await self.run(lambda db: db.execute(
