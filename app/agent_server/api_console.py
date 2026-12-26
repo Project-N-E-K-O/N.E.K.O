@@ -1425,9 +1425,9 @@ def build_console_router(
         """Return the sessions in which the words ``q`` were said, the one where that was last first, with where in each.
 
         In what they were given, told and answered, and in what they
-        replied and reported; ``session`` asks for one alone, and for more
-        of its places. ``whole`` is false while not all that is on record
-        was looked through yet: asked again, there may be more.
+        replied; ``session`` asks for one alone, and for more of its
+        places. ``whole`` is false while not all that is on record was
+        looked through yet: asked again, there may be more.
         """
         if not isinstance(q, str) or not q.split() or len(q) > _QUERY_LIMIT:
             raise _refuse(400, "bad_query")
