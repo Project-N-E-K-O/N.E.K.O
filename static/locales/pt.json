@@ -9820,6 +9820,7 @@
         "sourceRollbackPending": "Não foi possível restaurar o grupo original. Confira o espaço disponível e os conflitos entre grupos e tente salvar novamente antes de fechar a janela.",
         "sourceCleanupPending": "A limpeza do grupo de origem está pendente. Verifique ambos os grupos e tente novamente.",
         "checkBinding": "Não foi possível confirmar o vínculo de destino. Verifique e tente novamente ou selecione de novo o modelo para salvar.",
+        "checkBindingMotion": "Não foi possível verificar a qual personagem a animação pertence. Confira o personagem e selecione a animação novamente antes de salvar.",
         "transferConflict": "O grupo mudou em outra janela. Seu rascunho foi mantido, mas será descartado se você trocar de personagem.",
         "unsaved": "Não salvo",
         "missing": "Mapeamento indisponível",

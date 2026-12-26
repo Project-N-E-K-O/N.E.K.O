@@ -2192,9 +2192,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const selection = mmdMotionSelection;
                 const motion = selection?.value === mmdAnimationSelect?.value ? selection : null;
                 const idle = mmdIdleOwner;
+                // Reading the card's idle controls can succeed even when its
+                // original model failed to load. Authorize only the idle field.
+                const restoredIdleUid = !linking && loaded?.name !== characterName &&
+                    idle?.name === characterName && idle.revision === undefined && (!uid || uid === idle.uid)
+                    ? idle.uid : null;
                 const pending = [motion?.owner, idle].filter(edit => edit?.revision !== undefined);
                 if (loaded && loaded.name !== characterName && (motion?.owner === loaded || idle === loaded)) {
-                    throw new Error(t('wardrobe.checkBinding', '无法确认目标绑定。请核对后重试，或重新选择模型再保存。'));
+                    throw new Error(t('wardrobe.checkBindingMotion', '无法确认动作所属的角色。请核对角色并重新选择动作后再保存。'));
                 }
                 // Loading a legacy card supplies no UID to compare with an earlier
                 // edit. Recheck the active binding just as for a manual preview.
@@ -2211,7 +2216,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                             !== JSON.stringify(modelData.mmd_idle_animation));
                     if (window._modelManagerCharacterName !== characterName || !manualMmdOwner ||
                         (loadedLegacy && verifiedUid)) {
-                        throw new Error(t('wardrobe.checkBinding', '无法确认目标绑定。请核对后重试，或重新选择模型再保存。'));
+                        throw new Error(t('wardrobe.checkBindingMotion', '无法确认动作所属的角色。请核对角色并重新选择动作后再保存。'));
                     }
                     if (!card || !isCurrentPreview() || controlsChanged || window._modelManagerLoadedOwner !== loaded ||
                         (uid && uid !== verifiedUid) || getMmdSettingsUid(characterName) !== uid ||
@@ -2231,7 +2236,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     if (!pending.every(edit => edit === manualMmdOwner) || owner.name !== characterName ||
                         (verifiedUid ? owner.uid !== verifiedUid : !legacyMatch)) {
-                        throw new Error(t('wardrobe.checkBinding', '无法确认目标绑定。请核对后重试，或重新选择模型再保存。'));
+                        throw new Error(t('wardrobe.checkBindingMotion', '无法确认动作所属的角色。请核对角色并重新选择动作后再保存。'));
                     }
                     owner.uid = verifiedUid;
                     modelData.expected_character_uid = verifiedUid;
@@ -2239,7 +2244,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (!pending.includes(motion?.owner) && !(loadedLegacy && motion?.owner === loaded)) {
                         delete modelData.mmd_animation;
                     }
-                    if (!pending.includes(idle) && !(loadedLegacy && idle?.name === characterName && idle.uid === null)) {
+                    if (!pending.includes(idle) && !(restoredIdleUid && restoredIdleUid === verifiedUid) &&
+                        !(loadedLegacy && idle?.name === characterName && idle.uid === null)) {
                         delete modelData.mmd_idle_animation;
                     }
                 } else {
@@ -2249,14 +2255,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // by the same verified card. Never silently discard an unverified edit.
                     if (pending.length && (!ready || !owner.uid || !pending.every(edit =>
                         edit.name === owner.name && edit.uid === owner.uid && edit.revision === characterRevision))) {
-                        throw new Error(t('wardrobe.checkBinding', '无法确认目标绑定。请核对后重试，或重新选择模型再保存。'));
+                        throw new Error(t('wardrobe.checkBindingMotion', '无法确认动作所属的角色。请核对角色并重新选择动作后再保存。'));
                     }
-                    if (!ready || idle?.name !== characterName || idle.uid !== owner.uid) {
+                    if (!restoredIdleUid && (!ready || idle?.name !== characterName || idle.uid !== owner.uid)) {
                         delete modelData.mmd_idle_animation;
                     }
                     const sameCard = owner?.uid && motion?.owner.name === owner.name && motion.owner.uid === owner.uid;
                     if (!ready || (motion?.owner !== owner && !sameCard)) delete modelData.mmd_animation;
-                    if (!linking && (uid || owner)) modelData.expected_character_uid = uid || owner.uid;
+                    if (!linking && (uid || restoredIdleUid || owner)) {
+                        modelData.expected_character_uid = uid || restoredIdleUid || owner.uid;
+                    }
                 }
                 if ('mmd_animation' in modelData) submittedMotion = motion;
                 if ('mmd_idle_animation' in modelData) submittedIdle = idle;
@@ -5623,7 +5631,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (mmdAnimationSelect) {
         mmdAnimationSelect.addEventListener('change', async (e) => {
             const animPath = e.target.value;
-            mmdMotionSelection = {owner:captureMmdEditOwner(), value:animPath};
+            // The empty placeholder isn't an edit. _no_motion_ explicitly clears the motion.
+            mmdMotionSelection = animPath ? {owner:captureMmdEditOwner(), value:animPath} : null;
             if (animPath) window.hasUnsavedChanges = true;
             updateMMDAnimationSelectButtonText();
 
@@ -6227,6 +6236,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                 ? (activeLive3dSubType ? activeLive3dSubType === 'mmd' : !!charData?.mmd)
                 : false;
             if (options.restore ? restoringMmd : isMmdCharacter) {
+                const idleUid = charData._reserved?.character_uid || charData.character_uid || null;
+                // MMD-to-MMD previews use the same catalog. Keep explicit edits,
+                // including an empty set, only for the same verified character.
+                if (!options.restore && options.isMmdSuperseded && mmdIdleOwner?.name === characterName &&
+                    mmdIdleOwner.uid === idleUid && (mmdIdleOwner === window._modelManagerLoadedOwner ||
+                        (mmdIdleOwner === manualMmdOwner && mmdIdleOwner.revision === characterRevision))) {
+                    const selected = getSelectedIdleAnimations('mmd-idle-animation-multiselect');
+                    if (selected.length) startIdleRotation('mmd', selected);
+                    else stopIdleRotation('mmd');
+                    return charData;
+                }
                 const mmdIdleReady = await loadMmdIdleAnimationOptions();
                 if (isSuperseded() || (options.restore && linkedTarget && !mmdIdleReady)) return false;
                 if (options.restore && !mmdIdleReady) {
@@ -6235,13 +6255,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
                 let mmdIdleAnims = charData.mmd_idle_animations ?? charData.mmd_idle_animation ?? (options.restore ? [] : null);
                 if (mmdIdleReady && mmdIdleAnims == null) {
-                    mmdIdleOwner = {name:characterName, uid:charData._reserved?.character_uid || charData.character_uid || null};
+                    mmdIdleOwner = {name:characterName, uid:idleUid};
                 } else if (mmdIdleAnims != null) {
                     // 向前兼容: string -> array
                     if (typeof mmdIdleAnims === 'string') mmdIdleAnims = mmdIdleAnims ? [mmdIdleAnims] : [];
                     if (Array.isArray(mmdIdleAnims)) {
                         setSelectedIdleAnimations('mmd-idle-animation-multiselect', mmdIdleAnims);
-                        mmdIdleOwner = {name:characterName, uid:charData._reserved?.character_uid || charData.character_uid || null};
+                        mmdIdleOwner = {name:characterName, uid:idleUid};
                         if (mmdIdleAnims.length > 0) {
                             startIdleRotation('mmd', mmdIdleAnims);
                         } else {

@@ -9820,6 +9820,7 @@
         "sourceRollbackPending": "Could not restore the original group. Check storage space and group conflicts, then retry saving before closing this window.",
         "sourceCleanupPending": "Source cleanup is pending. Check both groups and retry.",
         "checkBinding": "Could not confirm the target binding. Check it and retry, or reselect the model to save again.",
+        "checkBindingMotion": "Could not verify which character this motion belongs to. Check the character and reselect the motion before saving.",
         "transferConflict": "The group changed in another window. Your draft is still here. Switching characters will discard it.",
         "unsaved": "Unsaved",
         "missing": "Mapping unavailable",

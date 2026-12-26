@@ -2745,8 +2745,8 @@ function mmdMotionFixture(t) {
         document, characterRevision:1, characterName:'B', linkedTarget:null, linkedUid:null,
         isCurrentPreview:()=>true,
         mmdAnimationSelect:document.querySelector('select'), playMmdAnimationBtn:null,
-        mmdIdleOwner:owner, mmdMotionSelection:null, manualMmdOwner:null, isMmdAnimationPlaying:false,
-        updateMMDAnimationSelectButtonText(){}, startIdleRotation(){}, loadMmdSettingsFromServer:async()=>true,
+        mmdIdleOwner:null, mmdMotionSelection:null, manualMmdOwner:null, isMmdAnimationPlaying:false,
+        updateMMDAnimationPlayButtonIcon(){}, updateMMDAnimationSelectButtonText(){}, startIdleRotation(){}, loadMmdSettingsFromServer:async()=>true,
         getMmdSettingsUid:()=>owner.uid, savingModelType:'live3d', effectiveLive3dSubType:'mmd',
         positionPath:'', captureSettingsSnapshot:()=>({live3d:'cat.pmx'}),
         RequestHelper:{async fetchJson(url,opts){
@@ -3016,6 +3016,61 @@ test('first MMD binding on Live2D keeps checked defaults, but respects an explic
     assert.deepEqual(await save(),modelOnly);
 });
 
+test('a successful idle read authorizes first MMD binding even if the original model never loaded', async t => {
+    const {ctx,dom,save,target,recover,modelOnly} = mmdMotionFixture(t);
+    delete ctx.window._modelManagerLoadedOwner;
+    target.model_type = 'live2d';
+    delete target.mmd_idle_animations;
+    recover();
+    ctx.getMmdSettingsUid = () => null;
+    await ctx.loadMmdIdleAnimationOptions();
+    await ctx.restoreMmdIdleAnimation();
+    const defaults = {...modelOnly,mmd_idle_animation:['wait01.vmd']};
+    assert.deepEqual(await save(),defaults);
+    ctx.getMmdSettingsUid = () => 'uid-b';
+    ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
+    assert.deepEqual(await save(),{...defaults,mmd_animation:'old.vmd'});
+    ctx.mmdAnimationSelect.value = '';
+    ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
+    assert.equal(ctx.mmdMotionSelection,null);
+    ctx.getMmdSettingsUid = () => 'other-uid';
+    assert.deepEqual(await save(),{mmd:'cat.pmx',expected_character_uid:'other-uid'});
+    ctx.getMmdSettingsUid = () => null;
+    ctx.characterName = 'A';
+    assert.deepEqual(await save(),{mmd:'cat.pmx'});
+});
+
+test('an empty VMD placeholder chosen during loading cannot block a different card', async t => {
+    const {ctx,dom,save} = mmdMotionFixture(t);
+    delete ctx.window._modelManagerLoadedOwner;
+    ctx.mmdAnimationSelect.value = '';
+    ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
+    ctx.window._modelManagerCharacterName = ctx.characterName = 'A';
+    ctx.window._modelManagerLoadedOwner = {name:'A',uid:'uid-a'};
+    ctx.getMmdSettingsUid = () => 'uid-a';
+    assert.deepEqual(await save(),{mmd:'cat.pmx',expected_character_uid:'uid-a'});
+});
+
+test('switching MMD previews keeps unsaved idle edits only for the same card', async t => {
+    const {ctx,document,save,target,recover,modelOnly} = mmdMotionFixture(t);
+    Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd'});
+    delete target.mmd_idle_animations;
+    recover();
+    const load = () => ctx.loadCharacterLighting({isMmdSuperseded:()=>false});
+    await ctx.loadMmdIdleAnimationOptions();
+    await ctx.restoreMmdIdleAnimation();
+    document.querySelector('input').click();
+    assert.equal(await load(),target);
+    assert.equal(document.querySelector('input').checked,false);
+    document.querySelectorAll('input')[1].click();
+    assert.equal(await load(),target);
+    assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['pose.vmd']});
+    document.querySelector('input').click();
+    target.character_uid = 'replacement';
+    assert.equal(await load(),target);
+    assert.equal(document.querySelectorAll('input')[1].checked,false);
+});
+
 test('legacy VMD picked before load requires the same active MMD binding and preserves loaded idle edits', async t => {
     const {ctx,dom,document,save,target,recover,writes} = mmdMotionFixture(t);
     delete ctx.window._modelManagerLoadedOwner;
@@ -3071,7 +3126,7 @@ test('VMD picked during loading follows a verified UID, never a same-name replac
     ctx.mmdIdleOwner = null;
     ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
     ctx.window._modelManagerLoadedOwner = {name:'B',uid:'replacement'};
-    await assert.rejects(save(), /checkBinding/);
+    await assert.rejects(save(), /wardrobe\.checkBindingMotion/);
     assert.equal(writes.length,0);
     ctx.window._modelManagerLoadedOwner = {name:'B',uid:'uid-b'};
     assert.deepEqual(await save(),{...modelOnly,mmd_animation:'old.vmd'});

@@ -9820,6 +9820,7 @@
         "sourceRollbackPending": "No se pudo restaurar el grupo original. Comprueba el espacio disponible y los conflictos entre grupos e intenta guardar de nuevo antes de cerrar la ventana.",
         "sourceCleanupPending": "La limpieza del grupo original sigue pendiente. Revisa ambos grupos y vuelve a intentarlo.",
         "checkBinding": "No se pudo confirmar la vinculación de destino. Revísala y reintenta, o vuelve a seleccionar el modelo para guardarlo.",
+        "checkBindingMotion": "No se pudo verificar a qué personaje pertenece la animación. Comprueba el personaje y vuelve a seleccionar la animación antes de guardar.",
         "transferConflict": "El grupo cambió en otra ventana. Tu borrador se conserva, pero se descartará si cambias de personaje.",
         "unsaved": "Sin guardar",
         "missing": "Asignación no disponible",

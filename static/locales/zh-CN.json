@@ -9820,6 +9820,7 @@
         "sourceRollbackPending": "原分组未能恢复。请检查存储空间和分组冲突，在关闭窗口前重试保存。",
         "sourceCleanupPending": "原分组尚未清理。请检查两边的分组后重试。",
         "checkBinding": "无法确认目标绑定。请核对后重试，或重新选择模型再保存。",
+        "checkBindingMotion": "无法确认动作所属的角色。请核对角色并重新选择动作后再保存。",
         "transferConflict": "分组已在其他窗口更改。草稿已保留，切换角色会放弃草稿。",
         "unsaved": "未保存",
         "missing": "无法读取映射",
