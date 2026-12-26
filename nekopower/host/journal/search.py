@@ -44,7 +44,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -278,12 +278,15 @@ def _read(conn: sqlite3.Connection, commission_ids: list[str]) -> list[tuple[str
     return found
 
 
-def _sessions_of(conn: sqlite3.Connection, commission_ids: Iterable[str], outside: bool) -> dict[str, str]:
+def _sessions_of(
+    conn: sqlite3.Connection, commission_ids: Iterable[str], outside: bool, on_board: Collection[str] = ()
+) -> dict[str, str]:
     """The session each of these commissions is shown in; those that are shown in none are left out.
 
     A page shows the session a task agent works in now, also one put away
-    (``journal.listing``), and with ``outside`` those the user has in other
-    programs and did not hide.
+    (``journal.listing``), those ``on_board`` (with the task agents these
+    started and their copies, for as long as they are there), and with
+    ``outside`` those the user has in other programs and did not hide.
     """
     from nekopower.host.ledger import AGENT_KINDS, SESSION_KIND_DIALOGUE, SESSION_KIND_OUTSIDE
 
@@ -295,6 +298,7 @@ def _sessions_of(conn: sqlite3.Connection, commission_ids: Iterable[str], outsid
             kinds,
         )
     }
+    shown.update(on_board)
     found: dict[str, str] = {}
     wanted = set(commission_ids)
     theirs = sorted(each[len(OUTSIDE_PREFIX) :] for each in wanted if each.startswith(OUTSIDE_PREFIX))
@@ -589,15 +593,19 @@ class JournalSearch:
 
     # -- looking in it --
 
-    async def find(self, words: str, *, outside: bool, session: str | None = None, offset: int = 0) -> dict[str, Any]:
+    async def find(
+        self, words: str, *, outside: bool, on_board: Collection[str] = (), session: str | None = None, offset: int = 0
+    ) -> dict[str, Any]:
         """Return ``{"found", "next", "whole"}``: the sessions in which ``words`` were said, the one where that was last first.
 
         Each with how many texts they are in (``total``) and the latest
         places (``places``); more of them of one ``session`` that is asked
         for alone. ``offset`` goes on from where an answer ended (``next``;
-        None at the end). Without ``outside``, nothing of the sessions the
-        user has in other programs. ``whole`` is False while not all that is
-        on record was looked through: asked again, it tells of more.
+        None at the end): in the sessions, or in the places of the one asked
+        for alone. ``on_board``: the sessions that are on the board, the ones
+        there alone among them. Without ``outside``, nothing of the sessions
+        the user has in other programs. ``whole`` is False while not all that
+        is on record was looked through: asked again, it tells of more.
 
         Raises ``SearchUnavailable`` where the file cannot be had.
         """
@@ -613,25 +621,25 @@ class JournalSearch:
             # Found out only now: it is made anew, and is asked again.
             await self._on(_File.remove)
             return {"found": [], "next": None, "whole": False}
-        shown_in = await self._ledger.read(lambda conn: _sessions_of(conn, {each for _number, each in matching}, outside))
+        shown_in = await self._ledger.read(lambda conn: _sessions_of(conn, {each for _number, each in matching}, outside, on_board))
         by_session: dict[str, list[int]] = {}
         for number, commission in matching:
             of = shown_in.get(commission)
             if of is not None and (session is None or of == session):
                 by_session.setdefault(of, []).append(number)
-        page = list(by_session.items())[offset : offset + PAGE_SESSIONS]
-        each = PLACES_EACH if session is None else PLACES_OF_ONE
-        numbers = [number for _of, all_of_it in page for number in all_of_it[:each]]
+        if session is None:
+            page = {of: all_of_it[:PLACES_EACH] for of, all_of_it in list(by_session.items())[offset : offset + PAGE_SESSIONS]}
+            upto, among = offset + len(page), len(by_session)
+        else:
+            page = {of: all_of_it[offset : offset + PLACES_OF_ONE] for of, all_of_it in by_session.items()}
+            upto, among = offset + sum(map(len, page.values())), sum(map(len, by_session.values()))
+        numbers = [number for some in page.values() for number in some]
         places = await self._on(lambda file: file.places(numbers, sought))
         found = [
-            {"session": of, "total": len(all_of_it), "places": [places[number] for number in all_of_it[:each] if number in places]}
-            for of, all_of_it in page
+            {"session": of, "total": len(by_session[of]), "places": [places[number] for number in some if number in places]}
+            for of, some in page.items()
         ]
-        return {
-            "found": [each_of for each_of in found if each_of["places"]],
-            "next": offset + len(page) if offset + len(page) < len(by_session) else None,
-            "whole": whole,
-        }
+        return {"found": [each for each in found if each["places"]], "next": upto if upto < among else None, "whole": whole}
 
     async def forget_theirs(self, outside_id: str) -> None:
         """Forget what was said in a session of another program, once it is removed from the ledger. Where there is no file, none is made."""

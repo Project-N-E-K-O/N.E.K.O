@@ -36,7 +36,7 @@
         </li>
       </TransitionGroup>
       <p v-if="unpinned" class="rail__said" role="status">{{ describe(unpinned) }}</p>
-      <FoundList v-if="lookedFor && (said.found.value.length || said.failure.value || said.state.value !== 'done')" :found="said.found.value" :next="said.next.value" :state="said.state.value" :failure="said.failure.value" @open="(session, place) => emit('open', session, place)" @all="said.all" @more="said.more" />
+      <FoundList v-if="lookedFor && (said.found.value.length || said.failure.value || said.state.value !== 'done')" :found="said.found.value" :next="said.next.value" :state="said.state.value" :failure="said.failure.value" @open="(session, place) => emit('open', session, place)" @further="said.further" @more="said.more" />
     </div>
 
     <!-- What is not at work here: one quiet line, and a page of its own. -->

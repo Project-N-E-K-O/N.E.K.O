@@ -1173,9 +1173,13 @@ class NekoPowerHost:
         from nekopower.host.journal import listing
 
         self._first_use()
-        answer = await self.journal_search.find(words, outside=outside, session=session_id, offset=offset)
+        # A task agent another one started, and a copy, are shown for as long as they are on it.
+        board = await self.board(outside=outside)
+        answer = await self.journal_search.find(
+            words, outside=outside, on_board=listing.on_board(board), session=session_id, offset=offset
+        )
         ids = [each["session"] for each in answer["found"]]
-        who = await listing.who(self, ids)
+        who = await listing.who(self, ids, board)
         theirs = await self.outside.records.those([each for each in ids if each not in who]) if outside else {}
         found = [
             {**each, "who": who.get(each["session"]), "theirs": held.to_json() if (held := theirs.get(each["session"])) else None}

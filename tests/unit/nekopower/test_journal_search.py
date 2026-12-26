@@ -22,11 +22,12 @@ from typing import Any
 
 import pytest
 
-from nekopower.host.journal import search
+from nekopower.host.journal import listing, search
 from nekopower.host.journal.entries import normalize
 from nekopower.host.journal.reader import facts_of, rows_of
 from nekopower.host.journal.search import Sought, texts_of
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, think, usage
+from tests.unit.nekopower.test_host_board import _child, _done, _lead, _working
 from tests.unit.nekopower.test_host_dsh_wiring import _dispatch, _report, hosts  # noqa: F401
 from tests.unit.nekopower.test_session_journal import _builtin, _over
 
@@ -227,9 +228,47 @@ async def test_sessions_come_the_one_last_said_in_first_and_a_page_at_a_time(hos
     assert answer["next"] == 2
     rest = await host.search_journals("sweep", offset=2)
     assert ([each["who"]["name"] for each in rest["found"]], rest["next"]) == (["Barn"], None)
-    # Of one that is asked for alone, all of them.
+    # Of one that is asked for alone, all of them, and those a page at a time as well.
     (alone,) = (await host.search_journals("sweep", session_id=ids["Attic"]))["found"]
     assert len(alone["places"]) == 4 and [place["at"] for place in alone["places"]] == sorted((place["at"] for place in alone["places"]), reverse=True)
+    monkeypatch.setattr(search, "PLACES_OF_ONE", 3)
+    told, offset = [], 0
+    while offset is not None:
+        part = await host.search_journals("sweep", session_id=ids["Attic"], offset=offset)
+        assert part["found"][0]["total"] == 4
+        told.append(part["found"][0]["places"])
+        offset = part["next"]
+    assert [len(some) for some in told] == [3, 1] and [*told[0], *told[1]] == alone["places"]
+    past = await host.search_journals("sweep", session_id=ids["Attic"], offset=4)
+    assert (past["found"], past["next"]) == ([], None)
+
+
+async def test_one_another_started_and_a_copy_are_found_for_as_long_as_they_are_listed(host, monkeypatch):
+    lead, session = await _lead(host, "house", "do up the house")
+    await _working(host, lead.id)
+    painter, _made = await _child(host, lead, "painter")
+    await host.ledger.append_events(painter.id, [("turn_start", {}), text("The loft is painted.")])
+    copy = await host.ledger.create_session(
+        lanlan_name="Lan", name="house/copy", kind="fork", project="house", forked_from=session.id, forked_at="e1"
+    )
+    await talked(host, copy.id, "is the loft dry?")
+
+    async def found() -> set[str]:
+        answer = await host.search_journals("loft")
+        assert all(each["who"]["id"] == each["session"] and not each["who"]["archived"] for each in answer["found"])
+        listed = {row["id"] for row in (await listing.listing(host, archived=False))["sessions"]}
+        assert {each["session"] for each in answer["found"]} <= listed
+        return {each["session"] for each in answer["found"]}
+
+    assert await found() == {painter.session_id, copy.id}
+    # Its part is over, and some time went by: it is in no list any more, and is not led to.
+    await _done(host, painter.id)
+    moved = await host.ledger.transition(lead.id, "done", reason="test", result_summary="done")
+    assert moved.applied, moved.refusal
+    clock = host.ledger._clock
+    monkeypatch.setattr(host.ledger, "_clock", lambda: clock() + 3600.0)
+    await host.ledger.run(lambda conn: conn.execute("UPDATE commissions SET updated_at = updated_at - 3600"))
+    assert painter.session_id not in await found()
 
 
 async def test_one_that_was_put_away_is_found_and_one_no_page_shows_is_not(host):

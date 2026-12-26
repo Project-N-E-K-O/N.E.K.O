@@ -274,6 +274,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     if (path === '/console/journal/search') {
       const words = (url.searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean)
       const only = url.searchParams.get('session')
+      const offset = Number(url.searchParams.get('offset') ?? 0)
       state.searches.push(url.searchParams.get('q'))
       const pieces = (text) => {
         const plain = text.toLowerCase()
@@ -290,7 +291,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         const places = list.filter((each) => (each.type === 'brief' || each.type === 'reply') && !each.gone && words.every((word) => each.text.toLowerCase().includes(word)))
           .map((each) => ({ commission: each.commission, entry: each.id, turn: each.turn, cursor: each.cursor, at: each.at, what: each.type, from: each.from ?? '', pieces: pieces(each.text.replace(/`|\*\*/g, '').replace(/\s+/g, ' ')) })).reverse()
         const who = row && { id, name: row.name, preset: row.preset, avatar: row.avatar, runtime: row.runtime, project: row.project, archived: row.archived, outside: Boolean(row.outside) }
-        return places.length ? [{ session: id, total: places.length, places: places.slice(0, only ? 100 : 3), who, theirs }] : []
+        return places.length ? [{ session: id, total: places.length, places: only ? places.slice(offset, offset + 100) : places.slice(0, 3), who, theirs }] : []
       }).sort((a, b) => b.places[0].at - a.places[0].at)
       return json({ success: true, found, next: null, whole: true })
     }

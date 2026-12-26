@@ -1426,7 +1426,7 @@ def build_console_router(
 
         In what they were given, told and answered, and in what they
         replied; ``session`` asks for one alone, and for more of its
-        places. ``whole`` is false while not all that is on record was
+        places (``offset`` goes on in these). ``whole`` is false while not all that is on record was
         looked through yet: asked again, there may be more.
         """
         if not isinstance(q, str) or not q.split() or len(q) > _QUERY_LIMIT:

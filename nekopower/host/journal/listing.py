@@ -252,6 +252,11 @@ def _pinned(conn: sqlite3.Connection) -> list[str]:
     ]
 
 
+def on_board(board: dict[str, Any]) -> set[str]:
+    """The sessions that are on it, by id: with the task agents these started and their copies."""
+    return {card["id"] for card, _project in _board_cards(board)}
+
+
 def _board_cards(board: dict[str, Any]) -> list[tuple[dict[str, Any], str | None]]:
     from nekopower.host.paths import DEFAULT_PROJECT
 
@@ -357,16 +362,18 @@ async def rows(host: Any, session_ids: Iterable[str]) -> dict[str, dict[str, Any
     return found
 
 
-async def who(host: Any, session_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+async def who(host: Any, session_ids: Iterable[str], board: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Return who works in the sessions named, by id: what a page draws one by, and nothing of how it stands.
 
-    Of those that are in a list or put away; ``rows`` tells the rest of
-    them, and has their journals read for that.
+    Of those that are on this ``board``, in a list or put away; ``rows``
+    tells the rest of them, and has their journals read for that.
     """
-    at_rest, put_away = await _cards_by_id(host, sorted(set(session_ids)))
-    marks = await host.ledger.get_sessions([card["id"] for card, _project in (*at_rest, *put_away)])
+    wanted = set(session_ids)
+    there = [(card, project) for card, project in _board_cards(board) if card["id"] in wanted]
+    at_rest, put_away = await _cards_by_id(host, sorted(wanted - {card["id"] for card, _project in there}))
+    marks = await host.ledger.get_sessions([card["id"] for card, _project in (*there, *at_rest, *put_away)])
     found = {}
-    for cards, archived in ((at_rest, False), (put_away, True)):
+    for cards, archived in ((there, False), (at_rest, False), (put_away, True)):
         for card, project in cards:
             session = marks[card["id"]]
             found[session.id] = {

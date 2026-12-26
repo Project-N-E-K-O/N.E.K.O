@@ -11,7 +11,7 @@
         <button v-for="place in each.places" :key="place.entry" type="button" class="found__place" data-line :data-place="place.entry" @click="emit('open', each.session, place)">
           <span v-if="place.from" class="found__from">{{ t(`rail.find.from.${place.from}`) }}</span><template v-for="(piece, at) in place.pieces" :key="at"><mark v-if="piece.found">{{ piece.text }}</mark><template v-else>{{ piece.text }}</template></template>
         </button>
-        <button v-if="each.total > each.places.length" type="button" class="found__more" @click="emit('all', each.session)">{{ n('rail.find.morePlaces', each.total - each.places.length) }}</button>
+        <button v-if="each.total > each.places.length" type="button" class="found__more" @click="emit('further', each.session)">{{ n('rail.find.morePlaces', each.total - each.places.length) }}</button>
       </li>
     </ul>
     <button v-if="next" type="button" class="found__more found__more--sessions" data-testid="found-more" @click="emit('more')">{{ t('rail.find.older') }}</button>
@@ -35,7 +35,7 @@ import { poseOf } from './status'
 
 /** Where the words that are looked for were said: session by session, the one where that was last first. */
 const props = defineProps<{ found: FoundSession[]; next: number | null; state: string; failure: unknown }>()
-const emit = defineEmits<{ open: [session: string, place?: FoundPlace]; all: [session: string]; more: [] }>()
+const emit = defineEmits<{ open: [session: string, place?: FoundPlace]; further: [session: string]; more: [] }>()
 const words = useWords()
 const { t, n } = words
 const store = useAgencyStore()

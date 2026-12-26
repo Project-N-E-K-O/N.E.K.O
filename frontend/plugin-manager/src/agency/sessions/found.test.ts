@@ -11,7 +11,7 @@ import { overSince } from './notice'
 vi.mock('../journal/client', () => ({ findSaid: vi.fn() }))
 vi.mock('../sprites', () => ({ spriteOf: () => '' }))
 
-const place = (entry: string) => ({ commission: 'c', entry, turn: 't', cursor: 1, at: 1, what: 'reply' as const, from: '' as const, pieces: [] })
+const place = (entry: string, at = 1) => ({ commission: 'c', entry, turn: 't', cursor: 1, at, what: 'reply' as const, from: '' as const, pieces: [] })
 const one = (session: string, total = 1): FoundSession => ({ session, total, places: [place(`${session}:1`)], who: null, theirs: null })
 const answer = (found: FoundSession[], more: Partial<FoundList> = {}): FoundList => ({ found, next: null, whole: true, ...more })
 const asked = vi.mocked(findSaid)
@@ -59,10 +59,43 @@ describe('what was said', () => {
     asked.mockResolvedValueOnce(answer([one('c'), one('a', 2)]))
     await vi.advanceTimersByTimeAsync(1500)
     expect([names(said.found.value), said.state.value]).toEqual([['c', 'a', 'b'], 'done'])
-    // All the places of one take the place of the few there were.
-    asked.mockResolvedValueOnce(answer([{ ...one('a', 2), places: [place('a:1'), place('a:2')] }]))
-    await said.all('a')
-    expect(said.found.value[1]!.places).toHaveLength(2)
+  })
+  it('can be read on in where the end was when more was found since', async () => {
+    // What the host has of it, as it looks through more; two at a time.
+    let there = ['a', 'b', 'c', 'd']
+    let whole = false
+    asked.mockImplementation(async (_words, { offset = 0 } = {}) =>
+      answer(there.slice(offset, offset + 2).map((name) => one(name)), { whole, next: offset + 2 < there.length ? offset + 2 : null }))
+    await type('清单')
+    await said.more()
+    expect([names(said.found.value), said.next.value]).toEqual([['a', 'b', 'c', 'd'], null])
+    // One in the midst of what was read on to, and two after it.
+    there = ['a', 'b', 'new', 'c', 'd', 'e']
+    whole = true
+    await vi.advanceTimersByTimeAsync(1500)
+    expect([names(said.found.value), said.next.value, said.state.value]).toEqual([['a', 'b', 'new', 'c', 'd'], 4, 'done'])
+    await said.more()
+    expect([names(said.found.value), said.next.value]).toEqual([['a', 'b', 'new', 'c', 'd', 'e'], null])
+  })
+  it('tells more places of one session each time, for as long as there are any, and keeps them while it goes on', async () => {
+    const places = [5, 4, 3, 2, 1].map((at) => place(`a:${at}`, at))
+    let whole = false
+    asked.mockImplementation(async (_words, { session, offset = 0 } = {}) =>
+      answer([{ ...one('a', 5), places: session ? places.slice(offset, offset + 2) : places.slice(0, 1) }].filter((each) => each.places.length), { whole }))
+    const shown = () => [said.found.value[0]!.places.map((each) => each.at), said.found.value[0]!.total]
+    await type('清单')
+    expect(shown()).toEqual([[5], 5])
+    await said.further('a')
+    expect(shown()).toEqual([[5, 4, 3], 5])
+    whole = true
+    await vi.advanceTimersByTimeAsync(1500)
+    expect([shown(), said.state.value]).toEqual([[[5, 4, 3], 5], 'done'])
+    await said.further('a')
+    expect(shown()).toEqual([[5, 4, 3, 2, 1], 5])
+    // Counted as there and gone since: nothing is offered that does not come.
+    said.found.value = [{ ...said.found.value[0]!, total: 6 }]
+    await said.further('a')
+    expect(shown()).toEqual([[5, 4, 3, 2, 1], 5])
   })
   it('says why it could not be looked through', async () => {
     asked.mockRejectedValueOnce(new Error('no room'))

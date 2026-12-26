@@ -109,7 +109,7 @@ export interface FoundSession {
   who: (Pick<SessionRow, 'id' | 'name' | 'preset' | 'avatar' | 'runtime' | 'project' | 'archived'> & { outside: boolean }) | null
   theirs: OutsideRow | null
 }
-/** `whole`: all that is on record was looked through. Asked again otherwise, there may be more. */
+/** `next`: where to go on, in the sessions, or in the places of the one that was asked for alone. `whole`: all that is on record was looked through. Asked again otherwise, there may be more. */
 export interface FoundList { found: FoundSession[]; next: number | null; whole: boolean }
 
 // -- the journal ------------------------------------------------------------------------------

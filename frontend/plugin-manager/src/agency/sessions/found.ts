@@ -1,7 +1,7 @@
 /** Words looked for in what was said, in every session: what the host found, as far as it was asked for. */
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { findSaid } from '../journal/client'
-import type { FoundSession } from '../journal/types'
+import type { FoundPlace, FoundSession } from '../journal/types'
 
 /** The user is still typing. */
 const TYPED_MS = 250
@@ -18,24 +18,44 @@ export function useFound(typed: () => string) {
   let timer: ReturnType<typeof setTimeout> | null = null
   /** Which words it was asked for: what comes for others is of no use. */
   let turn = 0
-  /** The user read on beyond what comes first. */
-  let readOn = false
+  /** How far the user read on, beyond what comes first; 0 where they did not. */
+  let upto = 0
   const later = (what: () => void, ms: number) => {
     if (timer) clearTimeout(timer)
     timer = setTimeout(what, ms)
   }
-  /** What is new takes the place of what was there of the same session; the others stay behind it. */
-  const joined = (now: FoundSession[], had: FoundSession[]) => [...now, ...had.filter((each) => !now.some((other) => other.session === each.session))]
+  const both = (now: FoundPlace[], had: FoundPlace[]) =>
+    [...now, ...had.filter((each) => !now.some((other) => other.entry === each.entry))].sort((a, b) => b.at - a.at || b.cursor - a.cursor)
+  /** What is new takes the place of what was there of the same session, but for the places the user had shown; the others stay behind it. */
+  const joined = (now: FoundSession[], had: FoundSession[]) => {
+    const before = new Map(had.map((each) => [each.session, each]))
+    const here = new Set(now.map((each) => each.session))
+    return [
+      ...now.map((each) => {
+        const places = before.get(each.session)?.places ?? []
+        return places.length > each.places.length ? { ...each, places: both(each.places, places) } : each
+      }),
+      ...had.filter((each) => !here.has(each.session)),
+    ]
+  }
 
   async function ask(mine: number) {
     try {
-      const answer = await findSaid(words.value)
+      let answer = await findSaid(words.value)
+      let { found: now, whole } = answer
+      // As far as the user read on: what was found since may stand anywhere among that, and after it.
+      while (mine === turn && answer.next !== null && answer.next < upto) {
+        answer = await findSaid(words.value, { offset: answer.next })
+        now = joined(now, answer.found)
+        whole &&= answer.whole
+      }
       if (mine !== turn) return
-      found.value = readOn ? joined(answer.found, found.value) : answer.found
-      if (!readOn) next.value = answer.next
+      const kept = state.value === 'asking' ? [] : found.value
+      found.value = joined(now, upto ? kept : kept.filter((each) => now.some((other) => other.session === each.session)))
+      next.value = answer.next
       failure.value = null
-      state.value = answer.whole ? 'done' : 'reading'
-      if (!answer.whole) later(() => void ask(mine), AGAIN_MS)
+      state.value = whole ? 'done' : 'reading'
+      if (!whole) later(() => void ask(mine), AGAIN_MS)
     } catch (reason) {
       if (mine !== turn) return
       failure.value = reason
@@ -44,7 +64,7 @@ export function useFound(typed: () => string) {
   }
   watch(words, (now) => {
     turn += 1
-    readOn = false
+    upto = 0
     if (timer) clearTimeout(timer)
     failure.value = null
     if (!now) {
@@ -65,27 +85,34 @@ export function useFound(typed: () => string) {
 
   /** Those in which it was last said before the ones that are there. */
   async function more() {
-    if (next.value === null) return
+    const offset = next.value
+    if (offset === null) return
     const mine = turn
     try {
-      const answer = await findSaid(words.value, { offset: next.value })
+      const answer = await findSaid(words.value, { offset })
       if (mine !== turn) return
-      readOn = true
+      upto = answer.next ?? offset + answer.found.length
       found.value = joined(found.value, answer.found)
       next.value = answer.next
     } catch (reason) {
       if (mine === turn) failure.value = reason
     }
   }
-  /** Every place of one session. */
-  async function all(session: string) {
+  /** More places of one session: those after the ones that are there. */
+  async function further(session: string) {
     const mine = turn
     try {
-      const { found: [only] } = await findSaid(words.value, { session })
-      if (mine === turn && only) found.value = found.value.map((each) => (each.session === session ? only : each))
+      const { found: [only] } = await findSaid(words.value, { session, offset: found.value.find((each) => each.session === session)?.places.length })
+      if (mine !== turn) return
+      found.value = found.value.map((each) => {
+        if (each.session !== session) return each
+        const places = both(each.places, only?.places ?? [])
+        // Where none came, there are no more, whatever was said before.
+        return { ...each, places, total: only && places.length > each.places.length ? only.total : places.length }
+      })
     } catch (reason) {
       if (mine === turn) failure.value = reason
     }
   }
-  return { words, found, next, state, failure, more, all }
+  return { words, found, next, state, failure, more, further }
 }
