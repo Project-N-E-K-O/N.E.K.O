@@ -124,6 +124,22 @@ describe('having the program of another maker fetched', () => {
     await later(told({ installed: '2.6.7' }))
     expect(onLook).toHaveBeenCalledTimes(1)
   })
+  it('goes by what the user did last where the answer to an earlier press comes late', async () => {
+    show(BringIn, { row: rowOf('opencode') })
+    await settle()
+    let late: () => void = () => {}
+    vi.mocked(startInstall).mockReturnValueOnce(new Promise((settled) => { late = () => settled({} as never) }))
+    await press('bring-fetch')
+    vi.mocked(readInstall).mockResolvedValueOnce(told(doing(10)))
+    await press('bring-fetch')
+    vi.mocked(cancelInstall).mockResolvedValueOnce(told())
+    await press('bring-cancel')
+    expect(at('bring-cancel')).toBeNull()
+    late()
+    await settle()
+    expect(at('bring-cancel')).toBeNull()
+    expect(at('bring-fetch')).not.toBeNull()
+  })
   it('has the page read anew once it is not coming any more, though it is not there', async () => {
     const onLook = vi.fn()
     vi.mocked(readInstall).mockResolvedValueOnce(told(doing(50)))

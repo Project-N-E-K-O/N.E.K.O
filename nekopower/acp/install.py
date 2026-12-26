@@ -46,6 +46,7 @@ import errno
 import json
 import logging
 import os
+import secrets
 import shutil
 import stat
 import tarfile
@@ -302,12 +303,12 @@ class AgentPrograms:
         download.mkdir(parents=True, exist_ok=True)
         for left in download.glob(f"{name}-*"):
             remove_path(left)
-        self._sweep(name)
+        self._sweep()
         return Path(tempfile.mkdtemp(prefix=f"{name}-", dir=download))
 
-    def _sweep(self, name: str, *, strict: bool = False) -> None:
-        """Remove what was moved aside to be removed, and could not be then (``_take_away``). Blocking."""
-        for left in (self.root() / _DOWNLOAD).glob(f"{_GONE}{name}-*"):
+    def _sweep(self, name: str = "", *, strict: bool = False) -> None:
+        """Remove what was moved aside to be removed, and could not be then (``_take_away``): of one name, or whatever there is. Blocking."""
+        for left in (self.root() / _DOWNLOAD).glob(f"{_GONE}{name}-*" if name else f"{_GONE}*"):
             remove_path(left, strict=strict)
 
     async def _fetch(self, kind: Kind, release: Release, tag: str, work: Path, on_progress: Progress | None) -> None:
@@ -459,18 +460,15 @@ class AgentPrograms:
             return
         download = self.root() / _DOWNLOAD
         download.mkdir(parents=True, exist_ok=True)
-        aside = Path(tempfile.mkdtemp(prefix=f"{_GONE}{directory.relative_to(self.root()).parts[0]}-", dir=download))
-        try:
-            replace_with_busy_retry(directory, aside / "it")
-        except BaseException:
-            remove_path(aside)
-            raise
+        # In one step: whatever has such a name is there to be removed, whoever comes upon it (``_sweep``).
+        aside = download / f"{_GONE}{directory.relative_to(self.root()).parts[0]}-{secrets.token_hex(4)}"
+        replace_with_busy_retry(directory, aside)
         remove_path(aside, strict=True)
 
     def _take_away_old(self, kind: Kind) -> None:
         release, used = self._releases.get(kind.id), self._usable(kind)
         kept = {release.name if release is not None else "", used.name if used is not None else ""}
-        self._sweep(kind.id)
+        self._sweep()
         self._take_away_others(self.root() / kind.id, kept)
 
     def _take_away_others(self, place: Path, kept: set[str]) -> None:
@@ -498,7 +496,7 @@ class AgentPrograms:
         needed = {item.node for kind_id in self._releases for item in self.installed(kind_id)}
         if doing:
             needed.add(self._node_version)
-        self._sweep(_NODE)
+        self._sweep()
         self._take_away_others(self.root() / _NODE, needed)
 
 

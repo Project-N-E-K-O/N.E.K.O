@@ -464,8 +464,9 @@ async def test_neither_installing_nor_removing_waits_for_the_node_of_another(tmp
         assert in_time and driver.installed() is there
 
 
+@pytest.mark.parametrize("again", [True, False])
 async def test_what_could_not_be_removed_is_said_and_removed_at_the_next_try(
-    tmp_path: Path, maker: Maker, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, maker: Maker, monkeypatch: pytest.MonkeyPatch, again: bool,
 ) -> None:
     programs = maker.programs(tmp_path)
     await programs.install(PLAIN)
@@ -483,9 +484,15 @@ async def test_what_could_not_be_removed_is_said_and_removed_at_the_next_try(
             await programs.uninstall(PLAIN)
         # It is used no more, and some of it is there.
         assert refused.value.code == "runtime_install_busy" and programs.found(PLAIN) is None and _tree(tmp_path)
+    # Somebody who does not try again: it goes with the next thing that is done here, whatever kind that is for.
+    left = _tree(tmp_path)
     monkeypatch.setattr(install_module, "remove_path", removing)
-    await programs.uninstall(PLAIN)
-    assert _tree(tmp_path) == []
+    if again:
+        await programs.uninstall(PLAIN)
+        assert _tree(tmp_path) == []
+    else:
+        await programs.tidy(ADAPTED)
+        assert left and _tree(tmp_path) == []
 
 
 async def test_a_program_that_runs_all_the_same_is_left_whole(tmp_path: Path, maker: Maker, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -710,6 +717,7 @@ async def test_a_page_is_told_how_far_it_is_and_can_give_it_up(
     # Too late to give up: it is there, and stays.
     assert (await console.post("/console/runtimes/plain/install/cancel")).json()["install"]["installed"] == "3.1.0"
     assert (await console.get("/console/runtimes/nobody/install")).status_code == 404
+    assert (await console.post("/console/runtimes/nobody/install/cancel")).status_code == 404
 
 
 async def test_a_page_that_asks_as_it_gets_there_is_not_told_that_nothing_happens(

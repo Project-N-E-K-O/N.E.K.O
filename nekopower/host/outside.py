@@ -194,6 +194,8 @@ class OutsideSessions:
         way, driver = self.way(kind), self._drivers.get(kind)
         if way is None or driver is None:
             raise OutsideRefused("not_installed")
+        # Which program there is, is not told while the host removes one (``none_up``).
+        await self._talks.may_begin(kind)
         found, unfit = await asyncio.to_thread(driver.finder.look)
         if found is None:
             code = getattr(unfit, "code", "") or ""

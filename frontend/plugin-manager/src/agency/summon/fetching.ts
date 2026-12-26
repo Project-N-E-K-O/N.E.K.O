@@ -62,11 +62,14 @@ export function useFetching(name: string, changed: () => void) {
     part: partOf(answer.install?.doing?.done_bytes, answer.install?.doing?.total_bytes), words: () => wordsOfInstall(answer, words.t),
   })
   const read = () => (name === 'dsh' ? getRuntime().then(ofDsh) : readInstall(name).then(ofOther))
-  const begin = () => (name === 'dsh' ? installDsh().then(ofDsh) : startInstall(name).then(() => {
-    // It has begun, whatever becomes of the next question.
-    now.value = { ...now.value!, coming: true, failed: false, part: null, words: () => words.t('kinds.fetch.starting') }
-    return readInstall(name)
-  }).then(ofOther))
+  async function begin(): Promise<Standing> {
+    if (name === 'dsh') return installDsh().then(ofDsh)
+    const mine = asked
+    await startInstall(name)
+    // It has begun, whatever becomes of the next question; what the user did since has the say.
+    if (mine === asked) now.value = { ...now.value!, coming: true, failed: false, part: null, words: () => words.t('kinds.fetch.starting') }
+    return readInstall(name).then(ofOther)
+  }
   /** An answer asked for before the user did something is older than that, and says nothing. */
   let asked = 0
   async function ask(what: () => Promise<Standing>) {

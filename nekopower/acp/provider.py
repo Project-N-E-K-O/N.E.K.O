@@ -313,11 +313,16 @@ class AcpKindDriver:
         del purge
         if self._programs is None:
             raise AcpUnavailable(NOT_INSTALLED_BY_THIS_BUILD)
-        try:
-            if not await stop(lambda: self._programs.uninstall(self.kind)):
-                raise AcpUnavailable(f"{self.kind.display} is in use: a session is in it", code="runtime_in_use")
-        finally:
-            self.finder.forget()
+
+        async def remove() -> None:
+            try:
+                await self._programs.uninstall(self.kind)
+            finally:
+                # Before anybody goes on who waited for this: they are to find what there is now.
+                self.finder.forget()
+
+        if not await stop(remove):
+            raise AcpUnavailable(f"{self.kind.display} is in use: a session is in it", code="runtime_in_use")
 
 
 # What Qwen Code is started with by default: a folder is trusted only once it was chosen, and none ever was

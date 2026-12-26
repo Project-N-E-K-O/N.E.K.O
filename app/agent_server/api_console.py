@@ -578,8 +578,8 @@ def build_console_router(
 
         What it answers is how it stands then: installed, where it was being put in its place already.
         """
-        running = install_of(name)["task"]
-        if running is not None and not running.done():
+        if name in under_way():
+            running = install_of(name)["task"]
             running.cancel()
             # A large file that is being unpacked is finished first: the answer says then that it is at it still.
             await asyncio.wait({running}, timeout=_CANCEL_WAIT_SECONDS)
