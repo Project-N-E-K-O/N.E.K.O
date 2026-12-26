@@ -395,7 +395,9 @@ class SteeringMixin:
                     if still_wanted is not None and not still_wanted():
                         return False
                     word = await self._put_down(commission_id, kind, text, noted=("told", self._told_as(kind, text, resumed=True, **by)))
-                    return word is not None and await self._take_up_with(commission, word, still_wanted, allow_queue)
+                    return word is not None and await self._or_not_at_all(
+                        word, request, await self._take_up_with(commission, word, still_wanted, allow_queue)
+                    )
                 # A taking up that was called off (everything was stopped after it began) gives up once
                 # it gets to look, and what it was to bring goes with it: this is said once that is through.
                 await asyncio.wait([called_off])
@@ -425,7 +427,14 @@ class SteeringMixin:
         else:
             more = {"resumed": True} if session is None else {}
         word = await self._put_down(commission_id, kind, text, noted=("told", self._told_as(kind, text, **more, **by)))
-        return word is not None and await self._pass_on(word, still_wanted, allow_queue)
+        return word is not None and await self._or_not_at_all(word, request, await self._pass_on(word, still_wanted, allow_queue))
+
+    async def _or_not_at_all(self, word: Word, request: str, taken: bool) -> bool:
+        """Have a sentence of a page's request that was not taken told with nothing later either: the page says so, and it is said again there."""
+        if request and not taken:
+            words = [each for each in self._untold.of(word.commission_id) if each is word or each.again_of == word.id]
+            await self._not_told_after_all(words, "it was not taken, and the page was told so")
+        return taken
 
     @staticmethod
     def _told_as(kind: str, text: str, **more: Any) -> dict[str, Any]:

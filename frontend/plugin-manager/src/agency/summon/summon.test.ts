@@ -571,10 +571,14 @@ describe('summoning another to take something over', () => {
     expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
   })
   it('is where the host says it is, where no answer came and it can be asked: whatever it is at by then', async () => {
-    for (const [state, left] of [['taken', {}], ['not_taken', { 's-new': '把总表按重量排一下' }]] as const) {
+    for (const [state, left, failure] of [
+      ['taken', {}, { message: 'timeout' }], ['not_taken', { 's-new': '把总表按重量排一下' }, { message: 'timeout' }],
+      // Said by whoever stands before the host: nor is that a refusal.
+      ['taken', {}, { response: { status: 502, data: { detail: { code: 'agent_unreachable' } } } }],
+    ] as const) {
       handing()
       held.drafts = {}
-      vi.mocked(startCommission).mockRejectedValueOnce({ message: 'timeout' })
+      vi.mocked(startCommission).mockRejectedValueOnce(failure)
       vi.mocked(whatBecameOf).mockResolvedValueOnce({ state })
       vi.mocked(getCommissionDetail).mockClear()
       show(SummonScreen)

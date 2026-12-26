@@ -68,6 +68,10 @@ class PageRequests:
         first = self._seen.get(number)
         if first is None:
             if number in self._called_off:
+                # Asked about before it came. (On record all the same, it was: of a host before this one.)
+                known = await self._on_record(number, commission_id=commission_id)
+                if known is not None and known["taken"]:
+                    return {"success": True, **_reply_of(known)}
                 raise CalledOff(number)
             first = self._seen[number] = asyncio.ensure_future(self._first(number, do, commission_id))
             # (Whoever asked may be gone: what it failed with is not to be told as never looked at.)

@@ -68,6 +68,7 @@ import { iconEdit, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { answerCommission, consoleErrorCode, recallFamiliar, stopCommission, whatBecameOf } from '@/api/console'
 import type { Settled } from '@/api/console'
+import { refused } from './refused'
 import { randomId } from '@/utils/randomId'
 import type { BoardAsk } from '@/api/console'
 import { answerBody, describeAnswerError } from '@/components/power/ask'
@@ -207,6 +208,8 @@ const question = computed(() => (asked.value && (!asked.value.id || asked.value.
 const elsewhere = ref('')
 let clearing: ReturnType<typeof setTimeout> | null = null
 
+/** The number of the last answer that was given from here. */
+let attempt = ''
 async function answer(what: GivenAnswer, andStop: boolean) {
   const ask = question.value
   const of = commission.value
@@ -216,8 +219,12 @@ async function answer(what: GivenAnswer, andStop: boolean) {
   let pending = false
   const mine = ask.id ?? ''
   answering.value = mine
+  const request = randomId()
+  attempt = request
   // Its reply may come late, when the next question was answered as well: then nothing is said of this one any more.
-  const latest = () => answering.value === mine
+  const latest = () => answering.value === mine || (pending && !answering.value)
+  /** No other try at the same question was begun since. */
+  const letOff = () => { if (attempt === request && answering.value === mine) answering.value = '' }
   const taken = (done?: Pick<Settled, 'note_taken' | 'stopped' | 'status' | 'code'>) => {
     if (!latest()) return
     letGo(held)
@@ -226,26 +233,25 @@ async function answer(what: GivenAnswer, andStop: boolean) {
     if (andStop && !done?.stopped && !(done?.status && !done.code)) held.unstopped = t('ask.notStopped')
     given.value = mine
   }
-  const request = randomId()
   try {
     // To stop it as well is one thing with the answer: the host knows which run it was that asked.
     taken(await answerCommission(of, { ...answerBody(what, ask), ...(andStop && { then_stop: true }), request }).catch(async (failure) => {
       // No reply is no refusal: the host may have it, and says so when it is asked, and whether it was stopped.
-      const settled = consoleErrorCode(failure) ? null : await whatBecameOf(request, of)
+      const settled = refused(failure) ? null : await whatBecameOf(request, of)
       if (settled?.state === 'taken') return settled
       // Not for a while: it can be answered again meanwhile, and what became of this is said once somebody can.
-      if (!settled && !consoleErrorCode(failure)) {
+      if (!settled && !refused(failure)) {
+        pending = true
         void store.whenKnown(request, of).then((later) => {
           if (later?.state === 'taken') taken(later)
-          else if (latest()) answering.value = ''
+          else letOff()
         })
-        pending = true
       }
       throw failure
     }))
   } catch (failure) {
     const last = latest()
-    if (last && !pending) answering.value = ''
+    if (!pending) letOff()
     // The card says it, where it still stands: answered elsewhere meanwhile, it is gone.
     if (question.value?.id === ask.id) throw failure
     if (last) said.value = describeAnswerError(failure, tt, te)

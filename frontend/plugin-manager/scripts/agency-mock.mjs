@@ -144,11 +144,11 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
   const entry = (type, turn, commission, more) => ({ type, id: `${commission}:${++state.cursor}`, cursor: state.cursor, at: nowSeconds(), turn, commission, ...more })
 
   /** One thing done from beginning to end, a step every `pace` milliseconds. */
-  function actOut(session, text) {
+  function actOut(session, text, number) {
     const commission = `c-${++state.cursor}`
     const turnId = `${commission}/1`
     const turn = put(session, { type: 'turn', id: turnId, cursor: ++state.cursor, at: nowSeconds(), turn: turnId, commission, ended_at: null, end: null, usage: { requests: 0, tokens: 0 } })
-    put(session, entry('brief', turnId, commission, { from: 'user', human: true, text }))
+    put(session, entry('brief', turnId, commission, { from: 'user', human: true, text, ...(number && { request: number }) }))
     change(session, { state: 'working', unread: false, last_failed: false, doing: '在想怎么办', commission: { id: commission, title: text.slice(0, 40), status: 'working', run: state.cursor, started_at: nowSeconds(), stuck_on_runtime: null } })
     const thought = entry('thinking', turnId, commission, { text: '', full: null, ended_at: null })
     const looked = entry('tool', turnId, commission, { call_id: 'a', tool: 'read', tool_kind: 'read', state: 'running', ended_at: null, subject: 'notes/todo.md', args: '{"path": "notes/todo.md"}', args_full: null, result: '', result_full: null })
@@ -385,7 +385,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
           state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: other.title, runtime: other.runtime, preset: 'general', avatar: 'general', title: other.title, leader: false, project: other.project || null, parent_id: null, workdir: other.workdir, ask: null, asks_behind: 0, unread: false, subagents_running: 0, cursor: revOf(id), read_cursor: revOf(id) })
           other.continued = true
         }
-        const made = actOut(id, body.text)
+        const made = actOut(id, body.text, body.request)
         return json({ commission_id: made, run: holding(made)?.commission.run ?? null })
       }
     }

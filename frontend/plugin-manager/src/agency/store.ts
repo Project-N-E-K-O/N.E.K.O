@@ -12,6 +12,7 @@ import { openJournal } from './journal/journal'
 import type { Journal } from './journal/journal'
 import type { AskEvent, BriefEntry, JournalEntry, KindAbilities, SessionRow } from './journal/types'
 import { useOutsideStore } from './outside/store'
+import { refused } from './refused'
 import { HOLD_MS } from './sessions/groups'
 import { askEphemeralCommission, consoleErrorCode, getCommissionDetail, getCommissionEvents, redirectCommission, settleRequest, takeBackCommission, tellCommission } from '@/api/console'
 import type { Settled } from '@/api/console'
@@ -69,11 +70,6 @@ function takingKept(): [string, Taking][] {
     if (![id, session, commission, text].every((word) => typeof word === 'string')) return []
     return [[id!, shallowReactive<Taking>({ id: id!, session: session!, commission: commission!, given: given === true, text: text!, state: 'unsure', failure: undefined })]]
   })
-}
-/** The host said no: none of it is under way. Anything else that goes wrong may have gone wrong on the way back. */
-const refused = (failure: unknown) => {
-  const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
-  return status >= 400 && status < 500
 }
 /** How the host says a commission stands, with why it could not be stopped. */
 const standsAs = (failure: unknown) => (failure as { response?: { data?: { detail?: { status?: string } } } } | undefined)?.response?.data?.detail?.status
@@ -457,15 +453,18 @@ export const useAgencyStore = defineStore('agency', () => {
       }
       return
     }
-    // First what became of what no reply came to. The same words, wanted back meanwhile: where the host has them, they are said.
+    // First what became of what no reply came to. The same words, once more: where the host has them, they are said.
     const before = sent.value.filter((each) => each.session === session && isUnsettled(each))
     if (before.length) {
-      const again = before.find((each) => each.state === 'back' && each.text.trim() === text.trim())
-      if (again) again.state = 'failed'
+      const same = before.filter((each) => each.text.trim() === text.trim())
+      const back = same.filter((each) => each.state === 'back')
+      for (const each of back) each.state = 'failed'
       await Promise.all(before.map(settle))
-      // The host has it; or nobody can say yet, and it may still be heard: then it stays here as what did not get through, and is asked about.
-      if (again && (again.state === 'there' || isUnsettled(again))) return void lookSoon()
-      if (again) again.state = 'back'
+      // The host has them; or nobody can say yet, and they may still be heard: then they stay here as what did not get through, and are asked about.
+      if (same.some((each) => each.state === 'there' || isUnsettled(each))) return void lookSoon()
+      for (const each of back) each.state = 'back'
+      // What never came is said now.
+      for (const each of same) if (each.known === 'not') forget(each.id)
     }
     // Of what was taken back and never heard of again, in the same words: taken for this, this would be stopped. In other words
     // it is still to be stopped, should it turn up.

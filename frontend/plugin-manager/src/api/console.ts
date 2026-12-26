@@ -747,7 +747,7 @@ export async function whatBecameOf(request: string, commission?: string): Promis
     } catch (failure) {
       // The host has no answer to that, and will have none.
       const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
-      if (status >= 400 && status < 500) return null
+      if ((status >= 400 && status < 500) || status === 501) return null
     }
     if (tries === SETTLE_TRIES) return null
     await new Promise((next) => setTimeout(next, SETTLE_PAUSE_MS))

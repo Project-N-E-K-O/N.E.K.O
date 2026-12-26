@@ -1175,6 +1175,33 @@ describe('what the user said', () => {
       await store.say('a', '再称一下', 'tell')
       expect(tellCommission).toHaveBeenCalledTimes(2)
     })
+    it('nor is it sent beside it where it was written anew, and not put back', async () => {
+      vi.mocked(settleRequest).mockRejectedValue(offline)
+      await store.say('a', '再称一下', 'tell')
+      await settle()
+      for (let time = 0; time < 2; time += 1) await store.say('a', ' 再称一下', 'tell')
+      expect(tellCommission).toHaveBeenCalledTimes(1)
+      expect(store.sent.map((each) => [each.text, each.state])).toEqual([['再称一下', 'failed']])
+      // It never came: what is said now takes its place.
+      vi.mocked(settleRequest).mockReset().mockResolvedValue({ state: 'not_taken' })
+      await store.say('a', '再称一下', 'tell')
+      expect(tellCommission).toHaveBeenCalledTimes(2)
+      expect(store.sent.map((each) => [each.text, each.state])).toEqual([['再称一下', 'there']])
+    })
+    it('is asked about where whoever stands before the host says why there is no reply, and not where that passes nothing on', async () => {
+      const says = (status: number, code: string) => ({ response: { status, data: { detail: { code } } } })
+      vi.mocked(settleRequest).mockReset().mockResolvedValue({ state: 'going' })
+      vi.mocked(tellCommission).mockReset().mockRejectedValueOnce(says(502, 'agent_unreachable')).mockRejectedValueOnce(says(501, 'remote_backend'))
+      await store.say('a', '甲', 'tell')
+      await settle()
+      expect(settleRequest).toHaveBeenCalledTimes(1)
+      vi.mocked(settleRequest).mockReset().mockResolvedValue({ state: 'taken' })
+      await vi.advanceTimersByTimeAsync(3000)
+      await store.say('a', '乙', 'tell')
+      await settle()
+      expect(settleRequest).toHaveBeenCalledTimes(1)
+      expect(store.sent.map((each) => [each.text, each.state])).toEqual([['甲', 'there'], ['乙', 'failed']])
+    })
     it('only what was put back leaves the input, and nothing that was changed since or merely reads the same', async () => {
       for (const [written, after] of [
         ['再称一下\n别的\n再称一下', '再称一下\n别的'], ['再称一下\n别的\n再称一下\n还有', '再称一下\n别的\n还有'], ['再称一下\n别的\n再称两下', '再称一下\n别的\n再称两下'],

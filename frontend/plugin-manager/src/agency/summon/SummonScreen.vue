@@ -25,12 +25,13 @@ import './catalog'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { consoleErrorCode, draftFamiliar, getCommissionDetail, getTemplates, makeFamiliar, pickDirectory, whatBecameOf } from '@/api/console'
+import { draftFamiliar, getCommissionDetail, getTemplates, makeFamiliar, pickDirectory, whatBecameOf } from '@/api/console'
 import type { FamiliarTemplate } from '@/api/console'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
 import { startCommission } from '../journal/client'
+import { refused } from '../refused'
 import { randomId } from '@/utils/randomId'
 import { kindOf } from '../kinds'
 import { useAgencyStore } from '../store'
@@ -199,7 +200,7 @@ async function make() {
     const text = hand ? about.trim() : ''
     const request = randomId()
     const heard = !text || await startCommission(one.session_id, text, request).then(() => true, async (error) => {
-      if (consoleErrorCode(error)) return false
+      if (refused(error)) return false
       const settled = await whatBecameOf(request)
       return settled && settled.state === 'taken'
     })

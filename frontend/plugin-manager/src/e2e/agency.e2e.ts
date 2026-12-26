@@ -1090,7 +1090,8 @@ test('the same where nobody can say for a while: it is said once somebody can', 
   await open(page)
   const elsewhere = await elsewhereSaid(page)
   mock.state.unstoppable = true
-  await lost(page, '**/answer')
+  // As whoever stands before the host says that nothing came back from it.
+  await page.route('**/answer', async (route) => { await route.fetch(); await route.fulfill({ status: 502, json: { detail: { code: 'agent_unreachable' } } }) }, { times: 1 })
   let tries = 0
   await page.route('**/settle', (route) => ((tries += 1) <= 4 ? route.abort() : route.continue()))
   await page.getByTestId('ask-more').click()

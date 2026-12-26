@@ -187,6 +187,46 @@ async def test_what_was_taken_once_stays_so_where_it_was_to_be_said_again_and_wa
     assert (await tab.settle("tell"))["state"] == "taken"
 
 
+async def test_what_was_found_on_record_has_its_reply_where_it_comes_again(tab: Page) -> None:
+    """Asked about first, of a host that was started since: known as taken, it is not turned away after that."""
+    await _ready(tab, "tell")
+    path, body = tab.asks("tell")
+    await tab.post(path, request=N, **body)
+    tab.started_anew()
+    assert (await tab.settle("tell"))["state"] == "taken"
+    assert (await tab.post(path, request=N, **body))[0] == 200 and len(await tab.said()) == 1
+
+
+async def test_what_the_page_is_told_was_not_taken_is_not_heard_with_the_next_either(tab: Page, monkeypatch: Any) -> None:
+    """What was stuck could not be taken up again with it. The page has it, to be said once more: then it is heard once."""
+    from nekopower.runtime.core import InProcessRuntime
+
+    async def goes_wrong() -> None:
+        raise RuntimeError("the model went away")
+
+    tab.sid = await _session(tab.client)
+    tab.llm.turns.extend([[goes_wrong], *([say("ok"), finish()] for _turn in range(3))])
+    tab.cid = (await tab.post(f"/sessions/{tab.sid}/commissions", text="tidy"))[1]["commission_id"]
+    await wait_status(tab.host, tab.cid, "failed")
+    await wait_until(lambda: not tab.host.task_agents.running, what="its session being let go")
+    starts, tries = InProcessRuntime.start, []
+
+    async def start(*args: Any, **values: Any) -> Any:
+        tries.append(1)
+        if len(tries) == 1:
+            raise RuntimeError("it did not come up")
+        return await starts(*args, **values)
+
+    monkeypatch.setattr(InProcessRuntime, "start", start)
+    path, body = tab.asks("tell")
+    assert (await tab.post(path, request=N, **body))[0] == 409 and len(tries) == 1
+    assert (await tab.settle("tell"))["state"] == "not_taken"
+    await wait_status(tab.host, tab.cid, "failed")
+    assert (await tab.post(path, request=N[::-1], **body))[0] == 200
+    await wait_status(tab.host, tab.cid, "done")
+    assert tab.heard() == 1
+
+
 async def test_what_the_host_refused_is_not_taken(tab: Page) -> None:
     await _ready(tab, "tell")
     tab.gate.set()
