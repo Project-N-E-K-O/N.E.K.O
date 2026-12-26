@@ -201,8 +201,10 @@ def require_plugin_mutation_access(request: Request) -> None:
 
 def require_plugin_token_mutation_access(request: Request) -> None:
     """Authorize a mutation only with a valid ``X-CSRF-Token``, also from an
-    originless local caller. Used by permission decisions, plugin reloads and
-    settings that switch protections off."""
+    originless local caller. Used by permission decisions, plugin reloads,
+    settings that switch protections off and every change made through the
+    console routes (``console_proxy``). A local program can still ask for the
+    token first; this only ends changes made without one."""
     # Checked first, so a refused call is never logged as accepted.
     if not _valid_token(request):
         _deny(token_invalid=True)
