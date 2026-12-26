@@ -292,8 +292,9 @@ HOST_SHUT_DOWN_REASON = "the host was shut down"
 # was read of them is in ``events`` under ``outside:``; nothing of an earlier ledger is rewritten. 25: what is to be said to a
 # task agent is on record until it has it (``to_tell``); what was said to the commissions of an
 # earlier ledger that are not over is given its rows. So is what it reported done and nobody was told
-# (``commissions.reported``), and that it asked for a pull request (``worktrees.pr_asked``).)
-_SCHEMA_VERSION = 25
+# (``commissions.reported``), and that it asked for a pull request (``worktrees.pr_asked``).
+# 26: a task agent may stand at the top of the list of sessions (``agents.pinned_at``); none of an earlier ledger does.)
+_SCHEMA_VERSION = 26
 # The first version in which what is to be said to a task agent is on record until it has it
 # (``to_tell``): what was said in a ledger of an earlier one is given its rows from ``events``.
 _TO_TELL_SINCE_VERSION = 25
@@ -449,7 +450,8 @@ CREATE TABLE IF NOT EXISTS agents (
     session_id TEXT NOT NULL,
     created_at REAL NOT NULL,
     dismissed_at REAL,
-    recalled_at REAL
+    recalled_at REAL,
+    pinned_at REAL
 );
 CREATE INDEX IF NOT EXISTS agents_by_owner ON agents (lanlan_name);
 CREATE TABLE IF NOT EXISTS agent_events (
@@ -1048,6 +1050,8 @@ class Agent:
     dismissed_at: float | None = None
     # When the user last recalled it: it counts as in use since then.
     recalled_at: float | None = None
+    # Since when the user wants it at the top of the list of sessions, in whichever it works; None for one they do not.
+    pinned_at: float | None = None
 
     def shelved(self, session: Session, now: float, lifetime: float) -> str:
         """Return how it stands as the task agent of ``session`` with nothing under way there (``SHELVED``).
@@ -2283,6 +2287,7 @@ class SchemaLifecycleMixin:
     def _add_columns(conn: sqlite3.Connection) -> None:
         """Give a ledger made by an earlier build the columns added since (``_ADDED_COLUMNS``, ``_ADDED_SESSION_COLUMNS``)."""
         for table, added in (("commissions", _ledger_facade._ADDED_COLUMNS), ("sessions", _ledger_facade._ADDED_SESSION_COLUMNS),
+                             ("agents", (("pinned_at", "REAL"),)),
                              ("host_calls", (("grant_id", "TEXT"), ("scope_ref", "TEXT"))),
                              ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),
                                             ("pr_remote", "TEXT NOT NULL DEFAULT ''"),

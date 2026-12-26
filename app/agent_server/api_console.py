@@ -1470,6 +1470,43 @@ def build_console_router(
             raise _refuse(404, "no_full_text")
         return {"success": True, **found}
 
+    @router.get("/journal/search")
+    async def search_journals(q: str | None = None, session: str | None = None, offset: int = 0) -> dict[str, Any]:
+        """Return the sessions in which the words ``q`` were said, the one where that was last first, with where in each.
+
+        In what they were given, told and answered, and in what they
+        replied; ``session`` asks for one alone, and for more of its
+        places (``offset`` goes on in these). ``whole`` is false while not all that is on record was
+        looked through yet: asked again, there may be more.
+        """
+        if not isinstance(q, str) or not q.split() or len(q) > _QUERY_LIMIT:
+            raise _refuse(400, "bad_query")
+        if not 0 <= offset <= _ROW_MAX:
+            raise _refuse(400, "bad_number", field="offset")
+        from nekopower.host.journal.search import SearchUnavailable
+
+        host = await get_host()
+        try:
+            found = await host.search_journals(q, outside=nearby(), session_id=session or None, offset=offset)
+        except SearchUnavailable as exc:
+            logger.warning("what was said could not be looked through (reason=%s)", exc)
+            raise _refuse(503, "search_unavailable") from None
+        return {"success": True, **found}
+
+    @router.post("/sessions/{session_id}/pin")
+    async def pin_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Have a session stand at the top of the list of them, or (``pinned`` false) no more.
+
+        Answers with its row in that list as it is by then (``session``).
+        """
+        pinned = (payload or {}).get("pinned")
+        if not isinstance(pinned, bool):
+            raise _refuse(400, "bad_value", field="pinned")
+        taken = await (await get_host()).pin_session(session_id, pinned)
+        if taken is None:
+            raise _refuse(404, "no_familiar")
+        return {"success": True, **taken}
+
     @router.post("/sessions/{session_id}/read")
     async def read_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Put on record how far the user read a session's journal: further than before, or nothing changes."""

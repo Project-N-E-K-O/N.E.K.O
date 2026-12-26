@@ -1,19 +1,24 @@
 <template>
-  <!-- One line above the input, as `QuotaNote`: what stands under the input stays where it is. -->
+  <!-- One line above the input, as `QuotaNote`: what stands under the input stays where it is. What can be done about it, if anything, stands in it. -->
   <p class="heed" :class="{ 'is-bad': bad }" role="status" data-testid="heed">
-    <NekoIcon :icon="bad ? iconWarning : iconInfo" :size="15" class="heed__sign" />
+    <NekoIcon :icon="bad ? iconWarning : sign ?? iconInfo" :size="15" class="heed__sign" />
     <span class="heed__said">{{ said }}</span>
-    <button v-if="closes" type="button" class="nk-winbtn heed__x" :aria-label="t('composer.letGo')" :title="t('composer.letGo')" data-testid="heed-close" @click="emit('close')"><NekoIcon :icon="iconX" :size="13" /></button>
+    <slot />
+    <button v-if="closes" type="button" class="nk-winbtn heed__x" :aria-label="away ?? t('composer.letGo')" :title="away ?? t('composer.letGo')" data-testid="heed-close" @click="emit('close')"><NekoIcon :icon="iconX" :size="13" /></button>
   </p>
 </template>
 
 <script setup lang="ts">
 import { iconInfo, iconWarning, iconX } from 'virtual:neko-icons'
+import type { NekoIconDef } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useWords } from '../words'
 
-/** What came of something the user did here, where it did not go as they wanted. `bad`: something went wrong; else it is only good to know. */
-defineProps<{ said: string; bad: boolean; closes: boolean }>()
+/**
+ * What came of something the user did here, where it did not go as they wanted. `bad`: something went wrong; else it is only good
+ * to know. `sign`: another one than for that. `away`: what putting it away means, where that is more than having read it.
+ */
+defineProps<{ said: string; bad: boolean; closes: boolean; sign?: NekoIconDef; away?: string }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useWords()
 </script>

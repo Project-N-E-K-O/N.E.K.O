@@ -7,7 +7,7 @@ const messages: AgencyMessages = {
     sessions: '사역마',
     resize: '목록 너비 조절',
     find: '사역마 찾기',
-    findPlaceholder: '이름이나 프로젝트로 찾기',
+    findPlaceholder: '이름, 프로젝트, 나눈 말',
     findNone: '그런 이름은 없어요',
     summon: '사역마 소환',
     console: '콘솔',

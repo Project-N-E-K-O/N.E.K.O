@@ -6,7 +6,7 @@
  */
 import { computed, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { getKinds, getSessions, markRead, openStream, startCommission } from './journal/client'
+import { getKinds, getSessions, markRead, openStream, pinSession, startCommission } from './journal/client'
 import type { Line } from './journal/client'
 import { openJournal } from './journal/journal'
 import type { Journal } from './journal/journal'
@@ -74,6 +74,8 @@ const refused = (failure: unknown) => {
 const standsAs = (failure: unknown) => (failure as { response?: { data?: { detail?: { status?: string } } } } | undefined)?.response?.data?.detail?.status
 /** Something to do of which it is not known whether the host has it. */
 const isOpen = (each: Sent) => each.state !== 'failed' || (each.how === 'start' && !refused(each.failure))
+/** A place in a conversation: something that was said or done, and the turn it is in. `found`: of what was looked for, where it stood as it was found. */
+export interface Wanted { session: string; turn: string; entry: string; found?: { commission: string; cursor: number } }
 /** A question asked beside the work: it and its answer are not kept. */
 export interface Aside { id: number; session: string; question: string; answer: string; state: 'asking' | 'answered' | 'failed'; failure?: unknown }
 
@@ -112,12 +114,31 @@ export const useAgencyStore = defineStore('agency', () => {
   /** What became of a question, as it was pushed: the last one of each session. */
   const settled = shallowReactive(new Map<string, AskEvent>())
 
+  /**
+   * Who the user wants at the top, or no more, for as long as the host has not answered that. It is shown over what the rows say of it
+   * and never put into them: they are what the host told, and how new they are is all there is to go by.
+   */
+  const wishes = shallowReactive(new Map<string, { since: number | null; last: Promise<void> }>())
+  const asWished = (row: SessionRow): SessionRow => {
+    const wish = wishes.get(row.id)
+    return wish ? { ...row, pinned_at: wish.since } : row
+  }
   /** Without those that were just put away: such a row comes once more, saying so, and is as new as that. */
   const sessions = computed(() => [...rows.values()].filter((row) => !row.archived))
+  /** With those that were put away for being out of use, and that the user wants at the top all the same. */
+  const listed = computed(() => [...rows.values()].map(asWished).filter((row) => !row.archived || row.pinned_at))
+  /**
+   * Where the user asked to be taken last, until they are there or went somewhere themselves. The only word on that: whatever takes
+   * them there asks after every wait whether it still is what it set out for.
+   */
+  const wanted = shallowRef<Wanted | null>(null)
   /** Those put away: not kept up to date, read when they are looked at. */
   const archived = ref<SessionRow[]>([])
   const shelfFailure = shallowRef<unknown>(null)
-  const rowOf = (id: string) => rows.get(id) ?? archived.value.find((row) => row.id === id) ?? null
+  const rowOf = (id: string) => {
+    const row = rows.get(id) ?? archived.value.find((each) => each.id === id)
+    return row ? asWished(row) : null
+  }
   /** Null: not known. Then nothing is offered that it may not be able to do, and nothing is said of it. */
   const abilitiesOf = (kind: string) => abilities.get(kind) ?? (kind === 'builtin' ? HOUSE : null)
 
@@ -140,7 +161,7 @@ export const useAgencyStore = defineStore('agency', () => {
       before = answer.next
     }
   }
-  /** The one way in for a row, pushed or read: it never takes the place of a newer one, and what was read here stays read. */
+  /** The one way in for a row, pushed, read or answered: it never takes the place of a newer one, and what was read here stays read. */
   function putRow(row: SessionRow) {
     const before = rows.get(row.id)
     if (before && before.rev > row.rev) return
@@ -363,6 +384,8 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   /** Show one session (null: none), and listen to what happens in it. */
   function show(session: string | null) {
+    // What they asked for in the one they leave is not gone to when they are back some time.
+    if (wanted.value?.session !== session) wanted.value = null
     if ((journal.value?.session ?? null) === session) return
     journal.value?.close()
     aside.value = null
@@ -632,6 +655,25 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   const forget = (id: number) => { sent.value = sent.value.filter((each) => each.id !== id) }
 
+  /** At the top of the list, or no more: at once here. Fails where the host did not take what was chosen last: then it is as the host has it. */
+  async function pin(session: string, on: boolean) {
+    // One after the other: what the user chose last is what the host hears last.
+    const asked = (wishes.get(session)?.last ?? Promise.resolve()).then(() => pinSession(session, on))
+    const wish = { since: on ? Date.now() / 1000 : null, last: asked.then(() => {}, () => {}) }
+    wishes.set(session, wish)
+    try {
+      const { session: row } = await asked
+      // Not here any more, it is brought back only by what is newer than its going.
+      if (row && (rows.has(session) || row.rev > listedTo)) putRow(row)
+      if (!live.value) void loadSessions()
+    } catch (reason) {
+      // They chose anew since: what became of this one is said no more.
+      if (wishes.get(session) === wish) throw reason
+    } finally {
+      if (wishes.get(session) === wish) wishes.delete(session)
+    }
+  }
+
   // While something is written it is read to its end many times a second: told once in a while.
   const TELL_MS = 1200
   const telling = new Map<string, ReturnType<typeof setTimeout>>()
@@ -648,7 +690,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
 
   return {
-    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, unsureOf, hush, settled, abilitiesOf, several, handing, handingOver,
+    rows, sessions, listed, asOf: () => listedTo, wanted, pin, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, unsureOf, hush, settled, abilitiesOf, several, handing, handingOver,
     again, readOn, start, stop, show, loadSessions, loadKinds, say, sayAgain, isDrafted, isSaidSince, takeBack, takeBackWaiting, forget, seen,
   }
 })

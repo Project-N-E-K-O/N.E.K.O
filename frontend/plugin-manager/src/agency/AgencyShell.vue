@@ -11,6 +11,7 @@
     <main class="agency__main">
       <SessionHead :row="current ? row : null" @menu="fromHead" />
       <p v-if="lost" class="agency__lost" role="status" data-testid="agency-lost">{{ t('shell.lost') }}</p>
+      <p v-else-if="unpinned" class="agency__lost" role="status" data-testid="agency-unpinned">{{ describe(unpinned) }}</p>
       <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
       <router-view v-slot="{ Component, route: shown }">
         <Transition name="agency-swap" mode="out-in">
@@ -34,16 +35,21 @@ import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
 import { RESTORE_WINDOW } from '@/utils/openAgency'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
-import type { SessionRow } from './journal/types'
+import type { FoundPlace, SessionRow } from './journal/types'
 import { sessionOf, useOutsideStore } from './outside/store'
+import { betweenOf } from './journal/journal'
+import { useRefusals } from './refusals'
+import { useNotice, useNoticeChoice } from './sessions/notice'
 import { useAgencyStore } from './store'
+import { useForAWhile } from './useForAWhile'
 import { provideWords } from './words'
 
 /**
  * The agency's window: the familiars on the left, one's conversation (or the colony) beside them.
  * A window of its own, `neko_agency`, apart from the console, whose layout it does not share.
  */
-const { t } = provideWords()
+const words = provideWords()
+const { t } = words
 const { t: tt } = useI18n()
 const store = useAgencyStore()
 const route = useRoute()
@@ -59,7 +65,13 @@ const row = computed(() => {
 })
 watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'AgencyUsage' ? 'board.usage.title' : route.name === 'AgencyElsewhere' ? 'outside.title' : 'title')} - ${tt('app.titleSuffix')}` })
 
-const open = (session: string) => void router.push({ name: 'AgencySession', params: { session } })
+/** `place`: something that was looked for and found in it. */
+function open(session: string, place?: FoundPlace) {
+  store.wanted = place ? { session, turn: place.turn ?? betweenOf(place.entry), entry: place.entry, found: { commission: place.commission, cursor: place.cursor } } : null
+  void router.push({ name: 'AgencySession', params: { session } })
+}
+useNotice(() => store.rows.values(), () => (store.loaded && !store.failure ? store.asOf() : null), words, open)
+const { on: told, turn: tellMe } = useNoticeChoice()
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {
   // (One of another program is a member of no project: there it is among those that belong to none.)
@@ -74,7 +86,17 @@ watch(current, (session) => {
   partners.value = false
   store.show(session)
 }, { immediate: true, flush: 'sync' })
+const describe = useRefusals()
+const { said: unpinned, say: refused, hush } = useForAWhile<unknown>()
+watch(current, hush)
 function fromHead(what: string) {
+  hush()
+  if (what === 'pin' && row.value) {
+    const { id, pinned_at } = row.value
+    // Said where it was asked for: they may be at another one by then.
+    return void store.pin(id, !pinned_at).catch((reason) => { if (current.value === id) refused(reason) })
+  }
+  if (what === 'notice') return void tellMe(!told.value)
   if (what !== 'partners') return toConsole(row.value)
   partnersAsked.value = true
   partners.value = true

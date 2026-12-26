@@ -56,6 +56,7 @@ describe('in the midst of a step', () => {
     // Asked in its midst (by a helper it started, say): what it ran before that counts.
     const midst = [step(START - 1210), put('ask', START - 10, { state: 'answered' })]
     expect(after(START, 200, midst)).toEqual({ kind: 'step', minutes: 23 })
+    // The first wait is counted in: when that was answered is on no record.
     const twice = [step(START - 1210), put('ask', START - 1000, { state: 'answered' }), put('ask', START - 10, { state: 'answered' })]
     expect(after(START, 200, twice)).toEqual({ kind: 'step', minutes: 23 })
     const before = [put('ask', START - 5, { state: 'answered' }), step(START + 60)]

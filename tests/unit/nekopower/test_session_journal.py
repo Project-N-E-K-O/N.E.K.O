@@ -194,6 +194,199 @@ async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file
     assert asked == [commission.id]
 
 
+async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    (first, second) = [(await host.ledger.create_session(name=name, lanlan_name="Lan", kind="single")).id for name in ("Moving", "Packing")]
+
+    async def listed(**which: Any) -> dict[str, dict[str, Any]]:
+        return {row["id"]: row for row in (await host.sessions_listing(**which))["sessions"]}
+
+    before = await listed()
+    assert before[first]["pinned_at"] is None
+    assert await host.pin_session(first, True) and await host.pin_session(second, True)
+    rows = await listed()
+    assert 0 < rows[first]["pinned_at"] <= rows[second]["pinned_at"] and rows[first]["rev"] > before[first]["rev"]
+    # Once more is no change: it stays where it stands, and that is what is answered.
+    assert (await host.pin_session(first, True))["session"] == rows[first] == (await listed())[first]
+    assert not await host.pin_session("nobody", True)
+    # What it answers is newer than what was told before it.
+    early = (await listed())[second]
+    taken = (await host.pin_session(second, False))["session"]
+    assert taken["pinned_at"] is None and early["rev"] < taken["rev"] and taken == (await listed())[second]
+    assert await host.pin_session(second, True)
+    # Out of use for long it is put away as any, and is at the top all the same.
+    past = host.ledger._clock() - 30 * 86400
+    await host.ledger.run(lambda conn: conn.execute("UPDATE sessions SET last_active_at = ?", (past,)))
+    rows = await listed()
+    assert (rows[first]["archived"], rows[first]["pinned_at"] is not None) == (True, True)
+    assert first in await listed(archived=True)
+    # Put away by the user it is not, until it is recalled: also into a session of another kind of work.
+    await host.ledger.dismiss_agent(first)
+    assert first not in await listed() and (await listed(archived=True))[first]["pinned_at"] is None
+    # Nor is one put there that is put away by now, as if it had been before: that it is not wanted there is taken.
+    away = (await host.ledger.create_session(name="Away", lanlan_name="Lan", kind="single")).id
+    assert await host.pin_session(away, True)
+    await host.ledger.dismiss_agent(away)
+    assert await host.pin_session(away, True) is None
+    assert (await host.pin_session(away, False))["session"]["archived"] is True
+    assert await host.pin_session(away, True) is None
+    await host.ledger.recall_agent(away)
+    assert (await listed())[away]["pinned_at"] is None
+    made, _agent, recalled = await host.ledger.recall_agent(first, into={"kind": "single"})
+    assert recalled and made.id != first
+    rows = await listed()
+    assert rows[made.id]["pinned_at"] is not None and rows[made.id]["archived"] is False
+    # A page that has the session it was recalled out of still, or asked for that some time ago, is not listened to.
+    assert await host.pin_session(first, False) is None
+    assert (await listed())[made.id]["pinned_at"] == rows[made.id]["pinned_at"]
+    assert await host.pin_session(made.id, False)
+    assert (await listed())[made.id]["pinned_at"] is None
+
+
+async def test_how_a_commission_stands_since_when_and_which_run_of_it_that_is_are_told_of_one_moment(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    ledger = host.ledger
+    sid = (await ledger.create_session(name="Moving", lanlan_name="Lan", kind="single")).id
+    commission, _made = await ledger.create(
+        lanlan_name="Lan", title="t", dispatch_text="x", user_text="x", source="console", route="task_agent", session_id=sid,
+    )
+    # Each it was in by turns, as the ledger has it.
+    been: set[tuple[Any, ...]] = set()
+
+    async def comes_to(status: str) -> None:
+        assert (await ledger.transition(commission.id, status)).applied
+        (last,) = await ledger.run(lambda conn: conn.execute("SELECT MAX(rowid) FROM events WHERE commission_id = ? AND type = 'status'", (commission.id,)).fetchone())
+        been.add((status, await ledger.run_of(commission.id), last))
+
+    async def told(after: int) -> tuple[Any, ...]:
+        """As the list tells it, where it is gone on with just before the list reads in the ledger for that time; ``""`` if it reads no more."""
+        reads, run = 0, ledger.run
+
+        async def reading(work: Any) -> Any:
+            nonlocal reads
+            reads += 1
+            if reads == after:
+                monkeypatch.setattr(ledger, "run", run)
+                await comes_to("working")
+            return await run(work)
+
+        monkeypatch.setattr(ledger, "run", reading)
+        (row,) = (await host.sessions_listing())["sessions"]
+        monkeypatch.setattr(ledger, "run", run)
+        return tuple(row["commission"][key] for key in ("status", "run", "status_rev")) if reads >= after else ("",)
+
+    await comes_to("working")
+    seen, after = set(), 0
+    while True:
+        await comes_to("failed")
+        pair = await told(after := after + 1)
+        if not pair[0]:
+            break
+        assert pair in been, after
+        seen.add(pair[0])
+    # (It was gone on with before that was read, and after it as well.)
+    assert seen == {"working", "failed"}
+
+
+async def test_one_is_not_told_as_stuck_without_the_changes_it_left(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    ledger = host.ledger
+    sid = (await ledger.create_session(name="Moving", lanlan_name="Lan", kind="single")).id
+    commission, _made = await ledger.create(
+        lanlan_name="Lan", title="t", dispatch_text="x", user_text="x", source="console", route="task_agent", session_id=sid,
+    )
+    path = str(tmp_path / "tree")
+
+    async def nothing() -> None:
+        return None
+
+    # (There is no such directory: looking after what an earlier run left, the host would take it off the record.)
+    monkeypatch.setattr(host, "_look_at_trees_left", nothing)
+    await ledger.add_tree(id="t", project_dir=str(tmp_path), path=path, workdir=path, state="active", session_id=sid, commission_id=commission.id)
+    seen, after, more = set(), 0, True
+    while more:
+        assert (await ledger.transition(commission.id, "working")).applied
+        await ledger.update_tree("t", state="active")
+        after, reads, run = after + 1, 0, ledger.run
+
+        async def reading(work: Any) -> Any:
+            nonlocal reads
+            reads += 1
+            if reads == after:
+                # As a decision is left to the user (``_left_for_the_user``), just before the list reads in the ledger for that time.
+                monkeypatch.setattr(ledger, "run", run)
+                await ledger.update_tree("t", state="held")
+                assert (await ledger.transition(commission.id, "blocked")).applied
+            return await run(work)
+
+        monkeypatch.setattr(ledger, "run", reading)
+        (row,) = (await host.sessions_listing())["sessions"]
+        monkeypatch.setattr(ledger, "run", run)
+        if more := reads >= after:
+            seen.add((row["commission"]["status"], row["commission"]["left_changes"]))
+    # (That there are changes may be told a moment before.)
+    assert ("blocked", False) not in seen and {("blocked", True), ("working", False)} <= seen
+    # One that is stuck by its own word is stuck, whatever it left.
+    await ledger.update_tree("t", state="unlanded", reason="stopped")
+    assert (await ledger.transition(commission.id, "blocked")).applied
+    (row,) = (await host.sessions_listing())["sessions"]
+    assert (row["tree"], row["commission"]["status"], row["commission"]["left_changes"]) == ("unlanded", "blocked", False)
+    # Of the session it is left all the same; the next one that is stuck there has none of its own.
+    await ledger.update_tree("t", state="held", reason="ask")
+    assert (await host.sessions_listing())["sessions"][0]["commission"]["left_changes"] is True
+    following, _made = await ledger.create(
+        lanlan_name="Lan", title="t", dispatch_text="y", user_text="y", source="console", route="task_agent", session_id=sid,
+    )
+    assert (await ledger.transition(following.id, "blocked")).applied
+    (row,) = (await host.sessions_listing())["sessions"]
+    assert (row["tree"], row["commission"]["id"], row["commission"]["status"], row["commission"]["left_changes"]) == ("held", following.id, "blocked", False)
+
+
+async def test_that_one_is_wanted_at_the_top_goes_with_it_and_not_to_the_one_it_is_merged_into(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    gone, stays = [
+        (await host.ledger.create_session(name=name, lanlan_name="Lan", kind="line", project="house")).id for name in ("house/a", "house/b")
+    ]
+
+    async def pinned() -> dict[str, bool]:
+        return {row["id"]: row["pinned_at"] is not None for row in (await host.sessions_listing())["sessions"]}
+
+    assert await host.pin_session(gone, True)
+    assert (await pinned())[gone] is True
+    now, _was, _passed = await host.ledger.merge_agents(gone, stays)
+    assert now is not None and await pinned() == {stays: False}
+    # Asked for before that was heard of, it means neither.
+    for wanted in (True, False):
+        assert await host.pin_session(gone, wanted) is None
+    assert await pinned() == {stays: False}
+
+
+async def test_a_ledger_of_a_build_that_pinned_nothing_goes_on_with_all_it_has(hosts, tmp_path):
+    from nekopower.host.ledger import _SCHEMA_VERSION, Ledger
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    path = host.paths.ledger_db()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    earlier = Ledger(path)
+    sid = (await earlier.create_session(name="Moving", lanlan_name="Lan", kind="single")).id
+    told, _made = await earlier.create(
+        lanlan_name="Lan", title="t", dispatch_text="the kitchen first", user_text="the kitchen first", source="console", route="task_agent", session_id=sid,
+    )
+
+    def as_it_was(conn: Any) -> None:
+        conn.execute("ALTER TABLE agents DROP COLUMN pinned_at")
+        conn.execute("PRAGMA user_version=25")
+
+    await earlier.run(as_it_was)
+    await earlier.close()
+    (row,) = (await host.sessions_listing())["sessions"]
+    assert (row["id"], row["name"], row["pinned_at"], row["commission"]["id"]) == (sid, "Moving", None, told.id)
+    assert await host.pin_session(sid, True)
+    assert (await host.sessions_listing())["sessions"][0]["pinned_at"] is not None
+    assert [each["session"] for each in (await host.search_journals("kitchen"))["found"]] == [sid]
+    assert await host.ledger.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0]) == _SCHEMA_VERSION
+
+
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
     done = await _over(host, await _dispatch(host, "tidy the notes"))
