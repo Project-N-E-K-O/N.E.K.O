@@ -7780,11 +7780,11 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(container.querySelector('.compact-chat-surface-shell')).toHaveAttribute('data-compact-grow-direction', 'up');
   });
 
-  it('opens the drawer upward when an attachment row is already there and both do not fit below', () => {
-    // 条底边离窗口下沿只剩 100px：一行附件（70）放得下，附件加上挂着的一排（约 130）放不下
-    const bottom = window.innerHeight - 8 - 100;
+  it('keeps the drawer above until removing the attachment frees up enough space below', () => {
+    // 150px 能放下工具栏，放不下工具栏和一行附件（70px）。
+    const bottom = window.innerHeight - 8 - 150;
     stubRectsByClass({ 'compact-chat-surface-shell': { left: 0, top: bottom - 54, width: 430, height: 54 } });
-    render(
+    const { rerender } = render(
       <App
         chatSurfaceMode="compact"
         compactChatState="input"
@@ -7794,6 +7794,8 @@ describe('compact composer behaviors kept from the design review', () => {
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" />);
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
   });
 
   it('lets the narrow-bar recording rules size against the compact recording strip', () => {
@@ -8045,7 +8047,95 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(layer.style.getPropertyValue('--compact-choice-surface-top')).toBe(`${shellTop - 90}px`);
   });
 
-  describe('moving the bar or shrinking the window while the drawer is open', () => {
+  describe('moving the bar or resizing the window', () => {
+    it.each(['closed', 'up', 'down'])('anchors choices before the desktop DOM catches up with the drawer %s', async (direction) => {
+      const up = direction === 'up';
+      const shell = { left: 100, top: up ? window.innerHeight - 105 : 100, width: 430, height: 58 };
+      const drawer = { ...shell, top: shell.top + (up ? -140 : shell.height), height: 140 };
+      stubRectsByClass({
+        'compact-chat-surface-shell': shell,
+        'compact-chat-surface-frame': shell,
+        'compact-input-tool-drawer': drawer,
+      });
+      render(
+        <App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled
+          galgameOptions={[{ label: 'A', text: 'Option A' }]} />,
+      );
+      if (direction !== 'closed') {
+        fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+        expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', direction);
+      }
+      const layer = document.body.querySelector<HTMLElement>('.compact-chat-choice-anchor')!;
+      for (const dy of [30, -30]) {
+        const surface = { ...shell, top: shell.top + dy };
+        const layout = { surface, dragging: true };
+        vi.stubGlobal('__nekoDesktopCompactLayout', layout);
+        // 桌面布局已变，宿主排队的回调要到下一帧才把页面上的聊天条和工具栏一起挪过去。
+        window.requestAnimationFrame(() => {
+          shell.top = surface.top;
+          drawer.top += dy;
+          window.dispatchEvent(new CustomEvent('neko:compact-surface-layout-change', { detail: surface }));
+        });
+        fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
+        const expected = {
+          '--compact-choice-surface-top': `${surface.top - (up ? drawer.height : 0)}px`,
+          '--compact-choice-surface-height': `${surface.height + (direction === 'closed' ? 0 : drawer.height)}px`,
+        };
+        expect(layer).toHaveStyle(expected);
+        await act(async () => {
+          await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+        });
+        expect(layer).toHaveStyle(expected);
+      }
+    });
+
+    it.each([
+      ['up', 'desktop'], ['down', 'desktop'],
+      ['up', 'web'], ['down', 'web'],
+    ])('keeps choices clear of the %s drawer throughout a %s drag', async (direction, host) => {
+      const up = direction === 'up';
+      const surface = { left: 100, top: up ? window.innerHeight - 90 : 100, width: 430, height: 58 };
+      const drawer = { ...surface, top: surface.top + (up ? -140 : surface.height), height: 140 };
+      stubRectsByClass({
+        'compact-chat-surface-shell': surface,
+        'compact-input-tool-drawer': drawer,
+        'compact-chat-choice-anchor': { left: 0, top: 0, width: 420, height: 112 },
+      });
+      render(
+        <App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled
+          galgameOptions={[{ label: 'A', text: 'Option A' }, { label: 'B', text: 'Option B' }]} />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', direction);
+      const layer = document.body.querySelector<HTMLElement>('.compact-chat-choice-anchor')!;
+      const nextFrame = () => act(async () => {
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+      });
+      await nextFrame();
+      expect(layer).toHaveAttribute('data-compact-choice-placement', up ? 'above' : 'below');
+
+      surface.left += 20;
+      surface.top += 10;
+      drawer.left += 20;
+      drawer.top += 10;
+      if (host === 'desktop') {
+        const layout = { surface, dragging: true };
+        vi.stubGlobal('__nekoDesktopCompactLayout', layout);
+        fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
+      } else {
+        fireEvent(window, new CustomEvent('neko:compact-surface-layout-change', { detail: { ...surface, dragging: true } }));
+      }
+      // 拖动事件返回时和下一帧都要让开工具，否则选项会在工具内外反复跳动。
+      const expected = {
+        '--compact-choice-surface-left': `${surface.left}px`,
+        '--compact-choice-surface-top': `${up ? drawer.top : surface.top}px`,
+        '--compact-choice-surface-height': `${surface.height + drawer.height}px`,
+      };
+      expect(layer).toHaveStyle(expected);
+      await nextFrame();
+      expect(layer).toHaveStyle(expected);
+    });
+
     const openDownThen = async (change: (shellRect: RectInit) => void, eventName: string) => {
       vi.useFakeTimers();
       vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
@@ -8061,17 +8151,45 @@ describe('compact composer behaviors kept from the design review', () => {
       change(shellRect);
       fireEvent(window, new Event(eventName));
       await advance(50);
+      return shellRect;
     };
 
-    it('flips the drawer up when the bar is moved down to where it no longer fits', async () => {
-      await openDownThen((shellRect) => {
+    it('flips the drawer up near the bottom and back down once there is room to spare', async () => {
+      const shell = await openDownThen((shellRect) => {
         // 把条挪到底边只剩 40px
         shellRect.top = window.innerHeight - 8 - 40 - 54;
       }, 'neko:compact-surface-layout-change');
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+
+      const move = async (room: number) => {
+        shell.top = window.innerHeight - 8 - room - shell.height;
+        fireEvent(window, new Event('neko:compact-surface-layout-change'));
+        await advance(50);
+      };
+      // 110px 刚够放圆钮。贴着边界挪动时保持原方向，给名字牌留够位置再翻回来。
+      await move(110);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+      await move(150);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+      await move(110);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     });
 
-    it('flips the drawer up when the window shrinks under it', async () => {
+    it('returns the drawer below when the desktop window moves away from the work area edge', async () => {
+      const layout = { windowBounds: { y: 0 }, workArea: { y: 0, height: window.innerHeight } };
+      vi.stubGlobal('__nekoDesktopCompactLayout', layout);
+      await openDownThen(() => {
+        layout.windowBounds.y = 360;
+      }, 'neko:desktop-compact-layout-change');
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+      layout.windowBounds.y = 0;
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
+      await advance(50);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+    });
+
+    it('flips the drawer up and back down as the window shrinks and expands', async () => {
       const originalHeight = window.innerHeight;
       try {
         await openDownThen(() => {
@@ -8079,6 +8197,10 @@ describe('compact composer behaviors kept from the design review', () => {
           Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight - 360 });
         }, 'resize');
         expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+        Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+        fireEvent(window, new Event('resize'));
+        await advance(50);
+        expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
       } finally {
         Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
       }
@@ -8205,8 +8327,8 @@ describe('compact composer behaviors kept from the design review', () => {
       expect(rows()).toBe(1);
       // 开着把条拖到 180 宽：一排放不下六颗，折成两排
       const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
-      shellRect.width = 180;
-      act(() => {
+      const resize = (width: number) => act(() => {
+        shellRect.width = width;
         for (const observer of observers.filter(entry => entry.targets.includes(shell))) {
           observer.callback(
             [{ target: shell, contentRect: { width: shellRect.width } } as unknown as ResizeObserverEntry],
@@ -8214,13 +8336,17 @@ describe('compact composer behaviors kept from the design review', () => {
           );
         }
       });
+      resize(180);
       expect(rows()).toBe(2);
+      return resize;
     };
 
-    it('flips the drawer up once the extra rows no longer fit below', () => {
+    it('flips the drawer up for two rows and back down when they fit in one row again', () => {
       // 条底边离窗口下沿 140px：430 宽时一排（约 105）往下放得下，折成两排（约 150）以后放不下
-      openThenNarrow(140);
+      const resize = openThenNarrow(140);
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+      resize(430);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
     });
 
     it('keeps the drawer below while the extra rows still fit there', () => {
