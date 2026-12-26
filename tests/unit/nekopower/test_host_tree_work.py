@@ -2073,6 +2073,68 @@ async def test_what_could_not_be_merged_at_the_users_word_may_go_every_way_it_mi
     assert (row.state, row.pr_repository, row.pr_optional, row.pr_asked) == ("unlanded", *stands)
 
 
+@pytest.mark.parametrize("comes_to", ["landed", "a-clash", "failed"])
+async def test_the_user_may_have_merged_what_its_task_agent_wanted_a_pull_request_of(hosts, tmp_path, comes_to):
+    """At their word alone. It goes by none after that, whatever was asked for; where nothing was merged, it might as before."""
+    target = "github.com/example/project"
+    host, trees, workdir, _one, two, members = await _two_members(
+        hosts, tmp_path, [_write("links.txt", "repaired"), [say("done"), finish()]],
+    )
+    agents, ledger = host.task_agents, host.ledger
+    await host.set_landing_settings(mode="ask")
+    host.release.set()
+    await wait_status(host, two.commission_id, "blocked")
+    (tree,) = await ledger.trees()
+    await wait_until(lambda: tree.id not in agents._tree_of.values() and tree.id not in agents._trees_in_hand, what="its landing being through")
+    tree = await ledger.update_tree(tree.id, pr_repository=target, pr_remote="origin", pr_base_branch="main", pr_asked=1)
+    assert tree.to_json()["pr_asked"] is True
+    with pytest.raises(ValueError, match="pr_confirmation_required"):
+        await agents.land_tree(tree.id)
+    if comes_to == "failed":
+        trees.results = [MergeResult("failed", detail="the disk is full")]
+    if comes_to == "a-clash":
+        trees.results = [MergeResult("conflict", conflicts=("links.txt",))]
+        members["broken links"].turns[:] = [[say("merged"), finish()]]
+    answer = await host.land_worktree(tree.id, instead_of_pr=True)
+    if comes_to == "failed":
+        row = await ledger.get_tree(tree.id)
+        assert answer["status"] == "failed" and not (workdir / "links.txt").exists()
+        assert (row.state, row.pr_repository, row.pr_optional, row.pr_asked) == ("unlanded", target, 0, 1)
+        return
+    if comes_to == "a-clash":
+        # Its task agent merges what clashed, and is not taken for one that wants what it can no longer have.
+        assert (answer["status"], answer["resolving"]) == ("conflict", True)
+        row = await ledger.get_tree(tree.id)
+        assert row is None or (row.no_pr_any_more, row.pr_asked) == (True, 0)
+        await wait_until(lambda: tree.id not in agents._trees_in_hand, what="its decision being through")
+        return
+    assert answer["status"] == "landed" and (workdir / "links.txt").exists()
+    assert (await ledger.get(two.commission_id)).status == "done" and await ledger.get_tree(tree.id) is None
+
+
+@pytest.mark.parametrize(("stands", "refused"), [
+    # As its project or the user has it: that is not its task agent's to be overruled in here.
+    ({"pr_asked": 0}, "pr_confirmation_required"),
+    # There is one already: what was changed since goes there, or it is let go.
+    ({"pr_asked": 1, "pr_url": "https://github.com/example/project/pull/7"}, "pr_update_confirmation_required"),
+])
+async def test_what_is_to_go_by_a_pull_request_all_the_same_is_not_merged_instead(hosts, tmp_path, stands, refused):
+    host, trees, _workdir, _one, two, _members = await _two_members(
+        hosts, tmp_path, [_write("links.txt", "repaired"), [say("done"), finish()]],
+    )
+    agents, ledger = host.task_agents, host.ledger
+    await host.set_landing_settings(mode="ask")
+    host.release.set()
+    await wait_status(host, two.commission_id, "blocked")
+    (tree,) = await ledger.trees()
+    await wait_until(lambda: tree.id not in agents._tree_of.values() and tree.id not in agents._trees_in_hand, what="its landing being through")
+    tree = await ledger.update_tree(tree.id, pr_repository="github.com/example/project", pr_remote="origin", pr_base_branch="main", **stands)
+    assert "pr_asked" not in tree.to_json()
+    with pytest.raises(ValueError, match=refused):
+        await agents.land_tree(tree.id, instead_of_pr=True)
+    assert trees.merged == []
+
+
 async def test_that_a_pull_request_waits_for_the_user_is_told_whatever_was_wished_of_an_earlier_report(hosts, tmp_path):
     """What was done so far might be told quietly; that is how the commission ends, and not that it is the user's turn."""
     host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))

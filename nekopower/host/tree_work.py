@@ -1979,14 +1979,14 @@ class TreeWork:
         # (Where it would have gone stays: that is what tells it from one that never had anywhere to go, ``Tree.no_pr_any_more``.)
         return await self._ledger.update_tree(row.id, pr_optional=0, pr_repository="") or row
 
-    async def _merged_as_the_user_says(self, row: Tree) -> Tree:
+    async def _merged_as_the_user_says(self, row: Tree, *, delivered: bool) -> Tree:
         """Have a worktree the user merges themself go by no pull request any more, whatever its task agent asked for; returns its row.
 
-        Not one that goes by one: that is what they say as well. A pull
-        request they open of one that does not is one of their own, by what
-        they filled in.
+        Not one that goes by one and was ``delivered`` so (on a branch, by a
+        pull request): that is what they say as well. A pull request they
+        open of one that does not is one of their own, by what they filled in.
         """
-        if row.by_pr:
+        if row.by_pr and delivered:
             return row
         row = await self._no_pr_any_more(row)
         return await self._ledger.update_tree(row.id, pr_asked=0) or row if row.pr_asked else row
@@ -3139,8 +3139,13 @@ class TreeWork:
         if not await asyncio.shield(self._spawn(resume())):
             raise ValueError("pr_repair_unavailable")
 
-    async def land_tree(self, tree_id: str, *, landing: Any = None) -> dict[str, Any]:
+    async def land_tree(self, tree_id: str, *, landing: Any = None, instead_of_pr: bool = False) -> dict[str, Any]:
         """Land a worktree the user decides on, as the user asks: once more, or for the first time where the user is asked first.
+
+        ``instead_of_pr``: the user has it merged into its project's
+        directory although its task agent asked for a pull request. Not one
+        its project or the user themself has go by one, nor one there is a
+        pull request of already.
 
         Merged by the host; no model is asked. Returns ``{"status",
         "files", "more", "conflicts", "resolving", "detail"}``:
@@ -3176,7 +3181,7 @@ class TreeWork:
                     landing, url=row.pr_url, branch=f"nekopower/{row.id}", remote=row.pr_remote,
                     base_branch=row.pr_base_branch, repository=row.pr_repository,
                 )
-            elif row.by_pr:
+            elif row.by_pr and not (instead_of_pr and landing is None and row.pr_asked and not row.pr_url):
                 if not isinstance(landing, PullRequest):
                     raise ValueError("pr_confirmation_required")
                 landing = dataclasses.replace(
@@ -3224,7 +3229,7 @@ class TreeWork:
                 explicit_delivery = landing is not None and not isinstance(landing, WorkingFiles)
                 if result.status == "landed":
                     # (Of one that clashed: once that is there for its task agent to merge, or them.)
-                    row = await self._merged_as_the_user_says(row)
+                    row = await self._merged_as_the_user_says(row, delivered=explicit_delivery)
                 return await self._landed_at_the_users_word(
                     tree_id, row, handle, result, was.state == "kept", explicit_delivery=explicit_delivery
                 )
@@ -3372,7 +3377,7 @@ class TreeWork:
                     answer.update(status="failed", detail=str(exc))
                     return answer
                 self._tree_handles[row.id] = handle
-                row = await self._merged_as_the_user_says(row)
+                row = await self._merged_as_the_user_says(row, delivered=False)
                 await self._ledger.update_tree(
                     row.id, state="resolving", rounds=1, conflicts=result.conflicts, token=handle.token, reason=""
                 )
@@ -3423,7 +3428,7 @@ class TreeWork:
                         answer.update(status="failed", detail=str(exc))
                         return answer
                     self._tree_handles[row.id] = handle
-                    row = await self._merged_as_the_user_says(row)
+                    row = await self._merged_as_the_user_says(row, delivered=True)
                 await self._ledger.update_tree(
                     row.id,
                     state="kept" if was_kept else "unlanded",
