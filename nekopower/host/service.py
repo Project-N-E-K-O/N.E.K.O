@@ -234,6 +234,7 @@ class NekoPowerHost:
             driver.name: driver
             for driver in runtime_drivers.shipped_drivers(
                 dsh, dsh_runtime_factory, dsh_root=self.paths.dsh, accounts_root=self.paths.familiar_accounts,
+                programs_root=self.paths.agents,
             )
         }
         self.runtime_settings = RuntimeSettingsStore(self.paths.runtimes_json)
@@ -2556,6 +2557,14 @@ class NekoPowerHost:
         await self._runtime_driver(name).uninstall(partial(self.task_agents.stop_runtime, name), purge=purge)
         return await self.runtime_status(name)
 
+    async def runtime_install_state(self, name: str) -> dict[str, Any] | None:
+        """Return how far the installing of an optional runtime is, for a page that looks again and again; None for one that does not say.
+
+        Nothing is started for it. dsh says so in ``dsh_status``.
+        """
+        state = getattr(self._runtime_driver(name), "install_state", None)
+        return await asyncio.to_thread(state) if state is not None else None
+
     def runtime_refused(self, name: str, error: Exception) -> bool:
         """Whether an error of an installing or a removing is that runtime's own word on why it was not done."""
         return self._runtime_driver(name).is_unavailable(error)
@@ -3810,6 +3819,7 @@ class NekoPowerHost:
             {"key": "task_agents", "path": str(root / "task_agents")},
             {"key": "space", "path": str(self.paths.space().root)},
             {"key": "dsh", "path": str(self.paths.dsh())},
+            {"key": "agents", "path": str(self.paths.agents())},
             {"key": "browser_profile", "path": str(root / "browser_profile")},
             {"key": "browser_headless_profile", "path": str(root / "browser_headless_profile")},
             {"key": "worktrees", "path": str(self.paths.worktrees_dir())},

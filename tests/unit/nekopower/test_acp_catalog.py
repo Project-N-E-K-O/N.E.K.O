@@ -396,7 +396,7 @@ def test_a_cmd_npm_did_not_write_is_started_through_cmd_exe(tmp_path: Path) -> N
     assert command_for(str(other))[-1] == str(other) and command_for(str(other))[1:4] == ("/d", "/s", "/c")
 
 
-def test_a_registered_kind_is_installed_where_it_is_found_and_installs_nothing(tmp_path: Path) -> None:
+def test_a_registered_kind_is_installed_where_it_is_found_and_by_itself_installs_nothing(tmp_path: Path) -> None:
     _program(tmp_path / "bin", "fake-agent", "fake-agent 1.0.0")
     kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",)), args=("acp",), install_help="https://example.com")
     driver = AcpKindDriver(kind, search=[str(tmp_path / "bin")])
@@ -404,7 +404,8 @@ def test_a_registered_kind_is_installed_where_it_is_found_and_installs_nothing(t
     launch = driver.launch()
     assert launch.argv[-1] == "acp" and launch.version == "fake-agent 1.0.0"
     status = asyncio.run(driver.status())
-    assert status["installed"] is True and status["verified"] == [] and status["installable"] is False
+    assert status["installed"] is True and status["verified"] == []
+    assert status["install"]["can"] is False and status["managed"] is False
     with pytest.raises(AcpUnavailable):
         asyncio.run(driver.install(lambda *args, **kwargs: None))
     with pytest.raises(AcpUnavailable):

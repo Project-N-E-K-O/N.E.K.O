@@ -131,6 +131,10 @@ class _LettingGo(StreamingResponse):
             self._on_end()
 
 
+# How long giving up an installation is waited for: less than the server in front of this one waits for an answer.
+_CANCEL_WAIT_SECONDS = 20.0
+
+
 def _refuse(status: int, code: str, **more: Any) -> HTTPException:
     return HTTPException(status, {"code": code, **more})
 
@@ -362,8 +366,8 @@ def build_console_router(
     # -- the runtime ------------------------------------------------------
 
     def install_of(name: str) -> dict[str, Any]:
-        """The installing of a runtime: the task at it, and why the last one came to nothing."""
-        return installs.setdefault(name, {"task": None, "error": None})
+        """The installing of a runtime: the task at it, and why the last one came to nothing (``why``: its code, and what goes with that)."""
+        return installs.setdefault(name, {"task": None, "error": None, "why": None})
 
     async def start_install(host: Any, name: str) -> None:
         """Start downloading and installing a runtime, unless that is under way. Its status says how far it is."""
@@ -371,13 +375,16 @@ def build_console_router(
         running = install["task"]
         if running is not None and not running.done():
             return
-        install["error"] = None
+        install["error"] = install["why"] = None
 
         async def work() -> None:
             try:
                 await host.install_runtime(name)
             except Exception as exc:  # noqa: BLE001 - shown to the user by the next status
                 install["error"] = str(exc)
+                code, facts = getattr(exc, "code", None), getattr(exc, "facts", None)
+                if isinstance(code, str):
+                    install["why"] = {**(facts if isinstance(facts, dict) else {}), "code": code}
                 logger.warning("installing %s failed (exc_type=%s)", name, type(exc).__name__)
 
         install["task"] = asyncio.create_task(work())
@@ -399,14 +406,17 @@ def build_console_router(
                 raise
             code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else "runtime_refused"
             raise _refuse(409, code, runtime=name, message=str(exc)) from None
-        install["error"] = None
+        install["error"] = install["why"] = None
 
     def with_install(item: dict[str, Any]) -> dict[str, Any]:
         """A runtime as the host lists it, with whether it is being installed and why the last try came to nothing."""
         install = install_of(item["name"])
         running = install["task"]
         installing = running is not None and not running.done()
-        return {**item, "installing": installing, "install_error": None if installing else install["error"]}
+        return {
+            **item, "installing": installing,
+            "install_error": None if installing else install["error"], "install_problem": None if installing else install["why"],
+        }
 
     async def runtimes_view(host: Any) -> dict[str, Any]:
         listed = await host.runtimes()
@@ -534,6 +544,31 @@ def build_console_router(
         await optional_runtime(host, name)
         await start_install(host, name)
         return await runtimes_view(host)
+
+    @router.get("/runtimes/{name}/install")
+    async def get_install(name: str) -> dict[str, Any]:
+        """Return how far the installing of an optional runtime is, or why the last one came to nothing.
+
+        ``install`` is what there is to install and how far that is
+        (``nekopower.acp.install.AgentPrograms.state``), None for a runtime
+        that says so elsewhere. No program is asked anything: a page may look every second.
+        """
+        host = await get_host()
+        try:
+            state = await host.runtime_install_state(name)
+        except LookupError:
+            raise _refuse(404, "no_runtime") from None
+        return {"success": True, **with_install({"name": name, "install": state})}
+
+    @router.post("/runtimes/{name}/install/cancel")
+    async def cancel_install(name: str) -> dict[str, Any]:
+        """Give up the installing that is under way; answers once what it had fetched is removed. Nothing to give up is no error."""
+        running = install_of(name)["task"]
+        if running is not None and not running.done():
+            running.cancel()
+            # A large file that is being unpacked is finished first: the answer says then that it is at it still.
+            await asyncio.wait({running}, timeout=_CANCEL_WAIT_SECONDS)
+        return await get_install(name)
 
     @router.post("/runtimes/{name}/uninstall")
     async def uninstall_runtime(name: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -144,6 +144,8 @@ class AcpLaunch:
     version: str = ""
     # What stands between the process and the driver, for an agent that does not speak ACP itself (``AcpConnection.open``).
     through: Callable[[Any], None] | None = None
+    # What goes into the kind's settings besides, for this program of it.
+    settings: Mapping[str, Any] = field(default_factory=dict)
 
 
 # Returns how to start the agent; raises ``AcpUnavailable`` when it cannot be. Blocking.
@@ -638,7 +640,9 @@ class AcpRuntime:
             base.pop(name, None)
         base.update(launch.env)
         if self._kind is not None:
-            base.update(self._kind.cautious.settings_in(base, key.workdir if isinstance(key, OwnProcess) else ""))
+            base.update(self._kind.cautious.settings_in(
+                base, key.workdir if isinstance(key, OwnProcess) else "", launch.settings,
+            ))
         await self._endpoint.start()
         # A process of one session is started where that session works (some
         # agents work nowhere else); a shared one where no session does, as each says its own.

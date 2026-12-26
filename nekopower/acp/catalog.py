@@ -26,12 +26,15 @@ combination of capabilities among those the fake agent of the tests can
 take (``tests/unit/nekopower/fake_acp.py``); and, once it ran on a real
 computer, ``verified`` and what was seen.
 
-**Only what the user installed is used** (owner, 2026-12-21). The host
-installs nothing and signs in to nothing: a kind is there when its program
-is found where the user put it (``detect``), is new enough, and starts. Its
-account is whatever the user signed in to in it; the host reads, keeps and
-passes on none of its credentials. Where it is not found, the user is shown
-its maker's instructions (``install_help``).
+**Only what the user installed is used, or had the host install** (owner,
+2026-12-21 and 2026-12-26). A kind is there when its program is found where
+the user put it (``detect``), is new enough, and starts. Of a few the page
+of the kind offers to fetch the program (``install.py``); what came of that
+goes before what is found elsewhere, and only the user can ask for it. The
+host signs in to nothing: a kind's account is whatever the user signed in to
+in it; the host reads, keeps and passes on none of its credentials. Where it
+is not found, the user is shown its maker's instructions (``install_help``)
+as well.
 
 **Started on Windows**: a command npm installed is a ``.cmd`` file, which
 cannot be started as a program. It is read for the script it runs, and that
@@ -130,8 +133,13 @@ class Cautious:
     # What goes with a session as it is begun or taken up (the ``_meta`` of the request).
     session_meta: Mapping[str, Any] = field(default_factory=dict)
 
-    def settings_in(self, environment: Mapping[str, str], workdir: str) -> dict[str, str]:
-        """Return the variable its settings are in, with them in it; empty where it has none."""
+    def settings_in(
+        self, environment: Mapping[str, str], workdir: str, more: Mapping[str, Any] | None = None,
+    ) -> dict[str, str]:
+        """Return the variable its settings are in, with them in it; empty where it has none.
+
+        ``more``: what goes over the user's as well, for the program that is started (``Found.settings``).
+        """
         if self.settings is None:
             return {}
         variable, of = self.settings
@@ -142,7 +150,7 @@ class Cautious:
         if not isinstance(already, dict):
             logger.warning("what the user has in %s is not a JSON object: it is left out", variable)
             already = {}
-        return {variable: json.dumps(_laid_over(already, of(workdir)), separators=(",", ":"))}
+        return {variable: json.dumps(_laid_over(_laid_over(already, more or {}), of(workdir)), separators=(",", ":"))}
 
 
 @dataclass(frozen=True, slots=True)
@@ -626,6 +634,10 @@ class Found:
     version: str = ""
     # Variables its process is to be given (where a required program is, say).
     env: Mapping[str, str] = field(default_factory=dict)
+    # What goes into its settings (``Cautious.settings``) as this program is started.
+    settings: Mapping[str, Any] = field(default_factory=dict)
+    # The host installed it for the user (``install.py``).
+    managed: bool = False
 
 
 def _number_of(text: str) -> str | None:
@@ -825,12 +837,19 @@ def find(
 
 
 class Finder:
-    """What was found of one kind, kept a short while: looking starts the program."""
+    """What was found of one kind, kept a short while: looking starts the program.
+
+    ``managed`` returns what the host installed of it, which goes before what
+    the user has elsewhere. That one is not started for it: what it is was
+    known before it was fetched. Blocking.
+    """
 
     def __init__(
         self, kind: Kind, *, search: Sequence[str] | None = None, environment: Mapping[str, str] | None = None,
+        managed: Callable[[], Found | None] | None = None,
     ) -> None:
         self.kind = kind
+        self._managed = managed
         self._search = tuple(search) if search is not None else None
         self._environment = environment
         self._kept: tuple[float, Found | None, AcpUnavailable | None] | None = None
@@ -843,7 +862,9 @@ class Finder:
         found: Found | None = None
         unfit: AcpUnavailable | None = None
         try:
-            found = find(self.kind, search=self._search, environment=self._environment)
+            found = self._managed() if self._managed is not None else None
+            if found is None:
+                found = find(self.kind, search=self._search, environment=self._environment)
         except AcpUnavailable as exc:
             # Kept without where it was raised: that holds on to what the look had in hand.
             unfit = exc.with_traceback(None)
