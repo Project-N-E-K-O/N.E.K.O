@@ -1343,11 +1343,29 @@ describe('what the user said', () => {
         await settle()
         expect(vi.mocked(takeBackCommission).mock.calls).toEqual(stopped)
       })
+      it('told the same words since, as something to leave off for: that goes on, and what was seen as it was taken back stays what it was', async () => {
+        await store.say('a', '甲', 'start')
+        await settle()
+        const [mine] = store.sent
+        store.takeBack(mine!.id)
+        const had = { ...mine!.had }
+        working('c9')
+        await store.loadSessions()
+        store.drafts.a = ''
+        vi.mocked(redirectCommission).mockResolvedValueOnce({} as never)
+        await store.say('a', '甲', 'redirect')
+        pushed.item({ session: 'a', entry: { ...brief(30, '甲'), commission: 'c9', request: vi.mocked(redirectCommission).mock.lastCall![3]! } })
+        await settle()
+        expect(mine!.had).toEqual(had)
+        vi.mocked(settleRequest).mockResolvedValue({ state: 'taken', commission_id: 'c9', run: 1 })
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect(takeBackCommission).not.toHaveBeenCalled()
+      })
       it('told more from another window since, of which nothing is known here: it goes on, and has what is in the input', async () => {
         await store.say('a', '甲', 'start')
         await settle()
         store.takeBack(store.sent[0]!.id)
-        const number = begun()
         working('c9')
         await store.loadSessions()
         store.drafts.a += '\n还没说的'
@@ -1355,7 +1373,7 @@ describe('what the user said', () => {
         vi.mocked(settleRequest).mockResolvedValue({ state: 'taken', commission_id: 'c9', run: 1 })
         await vi.advanceTimersByTimeAsync(3000)
         await settle()
-        expect(vi.mocked(takeBackCommission).mock.calls).toEqual([['c9', { run: 1, seen: 5, own: [number] }]])
+        expect(vi.mocked(takeBackCommission).mock.calls).toEqual([['c9', { run: 1, seen: 5, own: [] }]])
         expect([store.drafts.a, store.unstopped]).toEqual(['还没说的', null])
       })
       it.each([

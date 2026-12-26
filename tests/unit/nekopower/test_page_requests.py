@@ -274,7 +274,7 @@ async def test_an_answer_a_tool_was_given_is_more_as_well_from_the_moment_it_was
     assert not await ledger.run(lambda conn: ledger._told_since(conn, made.id, waits + 9, ()))
 
 
-@pytest.mark.parametrize("more", [{"seen": True}, {"seen": 1.5}, {"seen": -1}, {"seen": 2**70}, {"seen": 1, "own": "n"}, {"seen": 1, "own": [1]}, {"seen": 1, "own": ["n"] * 65}])
+@pytest.mark.parametrize("more", [{"seen": True}, {"seen": 1.5}, {"seen": -1}, {"seen": 2**70}, {"seen": 1, "own": "n"}, {"seen": 1, "own": [1]}, {"seen": 1, "own": ["n"] * 501}])
 async def test_what_the_page_had_is_told_as_it_should_be(tab: Page, more: dict[str, Any]) -> None:
     await _ready(tab, "tell")
     assert (await tab.post(f"/commissions/{tab.cid}/take-back", **more))[0] == 400

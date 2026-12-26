@@ -81,6 +81,8 @@ _ROW_MAX = 2**63 - 1
 _TEXT_LIMIT = 200_000
 # How many questions an answer may name, and how many options of each: far more than one call asks.
 _SELECTED_LIMIT = 64
+# The most numbers of its own a page may name as it takes something back.
+_OWN_LIMIT = 500
 # How long the route that takes an answer waits for the sentence added to it to be passed on. The
 # answer is in by then; a page that waited longer would be told by its server that the request
 # timed out, and take the answer for one whose fate is not known.
@@ -2497,7 +2499,7 @@ def build_console_router(
             raise _refuse(400, "bad_number", field="run")
         if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int) or not 0 <= seen <= _ROW_MAX):
             raise _refuse(400, "bad_number", field="seen")
-        if own is not None and (not isinstance(own, list) or len(own) > _SELECTED_LIMIT or not all(isinstance(each, str) for each in own)):
+        if own is not None and (not isinstance(own, list) or len(own) > _OWN_LIMIT or not all(isinstance(each, str) for each in own)):
             raise _refuse(400, "bad_text", field="own")
         host = await get_host()
         if entry is not None:

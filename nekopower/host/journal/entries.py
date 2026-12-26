@@ -486,10 +486,14 @@ class _Builder:
         if payload.get("void") is True:
             # Nor was it heard: nobody is to be told it any more, whatever becomes of the commission.
             self.given_up |= ids
-            for entry in self.entries:
-                if entry["type"] == "brief" and entry["id"] in ids and "unsaid" not in entry:
+            for entry in filter(None, map(self._shown_as, ids)):
+                if "unsaid" not in entry:
                     entry["unsaid"] = True
                     _bump(entry, row.rowid)
+
+    def _shown_as(self, id_: str) -> dict[str, Any] | None:
+        """The entry that shows what the user said in a row: of an answer, that of its question."""
+        return self.answers.get(id_) or next((each for each in self.entries if each["type"] == "brief" and each["id"] == id_), None)
 
     def _show_as_waiting(self, row: Row, ids: set[str], waits: bool) -> None:
         """Show these of what the user said as still to be heard, or not any more."""
@@ -615,9 +619,7 @@ class _Builder:
         if payload.get("to") in ("done", "cancelled"):
             self.waits.clear()
         for changed in (unsaid ^ self.unsaid) - self.given_up:
-            entry = self.answers.get(changed) or next(
-                (each for each in self.entries if each["type"] == "brief" and each["id"] == changed), None
-            )
+            entry = self._shown_as(changed)
             if entry is None:
                 continue
             if changed in unsaid:
