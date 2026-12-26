@@ -945,7 +945,9 @@
             const dest = transfer.retry ? readGroups(name, true) : groupSnapshot;
             const entries = transfer.retry ? retrySkins(dest.entries, transfer, choice.key) : groups;
             owned.last = choice.key;
+            const priorDestination = dest.raw;
             writeGroups(dest, entries, true);
+            const publishedDestination = dest.raw;
             // Check publication immediately. A lost destination write must leave
             // the source intact and all pending keys available for retry.
             if (source && localStorage.getItem(dest.key) !== dest.raw) {
@@ -1049,27 +1051,36 @@
                         if (localStorage.getItem(dest.key) !== checked) {
                             throw new WardrobeConflictError('Destination changed during source cleanup');
                         }
-                        if (uid) {
-                            // A deletion can race the last pre-cleanup server read.
-                            // Check both the UID and local ownership again before success.
-                            result.verifyCleanup = async () => {
-                                delete result.verifyCleanup;
+                        // A legacy name can gain a new owner during cleanup too.
+                        result.verifyCleanup = async () => {
+                            delete result.verifyCleanup;
+                            let state;
+                            try {
+                                state = await result.checkSource();
+                                if (state === 'present' && ownsCollection(parseGroups(localStorage.getItem(dest.key)))) {
+                                    deferredDestination = null;
+                                    return true;
+                                }
+                            } catch (error) {
+                                console.warn('Cannot verify wardrobe cleanup', error);
+                            }
+                            rollback(revision.raw, before);
+                            if (!source.uid) await result.restoreSource();
+                            // Retract only our exact publication, after recovering the
+                            // source. Never overwrite an intervening edit or UID partition.
+                            if (state === 'replaced' && !result.restoreSource && checked === publishedDestination) {
                                 try {
-                                    if (await result.checkSource() === 'present' &&
-                                        ownsCollection(parseGroups(localStorage.getItem(dest.key)))) {
-                                        deferredDestination = null;
-                                        return true;
+                                    if (priorDestination != null) {
+                                        storeGroupRaw({key:dest.key, raw:checked}, priorDestination);
+                                    } else if (localStorage.getItem(dest.key) === checked) {
+                                        localStorage.removeItem(dest.key);
                                     }
                                 } catch (error) {
-                                    console.warn('Cannot verify wardrobe cleanup', error);
+                                    console.warn('Cannot retract legacy wardrobe transfer', error);
                                 }
-                                rollback(revision.raw, before);
-                                if (!source.uid) await result.restoreSource();
-                                return false;
-                            };
-                        } else {
-                            deferredDestination = null;
-                        }
+                            }
+                            return false;
+                        };
                     } catch (error) {
                         console.warn('Cannot finish wardrobe transfer', error);
                         result.conflict = error instanceof WardrobeConflictError;
@@ -1100,11 +1111,16 @@
                 };
                 // On a failed preview, report an orphan only after a fresh
                 // UID lookup. Never recreate a group another window removed.
-                if (uid) result.checkSource = async () => {
+                result.checkSource = async () => {
                     const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}).catch(() => null);
                     const cards = data?.['猫娘'];
                     if (!cards || typeof cards !== 'object' || Array.isArray(cards)) return;
                     const ownerUid = card => card?._reserved?.character_uid || card?.character_uid;
+                    if (!uid) {
+                        const owner = Object.hasOwn(cards, name) && cards[name];
+                        if (!owner || typeof owner !== 'object' || Array.isArray(owner)) return;
+                        return ownerUid(owner) ? 'replaced' : 'present';
+                    }
                     if (Object.hasOwn(cards, name) && !ownerUid(cards[name])) return;
                     const owners = Object.values(cards).map(ownerUid);
                     if (owners.includes(uid)) return 'present';

@@ -273,6 +273,7 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
     actual = path;
     for (result.character_uid of ['new-b', undefined]) {
         assert.equal(await ctx.loadCurrentCharacterModel(expected,'uid-b'),false);
+        assert.equal(await ctx.loadCurrentCharacterModel(),false);
     }
     // Restore-only retries must keep the link guard until this exact UID loads.
     result.character_uid = 'new-b';
@@ -321,6 +322,28 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
     assert.equal(await ctx.loadCurrentCharacterModel(expected,null),false);
     result.character_uid = null;
     assert.equal(await ctx.loadCurrentCharacterModel(expected,null),true);
+});
+
+test('PNGTuber reload and the next save use the card’s effective placement, not the catalog’s', async()=>{
+    const core=fs.readFileSync(path.join(__dirname,'../../static/pngtuber-core.js'),'utf8');
+    const normalize=vm.runInNewContext(core.slice(core.indexOf('const DEFAULT_PLACEHOLDER'),core.indexOf('class PNGTuberManager'))+'normalizeConfig');
+    const catalog={idle_image:'/user_pngtuber/cat/idle.png',talking_image:'/user_pngtuber/cat/talk.png',
+        scale:2,mobile_scale:1,offset_y:80,mobile_offset_x:11,mobile_offset_y:12,position_anchor:'center',mirror:true};
+    const option={dataset:{modelType:'pngtuber'},getAttribute:key=>key==='data-pngtuber'?JSON.stringify(catalog):''};
+    let preview;
+    const ctx={rememberSelectedPNGTuberModel(){},previewPNGTuberConfig:async config=>{preview=config;return true;}};
+    vm.runInNewContext(section('async function loadSelectedPNGTuberOption(', 'function reportWardrobePreview(')
+        +section('function mergePNGTuberConfigForSave(', 'function stageModelManagerPNGTuberPlacement('),ctx);
+    for (const characterConfig of [{scale:0.6,offset_x:17},{scale:0.6,mobile_scale:0.8,mirror:true},undefined]) {
+        await ctx.loadSelectedPNGTuberOption(option,{characterConfig});
+        const runtime=normalize(preview);
+        const saved=ctx.mergePNGTuberConfigForSave(catalog,preview,runtime);
+        const expected=normalize(characterConfig || catalog);
+        for (const key of ['scale','mobile_scale','offset_x','offset_y','mobile_offset_x','mobile_offset_y','position_anchor','mirror']) {
+            assert.equal(saved[key],expected[key],key);
+        }
+        assert.equal(saved.talking_image,catalog.talking_image);
+    }
 });
 
 test('linked PNGTuber verifies the submitted assets before reload and after runtime acceptance', async () => {
@@ -1138,6 +1161,25 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
     assert.equal(data.get(ctx.groupKey('B')),prior);
     assert.equal(ctx.ownedGroup().card,'B');
     return { ctx, data, prior, group };
+}
+
+for (const mode of ['unchanged','replaced','concurrent-edit','offline']) {
+    test('legacy destination rechecked after cleanup: '+mode, async()=>{
+        const {ctx,data,prior}=await stageCollectionLink([],false,'live2d',null,true);
+        const a=ctx.groupKey('A'),b=ctx.groupKey('B'),before=data.get(a),result={};
+        assert.equal(ctx.window.commitWardrobeTransfer('B',null,result),true);
+        const published=data.get(b);
+        assert.equal(result.finishSource(),true);
+        assert.equal(data.get(a),'[]');
+        ctx.RequestHelper.fetchJson=async()=>{
+            if (mode==='offline') throw Error('offline');
+            if (mode==='concurrent-edit') data.set(b,'[]');
+            return {'猫娘':{A:{character_uid:'uid-a'},B:mode==='unchanged'?{}:{character_uid:'new-b'}}};
+        };
+        assert.equal(await result.verifyCleanup(),mode==='unchanged');
+        assert.equal(data.get(a),mode==='unchanged'?'[]':before);
+        assert.equal(data.get(b),mode==='concurrent-edit'?'[]':mode==='replaced'?prior:published);
+    });
 }
 
 test('legacy recovery checks the current source owner again before each write', async()=>{

@@ -1603,7 +1603,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         const modelName = selectedOption.getAttribute('data-folder') || selectedOption.value || selectedOption.textContent || '';
-        if (options.characterConfig) pngtuberConfig = { ...pngtuberConfig, ...options.characterConfig };
+        if (options.characterConfig) {
+            // The runtime derives missing placement from the card itself (e.g.
+            // mobile scale from desktop scale). Only inherit catalog assets.
+            for (const key of ['scale', 'offset_x', 'offset_y', 'mobile_scale', 'mobile_offset_x',
+                'mobile_offset_y', 'position_anchor', 'mirror']) {
+                delete pngtuberConfig[key];
+            }
+            pngtuberConfig = { ...pngtuberConfig, ...options.characterConfig };
+        }
         rememberSelectedPNGTuberModel(selectedOption, pngtuberConfig);
         const loaded = await previewPNGTuberConfig(pngtuberConfig, {
             name: modelName,
@@ -9507,7 +9515,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             // 获取角色配置（使用 RequestHelper 确保统一的错误处理和超时）
-            const readOptions = expectedBinding ? { cache: 'no-store' } : undefined;
+            const readOptions = { cache: 'no-store' };
             const charactersData = await RequestHelper.fetchJson('/api/characters', readOptions);
             const catgirlConfig = charactersData['猫娘']?.[characterName];
 
@@ -9867,6 +9875,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
 
                 const { catgirl_name, model_name, model_info } = currentModelData;
+                // The roster and resolver can straddle deletion and recreation under the same name.
+                if (catgirl_name !== characterName || currentModelData.character_uid !== ownerUid) return false;
                 if (expectedBinding && !matchesLive2DBinding(currentModelData, expectedBinding, expectedUid)) return false;
 
                 if (model_name && model_info) {

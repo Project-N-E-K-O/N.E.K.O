@@ -1538,8 +1538,7 @@ async def update_catgirl_mmd_settings(name: str, request: Request):
                     'error': '角色不存在'
                 }, status_code=404)
 
-            expected_uid = data.get('expected_character_uid')
-            if expected_uid is not None and expected_uid != get_character_uid(characters['猫娘'][name]):
+            if 'expected_character_uid' in data and data['expected_character_uid'] != get_character_uid(characters['猫娘'][name]):
                 return JSONResponse(
                     {'success': False, 'error': '角色已变更，请刷新后重试'},
                     status_code=409,
