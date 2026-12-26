@@ -334,9 +334,20 @@ describe('a familiar up close', () => {
     api.getTranscript.mockResolvedValue({ readable: true, before: null, entries: [
       { at: 0, role: 'user', text: 'tell the others', cut: false, calls: [], tool: null, failed: false, pictures: 0, time: null },
     ] })
-    await show([card({ kind: 'dialogue' })])
+    const { state } = await show([card(), card({ id: 's2', kind: 'dialogue' }), card({ id: 's3' })])
+    const open = () => [byTest('familiar-to-agency') !== null, document.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('data-view')]
+    expect(open()).toEqual([true, 'doing'])
+    // Chosen among those that are here already as well as by the address: each opens where it is to.
+    state.props = { ...state.props, selectedId: 's2' }
+    await flush()
+    expect(open()).toEqual([false, 'talk'])
     expect(byTest('transcript-pane')?.textContent).toContain('tell the others')
-    expect(byTest('familiar-to-agency')).toBeNull()
+    state.props = { ...state.props, selectedId: 's3' }
+    await flush()
+    expect(open()).toEqual([true, 'doing'])
+    cleanup?.()
+    await show([card(), card({ id: 's2', kind: 'dialogue' })], 's2')
+    expect(open()).toEqual([false, 'talk'])
   })
 
   it('shows what was said in one that is not on the board any more, and what it used, by its session', async () => {

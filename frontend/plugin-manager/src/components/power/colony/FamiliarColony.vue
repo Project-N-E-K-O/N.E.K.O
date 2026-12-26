@@ -376,15 +376,16 @@ function toggleTeam(_team: string, leader: string) {
 /** The commission a leader is at now: its list is that commission's, and a team formed for another is over. */
 const teamNow = (sessionId: string | null | undefined) => byId.value.get(sessionId ?? '')?.commission?.id ?? null
 
-function open(_landKey: string, id: string) {
+function open(landKey: string, id: string) {
   // The one that would be opened is no familiar yet: what is asked of it is answered.
   if (id.startsWith(BESIDE_KEY)) {
     asking.value = id
     return
   }
-  // To what was said in it: the agency has the conversations.
-  if (isInAgency(byId.value.get(id))) openAgency(id)
-  else void router.push({ path: '/familiars/space', query: { familiar: id } })
+  // To what was said in it: the agency has the conversations, but for those of whom it has none (looked back at, some are on no board any more).
+  if (isInAgency(byId.value.get(id))) return openAgency(id)
+  const land = lands.value.find(each => each.key === landKey)
+  void router.push({ path: '/familiars/space', query: { project: land && !land.loose ? land.name : undefined, familiar: id } })
 }
 /** A project's name was pressed: the project in the familiar space. */
 function openLand(landKey: string) {

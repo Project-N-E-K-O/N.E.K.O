@@ -473,8 +473,8 @@ const views = computed(() => VIEWS.filter(name => (name === 'resume' ? Boolean(s
 watch(views, allowed => {
   if (!allowed.includes(view.value)) view.value = 'doing'
 })
-// One that carries messages is opened on those, as any other is in the agency.
-watch(() => selected.value?.id, id => { if (id && !isInAgency(selected.value)) view.value = 'talk' })
+// Each is opened at its work; one that carries messages at those, as any other's are opened in the agency.
+watch(() => selected.value?.id, id => { if (id) view.value = isInAgency(selected.value) ? 'doing' : 'talk' })
 // A leader, and one that works in a project or on its own, is dismissed; not one that was already.
 const dismissable = computed(() =>
   ['project', 'line', 'single', 'dialogue'].includes(selected.value?.kind ?? '') && selected.value?.shelved !== 'dismissed')
@@ -924,7 +924,6 @@ watch(() => props.selectedId, () => {
   treeHeld.value = null
   sentence.value = ''
   sideAnswer.value = null
-  view.value = 'doing'
   pastView.value = 'talk'
 })
 watch(pullRequestSessionId, () => {

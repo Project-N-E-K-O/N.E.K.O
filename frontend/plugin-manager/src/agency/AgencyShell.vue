@@ -32,7 +32,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { rememberAsks } from '@/components/power/ask'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
-import { RESTORE_WINDOW } from '@/utils/openAgency'
+import { RESTORE_WINDOW, type GoesWithin } from '@/utils/openAgency'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
 import type { FoundPlace, SessionRow } from './journal/types'
@@ -187,6 +187,7 @@ onMounted(() => {
   window.addEventListener('resize', fit)
   window.addEventListener('keydown', onKey)
   window.addEventListener('message', onMessage)
+  ;(window as GoesWithin).nekoAgencyGo = (page) => void router.push(`/agency${page}`)
   // The picture shown before the application was there (index.html) goes once this one stands.
   stopWaiting = waitForPendingPaletteBoot(() => document.getElementById(BOOT_SHELL)?.remove())
 })
@@ -198,6 +199,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', fit)
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('message', onMessage)
+  delete (window as GoesWithin).nekoAgencyGo
 })
 </script>
 
