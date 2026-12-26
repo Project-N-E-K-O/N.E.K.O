@@ -193,7 +193,8 @@ function letGo() {
 }
 /** Let go as the user begins to go up: the scroll glides, and what is drawn next would cut it short before it got anywhere. */
 function leave(event: WheelEvent | KeyboardEvent) {
-  if (!('key' in event) || GOING.has(event.key)) letGo()
+  // (With the space bar a button is pressed, where one has the keys.)
+  if (!('key' in event) || (GOING.has(event.key) && !(event.key === ' ' && (event.target as Element).closest('button, summary')))) letGo()
   const up = 'key' in event ? UP.has(event.key) || (event.key === ' ' && event.shiftKey) : event.deltaY < 0 && !event.ctrlKey
   // What lies in it and is scrolled down itself (the whole output of a step) goes up first; the conversation stays.
   let el = event.target as Element | null
@@ -289,10 +290,17 @@ watch([() => latest.value?.id ?? '', () => {
 /** For how long a place that was gone to is kept in sight while what is around it is still being drawn. */
 const FINDING_MS = 500
 let glow: Animation | null = null
-/** Where it is by now: what waited as it was found went into a turn of its own as that began. */
-function whereIs({ turn, entry }: Wanted) {
-  const named = turns.value.findIndex((each) => each.id === turn)
-  return named >= 0 ? named : turns.value.findIndex((each) => each.entries.value.some((other) => other.id === entry))
+/**
+ * Where it is by now. What waited as it was found went into the turn that began next; while nothing of that was read, it is the
+ * first of its commission that goes on after it was said.
+ */
+function whereIs({ turn, entry, found }: Wanted) {
+  const at = (is: (each: TurnHold) => boolean) => turns.value.findIndex(is)
+  const named = at((each) => each.id === turn)
+  if (named >= 0) return named
+  const read = at((each) => each.entries.value.some((other) => other.id === entry))
+  if (read >= 0 || !found) return read
+  return at(({ outline: { value: outline } }) => outline?.commission === found.commission && outline.last >= found.cursor)
 }
 /**
  * To something that was said or done, wherever it is: its turn is drawn, the process it is in opens, and it stands a third of the

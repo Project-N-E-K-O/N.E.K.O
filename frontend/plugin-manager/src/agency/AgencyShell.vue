@@ -67,7 +67,7 @@ watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'Age
 
 /** `place`: something that was looked for and found in it. */
 function open(session: string, place?: FoundPlace) {
-  store.wanted = place ? { session, turn: place.turn ?? betweenOf(place.entry), entry: place.entry } : null
+  store.wanted = place ? { session, turn: place.turn ?? betweenOf(place.entry), entry: place.entry, found: { commission: place.commission, cursor: place.cursor } } : null
   void router.push({ name: 'AgencySession', params: { session } })
 }
 useNotice(() => store.rows.values(), () => store.loaded && !store.failure, words, open)

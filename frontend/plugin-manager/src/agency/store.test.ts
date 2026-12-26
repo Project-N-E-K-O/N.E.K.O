@@ -131,6 +131,15 @@ describe('one that is wanted at the top', () => {
       answers.pop()!.give()
       await mine
       expect(Boolean(store.rowOf('b')?.pinned_at)).toBe(on)
+      if (on) {
+        // A list from before it, which comes only now, says nothing of it, but what else it has is taken; what is as new as it does.
+        pushed.sessions({ sessions: [row('b', { rev: 999, pinned_at: null, name: 'before' })] })
+        expect([Boolean(store.rowOf('b')?.pinned_at), store.rowOf('b')?.name]).toEqual([true, 'before'])
+        pushed.sessions({ sessions: [row('b', { rev: 1000, pinned_at: 5 })] })
+        expect(store.rowOf('b')?.pinned_at).toBe(5)
+        pushed.sessions({ sessions: [row('b', { rev: 1001, pinned_at: null })] })
+        expect(store.rowOf('b')?.pinned_at).toBeNull()
+      }
       store.rows.delete('b')
     }
     vi.mocked(pinSession).mockImplementation(async () => ({ success: true, rev: 1000 }))

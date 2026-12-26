@@ -92,7 +92,9 @@ test('the place that was asked for last is the one that is gone to, and one that
   const again = page.locator('.stream__turns > *').filter({ has: said('第 60 件事') }).locator('.turn__failed .textlink')
   await expect(again).toBeInViewport()
   how = ''
-  await again.click()
+  // (With the keys: the space bar presses it, and is not to go down with.)
+  await again.focus()
+  await page.keyboard.press('Space')
   // As one that is gone to stands: a third of the way down, and not where its turn begins.
   const there = page.locator('[data-entry]:not([data-entry^="outline:"])', { hasText: '第 60 件事' }).first()
   await expect.poll(() => there.evaluate((el) => {
@@ -208,10 +210,13 @@ test.describe('what they do before they are there counts, and not where they ask
 
   test('what waited as it was found is gone to in the turn it is in by now', async ({ page }) => {
     await open(page)
-    await findsAs(page, [entryOf('s-xiaodi', 'brief', 'c-l191')], true)
-    await expect(said(page, '第 192 件事')).not.toBeInViewport()
-    await place(page, 0).click()
-    await expect(said(page, '第 192 件事')).toBeInViewport()
+    // One that was read already, and one of which no more than its line in the table of contents is here.
+    await findsAs(page, [entryOf('s-xiaodi', 'brief', 'c-l191'), entryOf('s-xiaodi', 'brief', 'c-l60')], true)
+    for (const [at, words] of [[0, '第 192 件事'], [1, '第 61 件事']] as const) {
+      await expect(said(page, words)).not.toBeInViewport()
+      await place(page, at).click()
+      await expect(said(page, words)).toBeInViewport()
+    }
   })
 
   test('they went on typing', async ({ page }) => {

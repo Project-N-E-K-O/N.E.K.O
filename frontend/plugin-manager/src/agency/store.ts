@@ -74,8 +74,8 @@ const refused = (failure: unknown) => {
 const standsAs = (failure: unknown) => (failure as { response?: { data?: { detail?: { status?: string } } } } | undefined)?.response?.data?.detail?.status
 /** Something to do of which it is not known whether the host has it. */
 const isOpen = (each: Sent) => each.state !== 'failed' || (each.how === 'start' && !refused(each.failure))
-/** A place in a conversation: something that was said or done, and the turn it is in. */
-export interface Wanted { session: string; turn: string; entry: string }
+/** A place in a conversation: something that was said or done, and the turn it is in. `found`: of what was looked for, where it stood as it was found. */
+export interface Wanted { session: string; turn: string; entry: string; found?: { commission: string; cursor: number } }
 /** A question asked beside the work: it and its answer are not kept. */
 export interface Aside { id: number; session: string; question: string; answer: string; state: 'asking' | 'answered' | 'failed'; failure?: unknown }
 
@@ -149,8 +149,11 @@ export const useAgencyStore = defineStore('agency', () => {
       before = answer.next
     }
   }
-  /** Whether one is at the top, as the user chose it and the host has not answered yet; `held`: as the host has it, `left`: how often it was asked. */
-  const pins = new Map<string, { wanted: number | null; held: number | null; left: number; last: Promise<void> }>()
+  /**
+   * Whether one is at the top: `wanted`, as the user chose it, for as long as the host has not answered all it was asked (`left`);
+   * then `held`, as the host has it, for as long as nothing was told that is as new as its answer (`rev`).
+   */
+  const pins = new Map<string, { wanted: number | null; held: number | null; rev: number; left: number; last: Promise<void> }>()
   /**
    * The one way in for a row, pushed or read: it never takes the place of a newer one, and what was read here stays read.
    * `told`: by the host.
@@ -166,8 +169,11 @@ export const useAgencyStore = defineStore('agency', () => {
     } else if (held.has(row.id) && row.state !== 'working') release(row.id)
     const choice = told ? pins.get(row.id) : undefined
     if (choice) {
-      choice.held = row.pinned_at ?? null
-      row = { ...row, pinned_at: choice.wanted }
+      if (row.rev >= choice.rev) {
+        choice.held = row.pinned_at ?? null
+        if (!choice.left) pins.delete(row.id)
+      }
+      row = { ...row, pinned_at: choice.left ? choice.wanted : choice.held }
     }
     const read = Math.max(before?.read_cursor ?? 0, row.read_cursor)
     rows.set(row.id, read >= row.cursor ? { ...row, read_cursor: read, unread: false, last_failed: false } : { ...row, read_cursor: read })
@@ -660,7 +666,7 @@ export const useAgencyStore = defineStore('agency', () => {
       if (row) rows.set(session, { ...row, pinned_at: since })
     }
     const since = on ? Date.now() / 1000 : null
-    const choice = pins.get(session) ?? { wanted: null, held: rows.get(session)?.pinned_at ?? null, left: 0, last: Promise.resolve() }
+    const choice = pins.get(session) ?? { wanted: null, held: rows.get(session)?.pinned_at ?? null, rev: 0, left: 0, last: Promise.resolve() }
     pins.set(session, choice)
     choice.wanted = since
     choice.left += 1
@@ -671,7 +677,10 @@ export const useAgencyStore = defineStore('agency', () => {
     try {
       const { rev } = await asked
       // Told later than that, it is as it was told: another window may have had it otherwise since.
-      if (Boolean(choice.held) !== on && (rows.get(session)?.rev ?? 0) < rev) choice.held = since
+      if ((rows.get(session)?.rev ?? 0) < rev) {
+        if (Boolean(choice.held) !== on) choice.held = since
+        choice.rev = rev
+      }
       if (!live.value) void loadSessions()
     } catch (reason) {
       // They chose anew since: what became of this one is said no more.
@@ -679,8 +688,8 @@ export const useAgencyStore = defineStore('agency', () => {
     } finally {
       choice.left -= 1
       if (!choice.left) {
-        pins.delete(session)
         show(choice.held)
+        if ((rows.get(session)?.rev ?? 0) >= choice.rev) pins.delete(session)
       }
     }
   }
