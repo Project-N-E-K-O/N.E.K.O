@@ -288,20 +288,27 @@ def prepare_messages(payload: dict[str, Any], model: ModelConfig, asked: Mapping
     return address, {str(name): str(value) for name, value in headers.items()}, {**payload, "model": model.model}
 
 
-# Where a streamed answer holds what the model wrote. (Some endpoints send its name and the like ahead.)
-_WRITTEN_FIELDS = ("content", "reasoning_content", "reasoning", "reasoning_details", "tool_calls", "function_call")
+# Where an answer in chat completions, or a piece of one, holds what the model wrote. (Some endpoints send its name
+# and the like ahead.) Of its thinking some send the same under more than one name.
+_THOUGHT_FIELDS = ("reasoning_content", "reasoning", "reasoning_details")
+_WRITTEN_FIELDS = ("content", "tool_calls", "function_call")
 
 
-def _says_something(event: Any) -> bool:
-    """Return whether a piece of a streamed answer holds something the model wrote: text, thinking or a tool call."""
-    if isinstance(event, dict) and event.get("type") in ("content_block_start", "content_block_delta"):
-        return True
-    choices = event.get("choices") if isinstance(event, dict) else None
+def _written_parts(event: Any) -> list[Any]:
+    """Return the parts of an answer, or of a piece of one, that the model wrote, in either interface."""
+    if not isinstance(event, dict):
+        return []
+    kind = event.get("type")
+    if kind in ("content_block_start", "content_block_delta", "message"):
+        return [event.get({"content_block_start": "content_block", "content_block_delta": "delta", "message": "content"}[kind])]
+    found: list[Any] = []
+    choices = event.get("choices")
     for choice in choices if isinstance(choices, list) else ():
-        delta = choice.get("delta") if isinstance(choice, dict) else None
-        if isinstance(delta, dict) and any(delta.get(name) for name in _WRITTEN_FIELDS):
-            return True
-    return False
+        said = (choice.get("delta") or choice.get("message")) if isinstance(choice, dict) else None
+        if isinstance(said, dict):
+            thought = next((said[name] for name in _THOUGHT_FIELDS if said.get(name)), None)
+            found += [part for part in (thought, *(said.get(name) for name in _WRITTEN_FIELDS)) if part]
+    return found
 
 
 class _UsageReader:
@@ -346,7 +353,7 @@ class _UsageReader:
             event = json.loads(line[5:].decode("utf-8"))
         except (ValueError, RecursionError):
             return
-        self.begun = self.begun or _says_something(event)
+        self.begun = self.begun or bool(_written_parts(event))
         if not isinstance(event, dict):
             return
         self.refused = self.refused or not self.begun and bool(event.get("error"))
@@ -371,6 +378,7 @@ class _UsageReader:
         if not isinstance(answer, dict):
             return None
         self.refused = bool(answer.get("error"))
+        self.begun = bool(_written_parts(answer))
         usage = answer.get("usage")
         return usage if isinstance(usage, dict) else None
 
@@ -379,19 +387,20 @@ class _UsageReader:
         parts: list[str] = []
         for piece in self._said if self._streamed and self._said is not None else (b"".join(self._whole),):
             try:
-                event = json.loads(piece.decode("utf-8"))
+                _written_in(_written_parts(json.loads(piece.decode("utf-8"))), parts)
             except (ValueError, RecursionError):
-                continue
-            _written_in(event, parts)
+                if not self._streamed:
+                    # It broke off, or is longer than is kept: about as much as there is of it.
+                    parts.append(piece.decode("utf-8", "replace"))
         return "".join(parts)
 
 
-# What of an answer is no word of the model's.
-_NOT_WRITTEN = frozenset({"id", "type", "object", "model", "role", "index", "created", "finish_reason", "stop_reason", "signature", "usage"})
+# What of those parts is no word of the model's.
+_NOT_WRITTEN = frozenset({"id", "type", "index", "signature", "data", "format"})
 
 
 def _written_in(value: Any, parts: list[str]) -> None:
-    """Collect the texts in a piece of an answer, whatever the interface calls the fields they are in."""
+    """Collect the texts in what the model wrote, whatever they are called."""
     if isinstance(value, str):
         parts.append(value)
     elif isinstance(value, list):

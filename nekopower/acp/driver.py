@@ -785,11 +785,14 @@ class AcpRuntime:
         """Have what a session that is over still has under way given up, and told, before its end is.
 
         For as long as a close may take at most. What is known only later is
-        not told: the host would take it for the next commission's.
+        not told: the host would take it for the next commission's. And its
+        process asks for nothing more, though it may take a while to end:
+        what it asked then would be let by as the next session's of that id.
         """
         process = session.process
         try:
             if process is not None and process.forwards and self._forwarder is not None:
+                self._release_process(process)
                 # (Nothing of the waiting is left after that, for a shutdown to wait for once more.)
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(self._timeouts().close):

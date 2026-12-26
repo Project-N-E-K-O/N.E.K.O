@@ -16,6 +16,8 @@ import os
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -579,6 +581,28 @@ async def test_what_is_known_only_after_the_end_is_not_put_down_to_whoever_has_t
     # Its own are counted.
     await driver.run("!ask")
     assert len(driver.events.of("usage")) == 1
+
+
+async def test_the_process_of_a_session_that_is_over_asks_for_nothing_more_though_it_takes_a_while_to_end(
+    tmp_path: Path, desk, service: Service, monkeypatch,
+) -> None:
+    monkeypatch.setenv("FAKE_ACP_EXIT_SECONDS", "2")
+    driver = desk()
+    await driver.started(driver.spec(tmp_path))
+    process = driver.runtime._sessions["s1"].process
+    await driver.runtime.close("s1")
+    await driver.events.wait_for(lambda event: event["type"] == "ended" and event["reason"] == "closed")
+    # The next of that id is at a turn, and has room.
+    await driver.started(driver.spec(tmp_path))
+    await driver.runtime.prompt("s1", "!sleep 3")
+    assert process.connection.alive
+    request = urllib.request.Request(
+        f"{driver.runtime._endpoint.model_url}/chat/completions", json.dumps({"model": "x", "messages": []}).encode(),
+        {"authorization": f"Bearer {process.forwards}", "content-type": "application/json"},
+    )
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        await asyncio.to_thread(urllib.request.build_opener(urllib.request.ProxyHandler({})).open, request, None, 10)
+    assert refused.value.code == 401 and service.asked == []
 
 
 async def test_a_shutdown_waits_no_longer_than_a_close_for_what_is_still_being_counted(tmp_path: Path, desk, service: Service, monkeypatch) -> None:

@@ -1621,6 +1621,9 @@ class BillingUsageMixin:
             if not self._is_live_session(commission_id, session):
                 return False
             session.wind_up_hydrated = True
+            if session.wind_up_left is not None:
+                # Another request of the session read it meanwhile, and may have been made by now: what it has left is that.
+                return True
             if (
                 current_commission is not None
                 and current_commission.status == "working"

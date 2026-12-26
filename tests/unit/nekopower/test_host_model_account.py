@@ -224,6 +224,36 @@ async def test_a_request_that_is_late_to_be_refused_does_not_give_back_those_tha
     await host.shutdown()
 
 
+async def test_what_was_left_to_hand_over_with_is_read_once_though_several_requests_look_for_it(at, monkeypatch) -> None:
+    host = at.host
+    session_id = await at.familiar("Shop site", HOST)
+    at.driver.environment["FAKE_ACP_STEPS"] = json.dumps(["ask", "sleep 30"])
+    commission_id = await host.commission_in_session(session_id, "tidy up")
+    agents = host.task_agents
+    await wait_until(lambda: any(row["status"] == 200 for row in at.driver.record("model-answer")), what="the first request")
+    # As a host finds it that was started again while it was handing over.
+    await host.ledger.set_usage_wind_up(commission_id, 4)
+    session = agents._sessions[commission_id]
+    session.wind_up_left, session.wind_up_hydrated = None, False
+    get, reading, go_on = host.ledger.get, asyncio.Event(), asyncio.Event()
+
+    async def slowly(*args: Any) -> Any:
+        found = await get(*args)
+        if not reading.is_set():
+            reading.set()
+            await go_on.wait()
+        return found
+
+    monkeypatch.setattr(host.ledger, "get", slowly)
+    late = asyncio.ensure_future(agents._hydrate_wind_up_left(commission_id, session))
+    await reading.wait()
+    assert await agents._hydrate_wind_up_left(commission_id, session) and session.wind_up_left == 4
+    await agents._wind_up_step(session)
+    go_on.set()
+    assert await late and session.wind_up_left == agents._winding_up[commission_id] == 3
+    await host.shutdown()
+
+
 async def test_the_host_shuts_down_while_the_user_is_asked_whether_it_may_use_more(at, monkeypatch) -> None:
     monkeypatch.setattr(nekopower_settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 100)
     session_id = await at.familiar("Shop site", HOST)

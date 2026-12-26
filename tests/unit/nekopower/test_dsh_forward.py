@@ -322,7 +322,13 @@ _POST, _CONNECT = (type("Asked", (), {"method": method}) for method in (b"POST",
 _CONNECTING = [("connection.connect_tcp.started", None)]
 _BEGUN = [("http11.send_request_headers.started", _POST), ("http11.send_request_body.started", _POST)]
 _OUT = [*_BEGUN, ("http11.send_request_body.complete", None)]
-_TEXT = {"choices": [{"index": 0, "delta": {"content": "word " * 40}}]}
+
+
+def _piece(delta: dict[str, Any]) -> dict[str, Any]:
+    return {"choices": [{"index": 0, "delta": delta}]}
+
+
+_TEXT = _piece({"content": "word " * 40})
 _FIRST = {"type": "message_start", "message": {"usage": {"input_tokens": 100, "output_tokens": 1}}}
 _WORDS = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "word " * 40}}
 
@@ -350,17 +356,28 @@ _WORDS = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_del
     (_OUT, 200, [_TEXT, {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 0}}], (100, 40)),
     (_OUT, 200, [_TEXT, {"choices": [], "usage": {"prompt_tokens": 0, "completion_tokens": 0}}], ("about", 40)),
     (_OUT, 200, [{"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 0}}], (100, 0)),
+    # What else is in a piece is no word of the model's, nor is what it thought there twice.
+    (_OUT, 200, [{**_piece({"content": "word "}), "system_fingerprint": "fp_0123456789abcdef", "provider": "Somebody"} for _ in range(40)], ("about", 40)),
+    (_OUT, 200, [_piece({"reasoning": "word " * 40, "reasoning_details": [{"type": "reasoning.text", "text": "word " * 40}]})], ("about", 40)),
+    (_OUT, 200, [{"type": "content_block_delta", "delta": {"type": "signature_delta", "signature": "Eq" * 400}}, _WORDS], ("about", 40)),
+    # One that comes whole.
+    (_OUT, 200, {"choices": [{"message": {"role": "assistant", "content": "word " * 40}}], "usage": {"prompt_tokens": 100, "completion_tokens": 7}}, (100, 7)),
+    (_OUT, 200, {"choices": [{"message": {"content": "word " * 40}}], "usage": {"prompt_tokens": 100}}, (100, 40)),
+    (_OUT, 200, {"choices": [{"message": {"content": "word " * 40}}], "system_fingerprint": "fp_0123456789abcdef"}, ("about", 40)),
+    (_OUT, 200, {"type": "message", "content": [{"type": "text", "text": "word " * 40}], "usage": {"input_tokens": 100}}, (100, 40)),
+    (_OUT, 200, {"choices": [{"message": {"content": ""}}], "usage": {"prompt_tokens": 100}}, (100, 0)),
+    (_OUT, 200, {"error": {"message": "overloaded"}}, None), (_OUT, 200, {}, ("about", 0)),
 ])
 async def test_what_a_request_is_counted_for_goes_by_how_far_it_came(
-    went: list[Any], status: int | None, answer: list[Any], counted: tuple[Any, int] | None,
+    went: list[Any], status: int | None, answer: list[Any] | dict[str, Any], counted: tuple[Any, int] | None,
 ) -> None:
-    reader = _UsageReader(True, keep=True)
+    reader = _UsageReader(isinstance(answer, list), keep=True)
     cost = _Cost({"messages": [{"role": "user", "content": "said " * 400}]}, reader, limited=True)
     for event, request in went:
         await cost.note(event, {"request": request} if request is not None else {})
     cost.status = status
     if status is None or status < 400:
-        reader.feed(_sse(*answer) if answer else b"")
+        reader.feed(json.dumps(answer).encode() if isinstance(answer, dict) else _sse(*answer) if answer else b"")
     told, in_part = cost.settled()
     if in_part:
         told = cost.estimated(told)
@@ -370,6 +387,15 @@ async def test_what_a_request_is_counted_for_goes_by_how_far_it_came(
     used = usage_from_metadata(told)
     assert used.input > 150 if counted[0] == "about" else used.input == counted[0]
     assert abs(used.output - counted[1]) <= (2 if counted[1] == 40 else 0)
+
+
+async def test_one_that_comes_whole_and_breaks_off_is_counted_for_what_there_is_of_it() -> None:
+    reader = _UsageReader(False, keep=True)
+    cost = _Cost({"messages": [{"role": "user", "content": "said " * 400}]}, reader, limited=True)
+    cost.status = 200
+    reader.feed(json.dumps({"choices": [{"message": {"content": "word " * 400}}]}).encode()[:1_000])
+    told, in_part = cost.settled()
+    assert told is None and in_part and 150 < cost.estimated(told)["output_tokens"] < 260
 
 
 async def test_of_dsh_nothing_is_counted_but_what_the_endpoint_said() -> None:
