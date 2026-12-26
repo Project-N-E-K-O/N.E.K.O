@@ -53,7 +53,8 @@ def _alone(home: Path) -> dict[str, str]:
 async def test_it_comes_as_it_was_written_down_and_greets(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(install_module, "NPM_HOSTS", releases.NPM_HOSTS[HOST : HOST + 1])
     monkeypatch.setattr(install_module, "NODE_HOSTS", releases.NODE_HOSTS[HOST : HOST + 1])
-    programs = AgentPrograms(Path(INTO or ""))
+    # Started in another directory than this runs in.
+    programs = AgentPrograms(Path(INTO or "").resolve())
     driver = AcpKindDriver(KINDS[name], search=[], programs=programs)
     download = programs.state(KINDS[name])["download_bytes"]
     began = time.monotonic()

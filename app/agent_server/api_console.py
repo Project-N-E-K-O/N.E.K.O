@@ -413,19 +413,24 @@ def build_console_router(
             raise _refuse(409, code, runtime=name, message=str(exc)) from None
         install["error"] = install["why"] = None
 
-    def with_install(item: dict[str, Any]) -> dict[str, Any]:
-        """A runtime as the host lists it, with whether it is being installed and why the last try came to nothing."""
+    def under_way() -> set[str]:
+        """The runtimes being installed. Looked at before what there is of them: where one is done in between, a page is
+        told that it is still coming, and asks again; the other way round it would be told of neither."""
+        return {name for name, install in installs.items() if install["task"] is not None and not install["task"].done()}
+
+    def with_install(item: dict[str, Any], coming: set[str]) -> dict[str, Any]:
+        """A runtime as the host lists it, with whether it is being installed (``under_way``) and why the last try came to nothing."""
         install = install_of(item["name"])
-        running = install["task"]
-        installing = running is not None and not running.done()
+        installing = item["name"] in coming
         return {
             **item, "installing": installing,
             "install_error": None if installing else install["error"], "install_problem": None if installing else install["why"],
         }
 
     async def runtimes_view(host: Any) -> dict[str, Any]:
+        coming = under_way()
         listed = await host.runtimes()
-        return {"success": True, **listed, "runtimes": [with_install(item) for item in listed["runtimes"]]}
+        return {"success": True, **listed, "runtimes": [with_install(item, coming) for item in listed["runtimes"]]}
 
     @router.get("/runtimes")
     async def list_runtimes() -> dict[str, Any]:
@@ -444,8 +449,9 @@ def build_console_router(
 
     async def optional_runtime(host: Any, name: str) -> dict[str, Any]:
         """An optional runtime with what its installation says of itself; 404 for any other name."""
+        coming = under_way()
         try:
-            return with_install(await host.runtime_status(name))
+            return with_install(await host.runtime_status(name), coming)
         except LookupError:
             raise _refuse(404, "no_runtime") from None
 
@@ -559,15 +565,19 @@ def build_console_router(
         that says so elsewhere. No program is asked anything: a page may look every second.
         """
         host = await get_host()
+        coming = under_way()
         try:
             state = await host.runtime_install_state(name)
         except LookupError:
             raise _refuse(404, "no_runtime") from None
-        return {"success": True, **with_install({"name": name, "install": state})}
+        return {"success": True, **with_install({"name": name, "install": state}, coming)}
 
     @router.post("/runtimes/{name}/install/cancel")
     async def cancel_install(name: str) -> dict[str, Any]:
-        """Give up the installing that is under way; answers once what it had fetched is removed. Nothing to give up is no error."""
+        """Give up the installing that is under way; answers once what it had fetched is removed. Nothing to give up is no error.
+
+        What it answers is how it stands then: installed, where it was being put in its place already.
+        """
         running = install_of(name)["task"]
         if running is not None and not running.done():
             running.cancel()

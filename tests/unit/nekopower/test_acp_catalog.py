@@ -14,7 +14,7 @@ import pytest
 from typing import Any
 
 from nekopower.acp import catalog
-from nekopower.acp.catalog import CATALOG, KINDS, Detect, Kind, Requires, Verified, command_for, find, new_enough, version_of
+from nekopower.acp.catalog import CATALOG, KINDS, Detect, Found, Kind, Requires, Verified, command_for, find, new_enough, version_of
 from nekopower.acp.errors import AcpUnavailable
 from nekopower.acp.handshake import HandshakeRefused, negotiate
 from nekopower.acp.provider import AcpKindDriver, capabilities_of
@@ -431,6 +431,21 @@ def test_what_was_found_is_kept_a_while_and_looked_for_again_when_asked(tmp_path
     assert calls == ["gone"]
     finder.look(again=True)
     assert calls == ["gone", "gone"]
+
+
+def test_a_look_that_began_before_it_was_forgotten_is_not_kept() -> None:
+    there: list[Found] = []
+
+    def managed() -> Found | None:
+        if there:
+            return there[0]
+        # It comes while the user's own program is still being asked.
+        there.append(Found(command=("ours",), path="ours", managed=True))
+        finder.forget()
+        return None
+
+    finder = catalog.Finder(Kind(id="gone", display="Gone", detect=Detect(names=("nowhere-agent",))), search=[], managed=managed)
+    assert finder.look()[0] is None and finder.look()[0] is there[0]
 
 
 def test_the_bridge_needs_its_address_and_token(tmp_path: Path) -> None:

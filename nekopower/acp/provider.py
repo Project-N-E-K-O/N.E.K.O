@@ -235,8 +235,23 @@ class AcpKindDriver:
     async def prepare(self, runtime: Any, model: Any) -> None:
         if self._programs is not None and not runtime.session_ids and not runtime.process_ids:
             # Nobody is in it and nothing of it runs: what an update left for those who were in it goes now.
-            await self._programs.tidy(self.kind, wait=False)
+            await self._tidy()
         await runtime.prepare(model)
+
+    async def _tidy(self) -> None:
+        """Remove what an update left; not while the user signs in: the window they do it in runs one of them, and then it goes later."""
+        from nekopower.acp.account_book import STATE_SIGNING_IN
+        from nekopower.runtime_drivers import AccountRefused
+
+        assert self._programs is not None
+        if self.accounts is not None:
+            try:
+                if any(account.state == STATE_SIGNING_IN for account in await self.accounts.accounts(self.kind.id)):
+                    return
+            except (AccountRefused, OSError):
+                # Whether somebody does is not known just now.
+                return
+        await self._programs.tidy(self.kind)
 
     # -- what the console asks of it ---------------------------------------
 
@@ -291,7 +306,7 @@ class AcpKindDriver:
         if new:
             # It is there: what is left of an older one goes if nobody is in it (or later, ``prepare``),
             # and whoever has had enough of waiting does not end that half way.
-            await finish_through_cancellation(stop(lambda: self._programs.tidy(self.kind)))
+            await finish_through_cancellation(stop(self._tidy))
 
     async def uninstall(self, stop: StopRuntime, *, purge: bool = False) -> None:
         # What was said in it, and its accounts, are not in what was installed.

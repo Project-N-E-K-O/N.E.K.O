@@ -151,18 +151,21 @@ async def fetch_checked(
                     if answer.status_code != 200:
                         failures.append(f"{host}: HTTP {answer.status_code}")
                         continue
-                    handle = await to_thread_through_cancellation(open, target, "wb")
+                    opened: list[Any] = []
                     try:
+                        # Kept where it is closed from: given up while it is being opened, nothing is returned.
+                        await to_thread_through_cancellation(lambda: opened.append(open(target, "wb")))
                         async for chunk in answer.aiter_bytes(CHUNK_BYTES):
                             fetched += len(chunk)
                             if fetched > size:
                                 break
                             seen.update(chunk)
-                            await to_thread_through_cancellation(handle.write, chunk)
+                            await to_thread_through_cancellation(opened[0].write, chunk)
                             if on_progress is not None:
                                 on_progress(fetched, size)
                     finally:
-                        await to_thread_through_cancellation(handle.close)
+                        for handle in opened:
+                            await to_thread_through_cancellation(handle.close)
             except httpx.HTTPError as exc:
                 failures.append(f"{host}: {type(exc).__name__}")
                 continue

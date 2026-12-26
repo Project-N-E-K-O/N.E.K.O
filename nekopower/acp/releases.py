@@ -267,6 +267,8 @@ RELEASES: Mapping[str, Release] = MappingProxyType({
                 integrity="sha512-AorHS/AjYMOe28JI/EWBVpNLf7eQSMpU8sGf8rK8SENixtiKGtYxPRGdwPvNUVtyf+5tuVgiwmmOiZdiS4K1Ug==",
             ), "bin/opencode"),
         },
+        # Its settings are not read by all of what looks for another version.
+        env={"OPENCODE_DISABLE_AUTOUPDATE": "1"},
         settings={"update": "disable"},
     ),
 })

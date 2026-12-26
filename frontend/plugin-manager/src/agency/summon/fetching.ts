@@ -44,7 +44,8 @@ export function wordsOfInstall({ installing, install, install_problem: problem, 
 interface Standing { can: boolean; coming: boolean; here: boolean; failed: boolean; part: number | null; words: () => string }
 const partOf = (done?: number | null, total?: number | null) => (done && total ? Math.min(100, Math.round((done / total) * 100)) : null)
 
-export function useFetching(name: string, there: () => void) {
+/** `changed`: it is there, or it is not coming any more: whoever shows it reads it anew. */
+export function useFetching(name: string, changed: () => void) {
   const { t, te } = useI18n()
   const words = useWords()
   const now = ref<Standing | null>(null)
@@ -61,7 +62,11 @@ export function useFetching(name: string, there: () => void) {
     part: partOf(answer.install?.doing?.done_bytes, answer.install?.doing?.total_bytes), words: () => wordsOfInstall(answer, words.t),
   })
   const read = () => (name === 'dsh' ? getRuntime().then(ofDsh) : readInstall(name).then(ofOther))
-  const begin = () => (name === 'dsh' ? installDsh().then(ofDsh) : startInstall(name).then(() => readInstall(name)).then(ofOther))
+  const begin = () => (name === 'dsh' ? installDsh().then(ofDsh) : startInstall(name).then(() => {
+    // It has begun, whatever becomes of the next question.
+    now.value = { ...now.value!, coming: true, failed: false, part: null, words: () => words.t('kinds.fetch.starting') }
+    return readInstall(name)
+  }).then(ofOther))
   /** An answer asked for before the user did something is older than that, and says nothing. */
   let asked = 0
   async function ask(what: () => Promise<Standing>) {
@@ -70,9 +75,10 @@ export function useFetching(name: string, there: () => void) {
     try {
       const told = await what()
       if (gone || mine !== asked) return
+      const came = now.value?.coming
       now.value = told
       failure.value = null
-      if (told.here && !told.coming) return there()
+      if (!told.coming && (told.here || came)) return changed()
     } catch (error) {
       if (gone || mine !== asked) return
       failure.value = error
@@ -99,6 +105,6 @@ export function useFetching(name: string, there: () => void) {
   const about = computed(() => (failure.value && !coming.value ? describeConsoleError(failure.value, t, te) : now.value && !here.value ? now.value.words() : ''))
   return {
     about, lost, here, coming, stopping, stop, failed: computed(() => !!now.value?.failed && !coming.value), part: computed(() => (coming.value ? now.value!.part : null)),
-    can: computed(() => !!now.value?.can && !coming.value && !here.value), start: () => (here.value ? there() : ask(lost.value ? read : begin)),
+    can: computed(() => !!now.value?.can && !coming.value && !here.value), start: () => (here.value ? changed() : ask(lost.value ? read : begin)),
   }
 }

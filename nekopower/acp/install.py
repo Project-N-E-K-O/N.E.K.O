@@ -300,9 +300,15 @@ class AgentPrograms:
         """Return a new directory to work in, and remove what a run that was cut off left of its own. Blocking."""
         download = self.root() / _DOWNLOAD
         download.mkdir(parents=True, exist_ok=True)
-        for left in (*download.glob(f"{name}-*"), *download.glob(f"{_GONE}{name}-*")):
+        for left in download.glob(f"{name}-*"):
             remove_path(left)
+        self._sweep(name)
         return Path(tempfile.mkdtemp(prefix=f"{name}-", dir=download))
+
+    def _sweep(self, name: str, *, strict: bool = False) -> None:
+        """Remove what was moved aside to be removed, and could not be then (``_take_away``). Blocking."""
+        for left in (self.root() / _DOWNLOAD).glob(f"{_GONE}{name}-*"):
+            remove_path(left, strict=strict)
 
     async def _fetch(self, kind: Kind, release: Release, tag: str, work: Path, on_progress: Progress | None) -> None:
         """Fetch everything a kind is made of, and unpack it below ``work``."""
@@ -416,10 +422,12 @@ class AgentPrograms:
         Its accounts and what was said in it are elsewhere and stay. Whoever
         calls this makes sure that no session is in it; where a program of it
         runs all the same, ``AcpUnavailable`` (``runtime_install_busy``) is
-        raised and nothing is removed.
+        raised and nothing is removed. It is raised as well where the kind is
+        gone and some of its files are not: called again, those are removed.
         """
         async with self._locks.setdefault(kind.id, asyncio.Lock()):
             try:
+                await to_thread_through_cancellation(self._sweep, kind.id, strict=True)
                 await to_thread_through_cancellation(self._take_away, kind.id, self.root)
             except OSError as exc:
                 raise AcpUnavailable(
@@ -427,22 +435,23 @@ class AgentPrograms:
                 ) from exc
             await self._drop_nodes()
 
-    async def tidy(self, kind: Kind, *, wait: bool = True) -> None:
+    async def tidy(self, kind: Kind) -> None:
         """Remove the versions of a kind that are used no more. To be called with no session in it; never raises for one that stays.
 
-        ``wait`` False: nothing that waits for an installation, which may take minutes: neither where it is being
-        installed right now, nor the Node while one is fetched for another kind.
+        Nothing where it is being installed right now: that may take minutes, and whoever calls this does not wait for it.
         """
         lock = self._locks.setdefault(kind.id, asyncio.Lock())
-        if not wait and lock.locked():
+        if lock.locked():
             return
         async with lock:
             await to_thread_through_cancellation(self._take_away_old, kind)
-            if wait or not self._node_lock.locked():
-                await self._drop_nodes()
+            await self._drop_nodes()
 
     def _take_away(self, name: str, place: Callable[[], Path]) -> None:
-        """Remove one directory below a place: moved aside whole first, which fails while a program in it runs. Blocking."""
+        """Remove one directory below a place: moved aside whole first, which fails while a program in it runs. Blocking.
+
+        Raises ``OSError`` then, and where some of what was moved aside is held by another program (``_sweep``).
+        """
         from utils.file_utils import replace_with_busy_retry
 
         directory = place() / name
@@ -453,12 +462,15 @@ class AgentPrograms:
         aside = Path(tempfile.mkdtemp(prefix=f"{_GONE}{directory.relative_to(self.root()).parts[0]}-", dir=download))
         try:
             replace_with_busy_retry(directory, aside / "it")
-        finally:
+        except BaseException:
             remove_path(aside)
+            raise
+        remove_path(aside, strict=True)
 
     def _take_away_old(self, kind: Kind) -> None:
         release, used = self._releases.get(kind.id), self._usable(kind)
         kept = {release.name if release is not None else "", used.name if used is not None else ""}
+        self._sweep(kind.id)
         self._take_away_others(self.root() / kind.id, kept)
 
     def _take_away_others(self, place: Path, kept: set[str]) -> None:
@@ -473,14 +485,20 @@ class AgentPrograms:
                 logger.info("%s is still in use and stays for now", f"{place.name}/{name}")
 
     async def _drop_nodes(self) -> None:
+        if self._node_lock.locked():
+            # One is being fetched for another kind, which may take minutes: what nobody needs goes the next time.
+            return
         async with self._node_lock:
             await to_thread_through_cancellation(self._take_away_nodes)
 
     def _take_away_nodes(self) -> None:
         """Remove every Node no kind runs on; the one of this build stays while something is being installed. Blocking."""
+        # Looked at first: one that is put in its place in between is among what is there then.
+        doing = bool(self._doing)
         needed = {item.node for kind_id in self._releases for item in self.installed(kind_id)}
-        if self._doing:
+        if doing:
             needed.add(self._node_version)
+        self._sweep(_NODE)
         self._take_away_others(self.root() / _NODE, needed)
 
 

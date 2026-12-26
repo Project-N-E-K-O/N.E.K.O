@@ -433,6 +433,12 @@ class Talks:
         while running := self._running.get((kind, account)):
             await asyncio.wait(running)
 
+    async def let_go_of_all(self, kind: str) -> None:
+        """The same for every account of a kind: its program is about to be removed."""
+        whose = {tuple(key[:2]) for key in (*self._locks, *self._ending.values(), *self._running)}
+        for _kind, account in [each for each in whose if each[0] == kind]:
+            await self.let_go(kind, account)
+
     async def close(self) -> None:
         self._closed = True
         if self._sweeper is not None:

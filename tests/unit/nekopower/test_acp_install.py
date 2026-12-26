@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import tarfile
+import threading
 import zipfile
 from collections import namedtuple
 from pathlib import Path
@@ -149,6 +150,16 @@ class _Runtime:
         self.prepared += 1
 
 
+class _Book:
+    """The accounts of a kind: one, as a test has it."""
+
+    def __init__(self, state: str) -> None:
+        self.state = state
+
+    async def accounts(self, _runtime: str) -> list[Any]:
+        return [namedtuple("account", "state")(self.state)]
+
+
 def _tree(root: Path) -> list[str]:
     return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
 
@@ -273,6 +284,28 @@ async def test_given_up_it_leaves_nothing_and_can_be_begun_again(tmp_path: Path,
     assert await programs.install(PLAIN) and programs.found(PLAIN)
 
 
+async def test_given_up_while_its_file_is_being_opened_it_leaves_none_open(tmp_path: Path, maker: Maker, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nekopower import downloads
+
+    opening, may_open, opened = threading.Event(), threading.Event(), []
+
+    def slowly(path: Any, mode: str) -> Any:
+        opening.set()
+        assert may_open.wait(20)
+        opened.append(open(path, mode))
+        return opened[-1]
+
+    monkeypatch.setattr(downloads, "open", slowly, raising=False)
+    task = asyncio.create_task(maker.programs(tmp_path).install(PLAIN))
+    await asyncio.to_thread(opening.wait, 20)
+    task.cancel()
+    may_open.set()
+    with pytest.raises(asyncio.CancelledError) as given_up:
+        await task
+    # Closed by the one that opened it, not once nobody holds it any more (which what was raised may do for a while).
+    assert given_up and opened[0].closed and _tree(tmp_path) == []
+
+
 async def test_a_disk_with_no_room_is_said_before_anything_is_fetched(tmp_path: Path, maker: Maker, monkeypatch: pytest.MonkeyPatch) -> None:
     usage = namedtuple("usage", "total used free")
     monkeypatch.setattr(shutil, "disk_usage", lambda path: usage(10, 10, 5))
@@ -381,6 +414,19 @@ async def test_the_one_before_is_used_till_the_new_one_is_there_and_goes_once_no
     assert _directories(tmp_path) == {"adapted": ["2.1.0_1.6.0"], "node": ["24.2.0"], "download": []} and runtime.prepared == 5
 
 
+async def test_what_an_update_left_stays_while_somebody_signs_in(tmp_path: Path, maker: Maker) -> None:
+    await maker.programs(tmp_path).install(ADAPTED)
+    maker.releases["adapted"] = maker.adapted("2.1.0", "1.6.0")
+    book = _Book("signing_in")
+    driver = AcpKindDriver(ADAPTED, search=[], programs=maker.programs(tmp_path), accounts=book)
+    # Nobody works in it; the window the user signs in in runs the one before.
+    await driver.install(_idle)
+    assert _directories(tmp_path)["adapted"] == ["2.0.0_1.5.0", "2.1.0_1.6.0"]
+    book.state = "ok"
+    await driver.prepare(_Runtime(session_ids=[], process_ids=[]), None)
+    assert _directories(tmp_path)["adapted"] == ["2.1.0_1.6.0"]
+
+
 async def test_one_of_ours_that_is_older_than_is_taken_is_not_used(tmp_path: Path, maker: Maker) -> None:
     await maker.programs(tmp_path).install(ADAPTED)
     programs = maker.programs(tmp_path)
@@ -404,6 +450,39 @@ async def test_removing_is_refused_while_somebody_is_in_it_and_takes_the_node_wi
     assert _tree(tmp_path) == []
     # Nothing there is nothing to remove.
     await driver.uninstall(_idle)
+
+
+async def test_neither_installing_nor_removing_waits_for_the_node_of_another(tmp_path: Path, maker: Maker) -> None:
+    driver = AcpKindDriver(PLAIN, search=[], programs=maker.programs(tmp_path))
+    async with driver._programs._node_lock:
+        await asyncio.wait_for(driver.install(_idle), 10)
+        assert driver.installed()
+        await asyncio.wait_for(driver.uninstall(_idle), 10)
+        assert not driver.installed()
+
+
+async def test_what_could_not_be_removed_is_said_and_removed_at_the_next_try(
+    tmp_path: Path, maker: Maker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    programs = maker.programs(tmp_path)
+    await programs.install(PLAIN)
+    removing = install_module.remove_path
+
+    def held(path: Path, *, strict: bool = False) -> None:
+        if not path.name.startswith("gone-"):
+            return removing(path, strict=strict)
+        if strict:
+            raise PermissionError(13, "held")
+
+    monkeypatch.setattr(install_module, "remove_path", held)
+    for _ in range(2):
+        with pytest.raises(AcpUnavailable) as refused:
+            await programs.uninstall(PLAIN)
+        # It is used no more, and some of it is there.
+        assert refused.value.code == "runtime_install_busy" and programs.found(PLAIN) is None and _tree(tmp_path)
+    monkeypatch.setattr(install_module, "remove_path", removing)
+    await programs.uninstall(PLAIN)
+    assert _tree(tmp_path) == []
 
 
 async def test_a_program_that_runs_all_the_same_is_left_whole(tmp_path: Path, maker: Maker, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -488,6 +567,30 @@ def test_the_table_is_of_kinds_there_are_and_of_versions_that_were_tried() -> No
         assert re.fullmatch(r"[0-9a-f]{64}", build.sha256) and f"-v{table.NODE_VERSION}-" in build.file
         assert build.file.endswith(".zip") == tag.startswith("win-")
     assert all(host.startswith("https://") for host in (*table.NPM_HOSTS, *table.NODE_HOSTS))
+
+
+@pytest.mark.parametrize(("status", "headers", "size"), [
+    (206, {"Content-Range": "bytes 0-0/4711"}, 4711), (200, {"Content-Length": "4711"}, 4711), (200, {}, 5),
+])
+def test_how_large_a_file_is_can_be_told_whatever_a_host_makes_of_the_question(
+    monkeypatch: pytest.MonkeyPatch, status: int, headers: dict[str, str], size: int,
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_agent_releases", Path(__file__).parents[3] / "scripts" / "check_agent_releases.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    class Answer(io.BytesIO):
+        def read(self, *asked: int) -> bytes:
+            # Not where its size was told: it may be hundreds of megabytes.
+            assert not headers
+            return super().read(*asked)
+
+    answer = Answer(b"12345")
+    answer.status, answer.headers = status, headers
+    monkeypatch.setattr(script.urllib.request, "urlopen", lambda *_args, **_more: answer)
+    assert script.size_of("https://example.test/a.tgz") == size
 
 
 def test_the_host_is_made_with_them_and_asks_nothing_as_it_starts(tmp_path: Path) -> None:
@@ -604,6 +707,41 @@ async def test_a_page_is_told_how_far_it_is_and_can_give_it_up(
     # Too late to give up: it is there, and stays.
     assert (await console.post("/console/runtimes/plain/install/cancel")).json()["install"]["installed"] == "3.1.0"
     assert (await console.get("/console/runtimes/nobody/install")).status_code == 404
+
+
+async def test_a_page_that_asks_as_it_gets_there_is_not_told_that_nothing_happens(
+    console: httpx.AsyncClient, maker: Maker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    go_on, over, looked = asyncio.Event(), asyncio.Event(), []
+    data = maker.files[maker.releases["plain"].platforms[TAG][0].path]
+
+    class Slowly(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await go_on.wait()
+            yield data
+
+    async def install(self: _Host, name: str, on_progress: Any = None) -> None:
+        await self.driver.install(_idle, on_progress)
+        over.set()
+
+    async def state(self: _Host, name: str) -> dict[str, Any]:
+        told = self.driver.install_state()
+        if not looked:
+            looked.append(name)
+            # It gets there between this look and the answer.
+            go_on.set()
+            await over.wait()
+            await asyncio.sleep(0.05)
+        return told
+
+    maker.instead[f"{table.NPM_HOSTS[0]}/{maker.releases['plain'].platforms[TAG][0].path}"] = Slowly()
+    monkeypatch.setattr(_Host, "install_runtime", install)
+    monkeypatch.setattr(_Host, "runtime_install_state", state)
+    await console.post("/console/runtimes/plain/install")
+    told = (await console.get("/console/runtimes/plain/install")).json()
+    assert told["install"]["installed"] is None and told["installing"] is True
+    told = (await console.get("/console/runtimes/plain/install")).json()
+    assert told["install"]["installed"] == "3.1.0" and told["installing"] is False
 
 
 async def test_a_page_is_told_why_it_came_to_nothing(console: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:

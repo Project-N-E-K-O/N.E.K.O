@@ -57,20 +57,26 @@ def read_table() -> ModuleType:
     return module
 
 
-def ask(url: str, *, first_byte: bool = False) -> tuple[bytes, dict[str, str]]:
-    headers = {"User-Agent": "agent-release-check", **({"Range": "bytes=0-0"} if first_byte else {})}
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=TIMEOUT) as answer:
-        return answer.read(), {name.lower(): value for name, value in answer.headers.items()}
+def ask(url: str) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": "agent-release-check"})
+    with urllib.request.urlopen(request, timeout=TIMEOUT) as answer:
+        return answer.read()
 
 
 def size_of(url: str) -> int:
-    """Return how large a file is, from the answer to a request for its first byte."""
-    return int(ask(url, first_byte=True)[1]["content-range"].rpartition("/")[2])
+    """Return how large a file is, from how the answer to a request for its first byte begins: a host may send all of it instead."""
+    request = urllib.request.Request(url, headers={"User-Agent": "agent-release-check", "Range": "bytes=0-0"})
+    with urllib.request.urlopen(request, timeout=TIMEOUT) as answer:
+        if answer.status == 206:
+            return int(answer.headers["Content-Range"].rpartition("/")[2])
+        if answer.headers.get("Content-Length") is not None:
+            return int(answer.headers["Content-Length"])
+        return sum(len(piece) for piece in iter(lambda: answer.read(1 << 20), b""))
 
 
 def published(table: ModuleType, name: str, version: str) -> Any:
     """Return a package as npm publishes it."""
-    said = json.loads(ask(f"{table.NPM_HOSTS[0]}/{name.replace('/', '%2f')}/{version}")[0])["dist"]
+    said = json.loads(ask(f"{table.NPM_HOSTS[0]}/{name.replace('/', '%2f')}/{version}"))["dist"]
     integrity = next(item for item in said["integrity"].split() if item.startswith("sha512-"))
     unsized = table.Package(name, version, size=0, unpacked=said["unpackedSize"], integrity=integrity)
     return table.Package(name, version, size=size_of(f"{table.NPM_HOSTS[0]}/{unsized.path}"), unpacked=unsized.unpacked, integrity=integrity)
@@ -89,7 +95,7 @@ def reach(table: ModuleType, script: str, packages: list[Any]) -> set[str]:
     with tempfile.TemporaryDirectory(prefix="agent-reach-") as directory:
         modules = Path(directory) / "node_modules"
         for package in packages:
-            data = ask(f"{table.NPM_HOSTS[0]}/{package.path}")[0]
+            data = ask(f"{table.NPM_HOSTS[0]}/{package.path}")
             if len(data) != package.size or hashlib.sha512(data).hexdigest() != package.digest:
                 raise SystemExit(f"{package.name} {package.version} is not what npm says it is")
             archive = Path(directory) / "package.tgz"
@@ -168,7 +174,7 @@ def compare(table: ModuleType) -> int:
 
 
 def node_sums(table: ModuleType, version: str) -> dict[str, str]:
-    lines = ask(f"{table.NODE_HOSTS[0]}/v{version}/SHASUMS256.txt")[0].decode().splitlines()
+    lines = ask(f"{table.NODE_HOSTS[0]}/v{version}/SHASUMS256.txt").decode().splitlines()
     return {name: digest for digest, name in (line.split() for line in lines)}
 
 

@@ -796,6 +796,16 @@ class OutsideSessions:
         """End what is up for an account whose directory is about to change."""
         await self._talks.let_go(runtime, account_id)
 
+    @contextlib.asynccontextmanager
+    async def none_up(self, kind: str) -> AsyncIterator[None]:
+        """Have no program of a kind up that was started to look at its sessions, for as long as it is being removed.
+
+        What is up is ended; whoever asks for something meanwhile waits.
+        """
+        async with self._sharing.setdefault(kind, asyncio.Lock()), self._talks.held_back(kind):
+            await self._talks.let_go_of_all(kind)
+            yield
+
     async def forget_unread(self) -> int:
         """Remove what was read of sessions nobody looked at for a while; returns of how many."""
         from config.nekopower_settings import OUTSIDE_KEPT_DAYS

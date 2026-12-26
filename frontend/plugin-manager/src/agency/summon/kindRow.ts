@@ -50,7 +50,8 @@ export type KindState = 'house' | 'ready' | 'tripped' | 'signin' | 'broken' | 'o
 const PROBLEMS: Record<string, KindState> = { runtime_too_old: 'old', runtime_version_unknown: 'unread', runtime_node_too_old: 'node', runtime_not_started: 'broken' }
 export function stateOf(row: KindRow): KindState {
   if (row.name === 'builtin') return 'house'
-  if (row.installing) return 'coming'
+  // One that is there is used while another version of it is fetched.
+  if (row.installing && !row.installed) return 'coming'
   if (!row.installed) return PROBLEMS[row.problem?.code ?? ''] ?? 'away'
   if (row.accounts?.signed_in === 'no') return 'signin'
   return row.last_error ? 'tripped' : 'ready'

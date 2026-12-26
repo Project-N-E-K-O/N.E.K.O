@@ -179,6 +179,21 @@ async def test_the_user_signs_in_in_a_window_and_the_account_is_registered(desk:
     assert (summary["count"], summary["default"], summary["subscription"]) == (2, OWN, "many")
 
 
+async def test_a_window_opens_with_the_program_there_is_once_it_is_on_record_that_somebody_signs_in(desk: Desk) -> None:
+    """One the host installed may be replaced by a newer one after it was looked for first, and removed."""
+    found: list[list[str]] = []
+
+    def find(runtime: str) -> Found:
+        table = desk.root / "accounts.json"
+        found.append([item["state"] for item in json.loads(table.read_text(encoding="utf-8"))["accounts"][KIND]] if table.exists() else [])
+        return Found(command=(f"agent-{len(found)}",), path="agent")
+
+    desk.book = desk.again(find=find)
+    begun = await desk.book.add_subscription(KIND, understood=True)
+    assert desk.windows[0].argv == (f"agent-{len(found)}", "login") and f"agent-{len(found)}" in begun.command
+    assert found[0] == [] and "signing_in" in found[-1]
+
+
 async def test_a_window_that_is_closed_unused_leaves_an_account_to_sign_in_to(desk: Desk) -> None:
     account = await desk.added(NOBODY)
     assert account.state == "needs_login" and desk.book.to_json(account)["can"]["sign_in"]

@@ -110,6 +110,35 @@ describe('having the program of another maker fetched', () => {
     expect(at('bring-cancel')).toBeNull()
     expect(at('bring-fetch')!.textContent).toBe('下载并安装')
   })
+  it('is followed also where it cannot be asked for right after it was begun', async () => {
+    const onLook = vi.fn()
+    show(BringIn, { row: rowOf('opencode'), onLook })
+    await settle()
+    vi.mocked(readInstall).mockRejectedValueOnce(new Error('Network Error'))
+    await press('bring-fetch')
+    expect(startInstall).toHaveBeenCalledTimes(1)
+    expect(step()).toContain('正在连下载的地方')
+    expect(at('bring-cancel')).not.toBeNull()
+    await later(told(doing(50)))
+    expect(step()).toContain('下了 50.0 MB')
+    await later(told({ installed: '2.6.7' }))
+    expect(onLook).toHaveBeenCalledTimes(1)
+  })
+  it('has the page read anew once it is not coming any more, though it is not there', async () => {
+    const onLook = vi.fn()
+    vi.mocked(readInstall).mockResolvedValueOnce(told(doing(50)))
+    show(BringIn, { row: rowOf('opencode', { installing: true }), onLook })
+    await settle()
+    vi.mocked(cancelInstall).mockResolvedValueOnce(told())
+    await press('bring-cancel')
+    expect(onLook).toHaveBeenCalledTimes(1)
+    // As well where it failed by itself.
+    vi.mocked(readInstall).mockResolvedValueOnce(told(doing(10)))
+    await press('bring-fetch')
+    await later(told({}, { install_error: 'x', install_problem: { code: 'runtime_install_network' } }))
+    expect(onLook).toHaveBeenCalledTimes(2)
+    expect(step()).toContain('连不上下载的地方')
+  })
   it.each([
     ['runtime_install_network', '连不上下载的地方'], ['runtime_install_mismatch', '和官方的对不上'], ['runtime_install_busy', '被别的程序占着'], ['something_new', '没装成'],
   ])('says in plain words why it did not come: %s', async (code, words) => {

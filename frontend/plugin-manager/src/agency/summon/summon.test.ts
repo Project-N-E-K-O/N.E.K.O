@@ -92,6 +92,11 @@ describe('how a kind stands', () => {
     const broken = (code: string) => stateOf(rowOf('codex', { installed: false, problem: { code, program: 'x', have: null, need: null } }))
     expect(['runtime_version_unknown', 'runtime_node_too_old', 'runtime_not_started', 'runtime_not_installed'].map(broken)).toEqual(['unread', 'node', 'broken', 'away'])
   })
+  it('is still there while another version of it is fetched', () => {
+    expect(stateOf(rowOf('codex', { installed: true, installing: true }))).toBe('ready')
+    expect(stateOf(rowOf('codebuddy', { installed: true, installing: true }))).toBe('signin')
+    expect(stateOf(rowOf('codex', { installed: false, installing: true }))).toBe('coming')
+  })
   it('lets one that did not start the last time be tried again: the host forgets it only once it has', () => {
     const state = stateOf(rowOf('codex', { last_error: 'exit 1' }))
     expect([state, canCome(state), toneOf(state), markFor(state)]).toEqual(['tripped', true, 'warn', null])

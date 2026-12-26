@@ -2554,7 +2554,15 @@ class NekoPowerHost:
         return await self.runtime_status(name)
 
     async def uninstall_runtime(self, name: str, *, purge: bool = False) -> dict[str, Any]:
-        await self._runtime_driver(name).uninstall(partial(self.task_agents.stop_runtime, name), purge=purge)
+        async def stop(then: Any = None, *, clear: Any = None) -> bool:
+            async def alone() -> None:
+                # Those the host has up to look at the sessions the user has in it are ended as well.
+                async with self.outside.none_up(name):
+                    await then()
+
+            return await self.task_agents.stop_runtime(name, alone if then is not None else None, clear=clear)
+
+        await self._runtime_driver(name).uninstall(stop, purge=purge)
         return await self.runtime_status(name)
 
     async def runtime_install_state(self, name: str) -> dict[str, Any] | None:

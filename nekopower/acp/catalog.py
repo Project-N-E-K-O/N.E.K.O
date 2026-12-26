@@ -853,12 +853,15 @@ class Finder:
         self._search = tuple(search) if search is not None else None
         self._environment = environment
         self._kept: tuple[float, Found | None, AcpUnavailable | None] | None = None
+        # How often it was forgotten: a look that began before that finds what there was.
+        self._forgotten = 0
 
     def look(self, *, again: bool = False) -> tuple[Found | None, AcpUnavailable | None]:
         """Return what was found, or None and why not (its text, code and facts). Blocking."""
         now = time.monotonic()
         if not again and self._kept is not None and now - self._kept[0] < _FOUND_KEPT_SECONDS:
             return self._kept[1], self._kept[2]
+        forgotten = self._forgotten
         found: Found | None = None
         unfit: AcpUnavailable | None = None
         try:
@@ -868,7 +871,8 @@ class Finder:
         except AcpUnavailable as exc:
             # Kept without where it was raised: that holds on to what the look had in hand.
             unfit = exc.with_traceback(None)
-        self._kept = (now, found, unfit)
+        if forgotten == self._forgotten:
+            self._kept = (now, found, unfit)
         return found, unfit
 
     def found(self, *, again: bool = False) -> Found:
@@ -880,4 +884,5 @@ class Finder:
         return found
 
     def forget(self) -> None:
+        self._forgotten += 1
         self._kept = None
