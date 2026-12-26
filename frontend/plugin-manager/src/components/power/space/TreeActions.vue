@@ -88,7 +88,7 @@
 
     <el-dialog v-model="instead" :title="t('power.trees.landInsteadTitle')" width="460px" append-to-body>
       <p class="dialog-target">{{ title || tree.id }}</p>
-      <p class="muted">{{ t('power.trees.landInsteadText', { path: tree.project_dir }) }}</p>
+      <p class="muted">{{ t('power.trees.landInsteadText', { path: writtenTo }) }}</p>
       <template #footer>
         <el-button text @click="instead = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy === 'land'" data-testid="tree-land-instead-confirm" @click="landInstead">{{ t('power.trees.landInsteadConfirm') }}</el-button>
@@ -268,6 +268,13 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
   return code
 }
 
+/** Where merging it writes: all of the repository, also where the project is a directory within that. */
+const writtenTo = computed(() => {
+  const { path, workdir, project_dir: project } = props.tree
+  const plain = (text: string) => text.replace(/\\/g, '/').toLowerCase()
+  const inside = workdir.slice(path.length)
+  return inside && plain(workdir).startsWith(`${plain(path)}/`) && plain(project).endsWith(plain(inside)) ? project.slice(0, -inside.length) : project
+})
 const land = () => act('land', async tree => landed(await landWorktree(tree.id), tree.state))
 async function landInstead() {
   await act('land', async tree => landed(await landWorktree(tree.id, { strategy: 'working_files', instead_of_pr: true }), tree.state))

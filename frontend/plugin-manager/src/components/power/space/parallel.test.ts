@@ -263,6 +263,16 @@ describe('what a familiar changed in a worktree of its own', () => {
     }))
   })
 
+  it.each([
+    ['the project is all of the repository', { path: 'D:\\wt\\t1', workdir: 'D:\\wt\\t1', project_dir: 'D:\\repo' }, 'D:\\repo'],
+    ['the project is a directory within it', { path: 'D:\\wt\\t1', workdir: 'D:\\wt\\t1\\apps\\web', project_dir: 'D:\\repo\\Apps\\web' }, 'D:\\repo'],
+    ['nobody can say where that begins', { path: '/wt/t1', workdir: '/wt/t1/apps/web', project_dir: '/linked' }, '/linked'],
+  ])('says where merging it instead writes, where %s', async (_, where, written) => {
+    await mount(TreeActions, { tree: tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_asked: true, ...where }) })
+    await click(byTest('tree-land-instead'))
+    expect(document.body.textContent).toContain(words.trees.landInsteadText.replace('{path}', written))
+  })
+
   it('is merged instead of the pull request its familiar wanted only once that is confirmed, and only where nobody else wants one', async () => {
     api.landWorktree.mockResolvedValue({ status: 'landed', files: ['a.py'], more: 0, conflicts: [], resolving: false, detail: '' })
     const wanted = { state: 'held' as const, reason: 'pr_approval', conflicts: [], pr_target: { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' } }
