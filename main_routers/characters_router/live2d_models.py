@@ -1417,6 +1417,12 @@ async def update_catgirl_lighting(name: str, request: Request):
                     'error': '角色不存在'
                 }, status_code=404)
 
+            if 'expected_character_uid' in data and data['expected_character_uid'] != get_character_uid(characters['猫娘'][name]):
+                return JSONResponse(
+                    {'success': False, 'error': '角色已变更，请刷新后重试'},
+                    status_code=409,
+                )
+
             model_type = get_reserved(
                 characters['猫娘'][name],
                 'avatar',

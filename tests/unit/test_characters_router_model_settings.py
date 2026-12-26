@@ -497,6 +497,23 @@ async def test_link_pins_inferred_metadata_including_empty_path(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_same_card_lighting_rejects_a_replacement_between_writes(monkeypatch):
+    from utils.config_manager import assign_new_character_uid
+
+    characters = _build_characters_fixture()
+    card = characters['猫娘']['测试角色']
+    uid = assign_new_character_uid(card)
+    assign_new_character_uid(card)
+    cfg = DummyConfigManager(characters)
+    monkeypatch.setattr(characters_router_module, 'get_config_manager', lambda: cfg)
+    request = DummyRequest({'expected_character_uid': uid, 'lighting': {'ambient': 0.4}})
+    request.query_params = {}
+    response = await characters_router_module.update_catgirl_lighting('测试角色', request)
+    assert response.status_code == 409
+    assert cfg.saved_characters is None
+
+
+@pytest.mark.asyncio
 async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypatch):
     from utils.config_manager import assign_new_character_uid
 

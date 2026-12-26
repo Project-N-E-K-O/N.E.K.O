@@ -2104,11 +2104,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             
+            // An unavailable catalog is not an explicit request to clear the saved idle set.
+            if (savingModelType === 'live3d' &&
+                document.getElementById(effectiveLive3dSubType + '-idle-animation-multiselect')?.dataset?.catalogFailed === 'true') {
+                delete modelData.idle_animation;
+                delete modelData.mmd_idle_animation;
+            }
             // Cross-card association transfers only model identity, never the source card's controls.
             const linking = linkedTarget === characterName;
             if (linking) {
                 // Explicit null guards a legacy card against replacement by a named successor with a UID.
                 modelData.expected_character_uid = linkedUid || null;
+            }
+            const identityOnly = linking && !window._modelManagerLocalLink;
+            if (identityOnly) {
                 for (const field of ['live2d_idle_animation', 'mmd_animation', 'mmd_idle_animation', 'vrm_animation', 'idle_animation']) {
                     delete modelData[field];
                 }
@@ -2155,7 +2164,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const expectedBinding = savingModelType === 'live2d'
                 ? { ...reloadTarget, path: window.live2dManager?._lastLoadedModelPath }
                 : submittedSettings && { ...reloadTarget, value: submittedSettings.live3d };
-            if (linking) {
+            if (identityOnly) {
                 linkDetails = {
                     characterName, effectiveLive3dSubType, expectedCharacterUid: modelData.expected_character_uid,
                     expectedBinding: modelData.pngtuber ? {
@@ -2181,7 +2190,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 throw new Error(modelResult.error || t('live2d.saveModelSettingsFailed', '保存模型设置失败'));
             }
 
-            if (linking) {
+            if (identityOnly) {
                 // Keep the link guard through destination reload. A retry must not
                 // send the source's controls if the target could not be restored.
                 if (modelData.pngtuber) linkDetails.expectedBinding.metadata = modelResult.pngtuber_layered_metadata;
@@ -2198,6 +2207,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const topSlider = document.getElementById('top-light-slider');
                 const bottomSlider = document.getElementById('bottom-light-slider');
                 const lightingData = {
+                    ...(linking ? {expected_character_uid:linkedUid || null} : {}),
                     lighting: {
                         ambient: parseFloat(ambient.value),
                         main: parseFloat(main.value),
@@ -2253,6 +2263,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     if (!settingsSkipped) {
                         const collected = collectMmdSettings(characterName);
+                        if (linking) collected.expected_character_uid = linkedUid || null;
                         // The shared cache may belong to another card. Only submit this editor's controls.
                         Object.assign(submittedSettings, captureMmdLightingSnapshot());
                         mmdSettingsResult = await RequestHelper.fetchJson(
@@ -4235,10 +4246,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                     restore: restoring, isSuperseded: () => !isCurrentSelection()
                 });
                 if (!isCurrentSelection()) return;
-                if (restoring && !settings) return false;
+                if (restoring && linkedTarget && !settings) return false;
                 const animationsReady = await loadVRMAnimations(false, restoring ? settings : null, isCurrentSelection);
                 if (!isCurrentSelection()) return;
-                if (restoring && !animationsReady) return false;
+                if (restoring && linkedTarget && !animationsReady) return false;
+                if (restoring && (!settings || !animationsReady)) {
+                    showModelManagerToast(t('modelManager.loadAnimationListFailed', '加载动作列表失败'), 4000, 'warning');
+                }
 
                 window.dispatchEvent(new Event('wardrobe:3d-ready'));
                 if (vrmModelSelect.value === modelPath) {
@@ -5360,13 +5374,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // Physics is created inside loadModel. Use the target card, never the source cache.
                     const characterName = await getCharacterName();
                     if (characterName && !isMmdLoadSuperseded(true)) {
-                        mmdSnapshot = await fetchMmdSettings(characterName, linkedUid);
+                        try {
+                            mmdSnapshot = await fetchMmdSettings(characterName, linkedUid);
+                        } catch (error) {
+                            console.warn('[MMD] Settings unavailable before loading', error);
+                        }
                     }
-                    if (isMmdLoadSuperseded(true) || !mmdSnapshot) {
+                    if (isMmdLoadSuperseded(true) || (linkedTarget && !mmdSnapshot)) {
                         abortSupersededMmdLoad();
                         return false;
                     }
-                    window.mmdManager.enablePhysics = mmdSnapshot.settings.physics?.enabled ?? true;
+                    window.mmdManager.enablePhysics = mmdSnapshot?.settings.physics?.enabled ?? true;
                 } else {
                     try {
                         const settings = JSON.parse(localStorage.getItem('mmdSettings') || 'null');
@@ -5435,7 +5453,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window.MMDLoadingOverlay.end(loadingSessionId);
                 }
                 restoreMMDCanvasForLoadingSession(mmdCanvas, loadingSessionId);
-                return !restoring || Boolean(settings);
+                if (restoring && !linkedTarget && (!settings || !mmdSnapshot ||
+                    (window.mmdManager.enablePhysics && !loadedModel.physics))) {
+                    showModelManagerToast(t('modelManager.loadLightingConfigFailed', '加载打光配置失败'), 4000, 'warning');
+                }
+                return !restoring || !linkedTarget || Boolean(settings);
             } catch (error) {
                 if (isMmdLoadSuperseded(false)) {
                     abortSupersededMmdLoad();
@@ -5728,7 +5750,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function loadIdleAnimationOptions() {
         if (loadIdleAnimationOptions._promise) return loadIdleAnimationOptions._promise;
-        loadIdleAnimationOptions._promise = _doLoadIdleAnimationOptions().finally(() => {
+        loadIdleAnimationOptions._promise = _doLoadIdleAnimationOptions().then(ready => {
+            const field = document.getElementById('vrm-idle-animation-multiselect');
+            if (field?.dataset) field.dataset.catalogFailed = String(!ready);
+            return ready;
+        }).finally(() => {
             loadIdleAnimationOptions._promise = null;
         });
         return loadIdleAnimationOptions._promise;
@@ -5853,7 +5879,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function loadMmdIdleAnimationOptions() {
         if (loadMmdIdleAnimationOptions._promise) return loadMmdIdleAnimationOptions._promise;
-        loadMmdIdleAnimationOptions._promise = _doLoadMmdIdleAnimationOptions().finally(() => {
+        loadMmdIdleAnimationOptions._promise = _doLoadMmdIdleAnimationOptions().then(ready => {
+            const field = document.getElementById('mmd-idle-animation-multiselect');
+            if (field?.dataset) field.dataset.catalogFailed = String(!ready);
+            return ready;
+        }).finally(() => {
             loadMmdIdleAnimationOptions._promise = null;
         });
         return loadMmdIdleAnimationOptions._promise;
@@ -5986,10 +6016,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (restoringMmd) {
                 // Recheck the target after loading; the physics engine was built from the earlier snapshot.
                 const restored = await loadMmdSettingsFromServer({
-                    restoreFor: characterName, isSuperseded, mmdSnapshot: options.mmdSnapshot,
+                    ...(linkedTarget ? {restoreFor:characterName} : {ordinaryFor:characterName}),
+                    isSuperseded, mmdSnapshot: options.mmdSnapshot,
                     expectedUid: linkedUid || charData._reserved?.character_uid || charData.character_uid
                 });
-                if (!restored || isSuperseded()) return false;
+                if (isSuperseded() || (!restored && linkedTarget)) return false;
+                if (!restored) showModelManagerToast(t('modelManager.loadLightingConfigFailed', '加载打光配置失败'), 4000, 'warning');
             } else if (options.restore) {
                 // Missing or partial settings must not inherit the prior character's sliders.
                 const lighting = { outlineWidthScale: 1, ...window.VRM_DEFAULT_LIGHTING, ...charData.lighting };
@@ -6004,7 +6036,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 再兼容历史的 `idleAnimations` / `idleAnimation`。与 restoreVrmIdleAnimation 保持一致，
                 // 否则我的 loadModel bootstrap (wait03) 会在此后无法被用户保存的 idle 列表覆盖。
                 const vrmIdleReady = await loadIdleAnimationOptions();
-                if (isSuperseded() || (options.restore && !vrmIdleReady)) return false;
+                if (isSuperseded() || (options.restore && linkedTarget && !vrmIdleReady)) return false;
+                if (options.restore && !vrmIdleReady) {
+                    showModelManagerToast(t('modelManager.loadAnimationListFailed', '加载动作列表失败'), 4000, 'warning');
+                    return charData;
+                }
                 let vrmIdleAnims = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation
                     ?? (options.restore ? [] : null);
                 if (vrmIdleAnims != null) {
@@ -6036,7 +6072,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : false;
             if (options.restore ? restoringMmd : isMmdCharacter) {
                 const mmdIdleReady = await loadMmdIdleAnimationOptions();
-                if (isSuperseded() || (options.restore && !mmdIdleReady)) return false;
+                if (isSuperseded() || (options.restore && linkedTarget && !mmdIdleReady)) return false;
+                if (options.restore && !mmdIdleReady) {
+                    showModelManagerToast(t('modelManager.loadAnimationListFailed', '加载动作列表失败'), 4000, 'warning');
+                    return charData;
+                }
                 let mmdIdleAnims = charData.mmd_idle_animations ?? charData.mmd_idle_animation ?? (options.restore ? [] : null);
                 if (mmdIdleAnims != null) {
                     // 向前兼容: string -> array
@@ -6975,7 +7015,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const scale = { x: live2dModel.scale.x, y: live2dModel.scale.y };
                 const characterLookup = getCharacterName();
                 // Cross-card binding must not copy the source preview transform.
-                const skipPosition = linkedTarget != null && linkedTarget === await characterLookup;
+                const skipPosition = linkedTarget != null && !window._modelManagerLocalLink && linkedTarget === await characterLookup;
                 if (!skipPosition) {
                     positionSuccess = await window.live2dManager.saveUserPreferences(path, position, scale);
                 }
@@ -7041,7 +7081,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 modelInfo: currentModelInfo,
                 settingsSnapshot: settingsAtClick
             });
-            const bindingOnly = linkedTarget === saveContext.characterName;
+            const bindingOnly = linkedTarget === saveContext.characterName && !window._modelManagerLocalLink;
             const savingModelType = saveContext.modelType;
             const savingLive3dSubType = saveContext.live3dSubType;
             if (retry && (!bindingOnly || retry !== currentReceipt())) return;
@@ -7272,6 +7312,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                     linkedSaveReceipt.groupSaved ||= transferResult.groupSaved === true;
                     if (transferResult.finishSource) linkedSaveReceipt.cleanup = transferResult;
                 }
+                // Same-card links save the complete settings above. Publish their
+                // local group only after success, without reloading over newer edits.
+                if (window._modelManagerLocalLink && linkedTarget === saveContext.characterName && modelFullySaved) {
+                    if (window.commitWardrobeTransfer?.(linkedTarget, linkedUid) === false) {
+                        window.hasUnsavedChanges = true;
+                        window._savedModelSnapshot = null;
+                        const warning = t('wardrobe.transferConflict', '分组已更改，草稿已保留。');
+                        showStatus(warning, 6500, 'warning');
+                        showModelManagerToast(warning, 6500, 'warning');
+                        return;
+                    }
+                    window._modelManagerLocalLink = false;
+                    linkedTarget = linkedUid = linkedSaveReceipt = null;
+                }
                 if (!restoreOnly) await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {
                     const entry = modelSaveResult.details?.workshopEntry;
@@ -7462,6 +7516,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     async function confirmLeaveModelManager() {
+        // An embedded form may still own unsaved fields or a temporary profile.
+        if (window.resumeWardrobeCards?.()) return false;
         if (isModelManagerSettingsWaiting()) {
             const message = getModelManagerSettingsWaitingMessage();
             showStatus(message, 0, 'warning');
@@ -7474,7 +7530,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 window.hasUnsavedChanges = false;
             }
         }
-        if (window.hasUnsavedChanges) {
+        if (window.hasUnsavedChanges || window.hasWardrobeEditorDrafts?.()) {
             const message = t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？');
             const title = t('dialogs.confirmLeave', '确认离开');
             let confirmLeave;
@@ -9324,6 +9380,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             t('wardrobe.sourceRollbackPending', '原分组未能恢复。请检查存储空间和分组冲突，在关闭窗口前重试保存。') + '\n' + t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
             t('dialogs.confirmLeave', '确认离开'), { danger:true })) return false;
         if (keepPreview && name === window._modelManagerCharacterName) {
+            // A second confirmation on a cross-card preview still has the source controls.
+            const owner = window._modelManagerLoadedOwner;
+            window._modelManagerLocalLink = (!linkedTarget || window._modelManagerLocalLink === true)
+                && owner?.name === name && owner.uid === uid;
             linkedTarget = name;
             linkedUid = uid;
             linkedSaveReceipt = null;
@@ -9336,7 +9396,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (window._modelManagerHasSaved && window._modelManagerCharacterName) {
             sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName });
         }
-        const previous = { url: location.href, name: window._modelManagerCharacterName, linkedTarget, linkedUid, linkedSaveReceipt };
+        const previous = { url: location.href, name: window._modelManagerCharacterName, linkedTarget, linkedUid, linkedSaveReceipt,
+            localLink: window._modelManagerLocalLink };
+        window._modelManagerLocalLink = false;
         characterRevision++;
         linkedTarget = keepPreview ? name : null;
         linkedUid = keepPreview ? uid : null;
@@ -9357,9 +9419,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else {
             characterLoading = true;
             try {
-                if (await loadCurrentCharacterModel() !== true) {
+                if (await loadCurrentCharacterModel(null, uid) !== true) {
                     history.replaceState(history.state, '', previous.url);
                     window._modelManagerCharacterName = previous.name;
+                    window._modelManagerLocalLink = previous.localLink;
                     linkedTarget = previous.linkedTarget;
                     linkedUid = previous.linkedUid;
                     linkedSaveReceipt = previous.linkedSaveReceipt;
@@ -9534,7 +9597,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             const ownerUid = catgirlConfig._reserved?.character_uid || catgirlConfig.character_uid || null;
             if (linkedTarget === characterName && linkedUid && ownerUid !== linkedUid) return false;
-            if (expectedBinding && ownerUid !== expectedUid) return false;
+            if ((expectedBinding || expectedUid) && ownerUid !== expectedUid) return false;
 
             // 手动选择世代号复查（在 catgirlConfig 提取之后）：用户已手动选过模型，
             // 自动加载链整体让位——但休眠 Live2D 绑定仍须记录。当前类型不是 live2d
@@ -9612,6 +9675,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // catalog selection and currentModelInfo still describe the request.
                 if (subType === 'vrm' && vrmManager?.currentModel?.url !== value) return false;
                 InitializationTouchSet(catgirlConfig);
+                window._modelManagerLoadedOwner = {name:characterName, uid:ownerUid};
                 return true;
             }
 
@@ -9652,6 +9716,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     || pngtuberBindingKey(manager.config) !== key) return false;
                 reportWardrobePreview(selected, false);
                 showStatus(t('live2d.pngtuberCharacterLoaded', '已加载角色 ' + characterName + ' 的 PNGTuber 模型', { name: characterName }), 2000);
+                window._modelManagerLoadedOwner = {name:characterName, uid:ownerUid};
                 return true;
             }
 
@@ -9686,6 +9751,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 预览失败或加载期间用户又切走时不再误报成功
                 //（加载失败已有 previewPNGTuberConfig catch 分支的报错提示）。
                 if (previewed && currentModelType === 'pngtuber') {
+                    window._modelManagerLoadedOwner = {name:characterName, uid:ownerUid};
                     showStatus(t('live2d.pngtuberCharacterLoaded', `已加载角色 ${characterName} 的 PNGTuber 模型`, { name: characterName }), 2000);
                 }
                 return previewed && currentModelType === 'pngtuber';
@@ -9930,6 +9996,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             if (selectionGenerationAtStart !== userModelSelectionGeneration) return false;
             InitializationTouchSet(catgirlConfig);
+            window._modelManagerLoadedOwner = {name:characterName, uid:ownerUid};
             return true;
         } catch (error) {
             console.error('加载当前角色模型失败:', error);

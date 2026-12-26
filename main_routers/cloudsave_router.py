@@ -728,6 +728,23 @@ async def post_cloudsave_character_download(name: str, request: Request):
             message_key="cloudsave.error.invalidBooleanParameter",
             message_params={"parameter": "force"},
         )
+    # Include waits for the identity check and handle release, even when
+    # the request exits before it can acquire the apply lock.
+    _character_downloads[name] += 1
+    try:
+        return await _download_cloudsave_character(
+            config_manager, name, overwrite=overwrite,
+            backup_before_overwrite=backup_before_overwrite, force=force_val,
+        )
+    finally:
+        _character_downloads[name] -= 1
+        if not _character_downloads[name]:
+            del _character_downloads[name]
+
+
+async def _download_cloudsave_character(
+    config_manager, name: str, *, overwrite: bool, backup_before_overwrite: bool, force: bool,
+):
     released_memory_handle = False
     release_needs_resume = False
     release_claim_token = create_derived_task_claim_token()
@@ -781,7 +798,7 @@ async def post_cloudsave_character_download(name: str, request: Request):
 
     block_reason = _active_session_block_reason(name)
     if block_reason:
-        if not isinstance(force_val, bool) or not force_val:
+        if not force:
             return _cloudsave_error_response(
                 "ACTIVE_SESSION_BLOCKED",
                 block_reason,
@@ -820,7 +837,6 @@ async def post_cloudsave_character_download(name: str, request: Request):
                 character_name=name,
             )
 
-    _character_downloads[name] += 1
     try:
         # Serialize same-process apply work task-wise. Cross-process contention
         # is polled without blocking the event loop; Windows mutex ownership
@@ -887,9 +903,6 @@ async def post_cloudsave_character_download(name: str, request: Request):
             character_name=name,
         )
     finally:
-        _character_downloads[name] -= 1
-        if not _character_downloads[name]:
-            del _character_downloads[name]
         if release_needs_resume:
             _, resume_cancelled = await await_completion_with_cancel(
                 _withdraw_download_claim(name, release_claim_token, f"云存档下载中止，恢复角色派生任务: {name}")

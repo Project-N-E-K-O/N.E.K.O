@@ -27,7 +27,7 @@
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/model-profiler.css?v={{ static_asset_version | default('0') }}">
     {# A running server may have indexed its versioned assets before the salon bundle existed. #}
-    {% set salon_revision = 'salon-37' %}
+    {% set salon_revision = 'salon-38' %}
     <link rel="stylesheet" href="/static/css/wardrobe.css?v={{ static_asset_version | default('0') }}-{{ salon_revision }}">
     <script defer src="/static/js/model_manager/live-editors.js?v={{ salon_revision }}"></script>
     <script defer src="/static/js/model_manager/wardrobe.js?v={{ static_asset_version | default('0') }}-{{ salon_revision }}"></script>

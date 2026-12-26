@@ -530,8 +530,8 @@ test('cross-card binding writes identity only, preserving destination PNG placem
     }
 });
 
-test('startup gates card selection and same-card links preserve placement', async () => {
-    const window = { _modelManagerCharacterName: 'A' };
+test('same-card links save edited lighting, idle and position with the current UID', async () => {
+    const window = { _modelManagerCharacterName: 'A', _modelManagerLoadedOwner:{name:'A',uid:'uid-a'} };
     const ctx = { window, savingInProgress: false, characterLoading: true, linkedTarget: null, linkedUid: null, linkedSaveReceipt: {name:"A"}, markModelChangedForCardFacePrompt() {} };
     vm.runInNewContext(section('window.previewWardrobeCharacter =', 'async function loadCurrentCharacterModel'), ctx);
     assert.equal(await window.previewWardrobeCharacter('B'), false);
@@ -541,6 +541,105 @@ test('startup gates card selection and same-card links preserve placement', asyn
     assert.equal(ctx.linkedSaveReceipt, null);
     assert.equal(ctx.linkedTarget, 'A');
     assert.equal(window._modelManagerCharacterName, 'A');
+    const writes=[];
+    Object.assign(ctx,{
+        modelData:{vrm:'a.vrm',idle_animation:['new.vrma']}, modelName:'a.vrm',characterName:'A',
+        positionPath:'',savingModelType:'live3d',effectiveLive3dSubType:'vrm',
+        document:{getElementById:id=>({'ambient-light-slider':{value:'0.45'},'main-light-slider':{value:'1.3'}})[id]},
+        RequestHelper:{fetchJson:async(url,opts)=>{writes.push([url,JSON.parse(opts.body)]);return {success:true};}},
+        captureSettingsSnapshot:()=>({live3d:'a.vrm'}),captureVrmLightingSnapshot:()=>({}),
+        isCurrentPreview:()=>true,t:k=>k,showStatus(){},createModelSaveResult:status=>status,
+        characterLookup:Promise.resolve('A')
+    });
+    const save=section('// An unavailable catalog is not', 'if (error?.writeUnconfirmed)').split('} catch (error) {')[0];
+    assert.equal(await vm.runInNewContext('(async()=>{'+save+'})()',ctx),'ok');
+    assert.equal(writes.length,2);
+    assert.deepEqual(writes[0][1],{vrm:'a.vrm',idle_animation:['new.vrma'],expected_character_uid:'uid-a'});
+    assert.equal(writes[1][0],'/api/characters/catgirl/A/lighting');
+    assert.equal(writes[1][1].expected_character_uid,'uid-a');
+    assert.equal(writes[1][1].lighting.ambient,0.45);
+    assert.equal(writes[1][1].lighting.main,1.3);
+    const controls=ctx.document.getElementById;
+    ctx.document.getElementById=id=>id==='vrm-idle-animation-multiselect'?{dataset:{catalogFailed:'true'}}:controls(id);
+    assert.equal(await vm.runInNewContext('(async()=>{'+save+'})()',ctx),'ok');
+    assert.equal('idle_animation' in writes[2][1],false);
+    const position=section('const skipPosition =','if (!skipPosition)');
+    assert.equal(await vm.runInNewContext('(async()=>{'+position+'return skipPosition;})()',ctx),false);
+    window._modelManagerLoadedOwner={name:'other',uid:'uid-b'};
+    await window.previewWardrobeCharacter('A',true,'uid-a');
+    assert.equal(await vm.runInNewContext('(async()=>{'+position+'return skipPosition;})()',ctx),true);
+});
+
+
+test('editor drafts survive the settings snapshot check and trigger the leave prompt',async()=>{
+    const editor=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/live-editors.js'),'utf8');
+    let prompts=0;
+    const ctx={window:{hasUnsavedChanges:true,_savedModelSnapshot:{}},snapshotsEqual:()=>true,
+        captureSettingsSnapshot:()=>({}),isModelManagerSettingsWaiting:()=>false,
+        showConfirm:async()=>{prompts++;return false;},t:k=>k};
+    vm.runInNewContext(editor.slice(editor.indexOf('const drafts ='),editor.indexOf('const pending ='))
+        + section('async function confirmLeaveModelManager()', 'async function prepareModelManagerExit()'),ctx);
+    for (const kind of ['face','mood']) {
+        vm.runInNewContext('drafts.set("'+kind+'",{})',ctx);
+        assert.equal(await ctx.confirmLeaveModelManager(),false);
+        assert.equal(ctx.window.hasUnsavedChanges,false);
+        vm.runInNewContext('drafts.clear()',ctx);
+        assert.equal(await ctx.confirmLeaveModelManager(),true);
+    }
+    assert.equal(prompts,2);
+});
+
+test('wide tutorial exposes controls before filtering and restores the previous wardrobe',()=>{
+    const wardrobe=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    const tutorial=fs.readFileSync(path.join(__dirname,'../../static/tutorial/core/page-tutorial-manager.js'),'utf8');
+    const panel={dataset:{salon:'looks'},hasAttribute:()=>false};
+    const disclosure={open:false};
+    const ctx={window:{getComputedStyle:()=>({})},wide:{matches:true},panel,isPNG:()=>false,
+        persistentSectionVisited:false,view:mode=>panel.dataset.salon=mode,
+        document:{getElementById:()=>disclosure,querySelector:()=>({getBoundingClientRect:()=>({
+            width:panel.dataset.salon==='settings'?200:0,height:30})})}};
+    vm.runInNewContext(wardrobe.slice(wardrobe.indexOf('window.prepareWardrobeTutorial ='),wardrobe.indexOf('const tools =')),ctx);
+    const manager=vm.runInNewContext('class PageTutorialManager {static getModelManagerDisplayMode(){return family()}'
+        +tutorial.slice(tutorial.indexOf('        captureModelManagerTutorialUiState() {'),tutorial.indexOf('        startTutorial() {'))
+        +'};new PageTutorialManager()',ctx);
+    manager.currentPage='model_manager';
+    manager.getStepsForPage=()=>[{element:'#sidebar-controls'}];
+    for (const type of ['live2d','vrm','mmd']) {
+        ctx.family=()=>type;
+        manager.captureModelManagerTutorialUiState();
+        manager.prepareModelManagerTutorialUi();
+        assert.equal(manager.getValidSteps().length,1);
+        manager.restoreModelManagerTutorialUiState();
+        assert.equal(panel.dataset.salon,'looks');
+        assert.equal(disclosure.open,false);
+    }
+});
+
+test('embedded card model edits return to the same form without opening a popup',async()=>{
+    const cards=fs.readFileSync(path.join(__dirname,'../../static/js/character_card_manager/character-data-and-transfer.js'),'utf8');
+    const wardrobe=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    const frame=Object.assign(new EventTarget(),{id:'wardrobe-card-frame',focus(){}});
+    const dialog={open:true,close(){this.open=false;},showModal(){this.open=true;}};
+    const calls=[];
+    const ctx={frame,dialog,window:{frameElement:frame,parent:{}},Event,selected:'',target:'A',switching:false,
+        ensureSafeExistingCharacterPathName:async()=>true,getProfileNameFromCharacterForm:(_form,name)=>name,
+        selectCharacter:async(name,uid)=>{calls.push([name,uid]);return true;},view(){},
+        observeTemporaryModelManager:()=>calls.push('resume')};
+    vm.runInNewContext(wardrobe.slice(wardrobe.indexOf('let suspendedCards ='),wardrobe.indexOf('function openCards('))
+        +wardrobe.slice(wardrobe.indexOf('let leaving = false;'),wardrobe.indexOf('function returnToAppearance()'))
+        +cards.slice(cards.indexOf('async function openModelManagerForCharacterForm('),cards.indexOf('function getProfileNameFromCharacterForm(')),ctx);
+    const receipt={name:'B',uid:'b'};
+    await ctx.openModelManagerForCharacterForm({_isNew:true,_autoCreated:receipt},'B');
+    assert.equal(dialog.open,false);
+    assert.equal(ctx.selected,'B');
+    assert.equal(ctx.window.resumeWardrobeCards(),true);
+    assert.equal(dialog.open,true);
+    assert.equal(receipt.popup,null);
+    assert.deepEqual(calls,[['B','b'],'resume']);
+    ctx.selectCharacter=async()=>false;
+    await ctx.openModelManagerForCharacterForm({},'C');
+    assert.equal(dialog.open,true);
+    assert.equal(ctx.selected,'B');
 });
 
 test('change dispatch can await the actual model load instead of native cancellation status', async () => {
@@ -600,6 +699,29 @@ test('ready morphs survive a late initial timeout for the same MMD selection', a
     assert.deepEqual(ctx.availableMorphs, ['custom']);
 });
 
+test('unavailable local groups do not discard an ordinary selection or authorize a transfer',async()=>{
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    for (const raw of ['[]','{invalid']) {
+        const selected={value:'new',dataset:{subType:'vrm'}};
+        const ctx={console:{warn(){}},target:'B',roster:{B:{}},location:{search:'?lanlan_name=B'},URLSearchParams,
+            family:()=>'live3d',groupKey:()=> 'neko.wardrobe.live3d.v1:B',forms:{replaceChildren(){}},
+            switching:false,pendingTransfer:null,groupSnapshot:null,groups:[],activeGroup:null,
+            selector:()=>({selectedOptions:[selected]}),catalog:()=>[selected],tr:key=>key,CustomEvent,
+            localStorage:{getItem:()=>raw,length:0,setItem(){throw new DOMException('full','QuotaExceededError');}},
+            window:{dispatchEvent(){}}};
+        vm.runInNewContext(src.slice(src.indexOf('function modelKey('),src.indexOf('function catalog('))
+            +src.slice(src.indexOf('function parseGroups('),src.indexOf('function thumbnail('))
+            +src.slice(src.indexOf('function currentChoice('),src.indexOf('window.commitWardrobeTransfer ='))
+            +src.slice(src.indexOf('window.wardrobeCanSave ='),src.indexOf('function openCards(')),ctx);
+        ctx.loadGroups();
+        ctx.activeGroup={name:'new',keys:['vrm:new']};
+        ctx.groups.push(ctx.activeGroup);
+        assert.equal(ctx.persistGroups(),false);
+        assert.equal(ctx.currentChoice().key,'vrm:new');
+        assert.equal(await ctx.window.wardrobeCanSave('live3d'),true);
+    }
+});
+
 test('ordinary saves of new models do not require a model-only link', async () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const ctx = { window: {}, target: 'B', switching: false, pendingTransfer:null, family: () => 'live3d',
@@ -609,6 +731,13 @@ test('ordinary saves of new models do not require a model-only link', async () =
     assert.equal(await ctx.window.wardrobeCanSave('live3d'), true);
     ctx.currentChoice=()=>null;
     assert.equal(await ctx.window.wardrobeCanSave('live3d'), null);
+    const option={value:'model'};
+    ctx.selector=()=>({selectedOptions:[option]});
+    ctx.catalog=()=>[option];
+    assert.equal(await ctx.window.wardrobeCanSave('live3d'),true);
+    ctx.pendingTransfer={};
+    assert.equal(await ctx.window.wardrobeCanSave('live3d'),null);
+    ctx.pendingTransfer=null;
     assert.equal(await ctx.window.wardrobeCanSave('live3d','B'), true);
     assert.equal(await ctx.window.wardrobeCanSave('live3d','A'), false);
     delete ctx.roster.B;
@@ -1232,23 +1361,36 @@ for (const destination of ['B','D']) {
         assert.equal(ctx.window.commitWardrobeTransfer('B',null,{}),false);
         const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
         let prompts=0;
+        const skin={value:'skin',dataset:{modelType:'live2d'}};
+        const picker={disabled:false,selectedOptions:[skin]};
         Object.assign(ctx,{location:{search:'?lanlan_name=B'},URLSearchParams,showBinding:()=>prompts++,
-            selector:()=>({disabled:false})});
-        vm.runInNewContext(src.slice(src.indexOf('window.wardrobeCanSave ='),src.indexOf('function openCards(')),ctx);
+            selector:()=>picker});
+        vm.runInNewContext(src.slice(src.indexOf('function modelKey('),src.indexOf('function catalog('))
+            + src.slice(src.indexOf('function currentChoice('),src.indexOf('window.commitWardrobeTransfer ='))
+            + src.slice(src.indexOf('window.wardrobeCanSave ='),src.indexOf('function openCards(')),ctx);
         assert.equal(await ctx.window.wardrobeCanSave('live2d','B',true),false);
         assert.equal(prompts,1);
         // Changing avatar family cannot revive the old name-only link.
         const family=ctx.family;
-        for (const mode of ['live3d','pngtuber']) {
+        for (const [mode,key,dataset] of [['live3d','vrm:other',{subType:'vrm'}],['pngtuber','png:other',{modelType:'pngtuber'}]]) {
             ctx.family=()=>mode;
+            data.set(ctx.groupKey('B'),JSON.stringify([{name:'B',card:'B',keys:[key]}]));
+            ctx.loadGroups();
+            ctx.activeGroup=ctx.ownedGroup();
+            picker.selectedOptions=[{value:'other',dataset}];
+            assert.equal(ctx.currentChoice().key,key);
             assert.equal(await ctx.window.wardrobeCanSave(mode),false);
-            const choice=ctx.currentChoice;
-            ctx.currentChoice=()=>null;
+            picker.disabled=true;
             assert.equal(await ctx.window.wardrobeCanSave(mode),null);
-            ctx.currentChoice=choice;
+            picker.disabled=false;
+            picker.selectedOptions=[];
+            assert.equal(await ctx.window.wardrobeCanSave(mode),null);
         }
         assert.equal(prompts,3);
         ctx.family=family;
+        ctx.loadGroups();
+        ctx.activeGroup=ctx.ownedGroup();
+        picker.selectedOptions=[skin];
         assert.equal(ctx.persistGroups(),true);
         assert.equal(data.has(newB),false);
         const choice={owner:'B',type:'live2d',key:'skin',group:ctx.activeGroup};
@@ -2119,7 +2261,7 @@ function vrmReloadFixture() {
     const noop = () => {};
     let failed = true, light, ready = true;
     const ctx = vm.createContext({
-        linkedUid:'uid-b', document:{getElementById:()=>null,createElement:()=>({
+        linkedTarget:'B', linkedUid:'uid-b', showModelManagerToast:noop, document:{getElementById:()=>null,createElement:()=>({
             setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}
         })}, console:{log:noop,error:noop}, t:k=>k, showStatus:noop, window:{VRM_DEFAULT_LIGHTING:{main:2}},
         vrmAnimationSelect:select, vrmAnimationSelectBtn:null, getCharacterName:async ()=>'B',
@@ -2147,7 +2289,7 @@ function vrmReloadFixture() {
 test('MMD save sends only local controls despite a different card in shared storage', async () => {
     const collected = {lighting:{ambientIntensity:1},rendering:{exposure:1.2}};
     let sent;
-    const ctx = {characterName:'B',saveMmdSettings:true,settingsSkipped:false,_mmdSettingsLoadPromise:null,
+    const ctx = {characterName:'B',saveMmdSettings:true,linking:false,settingsSkipped:false,_mmdSettingsLoadPromise:null,
         isCurrentPreview:()=>true,retryMmdSettingsForSave:async()=>{},
         collectMmdSettings:()=>collected,captureMmdLightingSnapshot:()=>({}),submittedSettings:{},
         localStorage:{getItem:()=>JSON.stringify({physics:{enabled:false},rendering:{pixelRatio:2}})},
@@ -2176,7 +2318,7 @@ test('ordinary MMD loads cannot import another window’s settings through the s
     assert.equal(await controls.loadMmdSettingsFromServer(),false);
     assert.equal(slider.value,3);
     const writes = [];
-    const ctx = {characterName:'A',saveMmdSettings:true,settingsSkipped:false,_mmdSettingsLoadPromise:null,
+    const ctx = {characterName:'A',saveMmdSettings:true,linking:false,settingsSkipped:false,_mmdSettingsLoadPromise:null,
         isCurrentPreview:()=>true,retryMmdSettingsForSave:controls.retryMmdSettingsForSave,
         collectMmdSettings:controls.collectMmdSettings, captureMmdLightingSnapshot:()=>({}), submittedSettings:{},
         console:{warn(){}},RequestHelper:{fetchJson:async(url,opt)=>{writes.push(JSON.parse(opt.body));return {success:true};}}};
@@ -2216,7 +2358,7 @@ test('MMD Save retries only its failed load and keeps edits across failures and 
         }}
     });
     controls.setupMmdControlBindings();
-    const ctx = {characterName:'A',saveMmdSettings:true,settingsSkipped:false,_mmdSettingsLoadPromise:null,
+    const ctx = {characterName:'A',saveMmdSettings:true,linking:false,settingsSkipped:false,_mmdSettingsLoadPromise:null,
         isCurrentPreview:()=>true,retryMmdSettingsForSave:controls.retryMmdSettingsForSave,
         collectMmdSettings:controls.collectMmdSettings,captureMmdLightingSnapshot:()=>({}),submittedSettings:{},
         console:{warn(){}},RequestHelper:{fetchJson:async(url,opt)=>{writes.push(JSON.parse(opt.body));return {success:true};}}};
@@ -2423,6 +2565,14 @@ test('MMD restores target physics before loading and verifies the engine before 
     enabled = true;
     manager.currentModel.physics = null;
     assert.equal(await restore(snapshot),false);
+    ctx.linkedTarget = ctx.linkedUid = null;
+    assert.equal(await restore(snapshot),target);
+    const fetchSettings = ctx.fetchMmdSettings;
+    ctx.fetchMmdSettings = async()=>null;
+    assert.equal(await load(),null);
+    ctx.fetchMmdSettings = fetchSettings;
+    ctx.linkedTarget = 'B';
+    ctx.linkedUid = 'uid-b';
     enabled = false;
     const disabled = await load();
     assert.equal(manager.enablePhysics,false);
@@ -2442,7 +2592,7 @@ test('failed idle catalogs block VRM and MMD restore while successful empty list
         const {ctx, target} = fixture;
         fixture.failed = false;
         const options = {appendChild(){}};
-        const container = {querySelectorAll:()=>[],querySelector:selector=>selector==='.idle-animation-options' ? options : null};
+        const container = {dataset:{},querySelectorAll:()=>[],querySelector:selector=>selector==='.idle-animation-options' ? options : null};
         ctx.document.getElementById = ()=>container;
         ctx.updateIdleMultiselectHeader = ()=>{};
         ctx.loadMmdSettingsFromServer = async()=>true;
@@ -2458,8 +2608,14 @@ test('failed idle catalogs block VRM and MMD restore while successful empty list
         assert.equal(await reload(),false);
         result = {success:false,animations:[]};
         assert.equal(await reload(),false);
+        ctx.linkedTarget = ctx.linkedUid = null;
+        assert.equal(await reload(),target);
+        assert.equal(container.dataset.catalogFailed,'true');
+        ctx.linkedTarget = 'B';
+        ctx.linkedUid = 'uid-b';
         result = {success:true,animations:[]};
         assert.equal(await reload(),target);
+        assert.equal(container.dataset.catalogFailed,'false');
     }
 });
 
@@ -2553,7 +2709,7 @@ test('lost PNG receipts verify the metadata pinned before PUT even after the cat
         const card={_reserved:{character_uid:'b',avatar:{model_type:'pngtuber',pngtuber:stored}}};
         let reads=0;
         const ctx={
-            linkedTarget:'B',linkedUid:'b',characterName:'B',savingModelType:'pngtuber',
+            window:{},linkedTarget:'B',linkedUid:'b',characterName:'B',savingModelType:'pngtuber',
             positionPath:idle,effectiveLive3dSubType:'',modelData:{pngtuber:config},
             modelSelect:{selectedIndex:0,options:[{getAttribute:()=>JSON.stringify(config)}]},
             document:{getElementById:()=>null},isCurrentPreview:()=>true,

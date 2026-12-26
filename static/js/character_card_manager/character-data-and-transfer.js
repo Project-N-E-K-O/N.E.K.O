@@ -822,6 +822,21 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
     }
 
     const receipt = form?._autoCreated;
+    const frame = window.frameElement;
+    if (frame?.id === 'wardrobe-card-frame' && frame.openWardrobeModel) {
+        const opened = await frame.openWardrobeModel(catgirlName, receipt?.uid);
+        if (opened && receipt) {
+            // The embedded manager remains open after we return to the form.
+            // Keep the receipt only if the preview hasn't been saved or switched.
+            receipt.popup = window.parent;
+            const resume = () => {
+                observeTemporaryModelManager(form, receipt, window.parent);
+                receipt.popup = null;
+            };
+            frame.addEventListener('wardrobe-resume', resume, {once:true});
+        }
+        return;
+    }
     const url = '/model_manager?lanlan_name=' + encodeURIComponent(catgirlName);
     if (!window._openSettingsWindows) window._openSettingsWindows = {};
     const existingWindow = window._openSettingsWindows[url];

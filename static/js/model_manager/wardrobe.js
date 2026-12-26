@@ -248,7 +248,10 @@
     }
     function groupWriteFailed(error) {
         console.warn('Cannot store wardrobe', error);
-        loadGroups();
+        // Keep ordinary selections usable when local storage is full or unreadable.
+        // Concurrent ownership changes must still invalidate the stale snapshot.
+        if (pendingTransfer || error instanceof WardrobeConflictError ||
+            (groupSnapshot && groupSnapshot.key !== groupKey(target))) loadGroups();
         window.dispatchEvent(new CustomEvent('wardrobe:error', {detail:tr('retry')}));
     }
     // Only one link can await source cleanup in this window.
@@ -811,6 +814,17 @@
             button.setAttribute('aria-pressed', String(index === ({ looks:0, settings:0, touch:1, preview:1, mood:2, lighting:3, stats:4 })[mode]));
         });
     }
+    window.prepareWardrobeTutorial = () => {
+        if (!wide.matches || panel.dataset.salon !== 'looks' || panel.hasAttribute('data-library') || isPNG()) return;
+        const type = family();
+        const visited = persistentSectionVisited;
+        view('settings');
+        return () => {
+            if (family() !== type || panel.dataset.salon !== 'settings' || panel.dataset.editor) return;
+            persistentSectionVisited = visited;
+            view('looks');
+        };
+    };
     const tools = document.querySelector('.salon-tools');
 
     document.querySelectorAll('[data-view]').forEach(button => {
@@ -852,7 +866,7 @@
 
     const manage = panel.querySelector('.salon-manage');
     let switching = false;
-    async function selectCharacter(name) {
+    async function selectCharacter(name, uid = null) {
         if (switching || window.wardrobeSaving?.()) return;
         switching = true;
         panel.inert = true;
@@ -861,10 +875,11 @@
                 window.dispatchEvent(new CustomEvent('wardrobe:error', {detail: tr('retry')}));
                 return;
             }
-            if (!await window.previewWardrobeCharacter(name)) return;
+            if (!await window.previewWardrobeCharacter(name, false, uid)) return false;
             pendingTransfer = null;
             view('looks');
             await characters();
+            return true;
         } finally {
             panel.inert = false;
             switching = false;
@@ -1436,12 +1451,31 @@
         // A read-only restore validates the saved binding, not a possibly empty picker.
         if (restoreTarget) return restoreTarget === target && (canCheckSource || Object.hasOwn(roster, target));
         const choice = currentChoice();
-        if (!choice || selector().disabled) return null;
+        if (selector().disabled) return null;
+        if (!choice) {
+            // A failed preview or local write need not invalidate a valid server selection.
+            const option = selector().selectedOptions?.[0];
+            if (pendingTransfer || !option || !catalog().includes(option)) return null;
+            return Object.hasOwn(roster, target);
+        }
         // Ordinary saves include the edited settings. Only explicit links transfer identity alone.
         return Object.hasOwn(roster, target) && (!choice.group.card || choice.group.card === target);
     };
 
+    // Keep the iframe alive while editing a model so returning restores the
+    // exact form, including unsaved fields and any temporary profile receipt.
+    let suspendedCards = null;
+    window.resumeWardrobeCards = () => {
+        if (!suspendedCards) return false;
+        if (!switching && !window.wardrobeSaving?.()) {
+            const resume = suspendedCards;
+            suspendedCards = null;
+            resume();
+        }
+        return true;
+    };
     function openCards(create = false) {
+        if (window.resumeWardrobeCards()) return;
         if (switching || window.wardrobeSaving?.() || document.querySelector('#wardrobe-cards')) return;
         const dialog = document.createElement('dialog');
         dialog.id = 'wardrobe-cards';
@@ -1507,6 +1541,30 @@
             return false;
         }
         let leaving = false;
+        frame.openWardrobeModel = async (name, uid = null) => {
+            if (!dialog.open || leaving || switching || window.wardrobeSaving?.() || !name) return false;
+            suspendedCards = () => {
+                frame.dispatchEvent(new Event('wardrobe-resume'));
+                dialog.showModal();
+                frame.focus();
+            };
+            dialog.close();
+            try {
+                if (name !== target || (uid && uid !== cardUid(name))) {
+                    if (!await selectCharacter(name, uid)) {
+                        window.resumeWardrobeCards();
+                        return false;
+                    }
+                }
+                selected = name;
+                view('looks');
+                return true;
+            } catch (error) {
+                console.warn('Cannot open embedded model', error);
+                window.resumeWardrobeCards();
+                return false;
+            }
+        };
         function returnToAppearance() {
             if (leaving || !canReturn()) return;
             leaving = true;
@@ -1525,6 +1583,7 @@
             frame.contentDocument?.addEventListener('click', () => { label.textContent = title; });
         });
         dialog.onclose = async () => {
+            if (suspendedCards || dialog.open) return;
             dialog.remove();
             try {
                 if (create) {

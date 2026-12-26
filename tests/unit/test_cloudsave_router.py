@@ -93,10 +93,20 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
                         "B", _DummyRequest({}),
                     )
                 )
-                await asyncio.sleep(0)
-                assert fence_entries == 1
-                release_first.set()
-                await asyncio.gather(first, second)
+                try:
+                    await asyncio.sleep(0)
+                    assert fence_entries == 1
+                    assert (await module.get_cloudsave_character_detail("B"))["download_in_progress"]
+                    # Cancelling another waiter for B must not clear its pending status.
+                    waiter = asyncio.create_task(module.post_cloudsave_character_download("B", _DummyRequest({})))
+                    await asyncio.sleep(0)
+                    waiter.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await waiter
+                    assert (await module.get_cloudsave_character_detail("B"))["download_in_progress"]
+                finally:
+                    release_first.set()
+                    await asyncio.gather(first, second)
 
         assert not module._character_downloads
         assert fence_entries == 2
@@ -593,11 +603,17 @@ async def test_cloudsave_router_handles_not_found_and_release_failures():
             assert download_missing.status_code == 404
             assert download_missing_payload["code"] == "CLOUD_CHARACTER_NOT_FOUND"
 
-            with patch.object(cloudsave_router_module, "release_memory_server_character", AsyncMock(return_value=False)):
+            async def fail_release(name, **_kwargs):
+                detail = await cloudsave_router_module.get_cloudsave_character_detail(name)
+                assert detail["download_in_progress"]
+                return False
+
+            with patch.object(cloudsave_router_module, "release_memory_server_character", new=fail_release):
                 release_failed = await cloudsave_router_module.post_cloudsave_character_download(
                     "本地角色",
                     _DummyRequest({"overwrite": True, "backup_before_overwrite": True}),
                 )
+            assert not cloudsave_router_module._character_downloads
             release_failed_payload = json.loads(release_failed.body)
             assert release_failed.status_code == 503
             assert release_failed_payload["code"] == "MEMORY_SERVER_RELEASE_FAILED"
@@ -773,6 +789,7 @@ async def test_cloudsave_router_download_without_overwrite_returns_conflict_befo
         blocked_payload = json.loads(blocked.body)
         assert blocked.status_code == 409
         assert blocked_payload["code"] == "LOCAL_CHARACTER_EXISTS"
+        assert not cloudsave_router_module._character_downloads
         release_mock.assert_not_awaited()
         import_mock.assert_not_called()
 
