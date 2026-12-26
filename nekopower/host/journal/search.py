@@ -525,20 +525,6 @@ class _File:
 
         return self._written(work)
 
-    def forget(self, commissions: Iterable[str]) -> bool:
-        """Have nothing in it of these commissions. False where that is not done after ``_SLICE_SECONDS``, as with ``take``."""
-        until = time.monotonic() + _SLICE_SECONDS
-
-        def work(conn: sqlite3.Connection) -> bool:
-            for commission in commissions:
-                rows = conn.execute("SELECT id, text FROM said WHERE commission = ?", (commission,)).fetchall()
-                if not self._out(conn, rows, until):
-                    return False
-                conn.execute("DELETE FROM taken WHERE commission = ?", (commission,))
-            return True
-
-        return self._written(work)
-
     def theirs(self) -> list[str]:
         """The sessions of other programs something is in it of."""
         return [
@@ -585,7 +571,7 @@ class JournalSearch:
         self._file: _File | None = None
         self._executor: ThreadPoolExecutor | None = None
         self._filling: asyncio.Task[None] | None = None
-        # Held from where the ledger is read to where that is in the file: what is forgotten in between would come back.
+        # Held from where the ledger is read to where that is in the file: what is removed from the ledger in between would come back.
         self._reading = asyncio.Lock()
         self._closed = False
 
@@ -615,6 +601,16 @@ class JournalSearch:
 
     # -- filling it --
 
+    async def _take(self, commissions: list[str]) -> None:
+        """Have in the file what the ledger has of these commissions by now, and nothing else of them.
+
+        The one way anything comes into it or goes out of it again: whoever
+        says that something was written, or removed, may say so late.
+        """
+        async with self._reading:
+            read = await self._ledger.read(lambda conn: _read(conn, commissions))
+            await self._through(lambda file: file.take(read))
+
     async def _fill(self) -> None:
         (upto, ends), theirs = await self._on(lambda file: (file.upto(), file.theirs()))
         plan = await self._ledger.read(lambda conn: _plan(conn, upto, ends, theirs))
@@ -622,19 +618,14 @@ class JournalSearch:
             # Another ledger than the one it was made of.
             await self._on(_File.remove)
             plan = await self._ledger.read(lambda conn: _plan(conn, 0, "", ()))
-        if plan.gone:
-            async with self._reading:
-                await self._through(lambda file: file.forget(plan.gone))
-        left = await self._on(lambda file: file.not_taken(plan.changed))
+        left = [(each, 0, 0) for each in plan.gone] + await self._on(lambda file: file.not_taken(plan.changed))
         while left:
             some, rows = [], 0
             while left and len(some) < _COMMISSIONS_AT_A_TIME and rows < _ROWS_AT_A_TIME:
                 commission, _top, many = left.pop(0)
                 some.append(commission)
                 rows += many
-            async with self._reading:
-                read = await self._ledger.read(lambda conn, ids=some: _read(conn, ids))
-                await self._through(lambda file, found=read: file.take(found))
+            await self._take(some)
         await self._on(lambda file: file.all_taken(plan))
 
     async def _filled(self) -> None:
@@ -731,9 +722,9 @@ class JournalSearch:
         return {"found": [each for each in found if each["places"]], "next": upto if upto < among else None, "whole": whole}
 
     async def forget_theirs(self, outside_id: str) -> None:
-        """Forget what was said in a session of another program, once it is removed from the ledger. Where there is no file, none is made."""
-        async with self._reading:
-            await self._through(lambda file: file.forget([f"{OUTSIDE_PREFIX}{outside_id}"]) if file.there else True)
+        """Forget what was said in a session of another program, as far as it is removed from the ledger. Where there is no file, none is made."""
+        if await self._on(lambda file: file.there):
+            await self._take([f"{OUTSIDE_PREFIX}{outside_id}"])
 
     async def close(self) -> None:
         """End what is under way and close the file."""

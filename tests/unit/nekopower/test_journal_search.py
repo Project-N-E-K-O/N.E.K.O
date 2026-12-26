@@ -319,8 +319,7 @@ async def test_much_that_was_said_is_put_in_a_little_at_a_time_and_others_get_in
         return await index._on(lambda file: len(file.matching(Sought.of("box"))))
 
     assert await index._on(lambda file: real(file, [(of, 1, [])])) is False and await left() == 5
-    assert await index._on(lambda file: file.forget([of])) is False and await left() == 4
-    await index._through(lambda file: file.forget([of]))
+    await index._through(lambda file: file.take([(of, 1, [])]))
     assert await left() == 0
 
 

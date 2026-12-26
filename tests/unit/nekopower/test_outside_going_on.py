@@ -597,6 +597,12 @@ async def test_what_was_said_in_one_is_found_until_it_is_removed(there, tmp_path
     await host.outside.open(jelly)
     assert await found("quince") == [(jelly, False, True)]
     records, index = host.outside.records, host.journal_search
+    # Let go of, and opened anew and looked through before that is told here: it is told of what is gone, and what was read since stays.
+    await records.clear(jelly)
+    await host.outside.open(jelly)
+    assert await found("quince") == [(jelly, False, True)]
+    await index.forget_theirs(jelly)
+    assert await found("quince") == [(jelly, False, True)]
 
     async def as_the_file_is() -> bool:
         return False
