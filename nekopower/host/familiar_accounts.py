@@ -22,11 +22,14 @@ of them are at it just now. Nothing here goes by the name of a runtime.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
-from nekopower.runtime_drivers import AccountRefused, RuntimeAccounts, Stayed, accounts_of
+from nekopower.runtime_drivers import HOST_ACCOUNT, AccountRefused, RuntimeAccounts, Stayed, accounts_of
+
+logger = logging.getLogger(__name__)
 
 # How many of the sessions that work with an account a page is told of.
 USED_BY_MAX = 20
@@ -84,7 +87,10 @@ class FamiliarAccounts:
         rows: Callable[[Iterable[str]], Awaitable[Mapping[str, Mapping[str, Any]]]],
         instance: Callable[[str], Any],
         let_go_of_outside: Callable[[str, str], Awaitable[None]] | None = None,
+        host_model: Callable[[], Awaitable[Any]] | None = None,
     ) -> None:
+        # Returns the model task agents use that the user set up with the host (``role_models.Choice``).
+        self._host_model = host_model
         self._ledger = ledger
         self._drivers = drivers
         self._rows = rows
@@ -123,16 +129,68 @@ class FamiliarAccounts:
             await self._let_go_of_outside(runtime, account_id)
         return True
 
+    # -- the model the user set up with the host ---------------------------
+
+    async def host_model(self, runtime: str) -> dict[str, Any] | None:
+        """Return how a runtime stands to the model the user set up with the host; None for one that can use none.
+
+        ``{"model", "code"}``: what that model is called, and why it cannot
+        be used there just now (``accounts.host_model_refusal``), None where
+        it can. It is the one the built-in runtime works with.
+        """
+        from nekopower.acp.accounts import host_model_refusal
+
+        book = accounts_of(self._drivers[runtime]) if self._host_model is not None and runtime in self._drivers else None
+        way = book.host_way(runtime) if book is not None else None
+        if way is None:
+            return None
+        try:
+            choice = await self._host_model()
+        except Exception:  # noqa: BLE001 - what is set up cannot be read: none can be used, and the rest of the page stands
+            logger.warning("the model set up with the host could not be read", exc_info=True)
+            choice = None
+        config = choice.config if choice is not None else None
+        return {
+            "model": str((config or {}).get("model") or "") or None,
+            "code": host_model_refusal(way, config, free=choice is not None and choice.free),
+        }
+
+    async def default(self, runtime: str) -> str:
+        """Return the account that is used where none is named: the one used last, where it can be used.
+
+        The user's own sign-in in place of the host's model where that
+        cannot be used just now; and that model in place of a sign-in nobody
+        made, where no other account is there to work with.
+        """
+        book = self.of(runtime)
+        used, host = await book.default(runtime), await self.host_model(runtime)
+        usable = host is not None and host["code"] is None
+        if used == HOST_ACCOUNT:
+            return used if usable else OWN
+        if usable and used == OWN and (await book.summary(runtime) or {}).get("signed_in") == "no":
+            return HOST_ACCOUNT
+        return used
+
     # -- what a page is told ----------------------------------------------
 
     async def summary(self, runtime: str) -> dict[str, Any] | None:
-        """What the list of runtimes says of a runtime's accounts; None for one that is given none, or whose cannot be read."""
+        """What the list of runtimes says of a runtime's accounts; None for one that is given none, or whose cannot be read.
+
+        ``host``: how it stands to the host's model (``host_model``). Where
+        it can use that, nobody has to sign in to it.
+        """
         driver = self._drivers.get(runtime)
         book = accounts_of(driver) if driver is not None else None
         if book is None:
             return None
         try:
-            return await book.summary(runtime)
+            told, host = await book.summary(runtime), await self.host_model(runtime)
+            if told is None:
+                return None
+            if host is None:
+                return told
+            signed_in = "yes" if host["code"] is None else told["signed_in"]
+            return {**told, "default": await self.default(runtime), "signed_in": signed_in, "host": host}
         except AccountRefused:
             # Its own page says what is the matter; the list of all the others is not held up by it.
             return None
@@ -147,6 +205,8 @@ class FamiliarAccounts:
             return {"id": account_id, "name": ""}
         except AccountRefused as exc:
             return {"id": account_id, "name": "", **({"gone": True} if exc.code == "no_account" else {})}
+        if account.id == HOST_ACCOUNT:
+            return {"id": account_id, "name": "", "host": True}
         # (One it is given a key for is not signed in to: a page says something else where it is refused.)
         return {"id": account_id, "name": account.shown_name, **({"key": True} if account.login == _BY_KEY else {})}
 
@@ -170,13 +230,19 @@ class FamiliarAccounts:
         return self.of(runtime).to_json(account, used_by[:USED_BY_MAX])
 
     async def listing(self, runtime: str, *, outside: bool = True) -> dict[str, Any]:
-        """``{"accounts", "default"}`` of a runtime, as they were last known; nothing is asked of its program."""
+        """``{"accounts", "default"}`` of a runtime, as they were last known; nothing is asked of its program.
+
+        The last of them is the host's model, for a runtime that can use one
+        (``login`` ``host``, with ``model``, and ``code`` where it cannot
+        just now).
+        """
         book = self.of(runtime)
-        accounts = await book.accounts(runtime)
-        return {
-            "accounts": [await self.view(runtime, account, outside=outside) for account in accounts],
-            "default": await book.default(runtime),
-        }
+        accounts, host = await book.accounts(runtime), await self.host_model(runtime)
+        listed = [await self.view(runtime, account, outside=outside) for account in accounts]
+        if host is not None:
+            row = await self.view(runtime, await book.account(runtime, HOST_ACCOUNT), outside=outside)
+            listed.append({**row, **host})
+        return {"accounts": listed, "default": await self.default(runtime)}
 
     async def rename(self, runtime: str, account_id: str, name: str) -> Any:
         """Give an account another name, which the rows of the sessions that work with it have from then on."""
@@ -201,6 +267,9 @@ class FamiliarAccounts:
         except LookupError:
             # Nobody named a runtime, or one that is given no accounts.
             raise AccountRefused("no_account") from None
+        host = await self.host_model(runtime) if account_id == HOST_ACCOUNT else None
+        if host is not None and host["code"] is not None:
+            raise AccountRefused(host["code"])
         if account.state == "refused":
             raise AccountRefused("no_account")
 

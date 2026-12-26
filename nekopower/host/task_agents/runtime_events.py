@@ -2033,7 +2033,7 @@ class RuntimeEventsMixin:
                 else:
                     text, shown, ui_notice = await self._usage_stopped_notice(commission)
                 # As the notice is told: a runtime that counts no tokens is limited by time and messages.
-                counts_tokens = self._runtimes.capabilities(commission.runtime).usage == "full"
+                counts_tokens = self._spending(commission.runtime, session.account).counted
                 await self._end(
                     commission_id,
                     "blocked",
@@ -2687,7 +2687,7 @@ class RuntimeEventsMixin:
                 except Exception:  # noqa: BLE001 - only what is said of it: the failure is written all the same
                     # Not known whether the note waits again: nothing is said of another try.
                     logger.warning("reading whether a commission filed for a note took it failed", exc_info=True)
-        own = commission is not None and self._on_own_account(commission.runtime)
+        own = commission is not None and self._on_own_account(commission.runtime, await self._account_of(commission))
         if said in ("start", "run") and detail and not free and stuck_on is None and not own:
             said = model_failure_kind(detail) or said
         told, shown, ui_notice = reason, None, None

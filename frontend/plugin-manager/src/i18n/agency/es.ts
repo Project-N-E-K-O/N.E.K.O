@@ -161,6 +161,11 @@ const messages: AgencyMessages = {
       account_or_network: 'Hay que iniciar sesión, o no tiene conexión a la red',
       account_gone: 'Su cuenta se eliminó',
       account_quota: 'Su cuenta ha agotado su cuota',
+      host_model_free: 'El modelo gratuito no está disponible aquí por ahora',
+      host_model_interface: 'Solo funciona con modelos de la API de Anthropic',
+      host_model_chatgpt: '«Servicio IA» usa una suscripción de ChatGPT que no puede compartir',
+      host_model_none: 'Aún no hay modelo en «Servicio IA»',
+      host_model_unsupported: 'No puede usar el modelo de «Servicio IA»',
     },
   },
   notice: {

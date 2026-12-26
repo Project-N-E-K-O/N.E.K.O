@@ -79,10 +79,12 @@ const messages: KindsMessages = {
     update: '更新到 {version}', remove: '解除安裝', removeTitle: '解除安裝 {name}？',
     removeAbout: '程式會從這台電腦上刪掉，要用的時候再裝一次。它的帳號和說過的話都留著',
     inUse: '有使魔在用它，這時不能解除安裝', removeBusy: '它的程式還開著，沒有解除安裝。關掉它的視窗再試',
+    signinOr: '在它自己的程式裡登入，或者直接用「AI 服務」裡的模型，不用登入',
   },
   page: {
     parts: { accounts: '帳號', can: '它的脾氣', installed: '裝在哪' },
     add: '加帳號', ownOnly: '它的登入是整台電腦共用一份，分不開',
+    hostModel: 'AI 服務裡的模型', hostAbout: '不用登入，用的是「AI 服務」裡設定的模型和金鑰', hostReady: '可以用',
     ownAccount: '這台電腦原來的登入', noName: '沒取名字的帳號', byKey: '用金鑰', same: '和「{name}」是同一個帳號', seen: '知道了',
     ownSignin: '在你自己的終端機裡登入',
     resets: '{when}回來', left: '還剩',

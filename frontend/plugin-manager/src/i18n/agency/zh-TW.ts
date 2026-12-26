@@ -159,6 +159,11 @@ const messages: AgencyMessages = {
       account_or_network: '它需要登入，或者連不上網路',
       account_gone: '它的帳號已經刪了',
       account_quota: '它的帳號額度用完了',
+      host_model_free: '免費模型暫時給不了它',
+      host_model_interface: '它只能用 Anthropic 介面的模型',
+      host_model_chatgpt: '「AI 服務」裡用的是 ChatGPT 訂閱，給不了它',
+      host_model_none: '「AI 服務」裡還沒設定模型',
+      host_model_unsupported: '它用不了「AI 服務」裡的模型',
     },
   },
   notice: {

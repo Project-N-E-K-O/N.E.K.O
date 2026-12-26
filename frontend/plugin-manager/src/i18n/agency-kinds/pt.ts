@@ -79,10 +79,12 @@ const messages: KindsMessages = {
     update: 'Atualizar para {version}', remove: 'Desinstalar', removeTitle: 'Desinstalar {name}?',
     removeAbout: 'O programa é apagado deste computador e pode ser instalado de novo quando quiser. As contas e as conversas ficam',
     inUse: 'Um familiar está usando; agora não dá para desinstalar', removeBusy: 'O programa ainda está aberto e nada foi apagado. Feche a janela dele e tente de novo',
+    signinOr: 'Entre no programa dele ou use o modelo do “Serviço IA” sem fazer login',
   },
   page: {
     parts: { accounts: 'Contas', can: 'Como ele é', installed: 'Onde está' },
     add: 'Adicionar conta', ownOnly: 'Há um só login para o computador todo',
+    hostModel: 'Modelo do Serviço IA', hostAbout: 'Sem login: usa o modelo e a chave do “Serviço IA”', hostReady: 'Pronto',
     ownAccount: 'O login deste computador', noName: 'Conta sem nome', byKey: 'Com chave', same: 'É a mesma conta que “{name}”', seen: 'Entendi',
     ownSignin: 'Faça login no seu próprio terminal',
     resets: 'volta {when}', left: 'Resta',

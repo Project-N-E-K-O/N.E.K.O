@@ -814,6 +814,8 @@ def normalize_api_dialect(value: Any) -> str:
 # custom ``anthropic`` protocol, and Kimi Code (assist provider and plan).
 ANTHROPIC_OFFICIAL_DIALECTS: frozenset[str] = frozenset({"claude", API_PROTOCOL_ANTHROPIC})
 KIMI_CODE_DIALECT = "kimi_code"
+# Kimi Code answers only its coding client; see the AstrBot / LingChat implementations.
+KIMI_CODE_USER_AGENT = "claude-code/0.1.0"
 ANTHROPIC_MESSAGES_DIALECTS: frozenset[str] = ANTHROPIC_OFFICIAL_DIALECTS | {KIMI_CODE_DIALECT}
 
 

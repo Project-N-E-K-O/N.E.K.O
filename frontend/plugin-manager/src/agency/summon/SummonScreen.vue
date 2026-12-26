@@ -222,9 +222,10 @@ function back() {
 const say = computed(() => {
   if (step.value === 'what') return t(hand ? 'kinds.her.handing' : 'kinds.her.what')
   if (step.value === 'bring') return t(state.value === 'signin' ? 'kinds.her.signinHow' : isBroken(state.value) ? saidOfBroken(state.value) : 'kinds.her.bring')
-  const busy = accounts.value.find((each) => each.used_by.length)
+  // Of the sign-ins only: any number may work with the model set up with us at once.
+  const busy = accounts.value.find((each) => each.login !== 'host' && each.used_by.length)
   const free = bestOf(accounts.value, last.value)
-  if (busy && free && !free.used_by.length) {
+  if (busy && free && free.login !== 'host' && !free.used_by.length) {
     // A long name (an address, mostly) does not go into what she says.
     const said = (each: KindAccount) => (each.login === 'own' ? t('kinds.her.first') : accountName(each, words))
     const who = busy.used_by[0]!.name

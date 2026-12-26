@@ -159,6 +159,11 @@ const messages: AgencyMessages = {
       account_or_network: '它需要登录，或者连不上网',
       account_gone: '它的账号已经删了',
       account_quota: '它的账号额度用完了',
+      host_model_free: '免费模型暂时给不了它',
+      host_model_interface: '它只能用 Anthropic 接口的模型',
+      host_model_chatgpt: '「AI 服务」里用的是 ChatGPT 订阅，给不了它',
+      host_model_none: '「AI 服务」里还没配模型',
+      host_model_unsupported: '它用不了「AI 服务」里的模型',
     },
   },
   notice: {

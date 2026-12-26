@@ -79,10 +79,12 @@ const messages: KindsMessages = {
     update: '{version}(으)로 업데이트', remove: '제거', removeTitle: '{name} 제거할까요?',
     removeAbout: '프로그램을 이 컴퓨터에서 지워요. 필요하면 다시 설치할 수 있어요. 계정과 대화는 남아요',
     inUse: '사역마가 쓰고 있어서 지금은 제거할 수 없어요', removeBusy: '프로그램이 아직 열려 있어서 제거하지 않았어요. 창을 닫고 다시 해 보세요',
+    signinOr: '전용 프로그램에서 로그인하거나, 로그인 없이 ‘AI 서비스’의 모델을 쓸 수 있어요',
   },
   page: {
     parts: { accounts: '계정', can: '이 아이의 성격', installed: '설치된 곳' },
     add: '계정 추가', ownOnly: '로그인은 컴퓨터 전체에 하나뿐이에요',
+    hostModel: 'AI 서비스의 모델', hostAbout: '로그인 없이 ‘AI 서비스’에 설정한 모델과 키를 써요', hostReady: '쓸 수 있어요',
     ownAccount: '이 컴퓨터의 원래 로그인', noName: '이름 없는 계정', byKey: '키 사용', same: '“{name}” 계정과 같아요', seen: '알겠어요',
     ownSignin: '내 터미널에서 로그인해 주세요',
     resets: '{when} 채워짐', left: '남음',

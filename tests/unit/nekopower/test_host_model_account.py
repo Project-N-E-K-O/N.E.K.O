@@ -1,0 +1,198 @@
+"""The host around a session that uses the model the user set up with it, in the program of another maker.
+
+Who may use it and when (the free model may not, for now), what is counted
+and limited, and that who pays is decided in one place. The requests
+themselves are in ``test_acp_host_model.py``.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from config import nekopower_settings
+from nekopower import runtime_drivers
+from nekopower.acp.accounts import HOST, AccountWays, HostModelWay, KeyField, ways_of
+from nekopower.acp.catalog import KINDS, Detect, Kind
+from nekopower.host.task_agents.types import _USAGE_REASON
+from nekopower.host.usage_board import UsageBoard
+from nekopower.runtime_drivers import RUNTIME_BUILTIN, RUNTIME_DSH, spending_of
+from tests.unit.nekopower.fake_kinds import REPORT, FakeKind
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+from tests.unit.nekopower.host_fakes import FakeDecisionLLM, let_go, make_host, scripted_runtime, wait_status, wait_until
+from tests.unit.nekopower.test_acp_host_model import KEY, Service, _points, service  # noqa: F401 - a fixture
+
+pytestmark = pytest.mark.integration_serial
+
+ROOT = Path(__file__).parents[3]
+KIND = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="context")
+WAYS = AccountWays(
+    home={"FAKE_ACP_ACCOUNT": ""}, sign_in=("login",), key_fields=(KeyField("key", "FAKE_ACP_SEEN_KEY"),),
+    host_model=HostModelWay(interfaces=("chat",), points=_points),
+)
+
+
+class At:
+    def __init__(self, tmp_path: Path, url: str) -> None:
+        self.driver = FakeKind(KIND, tmp_path, ways=WAYS, FAKE_ACP_STEPS=json.dumps(["ask", REPORT]))
+        self.model: dict[str, Any] | None = {"model": "the-model", "api_key": KEY, "base_url": f"{url}/v1"}
+        self.host: Any = None
+
+    async def familiar(self, name: str, account: str | None = None) -> str:
+        await wait_until(lambda: not self.host.task_agents.running, what="the session being released")
+        made = await self.host.open_session("Lan", name, runtime="fake", **({"account": account} if account else {}))
+        return made.get("session_id") or made["id"]
+
+    async def worked(self, session_id: str, status: str = "done") -> Any:
+        await wait_until(lambda: not self.host.task_agents.running, what="the session being released")
+        return await wait_status(self.host, await self.host.commission_in_session(session_id, "tidy up"), status, timeout=30)
+
+
+@pytest.fixture
+async def at(tmp_path: Path, monkeypatch, service: Service) -> Any:  # noqa: F811
+    made = At(tmp_path, service.url)
+    shipped = runtime_drivers.shipped_drivers
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), made.driver))
+    done = [call("report", {"status": "ready", "summary": "built in"}, "call-r"), finish("tool_calls")]
+
+    async def model() -> dict[str, Any] | None:
+        return dict(made.model) if made.model is not None else None
+
+    made.host = make_host(
+        tmp_path, None, runtime_factory=scripted_runtime(lambda spec: ScriptedLLM([list(done) for _ in range(4)])),
+        task_agent_model=model, decision_llm=FakeDecisionLLM(),
+    )
+    yield made
+    await let_go(made.host)
+    await made.host.shutdown()
+
+
+async def test_a_familiar_works_with_the_users_model_and_what_it_used_is_counted(at, service: Service) -> None:  # noqa: F811
+    session_id = await at.familiar("Shop site", HOST)
+    commission = await at.worked(session_id)
+    assert commission.runtime == "fake" and len(service.asked) == 1
+    kept = await at.host.ledger.get_session(session_id)
+    assert kept.account == HOST and kept.requests == 1 and commission.requests == 1
+    assert (commission.tokens_in, commission.tokens_cache_read, commission.tokens_out) == (10, 90, 7)
+    meter = await UsageBoard(at.host).meter(session_id)
+    assert meter["reports"] == "full" and meter["allowance"]["commission"]["used"] == 107
+    overview = {item["kind"]: item for item in (await UsageBoard(at.host).overview())["kinds"]}
+    assert overview["fake"]["reports"] == "full" and overview["fake"]["tokens"] == 107
+
+    # Of one beside it that works on the user's own account there, nothing is counted.
+    other = await at.familiar("Garden", "own")
+    at.driver.environment["FAKE_ACP_STEPS"] = json.dumps([REPORT])
+    assert (await at.worked(other)).requests == 0
+    assert (await UsageBoard(at.host).meter(other))["reports"] != "full"
+
+
+@pytest.mark.parametrize(("model", "code"), [
+    ({"model": "free", "api_key": "free-access", "base_url": "https://free.test/v1"}, "host_model_free"),
+    ({"model": "x", "api_key": KEY, "base_url": "https://a.test", "provider_type": "anthropic"}, "host_model_interface"),
+    ({"model": "x", "api_key": KEY, "base_url": "https://a.test", "provider_type": "chatgpt"}, "host_model_chatgpt"),
+    (None, "host_model_none"),
+])
+async def test_a_model_it_cannot_use_is_shown_with_why_and_not_the_one_a_new_one_gets(at, service: Service, model, code) -> None:  # noqa: F811
+    session_id = await at.familiar("Shop site", HOST)
+    await at.worked(session_id)
+    accounts = at.host.accounts
+    assert await accounts.default("fake") == HOST
+    at.model = model
+    row = (await accounts.listing("fake"))["accounts"][-1]
+    assert (row["id"], row["login"], row["code"], row["model"]) == (HOST, "host", code, (model or {}).get("model"))
+    assert not any(row["can"].values())
+    # Whoever is made now gets the user's own sign-in; it cannot be named either.
+    assert await accounts.default("fake") == "own"
+    with pytest.raises(runtime_drivers.AccountRefused) as refused:
+        await accounts.check_named("fake", HOST)
+    assert refused.value.code == code
+    if model is not None:
+        # One that was begun with it does not go over to another by itself: it waits, and says why.
+        await at.worked(session_id, "blocked")
+        kept = await at.host.ledger.get_session(session_id)
+        assert (kept.runtime, kept.account) == ("fake", HOST) and len(service.asked) == 1
+
+
+async def test_where_nobody_is_signed_in_the_users_model_is_what_a_new_one_gets(at) -> None:
+    accounts = at.host.accounts
+    assert await accounts.default("fake") == "own" and (await accounts.summary("fake"))["signed_in"] == "yes"
+    await at.driver.accounts.note_used("fake", "own")
+    await at.driver.accounts.note_not_signed_in("fake", "own")
+    assert await accounts.default("fake") == HOST
+    at.model = {"model": "free", "api_key": "free-access", "base_url": "https://free.test/v1"}
+    assert await accounts.default("fake") == "own" and (await accounts.summary("fake"))["signed_in"] == "no"
+
+
+async def test_before_a_request_is_sent_on_the_host_says_that_the_user_is_to_be_asked_and_asks_nobody(at, monkeypatch) -> None:
+    host = at.host
+    session_id = await at.familiar("Shop site", HOST)
+    at.driver.environment["FAKE_ACP_STEPS"] = json.dumps(["ask", "sleep 30"])
+    commission_id = await host.commission_in_session(session_id, "tidy up")
+    agents = host.task_agents
+    await wait_until(lambda: any(row["status"] == 200 for row in at.driver.record("model-answer")), what="the first request")
+    assert not await agents._cb_budget(session_id, {"forwarded": True})
+    asked: list[Any] = []
+
+    async def ask(*args: Any, **more: Any) -> Any:
+        asked.append(more.get("detail"))
+        raise AssertionError("nobody is asked while a request waits")
+
+    monkeypatch.setattr(host.permissions, "ask_each_time", ask)
+    # It used 107 by now.
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 100)
+    assert await agents._cb_budget(session_id, {"forwarded": True}) == {"ask": True} and asked == []
+    # The user refused more: it is told to hand over, and has a few requests left for that.
+    agents._refused_more.add(commission_id)
+    assert "notice" in await agents._cb_budget(session_id, {"forwarded": True})
+    answers = [await agents._cb_budget(session_id, {"forwarded": True}) for _ in range(4)]
+    assert answers[:3] == [None] * 3 and answers[3] == {"stop": True}
+    # And it is said that it used what it may, not that it took too long.
+    assert (await wait_status(host, commission_id, "blocked")).status_reason == _USAGE_REASON
+
+
+# -- who pays, and what is told of it: one place decides ---------------------------------
+
+
+def test_who_pays_and_what_is_told_goes_by_the_kind_and_the_account() -> None:
+    told = {
+        (name, account): (spending_of(name, account).route, spending_of(name, account).usage)
+        for name in ("", RUNTIME_BUILTIN, RUNTIME_DSH, *KINDS, "nobody-knows") for account in ("", "own", "acc_00000001", HOST)
+    }
+    for (name, account), spending in told.items():
+        if account == HOST:
+            assert spending == ("forwarded", "full")
+        elif name in ("", RUNTIME_BUILTIN):
+            assert spending == ("host", "full")
+        elif name == RUNTIME_DSH:
+            assert spending == ("forwarded", "full")
+        else:
+            assert spending[0] == "own" and spending[1] in ("context", "none"), name
+
+
+def test_only_the_kinds_that_were_tried_can_use_the_users_model() -> None:
+    assert {name: ways_of(name).host_model.interfaces for name in KINDS if ways_of(name) and ways_of(name).host_model} == {
+        "claude-code": ("messages",), "opencode": ("chat", "messages"),
+    }
+
+
+def test_nobody_decides_who_pays_or_what_is_told_but_the_one_function() -> None:
+    """``.usage`` and ``.model_route`` of what a kind can do say nothing of one of its sessions: that is ``spending_of``."""
+    # Where a kind says it, where the one function reads it, and what else is called so.
+    left = {"nekopower/runtime_drivers.py", "nekopower/acp/provider.py", "nekopower/dsh/provider.py"}
+    found: list[str] = []
+    for path in sorted((ROOT / "nekopower").rglob("*.py")):
+        name = path.relative_to(ROOT).as_posix()
+        if name in left:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and node.attr == "model_route":
+                found.append(f"{name}:{node.lineno}")
+            if isinstance(node, ast.Compare) and any(
+                isinstance(side, ast.Attribute) and side.attr == "usage" for side in (node.left, *node.comparators)
+            ) and any(isinstance(side, ast.Constant) and side.value in ("full", "context", "none") for side in (node.left, *node.comparators)):
+                found.append(f"{name}:{node.lineno}")
+    assert found == []

@@ -99,7 +99,17 @@ class RuntimeUnavailable(RuntimeError):
 # Why a session cannot be worked on for the account it works with in its runtime. Another
 # runtime does not take such a session over by itself: it is for the user to see to the account.
 # (``account_or_network``: it asks for a sign-in, and does so when it is offline as well.)
-ACCOUNT_REFUSALS: frozenset[str] = frozenset({"account_needs_login", "account_or_network", "account_gone", "account_quota"})
+# Or that account is the model the user set up with the host, and it cannot use that one (``accounts.host_model_refusal``).
+HOST_MODEL_REFUSALS: Mapping[str, str] = {
+    "host_model_unsupported": "it cannot use the model set up with the host",
+    "host_model_none": "no model is set up with the host",
+    "host_model_chatgpt": "the model set up with the host is reached through a ChatGPT subscription, which it is not given",
+    "host_model_free": "it cannot use the free model of the host for now",
+    "host_model_interface": "it cannot speak the interface the model set up with the host is reached through",
+}
+ACCOUNT_REFUSALS: frozenset[str] = frozenset(
+    {"account_needs_login", "account_or_network", "account_gone", "account_quota", *HOST_MODEL_REFUSALS}
+)
 # Why a session the user began in another program cannot be gone on with (design ``08``, section 7):
 # its program has it no more, or takes none up, or has it open just now, or lets nobody else go on with
 # it; the folder it was in is not there.

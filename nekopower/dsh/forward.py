@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The model requests of dsh sessions, forwarded to the model each session is configured with.
+"""The model requests of sessions outside the host's own runtime, forwarded to the model each is configured with.
 
 dsh is given one provider, this forwarder, and a fixed set of model names
 (``profile.slot_model``). A session is bound to one of them while it lives,
@@ -42,9 +42,19 @@ Two things are done here because only the forwarder sees every request:
   two only, after which the commission is over. After ``waiting`` and
   ``blocked``, which a commission goes on from, the model is asked.
 
-Only endpoints that speak chat completions are forwarded; a session whose
-model is reached through the Anthropic Messages API is not started on dsh
-(``unsupported_reason``).
+Of dsh only endpoints that speak chat completions are forwarded; a session
+whose model is reached through the Anthropic Messages API is not started on
+dsh (``unsupported_reason``).
+
+The programs of other makers that use the model the user set up with the host
+(``nekopower/acp``) come by here as well. Each of them is a process of its
+own for one session, so all a process asks is that session's, whatever model
+it names (``ANY_MODEL``). They are asked in the interface the model is
+reached through, chat completions or Messages, and nothing is translated.
+Whatever such a session runs as a command finds the token of its process, so
+each request is let by only once the host said it may be made (``gate``), and
+only so many of a process are under way at once (``AT_ONCE``): what a request
+used is known only when it was answered.
 """
 
 from __future__ import annotations
@@ -53,11 +63,13 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlencode
 
 from nekopower.runtime.protocol import ModelConfig
+from utils.asyncio_executor import finish_through_cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +87,28 @@ _ERROR_BODY_MAX_BYTES = 1_000_000
 
 Send = Callable[[dict[str, Any]], Awaitable[None]]
 Receive = Callable[[], Awaitable[dict[str, Any]]]
+
+# The interfaces a request may come in, and go on in.
+CHAT = "chat"
+MESSAGES = "messages"
+# In the place of a slot: whatever model a process names (``ModelForwarder.bind``).
+ANY_MODEL = ""
+# How many requests of one process that is let by ``gate`` are under way at once. The others wait.
+AT_ONCE = 8
+
+
+@dataclass(frozen=True, slots=True)
+class Refused:
+    """Why a request is not sent on, as whoever asked is answered.
+
+    402: both of the programs this is for end their turn at that, and do not
+    ask again; of 403 and 429 they say that nobody is signed in, or go on
+    asking (tried on 2026-12-26).
+    """
+
+    message: str
+    code: str
+    status: int = 402
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,12 +256,44 @@ def prepare_request(payload: dict[str, Any], model: ModelConfig) -> tuple[str, d
     return f"{base_url.rstrip('/')}/chat/completions", {str(k): str(v) for k, v in headers.items()}, body
 
 
+# What a program says of the interface it speaks, which goes on with its request.
+_MESSAGES_HEADERS = ("anthropic-version", "anthropic-beta")
+
+
+def prepare_messages(payload: dict[str, Any], model: ModelConfig, asked: Mapping[str, str]) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """Return the address, headers and body of a request in Anthropic's Messages, as the real endpoint gets it.
+
+    As the host's own client sends one (``utils.llm_client``, ``create_chat_llm``
+    and ``ChatAnthropic``): to the address it works out, with the key in the
+    header it uses, and with what the provider needs besides. The body is the
+    program's own but for the model.
+    """
+    from config.providers import KIMI_CODE_USER_AGENT, get_cache_kwargs, is_kimi_code_dialect
+    from utils.http_client import ensure_user_agent
+    from utils.llm_client.anthropic_client import _anthropic_sdk_base_url_query, _normalize_anthropic_sdk_base_url
+
+    base_url = str(_normalize_anthropic_sdk_base_url(model.base_url, model.api_protocol) or "").rstrip("/")
+    query = _anthropic_sdk_base_url_query(model.base_url, model.api_protocol)
+    given: dict[str, Any] = dict(get_cache_kwargs(model.api_protocol, model=model.model).get("default_headers") or {})
+    if is_kimi_code_dialect(model.api_protocol):
+        given.setdefault("User-Agent", KIMI_CODE_USER_AGENT)
+    headers = ensure_user_agent({**given, **{name: asked[name] for name in _MESSAGES_HEADERS if asked.get(name)}})
+    headers.setdefault("anthropic-version", "2023-06-01")
+    headers["x-api-key"] = model.api_key if model.api_key is not None else "sk-placeholder"
+    headers["Content-Type"] = "application/json"
+    headers["Accept-Encoding"] = "identity"
+    address = f"{base_url}/v1/messages" + (f"?{urlencode(query)}" if query else "")
+    return address, {str(name): str(value) for name, value in headers.items()}, {**payload, "model": model.model}
+
+
 # Where a streamed answer holds what the model wrote. (Some endpoints send its name and the like ahead.)
 _WRITTEN_FIELDS = ("content", "reasoning_content", "reasoning", "reasoning_details", "tool_calls", "function_call")
 
 
 def _says_something(event: Any) -> bool:
     """Return whether a piece of a streamed answer holds something the model wrote: text, thinking or a tool call."""
+    if isinstance(event, dict) and event.get("type") in ("content_block_start", "content_block_delta"):
+        return True
     choices = event.get("choices") if isinstance(event, dict) else None
     for choice in choices if isinstance(choices, list) else ():
         delta = choice.get("delta") if isinstance(choice, dict) else None
@@ -239,8 +305,11 @@ def _says_something(event: Any) -> bool:
 class _UsageReader:
     """Finds the usage in an answer as it streams by, without holding the answer."""
 
-    def __init__(self, streamed: bool) -> None:
+    def __init__(self, streamed: bool, *, keep: bool = False) -> None:
         self._streamed = streamed
+        # What a streamed answer said, where it may have to be told from that what it used (``written``).
+        self._said: list[bytes] | None = [] if keep else None
+        self._said_size = 0
         self._pending = b""
         self._whole: list[bytes] = []
         self._size = 0
@@ -262,6 +331,9 @@ class _UsageReader:
 
     def _line(self, line: bytes) -> None:
         line = line.strip()
+        if self._said is not None and line.startswith(b"data:") and self._said_size < _ERROR_BODY_MAX_BYTES * 8:
+            self._said.append(line[5:])
+            self._said_size += len(line)
         if not line.startswith(b"data:") or (self.begun and b'"usage"' not in line):
             return
         try:
@@ -269,9 +341,15 @@ class _UsageReader:
         except (ValueError, RecursionError):
             return
         self.begun = self.begun or _says_something(event)
-        usage = event.get("usage") if isinstance(event, dict) else None
+        if not isinstance(event, dict):
+            return
+        # Messages tells what went in as the answer begins, and what came out as it ends.
+        begins = event.get("message") if event.get("type") == "message_start" else None
+        usage = begins.get("usage") if isinstance(begins, dict) else event.get("usage")
         if isinstance(usage, dict):
-            self.usage = usage
+            in_parts = isinstance(event.get("type"), str)
+            told = {name: value for name, value in usage.items() if value is not None}
+            self.usage = {**(self.usage or {}), **told} if in_parts else usage
 
     def finish(self) -> dict[str, Any] | None:
         if self._streamed:
@@ -285,13 +363,69 @@ class _UsageReader:
         usage = answer.get("usage") if isinstance(answer, dict) else None
         return usage if isinstance(usage, dict) else None
 
+    def written(self) -> str:
+        """Return what the model wrote: its text, its thinking and what it called tools with. Blocking."""
+        parts: list[str] = []
+        for piece in self._said if self._streamed and self._said is not None else (b"".join(self._whole),):
+            try:
+                event = json.loads(piece.decode("utf-8"))
+            except (ValueError, RecursionError):
+                continue
+            _written_in(event, parts)
+        return "".join(parts)
+
+
+# What of an answer is no word of the model's.
+_NOT_WRITTEN = frozenset({"id", "type", "object", "model", "role", "index", "created", "finish_reason", "stop_reason", "signature", "usage"})
+
+
+def _written_in(value: Any, parts: list[str]) -> None:
+    """Collect the texts in a piece of an answer, whatever the interface calls the fields they are in."""
+    if isinstance(value, str):
+        parts.append(value)
+    elif isinstance(value, list):
+        for item in value:
+            _written_in(item, parts)
+    elif isinstance(value, dict):
+        for name, item in value.items():
+            if name not in _NOT_WRITTEN:
+                _written_in(item, parts)
+
+
+def _says_nothing(usage: dict[str, Any] | None) -> bool:
+    """Whether an answer did not tell what it used: not at all, or that it was nothing."""
+    from nekopower.runtime.model import usage_from_metadata
+
+    if usage is None:
+        return True
+    told = usage_from_metadata(usage)
+    return not (told.input or told.output or told.cache_read or told.cache_write)
+
+
+def _estimated_usage(body: dict[str, Any], reader: _UsageReader) -> dict[str, Any]:
+    """Return about what a request used whose answer did not say. Blocking.
+
+    Some services never tell, and a program may ask them not to. Left at
+    nothing, work that is limited by what it uses would have no limit.
+    """
+    from nekopower.runtime.model import _estimate_wire_tokens
+    from utils.tokenize import count_tokens
+
+    messages = body.get("messages")
+    said = [{"system": body.get("system")}, *(messages if isinstance(messages, list) else ())]
+    return {
+        "input_tokens": _estimate_wire_tokens(said, body.get("tools")),
+        "output_tokens": max(1, count_tokens(reader.written())),
+    }
+
 
 def _ms_since(moment: float) -> int:
     return int((time.monotonic() - moment) * 1000)
 
 
 def _error(message: str, kind: str = "nekopower_forward_error") -> dict[str, Any]:
-    return {"error": {"message": message, "type": kind, "code": kind}}
+    # (``type``: as an error is told in Messages; in chat completions nobody looks at it.)
+    return {"type": "error", "error": {"message": message, "type": kind, "code": kind}}
 
 
 async def respond_json(send: Send, status: int, payload: Any) -> None:
@@ -313,12 +447,17 @@ class ModelForwarder:
         self,
         on_usage: UsageListener,
         *,
-        report_tool: str,
+        report_tool: str = "",
         transport: Any = None,
         on_local_reply: Callable[[str], None] | None = None,
         on_window: Callable[[str, int, str], None] | None = None,
+        gate: Callable[[str], Awaitable[Refused | None]] | None = None,
     ) -> None:
         self._on_usage = on_usage
+        # Asked before each request of a session is sent on, whether it may be; None lets every one by.
+        self._gate = gate
+        # By process, where there is a ``gate``: how many of its requests may be under way.
+        self._at_once: dict[str, asyncio.Semaphore] = {}
         # Told the session, the number of tokens and what was said, when a
         # model endpoint refuses a request as too long and states its window.
         self._on_window = on_window
@@ -365,9 +504,11 @@ class ModelForwarder:
 
     def release(self, process: str, slot: str) -> None:
         self._routes.pop((process, slot), None)
+        if slot == ANY_MODEL:
+            self._at_once.pop(process, None)
 
     def route(self, process: str, slot: str) -> Route | None:
-        return self._routes.get((process, slot))
+        return self._routes.get((process, slot)) or self._routes.get((process, ANY_MODEL))
 
     async def _http(self) -> Any:
         async with self._client_lock:
@@ -399,35 +540,47 @@ class ModelForwarder:
     async def aclose(self) -> None:
         client, self._client = self._client, None
         self._routes.clear()
+        self._at_once.clear()
         if client is not None:
             await client.aclose()
 
     # -- one request ------------------------------------------------------
 
-    async def serve(self, process: str, body: bytes, receive: Receive, send: Send) -> None:
-        """Answer one chat-completions request of the dsh process ``process`` (an ASGI request whose body was read)."""
+    async def serve(
+        self, process: str, body: bytes, receive: Receive, send: Send, *, interface: str = CHAT,
+        asked: Mapping[str, str] | None = None,
+    ) -> None:
+        """Answer one model request of the process ``process`` (an ASGI request whose body was read).
+
+        ``interface``: what it was asked in, which is what the model is
+        reached through. ``asked``: the headers it came with, by their names
+        in small letters.
+        """
         try:
             payload = json.loads(body.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             await respond_json(send, 400, _error("the request body is not JSON"))
             return
-        route = self._routes.get((process, str(payload.get("model")))) if isinstance(payload, dict) else None
-        if route is None:
+        route = self.route(process, str(payload.get("model"))) if isinstance(payload, dict) else None
+        if route is None or (interface == MESSAGES) != _is_messages(route.model):
             await respond_json(send, 404, _error("no session is bound to this model name", "model_not_found"))
             return
         streamed = bool(payload.get("stream"))
-        if follows_final_report(payload.get("messages"), self._report_tool):
+        if self._report_tool and follows_final_report(payload.get("messages"), self._report_tool):
             if self._on_local_reply is not None:
                 self._on_local_reply(route.session_id)
             await _answer_locally(send, str(payload.get("model")), streamed)
             return
         try:
-            url, headers, upstream_body = prepare_request(payload, route.model)
+            if interface == MESSAGES:
+                url, headers, upstream_body = prepare_messages(payload, route.model, asked or {})
+            else:
+                url, headers, upstream_body = prepare_request(payload, route.model)
         except Exception as exc:  # noqa: BLE001 - reported to dsh as a failed request
             logger.exception("preparing a forwarded model request failed")
             await respond_json(send, 500, _error(f"{type(exc).__name__}: {exc}"))
             return
-        work = asyncio.ensure_future(self._forward(route, url, headers, upstream_body, streamed, send))
+        work = asyncio.ensure_future(self._let_by(process, route, url, headers, upstream_body, streamed, send))
         gone = asyncio.ensure_future(_wait_disconnect(receive))
         try:
             await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
@@ -441,6 +594,23 @@ class ModelForwarder:
             gone.cancel()
             if not work.done():
                 work.cancel()
+
+    async def _let_by(
+        self, process: str, route: Route, url: str, headers: dict[str, str], body: dict[str, Any], streamed: bool, send: Send
+    ) -> None:
+        """Send a request on once it may be: its turn has come, and ``gate`` said so."""
+        if self._gate is None:
+            await self._forward(route, url, headers, body, streamed, send)
+            return
+        async with self._at_once.setdefault(process, asyncio.Semaphore(AT_ONCE)):
+            refused = await self._gate(route.session_id)
+            if refused is None and route not in self._routes.values():
+                # Its process ended meanwhile.
+                refused = Refused("the session is over", "session_over")
+            if refused is not None:
+                await respond_json(send, refused.status, _error(refused.message, refused.code))
+                return
+            await self._forward(route, url, headers, body, streamed, send)
 
     async def _forward(
         self, route: Route, url: str, headers: dict[str, str], body: dict[str, Any], streamed: bool, send: Send
@@ -457,26 +627,31 @@ class ModelForwarder:
             pool=DSH_FORWARD_CONNECT_SECONDS,
         )
         started = False
-        counted = False
+        # It was answered, and not with an error.
+        answered = False
+        counting: asyncio.Future[None] | None = None
         asked_at = time.monotonic()
         first_output_ms: int | None = None
         # Fed only with an answer that is no error, so an error counts as no request.
-        reader = _UsageReader(streamed)
+        reader = _UsageReader(streamed, keep=self._gate is not None)
         # The beginning of what a request was refused with, as far as it may
         # say that the input was too long.
         refusal = bytearray()
 
-        def count() -> None:
-            """Hand on what the request cost, once, if the answer has told it."""
-            nonlocal counted
-            if counted:
-                return
-            usage = reader.finish()
-            if usage is None:
-                return
-            counted = True
+        async def count() -> None:
+            """Hand on what the request cost, once, if the answer has told it. Where it is limited by that, about what it was otherwise."""
+            nonlocal counting
+            if counting is None:
+                counting = asyncio.ensure_future(hand_on(reader.finish(), Took(_ms_since(asked_at), first_output_ms)))
+            # To its end, though whoever asked hangs up meanwhile: it was used all the same.
+            await finish_through_cancellation(counting)
+
+        async def hand_on(usage: dict[str, Any] | None, took: Took) -> None:
             try:
-                self._on_usage(route.session_id, usage, Took(_ms_since(asked_at), first_output_ms))
+                if self._gate is not None and answered and _says_nothing(usage):
+                    usage = await asyncio.to_thread(_estimated_usage, body, reader)
+                if usage is not None:
+                    self._on_usage(route.session_id, usage, took)
             except Exception:  # noqa: BLE001 - counting must not fail the request
                 logger.exception("handing on the usage of a model request failed")
 
@@ -493,6 +668,7 @@ class ModelForwarder:
                     }
                 )
                 started = True
+                answered = answer.status_code < 400
                 async for chunk in answer.aiter_bytes():
                     if not chunk:
                         continue
@@ -506,24 +682,30 @@ class ModelForwarder:
                 # Counted before the last piece is sent: with that piece the
                 # request is over for dsh, the connection is reported as gone,
                 # and whatever this was still doing is given up.
-                count()
+                await count()
                 self._learn_window(route, bytes(refusal))
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
         except asyncio.CancelledError:
             # dsh hung up. It does so as soon as it has what it needs, which
             # may be before the endpoint ends the answer; what the answer had
             # told of its cost by then was spent all the same.
-            count()
+            await count()
             raise
         except httpx.HTTPError as exc:
             # The address is the user's own configuration; the key is not in it.
             logger.warning("a forwarded model request failed: %s", type(exc).__name__)
-            count()
+            await count()
             if not started:
                 await respond_json(send, 502, _error(f"the model endpoint could not be reached: {type(exc).__name__}: {exc}"))
             else:
                 # Cut off in the middle: dsh sees a broken stream and repeats the request.
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+
+def _is_messages(model: ModelConfig) -> bool:
+    from utils.llm_client import _is_anthropic_endpoint
+
+    return _is_anthropic_endpoint(provider_type=model.provider_type, dialect=model.api_protocol)
 
 
 def _stated_window(refusal: bytes) -> tuple[int, str] | None:

@@ -80,10 +80,12 @@ const messages = {
     update: '更新到 {version}', remove: '卸载', removeTitle: '卸载 {name}？',
     removeAbout: '程序会从这台电脑上删掉，要用的时候再装一次。它的账号和说过的话都留着',
     inUse: '有使魔在用它，这时不能卸', removeBusy: '它的程序还开着，没有卸掉。关掉它的窗口再试',
+    signinOr: '在它自己的程序里登录，或者直接用「AI 服务」里的模型，不用登录',
   },
   page: {
     parts: { accounts: '账号', can: '它的脾气', installed: '装在哪' },
     add: '加账号', ownOnly: '它的登录是全机一份，分不开',
+    hostModel: 'AI 服务里的模型', hostAbout: '不用登录，用的是「AI 服务」里配的模型和密钥', hostReady: '可以用',
     ownAccount: '本机原来的登录', noName: '没起名字的账号', byKey: '用密钥', same: '和「{name}」是同一个号', seen: '知道了',
     ownSignin: '在你自己的终端里登录',
     resets: '{when}回来', left: '还剩',
