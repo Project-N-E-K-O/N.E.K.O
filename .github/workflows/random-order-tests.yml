@@ -76,10 +76,11 @@ jobs:
     # 与 unit-tests.yml 同平台：换平台会引入与顺序无关的差异，那样红了没法判断
     # 是顺序依赖还是平台差异。
     runs-on: windows-latest
-    # The full suite on main takes three machines 19-40 minutes each with two
-    # workers (62 runs, 2026-12-21 to 12-25), and the serial tests took one 16
-    # minutes and growing. 70 minutes covers a step that hits its own limit.
-    timeout-minutes: 70
+    # First run (51886943682, 2026-12-26): 31, 40 and 48 minutes, serial 18. The
+    # spread is the runners as much as the files: on main, shards balanced by
+    # run time take 19-40 minutes too.
+    # 95 minutes covers a step that hits its own limit.
+    timeout-minutes: 95
     strategy:
       fail-fast: false
       matrix:
@@ -153,8 +154,8 @@ jobs:
         # it can hang for another 300 s on every replacement worker. With 0 the
         # first crash ends this step (red); tests not yet run are not run.
         # This job has no `--lf` re-run, so nothing else depends on it.
-        # --session-timeout 3000 s = 50 minutes; see the header for the two limits.
-        timeout-minutes: 60
+        # --session-timeout 4500 s = 75 minutes; see the header for the two limits.
+        timeout-minutes: 85
         shell: pwsh
         env:
           SEED: ${{ steps.seed.outputs.value }}
@@ -163,7 +164,7 @@ jobs:
           Write-Host "randomly-seed = $env:SEED"
           uv run python scripts/ci/select_shard_files.py deal --seed $env:SEED --parts 3 --part $env:PART --out "${{ runner.temp }}\part.args"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run pytest "@${{ runner.temp }}\part.args" -q -n 2 --dist loadfile --no-loadscope-reorder --max-worker-restart 0 --session-timeout=3000 --randomly-seed=$env:SEED -m "not integration_serial and not frontend_contract"
+          uv run pytest "@${{ runner.temp }}\part.args" -q -n 2 --dist loadfile --no-loadscope-reorder --max-worker-restart 0 --session-timeout=4500 --randomly-seed=$env:SEED -m "not integration_serial and not frontend_contract"
 
       - name: Run serial-only markers in a random order
         if: matrix.part == 'serial'
