@@ -83,8 +83,10 @@ MANIFEST_NAME = "profiles.json"
 LAUNCHER_RECORD_NAME = "launcher.json"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 UID_RE = re.compile(r"^[0-9a-f]{32}$")
-# ``ps -o lstart=`` with LC_ALL=C, e.g. "Wed Dec 23 10:00:00 2026".  Older
-# manifests stored these in local time; newer ones store UTC.
+# ``ps -o lstart=`` with LC_ALL=C, e.g. "Wed Dec 23 10:00:00 2026".  New
+# macOS tokens are prefixed with ``utc:``; unprefixed ones come from older
+# manifests and have no recorded timezone.
+PS_UTC_TOKEN_PREFIX = "utc:"
 PS_LSTART_RE = re.compile(
     r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+"
     r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+"
@@ -779,14 +781,14 @@ def _health_matches(health: Any, expected_instance_id: Any) -> bool:
 
 # ── Processes ────────────────────────────────────────────────────────────────
 
-def _ps_start_token(pid: int, *, utc: bool = True) -> str | None:
-    """Fallback start token for systems without /proc (macOS and friends).
+def _ps_query(pid: int) -> tuple[str, str | None]:
+    """Return ``(state, lstart)`` from ``ps`` with LC_ALL=C and TZ=UTC.
 
-    ``utc=False`` reproduces the pre-UTC local-time format used by old manifests.
+    ``state`` is ``alive`` (with the raw lstart text), ``dead`` for a zombie,
+    or ``unknown`` when the query itself failed (timeout, permission, missing
+    ps, ...).  The caller must not turn ``unknown`` into "the process exited".
     """
-    env = {**os.environ, "LC_ALL": "C"}
-    if utc:
-        env["TZ"] = "UTC"
+    env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
     try:
         res = subprocess.run(
             ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
@@ -794,20 +796,32 @@ def _ps_start_token(pid: int, *, utc: bool = True) -> str | None:
             env=env,
         )
     except Exception:
-        return None
+        return ("unknown", None)
+    if res.returncode != 0:
+        return ("unknown", None)
     text = res.stdout.strip()
-    if res.returncode != 0 or not text:
-        return None
+    if not text:
+        return ("unknown", None)
     state, _, started = text.partition(" ")
     if state.startswith("Z"):
-        return None
+        return ("dead", None)
     started = started.strip()
-    return started or None
+    if not started:
+        return ("unknown", None)
+    return ("alive", started)
 
 
-def _ps_legacy_start_token(pid: int) -> str | None:
-    """The pre-UTC token: same ``ps`` query in local/old environment time."""
-    return _ps_start_token(pid, utc=False)
+def _ps_start_token(pid: int) -> str | None:
+    """Raw fallback start token for systems without /proc (macOS and friends)."""
+    state, started = _ps_query(pid)
+    return started if state == "alive" else None
+
+
+def _ps_start_state(pid: int) -> tuple[str, str | None]:
+    state, started = _ps_query(pid)
+    if state == "alive" and started:
+        return ("alive", PS_UTC_TOKEN_PREFIX + started)
+    return (state, None)
 
 
 def _looks_like_ps_start_token(value: Any) -> bool:
@@ -816,76 +830,142 @@ def _looks_like_ps_start_token(value: Any) -> bool:
     return bool(PS_LSTART_RE.match(" ".join(value.split())))
 
 
-def _proc_start_token(pid: Any) -> str | None:
-    """A value identifying *this incarnation* of ``pid`` (process creation time).
+def _ps_token_origin(value: Any) -> str | None:
+    """Return ``utc`` for a marked ps token, ``legacy`` for an unmarked one."""
+    if not isinstance(value, str):
+        return None
+    if value.startswith(PS_UTC_TOKEN_PREFIX):
+        body = value[len(PS_UTC_TOKEN_PREFIX):]
+        return "utc" if _looks_like_ps_start_token(body) else None
+    return "legacy" if _looks_like_ps_start_token(value) else None
 
-    ``None`` means the process does not exist (or is a zombie).  An integer
-    pid alone is not an identity: the OS may reuse it after the process exits,
-    so every signal is guarded by a token stored when the process was started.
+
+def _posix_pid_exists(pid: int) -> bool | None:
+    """Probe existence with ``kill(pid, 0)`` (POSIX only).
+
+    True also covers a zombie or an unreadable process; False confirms there
+    is no such process; None means the probe itself was inconclusive.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+    return True
+
+
+def _windows_start_state(pid: int) -> tuple[str, str | None]:
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.GetExitCodeProcess.restype = wintypes.BOOL
+        k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        k32.GetProcessTimes.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            # ERROR_INVALID_PARAMETER (87) means the PID does not exist;
+            # access denied/transient failures are "cannot verify", not dead.
+            return ("dead", None) if ctypes.get_last_error() == 87 else ("unknown", None)
+        try:
+            code = wintypes.DWORD()
+            if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return ("unknown", None)
+            if code.value != 259:
+                return ("dead", None)  # not STILL_ACTIVE
+            creation = wintypes.FILETIME()
+            exit_time = wintypes.FILETIME()
+            kernel = wintypes.FILETIME()
+            user = wintypes.FILETIME()
+            if not k32.GetProcessTimes(
+                handle, ctypes.byref(creation), ctypes.byref(exit_time),
+                ctypes.byref(kernel), ctypes.byref(user),
+            ):
+                return ("unknown", None)
+            return ("alive", f"{creation.dwHighDateTime:08x}{creation.dwLowDateTime:08x}")
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        return ("unknown", None)
+
+
+def _posix_start_state(pid: int) -> tuple[str, str | None]:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    else:
+        try:
+            after = stat.rsplit(")", 1)[1].split()
+        except IndexError:
+            return ("unknown", None)
+        if not after:
+            return ("unknown", None)
+        if after[0] in ("Z", "X", "x"):
+            return ("dead", None)  # zombie / dead
+        if len(after) <= 19 or not after[19]:
+            return ("unknown", None)
+        return ("alive", after[19])  # field 22: starttime, stable for the process lifetime
+
+    # No /proc entry or unreadable /proc: distinguish "gone" from "cannot
+    # query" before falling back to ps (macOS has no /proc at all).
+    exists = _posix_pid_exists(pid)
+    if exists is False:
+        return ("dead", None)
+    state, token = _ps_start_state(pid)
+    if state == "dead":
+        return ("dead", None)  # ps explicitly reports a zombie
+    if state == "alive":
+        return ("alive", token)
+    return ("unknown", None)
+
+
+def _proc_start_state(pid: Any) -> tuple[str, str | None]:
+    """Return ``(state, token)`` for ``pid``: alive, dead, or unknown.
+
+    ``dead`` means the process is confirmed absent/gone/zombie.  ``unknown``
+    means the OS query failed (permission, timeout, ps error, unreadable
+    /proc) and the caller must not treat it as exited.
     """
     try:
         pid_i = int(pid)
     except (TypeError, ValueError):
-        return None
+        return ("dead", None)
     if pid_i <= 0:
-        return None
+        return ("dead", None)
     if sys.platform == "win32":
-        try:
-            import ctypes
-            from ctypes import wintypes
+        return _windows_start_state(pid_i)
+    return _posix_start_state(pid_i)
 
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-            k32.OpenProcess.restype = wintypes.HANDLE
-            k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-            k32.GetExitCodeProcess.restype = wintypes.BOOL
-            k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-            k32.GetProcessTimes.restype = wintypes.BOOL
-            k32.CloseHandle.argtypes = [wintypes.HANDLE]
-            k32.CloseHandle.restype = wintypes.BOOL
-            handle = k32.OpenProcess(0x1000, False, pid_i)  # PROCESS_QUERY_LIMITED_INFORMATION
-            if not handle:
-                return None
-            try:
-                code = wintypes.DWORD()
-                if not k32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:
-                    return None  # not STILL_ACTIVE
-                creation = wintypes.FILETIME()
-                exit_time = wintypes.FILETIME()
-                kernel = wintypes.FILETIME()
-                user = wintypes.FILETIME()
-                if not k32.GetProcessTimes(
-                    handle, ctypes.byref(creation), ctypes.byref(exit_time),
-                    ctypes.byref(kernel), ctypes.byref(user),
-                ):
-                    return None
-                return f"{creation.dwHighDateTime:08x}{creation.dwLowDateTime:08x}"
-            finally:
-                k32.CloseHandle(handle)
-        except Exception:
-            return None
-    try:
-        stat = Path(f"/proc/{pid_i}/stat").read_text(encoding="utf-8", errors="replace")
-        after = stat.rsplit(")", 1)[1].split()
-        if not after or after[0] == "Z":
-            return None
-        return after[19]  # field 22: starttime, stable for the process lifetime
-    except (OSError, IndexError):
-        pass
-    return _ps_start_token(pid_i)
+
+def _proc_start_token(pid: Any) -> str | None:
+    """A value identifying *this incarnation* of ``pid`` (process creation time).
+
+    ``None`` means the process is dead or its identity could not be queried;
+    callers that must distinguish those cases use :func:`_proc_start_state`.
+    """
+    state, token = _proc_start_state(pid)
+    return token if state == "alive" else None
 
 
 def _process_liveness(pid: Any, token: Any) -> str:
     """Classify a recorded process as ``alive``, ``dead`` or ``unknown``.
 
-    A plain mismatch is only *proof of a recycled PID* when both tokens use
-    the same format.  ``ps -o lstart=`` tokens written before the move to
-    ``TZ=UTC`` contain local wall-clock time, so they can differ from the new
-    UTC token while the process is still the same one.  Try the old local
-    query for those; if it does not match either (or the two tokens use
-    different formats), the identity is uncertain and the record must be
-    treated as unknown rather than dead (never signalled or cleared as a
-    stale record).
+    ``unknown`` is used when the process existence query itself failed, and
+    when a token's origin is ambiguous.  New macOS ``ps`` tokens are marked
+    ``utc:``.  Unmarked lstart tokens may be old local-time tokens or
+    unmarked UTC tokens from an earlier revision, so a match against either
+    query cannot prove identity; they never authorize a signal.  A mismatch
+    between two same-format non-ps tokens is still proof of a recycled PID.
     """
     if pid in (None, "", 0):
         return "dead"
@@ -895,27 +975,31 @@ def _process_liveness(pid: Any, token: Any) -> str:
         return "dead"
     if pid_i <= 0:
         return "dead"
-    current = _proc_start_token(pid_i)
-    if current is None:
+    state, current = _proc_start_state(pid_i)
+    if state == "dead":
         return "dead"
+    if state == "unknown":
+        return "unknown"
     if token in (None, ""):
         return "unknown"
     current_text = str(current)
     stored_text = str(token)
+    stored_origin = _ps_token_origin(stored_text)
+    current_origin = _ps_token_origin(current_text)
     if current_text == stored_text:
-        return "alive"
-    stored_is_ps = _looks_like_ps_start_token(stored_text)
-    current_is_ps = _looks_like_ps_start_token(current_text)
-    if stored_is_ps != current_is_ps:
+        # Unmarked ps tokens have no reliable timezone origin.
+        return "unknown" if stored_origin == "legacy" else "alive"
+    if stored_origin is None and current_origin is None:
+        return "dead"
+    if stored_origin != current_origin:
         return "unknown"
-    if stored_is_ps:
-        if " ".join(stored_text.split()) == " ".join(current_text.split()):
+    if stored_origin == "utc":
+        stored_body = stored_text[len(PS_UTC_TOKEN_PREFIX):]
+        current_body = current_text[len(PS_UTC_TOKEN_PREFIX):]
+        if " ".join(stored_body.split()) == " ".join(current_body.split()):
             return "alive"
-        legacy = _ps_legacy_start_token(pid_i)
-        if legacy is not None and " ".join(str(legacy).split()) == " ".join(stored_text.split()):
-            return "alive"
-        return "unknown"
-    return "dead"
+        return "dead"
+    return "unknown"
 
 
 def _alive(pid: Any, token: Any = None) -> bool:
@@ -936,10 +1020,10 @@ def _live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
 def _unverified_live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
     """Recorded live processes whose identity cannot be verified.
 
-    This covers a missing start token as well as a legacy macOS ``ps`` token
-    whose local-time value no longer matches the current (UTC) query.  Such a
-    PID is never signalled, but it also must not be treated as dead:
-    destructive commands refuse while one is still alive.
+    This covers a missing start token, an unmarked legacy macOS ``ps`` token
+    with no reliable timezone origin, and any process-existence query that
+    failed.  Such a PID is never signalled, but it also must not be treated as
+    dead: destructive commands refuse while one is still alive.
     """
     unverified: list[tuple[str, int]] = []
     for label, kp, kt in (("owner", "owner_pid", "owner_token"),
@@ -983,9 +1067,10 @@ def _launch_reservation_info(profile: dict[str, Any]) -> tuple[str, int] | None:
 
 def _unverified_message(name: str, unverified: list[tuple[str, int]]) -> str:
     detail = ", ".join(f"{label} pid {pid}" for label, pid in unverified)
-    return (f"{name or '?'}: recorded process(es) have no start token or an unverifiable "
-            f"legacy token and are still alive ({detail}); refusing destructive action. "
-            "Verify those processes have exited, then remove their pid fields from the manifest.")
+    return (f"{name or '?'}: recorded process(es) have no start token, an unverifiable "
+            f"legacy token, or an unreadable identity query and may still be alive ({detail}); "
+            "refusing destructive action. Verify those processes have exited, then remove "
+            "their pid fields from the manifest.")
 
 
 def _clear_profile_process_fields(
@@ -1130,6 +1215,11 @@ def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 1
                 return False
             if entry.get("build_id") != profile.get("build_id"):
                 return False
+            # The owner may register a successor PID before committing the
+            # actual ports.  Never send this snapshot's shutdown request to a
+            # stale port: abort and let the caller re-read the manifest.
+            if entry.get("ports") != profile.get("ports"):
+                return False
             for kp, kt in (("owner_pid", "owner_token"),
                            ("pid", "pid_token"),
                            ("shell_pid", "shell_token"),
@@ -1160,7 +1250,7 @@ def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 1
         if not pid:
             continue
         if not tok:
-            if _proc_start_token(pid) is not None:
+            if _process_liveness(pid, None) != "dead":
                 print(f"warning: {label} pid {pid} has no recorded start token; not signalling it",
                       file=sys.stderr)
             continue
@@ -1335,7 +1425,7 @@ def wait_for_launch_ready(
     """Wait until *our* launcher record is ready and /health confirms its id."""
     deadline = time.monotonic() + float(timeout)
     while time.monotonic() < deadline:
-        if watch_pid is not None and _proc_start_token(watch_pid) is None:
+        if watch_pid is not None and _process_liveness(watch_pid, None) == "dead":
             return None
         record = read_launcher_record(profile)
         if (
@@ -1982,11 +2072,8 @@ def _owner_register_fallback(
         if owner_pid:
             if entry.get("owner_token") and _alive(owner_pid, entry.get("owner_token")):
                 return True
-            try:
-                if _proc_start_token(int(owner_pid)) is not None:
-                    return True
-            except (TypeError, ValueError):
-                pass
+            if _process_liveness(owner_pid, None) != "dead":
+                return True
         entry.update(fields)
         return True
 

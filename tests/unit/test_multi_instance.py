@@ -190,33 +190,25 @@ def test_process_identity_rejects_recycled_pid():
     assert not mi._alive(99999999, token)
 
 
-def test_legacy_local_ps_token_matches_before_utc_cutover(monkeypatch):
-    utc_token = "Wed Dec 23 02:00:00 2026"
-    legacy_token = "Wed Dec 23 10:00:00 2026"
-    monkeypatch.setattr(mi, "_proc_start_token", lambda pid: utc_token)
-    monkeypatch.setattr(mi, "_ps_legacy_start_token", lambda pid: legacy_token)
-    assert mi._process_liveness(424242, legacy_token) == "alive"
-    assert mi._alive(424242, legacy_token)
-    profile = {
-        "pid": 424242, "pid_token": legacy_token,
-        "owner_pid": None, "owner_token": None,
-        "shell_pid": None, "shell_token": None,
-    }
-    assert mi._live_roles(profile) == [("backend", 424242)]
-    assert mi._unverified_live_roles(profile) == []
+def test_marked_utc_ps_token_matches_and_other_utc_mismatch_is_dead(monkeypatch):
+    current = "utc:Wed Dec 23 02:00:00 2026"
+    monkeypatch.setattr(mi, "_proc_start_state", lambda pid: ("alive", current))
+    assert mi._process_liveness(424242, current) == "alive"
+    assert mi._alive(424242, current)
+    # Same marked-UTC format with a different start time is a recycled PID.
+    assert mi._process_liveness(424242, "utc:Wed Dec 23 03:00:00 2026") == "dead"
+    # A non-ps token against a ps process is a format mismatch, not proof.
+    assert mi._process_liveness(424242, "0" * 16) == "unknown"
 
 
-def test_ambiguous_legacy_ps_token_is_unknown_not_dead(monkeypatch):
-    current_utc = "Wed Dec 23 02:00:00 2026"
+def test_unmarked_ps_token_is_ambiguous_and_query_failure_is_unknown(monkeypatch):
+    current = "utc:Wed Dec 23 02:00:00 2026"
     legacy_token = "Wed Dec 23 10:00:00 2026"
-    monkeypatch.setattr(mi, "_proc_start_token", lambda pid: current_utc)
-    # The old local-time query no longer agrees (timezone changed, or the PID
-    # was reused), so we cannot prove the recorded process is gone.
-    monkeypatch.setattr(mi, "_ps_legacy_start_token", lambda pid: "Wed Dec 23 11:00:00 2026")
+    monkeypatch.setattr(mi, "_proc_start_state", lambda pid: ("alive", current))
+    # Unmarked lstart tokens may be old local time or unmarked UTC tokens.
+    # Neither can authorize a signal, even if a local query happens to match.
     assert mi._process_liveness(424242, legacy_token) == "unknown"
     assert not mi._alive(424242, legacy_token)
-    # A format mismatch is also not proof of a recycled PID.
-    assert mi._process_liveness(424242, "0" * 16) == "unknown"
     profile = {
         "pid": 424242, "pid_token": legacy_token,
         "owner_pid": None, "owner_token": None,
@@ -233,22 +225,50 @@ def test_ambiguous_legacy_ps_token_is_unknown_not_dead(monkeypatch):
         "shutdown_token": "tok", "owner_pid": None, "owner_token": None,
         "pid": 424242, "pid_token": legacy_token, "ports": {},
     }) is False
-    monkeypatch.setattr(mi, "_proc_start_token", lambda pid: "0" * 16)
-    assert mi._process_liveness(424242, "1" * 16) == "dead"
+
+    # A failed existence/token query is not a confirmed exit.
+    monkeypatch.setattr(mi, "_proc_start_state", lambda pid: ("unknown", None))
+    assert mi._process_liveness(424242, current) == "unknown"
+    assert not mi._alive(424242, current)
+    assert mi._unverified_live_roles(profile) == [("backend", 424242)]
+    marked_profile = dict(profile, pid_token=current)
+    assert mi._unverified_live_roles(marked_profile) == [("backend", 424242)]
+    assert mi._graceful_backend_shutdown({
+        "shutdown_token": "tok", "owner_pid": None, "owner_token": None,
+        "pid": 424242, "pid_token": current, "ports": {},
+    }) is False
+
+    monkeypatch.setattr(mi, "_proc_start_state", lambda pid: ("dead", None))
+    assert mi._process_liveness(424242, current) == "dead"
 
 
-def test_ps_legacy_start_token_keeps_old_local_environment(monkeypatch):
+def test_ps_start_state_marks_utc_and_failures_are_unknown(monkeypatch):
     calls = []
-    monkeypatch.delenv("TZ", raising=False)
 
     def fake_run(cmd, **kwargs):
         calls.append((cmd, kwargs))
-        return SimpleNamespace(returncode=0, stdout="Ss   Wed Dec 23 10:00:00 2026\n")
+        return SimpleNamespace(returncode=0, stdout="Ss   Wed Dec 23 02:00:00 2026\n")
 
     monkeypatch.setattr(mi.subprocess, "run", fake_run)
-    assert mi._ps_legacy_start_token(424242) == "Wed Dec 23 10:00:00 2026"
+    assert mi._ps_start_state(424242) == (
+        "alive", "utc:Wed Dec 23 02:00:00 2026")
     assert calls[0][1]["env"]["LC_ALL"] == "C"
-    assert "TZ" not in calls[0][1]["env"]
+    assert calls[0][1]["env"]["TZ"] == "UTC"
+    assert mi._ps_start_token(424242) == "Wed Dec 23 02:00:00 2026"
+    assert mi._ps_token_origin("utc:Wed Dec 23 02:00:00 2026") == "utc"
+    assert mi._ps_token_origin("Wed Dec 23 02:00:00 2026") == "legacy"
+
+    monkeypatch.setattr(
+        mi.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="Z   Wed Dec 23 02:00:00 2026\n"),
+    )
+    assert mi._ps_start_state(424242) == ("dead", None)
+
+    def fail(*args, **kwargs):
+        raise subprocess.TimeoutExpired("ps", 5)
+
+    monkeypatch.setattr(mi.subprocess, "run", fail)
+    assert mi._ps_start_state(424242) == ("unknown", None)
 
 
 def test_manifest_save_retries_transient_replace_denial(tmp_path, monkeypatch):
@@ -725,6 +745,26 @@ def test_wait_for_launch_ready_requires_record_and_health_identity(tmp_path, mon
         lambda port, timeout=2.0: {"service": "main", "instance_id": "someone-else"},
     )
     assert mi.wait_for_launch_ready(profile, "abc", 0.3) is None
+
+
+def test_wait_for_launch_ready_ignores_unknown_owner_query(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    profile = {"runtime_dir": str(runtime), "ports": mi.ports_for_base(49611)}
+    (runtime / "launcher.json").write_text(json.dumps({
+        "state": "ready", "instance_id": "abc",
+        "ports": {"MAIN_SERVER_PORT": 51001, "MEMORY_SERVER_PORT": 51002, "TOOL_SERVER_PORT": 51005},
+        "internal_ports": {"USER_PLUGIN_SERVER_PORT": 51006},
+    }), encoding="utf-8")
+    monkeypatch.setattr(mi, "_proc_start_state", lambda pid: ("unknown", None))
+    monkeypatch.setattr(
+        mi, "fetch_health",
+        lambda port, timeout=2.0: {"service": "main", "instance_id": "abc"}
+        if port == 51001 else None,
+    )
+    result = mi.wait_for_launch_ready(profile, "abc", 2.0, watch_pid=424242)
+    assert result is not None
+    assert result[1]["MAIN_SERVER_PORT"] == 51001
 
 
 def test_stop_unknown_profile_returns_nonzero(tmp_path, capsys):
@@ -1227,43 +1267,43 @@ def test_legacy_pid_without_token_blocks_destructive_commands(tmp_path, capsys):
         _kill_quietly(sleeper)
 
 
-def test_unverifiable_legacy_token_blocks_lifecycle_commands(
-    tmp_path, monkeypatch, capsys,
+@pytest.mark.parametrize(
+    ("pid_token", "proc_state"),
+    [
+        ("Wed Dec 23 10:00:00 2026", ("alive", "utc:Wed Dec 23 02:00:00 2026")),
+        ("utc:Wed Dec 23 02:00:00 2026", ("unknown", None)),
+    ],
+)
+def test_unverifiable_identity_blocks_lifecycle_commands(
+    tmp_path, monkeypatch, capsys, pid_token, proc_state,
 ):
     source = _make_source(tmp_path / "source-data")
     root = tmp_path / "instances"
     _init_beta(root, source)
     sleeper = _spawn_sleeper()
-    legacy_token = "Wed Dec 23 10:00:00 2026"
     try:
         mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
-            {"pid": sleeper.pid, "pid_token": legacy_token}))
-        # Simulate a macOS manifest from before the TZ=UTC change on a machine
-        # whose timezone has since changed: the current UTC token and the old
-        # local-time query both disagree with the stored legacy token.
-        monkeypatch.setattr(
-            mi, "_proc_start_token", lambda pid: "Wed Dec 23 02:00:00 2026")
-        monkeypatch.setattr(
-            mi, "_ps_legacy_start_token", lambda pid: "Wed Dec 23 11:00:00 2026")
+            {"pid": sleeper.pid, "pid_token": pid_token}))
+        monkeypatch.setattr(mi, "_proc_start_state", lambda pid: proc_state)
         assert mi.main(["--root", str(root), "stop", "beta"]) != 0
-        assert "unverifiable legacy token" in capsys.readouterr().err
+        assert "no start token" in capsys.readouterr().err
         saved = _read_json(root / "profiles.json")["profiles"]["beta"]
-        assert saved["pid"] == sleeper.pid and saved["pid_token"] == legacy_token
+        assert saved["pid"] == sleeper.pid and saved["pid_token"] == pid_token
         assert sleeper.poll() is None
 
         with pytest.raises(SystemExit) as exc:
             mi.main(["--root", str(root), "remove", "beta", "--force"])
-        assert "unverifiable legacy token" in str(exc.value)
+        assert "no start token" in str(exc.value)
         assert (root / "beta").exists()
         with pytest.raises(SystemExit) as exc:
             mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
                      "--from-data", str(source), "--port-base", "49611", "--force"])
-        assert "unverifiable legacy token" in str(exc.value)
+        assert "no start token" in str(exc.value)
         assert (root / "beta" / "data" / "config" / "characters.json").is_file()
         assert mi.main([
             "--root", str(root), "launch", "beta", "--force", "--no-browser",
         ]) != 0
-        assert "unverifiable legacy token" in capsys.readouterr().err
+        assert "no start token" in capsys.readouterr().err
         assert sleeper.poll() is None
     finally:
         _kill_quietly(sleeper)
@@ -1303,6 +1343,28 @@ def test_shutdown_keeps_newer_registration(tmp_path, monkeypatch):
     finally:
         _kill_quietly(old)
         _kill_quietly(new)
+
+
+def test_shutdown_aborts_when_ports_change_after_snapshot(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    sleeper = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(sleeper.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
+            {"pid": sleeper.pid, "pid_token": token}))
+        snapshot = _read_json(root / "profiles.json")["profiles"]["beta"]
+        new_ports = mi.ports_for_base(49711)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
+            {"ports": new_ports}))
+        assert mi._shutdown_profile(dict(snapshot), root) is False
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["ports"] == new_ports
+        assert saved["pid"] == sleeper.pid and saved.get("stopping") is False
+        assert sleeper.poll() is None
+    finally:
+        _kill_quietly(sleeper)
 
 
 def test_shutdown_rechecks_shell_registered_after_snapshot(tmp_path, monkeypatch):

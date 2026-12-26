@@ -113,6 +113,23 @@ SERVER_SECRET_FILENAME = "server_secret.hex"
 ACCOUNTS_FILENAME = "visit_accounts.json"
 SEEN_VISITS_FILENAME = "visit_seen_rooms.json"
 DATA_DIR_LOCK_FILENAME = ".visit_server.lock"
+LIVEKIT_ROOM_PREFIX = "neko-visit-"
+
+
+def _livekit_room_namespace(data_dir: Path) -> str:
+    """A stable per-data-dir namespace for LiveKit room names.
+
+    Two local Visit Servers that share one LiveKit instance (the guide runs
+    parallel data dirs against ``--dev``) must not issue credentials for each
+    other's media rooms.  Room names embed this namespace so a visit id that
+    is unregistered in one server can only name that server's room.
+    """
+    resolved = str(Path(data_dir).resolve())
+    return hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:24]
+
+
+def _livekit_room_name(data_dir: Path, visit_id: str) -> str:
+    return f"{LIVEKIT_ROOM_PREFIX}{_livekit_room_namespace(data_dir)}-{visit_id}"
 
 # Two fixed local accounts; the tokens are bearer tokens for this dev server
 # only.  Their UUIDs are what /api/users/me returns as user.id.
@@ -492,6 +509,7 @@ class VisitState:
         self.config = config
         self.clock = config.clock
         self.data_dir = Path(config.data_dir)
+        self.livekit_namespace = _livekit_room_namespace(self.data_dir)
         _ensure_private_dir(self.data_dir)
         self._data_dir_lock: _DataDirLock | None = _acquire_data_dir_lock(self.data_dir)
         try:
@@ -566,6 +584,9 @@ class VisitState:
         self.seen_visit_ids = updated
 
     # -- LiveKit grant ----------------------------------------------------
+    def livekit_room_name(self, visit_id: str) -> str:
+        return f"{LIVEKIT_ROOM_PREFIX}{self.livekit_namespace}-{visit_id}"
+
     def livekit_token(self, *, vid: str, room: str, name: str, now: float, role: str) -> str:
         return make_livekit_token(
             api_key=self.config.livekit_api_key,
@@ -732,14 +753,19 @@ def _livekit_joined_guests(
     if not targets:
         return GuestProbeResult()
     expected = {visit_id: guest_vid for visit_id, guest_vid in targets}
-    counts = _livekit_room_counts(config, list(expected))
+    room_names = {
+        visit_id: _livekit_room_name(config.data_dir, visit_id)
+        for visit_id in expected
+    }
+    counts = _livekit_room_counts(config, list(room_names.values()))
     joined: set[str] = set()
     unknown: set[str] = set()
     for visit_id, guest_vid in expected.items():
-        if counts.get(visit_id, 0) <= 0:
+        room_name = room_names[visit_id]
+        if counts.get(room_name, 0) <= 0:
             continue
         try:
-            participants = _livekit_participants(config, visit_id)
+            participants = _livekit_participants(config, room_name)
         except (OSError, RuntimeError, ValueError):
             unknown.add(visit_id)
             continue
@@ -864,7 +890,10 @@ def _credentials_payload(
         "vendor": {
             "livekit": {
                 "url": state.config.livekit_url,
-                "token": state.livekit_token(vid=vid, room=room.visit_id, name=display_name, now=now, role=role),
+                "token": state.livekit_token(
+                    vid=vid, room=state.livekit_room_name(room.visit_id),
+                    name=display_name, now=now, role=role,
+                ),
                 "ttl_s": VENDOR_TTL_S,
             },
         },
@@ -1135,6 +1164,10 @@ def create_app(config: ServerConfig) -> FastAPI:
             if _room_end_reason(room, now) is not None:
                 continue
             candidates.append(room)
+        guest_before = {
+            room.visit_id: (room.guest_uid, room.guest_vid, room.guest_issued_at)
+            for room in candidates
+        }
         probe_targets = {
             room.visit_id for room in candidates
             if room.guest_uid is not None and room.guest_vid and not room.guest_joined_ever
@@ -1145,6 +1178,18 @@ def create_app(config: ServerConfig) -> FastAPI:
             print(f"local_visit_server: cannot check room occupancy: {exc}", file=sys.stderr)
             unknown = set(probe_targets)
         now = clock()
+        # A room with no guest when the probe started was not in its targets.
+        # If guest credentials were issued while the probe awaited LiveKit,
+        # that guest may already be in the media room; do not cancel it from
+        # this stale snapshot.  Return cleanup_incomplete so the caller retries
+        # with a fresh candidate set (the retry probes the now-bound room).
+        issued_during_probe = {
+            room.visit_id for room in candidates
+            if (room.guest_uid, room.guest_vid, room.guest_issued_at)
+            != guest_before[room.visit_id]
+            and _room_end_reason(room, now) is None
+            and not room.guest_joined_ever
+        }
         unknown = {
             visit_id for visit_id in unknown
             if (active := state.rooms.get(visit_id)) is not None
@@ -1155,11 +1200,13 @@ def create_app(config: ServerConfig) -> FastAPI:
             if _room_end_reason(room, now) is None
             and not room.guest_joined_ever
             and room.visit_id not in unknown
+            and room.visit_id not in issued_during_probe
         ]
-        # ``cancelled`` is contracted as 0..100.  When more remain, cancel one
-        # batch and return an error so the caller retries instead of admitting a
-        # new room while unused invitations can still be redeemed.
-        incomplete = len(cancellable) > MAX_BATCH_CANCEL
+        # ``cancelled`` is contracted as 0..100.  When more remain (including
+        # rooms whose guest was issued during the probe), cancel one batch and
+        # return an error so the caller retries instead of admitting a new room
+        # while unused invitations can still be redeemed.
+        incomplete = len(cancellable) > MAX_BATCH_CANCEL or bool(issued_during_probe)
         to_cancel = cancellable[:MAX_BATCH_CANCEL]
         for room in to_cancel:
             _end_room(state, room, now, "cancelled_pending")

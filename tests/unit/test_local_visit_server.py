@@ -513,6 +513,38 @@ def test_pending_cancel_skips_room_ended_during_probe(server, monkeypatch):
     assert state.rooms[VISIT_ID].ended_at is not None
 
 
+def test_pending_cancel_rechecks_guest_issued_during_probe(server, monkeypatch):
+    client, state = server
+    assert _host(client, visit_id=VISIT_ID, client_id="client-a").status_code == 200
+    pending = _host(client, visit_id=VISIT_ID_B, client_id="client-a").json()
+    pending_code = pending["invite_code"]
+
+    async def issue_guest_during_probe(_state, _rooms):
+        # This room had no guest when the candidate snapshot/probe targets
+        # were taken, so the LiveKit probe did not include it.  A concurrent
+        # credentials request binds its guest while the probe is awaiting.
+        room = state.rooms[VISIT_ID_B]
+        uid = state.visit_uid_for(GUEST_ID)
+        room.guest_uid = uid
+        room.guest_account = GUEST_ID
+        room.guest_vid = lvs._vid("guest", uid, room.visit_id)
+        room.guest_display_name = "Mint"
+        room.guest_client_id = "client-a"
+        room.guest_issued_at = state.clock()
+        return set()
+
+    monkeypatch.setattr(lvs, "_refresh_join_evidence", issue_guest_during_probe)
+    resp = client.post(
+        "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
+    )
+    assert resp.status_code == 503
+    assert resp.json() == {"code": "cleanup_incomplete", "cancelled": 1}
+    assert state.rooms[VISIT_ID].ended_at is not None
+    assert state.rooms[VISIT_ID_B].ended_at is None
+    # The freshly bound guest's credentials remain renewable.
+    assert _guest(client, pending_code, visit_id=VISIT_ID_B).status_code == 200
+
+
 def test_cancel_returns_503_when_livekit_probe_fails(server):
     client, state = server
     payload = _host(client, visit_id=VISIT_ID, client_id="client-a").json()
@@ -558,21 +590,23 @@ def test_pending_cancel_probes_per_room_and_keeps_unknown(server):
 
 def test_livekit_probe_marks_only_failed_room_unknown(tmp_path, monkeypatch):
     config = lvs.ServerConfig(data_dir=tmp_path / "data", livekit_url="ws://127.0.0.1:7880")
+    room_a = lvs._livekit_room_name(config.data_dir, VISIT_ID)
+    room_b = lvs._livekit_room_name(config.data_dir, VISIT_ID_B)
     monkeypatch.setattr(
-        lvs, "_livekit_room_counts", lambda _config, _names: {"room-a": 2, "room-b": 1},
+        lvs, "_livekit_room_counts", lambda _config, _names: {room_a: 2, room_b: 1},
     )
 
     def participants(_config, room):
-        if room == "room-b":
+        if room == room_b:
             raise RuntimeError("room-b participant query failed")
         return [{"identity": "guest-a"}]
 
     monkeypatch.setattr(lvs, "_livekit_participants", participants)
     result = lvs._livekit_joined_guests(
-        config, [("room-a", "guest-a"), ("room-b", "guest-b")],
+        config, [(VISIT_ID, "guest-a"), (VISIT_ID_B, "guest-b")],
     )
-    assert set(result) == {"room-a"}
-    assert result.unknown == {"room-b"}
+    assert set(result) == {VISIT_ID}
+    assert result.unknown == {VISIT_ID_B}
 
 
 def test_pending_cancel_requires_exact_nonempty_client_scope(server):
@@ -662,7 +696,7 @@ def test_livekit_jwt_is_hs256_with_room_grants(server):
         assert now < claims["exp"] <= now + 601
         for key in ("video", "grants"):
             grants = claims[key]
-            assert grants["room"] == VISIT_ID
+            assert grants["room"] == state.livekit_room_name(VISIT_ID)
             assert grants["roomJoin"] is True
             expected_sources = ["camera"] if creds.role == "guest" else []
             assert grants["canPublish"] is bool(expected_sources)
@@ -680,6 +714,31 @@ def test_livekit_jwt_uses_configured_key_and_secret(tmp_path):
         payload = _host(client).json()
     header, claims = _decode_and_verify_jwt(payload["vendor"]["livekit"]["token"], "my-secret")
     assert header["alg"] == "HS256" and claims["iss"] == "my-key"
+
+
+def test_parallel_data_dirs_namespace_livekit_rooms(tmp_path):
+    first_app = lvs.create_app(lvs.ServerConfig(
+        data_dir=tmp_path / "first-data", users=USERS,
+    ))
+    second_app = lvs.create_app(lvs.ServerConfig(
+        data_dir=tmp_path / "second-data", users=USERS,
+    ))
+    with TestClient(first_app) as first, TestClient(second_app) as second:
+        first_payload = _host(first, visit_id=VISIT_ID, client_id="client-a").json()
+        second_payload = _host(second, visit_id=VISIT_ID, client_id="client-a").json()
+    _, first_claims = _decode_and_verify_jwt(
+        first_payload["vendor"]["livekit"]["token"], "secret",
+    )
+    _, second_claims = _decode_and_verify_jwt(
+        second_payload["vendor"]["livekit"]["token"], "secret",
+    )
+    first_room = first_app.state.visit.livekit_room_name(VISIT_ID)
+    second_room = second_app.state.visit.livekit_room_name(VISIT_ID)
+    assert first_room != second_room
+    assert first_room.endswith("-" + VISIT_ID)
+    assert second_room.endswith("-" + VISIT_ID)
+    assert first_claims["video"]["room"] == first_room
+    assert second_claims["video"]["room"] == second_room
 
 
 # ── invite expiry / room deadlines (injected clock) ─────────────────────────
@@ -1065,6 +1124,12 @@ def test_announce_does_not_print_bearer_tokens(tmp_path, capsys):
 
 def test_livekit_guest_probe_checks_participant_identity(tmp_path, monkeypatch):
     calls = []
+    config = lvs.ServerConfig(
+        data_dir=tmp_path / "data", users=USERS, livekit_url="ws://127.0.0.1:7880",
+    )
+    room_a = lvs._livekit_room_name(config.data_dir, VISIT_ID)
+    room_b = lvs._livekit_room_name(config.data_dir, VISIT_ID_B)
+    room_c = lvs._livekit_room_name(config.data_dir, VISIT_ID_C)
 
     class Response:
         def __init__(self, payload):
@@ -1090,36 +1155,33 @@ def test_livekit_guest_probe_checks_participant_identity(tmp_path, monkeypatch):
                 })
                 if request.full_url.endswith("/ListRooms"):
                     return Response({"rooms": [
-                        {"name": "room-a", "num_participants": 2},
-                        {"name": "room-b", "num_participants": 1},
+                        {"name": room_a, "num_participants": 2},
+                        {"name": room_b, "num_participants": 1},
                     ]})
                 if request.full_url.endswith("/ListParticipants"):
                     body = calls[-1]["body"]
                     participants = (
                         [{"identity": "host-a"}, {"identity": "guest-a"}]
-                        if body["room"] == "room-a" else [{"identity": "host-b"}]
+                        if body["room"] == room_a else [{"identity": "host-b"}]
                     )
                     return Response({"participants": participants})
                 raise AssertionError(request.full_url)
         return Opener()
 
     monkeypatch.setattr(lvs, "_LOCAL_OPENER", make_opener())
-    config = lvs.ServerConfig(
-        data_dir=tmp_path / "data", users=USERS, livekit_url="ws://127.0.0.1:7880",
-    )
     joined = lvs._livekit_joined_guests(
         config,
-        [("room-a", "guest-a"), ("room-b", "guest-b"), ("room-c", "guest-c")],
+        [(VISIT_ID, "guest-a"), (VISIT_ID_B, "guest-b"), (VISIT_ID_C, "guest-c")],
     )
-    assert joined == {"room-a"}
+    assert joined == {VISIT_ID}
     assert calls[0]["url"] == "http://127.0.0.1:7880/twirp/livekit.RoomService/ListRooms"
-    assert calls[0]["body"] == {"names": ["room-a", "room-b", "room-c"]}
+    assert calls[0]["body"] == {"names": [room_a, room_b, room_c]}
     _, list_rooms_claims = _decode_and_verify_jwt(
         calls[0]["headers"]["authorization"].split(" ", 1)[1], "secret",
     )
     assert list_rooms_claims["video"] == {"roomList": True}
     participant_calls = [call for call in calls if call["url"].endswith("/ListParticipants")]
-    assert {call["body"]["room"] for call in participant_calls} == {"room-a", "room-b"}
+    assert {call["body"]["room"] for call in participant_calls} == {room_a, room_b}
     for call in participant_calls:
         _, claims = _decode_and_verify_jwt(
             call["headers"]["authorization"].split(" ", 1)[1], "secret",
