@@ -1000,18 +1000,25 @@ EXTRA_BODY_SILICON_MEMORY_THINKING = {"enable_thinking": True, "thinking_budget"
 # accepts the field without error (observed 2026-11-22).
 # Documentation: https://platform.kimi.com/docs/guide/use-reasoning-effort
 EXTRA_BODY_KIMI_MEMORY_THINKING = {"reasoning_effort": "low"}
+# GLM Coding Plan: its models (GLM-5.4 / 5.3 / 5.3-Flash) always think, at max unless told
+# otherwise; plan requests take low as low (docs read 2026-12-27, not tested with a real key).
+# https://docs.bigmodel.cn/cn/guide/capabilities/thinking.md
+EXTRA_BODY_GLM_PLAN_MEMORY_THINKING = {"reasoning_effort": "low"}
 
 
 def memory_thinking_extra_body(dialect: str | None, output_cap: int) -> dict | None:
     """extra_body for a memory call that deliberately keeps thinking on.
 
-    Resolved per request dialect (see ``CacheProviderConfig.memory_thinking_extra_body``).
+    Resolved per request dialect (see ``DIALECT_MEMORY_THINKING_EXTRA_BODY``, then
+    ``CacheProviderConfig.memory_thinking_extra_body``).
     ``None`` means "send no extra_body" (the model's native thinking), which is
     what those call sites did before. A ``thinking_budget`` is clamped to half
     of ``output_cap`` so the answer keeps room when the request falls back to
     a smaller cap on endpoints where the cap bounds thinking + answer."""
-    provider = resolve_cache_provider(dialect)
-    body = provider.memory_thinking_extra_body if provider is not None else None
+    body = DIALECT_MEMORY_THINKING_EXTRA_BODY.get(normalize_api_dialect(dialect))
+    if body is None:
+        provider = resolve_cache_provider(dialect)
+        body = provider.memory_thinking_extra_body if provider is not None else None
     if not body:
         return None
     body = copy.deepcopy(body)
@@ -1482,6 +1489,13 @@ DIALECT_CACHE_PROVIDER: dict[str, str] = {
 # body-level cache_control: the custom ``dashscope`` protocol may front a relay
 # (relays never got the body flag before, and an unknown gateway may reject it).
 DIALECTS_WITHOUT_BODY_CACHE: frozenset[str] = frozenset({API_PROTOCOL_DASHSCOPE})
+
+# Dialects whose memory-thinking body differs from their row's. The GLM Coding Plan shares the
+# ``glm`` row, which also serves pay-as-you-go models below GLM-5.2 (memory default
+# glm-4.7-flash) that have no documented reasoning_effort.
+DIALECT_MEMORY_THINKING_EXTRA_BODY: dict[str, dict] = {
+    "glm_coding_plan": EXTRA_BODY_GLM_PLAN_MEMORY_THINKING,
+}
 
 
 def resolve_cache_provider(dialect: str | None) -> CacheProviderConfig | None:
