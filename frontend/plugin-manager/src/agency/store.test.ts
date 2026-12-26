@@ -1164,14 +1164,18 @@ describe('what the user said', () => {
       await store.say('a', '再称一下', 'tell')
       await settle()
       store.takeBack(store.sent[0]!.id)
+      store.drafts.a = ''
       await store.say('a', '再称一下', 'tell')
       expect(tellCommission).toHaveBeenCalledTimes(1)
-      expect(store.sent.map((each) => [each.text, each.state])).toEqual([['再称一下', 'failed']])
+      // It is where it can be sent from, and why it was not is said.
+      expect([store.drafts.a, store.unsureOf('a')]).toEqual(['再称一下', offline])
+      store.hush('a')
+      expect(store.unsureOf('a')).toBeNull()
       await vi.advanceTimersByTimeAsync(3000)
       await settle()
       // It never came: now it goes.
+      expect([store.sent, store.drafts.a]).toEqual([[], '再称一下'])
       store.drafts.a = ''
-      store.takeBack(store.sent[0]!.id)
       await store.say('a', '再称一下', 'tell')
       expect(tellCommission).toHaveBeenCalledTimes(2)
     })
@@ -1201,6 +1205,72 @@ describe('what the user said', () => {
       await settle()
       expect(settleRequest).toHaveBeenCalledTimes(1)
       expect(store.sent.map((each) => [each.text, each.state])).toEqual([['甲', 'there'], ['乙', 'failed']])
+    })
+    describe('several of them put back, and sent as they stand', () => {
+      const answers = (first: string, second: string) => vi.mocked(settleRequest).mockReset().mockImplementation(async (request) => {
+        const state = request === firstOf ? first : second
+        if (state === 'offline') throw offline
+        return { state } as never
+      })
+      let firstOf = ''
+      beforeEach(async () => {
+        vi.mocked(settleRequest).mockReset().mockRejectedValue(offline)
+        vi.mocked(tellCommission).mockReset().mockRejectedValueOnce(offline).mockRejectedValueOnce(offline).mockResolvedValue({ success: true })
+        await store.say('a', '甲', 'tell')
+        firstOf = request()
+        await store.say('a', '乙', 'tell')
+        await settle()
+        for (const each of [...store.sent]) store.takeBack(each.id)
+        vi.mocked(tellCommission).mockClear()
+        store.drafts.a = ''
+      })
+      it.each([
+        ['taken', 'taken', '甲\n乙', []], ['taken', 'not_taken', '甲\n乙', ['乙']], ['not_taken', 'taken', '甲\n乙', ['甲']], ['not_taken', 'not_taken', '甲\n乙', ['甲\n乙']],
+        ['taken', 'taken', '甲\n乙\n丙', ['丙']], ['taken', 'not_taken', '甲\n乙改过', ['乙改过']], ['taken', 'taken', '乙', []],
+      ])('%s, %s: of 「%s」 what the host has is not sent again', async (first, second, words, sent) => {
+        answers(first, second)
+        await store.say('a', words, 'tell')
+        await settle()
+        expect(vi.mocked(tellCommission).mock.calls.map((call) => call[1])).toEqual(sent)
+        expect(store.drafts.a).toBe('')
+      })
+      it('none of it goes while nobody can say of one of them; and it leaves the input as that is known', async () => {
+        answers('taken', 'offline')
+        store.drafts.a = '还在写的'
+        await store.say('a', '甲\n乙\n丙', 'tell')
+        expect(tellCommission).not.toHaveBeenCalled()
+        expect([store.drafts.a, store.unsureOf('a')]).toEqual(['还在写的\n乙\n丙', offline])
+        answers('taken', 'taken')
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect(store.drafts.a).toBe('还在写的\n丙')
+      })
+    })
+    it('what is said is on the screen at once, and other words do not wait for it at all', async () => {
+      const asked = later<never>()
+      vi.mocked(settleRequest).mockReset().mockReturnValue(asked.answer)
+      await store.say('a', '甲', 'tell')
+      const other = store.say('a', '别的话', 'tell')
+      expect(store.sent.map((each) => [each.text, each.state])).toEqual([['甲', 'failed'], ['别的话', 'going']])
+      expect(tellCommission).toHaveBeenLastCalledWith('c1', '别的话', expect.anything())
+      await other
+      const same = store.say('a', '甲', 'tell')
+      expect(store.sent.filter((each) => each.state !== 'back').map((each) => [each.text, each.state])).toEqual([['别的话', 'there'], ['甲', 'going']])
+      asked.give({ state: 'not_taken' } as never)
+      await same
+      expect(vi.mocked(tellCommission).mock.calls.map((call) => call[1])).toEqual(['甲', '别的话', '甲'])
+    })
+    it('taken back while the host is asked, it is in the input, and nothing is sent', async () => {
+      const asked = later<never>()
+      vi.mocked(settleRequest).mockReset().mockRejectedValueOnce(offline).mockReturnValueOnce(asked.answer)
+      await store.say('a', '甲', 'tell')
+      await settle()
+      const same = store.say('a', '甲', 'tell')
+      store.takeBack(store.sent.at(-1)!.id)
+      asked.give({ state: 'not_taken' } as never)
+      await same
+      expect(tellCommission).toHaveBeenCalledTimes(1)
+      expect([store.sent, store.drafts.a]).toEqual([[], '甲'])
     })
     it('only what was put back leaves the input, and nothing that was changed since or merely reads the same', async () => {
       for (const [written, after] of [

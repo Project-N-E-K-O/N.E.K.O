@@ -1102,6 +1102,37 @@ test('the same where nobody can say for a while: it is said once somebody can', 
   expect(tries).toBeGreaterThan(4)
 })
 
+test('answered twice, with the first reply lost: that it did not stop is said, whichever is heard of first', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const elsewhere = await elsewhereSaid(page)
+  mock.state.unstoppable = true
+  const numbers: string[] = []
+  // The first gets through, and its reply does not; the second does not get there at all.
+  await page.route('**/answer', async (route) => {
+    numbers.push(route.request().postDataJSON().request)
+    if (numbers.length === 1) await route.fetch()
+    await route.abort()
+  })
+  await page.route('**/console/stream*', (route) => route.abort())
+  let online = false
+  await page.route('**/settle', async (route) => {
+    if (!online) return route.abort()
+    // Of the second first.
+    if (route.request().url().includes(numbers[0]!)) await new Promise((next) => setTimeout(next, 600))
+    return route.continue()
+  })
+  for (let time = 0; time < 2; time += 1) {
+    await page.getByTestId('ask-more').click()
+    await page.locator('[data-answer="stop"]').click()
+    await expect.poll(() => numbers.length).toBe(time + 1)
+    await expect(page.getByTestId('ask-main')).toBeEnabled({ timeout: 12_000 })
+  }
+  online = true
+  await expect(page.locator('.heed')).toContainText('没能让它停下', { timeout: 12_000 })
+  expect(await elsewhere()).toBe(false)
+})
+
 /** Whether it was said, for however short a while, that a question was answered elsewhere. */
 async function elsewhereSaid(page: Page) {
   await page.evaluate(() => {

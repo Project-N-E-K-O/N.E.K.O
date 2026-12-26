@@ -208,25 +208,33 @@ const question = computed(() => (asked.value && (!asked.value.id || asked.value.
 const elsewhere = ref('')
 let clearing: ReturnType<typeof setTimeout> | null = null
 
-/** The number of the last answer that was given from here. */
-let attempt = ''
+/** The question that was answered last from here; and each time that was, of which nothing is known yet. */
+let last = ''
+const tries = new Set<string>()
 async function answer(what: GivenAnswer, andStop: boolean) {
   const ask = question.value
   const of = commission.value
   const held = hold.value
   if (!ask) return
-  /** Whether it is taken nobody can say yet. */
-  let pending = false
   const mine = ask.id ?? ''
-  answering.value = mine
   const request = randomId()
-  attempt = request
+  if (last !== mine) tries.clear()
+  last = mine
+  tries.add(request)
+  /** Whether the host is asked on about it. */
+  let asked = false
+  answering.value = mine
   // Its reply may come late, when the next question was answered as well: then nothing is said of this one any more.
-  const latest = () => answering.value === mine || (pending && !answering.value)
-  /** No other try at the same question was begun since. */
-  const letOff = () => { if (attempt === request && answering.value === mine) answering.value = '' }
+  const latest = () => last === mine
+  /** Nothing came of this time. It may still of another. */
+  const letOff = () => {
+    tries.delete(request)
+    if (latest() && !tries.size) answering.value = ''
+  }
   const taken = (done?: Pick<Settled, 'note_taken' | 'stopped' | 'status' | 'code'>) => {
+    tries.delete(request)
     if (!latest()) return
+    answering.value = mine
     letGo(held)
     if (done?.note_taken === false) said.value = tt('power.ask.noteLost')
     // One that came to its end by itself with the answer was not stopped either: there is nothing left to stop.
@@ -241,7 +249,7 @@ async function answer(what: GivenAnswer, andStop: boolean) {
       if (settled?.state === 'taken') return settled
       // Not for a while: it can be answered again meanwhile, and what became of this is said once somebody can.
       if (!settled && !refused(failure)) {
-        pending = true
+        asked = true
         void store.whenKnown(request, of).then((later) => {
           if (later?.state === 'taken') taken(later)
           else letOff()
@@ -250,11 +258,11 @@ async function answer(what: GivenAnswer, andStop: boolean) {
       throw failure
     }))
   } catch (failure) {
-    const last = latest()
-    if (!pending) letOff()
+    if (!asked) letOff()
     // The card says it, where it still stands: answered elsewhere meanwhile, it is gone.
     if (question.value?.id === ask.id) throw failure
-    if (last) said.value = describeAnswerError(failure, tt, te)
+    // (Nor where it may be another time it was answered from here that it went with.)
+    if (latest() && ![...tries].some((each) => each !== request)) said.value = describeAnswerError(failure, tt, te)
     return
   }
   if (!store.live) void store.loadSessions()

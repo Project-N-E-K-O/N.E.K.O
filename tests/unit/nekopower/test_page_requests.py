@@ -158,6 +158,15 @@ async def test_the_run_is_the_one_that_began_with_it_whichever_is_under_way_by_n
     assert await tab.host.run_of(tab.cid) != reply["run"] == (await tab.settle("start"))["run"]
 
 
+@pytest.mark.parametrize("ways, state", [(("cancelled",), "not_taken"), (("failed",), "not_taken"), (("working", "cancelled"), "taken")])
+async def test_work_no_task_agent_was_given_before_the_host_went_away_is_not_taken(tab: Page, ways: tuple[str, ...], state: str) -> None:
+    """Down as stopped, or as failed, for the shutdown: by why it ended it does not look like work that was refused."""
+    made, _new = await tab.host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent", request=N)
+    for way in ways:
+        await tab.host.ledger.transition(made.id, way, reason="the host was shut down")
+    assert (await tab.settle("start"))["state"] == state
+
+
 async def test_work_handed_over_is_known_however_much_was_since(tab: Page) -> None:
     await _ready(tab, "start")
     path, body = tab.asks("start")

@@ -83,7 +83,6 @@ from nekopower.host.governance import GovernanceEngine, approval_id_from_task_id
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
 from nekopower.host.shared_artifacts import SharedArtifactStore
 from nekopower.host.task_agents import (
-    _NOT_HANDED_OVER,
     TaskAgentManager,
     LessonSink,
     ModelConfigProvider,
@@ -884,8 +883,9 @@ class NekoPowerHost:
         found = await self.ledger.request_on_record(number, commission_id=commission_id)
         if found is None:
             return None
-        # Neither what nobody was told after all, nor work that no task agent was given.
-        taken = not found["void"] and found["status_reason"] != _NOT_HANDED_OVER
+        # Neither what nobody was told after all, nor work that was over before any task agent was given it (for want of
+        # room, or the host shutting down): it may be asked for again.
+        taken = not found["void"] and (found["status"] not in ENDED_STATUSES or found["started_at"] is not None)
         return {"commission_id": found["commission_id"], "run": found["run"], "taken": taken}
 
     async def import_space_guides(

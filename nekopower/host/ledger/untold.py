@@ -112,7 +112,7 @@ class UntoldMixin:
         Said to ``commission_id``; without, the work the user handed over
         with it in the agency, whichever session has it by now.
         ``commission_id``, how that stands
-        (``status``, ``status_reason``), the ``run`` it was filed for (as
+        (``status``, ``started_at``), the ``run`` it was filed for (as
         ``run_of``; None of what was said), and whether what was said was to
         be told nobody after all (``void``: each time it was to be, where it
         went on in another session since).
@@ -125,7 +125,7 @@ class UntoldMixin:
 
         def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
             row = conn.execute(
-                "SELECT commissions.id AS commission_id, commissions.status, commissions.status_reason, "
+                "SELECT commissions.id AS commission_id, commissions.status, commissions.started_at, "
                 "CASE WHEN events.type = 'created' THEN events.rowid END AS run, COALESCE((SELECT MIN(to_tell.state = 'void') FROM to_tell "
                 "WHERE to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq), 0) AS void "
                 "FROM commissions JOIN events ON events.commission_id = commissions.id "
