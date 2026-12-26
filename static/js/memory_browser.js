@@ -4988,9 +4988,12 @@
         const bar = document.getElementById('memory-save-bar');
         const save = document.getElementById('save-memory-btn');
         if (bar && save) {
-            // 这一条要收走了，焦点还在它的按钮上：交给聊天，不掉到页面上
+            // 备忘录独占阅读区时，聊天列表不可聚焦，退回当前页签。
             if (!count && bar.contains(document.activeElement)) {
-                document.getElementById('memory-chat-edit').focus({ preventScroll: true });
+                const chat = document.getElementById('memory-chat-edit');
+                const target = chat.getClientRects().length ? chat
+                    : document.querySelector('.recent-orbit-switch button[aria-pressed="true"]');
+                target?.focus({ preventScroll: true });
             }
             bar.hidden = !count;
             if (count) save.setAttribute('aria-describedby', 'memory-unsaved-status');
@@ -5140,6 +5143,18 @@
         }
     }
 
+    function selectRecentView(targetId) {
+        for (const button of document.querySelectorAll('.recent-orbit-switch button')) {
+            button.setAttribute('aria-pressed', String(button.getAttribute('aria-controls') === targetId));
+        }
+    }
+
+    // 只有旧布局需要预选切入圆盘时的页签。父面板隐藏也会让页签失去尺寸，因此只看自身的 display。
+    function syncClassicRecentView(targetId) {
+        const tabs = document.querySelector('.recent-orbit-switch');
+        if (tabs && getComputedStyle(tabs).display === 'none') selectRecentView(targetId);
+    }
+
     function beginMemoEdit(msg, part) {
         if (recentReloading) return;
         finishMemoEdit(true, false);
@@ -5149,16 +5164,24 @@
             before: msg ? msg.text : null,
             parts: msg ? recentMemoParts(msg.text) : { body: '', older: '' },
         };
+        // 旧布局里也同步页签，免得编辑中拉宽窗口或切到日间时把输入框藏起来。
+        selectRecentView('memory-recent-note');
         if (isRecentNarrow()) recentNoteOpen = true;
         renderRecentNote();
         focusRecentInput('memo:input');
+    }
+
+    function clearMemoEdit() {
+        if (!recentMemoEdit) return;
+        recentMemoEdit = null;
+        syncClassicRecentView('memory-chat-edit');
     }
 
     // commit：true 是「改好了」（字已经写进去了），false 是「取消」，回到打开这一格之前的样子。
     function finishMemoEdit(commit, moveFocus) {
         const edit = recentMemoEdit;
         if (!edit) return;
-        recentMemoEdit = null;
+        clearMemoEdit();
         if (!commit && edit.msg) {
             if (edit.before === null) chatData.splice(chatData.indexOf(edit.msg), 1);
             else edit.msg.text = edit.before;
@@ -5212,17 +5235,49 @@
         }, [recentIcon('pencil')]);
     }
 
-    function renderMemoText(msg, part, text) {
+    // 只在阅读视图分段。编辑、保存仍使用 recentMemoParts 返回的原文。
+    function renderMemoText(msg, part, text, range) {
+        const chunks = [];
+        if (range) {
+            chunks.push(recentNode('span', { className: 'recent-note-prefix', textContent: range[0] }));
+            text = text.slice(range[0].length);
+        }
+        let paragraph = '';
+        function appendParagraph() {
+            const block = recentNode('span', { className: 'recent-note-paragraph' });
+            // Chromium 对超长、不能在行首出现的标点串排版很慢。只在串内给出断行机会，不改原文。
+            let offset = 0;
+            for (const run of paragraph.matchAll(/[。！？”’」』）】》]{128}(?=[。！？”’」』）】》])/gu)) {
+                const end = run.index + run[0].length;
+                block.append(paragraph.slice(offset, end), document.createElement('wbr'));
+                offset = end;
+            }
+            block.append(paragraph.slice(offset));
+            chunks.push(block);
+            paragraph = '';
+        }
+        // 向前一次读完句末标点和收尾引号，避免在长串引号中反复回溯。
+        let start = 0;
+        for (const boundary of text.matchAll(/[。！？][。！？”’」』）】》]*|，(?=期间|此前|之前|之后|随后)|\n|$/gu)) {
+            const end = boundary.index + boundary[0].length;
+            if (end === start) continue;
+            const sentence = text.slice(start, end);
+            start = end;
+            if (paragraph && (paragraph.endsWith('\n') || paragraph.length >= 40 || (paragraph.length >= 24 && /^(期间|随后|之后)/.test(sentence)) || /^(此前|之前)[：:]/.test(sentence))) {
+                appendParagraph();
+            }
+            paragraph += sentence;
+        }
+        if (paragraph) appendParagraph();
         return recentNode('p', {
             className: 'recent-note-text nk-voice' + (part === 'older' ? ' is-older' : ''),
-            textContent: text,
             onClick: function () {
                 // 拖选了一段字是要复制，不是要改
                 const selection = window.getSelection();
                 if (selection && !selection.isCollapsed) return;
                 beginMemoEdit(msg, part);
             },
-        });
+        }, chunks);
     }
 
     // 一条备忘录：主要的一段，下面是更早的一段（能收起来）。平时是读的样子，点铅笔或者点正文原地变成输入框。
@@ -5233,8 +5288,10 @@
         const editLabel = translate('memory.recentEditMemo', '修改备忘录');
         const editingBody = Boolean(editing) && editing.part === 'body';
         const editingOlder = Boolean(editing) && editing.part === 'older';
+        const range = !editingBody && parts.body.match(/^(?:眼下[：:]\s*)?(\d{4}年\d{1,2}月\d{1,2}日)\s*至\s*((?:\d{4}年)?\d{1,2}月\d{1,2}日)(?:期间)?[，,]\s*(?=\S)/u);
         const section = [
             recentNode('header', { className: 'recent-note-head' }, [
+                range ? recentNode('span', { className: 'recent-note-dates', textContent: range[1] + ' — ' + range[2] }) : null,
                 recentNode('h3', { id: index ? null : 'memory-recent-note-title', className: 'recent-note-title', textContent: title }),
                 editingBody ? null : renderMemoPen(msg, index, 'body', editLabel),
             ]),
@@ -5242,7 +5299,7 @@
         if (editingBody) {
             section.push(renderMemoInput(title));
         } else if (parts.body.trim()) {
-            section.push(renderMemoText(msg, 'body', parts.body));
+            section.push(renderMemoText(msg, 'body', parts.body, range));
         } else {
             section.push(recentNode('p', {
                 className: 'recent-note-text is-empty nk-voice',
@@ -5542,6 +5599,7 @@
         if (recentReloading || chatData.indexOf(msg) < 0) return;
         if (recentEdit && recentEdit.msg === msg) return;
         finishLineEdit(true, false);
+        selectRecentView('memory-chat-edit');
         recentEdit = { msg: msg, before: msg.text, value: recentLineParts(msg).body };
         repaintRecentRow(msg);
         focusRecentInput('line:' + getMemoryChatRowKey(msg) + ':input');
@@ -5567,6 +5625,8 @@
         const edit = recentEdit;
         if (!edit) return;
         recentEdit = null;
+        // 旧布局保留备忘录草稿，圆盘上则留在聊天页，让焦点回到刚编辑的那一行。
+        if (recentMemoEdit) syncClassicRecentView('memory-recent-note');
         if (!commit && edit.msg.text !== edit.before) {
             edit.msg.text = edit.before;
             noteRecentChange();
@@ -5703,9 +5763,11 @@
         const top = host.scrollTop;
         let content;
         if (recentState !== 'ready') {
+            updateMemoryWave?.([]);
             content = renderRecentStage();
         } else {
             const entries = layoutRecentLines();
+            updateMemoryWave?.(entries);
             content = entries.length ? recentNode('div', { className: 'recent-chat' }) : renderRecentEmpty();
             entries.forEach(function (entry) {
                 if (entry.day) {
@@ -5895,7 +5957,7 @@
 
     function dropRecentEdits(sameFile) {
         recentEdit = null;
-        recentMemoEdit = null;
+        clearMemoEdit();
         recentClearSelection = null;
         recentBackupClearSelection = null;
         if (!sameFile) recentBackupClearIdentityToken = null;
@@ -5949,11 +6011,326 @@
         await reloadRecentFile(true);
     }
 
+    function setupNebulaHover(editor) {
+        const motion = matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)');
+        const light = recentNode('div', { className: 'memory-star-light', 'aria-hidden': 'true' });
+        editor.prepend(light);
+        let frame = 0;
+        function clearLight() {
+            cancelAnimationFrame(frame);
+            frame = 0;
+            light.classList.remove('is-lit');
+        }
+        editor.addEventListener('pointermove', event => {
+            if (!motion.matches || !editor.hasAttribute('data-orbit-scroll') ||
+                event.pointerType === 'touch' || event.target.closest('.memory-side, .memory-tab-panel:not(#memory-panel-imprint)')) {
+                clearLight();
+                return;
+            }
+            if (frame) return;
+            frame = requestAnimationFrame(() => {
+                frame = 0;
+                const box = editor.getBoundingClientRect();
+                const x = event.clientX - box.left;
+                const y = event.clientY - box.top;
+                light.style.setProperty('--star-x', x + 'px');
+                light.style.setProperty('--star-y', y + 'px');
+                light.classList.add('is-lit');
+            });
+        });
+        editor.addEventListener('pointerleave', clearLight);
+        window.addEventListener('blur', clearLight);
+        motion.addEventListener('change', clearLight);
+    }
+
+    // 阅读环只保留每条消息的数字特征；不录音，也不保存聊天副本。
+    function setupMemoryOrbit() {
+        const editor = document.querySelector('.main > .editor');
+        const menu = document.getElementById('memory-manage-menu');
+        if (!editor || !menu) return;
+        const ring = recentNode('canvas', { className: 'memory-wave', 'aria-hidden': 'true' });
+        const ctx = ring.getContext('2d');
+        if (!ctx) return;
+        editor.prepend(ring);
+        setupNebulaHover(editor);
+
+        const quiet = matchMedia('(prefers-reduced-motion: reduce)');
+        const soundKey = 'neko.memory.switchSound';
+        let enabled = true;
+        try { enabled = localStorage.getItem(soundKey) !== 'off'; } catch {}
+        const sound = recentNode('button', {
+            type: 'button', className: 'memory-manage-item memory-wave-sound',
+            'aria-pressed': String(enabled),
+        });
+        const label = recentNode('span');
+        sound.append(label);
+        menu.insertBefore(sound, document.getElementById('memory-manage-extra'));
+        function showSound() {
+            label.textContent = translate('memory.orbitSwitchSound', '切换音效');
+            sound.dataset.state = enabled ? translate('common.on', '开') : translate('common.off', '关');
+            sound.setAttribute('aria-pressed', String(enabled));
+        }
+        showSound();
+        window.addEventListener('localechange', showSound);
+        let audio;
+        function context() {
+            audio ||= new AudioContext();
+            if (audio.state === 'suspended') audio.resume().catch(() => {});
+            return audio;
+        }
+        const clips = new Map();
+        // 按各自的响度校准。短声用于日常切换，长声留给星图和停顿后的回应。
+        const ambient = '/static/assets/cat-resources/voice/dev_neko/ambient/';
+        const shortCalls = [
+            { url: ambient + 'cat1-voice1.mp3', level: .5 },
+            { url: '/static/assets/memory/greeting.mp3', level: .38 },
+        ];
+        const longCalls = [
+            { url: ambient + 'cat1-voice2.mp3', level: .19 },
+            { url: '/static/assets/memory/starmap.mp3', level: .64 },
+        ];
+        let lastCall = null;
+        let lastClick = -Infinity;
+        let nextCall = 0;
+        let activity = 0;
+        let catVoice = null;
+        let request = 0;
+        function fadeMeow() {
+            request++;
+            if (!catVoice) return;
+            catVoice.gain.setTargetAtTime(0, audio.currentTime, .025);
+            catVoice = null;
+        }
+        async function meow(map = false, primary = false) {
+            if (!enabled || !window.AudioContext) return;
+            const now = performance.now();
+            const pause = now - lastClick;
+            lastClick = now;
+            // 连点时只保留部分回应，不打断正在播放的声音，也不排队补播。
+            activity = Math.min(1, (activity + .45) * Math.exp(-pause / 1600));
+            if (now < nextCall) return;
+            const long = (map && activity < .4) || (primary && pause > 3500 && Math.random() < .25);
+            const calls = long ? longCalls : shortCalls;
+            const choices = calls.filter(call => call !== lastCall);
+            const call = choices[Math.floor(Math.random() * choices.length)];
+            const level = call.level * (primary || map ? 1 : .68)
+                * (1 - activity * .48) * (.88 + Math.random() * .2);
+            nextCall = now + (long ? 1350 : 650) + activity * 950;
+            fadeMeow();
+            const id = request;
+            try {
+                const ctx = context();
+                if (!clips.has(call)) {
+                    clips.set(call, fetch(call.url)
+                        .then(response => {
+                            if (!response.ok) throw new Error('Missing memory sound');
+                            return response.arrayBuffer();
+                        })
+                        .then(bytes => ctx.decodeAudioData(bytes)));
+                }
+                const clip = await clips.get(call);
+                if (request !== id || !enabled || document.hidden || !size) return;
+                const player = ctx.createBufferSource();
+                const gain = ctx.createGain();
+                gain.gain.value = level;
+                player.playbackRate.value = .97 + Math.random() * .06;
+                player.buffer = clip;
+                player.connect(gain).connect(ctx.destination);
+                catVoice = gain;
+                player.onended = () => {
+                    if (catVoice === gain) catVoice = null;
+                    gain.disconnect();
+                };
+                player.start();
+                lastCall = call;
+            } catch {
+                clips.delete(call);
+                if (request === id) {
+                    // 解码失败时允许重新选择上一段可用的声音。
+                    lastCall = null;
+                    nextCall = 0;
+                }
+            }
+        }
+        sound.addEventListener('click', () => {
+            enabled = !enabled;
+            try { localStorage.setItem(soundKey, enabled ? 'on' : 'off'); } catch {}
+            showSound();
+            if (enabled) meow();
+            else {
+                fadeMeow();
+                lastClick = -Infinity;
+                nextCall = 0;
+            }
+        });
+
+        const tau = 2 * Math.PI;
+        const steps = 540;
+        const levels = new Float32Array(steps);
+        let frame = 0;
+        const rippleDuration = 2200;
+        let began = -Infinity;
+        let source = 0;
+        let gradient;
+        let ink;
+        let size = 0;
+        function schedule() {
+            if (size && !frame) frame = requestAnimationFrame(draw);
+        }
+        function hash(value, seed = 2166136261) {
+            for (let i = 0; i < value.length; i++) seed = Math.imul(seed ^ value.charCodeAt(i), 16777619);
+            return seed >>> 0;
+        }
+        let recentSamples = [];
+        let historySamples = null;
+        function updateWave(entries) {
+            let seed = hash(currentCatName);
+            recentSamples = entries.map(({ msg }) => {
+                seed = hash(String(msg.text), hash(String(msg.role), seed));
+                return seed;
+            });
+            if (!historySamples) shape(recentSamples);
+        }
+        window.addEventListener('neko:memory-orbit-day', event => {
+            const { inHistory, day, ids } = event.detail;
+            historySamples = inHistory && ids.length ? ids.map(id => hash(String(id), hash(day))) : null;
+            shape(historySamples || recentSamples);
+        });
+        function shape(samples) {
+            // 周期性波峰跨越首尾，不在十二点方向留下接缝。
+            levels.fill(0);
+            const count = Math.min(48, Math.max(14, samples.length));
+            for (let j = 0; j < count; j++) {
+                const index = Math.floor((j + 1) * samples.length / count) - 1;
+                const value = hash(String(j), samples[Math.max(0, index)] ?? hash(currentCatName));
+                const center = (j + (value & 255) / 255) * steps / count;
+                const width = 3 + ((value >>> 8) & 15);
+                const amplitude = .2 + ((value >>> 16) & 255) / 255;
+                for (let k = -3 * width; k <= 3 * width; k++) {
+                    levels[(Math.round(center) + k + steps) % steps] += amplitude * Math.exp(-.5 * (k / width) ** 2);
+                }
+            }
+            schedule();
+        }
+
+        function draw(now) {
+            frame = 0;
+            if (!size) return;
+            const progress = quiet.matches ? 1 : Math.min(1, Math.max(0, now - began) / rippleDuration);
+            // 一束缓慢分开的波，前半程传播，后半程逐渐停住。
+            const travel = progress * (1.65 - .65 * progress);
+            const fade = Math.min(1, progress * 12) * (1 + Math.cos(Math.PI * progress)) / 2;
+            const radius = size / 2;
+            const base = radius * .874;
+            ctx.clearRect(0, 0, size, size);
+            ctx.save();
+            ctx.translate(radius, radius);
+            ctx.strokeStyle = gradient;
+            ctx.lineWidth = Math.max(.85, size / 860);
+            ctx.globalAlpha = .62;
+            ctx.beginPath();
+            for (let i = 0; i < steps; i++) {
+                const angle = i * tau / steps;
+                const x = -Math.cos(angle);
+                const y = -Math.sin(angle);
+                let height = .01 + .065 * (1 - Math.exp(-levels[i] * .87));
+                if (progress < 1) {
+                    const delta = Math.abs(Math.atan2(Math.sin(angle - source), Math.cos(angle - source)));
+                    const distance = delta - travel * Math.PI;
+                    const crest = Math.exp(-distance * distance / .105);
+                    const wake = Math.exp(-((distance + .55) ** 2) / .24);
+                    height += fade * (.028 * crest - .006 * wake);
+                }
+                const end = base + radius * Math.max(.006, height);
+                ctx.moveTo(x * base, y * base);
+                ctx.lineTo(x * end, y * end);
+            }
+            ctx.stroke();
+            if (progress < 1) {
+                ctx.globalAlpha = fade * .48;
+                ctx.strokeStyle = ink;
+                ctx.beginPath();
+                ctx.arc(-base * Math.cos(source), -base * Math.sin(source), 3 + 38 * travel, 0, tau);
+                ctx.stroke();
+                ctx.strokeStyle = gradient;
+                ctx.globalAlpha = fade * .78;
+                ctx.lineWidth = 1.4;
+                for (const sign of [-1, 1]) {
+                    const tip = source + Math.PI + sign * Math.PI * travel;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, base, tip - sign * travel * .72, tip, sign < 0);
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.fillStyle = ink;
+                    ctx.arc(base * Math.cos(tip), base * Math.sin(tip), 2.6, 0, tau);
+                    ctx.fill();
+                }
+                schedule();
+            }
+            ctx.restore();
+        }
+        function resize() {
+            size = ring.clientWidth;
+            // 浮动滚动条按顶层选择器判断是否隐藏，跟随实际圆盘布局切换。
+            editor.toggleAttribute('data-orbit-scroll', size > 0);
+            if (!size) return;
+            const pixels = Math.round(size * Math.min(devicePixelRatio, 2));
+            ring.width = ring.height = pixels;
+            ctx.scale(pixels / size, pixels / size);
+            const style = getComputedStyle(ring);
+            ink = style.getPropertyValue('--nk-primary');
+            gradient = ctx.createLinearGradient(-size / 2, 0, size / 2, 0);
+            gradient.addColorStop(0, ink);
+            gradient.addColorStop(.5, style.getPropertyValue('--nk-line-strong'));
+            gradient.addColorStop(1, style.getPropertyValue('--nk-pink'));
+            showSound();
+            schedule();
+        }
+        new ResizeObserver(resize).observe(ring);
+        quiet.addEventListener('change', schedule);
+        const switches = [
+            '.memory-view-tab', '.imprint-switch-item', '.imprint-her-nav button',
+            '.profile-toc-item', '.orbit-profile-switch button', '.recent-orbit-switch button',
+            '.history-day', '.orbit-step', '.starmap-legend-pill', '.cluster-page-pager button',
+        ].join(',');
+        document.addEventListener('click', event => {
+            const button = event.target.closest(switches);
+            if (!button || !size || !event.isTrusted || button.matches(':disabled,[aria-selected="true"],[aria-pressed="true"],[aria-current="page"],[aria-current="true"]')) return;
+            const bounds = ring.getBoundingClientRect();
+            const box = button.getBoundingClientRect();
+            const x = button.matches('.memory-view-tab') ? box.right - 6 : box.left + box.width / 2;
+            source = Math.atan2(bounds.top + bounds.height / 2 - box.top - box.height / 2,
+                bounds.left + bounds.width / 2 - x);
+            meow(button.dataset.imprintGo === 'map', button.matches('.memory-view-tab'));
+            if (!quiet.matches) {
+                began = performance.now();
+                schedule();
+            }
+        }, true);
+        return updateWave;
+    }
+
+    let updateMemoryWave;
+
     function initRecentPanel() {
         const host = document.getElementById('memory-chat-edit');
         const note = document.getElementById('memory-recent-note');
         const refresh = document.getElementById('memory-recent-refresh');
         if (!host || !note || !refresh) return;
+        const shell = document.getElementById('memory-recent-shell');
+        const tabs = recentNode('div', { className: 'recent-orbit-switch' });
+        [['memory.tabRecent', '近期对话', host], ['memory.recentMemoTitle', '先前的备忘录', note]].forEach(function ([key, label, target]) {
+            const button = recentNode('button', {
+                type: 'button', 'aria-controls': target.id, 'aria-pressed': String(target === host),
+                'data-i18n': key, textContent: translate(key, label),
+                onClick: function () {
+                    if (target === host && recentMemoEdit) finishMemoEdit(true, false);
+                    selectRecentView(target.id);
+                },
+            });
+            tabs.appendChild(button);
+        });
+        shell.prepend(tabs);
         host.addEventListener('scroll', onRecentScroll, { passive: true });
         // 换到这一页签、窗口变大变小、底下那一条浮出来，都会改这一块的高度
         recentEndWatch = new ResizeObserver(function () {
@@ -6768,6 +7145,7 @@
         initVisitMemoryPanel();
         initMemoryAuxiliaryPanels();
         initStorageLocationControls();
+        updateMemoryWave = setupMemoryOrbit();
         initRecentPanel();
         const storagePanelState = await initStorageLocationPanel();
         window.addEventListener('hashchange', openStorageLocationFromHash);

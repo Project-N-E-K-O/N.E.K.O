@@ -995,6 +995,9 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-24-neko-wording-after-partner",
         "2026-12-24-long-term-wipe-neko-wording-merge",
         "2026-12-24-long-term-wipe-home-notice",
+        "2026-12-24-memory-nebula",
+        "2026-12-25-memory-nebula-merge",
+        "2026-12-26-settings-search",
     }
 )
 
@@ -1007,7 +1010,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "47ae56035ac5da8cff20bcde1b6d563a316fd92a136ec71457e1ec3e49d7b88a"
+LOCALE_KEY_SIGNATURE = "52ac3c9d4b91dfda1a5076e74c15b91f49bff4f4b08cd97ac8dd423ff02dad59"
 
 
 _BUMP_INSTRUCTIONS = (

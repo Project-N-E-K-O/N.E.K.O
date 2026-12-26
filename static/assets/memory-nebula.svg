@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="none">
+  <defs>
+    <pattern id="dust" width="233" height="179" patternUnits="userSpaceOnUse" fill="white">
+      <circle cx="20" cy="30" r="1.6"/><circle cx="130" cy="85" r="1"/>
+      <circle cx="66" cy="95" r="1.4"/><circle cx="50" cy="166" r="1"/>
+      <circle cx="185" cy="16" r="1"/><circle cx="212" cy="147" r="1.4"/>
+    </pattern>
+    <radialGradient id="glow"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <g id="star">
+      <circle r="24" fill="url(#glow)"/>
+      <path d="M0 -10 Q1 -1 10 0 Q1 1 0 10 Q-1 1 -10 0 Q-1 -1 0 -10" fill="#7baaf6" stroke="white" stroke-width="2"/>
+    </g>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#dust)"/>
+  <path fill="none" stroke="white" stroke-width="2" opacity=".83" d="M220 0L350 110 430 74 505 144 630 106 700 180 M0 478L124 555 200 496 304 620 360 640 M0 838Q390 516 760 480 M1390 0L1450 50 1520 15 1590 194 1500 316 M1450 743L1515 695 1570 769 1600 715 M370 585V764L470 810 610 740 728 864"/>
+  <use href="#star" x="430" y="74"/><use href="#star" x="505" y="144"/>
+  <use href="#star" x="630" y="106"/><use href="#star" x="360" y="640"/>
+  <use href="#star" x="124" y="555"/><use href="#star" x="370" y="764"/>
+  <use href="#star" x="610" y="740"/><use href="#star" x="728" y="864"/>
+  <use href="#star" x="1450" y="50"/><use href="#star" x="1515" y="695"/>
+  <use href="#star" x="1570" y="769"/>
+</svg>
