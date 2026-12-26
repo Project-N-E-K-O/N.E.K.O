@@ -135,7 +135,7 @@ const unsaid = computed(() => {
   const { briefs, pieces } = props.view
   const again = ways.value.some((each) => each.id === 'another' || (each.id === 'act' && trouble.value!.kind !== 'stuck'))
   const later = pieces.flatMap((piece): (BriefEntry | AskEntry)[] => (piece.kind === 'brief' ? (trouble.value ? [piece.entry] : []) : piece.kind === 'process' ? piece.steps.filter((step) => step.type === 'ask') : []))
-  return [...(!trouble.value ? [] : again ? briefs.slice(0, -1) : briefs), ...later].filter((entry) => entry.unsaid).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter(Boolean)
+  return [...(!trouble.value ? [] : again ? briefs.slice(0, -1) : briefs), ...later].filter((entry) => entry.unsaid).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter((text) => text && !store.isSaidSince(props.view.id, text))
 })
 /** Whether the way on that stands below takes it along: what is given to one of the house goes on as the same thing, the other ways begin another one. */
 const unsaidWay = computed(() => {

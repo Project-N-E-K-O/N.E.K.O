@@ -103,7 +103,7 @@ const store = useAgencyStore()
 function unsaidOf(brief: BriefEntry) {
   const { commission } = props.row
   const done = between.value ? commission?.id === brief.commission && commission.status === 'done' : view.value.end === 'done' || view.value.end === 'closed'
-  const back = !props.row.archived && (between.value || done)
+  const back = !props.row.archived && (between.value || done) && !store.isSaidSince(props.hold.id, brief.text)
   return { word: t('turn.unsaid'), tone: done ? 'said' as const : 'warn' as const, back, busy: store.isDrafted(props.row.id, [brief.text]) }
 }
 function fromWords(brief: BriefEntry): string {

@@ -673,6 +673,22 @@ it('an answer nobody heard is told as well, and what was said before it began ha
   expect(store.drafts[row.id]).toBe('别忘了周五\n周五')
   journal.close()
 })
+it('what was not heard and was said again since is not offered once more', async () => {
+  const journal = openJournal('s')
+  const at = (id: string, cursor: number, turn: string, more: object) => ({ id, cursor, rev: cursor, at: cursor, turn, commission: turn, ...more }) as JournalEntry
+  const word = (id: string, cursor: number, turn: string, text: string, more: object = {}) => at(id, cursor, turn, { type: 'brief', from: 'user', human: true, text, ...more })
+  for (const entry of [at('t1', 1, 't1', { type: 'turn', ended_at: 9, end: 'failed' }), word('b1', 2, 't1', '排一下清单'), word('b2', 3, 't1', '编号也写上', { unsaid: true }), at('r1', 4, 't1', { type: 'reply', text: '在排' }), word('b3', 5, 't1', '编号', { unsaid: true })]) journal.put(entry)
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: false, fresh: false })
+  useAgencyStore().journal = markRaw(journal)
+  await set({ latest: false })
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到')
+  // "Try again" said the last it was told before it began. (What merely stands within that is something else.)
+  journal.put(at('t2', 6, 't2', { type: 'turn', ended_at: null, end: null }))
+  journal.put(word('b4', 7, 't2', '编号也写上'))
+  await set({ latest: false })
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到')
+  journal.close()
+})
 it('what somebody else gave it waits as well, and is not the user\'s to take back', () => {
   const journal = openJournal('s')
   journal.put({ type: 'brief', id: 'b1', cursor: 9, rev: 9, at: 1, turn: null, commission: 'c', from: 'character', human: false, given: true, text: '把清单排一下' })

@@ -468,8 +468,15 @@ export const useAgencyStore = defineStore('agency', () => {
   const draft = (session: string, text: string) => { drafts[session] = [drafts[session], text].filter(Boolean).join('\n') }
   /** What nobody heard, back into the input as well. It stays where it was said: nothing of it is taken back. */
   const sayAgain = (session: string, texts: readonly string[]) => { for (const text of texts) if (!isDrafted(session, [text])) draft(session, text) }
-  /** Each on lines of its own, as it is put there: words that merely stand within others are other words. */
-  const isDrafted = (session: string, texts: readonly string[]) => texts.every((text) => `\n${drafts[session] ?? ''}\n`.includes(`\n${text}\n`))
+  /** On lines of its own, as it is put there: words that merely stand within others are other words. */
+  const hasLines = (all: string, text: string) => `\n${all}\n`.includes(`\n${text}\n`)
+  const isDrafted = (session: string, texts: readonly string[]) => texts.every((text) => hasLines(drafts[session] ?? '', text))
+  /** Whether what was said in a turn was said again after that, by the user or by "try again": then nobody is to say it once more. */
+  function isSaidSince(turn: string, text: string): boolean {
+    const turns = journal.value?.turns.value ?? []
+    const at = turns.findIndex((each) => each.id === turn)
+    return at >= 0 && turns.slice(at + 1).some((later) => [...later.view.value.briefs, ...later.entries.value].some((entry) => entry.type === 'brief' && hasLines(entry.text, text)))
+  }
   /**
    * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,
    * and nobody hears the rest either. Fails where that is not so, or nobody can say yet: then it stays where it is, and where nobody
@@ -636,6 +643,6 @@ export const useAgencyStore = defineStore('agency', () => {
 
   return {
     rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, unsureOf, hush, settled, abilitiesOf, several, handing, handingOver,
-    again, readOn, start, stop, show, loadSessions, loadKinds, say, sayAgain, isDrafted, takeBack, takeBackWaiting, forget, seen,
+    again, readOn, start, stop, show, loadSessions, loadKinds, say, sayAgain, isDrafted, isSaidSince, takeBack, takeBackWaiting, forget, seen,
   }
 })
