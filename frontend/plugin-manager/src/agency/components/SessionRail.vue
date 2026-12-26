@@ -177,7 +177,7 @@ defineExpose({ openFind: () => { if (!finding.value) toggleFind(); else field.va
 .rail__pin { position: absolute; right: 8px; top: 17px; opacity: 0; transition: opacity var(--nk-t-fast) var(--nk-ease); }
 .rail__item--row:is(:hover, :focus-within) > .rail__pin { opacity: 1; }
 .rail__item--row :deep(.line__end) { transition: opacity var(--nk-t-fast) var(--nk-ease); }
-.rail__item--row:is(:hover, :focus-within) > :deep(.line .line__end) { opacity: 0; }
+.rail__item--row:has(> .rail__pin):is(:hover, :focus-within) > :deep(.line .line__end) { opacity: 0; }
 .rail__item--head:not(:first-child) { padding-top: 14px; }
 .rail__head {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; margin: 0; padding: 0 12px; border: 0; border-radius: var(--nk-r-row); background: none;

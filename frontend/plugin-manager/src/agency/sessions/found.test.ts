@@ -1,12 +1,13 @@
+// @vitest-environment happy-dom
 /** Looking for what was said, as the user types and the host answers in any order; and what is over since it was last looked at. */
-import { effectScope, nextTick, ref } from 'vue'
+import { createApp, defineComponent, effectScope, nextTick, ref } from 'vue'
 import type { EffectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from '../fixtures/sessions.json'
 import { findSaid } from '../journal/client'
 import type { FoundList, FoundSession, SessionRow } from '../journal/types'
 import { useFound } from './found'
-import { overSince } from './notice'
+import { overSince, useNotice } from './notice'
 
 vi.mock('../journal/client', () => ({ findSaid: vi.fn() }))
 vi.mock('../sprites', () => ({ spriteOf: () => '' }))
@@ -97,6 +98,30 @@ describe('what was said', () => {
     await said.further('a')
     expect(shown()).toEqual([[5, 4, 3, 2, 1], 5])
   })
+  it('is not read on in with other words than it was found with', async () => {
+    asked.mockResolvedValueOnce(answer([one('a')], { next: 1 }))
+    await type('first')
+    await type('second', 100)
+    expect([names(said.found.value), said.next.value, said.state.value]).toEqual([['a'], null, 'asking'])
+    await said.more()
+    await said.further('a')
+    expect(asked).toHaveBeenCalledTimes(1)
+    asked.mockResolvedValueOnce(answer([one('b')]))
+    await vi.advanceTimersByTimeAsync(300)
+    expect(names(said.found.value)).toEqual(['b'])
+  })
+  it('says why there is no more of it for as long as that is so', async () => {
+    asked.mockResolvedValueOnce(answer([one('a', 2)], { next: 1 }))
+    await type('清单')
+    for (const again of [() => said.more(), () => said.further('a')]) {
+      asked.mockRejectedValueOnce(new Error('no room'))
+      await again()
+      expect(said.failure.value).not.toBeNull()
+      asked.mockResolvedValueOnce(answer([one('b')], { next: 2 }))
+      await again()
+      expect(said.failure.value).toBeNull()
+    }
+  })
   it('says why it could not be looked through', async () => {
     asked.mockRejectedValueOnce(new Error('no room'))
     await type('清单')
@@ -104,6 +129,35 @@ describe('what was said', () => {
     asked.mockResolvedValueOnce(answer([]))
     await type('清单二')
     expect(said.failure.value).toBeNull()
+  })
+})
+
+describe('what was over before the list was read', () => {
+  it('is no news, also where the first reading failed; what comes to be over then is', async () => {
+    const shown: string[] = []
+    class Told { static permission = 'granted'; onclick = null; close() {} constructor(title: string, { tag }: { tag: string }) { shown.push(`${title} ${tag}`) } }
+    vi.stubGlobal('Notification', Told)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    const row = (id: string, status: string): SessionRow =>
+      ({ ...(fixture.sessions[0] as unknown as SessionRow), id: `s-${id}`, last_active_at: Date.now() / 1000, commission: { id, title: id, status, started_at: 1, by_user: true } })
+    const rows = ref<SessionRow[]>([])
+    const read = ref(false)
+    const app = createApp(defineComponent({ setup: () => { useNotice(() => rows.value, () => read.value, { t: (key: string) => key }, () => {}); return () => null } }))
+    app.mount(document.createElement('div'))
+    window.dispatchEvent(new Event('focus'))
+    await nextTick()
+    rows.value = [row('a', 'done'), row('b', 'working')]
+    read.value = true
+    await nextTick()
+    expect(shown).toEqual([])
+    // From here on it goes by what it is told, whether the list can be read or not.
+    read.value = false
+    rows.value = [row('a', 'done'), row('b', 'done')]
+    await nextTick()
+    expect(shown).toEqual(['rail.notice.over.done neko-agency:b'])
+    app.unmount()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 })
 
@@ -120,6 +174,9 @@ describe('what is over', () => {
     // Taken up again, it is over once more. What the user stopped themselves is no news.
     expect(told(before, row('b', 'working'), row('a', 'cancelled'))).toEqual([])
     expect(told(before, row('b', 'done'))).toEqual([['b', 'done']])
+    // What it was stuck on came to an end without it: that is news again, and once.
+    expect(told(before, row('c', 'done'))).toEqual([['c', 'done']])
+    expect(told(before, row('c', 'done'))).toEqual([])
     // One that came and went between two looks is; one that comes into the list and was over long ago is not.
     expect(told(before, row('new', 'done', {}, 990), row('old', 'done', {}, 100))).toEqual([['new', 'done']])
   })

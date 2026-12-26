@@ -82,6 +82,16 @@ test('one that is pinned goes to the top and stays there, and back', async ({ pa
   await page.getByTestId('session-more').click()
   await page.getByRole('menuitem', { name: '取消置顶' }).click()
   await expect(head).toHaveCount(0)
+  // The pin takes the place of the time. Where there is none, among those put away, the time stays.
+  const time = line.locator('.line__end')
+  await line.hover()
+  await expect(time).toHaveCSS('opacity', '0')
+  mock.state.archived = [{ ...rowOf('s-sanhuo'), archived: true }]
+  await page.getByTestId('agency-archived').click()
+  await expect(page.locator('[data-pin]')).toHaveCount(0)
+  await line.hover()
+  await page.waitForTimeout(300)
+  await expect(time).toHaveCSS('opacity', '1')
 })
 
 test('that something handed over here is over is told while the window is not in front, once the user agreed', async ({ page }) => {

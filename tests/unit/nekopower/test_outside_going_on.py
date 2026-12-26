@@ -36,6 +36,7 @@ import pytest
 from app.agent_server.api_console import build_console_router
 from config import nekopower_settings
 from nekopower.acp.errors import AcpUnavailable
+from nekopower.host.journal import search
 from nekopower.host.journal.reader import _later
 from nekopower.host.journal.stream import Note
 from nekopower.host.outside import _Ours
@@ -588,6 +589,28 @@ async def test_what_was_said_in_one_is_found_until_it_is_removed(there, tmp_path
     await host.outside.delete(other)
     assert await host.journal_search._on(lambda _file: held()) == 0
     assert await found("plum") == []
+
+    # Of one that was gone on with, what was said here stays: that is no reason to tell what was removed, should the file have it still.
+    async def shown() -> dict[str, str]:
+        return await host.ledger.read(lambda conn: search._sessions_of(conn, [f"outside:{session}"], True))
+
+    assert await shown() == {f"outside:{session}": session}
+    await host.outside.records.drop(session)
+    assert await shown() == {}
+
+
+async def test_one_that_is_wanted_at_the_top_stays_there_however_long_it_was_out_of_use(there, tmp_path):  # noqa: F811
+    host, _client, _driver, _theirs, session = await gone_on(there, tmp_path)
+    past = host.ledger._clock() - 30 * 86400
+
+    async def shown() -> list[tuple[bool, bool]]:
+        await host.ledger.run(lambda conn: conn.execute("UPDATE sessions SET last_active_at = ?", (past,)))
+        rows = (await host.sessions_listing())["sessions"]
+        return [(row["archived"], row["pinned_at"] is not None) for row in rows if row["id"] == session]
+
+    assert await shown() == []
+    assert await host.pin_session(session, True)
+    assert await shown() == [(False, True)]
 
 
 async def test_a_journal_says_how_often_it_was_written_anew(there):  # noqa: F811

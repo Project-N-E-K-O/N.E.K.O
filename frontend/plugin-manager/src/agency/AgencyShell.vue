@@ -67,7 +67,7 @@ function open(session: string, place?: FoundPlace) {
   store.wanted = place ? { session, turn: place.turn ?? betweenOf(place.entry), entry: place.entry } : null
   void router.push({ name: 'AgencySession', params: { session } })
 }
-useNotice(() => store.rows.values(), () => store.loaded, words, open)
+useNotice(() => store.rows.values(), () => store.loaded && !store.failure, words, open)
 const { on: told, turn: tellMe } = useNoticeChoice()
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {

@@ -815,8 +815,11 @@ class SessionsMixin:
 
         return await self.run(work)
 
-    async def rewrite_session(self, session_id: str, column: str, rewritten: Callable[[str], str]) -> bool:
-        """Write a column of a session out of what is in it by then: nothing else is written in between. False where there is no such session."""
+    async def rewrite_session(self, session_id: str, column: str, rewritten: Callable[[Any], Any]) -> bool:
+        """Write a column of a session out of what is in it by then: nothing else is written in between, and nothing where it is the same.
+
+        False where there is no such session.
+        """
         if column not in _SESSION_UPDATABLE:
             raise ValueError(f"session field that cannot be updated: {column}")
 
@@ -824,7 +827,10 @@ class SessionsMixin:
             row = conn.execute(f"SELECT {column} FROM sessions WHERE id = ?", (session_id,)).fetchone()
             if row is None:
                 return False
-            conn.execute(f"UPDATE sessions SET {column} = ? WHERE id = ?", (rewritten(row[0]), session_id))
+            value = rewritten(row[0])
+            if value == row[0]:
+                return True
+            conn.execute(f"UPDATE sessions SET {column} = ? WHERE id = ?", (value, session_id))
             if column in _ledger_facade.SHOWN_SESSION_COLUMNS:
                 self._session_changed(conn, session_id, column)
             return True

@@ -71,6 +71,46 @@ describe('one that is wanted at the top', () => {
     })
     await expect(store.pin('b', true)).rejects.toThrow('no')
     expect(store.rowOf('b')).toMatchObject({ name: 'later' })
+    expect(store.rowOf('b')?.pinned_at).toBeFalsy()
+  })
+  it('is as the user chose last, or as the host has it where that did not take it', async () => {
+    await store.start()
+    pushed.open()
+    const answers: { on: boolean; give: () => void; refuse: () => void }[] = []
+    const asked = () => answers.map((each) => each.on)
+    vi.mocked(pinSession).mockImplementation((_session, on) => new Promise((give, refuse) => {
+      answers.push({ on, give: () => give({ success: true }), refuse: () => refuse(new Error('no')) })
+    }))
+    const top = () => Boolean(store.rowOf('a')?.pinned_at)
+    const settled = async () => { for (let at = 0; at < 5; at++) await Promise.resolve() }
+    // One after the other: the second is not asked for before the first is answered.
+    let both = Promise.allSettled([store.pin('a', true), store.pin('a', false)])
+    await settled()
+    expect([top(), asked()]).toEqual([false, [true]])
+    answers[0]!.give()
+    await settled()
+    expect(asked()).toEqual([true, false])
+    answers[1]!.give()
+    await both
+    expect(top()).toBe(false)
+    // Neither was taken: as before the first. What was read meanwhile stays so.
+    both = Promise.allSettled([store.pin('a', true), store.pin('a', false)])
+    await settled()
+    store.seen('a', 9)
+    answers[2]!.refuse()
+    await settled()
+    answers[3]!.refuse()
+    expect((await both).map((each) => each.status)).toEqual(['rejected', 'rejected'])
+    expect([top(), store.rowOf('a')?.read_cursor]).toEqual([false, 9])
+    // Only the first was.
+    both = Promise.allSettled([store.pin('a', true), store.pin('a', false)])
+    await settled()
+    answers[4]!.give()
+    await settled()
+    answers[5]!.refuse()
+    await both
+    expect(top()).toBe(true)
+    vi.mocked(pinSession).mockImplementation(async () => ({ success: true }))
   })
   it('is listed also once it was put away for being out of use, and not otherwise', async () => {
     vi.mocked(getSessions).mockResolvedValue(list(row('a', { archived: true, pinned_at: 3 }), row('b', { archived: true }), row('c')))

@@ -223,7 +223,10 @@ async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed
     assert recalled and made.id != first
     rows = await listed()
     assert rows[made.id]["pinned_at"] is not None and rows[made.id]["archived"] is False
-    assert await host.pin_session(made.id, False)
+    # Also where a page that has the session it was recalled out of asks for it.
+    assert await host.pin_session(first, False)
+    assert (await listed())[made.id]["pinned_at"] is None
+    assert await host.pin_session(first, True) and await host.pin_session(made.id, False)
     assert (await listed())[made.id]["pinned_at"] is None
 
 

@@ -19,7 +19,7 @@ project's leader and the members in use, the sessions of one commission in
 use, the task agents they started, their copies), and those that take work
 but are on the board no more (a session of one commission is there for three
 days after its last use, and shelved after seven: ``_idle_cards``), and those
-the user wants at the top though they were shelved for that (``_pinned``); those put
+the user wants at the top though they were out of use for longer (``_pinned``); those put
 away are the shelved ones (``NekoPowerHost.library``). Each row is a card of one of those,
 with what the journal says of the session besides (``Journal.standing``) and
 how new it is (``rev``: the latest row of ``events`` of it, of what was filed
@@ -321,8 +321,10 @@ async def listing(host: Any, *, archived: bool, before: int | None = None) -> di
         shown = {card["id"] for card, _project in cards}
         kept = [each for each in await host.ledger.run(_pinned) if each not in shown]
         if kept:
-            # Shelved for having been out of use, and wanted at the top all the same: there, as one that is put away.
-            _at_rest, put_away = await _cards_by_id(host, kept)
+            # Wanted at the top, though out of use for long: there as one that is put away where it was shelved for that,
+            # and as one at rest where it is not (one of another program never is).
+            at_rest, put_away = await _cards_by_id(host, kept)
+            found.extend(await _rows_of(host, at_rest, archived=False, read_at=cursor))
             found.extend(await _rows_of(host, put_away, archived=True, read_at=cursor))
         return {"sessions": found, "next": None, "cursor": cursor}
     first = await host.library(limit=LIBRARY_PAGE_MAX_ROWS, offset=0)

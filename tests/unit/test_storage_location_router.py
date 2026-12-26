@@ -4362,6 +4362,42 @@ def test_storage_location_cleanup_removes_regenerable_dirs_from_a_non_anchor_roo
 
 
 @pytest.mark.unit
+def test_storage_location_cleanup_removes_nothing_regenerable_through_a_linked_parent(tmp_path):
+    """What lies where a linked directory leads is not the old root's, whatever it is called."""
+    config_manager = _make_real_config_manager(tmp_path)
+    source_root = tmp_path / "legacy-runtime" / "N.E.K.O"
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    (source_root / "config").mkdir(parents=True)
+    (source_root / "config" / "characters.json").write_text("original", encoding="utf-8")
+    create_pending_storage_migration(
+        config_manager,
+        source_root=source_root,
+        target_root=target_root,
+        selection_source="recommended",
+    )
+    assert run_pending_storage_migration(config_manager)["completed"] is True
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "journal_search.db").write_bytes(b"somebody else's")
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(elsewhere), str(source_root / "nekopower"))
+    else:
+        os.symlink(elsewhere, source_root / "nekopower", target_is_directory=True)
+
+    reloaded_manager = _make_real_config_manager(tmp_path)
+    with _build_client(reloaded_manager) as client:
+        cleanup_response = client.post(
+            "/api/storage/location/retained-source/cleanup",
+            json={"retained_root": str(source_root)},
+        )
+
+    assert cleanup_response.status_code == 200, cleanup_response.json()
+    assert (elsewhere / "journal_search.db").read_bytes() == b"somebody else's"
+
+
+@pytest.mark.unit
 def test_storage_location_cleanup_reports_when_other_files_keep_the_retained_root(tmp_path):
     config_manager = _make_real_config_manager(tmp_path)
     source_root = tmp_path / "legacy-runtime" / "N.E.K.O"

@@ -215,6 +215,38 @@ async def test_an_answer_does_not_wait_for_all_to_be_read_and_says_so(host, monk
     assert (answer["whole"], answer["found"][0]["total"]) == (True, 2)
 
 
+async def test_much_that_was_said_is_put_in_a_little_at_a_time_and_others_get_in_between(host, monkeypatch):
+    moving = await opened(host, "Moving")
+    turns = [event for n in range(5) for event in (("turn_start", {}), text(f"box {n} is packed"), ("message_end", {}))]
+    await talked(host, moving, "pack the boxes", *turns)
+    monkeypatch.setattr(search, "_SLICE_SECONDS", -1.0)
+    real, all_in = search._File.take, []
+
+    def noted(file: Any, read: Any) -> bool:
+        all_in.append(real(file, read))
+        return all_in[-1]
+
+    monkeypatch.setattr(search._File, "take", noted)
+    (found,) = (await host.search_journals("box"))["found"]
+    assert found["total"] == 6 and len(all_in) > 6 and all_in[-1] is True and not any(all_in[:-1])
+
+
+async def test_what_the_file_has_under_a_number_since_is_not_told_as_what_was_found(host, monkeypatch):
+    ids = [await opened(host, name) for name in ("Attic", "Barn")]
+    for session in ids:
+        await talked(host, session, "sweep it")
+    assert len(await where(host, "sweep")) == 2
+    real = search._File.places
+
+    def another(file: Any, numbers: Any, sought: Any) -> Any:
+        # Made anew since it was looked in: the numbers stand for each other's.
+        found = real(file, numbers, sought)
+        return dict(zip(found, reversed(list(found.values()))))
+
+    monkeypatch.setattr(search._File, "places", another)
+    assert (await host.search_journals("sweep"))["found"] == []
+
+
 async def test_sessions_come_the_one_last_said_in_first_and_a_page_at_a_time(host, monkeypatch):
     monkeypatch.setattr(search, "PAGE_SESSIONS", 2)
     clock = host.ledger._clock

@@ -74,6 +74,8 @@ export function useFound(typed: () => string) {
       return
     }
     // What was found for the words before stays until something is known of these: the list does not go blank with every letter.
+    // It is not read on in: that would be asked for with these.
+    next.value = null
     state.value = 'asking'
     const mine = turn
     later(() => void ask(mine), TYPED_MS)
@@ -92,6 +94,7 @@ export function useFound(typed: () => string) {
       const answer = await findSaid(words.value, { offset })
       if (mine !== turn) return
       upto = answer.next ?? offset + answer.found.length
+      failure.value = null
       found.value = joined(found.value, answer.found)
       next.value = answer.next
     } catch (reason) {
@@ -100,10 +103,12 @@ export function useFound(typed: () => string) {
   }
   /** More places of one session: those after the ones that are there. */
   async function further(session: string) {
+    if (state.value === 'asking') return
     const mine = turn
     try {
       const { found: [only] } = await findSaid(words.value, { session, offset: found.value.find((each) => each.session === session)?.places.length })
       if (mine !== turn) return
+      failure.value = null
       found.value = found.value.map((each) => {
         if (each.session !== session) return each
         const places = both(each.places, only?.places ?? [])

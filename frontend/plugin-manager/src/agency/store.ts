@@ -144,8 +144,13 @@ export const useAgencyStore = defineStore('agency', () => {
       before = answer.next
     }
   }
-  /** The one way in for a row, pushed or read: it never takes the place of a newer one, and what was read here stays read. */
-  function putRow(row: SessionRow) {
+  /** Whether one is at the top, as the user chose it and the host has not answered yet; `held`: as the host has it, `left`: how often it was asked. */
+  const pins = new Map<string, { wanted: number | null; held: number | null; left: number; last: Promise<void> }>()
+  /**
+   * The one way in for a row, pushed or read: it never takes the place of a newer one, and what was read here stays read.
+   * `told`: by the host.
+   */
+  function putRow(row: SessionRow, told = false) {
     const before = rows.get(row.id)
     if (before && before.rev > row.rev) return
     if (before?.state === 'waiting_user' && row.state === 'working') {
@@ -154,6 +159,11 @@ export const useAgencyStore = defineStore('agency', () => {
       if (timer) clearTimeout(timer)
       holding.set(row.id, setTimeout(() => release(row.id), HOLD_MS))
     } else if (held.has(row.id) && row.state !== 'working') release(row.id)
+    const choice = told ? pins.get(row.id) : undefined
+    if (choice) {
+      choice.held = row.pinned_at ?? null
+      row = { ...row, pinned_at: choice.wanted }
+    }
     const read = Math.max(before?.read_cursor ?? 0, row.read_cursor)
     rows.set(row.id, read >= row.cursor ? { ...row, read_cursor: read, unread: false, last_failed: false } : { ...row, read_cursor: read })
   }
@@ -168,7 +178,7 @@ export const useAgencyStore = defineStore('agency', () => {
       // Not in the list: gone, unless it came after the list was made. Or it moved meanwhile: then the next reading tells.
       const absent = [...rows.values()].filter((row) => !read.has(row.id) && row.rev <= upTo)
       if (still) for (const row of absent) rows.delete(row.id)
-      for (const row of read.values()) putRow(row)
+      for (const row of read.values()) putRow(row, true)
       failure.value = null
       return still || absent.every((row) => row.archived)
     } catch (reason) {
@@ -282,7 +292,7 @@ export const useAgencyStore = defineStore('agency', () => {
       },
       gap: () => void catchUp(),
       sessions: (event) => {
-        for (const row of event.sessions) putRow(row)
+        for (const row of event.sessions) putRow(row, true)
         // Whatever becomes of something said, the row of its session is told anew with it.
         lookSoon()
         if (!event.gone?.length) return
@@ -619,18 +629,31 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   const forget = (id: number) => { sent.value = sent.value.filter((each) => each.id !== id) }
 
-  /** At the top of the list, or no more: at once here. Fails where the host did not take it: then it is as it was. */
+  /** At the top of the list, or no more: at once here. Fails where the host did not take it: then it is as the host has it. */
   async function pin(session: string, on: boolean) {
-    const had = rows.get(session)
-    if (had) putRow({ ...had, pinned_at: on ? Date.now() / 1000 : null })
-    const mine = rows.get(session)
+    const show = (since: number | null) => {
+      const row = rows.get(session)
+      if (row) rows.set(session, { ...row, pinned_at: since })
+    }
+    const since = on ? Date.now() / 1000 : null
+    const choice = pins.get(session) ?? { wanted: null, held: rows.get(session)?.pinned_at ?? null, left: 0, last: Promise.resolve() }
+    pins.set(session, choice)
+    choice.wanted = since
+    choice.left += 1
+    show(since)
+    // One after the other: what the user chose last is what the host hears last.
+    const asked = choice.last.then(() => pinSession(session, on))
+    choice.last = asked.then(() => {}, () => {})
     try {
-      await pinSession(session, on)
+      await asked
+      if (Boolean(choice.held) !== on) choice.held = since
       if (!live.value) void loadSessions()
-    } catch (reason) {
-      // Told anew meanwhile, it is as the host says.
-      if (had && rows.get(session) === mine) rows.set(session, had)
-      throw reason
+    } finally {
+      choice.left -= 1
+      if (!choice.left) {
+        pins.delete(session)
+        show(choice.held)
+      }
     }
   }
 

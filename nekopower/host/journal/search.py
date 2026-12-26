@@ -43,6 +43,7 @@ import asyncio
 import json
 import re
 import sqlite3
+import time
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -70,6 +71,8 @@ PLACES_OF_ONE = 100
 # About how many rows of the ledger, and how many commissions at the most, are read at a time.
 _ROWS_AT_A_TIME = 3000
 _COMMISSIONS_AT_A_TIME = 60
+# How long the thread that has the file puts texts in it at a stretch, in seconds: who looks for something waits for no more than that.
+_SLICE_SECONDS = 0.2
 # How much of a text is shown around what was found, in characters, and how much of that before it.
 _SHOWN = 120
 _BEFORE = 14
@@ -310,12 +313,14 @@ def _sessions_of(
                 found[str(row[0])] = str(row[1])
     for start in range(0, len(theirs) if outside else 0, 400):
         some = theirs[start : start + 400]
-        listed = {
-            str(row[0]) for row in conn.execute(
-                f"SELECT id FROM outside_sessions WHERE id IN ({', '.join('?' for _ in some)}) AND hidden = 0 AND deleting_at IS NULL", some
+        # (Of one that was gone on with, what was said here stays when what was read of it is removed: that is told no more, should
+        # the file have it still.)
+        found.update({
+            f"{OUTSIDE_PREFIX}{row[0]}": str(row[0]) for row in conn.execute(
+                f"SELECT id, hidden FROM outside_sessions WHERE id IN ({', '.join('?' for _ in some)}) AND deleting_at IS NULL", some
             )
-        }
-        found.update({f"{OUTSIDE_PREFIX}{each}": each for each in some if each in listed or each in shown})
+            if not row[1] or str(row[0]) in shown
+        })
     return found
 
 
@@ -430,10 +435,14 @@ class _File:
             conn.execute("INSERT INTO words (words, rowid, text) VALUES ('delete', ?, ?)", (number, _spaced(text)))
             conn.execute("DELETE FROM said WHERE id = ?", (number,))
 
-    def take(self, read: Sequence[tuple[str, int, list[_Text]]]) -> None:
-        """Have in it what was said in each of these commissions, in place of what it had of them."""
+    def take(self, read: Sequence[tuple[str, int, list[_Text]]]) -> bool:
+        """Have in it what was said in each of these commissions, in place of what it had of them.
 
-        def work(conn: sqlite3.Connection) -> None:
+        False where it is not all in it after ``_SLICE_SECONDS``: given the same again, it goes on.
+        """
+        until = time.monotonic() + _SLICE_SECONDS
+
+        def work(conn: sqlite3.Connection) -> bool:
             for commission, upto, texts in read:
                 had = {
                     _Text(*row[1:]): (int(row[0]), str(row[7]))
@@ -451,12 +460,15 @@ class _File:
                         (commission, text.entry, text.turn, text.cursor, text.at, text.what, text.who, text.text),
                     ).lastrowid
                     conn.execute("INSERT INTO words (rowid, text) VALUES (?, ?)", (number, _spaced(text.text)))
+                    if time.monotonic() > until:
+                        return False
                 conn.execute(
                     "INSERT INTO taken (commission, upto) VALUES (?, ?) ON CONFLICT (commission) DO UPDATE SET upto = excluded.upto",
                     (commission, upto),
                 )
+            return True
 
-        self._written(work)
+        return self._written(work)
 
     def forget(self, commissions: Iterable[str]) -> None:
         def work(conn: sqlite3.Connection) -> None:
@@ -556,7 +568,8 @@ class JournalSearch:
                 rows += many
             async with self._reading:
                 read = await self._ledger.read(lambda conn, ids=some: _read(conn, ids))
-                await self._on(lambda file, found=read: file.take(found))
+                while not await self._on(lambda file, found=read: file.take(found)):
+                    pass
         await self._on(lambda file: file.all_taken(plan))
 
     async def _filled(self) -> None:
@@ -634,7 +647,12 @@ class JournalSearch:
             page = {of: all_of_it[offset : offset + PLACES_OF_ONE] for of, all_of_it in by_session.items()}
             upto, among = offset + sum(map(len, page.values())), sum(map(len, by_session.values()))
         numbers = [number for some in page.values() for number in some]
-        places = await self._on(lambda file: file.places(numbers, sought))
+        of_number = dict(matching)
+        # (Made anew in between, the file may have given a number to something else that was said.)
+        places = {
+            number: place for number, place in (await self._on(lambda file: file.places(numbers, sought))).items()
+            if place["commission"] == of_number[number]
+        }
         found = [
             {"session": of, "total": len(by_session[of]), "places": [places[number] for number in some if number in places]}
             for of, some in page.items()

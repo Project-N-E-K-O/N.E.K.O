@@ -1839,6 +1839,9 @@ def _cleanup_retained_runtime_root(
             if before_root_removal is not None:
                 before_root_removal()
             for entry_name in REGENERABLE_RUNTIME_ENTRY_NAMES:
+                if not entry_parents_are_real_directories(retained_path, entry_name):
+                    # Not there, or somewhere else entirely, through a linked parent.
+                    continue
                 try:
                     remove_runtime_entry(retained_path / entry_name)
                 except (StorageMigrationError, OSError) as exc:

@@ -22,7 +22,8 @@ export function overSince(before: Map<string, string>, rows: Iterable<SessionRow
     const was = before.get(held.id)
     before.set(held.id, held.status)
     const how = OVER[held.status]
-    if (how && (was === undefined ? now - row.last_active_at < LATELY : !OVER[was] && was !== 'cancelled')) found.push({ row, how })
+    // (Stuck is not done: it may come to that without being at work in between, as with its pull request merged.)
+    if (how && (was === undefined ? now - row.last_active_at < LATELY : OVER[was] !== how && was !== 'cancelled')) found.push({ row, how })
   }
   return found
 }
@@ -51,6 +52,7 @@ export function useNoticeChoice() {
   }
 }
 
+/** `ready`: that the list was read. What is told before that is no news. */
 export function useNotice(rows: () => Iterable<SessionRow>, ready: () => boolean, { t }: Pick<Words, 't'>, open: (session: string) => void): void {
   const choice = useNoticeChoice()
   const before = new Map<string, string>()
@@ -75,7 +77,7 @@ export function useNotice(rows: () => Iterable<SessionRow>, ready: () => boolean
       open(row.id)
     }
   }
-  watch(() => (ready() ? [...rows()] : null), (all) => {
+  watch(() => (begun || ready() ? [...rows()] : null), (all) => {
     if (!all) return
     const over = overSince(before, all, now())
     // What was over when the window came up is no news.
