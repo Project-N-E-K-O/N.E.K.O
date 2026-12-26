@@ -2778,6 +2778,21 @@ def test_compact_history_controls_collapse_gives_height_back_to_history_scroll()
     assert "height: var(--compact-export-controls-action-height);" in control_button_block
 
 
+def test_history_handle_does_not_fade_out_when_the_bar_unfolds_from_the_ball():
+    styles = read_chat_styles()
+    # 收起时淡出；从毛线球展开时条是刚挂上来的，淡出会先闪一下这根把手。
+    assert "transition: opacity" in css_block(
+        styles, "\n.compact-history-visibility-handle.is-collapsing {", "}"
+    )
+    from_ball = css_block(
+        styles,
+        ".app-shell:has(.compact-chat-surface-shell[data-compact-yarn-from-ball]) "
+        ".compact-history-visibility-handle.is-collapsing {",
+        "}",
+    )
+    assert "transition: none;" in from_ball
+
+
 def test_compact_history_layout_contract_avoids_jitter_feedback():
     styles = read_chat_styles()
 
