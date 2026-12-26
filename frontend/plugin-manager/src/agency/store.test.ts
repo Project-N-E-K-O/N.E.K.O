@@ -1297,6 +1297,27 @@ describe('what the user said', () => {
         await settle()
         expect(vi.mocked(takeBackCommission).mock.calls).toEqual(stopped)
       })
+      it.each([[true, []], [false, [['c9', { run: 1, ...had }]]]])('its own reply comes before it is known whether what was said since arrived: %s, and that decides still', async (arrived, stopped) => {
+        const [first, second] = [later<never>(), later<never>()]
+        vi.mocked(startCommission).mockReset().mockReturnValueOnce(first.answer)
+        vi.mocked(tellCommission).mockReset().mockReturnValueOnce(second.answer)
+        const saying = store.say('a', '甲', 'start')
+        store.takeBack(store.sent[0]!.id)
+        store.drafts.a = ''
+        working('c9')
+        await store.loadSessions()
+        const told = store.say('a', '甲改过', 'tell')
+        first.give({ commission_id: 'c9', run: 1 } as never)
+        await saying
+        expect(takeBackCommission).not.toHaveBeenCalled()
+        vi.mocked(settleRequest).mockResolvedValue({ state: 'taken', commission_id: 'c9', run: 1 })
+        if (arrived) second.give({ success: true } as never)
+        else second.fail({ response: { status: 409, data: { detail: { code: 'not_taken' } } } })
+        await told
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect(vi.mocked(takeBackCommission).mock.calls).toEqual(stopped)
+      })
       it('told more from another window since, of which nothing is known here: it goes on, and has what is in the input', async () => {
         await store.say('a', '甲', 'start')
         await settle()
@@ -1427,6 +1448,13 @@ describe('what the user said', () => {
         return { said: store.say('a', text, how) }
       }
       beforeEach(() => { asked = later<never>() })
+      it('and so it is where it is said alone, and stands among other words there', async () => {
+        const { said } = await again('甲\n乙')
+        for (const part of ['甲', '乙']) await store.say('a', part, 'tell')
+        asked.give({ state: 'not_taken' } as never)
+        await said
+        expect(vi.mocked(tellCommission).mock.calls.map((call) => call[1])).toEqual(['甲', '甲\n乙'])
+      })
       it.each([['taken', 1], ['not_taken', 2]])('said another time it is that: %s', async (state, times) => {
         const { said } = await again()
         await store.say('a', '甲', 'tell')

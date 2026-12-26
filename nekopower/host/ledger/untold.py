@@ -149,14 +149,20 @@ class UntoldMixin:
         """
         rows = conn.execute(
             "SELECT CASE WHEN json_valid(payload) THEN json_extract(payload, '$._request') END AS number FROM events "
-            "WHERE commission_id = ? AND type IN ('told', 'redirected', 'answered') AND rowid > ? "
+            "WHERE commission_id = ? AND type IN ('told', 'redirected', 'answered', 'tool_answered') AND rowid > ? "
             "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.human') END IS NOT 0 "
             "AND COALESCE((SELECT MIN(to_tell.state = 'void') FROM to_tell "
             "WHERE to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq), 0) = 0",
             (commission_id, seen),
         ).fetchall()
         known = set(own)
-        return any(row["number"] is None or row["number"] not in known for row in rows)
+        if any(row["number"] is None or row["number"] not in known for row in rows):
+            return True
+        # Answered this moment, and not shown as that yet: the tool that asked may be the one to take it (``to_tell_answer``).
+        return conn.execute(
+            "SELECT 1 FROM to_tell WHERE commission_id = ? AND kind = 'answer' AND text IS NOT NULL AND event_seq IS NULL AND state = 'waiting' LIMIT 1",
+            (commission_id,),
+        ).fetchone() is not None
 
     async def unheard(self, commission_id: str) -> list[int]:
         """Return the rows (``told``) of what the user said to a commission under way that its task agent is still to hear.

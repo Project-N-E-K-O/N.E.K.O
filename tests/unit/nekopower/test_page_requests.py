@@ -21,6 +21,7 @@ host was started anew since, or it is still on its way.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -252,6 +253,25 @@ async def test_what_nobody_is_told_after_all_does_not_keep_what_is_taken_back(ta
     assert (await ledger.transition(made.id, "cancelled", unless_told_since=(0, ()))).refusal == TOLD_SINCE_REFUSAL
     await ledger.run(lambda conn: conn.execute("UPDATE to_tell SET state = 'void' WHERE kind = 'said'"))
     assert (await ledger.transition(made.id, "cancelled", unless_told_since=(0, ()))).applied
+
+
+async def test_an_answer_a_tool_was_given_is_more_as_well_from_the_moment_it_was(tab: Page) -> None:
+    ledger = tab.host.ledger
+    made, _new = await ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent")
+    seen = await _last_row(tab)
+    await ledger.transition(made.id, "working")
+    question = {"id": "q", "kind": "questions", "questions": []}
+    await ledger.transition(made.id, "waiting_user", pending_question=json.dumps(question))
+    waits = await _last_row(tab)
+    # Asked, and not answered: nothing was said.
+    assert not await ledger.run(lambda conn: ledger._told_since(conn, made.id, seen, ()))
+    assert await ledger.to_tell_answer(made.id, "q", "the blue ones") is not None
+    assert await ledger.run(lambda conn: ledger._told_since(conn, made.id, waits, ()))
+    await ledger.run(lambda conn: conn.execute("UPDATE to_tell SET state = 'taken' WHERE kind = 'answer'"))
+    assert not await ledger.run(lambda conn: ledger._told_since(conn, made.id, waits, ()))
+    await ledger.append_event(made.id, "tool_answered", {"question_kind": "questions", "choice": "", "text": "the blue ones"})
+    assert await ledger.run(lambda conn: ledger._told_since(conn, made.id, waits, ()))
+    assert not await ledger.run(lambda conn: ledger._told_since(conn, made.id, waits + 9, ()))
 
 
 @pytest.mark.parametrize("more", [{"seen": True}, {"seen": 1.5}, {"seen": -1}, {"seen": 2**70}, {"seen": 1, "own": "n"}, {"seen": 1, "own": [1]}, {"seen": 1, "own": ["n"] * 65}])

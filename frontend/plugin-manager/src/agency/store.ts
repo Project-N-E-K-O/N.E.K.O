@@ -479,8 +479,8 @@ export const useAgencyStore = defineStore('agency', () => {
     // What no reply came to, said once more: alone, or among other words where it was put back into the input. Not where more is asked
     // for with it than was (to leave off for it what is being done). Whatever is in hand by now: it is the same familiar that heard it.
     const isAgain = (each: Sent) => how !== 'redirect' || each.how === 'redirect'
-    // (Said another time while that is asked, it is that.)
-    if (sent.value.some((each) => each.session === session && each.first && isAgain(each) && isSame(each, text))) return
+    // (Said another time while that is asked, it is that; also where it stands among other words there.)
+    if (sent.value.some((each) => each.session === session && each.first && isAgain(each) && (isSame(each, text) || hasLines(each.text, text.trim())))) return
     const again = sent.value.filter((each) => each.session === session && isUnsettled(each) && isAgain(each) && (isSame(each, text) || without(text, atStart(each)) !== null))
     if (again.length) mine.first = again.map((each) => ({ id: each.id, under: isSame(each, text) ? '' : atStart(each).under! }))
     sent.value.push(mine)
@@ -526,7 +526,8 @@ export const useAgencyStore = defineStore('agency', () => {
       // From the input, which gives way to a question: none was seen.
       else await tellCommission(commission, text, { question_id: null, request: mine.request })
       const shown = now()
-      if (shown) shown.state = 'there'
+      // (Taken back, and not known yet whether that is to be stopped: it is asked about.)
+      if (shown && shown.state !== 'back') shown.state = 'there'
       reconcile()
       if (!live.value) void catchUp()
     } catch (reason) {
