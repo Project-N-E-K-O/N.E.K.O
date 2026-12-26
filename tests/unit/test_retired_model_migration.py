@@ -145,6 +145,34 @@ def test_coding_plan_qwen35_plus_becomes_plan_default():
 
 
 @pytest.mark.unit
+def test_ark_coding_plan_glm_53_becomes_glm_54():
+    document = {'version': 1, 'plans': {
+        'ark_coding_plan': {'enabled': True, 'api_key': 'ark-secret', 'region': '', 'tiers': {
+            'conversation': 'glm-5.3',
+            'memory': ' GLM-5.3 ',
+            'agent_small': 'glm-5.3-flash',
+            'agent_advanced': 'doubao-seed-2.1-pro',
+        }},
+        # Zhipu's own plan still serves glm-5.3.
+        'glm_coding_plan': {'enabled': False, 'api_key': '', 'region': 'cn', 'tiers': {'agent': 'glm-5.3'}},
+    }}
+
+    assert sorted(migrate_retired_subscription_models(document)) == [
+        ('ark_coding_plan.conversation', 'glm-5.3', 'glm-5.4'),
+        ('ark_coding_plan.memory', 'glm-5.3', 'glm-5.4'),
+    ]
+    assert document['plans']['ark_coding_plan'] == {
+        'enabled': True, 'api_key': 'ark-secret', 'region': '', 'tiers': {
+            'conversation': 'glm-5.4',
+            'memory': 'glm-5.4',
+            'agent_small': 'glm-5.3-flash',
+            'agent_advanced': 'doubao-seed-2.1-pro',
+        }}
+    assert document['plans']['glm_coding_plan']['tiers'] == {'agent': 'glm-5.3'}
+    assert migrate_retired_subscription_models(document) == []
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('document', [None, {}, {'plans': None}, {'plans': {'bailian_coding_plan': None}},
                                       {'plans': {'bailian_coding_plan': {'tiers': ['qwen3.5-plus']}}}])
 def test_subscription_rule_ignores_malformed_documents(document):
@@ -235,6 +263,21 @@ def test_startup_rewrites_coding_plan_tier_once(config_manager, caplog):
     mtime = _subscriptions_path(config_manager).stat().st_mtime_ns
     assert config_manager.migrate_retired_model_ids() is False
     assert _subscriptions_path(config_manager).stat().st_mtime_ns == mtime
+
+
+@pytest.mark.unit
+def test_startup_rewrites_ark_coding_plan_tier_once(config_manager):
+    _write_subscriptions(config_manager, {'version': 1, 'plans': {
+        'ark_coding_plan': {'enabled': True, 'api_key': 'ark-secret', 'region': '',
+                            'tiers': {'conversation': 'glm-5.3', 'agent': 'deepseek-v4-pro'}},
+    }})
+
+    assert config_manager.migrate_retired_model_ids() is True
+
+    entry = json.loads(_subscriptions_path(config_manager).read_text(encoding='utf-8'))['plans']['ark_coding_plan']
+    assert entry == {'enabled': True, 'api_key': 'ark-secret', 'region': '',
+                     'tiers': {'conversation': 'glm-5.4', 'agent': 'deepseek-v4-pro'}}
+    assert config_manager.migrate_retired_model_ids() is False
 
 
 @pytest.mark.unit

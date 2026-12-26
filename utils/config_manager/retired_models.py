@@ -45,9 +45,15 @@ RETIRED_DECISION_MODEL_IDS: dict[str, str] = {
 # Subscription plan tiers (``plans.<plan>.tiers`` in subscriptions.json), per plan.
 # Bailian retires qwen3.5-plus on 2027-01-19, Coding Plan included; qwen3.7-plus
 # is the plan's default and recommended model, and also reads images.
+# Ark stops serving glm-5.3 on its Coding Plan on 2027-01-05 and names glm-5.4 as
+# the successor (https://ark.volcengine.com/region:cn-beijing/docs/coding-plan-personal-model-deprecation).
+# Other plans still offer glm-5.3.
 RETIRED_SUBSCRIPTION_MODEL_IDS: dict[str, dict[str, str]] = {
     'bailian_coding_plan': {
         'qwen3.5-plus': 'qwen3.7-plus',
+    },
+    'ark_coding_plan': {
+        'glm-5.3': 'glm-5.4',
     },
 }
 
