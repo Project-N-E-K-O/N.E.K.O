@@ -3016,6 +3016,55 @@ test('first MMD binding on Live2D keeps checked defaults, but respects an explic
     assert.deepEqual(await save(),modelOnly);
 });
 
+test('legacy VMD picked before load requires the same active MMD binding and preserves loaded idle edits', async t => {
+    const {ctx,dom,document,save,target,recover,writes} = mmdMotionFixture(t);
+    delete ctx.window._modelManagerLoadedOwner;
+    delete target.character_uid;
+    ctx.getMmdSettingsUid = () => null;
+    const avatar = {model_type:'live3d',live3d_sub_type:'mmd',mmd:{model_path:'cat.pmx'}};
+    target._reserved = {avatar};
+    await ctx.loadMmdIdleAnimationOptions();
+    ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
+    ctx.window._modelManagerLoadedOwner = {name:'B',uid:null};
+    document.querySelector('input').click();
+    await assert.rejects(save(), /unavailable/);
+    recover();
+    avatar.live3d_sub_type = 'vrm';
+    await assert.rejects(save(), /checkBinding/);
+    avatar.live3d_sub_type = 'mmd';
+    avatar.mmd.model_path = 'other/cat.pmx';
+    await assert.rejects(save(), /checkBinding/);
+    avatar.mmd.model_path = 'cat.pmx';
+    target.character_uid = 'replacement';
+    await assert.rejects(save(), /checkBinding/);
+    delete target.character_uid;
+    const pending = save();
+    document.querySelector('input').click();
+    await assert.rejects(pending, /saveModelSettingsFailed/);
+    assert.equal(writes.length,0);
+    assert.deepEqual(await save(),{mmd:'cat.pmx',expected_character_uid:null,mmd_animation:'old.vmd',
+        mmd_idle_animation:['wait01.vmd']});
+});
+
+test('legacy load cannot adopt VMD from another card, revision or known UID', async t => {
+    for (const cause of ['name','revision','uid']) {
+        const {ctx,dom,save,target,recover,writes} = mmdMotionFixture(t);
+        delete ctx.window._modelManagerLoadedOwner;
+        delete target.character_uid;
+        ctx.getMmdSettingsUid = () => null;
+        ctx.window.wardrobeCardUid = () => cause === 'uid' ? 'original' : null;
+        if (cause === 'name') ctx.window._modelManagerCharacterName = 'A';
+        Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd',mmd:'cat.pmx'});
+        ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
+        if (cause === 'revision') ctx.characterRevision++;
+        ctx.window._modelManagerCharacterName = 'B';
+        ctx.window._modelManagerLoadedOwner = {name:'B',uid:null};
+        recover();
+        await assert.rejects(save(), /checkBinding|saveModelSettingsFailed/);
+        assert.equal(writes.length,0,cause);
+    }
+});
+
 test('VMD picked during loading follows a verified UID, never a same-name replacement', async t => {
     const {ctx,dom,save,modelOnly,writes} = mmdMotionFixture(t);
     delete ctx.window._modelManagerLoadedOwner;

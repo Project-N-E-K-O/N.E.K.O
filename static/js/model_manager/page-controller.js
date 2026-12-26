@@ -2196,15 +2196,21 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (loaded && loaded.name !== characterName && (motion?.owner === loaded || idle === loaded)) {
                     throw new Error(t('wardrobe.checkBinding', '无法确认目标绑定。请核对后重试，或重新选择模型再保存。'));
                 }
-                if (loaded?.name !== characterName && !linking && pending.length) {
+                // Loading a legacy card supplies no UID to compare with an earlier
+                // edit. Recheck the active binding just as for a manual preview.
+                const loadedLegacy = loaded?.name === characterName && loaded.uid === null && !uid;
+                if (pending.length && (loadedLegacy || (loaded?.name !== characterName && !linking))) {
                     // A failed read must leave the edits dirty, not advance the saved snapshot.
                     const data = await RequestHelper.fetchJson('/api/characters', { cache: 'no-store' });
                     const roster = data?.['猫娘'];
                     const card = roster && Object.hasOwn(roster, characterName) && roster[characterName];
                     const verifiedUid = card?._reserved?.character_uid || card?.character_uid || null;
                     const controlsChanged = idle !== mmdIdleOwner || selection !== mmdMotionSelection ||
-                        (motion && motion.value !== mmdAnimationSelect?.value);
-                    if (window._modelManagerCharacterName !== characterName || !manualMmdOwner) {
+                        (motion && motion.value !== mmdAnimationSelect?.value) ||
+                        (modelData.mmd_idle_animation && JSON.stringify(getSelectedIdleAnimations('mmd-idle-animation-multiselect'))
+                            !== JSON.stringify(modelData.mmd_idle_animation));
+                    if (window._modelManagerCharacterName !== characterName || !manualMmdOwner ||
+                        (loadedLegacy && verifiedUid)) {
                         throw new Error(t('wardrobe.checkBinding', '无法确认目标绑定。请核对后重试，或重新选择模型再保存。'));
                     }
                     if (!card || !isCurrentPreview() || controlsChanged || window._modelManagerLoadedOwner !== loaded ||
@@ -2229,8 +2235,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     owner.uid = verifiedUid;
                     modelData.expected_character_uid = verifiedUid;
-                    if (!pending.includes(motion?.owner)) delete modelData.mmd_animation;
-                    if (!pending.includes(idle)) delete modelData.mmd_idle_animation;
+                    // The other control may already belong to the loaded card.
+                    if (!pending.includes(motion?.owner) && !(loadedLegacy && motion?.owner === loaded)) {
+                        delete modelData.mmd_animation;
+                    }
+                    if (!pending.includes(idle) && !(loadedLegacy && idle?.name === characterName && idle.uid === null)) {
+                        delete modelData.mmd_idle_animation;
+                    }
                 } else {
                     const owner = loaded?.name === characterName ? loaded : null;
                     const ready = owner && (linking ? owner.uid === uid : !uid || owner.uid === uid);
