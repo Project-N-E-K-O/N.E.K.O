@@ -132,6 +132,13 @@ def test_init_rejects_reserved_all_profile_name(tmp_path):
     assert not (root / "all").exists()
     assert not (root / "profiles.json").exists()
 
+    invalid_root = tmp_path / "instances-invalid"
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(invalid_root), "init", "_beta", "--role", "BETA"])
+    assert "start with a letter or digit" in str(exc.value)
+    assert not (invalid_root / "_beta").exists()
+    assert not (invalid_root / "profiles.json").exists()
+
 
 def test_init_unknown_role_fails_cleanly(tmp_path):
     source = _make_source(tmp_path / "source-data")

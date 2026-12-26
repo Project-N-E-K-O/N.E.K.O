@@ -2053,7 +2053,9 @@ def _stage_profile_dir(
 def cmd_init(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if not NAME_RE.fullmatch(args.name):
-        raise SystemExit("profile name must be 1-32 chars of [A-Za-z0-9_-]")
+        raise SystemExit(
+            "profile name must be 1-32 chars [A-Za-z0-9_-] and start with a letter or digit"
+        )
     if args.name in RESERVED_PROFILE_NAMES:
         raise SystemExit(f"profile name {args.name!r} is reserved for `launch all`/`stop all`")
     initial = load_manifest(root)

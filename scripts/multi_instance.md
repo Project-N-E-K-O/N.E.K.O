@@ -17,7 +17,7 @@
   logs/        # launcher.out.log / launcher.err.log（launch 时写入）
 ```
 
-`<root>` 默认：Windows `%LOCALAPPDATA%\N.E.K.O-instances`；macOS `~/Library/Application Support/N.E.K.O-instances`；Linux `$XDG_DATA_HOME/N.E.K.O-instances`（或 `~/.local/share/...`）。清单在 `<root>/profiles.json`，用 `--root` 可换。profile 名必须是 1–32 位 `[A-Za-z0-9_-]`，且 `all` 是保留字（`launch all`/`stop all` 表示全部 profile），`init all` 会被拒绝。
+`<root>` 默认：Windows `%LOCALAPPDATA%\N.E.K.O-instances`；macOS `~/Library/Application Support/N.E.K.O-instances`；Linux `$XDG_DATA_HOME/N.E.K.O-instances`（或 `~/.local/share/...`）。清单在 `<root>/profiles.json`，用 `--root` 可换。profile 名必须是 1–32 位 `[A-Za-z0-9_-]`，首字符必须是字母或数字，且 `all` 是保留字（`launch all`/`stop all` 表示全部 profile），`init all` 会被拒绝。
 
 `init` 会：
 1. 从 `--from-data` 复制 `config/` 里的 `core_config.json`（含 API Key/模型设置）、`user_preferences.json`、`voice_storage.json`（如存在）和 `characters.json`，并复制订阅配置 `state/subscriptions.json`（订阅计划/档位/API key，如存在）；不传 `--from-data` 时配置默认读日常数据根（Windows `%LOCALAPPDATA%\N.E.K.O`）的 `state/storage_policy.json`：有存在且为绝对路径的 `selected_root` 就用它（用户在应用里搬过存储位置），否则用日常数据根；**订阅文件跟着锚点目录走，不跟 `selected_root`**：不传 `--from-data` 时优先读日常数据根 `state/storage_policy.json` 里的绝对 `anchor_root`（它由存储策略/环境变量决定，可能不是日常数据根），没有这一字段或不是绝对路径才退回日常数据根；从该锚点的 `state/subscriptions.json` 复制，而不是从 `selected_root/state/` 复制（显式 `--from-data` 时从该来源的 `state/` 复制）。最终采用的来源会打印在 `source :` 行；
