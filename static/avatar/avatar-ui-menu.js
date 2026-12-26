@@ -2573,12 +2573,16 @@
             if (!item || !item.target.isConnected) return;
             const { target, section } = item;
             show(section.id);
-            const fold = target.closest('.nk-disclosure__body[hidden]');
-            if (fold) fold.previousElementSibling.click();
+            // 自定义服务地址等设置嵌在多层折叠组里。先打开外层，内层才能按实际宽度排版。
+            const folds = [];
+            for (let parent = target.parentElement; parent && parent !== pane; parent = parent.parentElement) {
+                if (parent.matches('.nk-disclosure__body[hidden]')) folds.push(parent);
+            }
+            for (const fold of folds.reverse()) fold.previousElementSibling.click();
             target.scrollIntoView({ block: 'center', inline: 'nearest' });
             // 档位线聚焦当前档。登录、重置等操作先定位到行，按 Tab 再选中按钮。
             const control = target.matches('button, [tabindex="0"]') ? target
-                : target.querySelector('input:enabled, :is(button:enabled, [tabindex="0"]):not(.nk-btn, [tabindex="-1"])');
+                : target.querySelector(':is(input:enabled, button:enabled, [tabindex="0"]):not(.nk-btn, [hidden], [type="hidden"], [tabindex="-1"])');
             if (!control) target.tabIndex = -1;
             const focus = control || target;
             // 鼠标点结果时不要继承搜索框的键盘焦点框。键盘跳转则把定位条留到焦点移走。

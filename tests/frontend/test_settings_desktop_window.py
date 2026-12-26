@@ -271,6 +271,38 @@ def test_settings_search_highlights_the_account_row_until_tab_reaches_login(page
 
 
 @pytest.mark.frontend
+def test_settings_search_opens_both_folds_for_a_custom_service_address(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("主服务")
+    search.press("Enter")
+    field = _row(page, "主服务").locator(".nk-field input")
+    assert field.is_visible()
+    assert field.evaluate("node => node === document.activeElement")
+    for title in ("改了要重启", "自定义服务地址"):
+        assert _fold(page, title).get_attribute("data-open") == "true"
+    assert not _patches(page)
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_skips_the_hidden_startup_file_picker(page: Page) -> None:
+    errors = _install(page, snapshot={"startup": {"selection": {"source": "custom"}}})
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("自定义素材")
+    search.press("Enter")
+    row = _row(page, "自定义素材")
+    assert row.is_visible()
+    assert row.evaluate("node => node === document.activeElement")
+    page.keyboard.press("Tab")
+    assert row.get_by_role("button", name="选择文件").evaluate("node => node === document.activeElement")
+    assert not _patches(page)
+    assert errors == []
+
+
+@pytest.mark.frontend
 def test_settings_search_tracks_availability_and_opens_folded_desktop_rows(page: Page) -> None:
     errors = _install(page)
     _open(page, "chat")
