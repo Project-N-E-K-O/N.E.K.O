@@ -348,6 +348,29 @@ async def test_what_it_reported_done_is_told_though_it_went_on_before_that_was_w
     assert (said.count(FIXED), said.count(last)) == (1, 1) and said.index(FIXED) < said.index(last)
 
 
+async def test_the_end_of_an_earlier_run_is_not_looked_at_for_ever(world: World) -> None:
+    """Another run came after it, whose end was put on record, and the session is gone with that."""
+    from nekopower.host.task_agents import _DUE
+
+    agents, looked = world.host.task_agents, []
+    looks = agents._stands_by_now
+    world.monkeypatch.setattr(agents, "_stands_by_now", lambda *of: looked.append(of) or looks(*of))
+    world.script(Turn("works", says=FIXED))
+    commission_id, (session, writable) = await asyncio.gather(world.dispatch(), held_end(world, "done"))
+    world.script("fails")
+    assert await world.host.tell(commission_id, A)
+    await world.failed(commission_id)
+    times = len(looked)
+    await wait_until(lambda: len(looked) > times, what="its being looked at once more")
+    await agents.settle()
+    assert _DUE not in (session.held_end or {}) and session.unwritten == []
+    writable.set()
+    # (Longer than it would be before it is looked at again.)
+    times = len(looked)
+    await asyncio.sleep(0.8)
+    assert len(looked) == times and (await world.host.ledger.get(commission_id)).status == "failed"
+
+
 async def test_one_that_is_stuck_is_not_done_for_what_the_user_said_and_took_back(world: World) -> None:
     """They said it as that it is stuck was tried again: that is not written over it, and stands once they have it back."""
     if world.name == BUILTIN:

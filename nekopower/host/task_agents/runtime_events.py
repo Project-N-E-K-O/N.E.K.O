@@ -150,7 +150,8 @@ class RuntimeEventsMixin:
     #
     # Where a turn begins and ends, what the session said in it and what its tools did are one course of rows: one that is
     # missing puts what comes after it in the wrong place. So what cannot be written waits (``_Session.unwritten``), whatever
-    # it is, and goes with the next row in one transaction. What the event means is acted on meanwhile all the same.
+    # it is: all of them are written in one transaction, right before the next. What the event means is acted on meanwhile
+    # all the same.
 
     async def _write_row(self, session: _Session, row: _Unwritten) -> int | None:
         """Write a row after all that waits; returns its sequence number, None where it waits now as well."""
@@ -1729,8 +1730,9 @@ class RuntimeEventsMixin:
                 return
             if live is None and (commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up):
                 return
-            # (None is, in one whose process is gone, whatever it was sent.)
-            busy = event.get("error") != PROCESS_EXITED_ERROR and (session.sent != sent or live is not None and not live.idle)
+            # (None is, in one whose process is gone, whatever it was sent; nor in a session that is not there any more: how
+            # the run it was sent more for ended was acted on, or that is said to the next.)
+            busy = event.get("error") != PROCESS_EXITED_ERROR and live is not None and (session.sent != sent or not live.idle)
             if busy or live is not None and live.closing:
                 # A run is under way, whose end decides. What began it may be refused yet, though, and this one stands then;
                 # and a session on its way out may be gone with nobody else to come by.

@@ -419,8 +419,8 @@ class _Session:
     text_size: int = 0
     updates: dict[str, list[str]] = field(default_factory=dict)
     update_names: dict[str, str] = field(default_factory=dict)
-    # The rows of its journal that could not be written yet, in the order they are to have: written all at once with the next
-    # (``_write_left``), so that none comes before what it follows.
+    # The rows of its journal that could not be written yet, in the order they are to have: written all at once right before the
+    # next (``_write_left``), so that none comes before what it follows.
     unwritten: list[_Unwritten] = field(default_factory=list)
     begun: dict[str, _Unwritten] = field(default_factory=dict)
     # What the journal of the session is told as the run goes (``nekopower.host.journal``):
