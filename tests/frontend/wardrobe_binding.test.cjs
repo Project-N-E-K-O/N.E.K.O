@@ -489,7 +489,7 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
 });
 
 test('cross-card binding writes identity only, preserving destination PNG placement', async () => {
-    const code = section('const linking = linkedTarget === characterName;', 'let lightingResult = null;');
+    const code = section('// An unavailable catalog is not', 'let lightingResult = null;');
     for (const identity of [{ mmd: 'a.pmx' }, { vrm: 'b.vrm' }, { live2d: 'c' }, { pngtuber: { idle_image:'new.png' } }]) {
         const writes = [];
         const ctx = {
@@ -3226,6 +3226,84 @@ test('MMD idle refresh cannot restore deleted files from a slower model request'
     assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd']});
 });
 
+for (const failure of [false,true]) {
+    test('MMD catalog generation rejects stale '+(failure?'failure':'success')+' after a file change',async t=>{
+        const {ctx,document,save,modelOnly,recover}=mmdMotionFixture(t);
+        recover();
+        await ctx.loadMmdIdleAnimationOptions();
+        const request=ctx.RequestHelper.fetchJson;
+        let finish;
+        ctx.RequestHelper.fetchJson=()=>new Promise((resolve,reject)=>{
+            finish=()=>failure ? reject(new Error('late')) : resolve({success:true,animations:['wait01.vmd']});
+        });
+        const old=ctx.loadMMDAnimations({refreshIdle:true});
+        ctx.RequestHelper.fetchJson=(url,opts)=>url==='/api/model/mmd/animations'
+            ? {success:true,animations:['wait01.vmd','new.vmd']} : request(url,opts);
+        await ctx.loadMMDAnimations({refreshIdle:true});
+        document.querySelectorAll('input')[1].click();
+        ctx.mmdAnimationSelect.value='new.vmd';
+        finish();
+        assert.equal(await old,false);
+        assert.equal(ctx.mmdAnimationSelect.value,'new.vmd');
+        assert.equal(document.querySelector('#mmd-idle-animation-multiselect').dataset.catalogFailed,'false');
+        assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd','new.vmd']});
+    });
+}
+
+for (const phase of ['catalog','roster','superseded']) {
+    test('MMD mode initialization preserves edits during '+phase+' read',async t=>{
+        const {ctx,document,save,modelOnly,recover}=mmdMotionFixture(t);
+        recover();
+        await ctx.loadMmdIdleAnimationOptions();
+        const request=ctx.RequestHelper.fetchJson;
+        let count=0, finish, stale=false;
+        ctx.RequestHelper.fetchJson=(url,opts)=>{
+            if (phase==='roster' ? url==='/api/characters' : ++count===2) {
+                return new Promise(resolve=>{finish=()=>resolve(phase==='superseded'
+                    ? {success:true,animations:['other.vmd']} : request(url,opts));});
+            }
+            return request(url,opts);
+        };
+        const loading=ctx.initializeMmdAnimations(()=>stale);
+        await new Promise(resolve=>setImmediate(resolve));
+        document.querySelector('input').click();
+        const owner=ctx.mmdIdleOwner;
+        stale=phase==='superseded';
+        finish();
+        await loading;
+        assert.equal(ctx.mmdIdleOwner,owner);
+        assert.equal(document.querySelector('input').value,'wait01.vmd');
+        assert.equal(document.querySelector('input').checked,false);
+        assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:[]});
+    });
+}
+
+test('incomplete MMD save leaves a retained idle edit dirty until the catalog recovers',async t=>{
+    const {ctx,document,writes,recover,modelOnly}=mmdMotionFixture(t);
+    recover();
+    await ctx.loadMmdIdleAnimationOptions();
+    document.querySelector('input').click();
+    const idle=document.querySelector('#mmd-idle-animation-multiselect');
+    idle.dataset.catalogFailed='true';
+    Object.assign(ctx,{modelName:'cat.pmx',_mmdSettingsLoadPromise:null,retryMmdSettingsForSave:async()=>{},
+        collectMmdSettings:()=>({}),captureMmdLightingSnapshot:()=>({}),
+        captureSettingsSnapshot:()=>({live3d:'cat.pmx',mmdIdleAnimation:'[]'}),
+        createModelSaveResult:(status,message,details)=>({status,message,details})});
+    const submit=()=>vm.runInContext('(async()=>{const modelData={mmd:"cat.pmx",mmd_idle_animation:[]};'
+        + section('// An unavailable catalog is not', 'if (error?.writeUnconfirmed)').split('} catch (error) {')[0]
+        + '})()',ctx);
+    const owner=ctx.mmdIdleOwner;
+    const result=await submit();
+    assert.deepEqual(writes[0],modelOnly);
+    assert.equal(result.status,'partial');
+    assert.equal(result.details.submittedSettings.mmdIdleAnimation,undefined);
+    assert.equal(ctx.mmdIdleOwner,owner);
+    assert.equal(ctx.window.hasUnsavedChanges,true);
+    idle.dataset.catalogFailed='false';
+    assert.equal((await submit()).status,'ok');
+    assert.deepEqual(writes[2],{...modelOnly,mmd_idle_animation:[]});
+});
+
 test('failed MMD idle refresh retains the draft without saving unverified paths', async t => {
     const {ctx,target,document,recover,save,modelOnly}=mmdMotionFixture(t);
     Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd'});
@@ -3472,7 +3550,7 @@ test('failed idle catalogs block VRM and MMD restore while successful empty list
         ctx.updateIdleMultiselectHeader = ()=>{};
         ctx.loadMmdSettingsFromServer = async()=>true;
         vm.runInContext(section('async function loadIdleAnimationOptions()', 'async function restoreVrmIdleAnimation()')
-            + section('async function loadMmdIdleAnimationOptions(', 'async function restoreMmdIdleAnimation()'),ctx);
+            + section('async function loadMmdIdleAnimationOptions(', 'async function restoreMmdIdleAnimation('),ctx);
         const reload = ()=>ctx.loadCharacterLighting({restore:true,isMmdSuperseded:mmd ? ()=>false : null});
         let result;
         ctx.RequestHelper.fetchJson = async url=>{
@@ -3626,7 +3704,7 @@ test('VRM reload requires target settings, replaces the prior motion and preserv
 
 test('lost PNG receipts verify the metadata pinned before PUT even after the catalog changes', async () => {
     const idle='/user_pngtuber/kitten/images/idle.png';
-    const save=section('const linking = linkedTarget === characterName;', 'let lightingResult = null;');
+    const save=section('// An unavailable catalog is not', 'let lightingResult = null;');
     for (const metadata of ['', '/user_pngtuber/kitten/metadata.json']) {
         const config={idle_image:idle};
         const stored={...config,layered_metadata:metadata};

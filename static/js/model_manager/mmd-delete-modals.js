@@ -395,7 +395,7 @@
             selectedDeleteMMDAnimations.clear();
             updateConfirmDeleteMMDAnimationButton();
             await loadMMDUserAnimations();
-            await loadMMDAnimations();
+            if (await loadMMDAnimations() === false) return;
 
             // 检查之前选择的动画是否还存在
             if (mmdAnimationSelect && previousAnimUrl) {

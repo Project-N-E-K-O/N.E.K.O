@@ -2130,8 +2130,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             
             // An unavailable catalog is not an explicit request to clear the saved idle set.
+            let idleDraftSkipped = false;
             if (savingModelType === 'live3d' &&
                 document.getElementById(effectiveLive3dSubType + '-idle-animation-multiselect')?.dataset?.catalogFailed === 'true') {
+                idleDraftSkipped = effectiveLive3dSubType === 'mmd' && hasMmdIdleDraft(characterName);
                 delete modelData.idle_animation;
                 delete modelData.mmd_idle_animation;
             }
@@ -2271,6 +2273,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             // 模型与光照分别提交。各自发送时记录对应控件，不用回执到达时的值覆盖。
             const submittedSettings = savingModelType === 'live3d' ? captureSettingsSnapshot() : null;
+            if (idleDraftSkipped) delete submittedSettings.mmdIdleAnimation;
             // 回执丢失后只核对本次提交的模型，不能再读取可能已经切换的预览。
             reloadTarget = {
                 characterName, modelType: savingModelType, subType: effectiveLive3dSubType,
@@ -2419,7 +2422,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const settingsUnconfirmed = Boolean(lightingResult?.unconfirmed || mmdSettingsResult?.unconfirmed);
             const lightingFailed = saveLighting && !settingsSkipped && !settingsUnconfirmed && !lightingResult?.success;
             const mmdSettingsFailed = saveMmdSettings && !settingsSkipped && !settingsUnconfirmed && !mmdSettingsResult?.success;
-            const partial = settingsSkipped || settingsUnconfirmed || lightingFailed || mmdSettingsFailed;
+            const partial = settingsSkipped || settingsUnconfirmed || lightingFailed || mmdSettingsFailed || idleDraftSkipped;
 
             if (settingsSkipped) {
                 saveMessage = t('live2d.modelSavedSettingsSkipped', '模型已保存。预览已切换，附加设置未保存。');
@@ -2429,6 +2432,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 saveMessage = t('live2d.modelSavedMmdSettingsFailed', `已保存模型设置，MMD设置保存失败`, { name: modelDisplayName });
             } else if (lightingFailed) {
                 saveMessage = t('live2d.modelSavedLightingFailed', `已保存模型设置，光照设置保存失败`, { name: modelDisplayName });
+            } else if (idleDraftSkipped) {
+                saveMessage = t('live2d.partialSaveWarning', '已保存模型设置，但部分设置保存失败');
             } else if (saveLighting) {
                 saveMessage = t('live2d.modelSettingsSavedWithLighting', `已保存模型和光照设置`, { name: modelDisplayName });
             } else {
@@ -2445,6 +2450,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     mmdSettingsFailed,
                     settingsSkipped,
                     settingsUnconfirmed,
+                    idleDraftSkipped,
                     submittedSettings,
                     modelSaved: true,
                     lightingError: lightingResult && lightingResult.error,
@@ -3222,25 +3228,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // MMD 待机动作选择器显示
                     const mmdIdleAnimGroup = document.getElementById('mmd-idle-animation-group');
                     if (mmdIdleAnimGroup) mmdIdleAnimGroup.style.display = 'block';
+                    const revision = characterRevision;
+                    const isSuperseded = () => revision !== characterRevision ||
+                        switchGeneration !== modelDisplaySwitchGeneration || options.isStale?.();
+                    if (isSuperseded()) return false;
+                    await initializeMmdAnimations(isSuperseded);
+                    if (isSuperseded()) return false;
                     try {
-                        await loadMMDAnimations();
-                    } catch (error) {
-                        console.error('加载MMD动画列表失败:', error);
-                    }
-                    try {
-                        await loadMmdIdleAnimationOptions();
-                    } catch (error) {
-                        console.error('加载MMD待机动作选项失败:', error);
-                    }
-                    try {
-                        await restoreMmdIdleAnimation();
-                    } catch (error) {
-                        console.error('恢复MMD待机动作失败:', error);
-                    }
-                    try {
-                        const revision = characterRevision;
-                        const isSuperseded = () => revision !== characterRevision ||
-                            switchGeneration !== modelDisplaySwitchGeneration || options.isStale?.();
                         const ordinaryFor = await getCharacterName();
                         await loadMmdSettingsFromServer({
                             ordinaryFor, isSuperseded, expectedUid: window.wardrobeCardUid?.(ordinaryFor)
@@ -5142,15 +5136,21 @@ document.addEventListener('DOMContentLoaded', async () => {
         return manualMmdOwner;
     }
 
-    async function loadMMDAnimations({refreshIdle = false} = {}) {
+    async function loadMMDAnimations({refreshIdle = false, isSuperseded} = {}) {
+        // Upload, delete and mode initialization can finish out of order.
+        const request = {};
+        loadMMDAnimations.latest = request;
+        const stale = () => loadMMDAnimations.latest !== request || isSuperseded?.();
         try {
             const data = await RequestHelper.fetchJson('/api/model/mmd/animations');
+            if (stale()) return false;
             mmdAnimations = (data.success && Array.isArray(data.animations)) ? data.animations : [];
             // Upload and deletion already fetched the catalog. Reuse that exact
             // list without adopting defaults or changing the edited character.
             if (refreshIdle) {
                 const before = getSelectedIdleAnimations('mmd-idle-animation-multiselect');
-                const ready = await loadMmdIdleAnimationOptions({catalog:data, keepSelection:()=>true});
+                const ready = await loadMmdIdleAnimationOptions({catalog:data, keepSelection:()=>true, isSuperseded:stale});
+                if (stale()) return false;
                 if (ready && before.length !== getSelectedIdleAnimations('mmd-idle-animation-multiselect').length) {
                     applyMmdIdleSelection();
                 }
@@ -5180,6 +5180,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             updateMMDAnimationDropdown();
             updateMMDAnimationSelectButtonText();
         } catch (error) {
+            if (stale()) return false;
             console.error('加载MMD动画列表失败:', error);
             if (refreshIdle) {
                 const idle = document.getElementById('mmd-idle-animation-multiselect');
@@ -6150,10 +6151,25 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    function hasMmdIdleDraft(name) {
+        return Boolean(name && mmdIdleOwner?.name === name &&
+            (mmdIdleOwner === window._modelManagerLoadedOwner ||
+                (mmdIdleOwner === manualMmdOwner && mmdIdleOwner.revision === characterRevision)));
+    }
+
+    async function initializeMmdAnimations(isSuperseded) {
+        const keepSelection = () => hasMmdIdleDraft(window._modelManagerCharacterName);
+        await loadMMDAnimations({isSuperseded});
+        if (isSuperseded()) return;
+        const ready = await loadMmdIdleAnimationOptions({keepSelection, isSuperseded});
+        if (!ready || isSuperseded() || keepSelection()) return;
+        await restoreMmdIdleAnimation(isSuperseded);
+    }
+
     /**
      * 从角色配置恢复MMD待机动作选择并播放
      */
-    async function restoreMmdIdleAnimation() {
+    async function restoreMmdIdleAnimation(isSuperseded) {
         const revision = characterRevision;
         try {
             const characterName = await getCharacterName();
@@ -6161,7 +6177,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             const data = await RequestHelper.fetchJson('/api/characters');
             const charData = data['猫娘']?.[characterName];
-            if (revision !== characterRevision || !charData || !Object.hasOwn(data['猫娘'], characterName)) return;
+            if (revision !== characterRevision || isSuperseded?.() || hasMmdIdleDraft(characterName) ||
+                !charData || !Object.hasOwn(data['猫娘'], characterName)) return;
             const owner = {name:characterName, uid:charData._reserved?.character_uid || charData.character_uid || null};
             let mmdIdleAnimation = charData.mmd_idle_animations ?? charData.mmd_idle_animation;
 
@@ -6287,9 +6304,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // Check at render time so edits during the fetch survive, including
             // an empty selection on a card previewing MMD for the first time.
             const keepSelection = () => !options.restore && options.isMmdSuperseded &&
-                mmdIdleOwner?.name === characterName && mmdIdleOwner.uid === idleUid &&
-                (mmdIdleOwner === window._modelManagerLoadedOwner ||
-                    (mmdIdleOwner === manualMmdOwner && mmdIdleOwner.revision === characterRevision));
+                hasMmdIdleDraft(characterName) && mmdIdleOwner.uid === idleUid;
             if (options.restore ? restoringMmd : isMmdCharacter || keepSelection()) {
                 const mmdIdleReady = await loadMmdIdleAnimationOptions({keepSelection, isSuperseded});
                 if (isSuperseded() || (options.restore && linkedTarget && !mmdIdleReady)) return false;
@@ -8184,7 +8199,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const savedAnimUrl = mmdAnimationSelect ? mmdAnimationSelect.value : '';
                     const savedIsPlaying = isMmdAnimationPlaying;
                     
-                    await loadMMDAnimations({refreshIdle:true});
+                    if (await loadMMDAnimations({refreshIdle:true}) === false) return;
 
                     // 恢复选择状态
                     if (mmdAnimationSelect) {
