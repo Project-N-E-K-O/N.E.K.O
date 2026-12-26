@@ -1296,6 +1296,36 @@ describe('what the user said', () => {
         expect(vi.mocked(takeBackCommission).mock.calls).toEqual(stopped)
       })
       it.each([
+        ['arrived', {}, []], ['refused', { response: { status: 409, data: { detail: { code: 'not_taken' } } } }, [['c9', { run: 1 }]]],
+      ] as const)('nobody can say yet whether what the user told it since arrived: that it %s decides', async (what, failure, stopped) => {
+        await store.say('a', '甲', 'start')
+        await settle()
+        store.takeBack(store.sent[0]!.id)
+        working('c9')
+        await store.loadSessions()
+        store.drafts.a = ''
+        const reply = later<never>()
+        vi.mocked(tellCommission).mockReset().mockReturnValue(reply.answer)
+        const told = store.say('a', '甲改过', 'tell')
+        vi.mocked(settleRequest).mockResolvedValue({ state: 'taken', commission_id: 'c9', run: 1 })
+        // The journal has it as well by then: nor does that settle it.
+        pushed.item({ session: 'a', entry: { ...brief(30, '甲'), commission: 'c9', run: 1, request: begun() } })
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect(takeBackCommission).not.toHaveBeenCalled()
+        // Every few seconds, and not all the time.
+        const asked = vi.mocked(settleRequest).mock.calls.length
+        await vi.advanceTimersByTimeAsync(9000)
+        expect(vi.mocked(settleRequest).mock.calls.length - asked).toBeLessThan(8)
+        if (what === 'arrived') reply.give({ success: true } as never)
+        else reply.fail(failure)
+        await told
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect(vi.mocked(takeBackCommission).mock.calls).toEqual(stopped)
+        expect(store.sent.filter((each) => each.state === 'back')).toEqual([])
+      })
+      it.each([
         ['改过的\n甲\n乙', '改过的\n乙'], ['甲\n乙', '乙'], ['改过的\n甲改过', '改过的\n甲改过'],
         // Which of them it is nobody can say.
         ['改过的\n甲\n甲', '改过的\n甲\n甲'],

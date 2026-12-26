@@ -439,9 +439,10 @@ export const useAgencyStore = defineStore('agency', () => {
         }
       }
       if (found) {
-        known.add(mine.id)
         if (mine.state === 'back') isHeard(mine, { commission_id: found.commission, run: found.run })
         else mine.state = 'there'
+        // (Left as it was, it is not over.)
+        if (mine.state !== 'back') known.add(mine.id)
         // Said twice in the same words: each has an entry of its own.
         for (const other of open) if (other !== mine && same(other)) other.after = Math.max(other.after, found.cursor)
         // Taken by the host, and more than a page has happened since: it stands further up.
@@ -551,7 +552,8 @@ export const useAgencyStore = defineStore('agency', () => {
   /**
    * The host has something no reply came to: it is not to be said once more. It leaves what is about to be said, and the input. Taken back
    * and not said again, what was made of it is stopped: also where nobody could say as it was said again, and the user changed it in the
-   * input since; and not where the user told that more since. Else it is shown until it is among the entries.
+   * input since; and not where the user told that more since. While nobody can say whether that arrived, it is left as it is, and asked
+   * about once more. Else it is shown until it is among the entries.
    */
   function isHeard(mine: Sent, { commission_id: made, run }: Partial<Settled>) {
     const { session, how } = mine
@@ -567,6 +569,7 @@ export const useAgencyStore = defineStore('agency', () => {
     }
     const inInput = mine.state === 'back' && !wholes.length
     if (inInput && how === 'start' && !(made && isToldMore(mine, made)) && (mine.bounced === undefined || without(drafts[session] ?? '', mine) === null)) {
+      if (made && toldSince(mine, made).length) return lookSoon()
       forget(mine.id)
       if (made) void callOff(session, made, run)
       return
@@ -575,8 +578,10 @@ export const useAgencyStore = defineStore('agency', () => {
     if (inInput && how !== 'start') return forget(mine.id)
     Object.assign(mine, { state: 'there', failure: undefined, under: undefined, bounced: undefined, ...(how === 'start' && { commission: made, run }) })
   }
-  /** Whether the user said more to what was made of something, after they took that back: then it is to go on. */
-  const isToldMore = (mine: Sent, made: string) => sent.value.some((each) => each.to === made && each.at >= mine.at && isOpen(each) && each.state !== 'back')
+  /** What the user said to what was made of something, after they took that back, and is not known to have gone nowhere. */
+  const toldSince = (mine: Sent, made: string) => sent.value.filter((each) => each.to === made && each.at >= mine.at && isOpen(each) && each.state !== 'back')
+  /** Whether that was told more since: then it is to go on. */
+  const isToldMore = (mine: Sent, made: string) => toldSince(mine, made).some((each) => each.state !== 'going' && !isUnsettled(each))
     || (journal.value?.session === mine.session && journal.value.said().some((each) => each.commission === made && !isSame(mine, each.text) && !each.unsaid && each.cursor > mine.after))
   /** As of now it is in the input again. */
   const takenBack = (mine: Sent) => Object.assign(mine, { state: 'back', at: Date.now() / 1000, after: Math.max(mine.after, journal.value?.session === mine.session ? journal.value.last.value : 0) })
@@ -597,6 +602,8 @@ export const useAgencyStore = defineStore('agency', () => {
       return
     }
     isHeard(mine, answer)
+    // Left as it was, it is asked about once more in a while, and not at once: catching up asks as well.
+    if (isUnsettled(mine) && sent.value.some((each) => each.id === mine.id)) return
     reconcile()
     if (!live.value) void catchUp()
   }
