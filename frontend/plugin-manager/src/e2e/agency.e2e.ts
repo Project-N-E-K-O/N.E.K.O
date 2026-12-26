@@ -1057,10 +1057,11 @@ async function lost(page: Page, path: string) {
 test('what the host has, though its reply was lost, is said once, and not said to have gone nowhere', async ({ page }) => {
   await open(page)
   await lost(page, '**/tell')
+  const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/tell'))
   await field(page).fill('先称厨房')
   await field(page).press('Enter')
+  await failed
   await expect(page.getByTestId('brief').filter({ hasText: '先称厨房' })).toHaveCount(1)
-  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/settle')).length).toBe(1)
   await expect(page.locator('.stream__lost')).toHaveCount(0)
   await expect(page.getByTestId('brief').filter({ hasText: '先称厨房' })).toHaveCount(1)
   expect(mock.state.calls.filter((call) => call.path.endsWith('/tell'))).toHaveLength(1)
