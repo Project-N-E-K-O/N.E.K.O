@@ -2544,11 +2544,12 @@ function vrmReloadFixture() {
     const noop = () => {};
     let failed = true, light, ready = true;
     const ctx = vm.createContext({
+        isMmdAnimationPlaying:false, isMmdIdlePlaying:false,
         linkedTarget:'B', linkedUid:'uid-b', showModelManagerToast:noop, document:{getElementById:()=>null,createElement:()=>({
             setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}
         })}, console:{log:noop,error:noop}, t:k=>k, showStatus:noop, window:{VRM_DEFAULT_LIGHTING:{main:2}},
         vrmAnimationSelect:select, vrmAnimationSelectBtn:null, getCharacterName:async ()=>'B',
-        loadIdleAnimationOptions:async()=>true, setSelectedIdleAnimations:noop, stopIdleRotation:noop,
+        loadIdleAnimationOptions:async()=>true, getSelectedIdleAnimations:()=>[], setSelectedIdleAnimations:noop, stopIdleRotation:noop,
         applyLightingValues(value){light=value;return ready;}, isCurrentSelection:()=>true,
         isSuppressedModelManagerChangeEvent:()=>true,e:{},loadVrmMotionCatalog:async ()=>[],
         ModelPathHelper:{vrmToUrl:path=>path},mergeVrmAnimationLists:list=>list,
@@ -2560,7 +2561,7 @@ function vrmReloadFixture() {
             return {猫娘:{B:target}};
         }}
     });
-    vm.runInContext('let vrmLightingOwner = null;'+section('async function loadCharacterLighting(', '// 注意：VRM 模型列表')
+    vm.runInContext('let vrmLightingOwner = null;'+section('function applyMmdIdleSelection(', '// 注意：VRM 模型列表')
         + section('async function loadVRMAnimations(', 'function updateVRMAnimationDropdown('),ctx);
     const reload = () => vm.runInContext('(async()=>{' +
         section('const restoring = isSuppressedModelManagerChangeEvent(e);', "window.dispatchEvent(new Event('wardrobe:3d-ready'))") +
@@ -2832,6 +2833,7 @@ function mmdMotionFixture(t) {
         document, characterRevision:1, characterName:'B', linkedTarget:null, linkedUid:null,
         isCurrentPreview:()=>true,
         mmdAnimationSelect:document.querySelector('select'), playMmdAnimationBtn:null,
+        mmdAnimationSelectBtn:null, updateMMDAnimationDropdown(){}, isMmdIdlePlaying:false,
         mmdIdleOwner:null, mmdMotionSelection:null, manualMmdOwner:null, isMmdAnimationPlaying:false,
         updateMMDAnimationPlayButtonIcon(){}, updateMMDAnimationSelectButtonText(){}, startIdleRotation(){}, loadMmdSettingsFromServer:async()=>true,
         getMmdSettingsUid:()=>owner.uid, savingModelType:'live3d', effectiveLive3dSubType:'mmd',
@@ -2847,8 +2849,8 @@ function mmdMotionFixture(t) {
             return {success:true};
         }}
     });
-    vm.runInContext(section('function captureMmdEditOwner()', 'async function loadMMDAnimations()')
-        + section('async function loadMmdIdleAnimationOptions()', 'setupMmdControlBindings();')
+    vm.runInContext(section('function captureMmdEditOwner()', 'function updateMMDAnimationDropdown(')
+        + section('async function loadMmdIdleAnimationOptions(', 'setupMmdControlBindings();')
         + section('function onIdleAnimationCheckboxChange(', 'async function loadIdleAnimationOptions()')
         + 'if (mmdAnimationSelect) {' + section("mmdAnimationSelect.addEventListener('change'",'function updateMMDAnimationPlayButtonIcon()'),ctx);
     const save = async () => {
@@ -3138,6 +3140,110 @@ test('an empty VMD placeholder chosen during loading cannot block a different ca
     assert.deepEqual(await save(),{mmd:'cat.pmx',expected_character_uid:'uid-a'});
 });
 
+for (const mode of ['saved','draft','first binding','manual preview']) {
+    test('empty MMD idle selection stops bootstrap playback only, '+mode, async t => {
+        const {ctx,target,document,recover} = mmdMotionFixture(t);
+        Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd',mmd_idle_animations:[]});
+        recover();
+        await ctx.loadMmdIdleAnimationOptions();
+        if (mode==='first binding') target.model_type='live2d';
+        if (mode==='draft' || mode==='first binding') document.querySelector('input').click();
+        const stopped=[];
+        ctx.stopIdleRotation=type=>stopped.push(type);
+        ctx.window.mmdManager={currentModel:{},stopAnimation:()=>stopped.push('animation')};
+        ctx.isMmdIdlePlaying=true;
+        ctx.isMmdAnimationPlaying=mode==='manual preview';
+        assert.equal(await ctx.loadCharacterLighting({isMmdSuperseded:()=>false}),target);
+        assert.deepEqual(stopped,mode==='manual preview' ? ['mmd'] : ['mmd','animation']);
+        if (mode!=='manual preview') assert.equal(ctx.isMmdIdlePlaying,false);
+    });
+}
+
+for (const mode of ['model switch','file change']) {
+    test('VMD catalog refresh keeps only available MMD idle edits on '+mode, async t => {
+        const {ctx,target,document,recover,save,modelOnly}=mmdMotionFixture(t);
+        Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd'});
+        recover();
+        await ctx.loadMmdIdleAnimationOptions();
+        document.querySelectorAll('input')[1].click();
+        const owner=ctx.mmdIdleOwner;
+        const request=ctx.RequestHelper.fetchJson;
+        ctx.RequestHelper.fetchJson=(url,opts)=>url==='/api/model/mmd/animations'
+            ? {success:true,animations:['wait01.vmd','wait02.vmd','added.vmd']} : request(url,opts);
+        const rotations=[];
+        ctx.startIdleRotation=(type,urls)=>rotations.push([type,...urls]);
+        if (mode==='model switch') await ctx.loadCharacterLighting({isMmdSuperseded:()=>false});
+        else await ctx.loadMMDAnimations({refreshIdle:true});
+        assert.deepEqual(Array.from(document.querySelectorAll('input'),el=>el.value),['wait01.vmd','wait02.vmd','added.vmd']);
+        assert.equal(ctx.mmdIdleOwner,owner);
+        assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd']});
+        if (mode==='model switch') assert.deepEqual(rotations,[['mmd','wait01.vmd']]);
+    });
+}
+
+test('MMD idle refresh keeps clicks during a request and ignores a superseded preview', async t => {
+    const {ctx,target,document,recover,save,modelOnly}=mmdMotionFixture(t);
+    Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd'});
+    recover();
+    await ctx.loadMmdIdleAnimationOptions();
+    const request=ctx.RequestHelper.fetchJson;
+    let finish, stale=false;
+    ctx.RequestHelper.fetchJson=(url,opts)=>url==='/api/model/mmd/animations'
+        ? new Promise(resolve=>{finish=resolve;}) : request(url,opts);
+    const load=()=>ctx.loadCharacterLighting({isMmdSuperseded:()=>stale});
+    const first=load();
+    await new Promise(resolve=>setImmediate(resolve));
+    document.querySelector('input').click();
+    finish({success:true,animations:['wait01.vmd','pose.vmd']});
+    assert.equal(await first,target);
+    assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:[]});
+    const next=load();
+    await new Promise(resolve=>setImmediate(resolve));
+    stale=true;
+    finish({success:true,animations:['other.vmd']});
+    assert.equal(await next,false);
+    assert.equal(document.querySelector('input').value,'wait01.vmd');
+});
+
+test('MMD idle refresh cannot restore deleted files from a slower model request', async t => {
+    const {ctx,target,document,recover,save,modelOnly}=mmdMotionFixture(t);
+    Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd'});
+    recover();
+    await ctx.loadMmdIdleAnimationOptions();
+    document.querySelectorAll('input')[1].click();
+    const request=ctx.RequestHelper.fetchJson;
+    let finish;
+    ctx.RequestHelper.fetchJson=(url,opts)=>url==='/api/model/mmd/animations'
+        ? new Promise(resolve=>{finish=resolve;}) : request(url,opts);
+    const loading=ctx.loadCharacterLighting({isMmdSuperseded:()=>false});
+    await new Promise(resolve=>setImmediate(resolve));
+    ctx.RequestHelper.fetchJson=(url,opts)=>url==='/api/model/mmd/animations'
+        ? {success:true,animations:['wait01.vmd','added.vmd']} : request(url,opts);
+    await ctx.loadMMDAnimations({refreshIdle:true});
+    finish({success:true,animations:['wait01.vmd','pose.vmd']});
+    assert.equal(await loading,target);
+    assert.deepEqual(Array.from(document.querySelectorAll('input'),el=>el.value),['wait01.vmd','added.vmd']);
+    assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd']});
+});
+
+test('failed MMD idle refresh retains the draft without saving unverified paths', async t => {
+    const {ctx,target,document,recover,save,modelOnly}=mmdMotionFixture(t);
+    Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd'});
+    recover();
+    await ctx.loadMmdIdleAnimationOptions();
+    document.querySelectorAll('input')[1].click();
+    const request=ctx.RequestHelper.fetchJson;
+    ctx.RequestHelper.fetchJson=(url,opts)=>url==='/api/model/mmd/animations'
+        ? Promise.reject(new Error('offline')) : request(url,opts);
+    const load=()=>ctx.loadCharacterLighting({isMmdSuperseded:()=>false});
+    assert.equal(await load(),target);
+    assert.equal(document.querySelectorAll('input:checked').length,2);
+    assert.deepEqual(await save(),modelOnly);
+    ctx.RequestHelper.fetchJson=request;
+    assert.equal(await load(),target);
+    assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd','pose.vmd']});
+});
+
 test('switching MMD previews keeps unsaved idle edits only for the same card', async t => {
     const {ctx,document,save,target,recover,modelOnly} = mmdMotionFixture(t);
     Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd'});
@@ -3366,7 +3472,7 @@ test('failed idle catalogs block VRM and MMD restore while successful empty list
         ctx.updateIdleMultiselectHeader = ()=>{};
         ctx.loadMmdSettingsFromServer = async()=>true;
         vm.runInContext(section('async function loadIdleAnimationOptions()', 'async function restoreVrmIdleAnimation()')
-            + section('async function loadMmdIdleAnimationOptions()', 'async function restoreMmdIdleAnimation()'),ctx);
+            + section('async function loadMmdIdleAnimationOptions(', 'async function restoreMmdIdleAnimation()'),ctx);
         const reload = ()=>ctx.loadCharacterLighting({restore:true,isMmdSuperseded:mmd ? ()=>false : null});
         let result;
         ctx.RequestHelper.fetchJson = async url=>{

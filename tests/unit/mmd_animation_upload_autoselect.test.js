@@ -183,6 +183,11 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         getMmdSettingsUid: () => null,
         characterRevision: 1,
         manualMmdOwner: {name:'B', uid:'original', revision:1},
+        getSelectedIdleAnimations: () => [],
+        loadMmdIdleAnimationOptions: async ({catalog}) => {
+            assert.equal(catalog, listAfter);
+            return true;
+        },
         isMmdAnimationUploading: false,
         isMmdAnimationPlaying: false,
         mmdAnimationFileUpload: {

@@ -514,7 +514,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         getPlayMmdAnimationBtn: () => playMmdAnimationBtn,
         getDeleteMmdAnimationBtn: () => deleteMmdAnimationBtn,
         loadMMDModels: () => loadMMDModels(),
-        loadMMDAnimations: () => loadMMDAnimations(),
+        loadMMDAnimations: () => loadMMDAnimations({refreshIdle:true}),
         updateMMDAnimationSelectButtonText: () => updateMMDAnimationSelectButtonText(),
         updateMMDAnimationPlayButtonIcon: () => updateMMDAnimationPlayButtonIcon(),
         resetMmdPlaybackState: () => {
@@ -5142,10 +5142,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         return manualMmdOwner;
     }
 
-    async function loadMMDAnimations() {
+    async function loadMMDAnimations({refreshIdle = false} = {}) {
         try {
             const data = await RequestHelper.fetchJson('/api/model/mmd/animations');
             mmdAnimations = (data.success && Array.isArray(data.animations)) ? data.animations : [];
+            // Upload and deletion already fetched the catalog. Reuse that exact
+            // list without adopting defaults or changing the edited character.
+            if (refreshIdle) {
+                const before = getSelectedIdleAnimations('mmd-idle-animation-multiselect');
+                const ready = await loadMmdIdleAnimationOptions({catalog:data, keepSelection:()=>true});
+                if (ready && before.length !== getSelectedIdleAnimations('mmd-idle-animation-multiselect').length) {
+                    applyMmdIdleSelection();
+                }
+            }
             if (!mmdAnimationSelect) return;
 
             mmdAnimationSelect.innerHTML = `<option value="">${t('live2d.mmdAnimation.selectAnimation', '选择VMD动画')}</option>`;
@@ -5172,6 +5181,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             updateMMDAnimationSelectButtonText();
         } catch (error) {
             console.error('加载MMD动画列表失败:', error);
+            if (refreshIdle) {
+                const idle = document.getElementById('mmd-idle-animation-multiselect');
+                if (idle) idle.dataset.catalogFailed = 'true';
+            }
             if (mmdAnimationSelect) {
                 mmdAnimationSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
             }
@@ -6028,19 +6041,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    async function loadMmdIdleAnimationOptions() {
-        if (loadMmdIdleAnimationOptions._promise) return loadMmdIdleAnimationOptions._promise;
-        loadMmdIdleAnimationOptions._promise = _doLoadMmdIdleAnimationOptions().then(ready => {
-            mmdIdleOwner = null;
-            const field = document.getElementById('mmd-idle-animation-multiselect');
-            if (field?.dataset) field.dataset.catalogFailed = String(!ready);
-            return ready;
-        }).finally(() => {
-            loadMmdIdleAnimationOptions._promise = null;
-        });
-        return loadMmdIdleAnimationOptions._promise;
-    }
-    async function _doLoadMmdIdleAnimationOptions() {
+    async function loadMmdIdleAnimationOptions({catalog, keepSelection, isSuperseded} = {}) {
         const container = document.getElementById('mmd-idle-animation-multiselect');
         if (!container) {
             console.debug('[MMD IdleAnimation] 待机动作多选元素未找到，跳过加载');
@@ -6051,9 +6052,32 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         try {
             console.log('[MMD IdleAnimation] 正在从 API 加载待机动作列表...');
-            const data = await RequestHelper.fetchJson('/api/model/mmd/animations');
+            // Share the request, not its UI side effects. Only the current
+            // preview may rebuild the picker after the asynchronous fetch.
+            let data = catalog;
+            if (catalog) {
+                // A completed upload/delete refresh supersedes an older list
+                // still in flight, even if that request eventually fails.
+                const pending = loadMmdIdleAnimationOptions._pending;
+                if (pending) pending.catalog = catalog;
+            } else {
+                const pending = loadMmdIdleAnimationOptions._pending ??= {
+                    request: RequestHelper.fetchJson('/api/model/mmd/animations')
+                };
+                try {
+                    const response = await pending.request;
+                    data = pending.catalog ?? response;
+                } catch (error) {
+                    if (!pending.catalog) throw error;
+                    data = pending.catalog;
+                } finally {
+                    if (loadMmdIdleAnimationOptions._pending === pending) loadMmdIdleAnimationOptions._pending = null;
+                }
+            }
+            if (isSuperseded?.()) return false;
             if (!data?.success || !Array.isArray(data.animations)) throw new Error('Invalid idle animation list');
             const animations = data.animations;
+            const selected = keepSelection?.() ? getSelectedIdleAnimations('mmd-idle-animation-multiselect') : null;
 
             optionsEl.innerHTML = '';
             optionsEl.onclick = (e) => e.stopPropagation();
@@ -6103,10 +6127,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleIdleMultiselect(e); }
                 };
             }
-            updateIdleMultiselectHeader(container);
+            if (selected) {
+                setSelectedIdleAnimations('mmd-idle-animation-multiselect', selected);
+            } else {
+                mmdIdleOwner = null;
+                updateIdleMultiselectHeader(container);
+            }
+            container.dataset.catalogFailed = 'false';
             return true;
         } catch (error) {
+            if (isSuperseded?.()) return false;
             console.error('[MMD IdleAnimation] 加载待机动作列表失败:', error);
+            container.dataset.catalogFailed = 'true';
+            if (keepSelection?.()) return false;
+            mmdIdleOwner = null;
             optionsEl.innerHTML = '';
             const errEl = document.createElement('div');
             errEl.className = 'multiselect-item';
@@ -6156,6 +6190,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // ==================== MMD 控件事件绑定（由 lighting-mmd-controls.js 提供） ====================
     setupMmdControlBindings();
+
+    function applyMmdIdleSelection() {
+        const selected = getSelectedIdleAnimations('mmd-idle-animation-multiselect');
+        if (selected.length) {
+            startIdleRotation('mmd', selected);
+            return;
+        }
+        stopIdleRotation('mmd');
+        // Rotation cleanup alone leaves the model's bootstrap wait03 playing.
+        if (window.mmdManager?.currentModel && !isMmdAnimationPlaying && isMmdIdlePlaying) {
+            window.mmdManager.stopAnimation();
+            isMmdIdlePlaying = false;
+        }
+    }
 
     // 加载角色的打光配置并应用
     // 【保留但简化】只加载角色的”直接打光配置”，去掉了预设逻辑
@@ -6235,38 +6283,34 @@ document.addEventListener('DOMContentLoaded', async () => {
             const isMmdCharacter = (currentCharacterModelType === 'live3d' || currentCharacterModelType === 'vrm')
                 ? (activeLive3dSubType ? activeLive3dSubType === 'mmd' : !!charData?.mmd)
                 : false;
-            if (options.restore ? restoringMmd : isMmdCharacter) {
-                const idleUid = charData._reserved?.character_uid || charData.character_uid || null;
-                // MMD-to-MMD previews use the same catalog. Keep explicit edits,
-                // including an empty set, only for the same verified character.
-                if (!options.restore && options.isMmdSuperseded && mmdIdleOwner?.name === characterName &&
-                    mmdIdleOwner.uid === idleUid && (mmdIdleOwner === window._modelManagerLoadedOwner ||
-                        (mmdIdleOwner === manualMmdOwner && mmdIdleOwner.revision === characterRevision))) {
-                    const selected = getSelectedIdleAnimations('mmd-idle-animation-multiselect');
-                    if (selected.length) startIdleRotation('mmd', selected);
-                    else stopIdleRotation('mmd');
-                    return charData;
-                }
-                const mmdIdleReady = await loadMmdIdleAnimationOptions();
+            const idleUid = charData._reserved?.character_uid || charData.character_uid || null;
+            // Check at render time so edits during the fetch survive, including
+            // an empty selection on a card previewing MMD for the first time.
+            const keepSelection = () => !options.restore && options.isMmdSuperseded &&
+                mmdIdleOwner?.name === characterName && mmdIdleOwner.uid === idleUid &&
+                (mmdIdleOwner === window._modelManagerLoadedOwner ||
+                    (mmdIdleOwner === manualMmdOwner && mmdIdleOwner.revision === characterRevision));
+            if (options.restore ? restoringMmd : isMmdCharacter || keepSelection()) {
+                const mmdIdleReady = await loadMmdIdleAnimationOptions({keepSelection, isSuperseded});
                 if (isSuperseded() || (options.restore && linkedTarget && !mmdIdleReady)) return false;
-                if (options.restore && !mmdIdleReady) {
+                if (!mmdIdleReady) {
                     showModelManagerToast(t('modelManager.loadAnimationListFailed', '加载动作列表失败'), 4000, 'warning');
                     return charData;
                 }
+                if (keepSelection()) {
+                    applyMmdIdleSelection();
+                    return charData;
+                }
                 let mmdIdleAnims = charData.mmd_idle_animations ?? charData.mmd_idle_animation ?? (options.restore ? [] : null);
-                if (mmdIdleReady && mmdIdleAnims == null) {
+                if (mmdIdleAnims == null) {
                     mmdIdleOwner = {name:characterName, uid:idleUid};
-                } else if (mmdIdleAnims != null) {
+                } else {
                     // 向前兼容: string -> array
                     if (typeof mmdIdleAnims === 'string') mmdIdleAnims = mmdIdleAnims ? [mmdIdleAnims] : [];
                     if (Array.isArray(mmdIdleAnims)) {
                         setSelectedIdleAnimations('mmd-idle-animation-multiselect', mmdIdleAnims);
                         mmdIdleOwner = {name:characterName, uid:idleUid};
-                        if (mmdIdleAnims.length > 0) {
-                            startIdleRotation('mmd', mmdIdleAnims);
-                        } else {
-                            stopIdleRotation('mmd');
-                        }
+                        applyMmdIdleSelection();
                         console.log('[MMD] 已恢复待机动作:', mmdIdleAnims);
                     }
                 }
@@ -8140,8 +8184,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const savedAnimUrl = mmdAnimationSelect ? mmdAnimationSelect.value : '';
                     const savedIsPlaying = isMmdAnimationPlaying;
                     
-                    await loadMMDAnimations();
-                    
+                    await loadMMDAnimations({refreshIdle:true});
+
                     // 恢复选择状态
                     if (mmdAnimationSelect) {
                         // 优先选择新上传的动画，否则恢复之前的选择
