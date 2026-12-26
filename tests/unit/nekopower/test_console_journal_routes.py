@@ -72,6 +72,29 @@ async def _session(client: httpx.AsyncClient, name: str = "Moving") -> str:
     return made.json()["session_id"]
 
 
+async def test_words_are_looked_for_and_a_session_is_pinned_through_the_routes(agency):
+    client, host, llm = agency
+    llm.turns.extend([[say("Sorted the crates."), finish()]])
+    sid = await _session(client)
+    handed = await client.post(f"/console/sessions/{sid}/commissions", json={"text": "sort it by weight"}, headers=HEADERS)
+    await wait_status(host, handed.json()["commission_id"], "done", "failed", "blocked")
+    answer = await client.get("/console/journal/search", params={"q": "crates"}, headers=HEADERS)
+    assert answer.status_code == 200, answer.text
+    (found,) = answer.json()["found"]
+    assert (found["session"], found["who"]["name"], found["total"], answer.json()["whole"], answer.json()["next"]) == (sid, "Moving", 1, True, None)
+    assert [piece for piece in found["places"][0]["pieces"] if piece["found"]] == [{"text": "crates", "found": True}]
+    for params in ({}, {"q": "  "}, {"q": "x" * 501}, {"q": "x", "offset": -1}):
+        assert (await client.get("/console/journal/search", params=params, headers=HEADERS)).status_code == 400, params
+    assert (await client.get("/console/journal/search", params={"q": "crates"})).status_code == 403
+
+    async def pin(session: str, body: Any) -> int:
+        return (await client.post(f"/console/sessions/{session}/pin", json=body, headers=HEADERS)).status_code
+
+    assert [await pin(sid, {"pinned": True}), await pin(sid, {"pinned": 1}), await pin(sid, {}), await pin("nobody", {"pinned": True})] == [200, 400, 400, 404]
+    (row,) = [row for row in (await client.get("/console/sessions", headers=HEADERS)).json()["sessions"] if row["id"] == sid]
+    assert row["pinned_at"] is not None
+
+
 async def test_work_is_handed_in_the_agency_and_read_back_through_the_routes(agency):
     client, host, llm = agency
     llm.turns.extend([[say("On it."), finish()]])

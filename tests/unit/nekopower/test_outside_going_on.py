@@ -561,6 +561,35 @@ async def test_what_was_said_in_one_is_not_told_to_a_page_on_another_computer(th
     assert (await client.get(f"/console/sessions/{mine.id}/journal", headers=HEADERS)).status_code == 200
 
 
+async def test_what_was_said_in_one_is_found_until_it_is_removed(there, tmp_path, monkeypatch):  # noqa: F811
+    host, _client, _driver, theirs, session = await gone_on(there, tmp_path)
+    theirs.put("theirs-2", "plum jam", workdir=str(tmp_path), title="Jam")
+    other = next(row["id"] for row in (await listed(host))["sessions"] if row["title"] == "Jam")
+    # Only what was read of it is there to be looked through.
+    assert (await host.search_journals("plum"))["found"] == []
+    await host.outside.open(other)
+
+    async def found(words: str, **more: Any) -> list[tuple[str, bool, bool]]:
+        return [(each["session"], each["who"] is not None, each["theirs"] is not None) for each in (await host.search_journals(words, **more))["found"]]
+
+    # One that was gone on with here is among the host's own as well.
+    assert (await found("plum"), await found("begin"), await found("fine")) == ([(other, False, True)], [(session, True, False)], [(session, True, False)])
+    for words in ("plum", "begin", "fine"):
+        assert await found(words, outside=False) == []
+    await host.outside.records.note(other, hidden=1)
+    assert await found("plum") == []
+    await host.outside.records.note(other, hidden=0)
+
+    def held() -> int:
+        return host.journal_search._file.conn().execute("SELECT COUNT(*) FROM said WHERE commission = ?", (f"outside:{other}",)).fetchone()[0]
+
+    assert await host.journal_search._on(lambda _file: held()) > 0
+    # Deleted, nothing of it is kept here either; at once, not when somebody looks next.
+    await host.outside.delete(other)
+    assert await host.journal_search._on(lambda _file: held()) == 0
+    assert await found("plum") == []
+
+
 async def test_a_journal_says_how_often_it_was_written_anew(there):  # noqa: F811
     host, client, _driver, theirs = there
     theirs.put("one", "a", "b")
@@ -1885,7 +1914,7 @@ async def test_nothing_of_one_gone_on_with_is_told_to_a_page_on_another_computer
     words = ("plum", "Fix the shop", session, theirs.id, asks.id)
     before = await telling(words, (theirs, session))
     for path in ("commissions", "commissions/{commission_id}", "commissions/{commission_id}/events", "timeline", "waits", "board", "sessions", "questions", "timeline/start", "runtimes/{name}/accounts",
-                 "usage", "usage/requests"):
+                 "usage", "usage/requests", "journal/search"):
         assert f"/console/{path}" in before
     about_other = await telling(("pear", other.id), (plain, other.id))
     monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: True)

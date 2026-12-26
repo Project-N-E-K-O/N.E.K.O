@@ -170,7 +170,7 @@ SHOWN_SESSION_COLUMNS: frozenset[str] = frozenset(
     {
         "name", "status", "kind", "project", "workdir", "runtime", "wanted_runtime", "title", "duty", "summary",
         "preset", "model_slot", "model_name", "model_ident", "model_set", "compacted_at", "seat",
-        "account", "partners",
+        "account", "partners", "pinned_at",
     }
 )
 # The kinds her commissions of a project are worked on in, one after the other.
@@ -292,8 +292,9 @@ HOST_SHUT_DOWN_REASON = "the host was shut down"
 # was read of them is in ``events`` under ``outside:``; nothing of an earlier ledger is rewritten. 25: what is to be said to a
 # task agent is on record until it has it (``to_tell``); what was said to the commissions of an
 # earlier ledger that are not over is given its rows. So is what it reported done and nobody was told
-# (``commissions.reported``), and that it asked for a pull request (``worktrees.pr_asked``).)
-_SCHEMA_VERSION = 25
+# (``commissions.reported``), and that it asked for a pull request (``worktrees.pr_asked``).
+# 26: a session may stand at the top of the list (``pinned_at``); none of an earlier ledger does.)
+_SCHEMA_VERSION = 26
 # The first version in which what is to be said to a task agent is on record until it has it
 # (``to_tell``): what was said in a ledger of an earlier one is given its rows from ``events``.
 _TO_TELL_SINCE_VERSION = 25
@@ -437,7 +438,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     wanted_runtime TEXT NOT NULL DEFAULT '',
     read_cursor INTEGER NOT NULL DEFAULT 0,
     account TEXT NOT NULL DEFAULT '',
-    partners TEXT NOT NULL DEFAULT ''
+    partners TEXT NOT NULL DEFAULT '',
+    pinned_at REAL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -1021,6 +1023,8 @@ class Session:
     account: str = ""
     # The other runtimes its task agent may have work done in, as JSON (``partners.py``).
     partners: str = ""
+    # Since when the user wants it at the top of the list of sessions; None for one they do not.
+    pinned_at: float | None = None
 
     @property
     def tokens(self) -> int:
@@ -1147,6 +1151,7 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("read_cursor", "INTEGER NOT NULL DEFAULT 0"),
     ("account", "TEXT NOT NULL DEFAULT ''"),
     ("partners", "TEXT NOT NULL DEFAULT ''"),
+    ("pinned_at", "REAL"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")

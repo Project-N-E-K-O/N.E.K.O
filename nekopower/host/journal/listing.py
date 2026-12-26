@@ -18,7 +18,8 @@ Those at work and in use are the ones of the board (``Board.view``: every
 project's leader and the members in use, the sessions of one commission in
 use, the task agents they started, their copies), and those that take work
 but are on the board no more (a session of one commission is there for three
-days after its last use, and shelved after seven: ``_idle_cards``); those put
+days after its last use, and shelved after seven: ``_idle_cards``), and those
+the user wants at the top though they were shelved for that (``_pinned``); those put
 away are the shelved ones (``NekoPowerHost.library``). Each row is a card of one of those,
 with what the journal says of the session besides (``Journal.standing``) and
 how new it is (``rev``: the latest row of ``events`` of it, of what was filed
@@ -54,6 +55,8 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
         holes = ", ".join("?" for _ in some)
         for row in conn.execute(
             "SELECT s.id, s.kind, s.project, s.parent_id, s.forked_from, s.read_cursor, s.account, "
+            # (One the user put away is at the top of nothing until it is recalled.)
+            "(SELECT s.pinned_at WHERE NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = s.agent_id AND a.dismissed_at IS NOT NULL)) AS pinned_at, "
             "COALESCE(NULLIF(s.runtime, ''), NULLIF(s.wanted_runtime, '')) AS runtime, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN events e ON e.commission_id = c.id "
             " WHERE c.session_id = s.id) AS own, "
@@ -72,6 +75,7 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
                 "project": row["project"],
                 "runtime": row["runtime"],
                 "account": row["account"],
+                "pinned_at": row["pinned_at"],
                 "parent_id": row["parent_id"],
                 "forked_from": row["forked_from"],
                 "rev": max(int(row["own"] or 0), int(row["itself"] or 0), int(row["outside"] or 0), int(row["started"] or 0)),
@@ -140,6 +144,8 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "last_failed": bool(standing.get("last_failed")),
         "unlanded": state in _UNLANDED,
         "tree": marks.get("tree"),
+        # Since when the user wants it at the top of the list; None for one they do not.
+        "pinned_at": marks.get("pinned_at"),
         "archived": archived,
         "last_active_at": card.get("last_active_at") or 0,
         "doing": card.get("doing") or standing.get("said") or "",
@@ -234,6 +240,16 @@ async def _idle_cards(host: Any, shown: set[str]) -> list[tuple[dict[str, Any], 
     return cards
 
 
+def _pinned(conn: sqlite3.Connection) -> list[str]:
+    """The sessions the user wants at the top of the list, but for those they put away since."""
+    return [
+        str(row["id"]) for row in conn.execute(
+            "SELECT s.id FROM sessions s JOIN agents a ON a.id = s.agent_id AND a.session_id = s.id "
+            "WHERE s.pinned_at IS NOT NULL AND a.dismissed_at IS NULL"
+        )
+    ]
+
+
 def _board_cards(board: dict[str, Any]) -> list[tuple[dict[str, Any], str | None]]:
     from nekopower.host.paths import DEFAULT_PROJECT
 
@@ -294,7 +310,14 @@ async def listing(host: Any, *, archived: bool, before: int | None = None) -> di
     if not archived:
         cards = _board_cards(await host.board(None, None, None))
         cards.extend(await _idle_cards(host, {card["id"] for card, _project in cards}))
-        return {"sessions": await _rows_of(host, cards, archived=False, read_at=cursor), "next": None, "cursor": cursor}
+        found = await _rows_of(host, cards, archived=False, read_at=cursor)
+        shown = {card["id"] for card, _project in cards}
+        kept = [each for each in await host.ledger.run(_pinned) if each not in shown]
+        if kept:
+            # Shelved for having been out of use, and wanted at the top all the same: there, as one that is put away.
+            _at_rest, put_away = await _cards_by_id(host, kept)
+            found.extend(await _rows_of(host, put_away, archived=True, read_at=cursor))
+        return {"sessions": found, "next": None, "cursor": cursor}
     first = await host.library(limit=LIBRARY_PAGE_MAX_ROWS, offset=0)
     total = int(first.get("total") or 0)
     offset = max(0, total - int(before)) if before is not None else 0
@@ -329,6 +352,28 @@ async def rows(host: Any, session_ids: Iterable[str]) -> dict[str, dict[str, Any
         at_rest, put_away = await _cards_by_id(host, rest)
         found.update({row["id"]: row for row in await _rows_of(host, at_rest, archived=False, read_at=read_at)})
         found.update({row["id"]: row for row in await _rows_of(host, put_away, archived=True, read_at=read_at)})
+    return found
+
+
+async def who(host: Any, session_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """Return who works in the sessions named, by id: what a page draws one by, and nothing of how it stands.
+
+    Of those that are in a list or put away; ``rows`` tells the rest of
+    them, and has their journals read for that.
+    """
+    at_rest, put_away = await _cards_by_id(host, sorted(set(session_ids)))
+    marks = await host.ledger.get_sessions([card["id"] for card, _project in (*at_rest, *put_away)])
+    found = {}
+    for cards, archived in ((at_rest, False), (put_away, True)):
+        for card, project in cards:
+            session = marks[card["id"]]
+            found[session.id] = {
+                "id": session.id, "name": card.get("name") or "", "preset": card.get("preset") or "",
+                "avatar": card.get("avatar") or card.get("preset") or "general",
+                "runtime": session.runtime or session.wanted_runtime or "builtin",
+                "project": session.project if session.kind == "outside" else project,
+                "outside": session.kind == "outside", "archived": archived,
+            }
     return found
 
 

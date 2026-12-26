@@ -4345,6 +4345,9 @@ def test_storage_location_cleanup_removes_regenerable_dirs_from_a_non_anchor_roo
     (source_root / "logs" / "old.log").write_text("old", encoding="utf-8")
     (source_root / "plugin-runtime" / "plugin-installs").mkdir(parents=True)
     (source_root / "plugin-runtime" / "plugin-installs" / "task.json").write_text("{}", encoding="utf-8")
+    # One that is all there is left in a directory of what moved.
+    (source_root / "nekopower").mkdir(exist_ok=True)
+    (source_root / "nekopower" / "journal_search.db").write_bytes(b"made anew")
 
     reloaded_manager = _make_real_config_manager(tmp_path)
     with _build_client(reloaded_manager) as client:

@@ -338,7 +338,7 @@ class NekoPowerHost:
         self.outside = OutsideSessions(
             self.ledger, self._runtime_drivers, state_dir=self.paths.familiar_accounts, projects=self._project_folders,
             followed=lambda: self._journal_hub.followed if self._journal_hub is not None else frozenset(),
-            working=self._at_work_in,
+            working=self._at_work_in, removed=lambda outside_id: self.journal_search.forget_theirs(outside_id),
         )
         self.task_agents.outside_ready = self.outside.ready
         self.accounts = FamiliarAccounts(
@@ -442,6 +442,7 @@ class NekoPowerHost:
         # The journals of the sessions, and what is pushed of them to a page while one is open
         # (``nekopower.host.journal``): made when first asked for.
         self._journal: Any = None
+        self._journal_search: Any = None
         self._journal_hub: Any = None
         self._journal_hub_lock = asyncio.Lock()
         # The whole of its long texts goes with a commission that becomes another session's: they are
@@ -1079,6 +1080,15 @@ class NekoPowerHost:
             self._journal = Journal(self.ledger, self.task_agents.journal_texts, self.task_agents.session_dir_of)
         return self._journal
 
+    @property
+    def journal_search(self) -> Any:
+        """Looks for words in what was said in the sessions (``journal.search.JournalSearch``)."""
+        if self._journal_search is None:
+            from nekopower.host.journal.search import JournalSearch
+
+            self._journal_search = JournalSearch(self.ledger, self.paths.journal_search)
+        return self._journal_search
+
     async def journal_hub(self) -> Any:
         """What pushes the changes of the journals to the pages that are open (``journal.stream.Hub``), started.
 
@@ -1128,6 +1138,10 @@ class NekoPowerHost:
         tasks = self.task_agents
         tasks.journal_texts.move(commission_id, lambda: (tasks.session_dir_of(was), tasks.session_dir_of(now)))
 
+    async def _close_journal_search(self) -> None:
+        if self._journal_search is not None:
+            await self._journal_search.close()
+
     async def _close_journal_texts(self) -> None:
         # After the task agents: what their last events keep whole is handed over before this.
         self.task_agents.journal_texts.close()
@@ -1144,6 +1158,43 @@ class NekoPowerHost:
 
         self._first_use()
         return await listing.listing(self, archived=archived, before=before)
+
+    async def search_journals(
+        self, words: str, *, outside: bool = True, session_id: str | None = None, offset: int = 0
+    ) -> dict[str, Any]:
+        """Return the sessions in which ``words`` were said, each with where, and with who works in it.
+
+        See ``JournalSearch.find``. ``who`` is what a page draws it by
+        (``journal.listing.who``); ``theirs`` the row of a session the user
+        has in another program and said nothing in here yet. Without
+        ``outside`` nothing is told of what the user has in other programs.
+        Reads only; no model is asked.
+        """
+        from nekopower.host.journal import listing
+
+        self._first_use()
+        answer = await self.journal_search.find(words, outside=outside, session=session_id, offset=offset)
+        ids = [each["session"] for each in answer["found"]]
+        who = await listing.who(self, ids)
+        theirs = await self.outside.records.those([each for each in ids if each not in who]) if outside else {}
+        found = [
+            {**each, "who": who.get(each["session"]), "theirs": held.to_json() if (held := theirs.get(each["session"])) else None}
+            for each in answer["found"]
+            if each["session"] in who or each["session"] in theirs
+        ]
+        return {**answer, "found": found}
+
+    async def pin_session(self, session_id: str, pinned: bool) -> bool:
+        """Put on record that the user wants a session at the top of the list, or no more; False for one not on record.
+
+        One that is there already stays where it stands among the pinned.
+        """
+        session = await self.ledger.get_session(session_id)
+        if session is None:
+            return False
+        if (session.pinned_at is not None) != pinned:
+            await self.ledger.update_session(session_id, pinned_at=self.ledger._clock() if pinned else None)
+        return True
 
     async def mark_read(self, session_id: str, cursor: int) -> bool:
         """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record."""
@@ -4194,6 +4245,7 @@ class NekoPowerHost:
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("journal push", self._close_journal_hub),
+            ("journal search", self._close_journal_search),
             ("sessions of other programs", self.outside.close),
             # What is being added to dsh is stopped and undone before dsh itself goes.
             ("plugins of dsh", self._dsh_driver.close_plugins),

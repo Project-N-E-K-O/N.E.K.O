@@ -1838,17 +1838,18 @@ def _cleanup_retained_runtime_root(
         if not remaining_entries:
             if before_root_removal is not None:
                 before_root_removal()
-            # Parents of nested entries, now empty, would keep it too -- a v1
-            # catch-up's (state/game_scores) as well; only empty ones go.
-            for entry_name in MIGRATED_RUNTIME_ENTRY_NAMES:
-                for parent in reversed(_nested_entry_parents(retained_path, entry_name)):
-                    with suppress(OSError):
-                        parent.rmdir()
             for entry_name in REGENERABLE_RUNTIME_ENTRY_NAMES:
                 try:
                     remove_runtime_entry(retained_path / entry_name)
                 except (StorageMigrationError, OSError) as exc:
                     logger.warning("Retained root cleanup kept %s: %s", entry_name, exc)
+            # Parents of nested entries, now empty, would keep it too -- a v1
+            # catch-up's (state/game_scores) as well; only empty ones go. After
+            # the regenerable ones, one of which may be all that is left in one.
+            for entry_name in MIGRATED_RUNTIME_ENTRY_NAMES:
+                for parent in reversed(_nested_entry_parents(retained_path, entry_name)):
+                    with suppress(OSError):
+                        parent.rmdir()
         if remaining_entries:
             # Not even tried: had the last of them gone just now (a sync
             # client), the root would be removed while this result still says

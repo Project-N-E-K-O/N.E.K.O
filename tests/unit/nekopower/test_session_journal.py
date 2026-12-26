@@ -194,6 +194,39 @@ async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file
     assert asked == [commission.id]
 
 
+async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    (first, second) = [(await host.ledger.create_session(name=name, lanlan_name="Lan", kind="single")).id for name in ("Moving", "Packing")]
+
+    async def listed(**which: Any) -> dict[str, dict[str, Any]]:
+        return {row["id"]: row for row in (await host.sessions_listing(**which))["sessions"]}
+
+    before = await listed()
+    assert before[first]["pinned_at"] is None
+    assert await host.pin_session(first, True) and await host.pin_session(second, True)
+    rows = await listed()
+    assert 0 < rows[first]["pinned_at"] <= rows[second]["pinned_at"] and rows[first]["rev"] > before[first]["rev"]
+    # Once more is no change: it stays where it stands.
+    assert await host.pin_session(first, True)
+    assert (await listed())[first] == rows[first]
+    assert not await host.pin_session("nobody", True)
+    # Out of use for long it is put away as any, and is at the top all the same.
+    past = host.ledger._clock() - 30 * 86400
+    await host.ledger.run(lambda conn: conn.execute("UPDATE sessions SET last_active_at = ?", (past,)))
+    rows = await listed()
+    assert (rows[first]["archived"], rows[first]["pinned_at"] is not None) == (True, True)
+    assert first in await listed(archived=True)
+    # Put away by the user it is not, until it is recalled: also into a session of another kind of work.
+    await host.ledger.dismiss_agent(first)
+    assert first not in await listed() and (await listed(archived=True))[first]["pinned_at"] is None
+    made, _agent, recalled = await host.ledger.recall_agent(first, into={"kind": "single"})
+    assert recalled and made.id != first
+    rows = await listed()
+    assert rows[made.id]["pinned_at"] is not None and rows[made.id]["archived"] is False
+    assert await host.pin_session(made.id, False)
+    assert (await listed())[made.id]["pinned_at"] is None
+
+
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
     done = await _over(host, await _dispatch(host, "tidy the notes"))

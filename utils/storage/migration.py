@@ -293,6 +293,10 @@ REGENERABLE_RUNTIME_ENTRY_NAMES = (
     ".mig-staging",
     # SQLite WAL shared-memory index for self_settings_ledger.db; recreated on open.
     "self_settings_ledger.db-shm",
+    # What was said to the task agents, kept to look for words in
+    # (``nekopower.host.journal.search``): made anew from the ledger, which moves.
+    "nekopower/journal_search.db",
+    "nekopower/journal_search.db-journal",
 )
 
 _WINDOWS_IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
