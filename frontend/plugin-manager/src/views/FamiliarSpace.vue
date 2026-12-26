@@ -171,7 +171,6 @@
           <el-tab-pane v-if="!isArchived && !selectedStray" :label="t('power.space.familiars.tab')" name="familiars" lazy>
             <FamiliarsPane
               :project="selected ? selected.name : null" :selected-id="familiarId" :settled="projectSettled"
-              :start-view="typeof route.query.view === 'string' ? route.query.view : ''"
               @select="chooseFamiliar"
             />
           </el-tab-pane>
@@ -314,8 +313,7 @@ function chooseStray(item: SpaceStrayTopic) {
 }
 
 function chooseFamiliar(id: string) {
-  // Chosen here, it opens at its work: the view the address asked for was for the one it named.
-  void router.replace({ query: { ...route.query, tab: 'familiars', familiar: id, view: undefined } })
+  void router.replace({ query: { ...route.query, tab: 'familiars', familiar: id } })
 }
 
 function isSelected(project: SpaceProject): boolean {

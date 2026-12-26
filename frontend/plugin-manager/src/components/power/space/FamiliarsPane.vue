@@ -37,6 +37,8 @@
 
     <!-- One the address names that is not on the board (not in use for days, its work long over):
          what was said in it and what it used are kept, and are read by its session all the same.
+         (Here, and not in the agency: that has none of those another one started long ago, that were
+         recalled into another session since, or that carry messages.)
          Said only of a board that was read, and that is the one the address means. -->
     <article v-if="offBoard" class="detail nk-card" :data-detail="selectedId" data-testid="familiar-past">
       <p class="muted">{{ t('power.space.familiars.notOnBoard') }}</p>
@@ -128,7 +130,7 @@
         />
       </div>
 
-      <!-- What it asks is answered whichever view is open: the page may be opened at what was said in it. -->
+      <!-- What it asks is answered whichever view is open. -->
       <AskBox v-if="ask" :ask="ask" :busy="busy" :place="selected.commission?.id" @answer="answer" />
       <!-- Said here and not in a view: the question is gone once it is answered, whichever view is open. -->
       <p v-if="answered?.id === selected.id" class="status-note" role="status" data-testid="familiar-answer-note">{{ answered.said }}</p>
@@ -145,6 +147,8 @@
           :data-view="name"
           @click="view = name"
         >{{ t(`power.space.familiars.views.${name}`) }}</button>
+        <!-- What was said in it is in the agency's window: one place to talk to them all. -->
+        <button v-if="isInAgency(selected)" type="button" class="nk-quietlink nk-quietlink--sm to-agency" data-testid="familiar-to-agency" @click="openAgency(selected.id)"><NekoIcon :icon="iconExternal" /><span>{{ t('power.space.familiars.toAgency') }}</span></button>
       </div>
       <TranscriptPane v-if="view === 'talk'" :session-id="selected.id" />
       <!-- Read again whenever the board says something of it changed (`resumeKey`). -->
@@ -290,7 +294,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { iconX } from 'virtual:neko-icons'
+import { iconExternal, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -316,6 +320,7 @@ import TranscriptPane from './TranscriptPane.vue'
 import TreeActions from './TreeActions.vue'
 import UsagePane from './UsagePane.vue'
 import { useEnterKey } from '@/utils/enterKey'
+import { isInAgency, openAgency } from '@/utils/openAgency'
 
 /** The familiars of a project, or with `project` null those that belong to none; and the one chosen, up close. */
 const props = withDefaults(defineProps<{
@@ -327,8 +332,6 @@ const props = withDefaults(defineProps<{
    * True when it is not said (a switch that is left out would read as false).
    */
   settled?: boolean
-  /** The view a familiar the address names is opened at: `talk` for what was said in it. Its work, when it is not said. */
-  startView?: string
 }>(), { settled: true })
 const emit = defineEmits<{ select: [id: string] }>()
 const { t, te } = useI18n()
@@ -355,8 +358,7 @@ const sideAnswer = ref<{ commissionId: string; text: string } | null>(null)
 const enterKey = useEnterKey()
 // Which of the views of the chosen familiar is open: what it has in hand, what was said in it, what it used, what it has done so far.
 const VIEWS = ['doing', 'talk', 'usage', 'resume'] as const
-const startingView = (): (typeof VIEWS)[number] => (props.startView === 'talk' ? 'talk' : 'doing')
-const view = ref<(typeof VIEWS)[number]>(startingView())
+const view = ref<(typeof VIEWS)[number]>('doing')
 // Of one that is not on the board there is no card to show what it is doing.
 const PAST_VIEWS = ['talk', 'usage', 'resume'] as const
 const pastView = ref<(typeof PAST_VIEWS)[number]>('talk')
@@ -466,10 +468,13 @@ const pullRequestSessionId = computed(() => selected.value?.id ?? (offBoard.valu
 const ask = computed(() => (selected.value?.state === 'waiting_user' ? selected.value.commission?.ask ?? null : null))
 // What it has done is its familiar's record: one another familiar started, and a copy, have none of
 // their own (what they did is part of the thing they were started for, or of the one they copy).
-const views = computed(() => VIEWS.filter(name => name !== 'resume' || Boolean(selected.value?.agent_id)))
+// What was said in it is shown here only where the agency does not have it.
+const views = computed(() => VIEWS.filter(name => (name === 'resume' ? Boolean(selected.value?.agent_id) : name !== 'talk' || !isInAgency(selected.value))))
 watch(views, allowed => {
   if (!allowed.includes(view.value)) view.value = 'doing'
 })
+// Each is opened at its work; one that carries messages at those, as any other's are opened in the agency.
+watch(() => selected.value?.id, id => { if (id) view.value = isInAgency(selected.value) ? 'doing' : 'talk' })
 // A leader, and one that works in a project or on its own, is dismissed; not one that was already.
 const dismissable = computed(() =>
   ['project', 'line', 'single', 'dialogue'].includes(selected.value?.kind ?? '') && selected.value?.shelved !== 'dismissed')
@@ -919,7 +924,6 @@ watch(() => props.selectedId, () => {
   treeHeld.value = null
   sentence.value = ''
   sideAnswer.value = null
-  view.value = startingView()
   pastView.value = 'talk'
 })
 watch(pullRequestSessionId, () => {
@@ -1169,6 +1173,19 @@ onBeforeUnmount(() => {
 
 .view:hover {
   color: var(--nk-ink);
+}
+
+/* As large as the tabs it stands beside; its line is drawn only when it is pointed at, so as not to double the strip's own. */
+.views > .to-agency {
+  flex: none;
+  align-self: center;
+  margin-inline-start: auto;
+  border-bottom-color: transparent;
+  font-size: var(--nk-fs-sm);
+}
+
+.views > .to-agency:hover {
+  border-bottom-color: var(--nk-primary);
 }
 
 .view:focus-visible {

@@ -32,7 +32,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { rememberAsks } from '@/components/power/ask'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
-import { RESTORE_WINDOW } from '@/utils/openAgency'
+import { RESTORE_WINDOW, type GoesWithin } from '@/utils/openAgency'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
 import type { FoundPlace, SessionRow } from './journal/types'
@@ -75,7 +75,7 @@ const { on: told, turn: tellMe } = useNoticeChoice()
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {
   // (One of another program is a member of no project: there it is among those that belong to none.)
-  const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
+  const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id } } : { path: '/' }
   window.open(router.resolve(to).href, 'neko_plugin_dashboard')
 }
 const PartnerDrawer = defineAsyncComponent(() => import('./partners/PartnerDrawer.vue'))
@@ -187,6 +187,7 @@ onMounted(() => {
   window.addEventListener('resize', fit)
   window.addEventListener('keydown', onKey)
   window.addEventListener('message', onMessage)
+  ;(window as GoesWithin).nekoAgencyGo = (page) => void router.push(`/agency${page}`)
   // The picture shown before the application was there (index.html) goes once this one stands.
   stopWaiting = waitForPendingPaletteBoot(() => document.getElementById(BOOT_SHELL)?.remove())
 })
@@ -198,6 +199,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', fit)
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('message', onMessage)
+  delete (window as GoesWithin).nekoAgencyGo
 })
 </script>
 

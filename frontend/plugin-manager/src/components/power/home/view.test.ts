@@ -21,8 +21,6 @@ const stub = vi.hoisted(() => (name: string) => async () => {
 vi.mock('@/components/power/colony/FamiliarColony.vue', stub('colony'))
 vi.mock('@/components/power/home/FamiliarBoard.vue', stub('list'))
 vi.mock('@/components/power/home/PowerBar.vue', stub('bar'))
-vi.mock('@/components/power/home/NewFamiliarDialog.vue', stub('dialog'))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 let cleanup: (() => void) | undefined
 async function flush() {
@@ -102,5 +100,10 @@ describe('the two views of the familiars on the home page', () => {
     expect(create?.closest('.power-home')).toBeTruthy()
     // Lit: nothing is asked on the canvas (Element Plus is not installed here, so the type is what is passed on).
     expect(create?.getAttribute('type')).toBe('primary')
+    // They are summoned in the agency's window.
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+    ;(create as HTMLElement).click()
+    expect(opened).toHaveBeenCalledWith(expect.stringMatching(/agency\/summon$/), 'neko_agency', expect.any(String))
+    opened.mockRestore()
   })
 })

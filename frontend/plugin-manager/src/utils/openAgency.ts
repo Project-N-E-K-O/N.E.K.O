@@ -8,6 +8,9 @@ export const AGENCY_SIZE = { width: 1440, height: 900, share: 0.85, minWidth: 96
 /** Told to a window that is there: come back, where you are minimized (as static/common_dialogs.js has it). */
 export const RESTORE_WINDOW = 'neko:restore-window-if-minimized'
 
+/** Kept on the agency's window while it stands: it goes to another of its pages without being loaded anew. */
+export type GoesWithin = { nekoAgencyGo?: (page: string) => void }
+
 let opened: Window | null = null
 /** To the front. A minimized one does not come for that: on the desktop only the shell brings it back, and a window asks it for itself. */
 function front(window_: Window): void {
@@ -23,12 +26,32 @@ export function openAgency(session?: string): void {
   }
   show(session ? `/s/${encodeURIComponent(session)}` : '')
 }
-/** Where a familiar of that kind is summoned; the window goes there also when it is open. */
-export function openSummon(kind: string): void {
-  show(`/summon?kind=${encodeURIComponent(kind)}&step=what`)
+/**
+ * Whether what was said in a familiar is in the agency, by its card on the board: of all that are there but those that carry messages for
+ * a channel, which it does not list. Of one that left the board nothing is known here: it may be one the agency has no more.
+ */
+export const isInAgency = (card: { kind?: string } | null | undefined) => Boolean(card) && card?.kind !== 'dialogue'
+/** Where a familiar is summoned, of that kind where one is named; the window goes there also when it is open. */
+export function openSummon(kind?: string): void {
+  show(kind ? `/summon?kind=${encodeURIComponent(kind)}&step=what` : '/summon')
+}
+
+/** One that is there goes to the page by itself: loaded anew, it would lose sight of what is under way in it, as somebody being summoned. */
+function went(page: string): boolean {
+  try {
+    const go = opened && !opened.closed ? (opened as GoesWithin).nekoAgencyGo : undefined
+    if (!opened || !go) return false
+    go(page)
+    front(opened)
+    return true
+  } catch {
+    // It is at a page that is not ours, or not of this origin.
+    return false
+  }
 }
 
 function show(page: string): void {
+  if (went(page)) return
   const { availWidth, availHeight } = window.screen
   const width = Math.round(Math.max(AGENCY_SIZE.minWidth, Math.min(AGENCY_SIZE.width, availWidth * AGENCY_SIZE.share)))
   const height = Math.round(Math.max(AGENCY_SIZE.minHeight, Math.min(AGENCY_SIZE.height, availHeight * AGENCY_SIZE.share)))
