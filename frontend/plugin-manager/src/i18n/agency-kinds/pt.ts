@@ -151,6 +151,7 @@ const messages: KindsMessages = {
     login: { what: 'É preciso fazer login de novo na conta dele', row: 'Falta login na conta', how: 'Faça login e volte para continuar' },
     key: { what: 'A chave dele não funciona', row: 'A chave não funciona', how: 'Troque a chave e volte para continuar' },
     either: { what: 'É preciso entrar na conta, ou ele está sem conexão com a rede', row: 'Login ou rede', how: 'Ele não distingue qual dos dois. Continue quando houver conexão e, se não bastar, faça login' },
+    model: { what: 'Ele não pode usar o modelo do “Serviço IA”', row: 'Modelo do “Serviço IA” não serve', how: 'Escolha no “Serviço IA” um que ele possa usar e volte para continuar' },
     gone: { what: 'A conta dele foi excluída', row: 'Conta excluída', how: 'Você pode invocar outro e passar isto para ele' },
     quota: { what: 'A cota da conta dele acabou', row: 'Cota da conta esgotada', how: 'Você pode esperar a cota voltar e continuar, ou invocar outro e passar isto para ele' },
     which: 'Usa “{account}”', back: 'volta {when}', signin: 'Fazer login', carry: 'Continuar', another: 'Invocar outro',

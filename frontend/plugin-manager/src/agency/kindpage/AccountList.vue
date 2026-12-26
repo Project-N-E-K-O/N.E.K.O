@@ -107,6 +107,10 @@ const menuOf = (each: KindAccount) => [
 .alist__wait { visibility: hidden; }
 .alist__none { width: 28px; }
 .alist__state.is-warn { color: var(--nk-warn); }
+/* Why the model set up with us is none it can use is a sentence, and not a word as in the other lines: it has a line of its own, under what it is of. */
+.alist__row.is-off { grid-template-columns: minmax(0, 1fr) auto; align-content: center; row-gap: 5px; }
+.is-off .alist__state { grid-area: 2 / 1 / auto / -1; gap: 11px; padding-inline-start: 4px; }
+.is-off .alist__none { grid-area: 1 / 2; }
 .alist__state .nk-status-dot { width: 8px; height: 8px; }
 .alist__note { display: flex; align-items: center; gap: 9px; margin: 24px 6px 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 </style>

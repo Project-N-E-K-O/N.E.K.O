@@ -151,6 +151,7 @@ const messages: KindsMessages = {
     login: { what: 'Its account has to be signed in to again', row: 'Account needs sign-in', how: 'Sign in, then come back and carry on' },
     key: { what: 'Its key does not work', row: 'Key does not work', how: 'Change the key, then come back and carry on' },
     either: { what: 'It needs you to sign in, or it cannot reach the network', row: 'Sign-in or network', how: 'It cannot tell which. Carry on once you are online, and sign in if that does not help' },
+    model: { what: 'It can’t use the model in AI Service', row: 'Can’t use AI Service model', how: 'Choose one it can use in AI Service, then come back and carry on' },
     gone: { what: 'Its account was removed', row: 'Account was removed', how: 'You can summon another one and hand this over' },
     quota: { what: 'Its account has no quota left', row: 'No quota left', how: 'You can wait until the quota is back and carry on, or summon another one and hand this over' },
     which: 'It uses “{account}”', back: 'back {when}', signin: 'Sign in', carry: 'Carry on', another: 'Summon another',

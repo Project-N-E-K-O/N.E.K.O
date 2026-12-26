@@ -25,6 +25,8 @@ describe('what a line shows', () => {
     expect(statusOf(row('a', { commission }))).toBe('failed')
     // (As the host has them: `ACCOUNT_REFUSALS` in nekopower/host/runtimes.py.)
     expect(['account_needs_login', 'account_or_network', 'account_gone', 'account_quota', 'gone'].map((code) => accountStop(code, null))).toEqual(['login', 'either', 'gone', 'quota', null])
+    // Of the model set up with us, whatever is amiss with it (`HOST_MODEL_REFUSALS`).
+    expect(['host_model_none', 'host_model_free', 'host_model_chatgpt', 'host_model_interface', 'host_model_gemini', 'host_model_unsupported'].map((code) => accountStop(code, null))).toEqual(Array(6).fill('model'))
     expect(statusOf(row('a', { commission, state: 'waiting_user' }))).toBe('waiting')
   })
   it('says above its conversation what did not get done, also once the user has seen it, until something else is in hand', () => {

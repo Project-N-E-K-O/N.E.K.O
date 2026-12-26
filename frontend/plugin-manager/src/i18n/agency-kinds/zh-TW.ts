@@ -151,6 +151,7 @@ const messages: KindsMessages = {
     login: { what: '它的帳號要重新登入', row: '帳號要重新登入', how: '登好以後，回來接著辦' },
     key: { what: '它的金鑰用不了', row: '金鑰用不了', how: '換一個金鑰，回來接著辦' },
     either: { what: '它需要登入，或者連不上網路', row: '要登入，或者沒網路', how: '它自己分不清是哪一種。網路通了可以接著辦，還不行再去登入' },
+    model: { what: '「AI 服務」裡的模型它用不了', row: '「AI 服務」的模型用不了', how: '在「AI 服務」裡換一個它能用的，回來接著辦' },
     gone: { what: '它的帳號已經刪了', row: '帳號已經刪了', how: '可以另請一隻，把這件事交給它' },
     quota: { what: '它的帳號額度用完了', row: '帳號額度用完了', how: '可以等額度回來接著辦，也可以另請一隻，把這件事交給它' },
     which: '用的是「{account}」', back: '{when}回來', signin: '去登入', carry: '接著辦', another: '另請一隻',
