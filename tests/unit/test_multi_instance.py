@@ -124,6 +124,15 @@ def test_init_creates_trimmed_isolated_profile(tmp_path, capsys):
     assert profiles["alpha"]["ports"]["MAIN_SERVER_PORT"] != 49611
 
 
+def test_init_rejects_reserved_all_profile_name(tmp_path):
+    root = tmp_path / "instances"
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "init", "all", "--role", "BETA"])
+    assert "reserved" in str(exc.value)
+    assert not (root / "all").exists()
+    assert not (root / "profiles.json").exists()
+
+
 def test_init_unknown_role_fails_cleanly(tmp_path):
     source = _make_source(tmp_path / "source-data")
     with pytest.raises(SystemExit) as exc:

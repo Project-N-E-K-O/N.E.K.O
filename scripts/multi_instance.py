@@ -82,6 +82,7 @@ APP_NAME = "N.E.K.O"
 MANIFEST_NAME = "profiles.json"
 LAUNCHER_RECORD_NAME = "launcher.json"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+RESERVED_PROFILE_NAMES = frozenset({"all"})
 UID_RE = re.compile(r"^[0-9a-f]{32}$")
 # ``ps -o lstart=`` with LC_ALL=C, e.g. "Wed Dec 23 10:00:00 2026".  New
 # macOS tokens are prefixed with ``utc:``; unprefixed ones come from older
@@ -2053,6 +2054,8 @@ def cmd_init(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if not NAME_RE.fullmatch(args.name):
         raise SystemExit("profile name must be 1-32 chars of [A-Za-z0-9_-]")
+    if args.name in RESERVED_PROFILE_NAMES:
+        raise SystemExit(f"profile name {args.name!r} is reserved for `launch all`/`stop all`")
     initial = load_manifest(root)
     existing = initial["profiles"].get(args.name)
     if existing is not None and not args.force:

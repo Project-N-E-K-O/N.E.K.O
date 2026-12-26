@@ -42,6 +42,8 @@
 
 `init`：
 
+profile 名必须是 1–32 位 `[A-Za-z0-9_-]`，且 `all` 是保留字（`launch all`/`stop all` 已占用该名字，`init all` 会被拒绝）。
+
 1. 从 `--from-data`（默认按日常数据根 `state/storage_policy.json` 的 `selected_root`，否则日常数据根）复制 `config/` 中的 `core_config.json`、`user_preferences.json`、`voice_storage.json` 与 `characters.json`，并复制订阅配置 `state/subscriptions.json`（订阅计划/档位/API key，如存在）；订阅文件属于**锚点** `local_state_dir`，不跟 `selected_root` 走——未传 `--from-data` 时优先读日常数据根 `state/storage_policy.json` 的绝对 `anchor_root`（没有这一字段或不是绝对路径才退回日常数据根），配置从 `selected_root` 读、订阅从该锚点的 `state/subscriptions.json` 读；显式 `--from-data` 时从该来源的 `state/` 读；最终配置来源会打印出来；
 2. 把 `characters.json` 的 `猫娘` 裁剪为**唯一目标角色**并设 `当前猫娘`（`--keep-roles` 可关闭）——单角色 profile 只加载一个角色，省内存；
 3. 拒绝覆盖清单里没登记的同名目录（`--force` 也不绕过），也拒绝来源目录在目标目录内/profile 目录在来源目录内的路径；角色、来源、端口都在停止旧实例之前校验；
