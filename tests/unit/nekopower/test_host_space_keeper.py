@@ -1049,6 +1049,7 @@ def _fill_session(directory: Path) -> None:
     (directory / "outputs").mkdir(parents=True)
     (directory / "work" / "sub").mkdir(parents=True)
     (directory / "transcript.jsonl").write_text("{}\n", encoding="utf-8")
+    (directory / "precompact.json").write_text('{"summary": "all that was said"}', encoding="utf-8")
     (directory / "outputs" / "1.txt").write_text("big output", encoding="utf-8")
     (directory / "work" / "sub" / "result.txt").write_text("the user's file", encoding="utf-8")
     (directory / "notes.txt").write_text("something else", encoding="utf-8")
@@ -1075,12 +1076,15 @@ async def test_old_sessions_lose_what_was_said_and_keep_their_working_directory(
     for commission in (*old, child):
         directory = world.paths.session_dir(commission.id)
         assert not (directory / "transcript.jsonl").exists() and not (directory / "outputs").exists(), commission.title
+        # Nor the summary that was made of it.
+        assert not (directory / "precompact.json").exists(), commission.title
         assert (directory / "work" / "sub" / "result.txt").read_text(encoding="utf-8") == "the user's file"
         assert (directory / "notes.txt").is_file()
         assert [event.type for event in await world.ledger.events(commission.id)][-1] == "session_cleaned"
     for commission in (stuck, busy, by_plugin, young):
         directory = world.paths.session_dir(commission.id)
         assert (directory / "transcript.jsonl").is_file() and (directory / "outputs" / "1.txt").is_file(), commission.title
+        assert (directory / "precompact.json").is_file(), commission.title
     assert (await world.space.read_state())["sessions_cleaned_until"] == world.clock.now - SPACE_TRANSCRIPT_KEPT_SECONDS
 
     # The young one's turn comes when it is old enough.
