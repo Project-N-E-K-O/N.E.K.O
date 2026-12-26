@@ -101,6 +101,7 @@ from utils.storage_migration import (
     record_retained_root_removal_started,
     clear_retained_root_removal_started,
     source_entries_referenced_by_config,
+    user_text_entries_left,
     v1_catch_up_skipped_entries,
     v1_catch_up_unfinished_entries,
     rewrite_migrated_config_paths,
@@ -1849,6 +1850,9 @@ def _cleanup_retained_runtime_root(
         # It stays, and with it what the app makes anew there. What the user
         # said must not: they had their data moved, and saw it cleaned up.
         _remove_regenerable(REGENERABLE_USER_TEXT_ENTRY_NAMES)
+        # In use, say: reported like any other entry, so that the cleanup
+        # stays pending and can be asked for once more.
+        remaining_entries = user_text_entries_left(retained_path)
         _remove_empty_parents(REGENERABLE_USER_TEXT_ENTRY_NAMES)
     if not retained_root_kept:
         # Directories the app recreates (old logs, plugin install records)
@@ -1862,6 +1866,7 @@ def _cleanup_retained_runtime_root(
             if before_root_removal is not None:
                 before_root_removal()
             _remove_regenerable(REGENERABLE_RUNTIME_ENTRY_NAMES)
+            remaining_entries = user_text_entries_left(retained_path)
             # Parents of nested entries, now empty, would keep it too -- a v1
             # catch-up's (state/game_scores) as well; only empty ones go. After
             # the regenerable ones, one of which may be all that is left in one.

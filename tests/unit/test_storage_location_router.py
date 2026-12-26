@@ -4262,6 +4262,49 @@ def test_storage_location_cleanup_keeps_an_entry_that_fails_to_delete(tmp_path, 
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("anchor", [True, False])
+def test_storage_location_cleanup_is_not_done_while_what_the_user_said_is_left(tmp_path, monkeypatch, anchor):
+    """In use, the search file stays: that is reported, and asked for once more it goes."""
+    make_manager = _make_anchor_root_config_manager if anchor else _make_real_config_manager
+    config_manager = make_manager(tmp_path)
+    source_root = config_manager.app_docs_dir if anchor else tmp_path / "legacy-runtime" / "N.E.K.O"
+    (source_root / "config").mkdir(parents=True, exist_ok=True)
+    (source_root / "config" / "characters.json").write_text("original", encoding="utf-8")
+    (source_root / "nekopower").mkdir(exist_ok=True)
+    said = source_root / "nekopower" / "journal_search.db"
+    said.write_bytes(b"word for word")
+    create_pending_storage_migration(
+        config_manager,
+        source_root=source_root,
+        target_root=tmp_path / "target-selected" / "N.E.K.O",
+        selection_source="recommended",
+    )
+    assert run_pending_storage_migration(config_manager)["completed"] is True
+    original_remove = storage_location_router_module.remove_runtime_entry
+
+    def _locked(path):
+        if Path(path) == said:
+            raise PermissionError(32, "the file is being used by another process")
+        return original_remove(path)
+
+    def _cleanup():
+        with _build_client(make_manager(tmp_path)) as client:
+            return client.post("/api/storage/location/retained-source/cleanup", json={"retained_root": str(source_root)})
+
+    with monkeypatch.context() as locked:
+        locked.setattr(storage_location_router_module, "remove_runtime_entry", _locked)
+        response = _cleanup()
+    assert response.status_code == 409, response.json()
+    assert response.json()["remaining_entries"] == ["nekopower/journal_search.db"]
+    assert load_storage_migration(make_manager(tmp_path))["retained_source_mode"] != "cleaned"
+
+    response = _cleanup()
+    assert response.status_code == 200, response.json()
+    assert not said.exists() and source_root.exists() is anchor
+    assert load_storage_migration(make_manager(tmp_path))["retained_source_mode"] == "cleaned"
+
+
+@pytest.mark.unit
 def test_storage_location_cleanup_keeps_an_entry_that_cannot_be_read(tmp_path, monkeypatch):
     source_root, _target_root = _migrate_config_and_memory(tmp_path)
     original_snapshot = storage_location_router_module.snapshot_runtime_entry
