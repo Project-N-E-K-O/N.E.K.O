@@ -2847,6 +2847,7 @@ class NekoPowerHost:
         rules: str = "",
         runtime: str = "",
         account: str = "",
+        account_unasked: bool = False,
         partners: Any = None,
     ) -> dict[str, Any]:
         """Make a task agent for something lasting, as the user asks: a new project and its first session.
@@ -2933,6 +2934,8 @@ class NekoPowerHost:
                 session = await self.ledger.create_session(
                     name=name, lanlan_name=lanlan_name.strip(), project=name, kind="line", **card
                 )
+        if account and not account_unasked:
+            await self.accounts.note_named(runtime, account)
         # The model it is sent to, by its preset, as it is made.
         await self.task_agents.settle_model(session)
         return {"project": project.to_json(), "session_id": session.id}
@@ -3096,6 +3099,8 @@ class NekoPowerHost:
                 duty=duty, duty_by="user" if duty.strip() else None,
                 wanted_runtime=runtime, account=account,
             )
+        if account:
+            await self.accounts.note_named(runtime, account)
         await self.task_agents.settle_model(session)
         return {"session_id": session.id, "seat": session.seat}
 

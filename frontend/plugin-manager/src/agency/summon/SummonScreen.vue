@@ -82,7 +82,9 @@ watch(accounts, (now) => {
   // Read only once the user was past that: it stands on the page from now on.
   if (step.value === 'what') picked.value ??= account.value
 })
-function pickAccount(id: string) { account.value = picked.value = id }
+/** The user chose it. The model set up with us is also taken by itself: then it is not the one to begin with from now on. */
+const named = ref(false)
+function pickAccount(id: string) { account.value = picked.value = id; named.value = true }
 const using = computed(() => { const one = accounts.value.find((each) => each.id === account.value); return one && accounts.value.length > 1 ? accountName(one, words) : '' })
 const title = computed(() => (step.value === 'who' ? t('kinds.who.title') : step.value === 'what' ? t('kinds.what.title') : t(state.value === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title')))
 const failure = ref<unknown>(null)
@@ -93,7 +95,7 @@ const read = () => listKinds().then((view) => {
   if (step.value !== 'who') take()
 }, (error) => { failure.value = error })
 void read()
-const choose = (name: string) => { if (name !== chosen.value) picked.value = null; chosen.value = name }
+const choose = (name: string) => { if (name !== chosen.value) { picked.value = null; named.value = false } chosen.value = name }
 /** It had to be asked to come first: that was the second step then. */
 const brought = ref(false)
 /** With which sign-in is not settled: they are not read yet, or the one it was to be cannot be worked with now. The host would take the one used last, which nobody chose. */
@@ -190,7 +192,7 @@ async function make() {
   if (unsettled.value) return void (step.value = 'who')
   const { about, ...rest } = form
   // What it was said to be for is not lost where nobody had the rest filled in.
-  const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined }
+  const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined, ...(account.value === 'host' && !named.value ? { account_unasked: true } : {}) }
   if (hand) store.handingOver.add(hand.session)
   const made = await during('make', async () => {
     const one = await makeFamiliar(asked)

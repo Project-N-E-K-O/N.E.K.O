@@ -488,11 +488,11 @@ async def test_a_request_asks_for_no_longer_an_answer_than_the_model_is_set_up_f
     async def let(_session_id: str) -> None:
         return None
 
-    async def ask(interface: str, gate: Any, **given: Any) -> Any:
+    async def ask(interface: str, gate: Any, provider: str | None = None, **given: Any) -> Any:
         forwarder = ModelForwarder(lambda *_used: None, gate=gate, transport=httpx.MockTransport(handler))
         forwarder.bind(PROCESS, "slot-3", "commission-1", ModelConfig(
             model="m", base_url="http://model.test/v1", api_key="k", max_output_tokens=4_096, auto_extra_body=False,
-            provider_type="anthropic" if interface == MESSAGES else None,
+            provider_type="anthropic" if interface == MESSAGES else None, api_protocol=provider,
         ))
         asgi = _Asgi()
         body = {name: value for name, value in {**_payload(), "max_completion_tokens": None, **given}.items() if value is not None}
@@ -507,6 +507,10 @@ async def test_a_request_asks_for_no_longer_an_answer_than_the_model_is_set_up_f
         assert (await ask(interface, let, max_tokens="99000"))[at] == 4_096
         assert (await ask(interface, let))[at] == 4_096
     assert (await ask(CHAT, let, max_completion_tokens=99_000, max_tokens=5)) == (None, 5)
+    # At the maker's own service its program knows how long that may be, and means to think for nearly all of it.
+    assert (await ask(MESSAGES, let, "claude", max_tokens=32_000, thinking={"type": "enabled", "budget_tokens": 31_999}))[0] == 32_000
+    # Another that speaks the same is held to it.
+    assert (await ask(MESSAGES, let, "anthropic", max_tokens=32_000))[0] == 4_096
     # Of dsh it is sent as it came.
     assert await ask(CHAT, None, max_completion_tokens=99_000) == (None, 99_000) and await ask(CHAT, None) == (None, None)
 
@@ -533,6 +537,24 @@ async def test_one_that_comes_whole_and_breaks_off_is_counted_for_what_there_is_
     told, in_part = cost.settled()
     # A thousand signs, the first forty of them not the model's: "word " is one token.
     assert told is None and in_part and 185 < cost.estimated(told)["output_tokens"] < 200
+
+
+def test_a_file_that_goes_along_is_not_counted_as_text() -> None:
+    data = "JVBERi0xLjcK" * 20_000
+
+    def about(part: dict[str, Any]) -> int:
+        return _Cost({"messages": [{"role": "user", "content": [part, {"type": "text", "text": "Read it."}]}]}, _UsageReader(True, keep=True), limited=True).estimated(None)["input_tokens"]
+
+    for part in (
+        {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": data}},
+        {"type": "file", "file": {"filename": "a.pdf", "file_data": f"data:application/pdf;base64,{data}"}},
+        {"type": "tool_result", "tool_use_id": "x", "content": [{"type": "document", "source": {"type": "base64", "data": data}}]},
+    ):
+        assert 10_000 < about(part) < 20_000
+    # What is text is, whatever it is in.
+    text = "word " * 30_000
+    assert about({"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": text}}) > 29_000
+    assert about({"type": "tool_use", "id": "x", "name": "f", "input": {"type": "file", "file": {"file_data": text}}}) > 29_000
 
 
 async def test_of_dsh_nothing_is_counted_but_what_the_endpoint_said() -> None:

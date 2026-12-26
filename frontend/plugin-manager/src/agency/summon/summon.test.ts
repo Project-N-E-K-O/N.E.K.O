@@ -338,6 +338,27 @@ describe('what was read of an account a while ago', () => {
     await vi.advanceTimersByTimeAsync(92_000)
     expect(chosen()).toBe(then)
   })
+  it.each([[false, true], [true, undefined]])('says of the model set up with us whether the user took it (chosen: %s)', async (chosen, unasked) => {
+    const own = { ...spent(Date.now() / 1000 + 900), id: 'own', login: 'own' as const, used_by: [] }
+    const host = { ...own, id: 'host', login: 'host' as const, state: 'ok' as const, code: null, quota: null, model: 'deepseek-v4.1' }
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [own, host], default: 'own' })
+    vi.mocked(makeFamiliar).mockClear()
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    if (chosen) document.querySelector<HTMLElement>('[data-account="host"]')!.click()
+    at('summon-take')!.click()
+    await settle()
+    const name = at('summon-name')!
+    const input = (name.matches('input') ? name : name.querySelector('input')) as HTMLInputElement
+    input.value = '新来的'
+    input.dispatchEvent(new Event('input'))
+    await settle()
+    at('summon-make')!.click()
+    await settle()
+    const asked = vi.mocked(makeFamiliar).mock.lastCall![0] as { account?: string; account_unasked?: boolean }
+    expect([asked.account, asked.account_unasked]).toEqual(['host', unasked])
+  })
   it('keeps the model set up with us where the user chose it, whatever can be used since', async () => {
     vi.useFakeTimers()
     const own = { ...spent(Date.now() / 1000 + 90), id: 'own', login: 'own' as const, used_by: [] }

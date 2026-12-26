@@ -32,7 +32,9 @@ INTO = os.environ.get("NEKOPOWER_TEST_AGENT_INSTALL")
 pytestmark = [pytest.mark.skipif(not INTO, reason="the programs themselves are not here"), pytest.mark.integration_serial]
 
 
-@pytest.mark.parametrize(("name", "interface"), [("opencode", "chat"), ("opencode", "messages"), ("claude-code", "messages")])
+@pytest.mark.parametrize(("name", "interface"), [
+    ("opencode", "chat"), ("opencode", "messages"), ("claude-code", "messages"), ("claude-code", "the maker's own"),
+])
 async def test_it_asks_the_model_of_the_host_and_nobody_else(
     name: str, interface: str, tmp_path: Path, service: Service,  # noqa: F811
 ) -> None:
@@ -48,9 +50,11 @@ async def test_it_asks_the_model_of_the_host_and_nobody_else(
     driver = AcpKindDriver(kind, search=[], environment=environment, programs=AgentPrograms(Path(INTO or "").resolve()))
     driver.accounts = AccountBook(tmp_path / "accounts", find=lambda _name: driver.finder.found(), environment=lambda: environment)
     runtime = driver.create(events, HostCallbacks(budget=budget))
+    own = interface == "the maker's own"
+    called = "claude-sonnet-4-5" if own else "vendor/the-model"
     model = ModelConfig(
-        model="vendor/the-model", base_url=service.url if interface == "messages" else f"{service.url}/v1", api_key=KEY,
-        provider_type="anthropic" if interface == "messages" else None, context_window=64_000,
+        model=called, base_url=f"{service.url}/v1" if interface == "chat" else service.url, api_key=KEY,
+        provider_type=None if interface == "chat" else "anthropic", api_protocol="claude" if own else None, context_window=64_000,
     )
     try:
         await runtime.start(make_spec(tmp_path, model=model, account=HOST))
@@ -70,10 +74,14 @@ async def test_it_asks_the_model_of_the_host_and_nobody_else(
         }
         print(json.dumps(report, indent=1))
         assert ended["reason"] == "completed" and "written" in ended["text"]
-        assert service.asked and all(each["body"]["model"] == "vendor/the-model" for each in service.asked)
-        # Each knows how long a conversation with it may get, though it does not know the model.
-        assert all((each["body"].get("max_tokens") or each["body"].get("max_completion_tokens")) <= 8_192 for each in service.asked)
-        assert {event["window"] for event in events.of("context")} <= {64_000}
+        assert service.asked and all(each["body"]["model"] == called for each in service.asked)
+        for body in (each["body"] for each in service.asked):
+            # What it means to think is let through whole: the service refuses a request that may write less than that.
+            most, thinks = body.get("max_tokens") or body.get("max_completion_tokens"), (body.get("thinking") or {}).get("budget_tokens", 0)
+            assert most > thinks and (own or most <= 8_192)
+        if not own:
+            # Each knows how long a conversation with it may get, though it does not know the model.
+            assert {event["window"] for event in events.of("context")} <= {64_000}
         assert len(events.of("usage")) == len(service.asked) == len(asked)
         kept = [path for base in ("home", "accounts") for path in (tmp_path / base).rglob("*") if path.is_file()]
         assert not [path for path in kept if KEY.encode() in path.read_bytes()]

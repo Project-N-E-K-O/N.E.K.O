@@ -688,9 +688,8 @@ class AcpRuntime:
 
     def _pointed_at_host(self, key: Hashable) -> tuple[str, Mapping[str, str], Mapping[str, Any]]:
         """Have the forwarder take what the process of a session is about to ask; returns its token, and what points the kind there."""
-        from config.providers import normalize_api_dialect
         from nekopower.acp.accounts import Forwarded, interface_of
-        from nekopower.dsh.forward import ANY_MODEL
+        from nekopower.dsh.forward import ANY_MODEL, is_makers_own
 
         assert isinstance(key, OwnProcess) and self._kind is not None
         assert self._accounts is not None and self._forwarder is not None
@@ -704,9 +703,7 @@ class AcpRuntime:
         variables, settings = way.points(Forwarded(
             url=self._endpoint.model_url, token=token, model=model.model,
             interface=interface_of(model.provider_type, model.api_protocol, model.base_url) or "chat", window=model.context_window,
-            output=model.max_output_tokens,
-            # (The provider the user chose. Its protocol by itself is spoken by many a service.)
-            anthropic=normalize_api_dialect(model.api_protocol) == "claude",
+            output=model.max_output_tokens, anthropic=is_makers_own(model),
         ))
         return token, variables, settings
 
@@ -2073,8 +2070,12 @@ class AcpRuntime:
         by being opened again. The rest is counted against the limits
         (``limits.py``).
         """
+        opening = any(isinstance(text, _Given) and text.opening for text in session.queue)
+        if opening and not self._limits_work(session):
+            # Another commission: that the one before it was handing over is nothing to it. (Where the work is
+            # limited here, it is begun anew with its count, ``_count_from``.)
+            session.winding_up = False
         if self._limits_work(session):
-            opening = any(isinstance(text, _Given) and text.opening for text in session.queue)
             # (No count: none was begun, or the host could not say whether one may be.)
             unknown = session.turn == 0 or session.meter is None
             if (opening or unknown) and not await self._standing(session):
@@ -2432,7 +2433,9 @@ class AcpRuntime:
         # Noted only now that the session is ready: one whose start fails
         # part way is closed and leaves no note behind.
         await self._note(session)
-        if self._accounts is not None and self._kind is not None:
+        if self._accounts is not None and self._kind is not None and spec.account != _HOST_ACCOUNT:
+            # (The host's model is also taken where nothing else can be: that the user means it to be
+            # used, only the host knows, ``FamiliarAccounts.note_named``.)
             await self._tell_accounts(self._accounts.note_used(self._kind.id, spec.account or _OWN_ACCOUNT))
         return resumed, tools
 

@@ -274,6 +274,21 @@ class FamiliarAccounts:
         if account.state == "refused":
             raise AccountRefused("no_account")
 
+    async def note_named(self, runtime: str, account_id: str) -> None:
+        """Write down that the user had a session work with the host's model: it is the one used where none is named from then on.
+
+        Of any other account its driver writes that down as a session
+        begins with it. This one is taken by itself as well, while nobody
+        is signed in: then it goes as soon as somebody is, since what it
+        uses is paid for apart.
+        """
+        if account_id != HOST_ACCOUNT:
+            return
+        try:
+            await self.of(runtime).note_used(runtime, account_id)
+        except (AccountRefused, OSError):
+            logger.warning("that the host's model is to be used in %s could not be written down", runtime, exc_info=True)
+
     async def close(self) -> None:
         for book in self._books():
             await book.close()

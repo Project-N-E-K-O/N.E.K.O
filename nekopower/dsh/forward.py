@@ -197,8 +197,20 @@ def follows_final_report(messages: Any, report_tool: str) -> bool:
     return all(_text_of(result.get("content")).lstrip().startswith(REPORT_DELIVERED_PREFIX) for result in results)
 
 
+def is_makers_own(model: ModelConfig) -> bool:
+    """Whether a model is asked for at Anthropic's own service, by the provider the user chose.
+
+    Claude Code knows how much each of those reads and writes, and is told nothing of it (``acp/accounts.py``). So it is
+    not held to anything here either: cut shorter than what it means to think alone, a request would be refused.
+    """
+    from config.providers import normalize_api_dialect
+
+    # (Its protocol by itself is spoken by many a service.)
+    return normalize_api_dialect(model.api_protocol) == "claude"
+
+
 def _no_longer_than_set(payload: dict[str, Any], model: ModelConfig, interface: str) -> dict[str, Any]:
-    """Return a request that asks for no longer an answer than the model is set up for.
+    """Return a request that asks for no longer an answer than a familiar's model writes at once (``max_output_tokens``).
 
     The program is told that length and keeps to it. A command it runs finds
     the token as well, and need not.
@@ -457,6 +469,30 @@ def _written_in(value: Any, parts: list[str]) -> None:
                 _written_in(item, parts)
 
 
+# Where a file goes along with what is said, in either interface: what holds it in a part of that type, and by which name.
+_FILES = {"document": ("source", "data"), "file": ("file", "file_data"), "input_audio": ("input_audio", "data")}
+# How many signs of it (base64) come to about one token: a page is some 2,000 of those, and some 20 to 40 KB.
+_SIGNS_OF_A_FILE = 16
+
+
+def _without_files(value: Any) -> tuple[Any, int]:
+    """Return what was sent without the files in it, and about how many tokens those are. (Pictures are left: they are counted by themselves.)"""
+    if isinstance(value, list):
+        each = [_without_files(item) for item in value]
+        return [item for item, _tokens in each], sum(tokens for _item, tokens in each)
+    if not isinstance(value, dict):
+        return value, 0
+    holds, name = _FILES.get(str(value.get("type")), ("", ""))
+    inside = value.get(holds)
+    if isinstance(inside, dict) and isinstance(inside.get(name), str) and inside.get("type") != "text":
+        return {**value, holds: {**inside, name: ""}}, len(inside[name]) // _SIGNS_OF_A_FILE
+    if value.get("type") == "tool_use":
+        # What a tool was called with is nobody's file, whatever it looks like.
+        return value, 0
+    found = {key: _without_files(item) for key, item in value.items()}
+    return {key: item for key, (item, _tokens) in found.items()}, sum(tokens for _item, tokens in found.values())
+
+
 class _Cost:
     """What one request that is sent on is counted for: the one place that decides whether, and for how much.
 
@@ -529,8 +565,8 @@ class _Cost:
             # (By that name in either interface: it is the one that is looked for first.)
             return {**{name: value for name, value in (told or {}).items() if name != "total_tokens"}, "completion_tokens": came_out}
         messages = self._body.get("messages")
-        sent = [{"system": self._body.get("system")}, *(messages if isinstance(messages, list) else ())]
-        return {"input_tokens": _estimate_wire_tokens(sent, self._body.get("tools")), "output_tokens": came_out}
+        sent, of_files = _without_files([{"system": self._body.get("system")}, *(messages if isinstance(messages, list) else ())])
+        return {"input_tokens": _estimate_wire_tokens(sent, self._body.get("tools")) + of_files, "output_tokens": came_out}
 
 
 def _ms_since(moment: float) -> int:
@@ -698,7 +734,7 @@ class ModelForwarder:
             await _answer_locally(send, str(payload.get("model")), streamed)
             return
         try:
-            if self._gate is not None:
+            if self._gate is not None and not is_makers_own(route.model):
                 payload = _no_longer_than_set(payload, route.model, interface)
             if interface == MESSAGES:
                 url, headers, upstream_body = prepare_messages(payload, route.model, asked or {})

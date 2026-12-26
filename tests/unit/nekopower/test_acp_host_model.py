@@ -387,6 +387,22 @@ async def test_refused_it_hands_over_in_one_more_turn_and_then_no_more(tmp_path:
     assert len(service.asked) == 2 and driver.statuses()[-1] == 402 and ended["reason"] == "aborted"
 
 
+async def test_that_one_commission_was_handing_over_is_nothing_to_the_next(tmp_path: Path, desk, service: Service) -> None:
+    budget = Budget(1, [{"notice": "[From the host] Hand over now."}])
+    driver = desk(HostCallbacks(budget=budget))
+    await driver.started(driver.spec(tmp_path))
+    await driver.run("!ask\n!ask")
+    session = driver.runtime._sessions["s1"]
+    assert session.winding_up
+    # More said to the same one: it is handing over still.
+    await driver.run("!say so")
+    assert session.winding_up
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "!say begun", opening=True)
+    await driver.events.wait_ended("s1", 30, start=position)
+    assert not session.winding_up
+
+
 async def test_a_script_that_asks_a_hundred_times_uses_no_more_than_a_few_over_the_limit(tmp_path: Path, desk, service: Service) -> None:
     async def budget(_session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         # As the host does: by what is counted so far.
@@ -708,5 +724,6 @@ async def test_it_goes_on_where_it_was_once_the_host_has_started_again(tmp_path:
     assert (await driver.started(spec))["resumed"] is True
     assert (await driver.run("!ask"))["text"] == "written"
     # The one used last is the one used where none is named, and is in no list of accounts.
-    assert await driver.book.default(KIND.id) == HOST
+    # Whether it is the one to use from now on is for the host to say, which knows if the user took it.
+    assert await driver.book.default(KIND.id) == OWN
     assert [account.id for account in await driver.book.accounts(KIND.id)] == [OWN]

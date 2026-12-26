@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,6 +141,31 @@ async def test_where_nobody_is_signed_in_the_users_model_is_what_a_new_one_gets(
     await at.driver.accounts.note_not_signed_in("fake", "own")
     at.model = {"model": "free", "api_key": "free-access", "base_url": "https://free.test/v1"}
     assert await accounts.default("fake") == "own" and (await accounts.summary("fake"))["signed_in"] == "no"
+
+
+async def test_the_users_model_is_the_one_used_last_only_where_the_user_took_it(at) -> None:
+    accounts, book = at.host.accounts, at.driver.accounts
+
+    async def signed_in(state: str) -> None:
+        await book._update("fake", "own", lambda now: dataclasses.replace(now, state=state))
+
+    # Taken by itself, as nobody is signed in: it goes as soon as somebody is.
+    await signed_in("needs_login")
+    session_id = await at.familiar("Shop site")
+    await at.worked(session_id)
+    assert (await at.host.ledger.get_session(session_id)).account == HOST and await accounts.default("fake") == HOST
+    await signed_in("ok")
+    assert await accounts.default("fake") == "own"
+    # Likewise where a page put it there, as no other could be used.
+    await wait_until(lambda: not at.host.task_agents.running, what="the session being released")
+    await at.host.open_session("Lan", "Garden", runtime="fake", account=HOST, account_unasked=True)
+    assert await accounts.default("fake") == "own"
+    # The user took it: from then on it is, until they take another.
+    await at.host.open_session("Lan", "Attic", runtime="fake", account=HOST)
+    assert await accounts.default("fake") == HOST
+    at.driver.environment["FAKE_ACP_STEPS"] = json.dumps([REPORT])
+    await at.worked(await at.familiar("Cellar", "own"))
+    assert await accounts.default("fake") == "own"
 
 
 async def test_before_a_request_is_sent_on_the_host_says_that_the_user_is_to_be_asked_and_asks_nobody(at, monkeypatch) -> None:
