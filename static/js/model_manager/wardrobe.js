@@ -917,7 +917,31 @@
                 throw new WardrobeConflictError('Destination changed before source cleanup');
             }
             // Keep the pre-cleanup revision for compensation and for safe retries.
-            const cleaned = source && { ...source };
+            const cleaned = source && uid && { ...source };
+            if (source && !uid) {
+                // A legacy name disappearing may mean a rename. Keep the original
+                // until the target preview and binding have both been verified.
+                const published = dest.raw;
+                result.finishSource = () => {
+                    const revision = { ...source };
+                    try {
+                        if (localStorage.getItem(dest.key) !== published) return false;
+                        writeGroups(revision, transfer.remaining, true);
+                        if (localStorage.getItem(dest.key) !== published) {
+                            restoreSource(revision);
+                            return false;
+                        }
+                        return true;
+                    } catch (error) {
+                        console.warn('Cannot finish legacy wardrobe transfer', error);
+                        if (revision.raw !== source.raw) {
+                            try { restoreSource(revision); }
+                            catch (restoreError) { console.warn('Cannot recover source wardrobe', restoreError); }
+                        }
+                        return false;
+                    }
+                };
+            }
             try {
                 if (cleaned) writeGroups(cleaned, transfer.remaining);
             } catch (error) {
@@ -935,14 +959,14 @@
                 }
                 throw error;
             }
+            function restoreSource(revision) {
+                if (localStorage.getItem(revision.key) !== revision.raw) return false;
+                localStorage.setItem(revision.key, source.raw ?? JSON.stringify([
+                    ...transfer.remaining, JSON.parse(source.group)
+                ]));
+                return true;
+            }
             if (cleaned) {
-                const restoreSource = () => {
-                    if (localStorage.getItem(cleaned.key) !== cleaned.raw) return false;
-                    localStorage.setItem(cleaned.key, source.raw ?? JSON.stringify([
-                        ...transfer.remaining, JSON.parse(source.group)
-                    ]));
-                    return true;
-                };
                 try {
                     if (localStorage.getItem(dest.key) !== dest.raw) {
                         throw new WardrobeConflictError('Destination changed during source cleanup');
@@ -950,32 +974,30 @@
                 } catch (error) {
                     recordPublishedEdits(transfer);
                     // Compensate only our cleanup. Never overwrite a newer revision on either side.
-                    restoreSource();
+                    restoreSource(cleaned);
                     throw error;
                 }
                 // A deletion can race the preflight. Only compensate a confirmed
                 // orphan, never a rename, an asset load failure or a newer edit.
-                if (uid) {
-                    // A restored group or a newer source revision ends this recovery.
-                    // Owner presence and storage availability can change before retry.
-                    let outcome;
-                    result.recoverSource = async () => {
-                        if (outcome) return outcome;
-                        const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}).catch(() => null);
-                        const cards = data?.['猫娘'];
-                        if (!cards || typeof cards !== 'object' || Array.isArray(cards)) return;
-                        const ownerUid = card => card?._reserved?.character_uid || card?.character_uid;
-                        if (Object.hasOwn(cards, name) && !ownerUid(cards[name])) return;
-                        if (Object.values(cards).some(card => ownerUid(card) === uid)) return 'present';
-                        try {
-                            outcome = restoreSource() ? 'restored' : 'conflict';
-                        } catch (error) {
-                            console.warn('Cannot recover source wardrobe', error);
-                            return 'conflict';
-                        }
-                        return outcome;
-                    };
-                }
+                // A restored group or a newer source revision ends this recovery.
+                // Owner presence and storage availability can change before retry.
+                let outcome;
+                result.recoverSource = async () => {
+                    if (outcome) return outcome;
+                    const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}).catch(() => null);
+                    const cards = data?.['猫娘'];
+                    if (!cards || typeof cards !== 'object' || Array.isArray(cards)) return;
+                    const ownerUid = card => card?._reserved?.character_uid || card?.character_uid;
+                    if (Object.hasOwn(cards, name) && !ownerUid(cards[name])) return;
+                    if (Object.values(cards).some(card => ownerUid(card) === uid)) return 'present';
+                    try {
+                        outcome = restoreSource(cleaned) ? 'restored' : 'conflict';
+                    } catch (error) {
+                        console.warn('Cannot recover source wardrobe', error);
+                        return 'conflict';
+                    }
+                    return outcome;
+                };
             }
             result.groupSaved = true;
             pendingTransfer = null;
@@ -984,7 +1006,7 @@
                 loadGroups(dest);
                 activeGroup = ownedGroup();
             }
-            // Both partitions are committed. Legacy cleanup is best-effort.
+            // Destination migration is separate from deferred source cleanup.
             try { finishMigration(dest); }
             catch (error) { console.warn('Cannot remove legacy wardrobe', error); }
             return true;
@@ -1198,14 +1220,14 @@
         dialog.showModal();
     }
     bindingButton.onclick = () => showBinding();
-    window.wardrobeCanSave = async (type, restoreTarget = null) => {
+    window.wardrobeCanSave = async (type, restoreTarget = null, canRecoverSource = false) => {
         if (!target && !await refreshBindings()) return false;
         if (switching || type !== family() ||
             (new URLSearchParams(location.search).get('lanlan_name') || target) !== target) {
             return null;
         }
         // A read-only restore validates the saved binding, not a possibly empty picker.
-        if (restoreTarget) return restoreTarget === target && Object.hasOwn(roster, target);
+        if (restoreTarget) return restoreTarget === target && (canRecoverSource || Object.hasOwn(roster, target));
         const choice = currentChoice();
         if (!choice || selector().disabled) return null;
         // Ordinary saves include the edited settings. Only explicit links transfer identity alone.

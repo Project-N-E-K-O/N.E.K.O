@@ -140,7 +140,7 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
         modelSaveResult:{details:{expectedBinding:expected}}, shouldOfferCardFace:false,
         showModelManagerToast:key=>notices.push(key)
     });
-    const restore = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    const restore = section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
     await vm.runInNewContext('(async()=>{'+restore+'})()',ctx);
     assert.deepEqual(notices,['wardrobe.groupSavedPreviewFailed']);
     assert.equal(ctx.linkedSaveReceipt,receipt);
@@ -228,7 +228,7 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
         saveContext:{characterName:'B',modelType:'pngtuber'}, isCurrentPreview:()=>true, shouldOfferCardFace:false,
         modelSaveResult:{details:{expectedBinding:expected}}, captureSettingsSnapshot:()=>({}),
         showModelManagerToast:message=>warnings.push(message)});
-    const save=section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    const save=section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
     await vm.runInNewContext('(async()=>{'+save+'})()',ctx);
     assert.equal(ctx.linkedUid,'uid-b');
     assert.equal(ctx.linkedTarget,'B');
@@ -439,6 +439,11 @@ test('ordinary saves of new models do not require a model-only link', async () =
     assert.equal(await ctx.window.wardrobeCanSave('live3d'), null);
     assert.equal(await ctx.window.wardrobeCanSave('live3d','B'), true);
     assert.equal(await ctx.window.wardrobeCanSave('live3d','A'), false);
+    delete ctx.roster.B;
+    assert.equal(await ctx.window.wardrobeCanSave('live3d','B'), false);
+    assert.equal(await ctx.window.wardrobeCanSave('live3d','B',true), true);
+    assert.equal(await ctx.window.wardrobeCanSave('live3d','A',true), false);
+    assert.equal(await ctx.window.wardrobeCanSave('live2d','B',true), null);
     ctx.switching = true;
     assert.equal(await ctx.window.wardrobeCanSave('live3d','B'), null);
     assert.equal(await ctx.window.wardrobeCanSave('live3d'), null);
@@ -590,20 +595,28 @@ test('unconfirmed cloud writes refresh cards without a blind retry or a false fa
     await assert.rejects(ctx.submitCloudSave('/download', {}), e => e.payload.code === 'ACTIVE_SESSION_BLOCKED');
 });
 
-test('same-name restores get distinct IDs shared by storage and broadcast even within one millisecond', () => {
+test('only the host frame receives restore tickets, even for simultaneous same-name downloads', () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/cloudsave_manager.js'), 'utf8');
-    const stored = [], broadcast = [];
+    const stored = [], broadcast = [], tickets = [];
     let id = 0;
     const ctx = {window:{}, Date:{now:()=>12}, crypto:{randomUUID:()=>String(++id)},
+        CustomEvent:class { constructor(type,opts){this.type=type;this.detail=opts.detail;} },
+        hostFrame:{dispatchEvent:event=>{
+            assert.equal(event.type,'cloudsave-verify-restore');
+            tickets.push(event.detail.restoreId);
+        }},
         CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY:'sync', CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE:'cloudsave_character_changed',
-        localStorage:{setItem:(_, value)=>stored.push(JSON.parse(value).restoreId)},
-        getCloudsaveSyncChannel:()=>({postMessage:data=>broadcast.push(data.restoreId)})};
+        localStorage:{setItem:(_, value)=>stored.push(JSON.parse(value))},
+        getCloudsaveSyncChannel:()=>({postMessage:data=>broadcast.push({...data})})};
     vm.runInNewContext(src.slice(src.indexOf('function notifyCharacterManagerSync('),
         src.indexOf('function summarizeWarningTitle(')), ctx);
     const detail = {action:'download',character_name:'A',verifyRestore:true};
     ctx.notifyCharacterManagerSync(detail);
     ctx.notifyCharacterManagerSync(detail);
-    assert.deepEqual(stored, ['1','2']);
+    ctx.notifyCharacterManagerSync({...detail,verifyRestore:false});
+    assert.deepEqual(tickets, ['1','2']);
+    assert.equal(stored.length,3);
+    assert.ok(stored.every(data => !('restoreId' in data) && !('verifyRestore' in data)));
     assert.deepEqual(broadcast, stored);
 });
 
@@ -625,8 +638,13 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
     };
     vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')), ctx);
     const signal = {type:'cloudsave_character_changed', action:'download', character_name:'A B', verifyRestore:true, previousFingerprint:'old'};
+    for (let i=0;i<5;i++) ctx.handleCloudsaveCharacterSync({...signal,restoreId:String(i)});
+    assert.equal(timers.length,0);
+    assert.equal(cards.length,5);
+    cards.length=0;
     ctx.handleCloudsaveCharacterSync(signal);
-    ctx.handleCloudsaveCharacterSync(signal);
+    ctx.checkEmbeddedRestore({...signal, restoreId:'first'});
+    ctx.checkEmbeddedRestore({...signal, restoreId:'first'});
     assert.equal(timers.length, 1);
     for (let i=0; i<3; i++) {
         timers.shift()();
@@ -638,9 +656,9 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
     assert.equal(timers.length, 0);
     // Two downloads in different windows can share a name and timestamp.
     const newer = {...signal, timestamp:12, restoreId:'newer'};
-    ctx.handleCloudsaveCharacterSync(newer);
-    ctx.handleCloudsaveCharacterSync({...newer});
-    ctx.handleCloudsaveCharacterSync({...newer, restoreId:'another'});
+    ctx.checkEmbeddedRestore(newer);
+    ctx.checkEmbeddedRestore({...newer});
+    ctx.checkEmbeddedRestore({...newer, restoreId:'another'});
     ctx.handleCloudsaveCharacterSync({...signal, verifyRestore:false, timestamp:13});
     assert.equal(timers.length, 2);
     for (const run of timers.splice(0)) {
@@ -648,7 +666,7 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
         await new Promise(resolve => setImmediate(resolve));
     }
     assert.equal(reads.length, 5);
-    assert.deepEqual(cards.slice(3), [3,3,3,4,5]);
+    assert.deepEqual(cards.slice(3), [3,4,5]);
     assert.equal(vm.runInNewContext('pendingRestoreChecks.size',ctx), 0);
 });
 
@@ -662,8 +680,8 @@ test('fingerprint change on the last restore check schedules only one final refr
         loadCharacterCards:async () => cards.push(reads)
     };
     vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')),ctx);
-    ctx.handleCloudsaveCharacterSync({type:'cloudsave_character_changed', action:'download',
-        character_name:'A', verifyRestore:true, previousFingerprint:'old'});
+    ctx.handleCloudsaveCharacterSync({type:'cloudsave_character_changed'});
+    ctx.checkEmbeddedRestore({character_name:'A', restoreId:'test', previousFingerprint:'old'});
     for (let i=0; i<8; i++) {
         timers.shift()();
         await new Promise(resolve=>setImmediate(resolve));
@@ -731,8 +749,8 @@ test('a temporary match cannot hide a rollback and closing a draft flushes the d
     };
     vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')) +
         panel.slice(panel.indexOf('async function closeCatgirlPanel()'),panel.indexOf('window.closeCatgirlPanel =')),ctx);
-    ctx.handleCloudsaveCharacterSync({type:'cloudsave_character_changed', action:'download',
-        character_name:'A', verifyRestore:true, previousFingerprint:'old'});
+    ctx.handleCloudsaveCharacterSync({type:'cloudsave_character_changed'});
+    ctx.checkEmbeddedRestore({character_name:'A', restoreId:'test', previousFingerprint:'old'});
     for (let i=0; i<8 && timers.length; i++) {
         timers.shift()();
         await new Promise(resolve=>setImmediate(resolve));
@@ -955,7 +973,7 @@ test('confirmed save in another family leaves the source intact and releases lin
         retry:null, currentReceipt:()=>ctx.linkedSaveReceipt, verifyTransferDestination:async()=>true,
         modelSaveResult:{details:{}},shouldOfferCardFace:false,loadCurrentCharacterModel:async()=>true,
         showStatus(){},showModelManagerToast(){},t:key=>key,captureSettingsSnapshot:()=>({})});
-    const code = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    const code = section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
     await vm.runInNewContext('(async()=>{'+code+'})()',ctx);
     assert.equal(ctx.linkedTarget,null);
     assert.equal(ctx.linkedUid,null);
@@ -1254,7 +1272,8 @@ test('losing the destination during source cleanup restores the exact source and
     const messages = [];
     Object.assign(ctx, {saveContext:{characterName:'B'}, linkedUid:'uid-b', shouldOfferCardFace:false,
         t:key=>key, showStatus(){}, showModelManagerToast:message=>messages.push(message)});
-    const save = section('const transferResult = {};', 'if (!restoreOnly) await window.refreshWardrobeBindings');
+    const save = section('function rememberLinkedResult()', 'if (modelSavedAtLeastPartially && saveContextStillCurrent)')
+        + section('const transferResult = {};', 'if (!restoreOnly) await window.refreshWardrobeBindings');
     Object.assign(ctx,{bindingOnly:true,modelFullySaved:true,restoreOnly:false,
         retry:null, currentReceipt:()=>ctx.linkedSaveReceipt, verifyTransferDestination:async()=>true, isCurrentPreview:()=>true,
         linkedSaveReceipt:null,selectionGeneration:1,modelSaveResult:{status:'ok'}});
@@ -1845,12 +1864,25 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         avatar[subType].model_path=live.model_info.path=path;
         avatar.pngtuber=pngtuber;
         assert.equal(await ctx.verifyTransferDestination(receipt),true);
-        assert.equal(ctx.window.commitWardrobeTransfer('B',null),true);
+        const result = {};
+        const original=data.get('A');
+        assert.equal(ctx.window.commitWardrobeTransfer('B',null,result),true);
+        const published=data.get('B');
+        assert.equal(data.get('A'),original);
+        data.set('B','[]');
+        assert.equal(result.finishSource(),false);
+        assert.equal(data.get('A'),original);
+        data.set('B',published);
+        data.set('A','external');
+        assert.equal(result.finishSource(),false);
+        assert.equal(data.get('A'),'external');
+        data.set('A',original);
+        assert.equal(result.finishSource(),true);
         assert.equal(data.get('A'),'[]');
         assert.ok(JSON.parse(data.get('B'))[0].keys.includes('alternate'));
     });
 
-    test('retrying a committed ' + mode + ' link cannot overwrite a newer binding', async () => {
+    for (const scenario of ['committed','lost-reply','orphaned']) test(mode+' linked save retry: '+scenario, async () => {
         const staged=await stageCollectionLink([],false,type);
         const checks=[];
         let destination, save, server, available=false, fallback=false;
@@ -1893,7 +1925,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
             saveModelToCharacter:async name=>{
                 writes.push(name);
                 server=name;
-                return {status:'ok',details:{characterName:'B',expectedBinding:{
+                return {status:scenario==='lost-reply'?'unconfirmed':'ok',details:{characterName:'B',expectedBinding:{
                     characterName:'B', modelType:type, subType, path:name,
                     pngtuber:{idle_image:'same.png',talking_image:name}
                 }}};
@@ -1912,11 +1944,30 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         };
         vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady(')
             + section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'),ctx);
+        const originalSource=staged.data.get('A');
+        if (scenario==='lost-reply') {
+            await save();
+            assert.deepEqual(writes,['first']);
+            assert.equal(notices.at(-1),'wardrobe.checkBinding');
+            server='another-window';
+            destination={_reserved:{character_uid:'uid-b',get avatar(){return avatar();}}};
+            await save();
+            assert.equal(notices.at(-1),'wardrobe.checkBinding');
+            assert.deepEqual(writes,['first']);
+            assert.equal(server,'another-window');
+            assert.equal(staged.data.get('A'),originalSource);
+            server='first';
+            available=true;
+            await save();
+            assert.deepEqual(writes,['first','record','notify','transfer','refresh']);
+            assert.equal(notices.at(-1),'wardrobe.saved');
+            assert.equal(ctx.linkedSaveReceipt,null);
+            return;
+        }
         // B was replaced after the first PUT, before its response arrived.
         // Both storage revisions still match: the owner check alone must block the move.
         server='first';
         destination={_reserved:{character_uid:'new-b',avatar:avatar()}};
-        const originalSource=staged.data.get('A');
         await save();
         assert.deepEqual(writes,['first','record','notify']);
         const url = type==='live2d' ? '/api/characters/current_live2d_model?catgirl_name=B' : '/api/characters';
@@ -2004,6 +2055,8 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         assert.equal(ctx.linkedUid,'uid-b');
         assert.equal(notices.at(-1),'wardrobe.groupSavedPreviewFailed');
 
+        const recoverSource=ctx.linkedSaveReceipt.recoverSource;
+        assert.equal(typeof recoverSource,'function');
         // Explicit selection starts a new binding even for the same card.
         ctx.currentModelInfo={name:'second'};
         ctx.live2dModel={scale:{}};
@@ -2014,9 +2067,31 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         await save();
         assert.deepEqual(writes,['second','record','notify','transfer','refresh']);
         // The real transfer function has consumed the draft and returns undefined.
+        assert.equal(ctx.linkedSaveReceipt.recoverSource,recoverSource);
+        assert.equal(ctx.linkedSaveReceipt.result.details.expectedBinding.path,'second');
+        assert.equal(ctx.linkedSaveReceipt.selection,ctx.userModelSelectionGeneration);
         assert.equal(notices.at(-1),'wardrobe.groupSavedPreviewFailed');
         assert.equal(ctx.savePositionBtn.disabled,false);
         writes.length=0;
+        if(scenario==='orphaned') {
+            const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+            Object.assign(staged.ctx,{location:{search:'?lanlan_name=B'},URLSearchParams,roster:{}});
+            vm.runInNewContext(src.slice(src.indexOf('window.wardrobeCanSave ='),src.indexOf('function openCards(')),staged.ctx);
+            window.wardrobeCanSave=staged.ctx.window.wardrobeCanSave;
+            staged.ctx.RequestHelper.fetchJson=async()=>({'猫娘':{A:{character_uid:'uid-a'}}});
+            const store=staged.ctx.localStorage;
+            const put=store.setItem;
+            store.setItem=()=>{throw Error('quota');};
+            await save();
+            assert.equal(notices.at(-1),'wardrobe.sourceRecoveryFailed');
+            assert.equal(staged.data.get('A'),'[]');
+            store.setItem=put;
+            await save();
+            assert.equal(notices.at(-1),'wardrobe.sourceRestored');
+            assert.equal(staged.data.get('A'),originalSource);
+            assert.deepEqual(writes,[]);
+            return;
+        }
         available=true;
         server='third';
         await save();
@@ -2033,6 +2108,37 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
     });
 }
 
+test('a legacy transfer keeps the original through a failed preview and rechecks before cleanup', async () => {
+    const {ctx,data}=await stageCollectionLink([],false,'live2d',null);
+    const source=data.get('A');
+    const notices=[];
+    let ready=false, matches=true;
+    Object.assign(ctx,{
+        retry:null, restoreOnly:false, selectionGeneration:1, modelSavedAtLeastPartially:true,
+        saveContextStillCurrent:true, bindingOnly:true, modelFullySaved:true, linkedTarget:'B',
+        linkedUid:null, linkedSaveReceipt:null, saveContext:{characterName:'B',modelType:'live2d'},
+        currentReceipt:()=>ctx.linkedSaveReceipt, isCurrentPreview:()=>true,
+        modelSaveResult:{details:{}}, shouldOfferCardFace:false, verifyTransferDestination:async()=>matches,
+        showStatus(){}, showModelManagerToast:key=>notices.push(key), t:key=>key, captureSettingsSnapshot:()=>({}),
+        loadCurrentCharacterModel:async()=>ready
+    });
+    const code=section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
+    const reload=()=>vm.runInNewContext('(async()=>{'+code+'})()',ctx);
+    await reload();
+    assert.equal(data.get('A'),source);
+    ctx.retry=ctx.linkedSaveReceipt;
+    ctx.restoreOnly=true;
+    matches=false;
+    ready=true;
+    await reload();
+    assert.equal(notices.at(-1),'wardrobe.sourceCleanupPending');
+    assert.equal(data.get('A'),source);
+    matches=true;
+    await reload();
+    assert.equal(data.get('A'),'[]');
+    assert.equal(ctx.linkedSaveReceipt,null);
+});
+
 test('restore-only retry rechecks an owner that existed on the first failed preview', async () => {
     const {ctx,data,group}=await stageCollectionLink();
     const notices=[];
@@ -2048,7 +2154,7 @@ test('restore-only retry rechecks an owner that existed on the first failed prev
         showStatus(){}, showModelManagerToast:key=>notices.push(key), t:key=>key,
         loadCurrentCharacterModel:async()=>false
     });
-    const code=section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    const code=section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
     const reload=()=>vm.runInNewContext('(async()=>{'+code+'})()',ctx);
     await reload();
     assert.equal(data.get('A'),'[]');
@@ -2084,7 +2190,7 @@ test('failed restore compensates the just-committed move when a new character ha
             return false;
         }
     });
-    const code=section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    const code=section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
     await vm.runInNewContext('(async()=>{'+code+'})()',ctx);
     assert.deepEqual(JSON.parse(data.get('A')),[group]);
     assert.deepEqual(notices,['wardrobe.sourceRestored']);
@@ -2102,7 +2208,7 @@ test('transfer preserves the source until a confirmed matching link and successf
         modelSaveResult:{details:{workshopEntry:'entry'}}, shouldOfferCardFace:true,markModelChangedForCardFacePrompt(){},
         showStatus(){}, showModelManagerToast:message=>notices.push(message), t:key=>key, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
     const notices=[];
-    const code = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    const code = section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
     const reload = async success => {
         ctx.retry = ctx.linkedSaveReceipt;
         ctx.restoreOnly = ctx.linkedSaveReceipt?.transferComplete === true;

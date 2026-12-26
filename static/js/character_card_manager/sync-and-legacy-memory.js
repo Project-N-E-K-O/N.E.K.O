@@ -24,6 +24,22 @@ function flushPendingCloudsaveCardRefresh() {
     if (cloudsaveCardRefreshPending) requestCloudsaveCardRefresh();
 }
 
+function refreshAfterRestoreCheck(name) {
+    requestCloudsaveCardRefresh();
+    // Other card windows need the updated list, not a separate verification loop.
+    const signal = { type: CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE, character_name: name, timestamp: Date.now() };
+    try {
+        localStorage.setItem(CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY, JSON.stringify(signal));
+    } catch {
+        if (typeof BroadcastChannel !== 'function') return;
+        try {
+            const channel = new BroadcastChannel(CLOUDSAVE_CHARACTER_SYNC_CHANNEL_NAME);
+            channel.postMessage(signal);
+            channel.close();
+        } catch (error) { console.warn('Cloudsave refresh notification failed:', error); }
+    }
+}
+
 async function verifyCloudsaveRestore(name, key, previousFingerprint) {
     const delays = [2000, 5000, 10000, 20000, 40000, 60000, 120000, 180000];
     let sawPendingApply = false;
@@ -47,7 +63,7 @@ async function verifyCloudsaveRestore(name, key, previousFingerprint) {
                 // match. Refresh on change but keep checking for a final match.
                 if (item && (sawPendingApply ||
                     (item.local_fingerprint && item.local_fingerprint !== previousFingerprint))) {
-                    requestCloudsaveCardRefresh();
+                    refreshAfterRestoreCheck(name);
                     sawPendingApply = false;
                     previousFingerprint = item.local_fingerprint;
                 }
@@ -58,25 +74,25 @@ async function verifyCloudsaveRestore(name, key, previousFingerprint) {
         }
         // Re-read once at the limit too: local normalization can leave a
         // restored snapshot diverged. A refresh does not assert success.
-        requestCloudsaveCardRefresh();
+        refreshAfterRestoreCheck(name);
     } finally {
         pendingRestoreChecks.delete(key);
     }
 }
 
+function checkEmbeddedRestore(data) {
+    const name = data?.character_name;
+    if (typeof name !== 'string' || !name || !data.restoreId) return;
+    const key = JSON.stringify([name, data.restoreId]);
+    if (pendingRestoreChecks.has(key)) return;
+    pendingRestoreChecks.add(key);
+    verifyCloudsaveRestore(name, key, data.previousFingerprint)
+        .catch(e => console.warn('Cloudsave refresh failed:', e));
+}
+
 function handleCloudsaveCharacterSync(data) {
-    if (!data || data.type !== CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE) return;
-    const name = data.character_name;
-    // Success and timeout are mutually exclusive outcomes of a single download.
-    // A delayed success from another window must never cancel a pending check.
-    if (data.action === 'download' && typeof name === 'string' && name && data.verifyRestore === true) {
-        const key = JSON.stringify([name, data.restoreId || data.timestamp || null]);
-        if (pendingRestoreChecks.has(key)) return;
-        pendingRestoreChecks.add(key);
-        verifyCloudsaveRestore(name, key, data.previousFingerprint)
-            .catch(e => console.warn('Cloudsave refresh failed:', e));
-    }
-    requestCloudsaveCardRefresh();
+    // Public same-origin signals can refresh the list, never start detail polling.
+    if (data?.type === CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE) requestCloudsaveCardRefresh();
 }
 
 (function initCloudsaveSync() {

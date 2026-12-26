@@ -400,14 +400,17 @@
             type: CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE,
             source: 'cloudsave_manager',
             action: detail.action || '',
-            verifyRestore: detail.verifyRestore === true,
-            previousFingerprint: detail.previousFingerprint,
             character_name: detail.character_name || '',
             timestamp: Date.now(),
         };
-        if (payload.verifyRestore) {
-            // All delivery channels share this ID, even for simultaneous same-name downloads.
-            payload.restoreId = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random();
+        // Only the embedding card manager should continue an uncertain download.
+        // Hand off synchronously before this iframe can close.
+        if (hostFrame && detail.action === 'download' && detail.verifyRestore === true) {
+            hostFrame.dispatchEvent(new CustomEvent('cloudsave-verify-restore', { detail: {
+                character_name: payload.character_name,
+                previousFingerprint: detail.previousFingerprint,
+                restoreId: globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random()
+            } }));
         }
 
         try {

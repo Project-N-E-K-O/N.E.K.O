@@ -1865,7 +1865,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function saveModelToCharacter(modelName, itemId, { characterName, positionPath, isCurrentPreview }) {
         const savingModelType = currentModelType;
         let effectiveLive3dSubType = currentLive3dSubType || '';
-        let reloadTarget;
+        let reloadTarget, linkDetails;
 
         function decodeMaybeUrlComponent(value) {
             if (typeof value !== 'string') return value;
@@ -2136,6 +2136,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             const expectedBinding = savingModelType === 'live2d'
                 ? { ...reloadTarget, path: window.live2dManager?._lastLoadedModelPath }
                 : submittedSettings && { ...reloadTarget, value: submittedSettings.live3d };
+            if (linking) {
+                linkDetails = {
+                    characterName, effectiveLive3dSubType, expectedCharacterUid: modelData.expected_character_uid,
+                    expectedBinding: modelData.pngtuber ? { ...reloadTarget, pngtuber: modelData.pngtuber } : expectedBinding,
+                    workshopEntry: modelData.live2d?.startsWith('/workshop/') ? modelData.live2d : null
+                };
+            }
             console.log('[Live2D Save] Sending request to server...');
             const modelResult = await RequestHelper.fetchJson(
                 `/api/characters/catgirl/l2d/${encodeURIComponent(characterName)}`,
@@ -2156,14 +2163,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (linking) {
                 // Keep the link guard through destination reload. A retry must not
                 // send the source's controls if the target could not be restored.
-                return createModelSaveResult('ok', '', {
-                    characterName, effectiveLive3dSubType, expectedCharacterUid: modelData.expected_character_uid,
-                    expectedBinding: modelData.pngtuber ? {
-                        ...reloadTarget, pngtuber: modelData.pngtuber,
-                        metadata: modelResult.pngtuber_layered_metadata
-                    } : expectedBinding,
-                    workshopEntry: modelData.live2d?.startsWith('/workshop/') ? modelData.live2d : null
-                });
+                if (modelData.pngtuber) linkDetails.expectedBinding.metadata = modelResult.pngtuber_layered_metadata;
+                return createModelSaveResult('ok', '', linkDetails);
             }
             let lightingResult = null;
             let settingsSkipped = (saveLighting || saveMmdSettings) && !isCurrentPreview();
@@ -2292,7 +2293,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (error) {
             if (error?.writeUnconfirmed) {
                 const message = t('live2d.modelSaveUnconfirmed', '无法确认模型绑定结果，请核对后再试。');
-                return createModelSaveResult('unconfirmed', message, { error, reloadTarget });
+                return createModelSaveResult('unconfirmed', message, { error, reloadTarget, ...linkDetails });
             }
             console.error('保存模型设置失败:', error);
             const errorMessage = t('live2d.saveFailed', `保存失败: ${error.message}`, { error: error.message });
@@ -6890,7 +6891,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         const retry = currentReceipt();
         const restoreOnly = retry?.transferComplete === true;
         if (window.wardrobeCanSave) {
-            const allowed = await window.wardrobeCanSave(currentModelType, restoreOnly ? retry.name : null);
+            const allowed = await window.wardrobeCanSave(currentModelType, restoreOnly ? retry.name : null,
+                restoreOnly && typeof retry.recoverSource === 'function');
             if (allowed == null) showStatus(t('live2d.pleaseSelectModel', '请先选择模型'), 2000);
             if (allowed !== true || modelSaveBlocked() || retry !== currentReceipt()) return;
         }
@@ -7012,6 +7014,21 @@ document.addEventListener('DOMContentLoaded', async () => {
             const savingModelType = saveContext.modelType;
             const savingLive3dSubType = saveContext.live3dSubType;
             if (retry && (!bindingOnly || retry !== currentReceipt())) return;
+            // A lost response does not authorize replaying a cross-card PUT.
+            // Resume the local move only if this exact binding is already present.
+            if (retry?.result.status === 'unconfirmed') {
+                const matches = await verifyTransferDestination(retry).catch(() => null);
+                if (currentReceipt() !== retry || !isCurrentPreview()) return;
+                if (matches !== true) {
+                    const warning = t('wardrobe.checkBinding', '无法确认目标绑定。请核对后重试，或重新选择模型再保存。');
+                    showStatus(warning, 6500, 'warning');
+                    showModelManagerToast(warning, 6500, 'warning');
+                    return;
+                }
+                retry.result = { status: 'ok', details: retry.result.details };
+                recordModelManagerSave(retry.name);
+                notifyModelManagerCardSaved(retry.name);
+            }
 
             const savingMessage = t('live2d.savingSettings', '正在保存设置...');
             showStatus(savingMessage);
@@ -7042,7 +7059,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (modelStatus === 'unconfirmed') {
                 let message = modelMessage;
-                if (savingModelType === 'live2d') {
+                if (bindingOnly && modelSaveResult.details.expectedBinding) {
+                    if (isCurrentPreview()) rememberLinkedResult();
+                    message = t('wardrobe.checkBinding', '无法确认目标绑定。请核对后重试，或重新选择模型再保存。');
+                } else if (savingModelType === 'live2d') {
                     message = positionSuccess
                         ? t('live2d.positionSavedModelUnconfirmed', '位置已保存。模型绑定结果未确认，请核对后再试。')
                         : `${modelMessage} ${positionSaveFailedSuffix}`;
@@ -7165,20 +7185,24 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window._modelManagerModelChangedSinceSave
                     || modelSelectionChanged(beforeSaveSnapshot, captureSettingsSnapshot())
             );
+            function rememberLinkedResult() {
+                // A new selection replaces the binding, but the source may have
+                // already been moved by an earlier selection for the same owner.
+                const previous = linkedSaveReceipt?.name === saveContext.characterName
+                    && linkedSaveReceipt.uid === linkedUid && linkedSaveReceipt.type === saveContext.modelType
+                    ? linkedSaveReceipt : null;
+                linkedSaveReceipt = {
+                    name: saveContext.characterName, uid: linkedUid, type: saveContext.modelType,
+                    selection: selectionGeneration, result: modelSaveResult, transferComplete: false,
+                    groupSaved: !!previous?.groupSaved, recoverSource: previous?.recoverSource,
+                    finishSource: previous?.finishSource
+                };
+                return linkedSaveReceipt;
+            }
             if (modelSavedAtLeastPartially && saveContextStillCurrent) {
                 const transferResult = {};
                 if (bindingOnly && modelFullySaved) {
-                    // The PUT has succeeded even when local storage conflicts.
-                    // A new selection replaces its result, not the fact that the
-                    // same card's group may already have been transferred.
-                    const sameGroup = linkedSaveReceipt?.name === saveContext.characterName
-                        && linkedSaveReceipt.uid === linkedUid && linkedSaveReceipt.type === saveContext.modelType;
-                    const receipt = retry || {
-                        name: saveContext.characterName, uid: linkedUid, type: saveContext.modelType,
-                        selection: selectionGeneration, result: modelSaveResult,
-                        groupSaved: sameGroup && linkedSaveReceipt.groupSaved, transferComplete: false
-                    };
-                    linkedSaveReceipt = receipt;
+                    const receipt = retry || rememberLinkedResult();
                     if (!restoreOnly) {
                         // Even the first response may arrive after a deletion or rebind.
                         // Keep the receipt so a failed read can resume without another PUT.
@@ -7217,6 +7241,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     linkedSaveReceipt.transferComplete = true;
                     linkedSaveReceipt.groupSaved ||= transferResult.groupSaved === true;
                     if (transferResult.recoverSource) linkedSaveReceipt.recoverSource = transferResult.recoverSource;
+                    if (transferResult.finishSource) linkedSaveReceipt.finishSource = transferResult.finishSource;
                 }
                 if (!restoreOnly) await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {
@@ -7236,6 +7261,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                         showStatus(warning, 0, 'warning');
                         showModelManagerToast(warning, linkedSaveReceipt.groupSaved ? 6500 : 4000, 'warning');
                         return;
+                    }
+                    if (linkedSaveReceipt.finishSource) {
+                        const receipt = linkedSaveReceipt;
+                        const valid = await verifyTransferDestination(receipt).catch(() => null);
+                        if (currentReceipt() !== receipt) return;
+                        if (valid !== true || !receipt.finishSource()) {
+                            const warning = t('wardrobe.sourceCleanupPending', '原分组尚未清理。请检查两边的分组后重试。');
+                            showStatus(warning, 0, 'warning');
+                            showModelManagerToast(warning, 6500, 'warning');
+                            return;
+                        }
                     }
                     window.hasUnsavedChanges = false;
                     window._savedModelSnapshot = captureSettingsSnapshot();

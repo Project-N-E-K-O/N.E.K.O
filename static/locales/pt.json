@@ -9811,6 +9811,8 @@
         "missingUid": "O UID do personagem de destino não está disponível. O grupo original foi mantido. Atualize a lista de personagens.",
         "sourceRestored": "O personagem de destino não existe mais. O grupo de skins foi restaurado no personagem original.",
         "sourceRecoveryFailed": "O personagem de destino não existe mais. Não foi possível restaurar o grupo com segurança. Confira o guarda-roupa do personagem original.",
+        "sourceCleanupPending": "A limpeza do grupo de origem está pendente. Verifique ambos os grupos e tente novamente.",
+        "checkBinding": "Não foi possível confirmar o vínculo de destino. Verifique e tente novamente ou selecione de novo o modelo para salvar.",
         "transferConflict": "O grupo mudou em outra janela. Seu rascunho foi mantido, mas será descartado se você trocar de personagem.",
         "unsaved": "Não salvo",
         "missing": "Mapeamento indisponível",

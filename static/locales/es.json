@@ -9811,6 +9811,8 @@
         "missingUid": "No se pudo leer el UID del personaje de destino. Se conservó el grupo original. Actualiza la lista de personajes.",
         "sourceRestored": "El personaje de destino ya no existe. Se restauró el grupo de aspectos del personaje original.",
         "sourceRecoveryFailed": "El personaje de destino ya no existe. No se pudo restaurar el grupo de forma segura. Revisa el vestuario del personaje original.",
+        "sourceCleanupPending": "La limpieza del grupo original sigue pendiente. Revisa ambos grupos y vuelve a intentarlo.",
+        "checkBinding": "No se pudo confirmar la vinculación de destino. Revísala y reintenta, o vuelve a seleccionar el modelo para guardarlo.",
         "transferConflict": "El grupo cambió en otra ventana. Tu borrador se conserva, pero se descartará si cambias de personaje.",
         "unsaved": "Sin guardar",
         "missing": "Asignación no disponible",

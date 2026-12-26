@@ -9811,6 +9811,8 @@
         "missingUid": "無法讀取目標角色的 UID，已保留原群組。請重新整理角色清單。",
         "sourceRestored": "目標角色已不存在，造型群組已還原至原角色。",
         "sourceRecoveryFailed": "目標角色已不存在，無法安全還原原群組。請檢查原角色的衣櫥。",
+        "sourceCleanupPending": "原分組尚未清理。請檢查雙方的分組後重試。",
+        "checkBinding": "無法確認目標綁定。請核對後重試，或重新選擇模型再儲存。",
         "transferConflict": "群組已在其他視窗變更。草稿已保留，切換角色會捨棄草稿。",
         "unsaved": "未儲存",
         "missing": "無法讀取對應",

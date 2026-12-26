@@ -496,6 +496,9 @@ function openCloudsaveManager() {
         if (dialog.open && !frame.hasAttribute('data-busy')) dialog.close();
     };
     frame.addEventListener('cloudsave-dismiss', dismiss);
+    frame.addEventListener('cloudsave-verify-restore', event => {
+        if (dialog.open && frame.isConnected) checkEmbeddedRestore(event.detail);
+    });
     dialog.addEventListener('cancel', event => {
         if (frame.hasAttribute('data-busy')) event.preventDefault();
     });

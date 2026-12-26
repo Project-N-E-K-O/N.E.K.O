@@ -9811,6 +9811,8 @@
         "missingUid": "The target character’s UID is unavailable. The original group is intact. Refresh the character list.",
         "sourceRestored": "The target character no longer exists. The skin group was restored to the original character.",
         "sourceRecoveryFailed": "The target character no longer exists. The group could not be restored safely. Check the original character’s wardrobe.",
+        "sourceCleanupPending": "Source cleanup is pending. Check both groups and retry.",
+        "checkBinding": "Could not confirm the target binding. Check it and retry, or reselect the model to save again.",
         "transferConflict": "The group changed in another window. Your draft is still here. Switching characters will discard it.",
         "unsaved": "Unsaved",
         "missing": "Mapping unavailable",
