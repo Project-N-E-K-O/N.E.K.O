@@ -73,6 +73,7 @@ const messages: KindsMessages = {
       disk: 'Faltam {short} no disco. Libere espaço e tente de novo',
       busy: 'Outro programa está usando um dos arquivos, provavelmente o antivírus. Tente de novo daqui a pouco',
       other: 'Não deu para instalar. Tente de novo',
+      desktop: 'O do seu app de desktop não pode mais ser usado. A própria cópia baixa {download} e ocupa {installed}',
     },
     signin: 'Faça login no próprio programa. Se você já fez neste computador, não precisa', own: 'Ou atualize a sua cópia pelas instruções oficiais', here: 'Dá para instalar por aqui',
     by: 'Quem instalou', ours: 'NekoPower', yours: 'Você',
@@ -80,6 +81,14 @@ const messages: KindsMessages = {
     removeAbout: 'O programa é apagado deste computador e pode ser instalado de novo quando quiser. As contas e as conversas ficam',
     inUse: 'Um familiar está usando; agora não dá para desinstalar', removeBusy: 'O programa ainda está aberto e nada foi apagado. Feche a janela dele e tente de novo',
     signinOr: 'Entre no programa dele ou use o modelo do “Serviço IA” sem fazer login',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: 'Seu app de desktop já tem ele ({version})', desktop: 'Só faltam {download} para baixar. O app de desktop não muda',
+    desktopOld: 'O do seu app de desktop é {version}, antigo demais para usar aqui',
+    desktopGone: 'O do seu app de desktop não pode mais ser usado: ele precisa da própria cópia',
+    desktopSignin: 'O login do app de desktop não vale aqui. Faça login mais uma vez, só para isto',
+    byDesktop: 'Seu app de desktop', updateAdapter: 'Atualizar ({download})', whole: 'Instalar cópia própria ({download})',
+    removeAdapter: 'Remover o adaptador', removeAdapterTitle: 'Remover o adaptador do {name}?',
+    removeAdapterAbout: 'Só a pequena parte que instalamos é apagada; seu app de desktop não muda. As contas e as conversas ficam, e dá para instalar de novo quando quiser',
   },
   page: {
     parts: { accounts: 'Contas', can: 'Como ele é', installed: 'Onde está' },

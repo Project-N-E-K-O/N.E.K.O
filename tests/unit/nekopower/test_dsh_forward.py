@@ -488,12 +488,12 @@ async def test_a_request_asks_for_no_longer_an_answer_than_the_model_is_set_up_f
     async def let(_session_id: str) -> None:
         return None
 
-    async def ask(interface: str, gate: Any, provider: str | None = None, **given: Any) -> Any:
+    async def ask(interface: str, gate: Any, held: bool = True, **given: Any) -> Any:
         forwarder = ModelForwarder(lambda *_used: None, gate=gate, transport=httpx.MockTransport(handler))
         forwarder.bind(PROCESS, "slot-3", "commission-1", ModelConfig(
             model="m", base_url="http://model.test/v1", api_key="k", max_output_tokens=4_096, auto_extra_body=False,
-            provider_type="anthropic" if interface == MESSAGES else None, api_protocol=provider,
-        ))
+            provider_type="anthropic" if interface == MESSAGES else None,
+        ), held=held)
         asgi = _Asgi()
         body = {name: value for name, value in {**_payload(), "max_completion_tokens": None, **given}.items() if value is not None}
         await forwarder.serve(PROCESS, json.dumps(body).encode(), asgi.receive, asgi.send, interface=interface)
@@ -507,10 +507,8 @@ async def test_a_request_asks_for_no_longer_an_answer_than_the_model_is_set_up_f
         assert (await ask(interface, let, max_tokens="99000"))[at] == 4_096
         assert (await ask(interface, let))[at] == 4_096
     assert (await ask(CHAT, let, max_completion_tokens=99_000, max_tokens=5)) == (None, 5)
-    # At the maker's own service its program knows how long that may be, and means to think for nearly all of it.
-    assert (await ask(MESSAGES, let, "claude", max_tokens=32_000, thinking={"type": "enabled", "budget_tokens": 31_999}))[0] == 32_000
-    # Another that speaks the same is held to it.
-    assert (await ask(MESSAGES, let, "anthropic", max_tokens=32_000))[0] == 4_096
+    # One that is not held to it may mean to think for nearly all of it.
+    assert (await ask(MESSAGES, let, False, max_tokens=32_000, thinking={"type": "enabled", "budget_tokens": 31_999}))[0] == 32_000
     # Of dsh it is sent as it came.
     assert await ask(CHAT, None, max_completion_tokens=99_000) == (None, 99_000) and await ask(CHAT, None) == (None, None)
 

@@ -699,11 +699,15 @@ class AcpRuntime:
         model = session.spec.model
         token = self._endpoint.issue_process_token()
         # (Told by the session itself, and not by its id: it may be over by then, and still be the one that used it.)
-        self._forwarder.bind(token, ANY_MODEL, session.id, model, lambda _id, used, took: self._on_forwarded(session, used, took))
+        own = is_makers_own(model)
+        self._forwarder.bind(
+            token, ANY_MODEL, session.id, model, lambda _id, used, took: self._on_forwarded(session, used, took),
+            held=not (own and way.knows_anthropic),
+        )
         variables, settings = way.points(Forwarded(
             url=self._endpoint.model_url, token=token, model=model.model,
             interface=interface_of(model.provider_type, model.api_protocol, model.base_url) or "chat", window=model.context_window,
-            output=model.max_output_tokens, anthropic=is_makers_own(model),
+            output=model.max_output_tokens, anthropic=own,
         ))
         return token, variables, settings
 

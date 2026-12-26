@@ -155,6 +155,7 @@ const messages: AgencyMessages = {
       runtime_uncounted: '它不會數請求次數，而這種職能要限次數',
       runtime_version_unknown: '它沒說自己是哪個版本',
       runtime_node_too_old: '電腦上的 Node.js 太舊了，它跑不起來',
+      runtime_desktop_gone: '它用的是桌面版裡的程式，現在用不上了',
       account_needs_login: '它的帳號要重新登入',
       account_or_network: '它需要登入，或者連不上網路',
       account_gone: '它的帳號已經刪了',

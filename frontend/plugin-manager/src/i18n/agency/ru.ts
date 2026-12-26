@@ -157,6 +157,7 @@ const messages: AgencyMessages = {
       runtime_uncounted: 'Он не считает запросы, а для этой роли их число ограничено',
       runtime_version_unknown: 'Он не сообщает свою версию',
       runtime_node_too_old: 'Node.js на этом компьютере слишком старый для него',
+      runtime_desktop_gone: 'Он работал на программе из настольного приложения, а она больше не подходит',
       account_needs_login: 'В его аккаунт нужно войти снова',
       account_or_network: 'Нужно войти в аккаунт, или нет подключения к сети',
       account_gone: 'Его аккаунт удалён',

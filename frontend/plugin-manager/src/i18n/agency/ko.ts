@@ -155,6 +155,7 @@ const messages: AgencyMessages = {
       runtime_uncounted: '요청 횟수를 세지 못하는데, 이 역할은 횟수에 제한이 있어요',
       runtime_version_unknown: '어떤 버전인지 알 수 없어요',
       runtime_node_too_old: '이 컴퓨터의 Node.js가 너무 오래돼서 실행되지 않아요',
+      runtime_desktop_gone: '데스크톱 앱에 있는 프로그램을 썼는데, 지금은 쓸 수 없어요',
       account_needs_login: '계정에 다시 로그인해야 해요',
       account_or_network: '로그인이 필요하거나 네트워크에 연결되지 않아요',
       account_gone: '쓰던 계정이 삭제됐어요',

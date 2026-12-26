@@ -381,7 +381,7 @@ def build_console_router(
         """The installing of a runtime: the task at it, and why the last one came to nothing (``why``: its code, and what goes with that)."""
         return installs.setdefault(name, {"task": None, "error": None, "why": None})
 
-    async def start_install(host: Any, name: str) -> None:
+    async def start_install(host: Any, name: str, **how: Any) -> None:
         """Start downloading and installing a runtime, unless that is under way. Its status says how far it is."""
         install = install_of(name)
         running = install["task"]
@@ -391,12 +391,13 @@ def build_console_router(
 
         async def work() -> None:
             try:
-                await host.install_runtime(name)
+                await host.install_runtime(name, **how)
             except Exception as exc:  # noqa: BLE001 - shown to the user by the next status
                 install["error"] = str(exc)
                 code, facts = getattr(exc, "code", None), getattr(exc, "facts", None)
                 if isinstance(code, str):
-                    install["why"] = {**(facts if isinstance(facts, dict) else {}), "code": code}
+                    # With how it was to come: the next press may be for the other way, which is to be said then.
+                    install["why"] = {**(facts if isinstance(facts, dict) else {}), "code": code, **{key: True for key, asked in how.items() if asked}}
                 logger.warning("installing %s failed (exc_type=%s)", name, type(exc).__name__)
 
         install["task"] = asyncio.create_task(work())
@@ -557,11 +558,15 @@ def build_console_router(
         return await with_accounts(name, remove)
 
     @router.post("/runtimes/{name}/install")
-    async def install_runtime(name: str) -> dict[str, Any]:
-        """Start downloading and installing an optional runtime; ``GET /console/runtimes`` says whether it is at it."""
+    async def install_runtime(name: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Start downloading and installing an optional runtime; ``GET /console/runtimes`` says whether it is at it.
+
+        With ``desktop`` only what is missing beside the program the desktop
+        app of its maker has: the page says which of the two it showed the size of.
+        """
         host = await get_host()
         await optional_runtime(host, name)
-        await start_install(host, name)
+        await start_install(host, name, desktop=(payload or {}).get("desktop") is True)
         return await runtimes_view(host)
 
     @router.get("/runtimes/{name}/install")
@@ -570,7 +575,8 @@ def build_console_router(
 
         ``install`` is what there is to install and how far that is
         (``nekopower.acp.install.AgentPrograms.state``), None for a runtime
-        that says so elsewhere. No program is asked anything: a page may look every second.
+        that says so elsewhere. A page may look every second: no program is
+        asked anything, but for one of a desktop app that was not seen before.
         """
         host = await get_host()
         coming = under_way()

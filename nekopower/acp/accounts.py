@@ -122,6 +122,9 @@ class HostModelWay:
     # Besides those of ``AccountWays``: what points it at a directory of this account, and what would go before it.
     home: Mapping[str, str] = field(default_factory=dict)
     overrides: tuple[str, ...] = ()
+    # It knows how much each model at Anthropic's own service reads and writes, and is told nothing of it. So it is held
+    # to no length of an answer there either: cut shorter than what it means to think alone, a request would be refused.
+    knows_anthropic: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,7 +244,7 @@ _WAYS: dict[str, AccountWays] = {
             KeyField("model", "ANTHROPIC_MODEL", required=False),
         ),
         quota="after_session",
-        host_model=HostModelWay(interfaces=("messages",), points=_claude_code_forwarded),
+        host_model=HostModelWay(interfaces=("messages",), points=_claude_code_forwarded, knows_anthropic=True),
     ),
     "opencode": AccountWays(
         # Its sign-in is in the first; its settings are under XDG_CONFIG_HOME and stay the user's.
