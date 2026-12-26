@@ -50,7 +50,7 @@ HAND_OVER = {"description": "fixes the pages", "brief": "Fix the footer only.", 
 class Turn(str):
     """What the agent does with what it is told next.
 
-    ``works`` (and ends with what it ``says``), ``reports`` (that it is done: ``says``; ``reports_early``, not built in: with its turn going on until ``let_end``), ``fails``, ``acts`` (and then fails), ``asks``,
+    ``works`` (and ends with what it ``says``), ``reports`` (that it is done: ``says``; ``is_stuck``, that it is that; ``reports_early``, not built in: with its turn going on until ``let_end``), ``fails``, ``acts`` (and then fails), ``asks``,
     ``asks_with_a_tool`` (built in alone), ``asks_and_fails``, ``hands_over``, ``cannot_reach`` its service (ACP alone;
     it tries again by itself for a while, and then fails), ``goes_away`` (not built in: its process does).
 
@@ -91,8 +91,9 @@ class Model(ScriptedLLM):
         if turn == "asks":
             yield call("report", {"status": "waiting", "summary": "Which colour?"}, f"call-{len(self.requests)}")
             yield finish("tool_calls")
-        elif turn == "reports":
-            yield call("report", {"status": "ready", "summary": turn.says}, f"call-{len(self.requests)}")
+        elif turn in ("reports", "is_stuck"):
+            status = "blocked" if turn == "is_stuck" else "ready"
+            yield call("report", {"status": status, "summary": turn.says}, f"call-{len(self.requests)}")
             yield finish("tool_calls")
         elif turn == "asks_with_a_tool":
             yield call("ask_user_question", QUESTIONS, f"call-{len(self.requests)}")
@@ -224,8 +225,9 @@ class World:
             steps.append("fail out of sorts")
         if turn == "asks":
             steps.append(asks)
-        if turn == "reports":
-            steps.append(f"host report {json.dumps({'status': 'ready', 'summary': turn.says})}")
+        if turn in ("reports", "is_stuck"):
+            status = "blocked" if turn == "is_stuck" else "ready"
+            steps.append(f"host report {json.dumps({'status': status, 'summary': turn.says})}")
         if turn == "hands_over":
             steps.append(f"host hand_over {json.dumps(HAND_OVER)}")
         return steps

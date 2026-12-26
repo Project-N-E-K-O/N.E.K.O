@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import sqlite3
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -85,6 +86,15 @@ _SESSION_NOT_GIVEN_BACK = (
 _REACHED = "nekopower/reached"
 # What is to be done at that point, by whoever handles the events.
 _THEN = "nekopower/then"
+# The key of what the host itself has them do next, between two events: a coroutine function.
+_NEXT = "nekopower/next"
+# In the end of a run that could not be put on record: how often it was looked at (``_stands_later``). After so many
+# looks (about a minute) it is not the ledger that is busy: the commission is put down as failed instead.
+_LOOKS = "nekopower/looks"
+_END_LOOKS = 6
+# What the ledger says of a row it can never take, for what is in it (text that is no text, say): trying again
+# would not help. Anything else it says of itself, and of this moment.
+_UNWRITABLE = (ValueError, TypeError, OverflowError, sqlite3.DataError, sqlite3.InterfaceError)
 _CAUGHT_UP_SECONDS = 10.0
 _SHUT_DOWN_REASON = HOST_SHUT_DOWN_REASON
 # She reads them when she asks how the commission went: they name no period,
@@ -459,6 +469,9 @@ class _Session:
     # nothing.
     given: list[Given] = field(default_factory=list)
     held_end: dict[str, Any] | None = None
+    # What it reported (not a step on the way) and was not acted on yet, and how many texts it had been sent by then:
+    # what the ledger took nothing of is acted on as its run ends (``_reported_after_all``).
+    report_left: tuple[dict[str, Any], int] | None = None
     # Counts what was sent to it, refused or not: every text goes under a number of its own.
     serial: int = 0
     # Of what the user is taking back out of its runtime, by the number it was sent under: whoever waits
