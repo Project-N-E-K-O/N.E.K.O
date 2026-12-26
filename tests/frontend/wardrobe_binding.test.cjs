@@ -4,6 +4,9 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const bridge = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/page-bridge.js'), 'utf8');
+const snapshotsEqual = vm.runInNewContext(bridge.slice(bridge.indexOf('function snapshotsEqual('),
+    bridge.indexOf('function modelSelectionChanged(')) + 'snapshotsEqual');
 const source = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/page-controller.js'), 'utf8');
 function section(start, end) {
     const from = source.indexOf(start);
@@ -355,6 +358,10 @@ test('cross-card binding writes identity only, preserving destination PNG placem
         assert.equal(ctx.linkedUid, 'uid-b');
         assert.deepEqual(writes, [['/api/characters/catgirl/l2d/B', { expected_character_uid:'uid-b',
             ...(identity.pngtuber ? {pngtuber: {idle_image:'new.png', scale:3}, preserve_pngtuber_placement:true} : identity) }]]);
+        ctx.linkedUid = null;
+        ctx.modelData = { ...identity };
+        assert.equal(await vm.runInNewContext('(async () => {' + code + '})()', ctx), 'ok');
+        assert.equal(writes[1][1].expected_character_uid, null, 'guard even an unassigned UID');
     }
 });
 
@@ -1128,7 +1135,7 @@ for (const mode of ['deleted','replaced','renamed','unavailable','lost-skins','q
             linkedUid:'uid-b',linkedSaveReceipt:null,saveContext:{characterName:'B',modelType:'live2d'},
             currentReceipt:()=>ctx.linkedSaveReceipt,isCurrentPreview:()=>true,
             modelSaveResult:{details:{}},shouldOfferCardFace:false,verifyTransferDestination:async()=>true,
-            showStatus(){},showModelManagerToast:key=>notices.push(key),t:key=>key,captureSettingsSnapshot:()=>({}),
+            showStatus(){},showModelManagerToast:key=>notices.push(key),t:key=>key,snapshotsEqual, captureSettingsSnapshot:()=>({}),
             loadCurrentCharacterModel:async()=>true
         });
         const code=section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
@@ -1297,7 +1304,7 @@ test('confirmed save in another family leaves the source intact and releases lin
         linkedTarget:'B',linkedUid:'uid-b',linkedSaveReceipt:null,saveContext:{characterName:'B'},isCurrentPreview:()=>true,
         retry:null, currentReceipt:()=>ctx.linkedSaveReceipt, verifyTransferDestination:async()=>true,
         modelSaveResult:{details:{}},shouldOfferCardFace:false,loadCurrentCharacterModel:async()=>true,
-        showStatus(){},showModelManagerToast(){},t:key=>key,captureSettingsSnapshot:()=>({})});
+        showStatus(){},showModelManagerToast(){},t:key=>key,snapshotsEqual, captureSettingsSnapshot:()=>({})});
     const code = section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
     await vm.runInNewContext('(async()=>{'+code+'})()',ctx);
     assert.equal(ctx.linkedTarget,null);
@@ -2255,7 +2262,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         assert.ok(JSON.parse(data.get('B'))[0].keys.includes('alternate'));
     });
 
-    for (const scenario of ['committed','lost-reply','orphaned','switch-during-cleanup']) test(mode+' linked save retry: '+scenario, async () => {
+    for (const scenario of ['committed','lost-reply','orphaned','switch-during-cleanup','edit-during-cleanup']) test(mode+' linked save retry: '+scenario, async () => {
         const staged=await stageCollectionLink([],false,type);
         const checks=[];
         let destination, save, server, available=false, fallback=false;
@@ -2291,7 +2298,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
             savePositionBtn:{disabled:false,addEventListener(_,fn){save=fn;}}, savingInProgress:false,
             modelSaveBlocked:()=>false, optionalPNGTuberSelectionReadyToSave:()=>true, isVrmUploadPreview:()=>false,
             restorePendingParameterEditorSaveState:async()=>false, clearPendingParameterEditorSaveState(){},
-            captureSettingsSnapshot:()=>({}), modelSelectionChanged:()=>false, isModelManagerSaveContextCurrent:()=>true,
+            snapshotsEqual, captureSettingsSnapshot:()=>({}), modelSelectionChanged:()=>false, isModelManagerSaveContextCurrent:()=>true,
             captureModelManagerSaveContext:()=>({characterName:'B',modelType:type}),
             showStatus(){}, showModelManagerToast:msg=>{notices.push(msg);}, t:key=>key,
             recordModelManagerSave(){writes.push('record');}, notifyModelManagerCardSaved(){writes.push('notify');},
@@ -2318,6 +2325,31 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady(')
             + section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'),ctx);
         const originalSource=staged.data.get('A');
+        if (scenario==='edit-during-cleanup') {
+            available=true;
+            destination={_reserved:{character_uid:'uid-b',get avatar(){return avatar();}}};
+            let setting='preview';
+            ctx.captureSettingsSnapshot=()=>({setting});
+            const load=ctx.loadCurrentCharacterModel;
+            ctx.loadCurrentCharacterModel=async (...args)=>{
+                setting='restored';
+                return load(...args);
+            };
+            staged.ctx.RequestHelper.fetchJson=async()=>{
+                setting='edited';
+                window.hasUnsavedChanges=true;
+                return {'猫娘':{B:destination}};
+            };
+            await save();
+            assert.equal(staged.data.get('A'),'[]');
+            assert.equal(ctx.linkedSaveReceipt,null);
+            assert.equal(ctx.linkedTarget,null);
+            assert.equal(window.hasUnsavedChanges,true);
+            assert.equal(window._savedModelSnapshot.setting,'restored');
+            assert.equal(ctx.captureSettingsSnapshot().setting,'edited');
+            assert.equal(notices.at(-1),'wardrobe.unsaved');
+            return;
+        }
         if (scenario==='switch-during-cleanup') {
             available=true;
             destination={_reserved:{character_uid:'uid-b',get avatar(){return avatar();}}};
@@ -2525,7 +2557,7 @@ for (const type of ['live2d','live3d','pngtuber']) {
             linkedUid:'uid-b',linkedSaveReceipt:null,saveContext:{characterName:'B',modelType:type},
             currentReceipt:()=>ctx.linkedSaveReceipt,isCurrentPreview:()=>true,
             modelSaveResult:{details:{}},shouldOfferCardFace:false,verifyTransferDestination:async()=>true,
-            showStatus(){},showModelManagerToast:key=>notices.push(key),t:key=>key,captureSettingsSnapshot:()=>({}),
+            showStatus(){},showModelManagerToast:key=>notices.push(key),t:key=>key,snapshotsEqual, captureSettingsSnapshot:()=>({}),
             loadCurrentCharacterModel:async()=>{
                 const entries=JSON.parse(data.get(key));
                 if (type==='live3d') entries[0].last='alternate';
@@ -2602,7 +2634,7 @@ test('a legacy transfer keeps the original through a failed preview and rechecks
         linkedUid:null, linkedSaveReceipt:null, saveContext:{characterName:'B',modelType:'live2d'},
         currentReceipt:()=>ctx.linkedSaveReceipt, isCurrentPreview:()=>true,
         modelSaveResult:{details:{}}, shouldOfferCardFace:false, verifyTransferDestination:async()=>matches,
-        showStatus(){}, showModelManagerToast:key=>notices.push(key), t:key=>key, captureSettingsSnapshot:()=>({}),
+        showStatus(){}, showModelManagerToast:key=>notices.push(key), t:key=>key, snapshotsEqual, captureSettingsSnapshot:()=>({}),
         loadCurrentCharacterModel:async()=>ready
     });
     const code=section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
@@ -2700,7 +2732,7 @@ test('transfer preserves the source until a confirmed matching link and successf
         linkedTarget:'B',linkedUid:'uid-b',linkedSaveReceipt:null,saveContext:{characterName:'B',modelType:'live2d',modelKey:'catalog'}, isCurrentPreview:()=>true,
         retry:null, currentReceipt:()=>ctx.linkedSaveReceipt, verifyTransferDestination:async()=>true,
         modelSaveResult:{details:{workshopEntry:'entry'}}, shouldOfferCardFace:true,markModelChangedForCardFacePrompt(){},
-        showStatus(){}, showModelManagerToast:message=>notices.push(message), t:key=>key, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
+        showStatus(){}, showModelManagerToast:message=>notices.push(message), t:key=>key, snapshotsEqual, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
     const notices=[];
     const code = section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
     const reload = async success => {

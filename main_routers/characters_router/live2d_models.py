@@ -1044,8 +1044,8 @@ async def update_catgirl_l2d(name: str, request: Request):
                 )
 
             target = characters['猫娘'][name]
-            expected_uid = data.get('expected_character_uid')
-            if expected_uid is not None and expected_uid != get_character_uid(target):
+            # Omitted means unconditional. Explicit null requires a still-unidentified card.
+            if 'expected_character_uid' in data and data['expected_character_uid'] != get_character_uid(target):
                 return JSONResponse(
                     {'success': False, 'error': '角色已变更，请刷新后重试'},
                     status_code=409,

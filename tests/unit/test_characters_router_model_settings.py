@@ -444,6 +444,32 @@ async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_legacy_link_rejects_a_new_uid_under_the_same_name(monkeypatch):
+    from utils.config_manager import assign_new_character_uid
+
+    characters = _build_characters_fixture()
+    payload = {
+        'model_type': 'pngtuber',
+        'pngtuber': {'idle_image': '/static/pngtuber/default/idle.png'},
+        'expected_character_uid': None,
+    }
+    response, _, saved = await _call_update(monkeypatch, payload, characters)
+    assert response.status_code == 200
+    assert saved is not None
+
+    assign_new_character_uid(characters['猫娘']['测试角色'])
+    response, _, saved = await _call_update(monkeypatch, payload, characters)
+    assert response.status_code == 409
+    assert saved is None
+
+    # An ordinary model save with no precondition still works.
+    del payload['expected_character_uid']
+    response, _, saved = await _call_update(monkeypatch, payload, characters)
+    assert response.status_code == 200
+    assert saved is not None
+
+
+@pytest.mark.asyncio
 async def test_pngtuber_save_preserves_and_bounds_mobile_layout_fields(monkeypatch):
     response, body, saved = await _call_update(
         monkeypatch,

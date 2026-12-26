@@ -2102,7 +2102,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             // Cross-card association transfers only model identity, never the source card's controls.
             const linking = linkedTarget === characterName;
             if (linking) {
-                if (linkedUid) modelData.expected_character_uid = linkedUid;
+                // Explicit null guards a legacy card against replacement by a named successor with a UID.
+                modelData.expected_character_uid = linkedUid || null;
                 for (const field of ['live2d_idle_animation', 'mmd_animation', 'mmd_idle_animation', 'vrm_animation', 'idle_animation']) {
                     delete modelData[field];
                 }
@@ -7267,6 +7268,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                         showModelManagerToast(warning, linkedSaveReceipt.groupSaved ? 6500 : 4000, 'warning');
                         return;
                     }
+                    // Binding only restores the destination controls. Edits during
+                    // either cleanup read have not been submitted to the server.
+                    const restoredSettings = captureSettingsSnapshot();
                     if (linkedSaveReceipt.cleanup) {
                         const receipt = linkedSaveReceipt;
                         const valid = await verifyTransferDestination(receipt).catch(() => null);
@@ -7293,17 +7297,18 @@ document.addEventListener('DOMContentLoaded', async () => {
                             return;
                         }
                     }
-                    window.hasUnsavedChanges = false;
-                    window._savedModelSnapshot = captureSettingsSnapshot();
+                    window._savedModelSnapshot = restoredSettings;
+                    window.hasUnsavedChanges = !snapshotsEqual(restoredSettings, captureSettingsSnapshot());
                     linkedTarget = null;
                     linkedUid = null;
                     linkedSaveReceipt = null;
                     // A Workshop catalog row and its verified loaded entry can have different keys.
                     if (entry) saveContext.modelKey = currentModelInfo.path || currentModelInfo.url || currentModelInfo.name;
                     saveContext.settingsSnapshot = window._savedModelSnapshot;
-                    const message = t('wardrobe.saved', '已保存');
+                    const message = window.hasUnsavedChanges
+                        ? t('wardrobe.unsaved', '未保存') : t('wardrobe.saved', '已保存');
                     showStatus(message, 2000);
-                    showModelManagerToast(message, 2600, 'success');
+                    showModelManagerToast(message, 2600, window.hasUnsavedChanges ? 'warning' : 'success');
                 }
             }
             if (modelFullySaved && saveContextStillCurrent) {
