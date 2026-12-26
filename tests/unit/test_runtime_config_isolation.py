@@ -96,3 +96,53 @@ def test_runtime_config_reload_csrf_does_not_leak_first(monkeypatch: pytest.Monk
 @pytest.mark.unit
 def test_runtime_config_reload_csrf_does_not_leak_second(monkeypatch: pytest.MonkeyPatch):
     _run_unguarded_reload_step(monkeypatch, _RELOAD_MARKER_B)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("instance_id", "csrf_token", "shared"),
+    [(None, None, False), ("", "", False), ("given", None, True), (None, "given", True)],
+)
+def test_a_token_counts_as_shared_only_when_the_process_was_given_one(monkeypatch, instance_id, csrf_token, shared):
+    import config.network as network_config
+
+    for name, value in (("NEKO_INSTANCE_ID", instance_id), ("NEKO_AUTOSTART_CSRF_TOKEN", csrf_token)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    importlib.reload(network_config)
+
+    assert network_config.AUTOSTART_CSRF_TOKEN_IS_SHARED is shared
+    assert (network_config.AUTOSTART_CSRF_TOKEN == "given") is shared
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("before", [None, ""])
+def test_the_launcher_gives_every_server_a_shared_token(monkeypatch, before):
+    """Also where the variable is there but empty: a server that was given none asks for none."""
+    import os
+
+    import config
+    from launcher_core import runtime as launcher
+
+    monkeypatch.delenv("NEKO_AUTOSTART_CSRF_TOKEN", raising=False)
+    # Set first, so that what the launcher writes is taken back after the test.
+    monkeypatch.setenv("NEKO_INSTANCE_ID", "")
+    if before is None:
+        monkeypatch.delenv("NEKO_INSTANCE_ID")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "")
+    for name in ("MAIN_SERVER_PORT", "MEMORY_SERVER_PORT", "TOOL_SERVER_PORT"):
+        monkeypatch.setattr(launcher, name, getattr(launcher, name))
+    monkeypatch.setattr(launcher, "INSTANCE_ID", "")
+    monkeypatch.setattr(launcher, "LAUNCH_ID", "")
+
+    launcher._initialize_launcher_context()
+    given = launcher.INSTANCE_ID
+    assert given and os.environ["NEKO_INSTANCE_ID"] == given
+
+    # What each server does first, with the environment it inherits.
+    launcher._reload_runtime_config_from_env()
+    assert config.AUTOSTART_CSRF_TOKEN == given
+    assert config.AUTOSTART_CSRF_TOKEN_IS_SHARED is True

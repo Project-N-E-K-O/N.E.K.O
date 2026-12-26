@@ -39,6 +39,8 @@ The task object returned by `/tasks` is described under "Task object" in [Agent 
 
 `/api/agent/tasks/{task_id}/complete` and `/notify_config_changed` are process-internal. `/admin/control` and the `/nekopower/*` routes must not be exposed to an untrusted network.
 
+The routes above that need `X-CSRF-Token` do not ask for it when Agent Server was started with neither `NEKO_INSTANCE_ID` nor `NEKO_AUTOSTART_CSRF_TOKEN`, as when the servers are started one by one from source; they then refuse requests that come straight from a browser. The launcher, the desktop app, and Docker always give it one.
+
 ## NekoPower routes
 
 The first three routes are called by the main server on the same machine on behalf of the main dialogue model and are not proxied to the browser; `POST /nekopower/system_resume` is called by the local main server proxy (`POST /api/agent/system_resume`) when the OS resumes from sleep or unlock.
