@@ -69,6 +69,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from nekopower.runtime.protocol import ModelConfig
+from utils.asyncio_executor import to_thread_through_cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -262,16 +263,21 @@ _MESSAGES_HEADERS = ("anthropic-version", "anthropic-beta")
 def prepare_messages(payload: dict[str, Any], model: ModelConfig, asked: Mapping[str, str]) -> tuple[str, dict[str, str], dict[str, Any]]:
     """Return the address, headers and body of a request in Anthropic's Messages, as the real endpoint gets it.
 
-    As the host's own client sends one (``utils.llm_client.ChatAnthropic``):
-    to the address it works out, with the key in the header it uses. The body
-    is the program's own but for the model.
+    As the host's own client sends one (``utils.llm_client``, ``create_chat_llm``
+    and ``ChatAnthropic``): to the address it works out, with the key in the
+    header it uses, and with what the provider needs besides. The body is the
+    program's own but for the model.
     """
+    from config.providers import KIMI_CODE_USER_AGENT, get_cache_kwargs, is_kimi_code_dialect
     from utils.http_client import ensure_user_agent
     from utils.llm_client.anthropic_client import _anthropic_sdk_base_url_query, _normalize_anthropic_sdk_base_url
 
     base_url = str(_normalize_anthropic_sdk_base_url(model.base_url, model.api_protocol) or "").rstrip("/")
     query = _anthropic_sdk_base_url_query(model.base_url, model.api_protocol)
-    headers: dict[str, Any] = ensure_user_agent({name: asked[name] for name in _MESSAGES_HEADERS if asked.get(name)})
+    given: dict[str, Any] = dict(get_cache_kwargs(model.api_protocol, model=model.model).get("default_headers") or {})
+    if is_kimi_code_dialect(model.api_protocol):
+        given.setdefault("User-Agent", KIMI_CODE_USER_AGENT)
+    headers = ensure_user_agent({**given, **{name: asked[name] for name in _MESSAGES_HEADERS if asked.get(name)}})
     headers.setdefault("anthropic-version", "2023-06-01")
     headers["x-api-key"] = model.api_key if model.api_key is not None else "sk-placeholder"
     headers["Content-Type"] = "application/json"
@@ -307,6 +313,8 @@ class _UsageReader:
         self.usage: dict[str, Any] | None = None
         # Whether the model has begun to write. An endpoint may open the answer long before that.
         self.begun = False
+        # How many pieces the answer came in: about as many as the model wrote tokens.
+        self.pieces = 0
 
     def feed(self, chunk: bytes) -> None:
         if not self._streamed:
@@ -322,6 +330,8 @@ class _UsageReader:
 
     def _line(self, line: bytes) -> None:
         line = line.strip()
+        if line.startswith(b"data:"):
+            self.pieces += 1
         if not line.startswith(b"data:") or (self.begun and b'"usage"' not in line):
             return
         try:
@@ -350,6 +360,31 @@ class _UsageReader:
             return None
         usage = answer.get("usage") if isinstance(answer, dict) else None
         return usage if isinstance(usage, dict) else None
+
+
+def _says_nothing(usage: dict[str, Any] | None) -> bool:
+    """Whether an answer did not tell what it used: not at all, or that it was nothing."""
+    from nekopower.runtime.model import usage_from_metadata
+
+    if usage is None:
+        return True
+    told = usage_from_metadata(usage)
+    return not (told.input or told.output or told.cache_read or told.cache_write)
+
+
+def _estimated_usage(body: dict[str, Any], reader: _UsageReader) -> dict[str, Any]:
+    """Return about what a request used whose answer did not say. Blocking.
+
+    Some services never tell, and a program may ask them not to. Left at
+    nothing, work that is limited by what it uses would have no limit.
+    """
+    from nekopower.runtime.model import _estimate_wire_tokens
+    from utils.tokenize import count_tokens
+
+    messages = body.get("messages")
+    said = [{"system": body.get("system")}, *(messages if isinstance(messages, list) else ())]
+    written = reader.pieces or count_tokens(b"".join(reader._whole).decode("utf-8", "replace"))
+    return {"input_tokens": _estimate_wire_tokens(said, body.get("tools")), "output_tokens": max(1, written)}
 
 
 def _ms_since(moment: float) -> int:
@@ -560,6 +595,8 @@ class ModelForwarder:
             pool=DSH_FORWARD_CONNECT_SECONDS,
         )
         started = False
+        # It was answered, and not with an error.
+        answered = False
         counted = False
         asked_at = time.monotonic()
         first_output_ms: int | None = None
@@ -569,12 +606,15 @@ class ModelForwarder:
         # say that the input was too long.
         refusal = bytearray()
 
-        def count() -> None:
-            """Hand on what the request cost, once, if the answer has told it."""
+        async def count() -> None:
+            """Hand on what the request cost, once, if the answer has told it. Where it is limited by that, about what it was otherwise."""
             nonlocal counted
             if counted:
                 return
             usage = reader.finish()
+            if self._gate is not None and answered and _says_nothing(usage):
+                counted = True
+                usage = await to_thread_through_cancellation(_estimated_usage, body, reader)
             if usage is None:
                 return
             counted = True
@@ -596,6 +636,7 @@ class ModelForwarder:
                     }
                 )
                 started = True
+                answered = answer.status_code < 400
                 async for chunk in answer.aiter_bytes():
                     if not chunk:
                         continue
@@ -609,19 +650,19 @@ class ModelForwarder:
                 # Counted before the last piece is sent: with that piece the
                 # request is over for dsh, the connection is reported as gone,
                 # and whatever this was still doing is given up.
-                count()
+                await count()
                 self._learn_window(route, bytes(refusal))
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
         except asyncio.CancelledError:
             # dsh hung up. It does so as soon as it has what it needs, which
             # may be before the endpoint ends the answer; what the answer had
             # told of its cost by then was spent all the same.
-            count()
+            await count()
             raise
         except httpx.HTTPError as exc:
             # The address is the user's own configuration; the key is not in it.
             logger.warning("a forwarded model request failed: %s", type(exc).__name__)
-            count()
+            await count()
             if not started:
                 await respond_json(send, 502, _error(f"the model endpoint could not be reached: {type(exc).__name__}: {exc}"))
             else:

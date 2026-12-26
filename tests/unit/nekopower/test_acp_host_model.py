@@ -54,6 +54,8 @@ class Service:
         self.at_once = self.most = 0
         self.seconds = 0.0
         self.status = 200
+        # Whether it says what a request used.
+        self.tells = True
         self._lock = threading.Lock()
         service = self
 
@@ -83,8 +85,7 @@ class Service:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
 
-    @staticmethod
-    def answer(messages: bool) -> bytes:
+    def answer(self, messages: bool) -> bytes:
         """A whole answer, as both interfaces stream one."""
         if messages:
             usage = {"input_tokens": 10, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 5, "output_tokens": 1}
@@ -100,13 +101,16 @@ class Service:
                 {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 7}},
                 {"type": "message_stop"},
             ]
+            if not self.tells:
+                events = [{name: value for name, value in event.items() if name != "usage"} for event in events]
+                events[0] = {**events[0], "message": {**message, "usage": {"input_tokens": 0, "output_tokens": 0}}}
             return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
         usage = {"prompt_tokens": 100, "completion_tokens": 7, "total_tokens": 107, "prompt_tokens_details": {"cached_tokens": 90}}
         chunk = {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "the-model"}
         chunks = [
             {**chunk, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "written"}, "finish_reason": None}]},
             {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-            {**chunk, "choices": [], "usage": usage},
+            *([{**chunk, "choices": [], "usage": usage}] if self.tells else []),
         ]
         return ("".join(f"data: {json.dumps(each)}\n\n" for each in chunks) + "data: [DONE]\n\n").encode()
 
@@ -330,6 +334,37 @@ async def test_a_script_that_asks_a_hundred_times_uses_no_more_than_a_few_over_t
     assert 5 <= len(service.asked) <= 5 + 8
 
 
+@pytest.mark.parametrize("interface", ["chat", "messages"])
+async def test_what_a_service_does_not_tell_is_estimated_so_that_there_is_a_limit(tmp_path: Path, desk, service: Service, interface: str) -> None:
+    service.tells = False
+    driver = desk(interface=interface)
+    await driver.started(driver.spec(tmp_path))
+    await driver.run(f"!ask {json.dumps({'words': 'a word and another ' * 500})}")
+    await driver.run('!ask {"words": "hello"}')
+    much, little = driver.events.of("usage")
+    assert 1_500 < much["input"] < 6_000 and 0 < little["input"] < 100 and little["output"] > 0
+
+
+async def test_an_answer_that_is_an_error_is_not_counted(tmp_path: Path, desk, service: Service) -> None:
+    service.tells, service.status = False, 500
+    driver = desk()
+    await driver.started(driver.spec(tmp_path))
+    await driver.run("!ask")
+    assert driver.statuses() == [500] and driver.events.of("usage") == []
+
+
+@pytest.mark.parametrize(("dialect", "agent"), [("kimi_code", "claude-code/0.1.0"), ("anthropic", None)])
+def test_a_request_in_messages_has_what_its_provider_asks_of_the_hosts_own_client(dialect: str, agent: str | None) -> None:
+    from nekopower.dsh.forward import prepare_messages
+
+    model = ModelConfig(model="m", base_url="https://models.test/coding", api_key=KEY, provider_type="anthropic", api_protocol=dialect)
+    address, headers, body = prepare_messages({"model": "x", "messages": []}, model, {"anthropic-beta": "a", "user-agent": "its own"})
+    named = {name.lower(): value for name, value in headers.items()}
+    assert address == "https://models.test/coding/v1/messages" and body["model"] == "m"
+    assert named["x-api-key"] == KEY and named["anthropic-beta"] == "a"
+    assert named["user-agent"] == agent if agent else named["user-agent"] not in ("", "its own", "claude-code/0.1.0")
+
+
 async def test_where_the_host_cannot_say_whether_it_may_it_is_not_sent_on(tmp_path: Path, desk, service: Service) -> None:
     async def budget(_session_id: str, _payload: dict[str, Any]) -> None:
         raise RuntimeError("the ledger cannot be read")
@@ -358,6 +393,27 @@ async def test_time_and_messages_limit_those_on_the_users_own_account_only(tmp_p
     await driver.started(make_spec(tmp_path, "s2", account=OWN))
     await driver.run("one", "s2")
     assert any("work" in payload for payload in asked)
+
+
+@pytest.mark.parametrize(("dialect", "anthropic"), [("claude", True), ("anthropic", False), ("kimi_code", False), (None, False)])
+async def test_only_the_provider_itself_is_taken_for_anthropic_and_not_whoever_speaks_as_it_does(
+    tmp_path: Path, desk, service: Service, monkeypatch, dialect: str | None, anthropic: bool,
+) -> None:
+    from nekopower.acp.accounts import ways_of
+
+    seen: list[Forwarded] = []
+    way = HostModelWay(interfaces=("messages",), points=lambda to: seen.append(to) or _points(to))
+    driver = desk(interface="messages")
+    monkeypatch.setattr(driver.book, "host_way", lambda _kind: way)
+    driver.model = driver.model.model_copy(update={"api_protocol": dialect, "context_window": 64_000})
+    await driver.started(driver.spec(tmp_path))
+    (to,) = seen
+    assert to.anthropic is anthropic
+    # Any other is told how long a conversation and an answer may get: the program does not know its model.
+    variables, _settings = ways_of("claude-code").host_model.points(to)
+    assert (variables.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), variables.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS")) == (
+        (None, None) if anthropic else ("64000", "8192")
+    )
 
 
 async def test_it_goes_on_where_it_was_once_the_host_has_started_again(tmp_path: Path, desk, service: Service) -> None:

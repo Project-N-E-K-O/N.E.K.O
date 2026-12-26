@@ -683,7 +683,7 @@ class AcpRuntime:
 
     def _pointed_at_host(self, key: Hashable) -> tuple[str, Mapping[str, str], Mapping[str, Any]]:
         """Have the forwarder take what the process of a session is about to ask; returns its token, and what points the kind there."""
-        from config.providers import is_anthropic_official_dialect
+        from config.providers import normalize_api_dialect
         from nekopower.acp.accounts import Forwarded, interface_of
         from nekopower.dsh.forward import ANY_MODEL
 
@@ -699,7 +699,8 @@ class AcpRuntime:
             url=self._endpoint.model_url, token=token, model=model.model,
             interface=interface_of(model.provider_type, model.api_protocol), window=model.context_window,
             output=model.max_output_tokens,
-            anthropic=is_anthropic_official_dialect(model.api_protocol),
+            # (The provider the user chose. Its protocol by itself is spoken by many a service.)
+            anthropic=normalize_api_dialect(model.api_protocol) == "claude",
         ))
         return token, variables, settings
 
