@@ -715,14 +715,44 @@ export const getResume = (sessionId: string, before?: number) =>
 export const describeProject = (project: string, description: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/description', { project, description })
 /** `seen`: the question the user had before them (null: none). Said while another waits, it is not taken for the answer to that one. */
-export const tellCommission = (commissionId: string, text: string, seen?: { question_id: string | null }) =>
+export const tellCommission = (commissionId: string, text: string, seen?: { question_id: string | null; request?: string }) =>
   send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/tell`, { text, ...seen })
-export const redirectCommission = (commissionId: string, text: string, spareBackgroundJobs = true) =>
+export const redirectCommission = (commissionId: string, text: string, spareBackgroundJobs = true, request?: string) =>
   send<{ success: boolean }>(
     'post',
     `/console/commissions/${encodeURIComponent(commissionId)}/redirect`,
-    { text, spare_background_jobs: spareBackgroundJobs },
+    { text, spare_background_jobs: spareBackgroundJobs, ...(request && { request }) },
   )
+/** What became of a request: `not_taken`, and it will not be, should it come yet; `going`: to be asked again. Where it was `taken`, what it was answered with. */
+export interface Settled {
+  state: 'taken' | 'not_taken' | 'going'
+  commission_id?: string
+  run?: number | null
+  stopped?: boolean
+  status?: string
+  code?: string
+  note_taken?: boolean | null
+}
+/** Of a request no reply came to, by its number (`request`, `randomId`). `commission`: what was said to that one; without, work that was handed over. */
+export const settleRequest = (request: string, commission?: string) =>
+  send<Settled>('post', `/console/requests/${encodeURIComponent(request)}/settle`, commission ? { commission_id: commission } : {})
+const SETTLE_TRIES = 4
+const SETTLE_PAUSE_MS = 1500
+/** The same, tried for a few seconds. Null where nobody could say by then. */
+export async function whatBecameOf(request: string, commission?: string): Promise<Settled | null> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      const settled = await settleRequest(request, commission)
+      if (settled.state !== 'going') return settled
+    } catch (failure) {
+      // The host has no answer to that, and will have none.
+      const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
+      if (status >= 400 && status < 500) return null
+    }
+    if (tries === SETTLE_TRIES) return null
+    await new Promise((next) => setTimeout(next, SETTLE_PAUSE_MS))
+  }
+}
 export interface EphemeralAnswer {
   success: boolean
   answer?: string
@@ -758,6 +788,8 @@ export interface CommissionAnswer {
   selected?: Record<string, string[]>
   note?: string
   then_stop?: boolean
+  /** The number of this request, to ask by what became of it (`settleRequest`). */
+  request?: string
 }
 export const answerCommission = (commissionId: string, answer: CommissionAnswer) =>
   send<{ success: boolean; note_taken?: boolean | null; stopped?: boolean; status?: string; code?: string }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)

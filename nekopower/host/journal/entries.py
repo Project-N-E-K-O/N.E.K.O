@@ -111,6 +111,12 @@ class Row:
     payload: Mapping[str, Any]
 
 
+def _asked_by(payload: Mapping[str, Any]) -> dict[str, str]:
+    """``request``: the number of the page's request that what was said came with, where it had one."""
+    number = payload.get("_request")
+    return {"request": number} if isinstance(number, str) and number else {}
+
+
 @dataclass(frozen=True, slots=True)
 class Facts:
     """What the journal needs of a commission besides its rows."""
@@ -290,8 +296,11 @@ class _Builder:
         """
         self.briefed = True
         who, human = _FROM_SOURCE.get(self.facts.source, ("host", False))
-        filed = f"{self.facts.id}:{(self.first or row).seq}"
-        return self._brief(row, who, human, self.facts.given, name=self.facts.filed_by, id_=filed, given=True)
+        first = self.first or row
+        return self._brief(
+            row, who, human, self.facts.given, name=self.facts.filed_by, id_=f"{self.facts.id}:{first.seq}", given=True,
+            **_asked_by(first.payload),
+        )
 
     def _open_turn(self, row: Row) -> dict[str, Any]:
         if self.turn is not None:
@@ -319,7 +328,10 @@ class _Builder:
         # It begins with what the commission was given, where it was not told that yet, and then with
         # what was said to it since, in the order it was said. All of it as of this row: a page that
         # looks on is told of it at once and in this order.
-        said = [*waiting, *(self._brief(each, "user", True, str(each.payload.get("text") or "")) for each in redirects)]
+        said = [
+            *waiting,
+            *(self._brief(each, "user", True, str(each.payload.get("text") or ""), **_asked_by(each.payload)) for each in redirects),
+        ]
         begins = sorted(said, key=lambda entry: entry["cursor"])
         if not self.briefed:
             begins.insert(0, self._given(row))
@@ -455,7 +467,7 @@ class _Builder:
     def _on_told(self, row: Row, payload: Mapping[str, Any]) -> None:
         human = payload.get("human") is not False
         # ``unheard``: the task agent has none of it yet, and may never have, should the user take it back.
-        entry = self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""))
+        entry = self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""), **_asked_by(payload))
         if payload.get("_waits") is True:
             self.waits.add(entry["id"])
             entry["unheard"] = True

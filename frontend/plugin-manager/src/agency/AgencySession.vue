@@ -66,7 +66,8 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { answerCommission, consoleErrorCode, recallFamiliar, stopCommission } from '@/api/console'
+import { answerCommission, consoleErrorCode, recallFamiliar, stopCommission, whatBecameOf } from '@/api/console'
+import { randomId } from '@/utils/randomId'
 import type { BoardAsk } from '@/api/console'
 import { answerBody, describeAnswerError } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
@@ -216,7 +217,13 @@ async function answer(what: GivenAnswer, andStop: boolean) {
   const latest = () => answering.value === mine
   try {
     // To stop it as well is one thing with the answer: the host knows which run it was that asked.
-    const done = await answerCommission(of, { ...answerBody(what, ask), ...(andStop && { then_stop: true }) })
+    const request = randomId()
+    const done = await answerCommission(of, { ...answerBody(what, ask), ...(andStop && { then_stop: true }), request }).catch(async (failure) => {
+      // No reply is no refusal: the host may have it, and says so when it is asked, and whether it was stopped.
+      const settled = consoleErrorCode(failure) ? null : await whatBecameOf(request, of)
+      if (settled?.state !== 'taken') throw failure
+      return settled
+    })
     if (latest()) {
       letGo(held)
       if (done?.note_taken === false) said.value = tt('power.ask.noteLost')

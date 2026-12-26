@@ -36,7 +36,7 @@ test('one of another program is summoned with an account, given somebody to call
 
   await page.getByTestId('composer-field').fill('先排客厅的')
   await page.keyboard.press('Enter')
-  await expect.poll(() => asked('POST', /commissions$/)).toEqual([{ text: '先排客厅的' }])
+  await expect.poll(() => asked('POST', /commissions$/)).toEqual([{ text: '先排客厅的', request: expect.any(String) }])
 })
 
 test('a second account is signed in to in its own window, and is there to pick once that is done', async ({ page }) => {

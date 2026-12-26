@@ -40,6 +40,7 @@ import { AGENCY_WORDS, provideWords, russianForm } from './words'
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
   answerCommission: vi.fn(async () => ({ success: true })),
+  whatBecameOf: vi.fn(async () => null),
 }))
 vi.mock('./summon/client', async (load) => ({ ...(await load<typeof import('./summon/client')>()), checkAccount: vi.fn() }))
 vi.mock('./journal/client', async (load) => ({ ...(await load<typeof import('./journal/client')>()), getWhole: vi.fn(), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })),

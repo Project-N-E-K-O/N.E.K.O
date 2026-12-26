@@ -389,7 +389,9 @@ class CommissionsMixin:
 
     # -- commissions ------------------------------------------------------
 
-    def _insert(self, conn: sqlite3.Connection, values: dict[str, Any], *, source_message_ref: str | None = None) -> Commission:
+    def _insert(
+        self, conn: sqlite3.Connection, values: dict[str, Any], *, source_message_ref: str | None = None, request: str = ""
+    ) -> Commission:
         reserved = {"usage_allowed", "usage_refused", "wind_up_left"} & set(values)
         if reserved:
             raise ValueError(f"commission usage-limit fields cannot be set on insert: {sorted(reserved)}")
@@ -444,7 +446,7 @@ class CommissionsMixin:
                 "UPDATE sessions SET space_tainted = 1 WHERE id = ?",
                 (str(row["session_id"]),),
             )
-        filed = {"source": row["source"], "title": row["title"]}
+        filed = {"source": row["source"], "title": row["title"], **({"_request": request} if request else {})}
         try:
             _ledger_facade.call_audit.file_source(conn, row["id"], source_message_ref, now)
         except _ledger_facade.call_audit.AuditFull:
@@ -462,6 +464,7 @@ class CommissionsMixin:
         unless: Callable[[list[Commission]], Commission | None] | None = None,
         source_message_ref: str | None = None,
         events: Iterable[tuple[str, dict[str, Any]]] = (),
+        request: str = "",
         **values: Any,
     ) -> tuple[Commission, bool]:
         """File a commission. Returns ``(commission, created)``.
@@ -472,7 +475,8 @@ class CommissionsMixin:
         dispatches of the same request cannot both be filed. ``events`` are
         put on record with the commission in that transaction, after the
         one that says it was filed: what is to be known of it for as long
-        as it is there, whatever becomes of whoever filed it.
+        as it is there, whatever becomes of whoever filed it. ``request``:
+        the number of the page's request it is filed for (``request_on_record``).
         """
         unknown = set(values) - set(_COMMISSION_COLUMNS)
         if unknown:
@@ -485,7 +489,7 @@ class CommissionsMixin:
                 existing = unless(active)
                 if existing is not None:
                     return existing, False
-            made = self._insert(conn, values, source_message_ref=source_message_ref)
+            made = self._insert(conn, values, source_message_ref=source_message_ref, request=request)
             for kind, payload in filed_with:
                 self._event(conn, made.id, kind, payload)
             return made, True
