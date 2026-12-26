@@ -151,6 +151,14 @@
             (is3D() ? ['vrm','mmd'].includes(o.dataset.subType) :
                 o.dataset.modelType === family() && o.dataset.optionalUnavailable !== 'true'));
     }
+    function parseGroups(raw) {
+        const entries = JSON.parse(raw ?? '[]');
+        if (!Array.isArray(entries) || !entries.every(g => typeof g?.name === 'string' &&
+            Array.isArray(g.keys) && g.keys.every(k => typeof k === 'string'))) {
+            throw new Error('Invalid wardrobe');
+        }
+        return entries;
+    }
     function readGroups(owner, previewOnly = false) {
         const key = groupKey(owner);
         const legacy = 'neko.wardrobe.' + family() + '.v1:' + owner;
@@ -168,11 +176,7 @@
                 }
             }
         }
-        const entries = JSON.parse(migration?.raw ?? raw ?? '[]');
-        if (!Array.isArray(entries) || !entries.every(g => typeof g?.name === 'string' &&
-            Array.isArray(g.keys) && g.keys.every(k => typeof k === 'string'))) {
-            throw new Error('Invalid wardrobe');
-        }
+        const entries = parseGroups(migration?.raw ?? raw);
         // The UID partition survives renames, including edits in a separate window.
         if (key !== legacy) for (const entry of entries) {
             if (!entry.card) continue;
@@ -1005,7 +1009,23 @@
                     if (Object.hasOwn(cards, name) && !ownerUid(cards[name])) return;
                     if (Object.values(cards).some(card => ownerUid(card) === uid)) return 'present';
                     try {
-                        outcome = restoreSource(cleaned) ? 'restored' : 'conflict';
+                        if (restoreSource(cleaned)) {
+                            outcome = 'restored';
+                            return outcome;
+                        }
+                        // A different window may have edited unrelated groups after
+                        // cleanup. Merge only into the original UID partition and
+                        // never reclaim a name or skin another group now uses.
+                        if (!source.uid || !Object.hasOwn(cards, source.owner)
+                            || ownerUid(cards[source.owner]) !== source.uid) return 'conflict';
+                        const raw = localStorage.getItem(cleaned.key);
+                        if (raw === null) return 'conflict';
+                        const entries = parseGroups(raw);
+                        const original = JSON.parse(source.group);
+                        if (entries.some(g => g.name === original.name
+                            || g.keys.some(key => original.keys.includes(key)))) return 'conflict';
+                        writeGroups({key:cleaned.key,raw}, [...entries,original]);
+                        outcome = 'restored';
                     } catch (error) {
                         console.warn('Cannot recover source wardrobe', error);
                         return 'conflict';
@@ -1154,6 +1174,7 @@
             if (!source || source.key !== groupKey(target) || localStorage.getItem(source.key) !== source.raw) {
                 throw new Error('Wardrobe owner or groups changed');
             }
+            const sourceUid = cardUid(target);
             const destination = name === target
                 ? { ...source, entries: groups.map(group => ({ ...group, keys: [...group.keys] })) }
                 : readGroups(name, true);
@@ -1165,7 +1186,8 @@
                 linkedKeys: new Set(keys),
                 // A second link must never flush the first link's unconfirmed preview.
                 source: name !== target && !choice.group.card && pendingTransfer?.destination !== source
-                    ? { key: source.key, raw: source.raw, owner: target, keys: [...keys], group: JSON.stringify(choice.group) } : null,
+                    ? { key: source.key, raw: source.raw, owner: target, uid: sourceUid,
+                        keys: [...keys], group: JSON.stringify(choice.group) } : null,
                 remaining: groups.filter(group => group !== choice.group)
             };
             target = name;

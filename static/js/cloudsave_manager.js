@@ -423,6 +423,8 @@
             restoreTickets.set(signal, {
                 character_name: payload.character_name,
                 previousFingerprint: detail.previousFingerprint,
+                expectedUid: detail.expectedUid,
+                expectedFingerprint: detail.expectedFingerprint,
                 restoreId: globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random()
             });
             try {
@@ -1334,6 +1336,8 @@
         notifyCharacterManagerSync({
             action: 'download', character_name: name, verifyRestore: !!pendingItem,
             previousFingerprint: pendingItem?.local_fingerprint,
+            expectedUid: pendingItem?.local_character_uid,
+            expectedFingerprint: pendingItem?.cloud_fingerprint,
         });
         window.dispatchEvent(new CustomEvent('neko-cloudsave-character-reloaded', {
             detail: { character_name: name },
@@ -1344,7 +1348,9 @@
         try {
             return await requestJson(endpoint, {
                 method: 'POST',
-                signal: AbortSignal.timeout(60000),
+                // A standalone download has no host to finish verification.
+                // Preserve its original wait for the server response.
+                signal: hostFrame || !endpoint.endsWith('/download') ? AbortSignal.timeout(60000) : undefined,
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload),
             });
@@ -1463,7 +1469,9 @@
                 return;
             }
 
-            const latestItem = latestDetail && latestDetail.item ? latestDetail.item : null;
+            const latestItem = latestDetail?.item && {
+                ...latestDetail.item, local_character_uid: latestDetail.local_summary?.character_uid
+            };
             if (!latestItem) {
                 await refreshSummaryAfterStateChange(item.character_name);
                 return;

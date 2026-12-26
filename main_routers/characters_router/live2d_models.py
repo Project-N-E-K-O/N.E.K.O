@@ -28,6 +28,7 @@ import asyncio
 import re
 import os
 import math
+import stat
 from urllib.parse import quote, unquote, urlparse
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -428,6 +429,69 @@ def _resolve_live2d_model_binding(model_identifier: str, *, item_id: str = "") -
         binding_url_encoded = False
     require_url(get_config_manager(), binding_model_path, for_binding=True, url_encoded=binding_url_encoded)
     return resolved_model_path, resolved_source_id, resolved_source
+
+
+def _infer_pngtuber_metadata_from_idle(idle_path: str, *, strict: bool = False) -> str:
+    parts = [part for part in idle_path.split('/') if part]
+    if len(parts) < 3:
+        return ''
+    source_prefix = parts[0]
+    model_folder = parts[1]
+    if model_folder in ('.', '..') or ':' in model_folder:
+        return ''
+    try:
+        config_manager = get_config_manager()
+        if source_prefix == 'user_pngtuber':
+            root = config_manager.pngtuber_dir / model_folder
+            url_prefix = '/user_pngtuber'
+        elif source_prefix == 'static':
+            root = config_manager.project_root / 'static' / model_folder
+            url_prefix = '/static'
+        elif source_prefix == 'workshop':
+            root = config_manager.workshop_dir / model_folder
+            url_prefix = '/workshop'
+        else:
+            return ''
+    except Exception:
+        if strict:
+            raise
+        return ''
+    for filename in (
+        'metadata.pngtube-remix.json',
+        'metadata.pngtuber-plus.json',
+        'metadata.json',
+    ):
+        try:
+            is_file = stat.S_ISREG((root / filename).stat().st_mode)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            if strict:
+                raise
+            continue
+        if is_file:
+            return f'{url_prefix}/{model_folder}/{filename}'
+    return ''
+
+
+@router.get('/catgirl/{name}/pngtuber_metadata')
+async def get_pngtuber_metadata_for_retry(name: str):
+    # Only inspect the saved idle image. Static workshop URLs can resolve
+    # through additional libraries that are outside the save resolver's scope.
+    cards = (await get_config_manager().aload_characters()).get('猫娘') or {}
+    card = cards.get(name)
+    if not isinstance(card, dict):
+        return JSONResponse({'success': False}, status_code=404)
+    config = get_reserved(card, 'avatar', 'pngtuber', default={}, legacy_keys=('pngtuber',))
+    idle = str(config.get('idle_image') or '').strip().replace('\\', '/') if isinstance(config, dict) else ''
+    if not idle or '..' in idle or not idle.startswith(('/user_pngtuber/', '/static/', '/workshop/')):
+        return JSONResponse({'success': False}, status_code=409)
+    try:
+        metadata = await asyncio.to_thread(_infer_pngtuber_metadata_from_idle, idle, strict=True)
+    except (OSError, ValueError):
+        return JSONResponse({'success': False}, status_code=503)
+    return JSONResponse({'success': True, 'idle_image': idle, 'metadata': metadata},
+                        headers={'Cache-Control': 'no-store'})
 
 
 @router.get('/current_live2d_model')
@@ -863,36 +927,6 @@ async def update_catgirl_l2d(name: str, request: Request):
                 or pngtuber_payload.get('metadata')
                 or ''
             ).strip().replace('\\', '/')
-
-            def _infer_pngtuber_metadata_from_idle(idle_path: str) -> str:
-                parts = [part for part in idle_path.split('/') if part]
-                if len(parts) < 3:
-                    return ''
-                source_prefix = parts[0]
-                model_folder = parts[1]
-                try:
-                    config_manager = get_config_manager()
-                    if source_prefix == 'user_pngtuber':
-                        root = config_manager.pngtuber_dir / model_folder
-                        url_prefix = '/user_pngtuber'
-                    elif source_prefix == 'static':
-                        root = config_manager.project_root / 'static' / model_folder
-                        url_prefix = '/static'
-                    elif source_prefix == 'workshop':
-                        root = config_manager.workshop_dir / model_folder
-                        url_prefix = '/workshop'
-                    else:
-                        return ''
-                except Exception:
-                    return ''
-                for filename in (
-                    'metadata.pngtube-remix.json',
-                    'metadata.pngtuber-plus.json',
-                    'metadata.json',
-                ):
-                    if (root / filename).is_file():
-                        return f'{url_prefix}/{model_folder}/{filename}'
-                return ''
 
             if not metadata_path:
                 metadata_path = _infer_pngtuber_metadata_from_idle(idle_image)

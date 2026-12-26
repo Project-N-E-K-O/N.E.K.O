@@ -574,7 +574,7 @@ test('unconfirmed cloud writes refresh cards without a blind retry or a false fa
             events.push(options.signal);
             return {ok: true, json: async () => { throw new Error('broken response'); }};
         },
-        AbortSignal: {timeout: ms => ms}, translate: key => key,
+        hostFrame:{}, AbortSignal: {timeout: ms => ms}, translate: key => key,
         notifyCharacterManagerSync: data => events.push(data.character_name, data.verifyRestore),
         CustomEvent: class { constructor(type) { this.type = type; } },
         window: {dispatchEvent: event => events.push(event.type)},
@@ -589,6 +589,14 @@ test('unconfirmed cloud writes refresh cards without a blind retry or a false fa
         assert.deepEqual(events.splice(0), [60000, 'B', true, 'neko-cloudsave-character-reloaded', 'refresh',
             'cloudsave.dialog.resultUnconfirmed']);
     }
+    ctx.hostFrame=null;
+    ctx.fetch=async (_,options)=>{
+        events.push(options.signal);
+        return {ok:true,json:async()=>({success:true})};
+    };
+    await ctx.submitCloudSave('/download',{});
+    await ctx.submitCloudSave('/upload',{});
+    assert.deepEqual(events.splice(0),[undefined,60000]);
     ctx.fetch = async () => ({ok:false, status:502, json:async () => { throw new SyntaxError('not JSON'); }});
     await assert.rejects(ctx.submitCloudSave('/download', {}), e => e.unconfirmed === true);
     ctx.fetch = async () => ({ok:false, json:async () => ({code:'ACTIVE_SESSION_BLOCKED'})});
@@ -641,8 +649,8 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
         fetch: async (url, options) => {
             assert.equal(options.method, undefined);
             reads.push(url);
-            return {ok:true, json:async () => ({item:{
-                local_fingerprint: reads.length === 1 ? 'old' : 'new',
+            return {ok:true, json:async () => ({local_summary:{character_uid:'uid-a'},item:{
+                cloud_fingerprint:'new',local_fingerprint: reads.length === 1 ? 'old' : 'new',
                 relation_state: reads.length < 3 ? 'diverged' : 'matched'
             }})};
         },
@@ -650,7 +658,7 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
         loadCharacterCards:() => { cards.push(reads.length); return new Promise(() => {}); }
     };
     vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')), ctx);
-    const signal = {type:'cloudsave_character_changed', action:'download', character_name:'A B', verifyRestore:true, previousFingerprint:'old'};
+    const signal = {type:'cloudsave_character_changed', action:'download', character_name:'A B', verifyRestore:true, previousFingerprint:'old',expectedUid:'uid-a',expectedFingerprint:'new'};
     for (let i=0;i<5;i++) ctx.handleCloudsaveCharacterSync({...signal,restoreId:String(i)});
     assert.equal(timers.length,0);
     assert.equal(cards.length,5);
@@ -681,6 +689,27 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
     assert.equal(reads.length, 5);
     assert.deepEqual(cards.slice(3), [3,4,5]);
     assert.equal(vm.runInNewContext('pendingRestoreChecks.size',ctx), 0);
+});
+
+test('a matched same-name replacement or a different snapshot cannot end the original check', async () => {
+    const src=fs.readFileSync(path.join(__dirname, '../../static/js/character_card_manager/sync-and-legacy-memory.js'),'utf8');
+    const timers=[];
+    let uid='successor', fingerprint='old';
+    const ctx={console,AbortSignal,setTimeout:fn=>timers.push(fn),hasUnsavedNewCatgirlDraft:()=>false,
+        fetch:async()=>({ok:true,json:async()=>({local_summary:{character_uid:uid},
+            item:{cloud_fingerprint:fingerprint,relation_state:'matched'}})}),loadCharacterCards:async()=>{}};
+    vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')),ctx);
+    ctx.checkEmbeddedRestore({character_name:'A',restoreId:'test',expectedUid:'original',expectedFingerprint:'old'});
+    const tick=async()=>{timers.shift()();await new Promise(resolve=>setImmediate(resolve));};
+    await tick();
+    assert.equal(timers.length,1);
+    uid='original';
+    fingerprint='different';
+    await tick();
+    assert.equal(timers.length,1);
+    fingerprint='old';
+    await tick();
+    assert.equal(timers.length,0);
 });
 
 test('fingerprint change on the last restore check schedules only one final refresh', async () => {
@@ -854,7 +883,7 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
     const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
     const ctx = {console:{warn(){}}, target:'A', switching:false, panel:{}, family:()=>type, groups:[group], roster:{B:{}},
         modelKey:option=>option.key, addMode:'', selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
-        groupKey:name=>name, cardUid:()=> uid,
+        groupKey:name=>name, cardUid:name=>name==='A'?'uid-a':uid,
         RequestHelper:{fetchJson:async()=>({'猫娘':{B:{character_uid:uid}}})},
         groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)},
         window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
@@ -864,8 +893,9 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
             if (serverOnly && !ctx.ownedGroup().keys.includes('original')) ctx.ownedGroup().keys.push('original');
         }, catalog(){}, ownedGroup:()=>ctx.groups.find(g=>g.card===ctx.target), view(){}, sync(){}};
     vm.runInNewContext('let pendingTransfer = null;' +
-        src.slice(src.indexOf('function loadGroups('),src.indexOf('function groupWriteFailed('))
-        + src.slice(src.indexOf('function persistGroups('),src.indexOf('function thumbnail('))
+        src.slice(src.indexOf('function parseGroups('),src.indexOf('function readGroups('))
+        + src.slice(src.indexOf('function loadGroups('),src.indexOf('function groupWriteFailed('))
+        + src.slice(src.indexOf('let deferredDestination = null;'),src.indexOf('function thumbnail('))
         + src.slice(src.indexOf('function commitChoice('),src.indexOf('function binding(name)'))
         + src.slice(src.indexOf('function mergeKeys('),src.indexOf('function translateIntent('))
         + src.slice(src.indexOf('window.commitWardrobeTransfer ='),src.indexOf('function showBinding(')), ctx);
@@ -876,15 +906,15 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
     return { ctx, data, prior, group };
 }
 
-for (const scenario of ['deleted','replaced','renamed','source-edited','offline','uid-missing','quota']) {
+for (const scenario of ['deleted','replaced','renamed','source-edited','source-conflict','source-replaced','offline','uid-missing','quota']) {
     test('post-transfer owner recheck: '+scenario, async () => {
         const {ctx,data,group} = await stageCollectionLink();
         const result = {};
         assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
         assert.equal(data.get('A'),'[]');
         const published=data.get('B');
-        const edit=JSON.stringify([{name:'external',keys:['x']}]);
-        if (scenario==='source-edited') data.set('A',edit);
+        const edit=JSON.stringify([{name:'external',keys:[scenario==='source-conflict'?'alternate':'x']}]);
+        if (scenario.startsWith('source-')) data.set('A',edit);
         const write=ctx.localStorage.setItem;
         if (scenario==='quota') ctx.localStorage.setItem=()=>{throw Error('quota');};
         ctx.RequestHelper.fetchJson=async (url,options)=>{
@@ -892,6 +922,7 @@ for (const scenario of ['deleted','replaced','renamed','source-edited','offline'
             assert.equal(options.cache,'no-store');
             if(scenario==='offline') throw Error('offline');
             const cards={A:{character_uid:'uid-a'}};
+            if(scenario==='source-replaced') cards.A.character_uid='new-a';
             if(scenario==='renamed') cards.C={_reserved:{character_uid:'uid-b'}};
             if(scenario==='replaced') cards.B={character_uid:'new-b'};
             if(scenario==='uid-missing') cards.B={};
@@ -905,8 +936,13 @@ for (const scenario of ['deleted','replaced','renamed','source-edited','offline'
             assert.equal(await result.recoverSource(),'restored');
             assert.equal(data.get('A'),'[]');
         } else {
-            if (scenario==='source-edited' || scenario==='quota') assert.equal(outcome,'conflict');
-            assert.equal(data.get('A'),scenario==='source-edited'?edit:'[]');
+            if (scenario==='source-edited') {
+                assert.equal(outcome,'restored');
+                assert.deepEqual(JSON.parse(data.get('A')),[...JSON.parse(edit),group]);
+            } else {
+                if (scenario.startsWith('source-') || scenario==='quota') assert.equal(outcome,'conflict');
+                assert.equal(data.get('A'),scenario.startsWith('source-')?edit:'[]');
+            }
             if (scenario==='quota') {
                 ctx.localStorage.setItem=write;
                 assert.equal(await result.recoverSource(),'restored');
@@ -1858,23 +1894,29 @@ test('lost PNG receipt resolves only the first inferred metadata file and pins i
     const receipt={name:'B',type:'pngtuber',uid:'b',result:{status:'unconfirmed',details:{expectedBinding:expected}}};
     const avatar={model_type:'pngtuber',pngtuber:{...pngtuber,layered_metadata:base+'/metadata.json'}};
     const probes=[];
-    let firstStatus=200;
-    const ctx={AbortSignal,RequestHelper:{fetchJson:async()=>({'猫娘':{B:{_reserved:{character_uid:'b',avatar}}}})},
-        fetch:async(url,opts)=>{
-            probes.push([url,opts.method,opts.cache]);
-            const status=url.endsWith('/metadata.json')?200:url.includes('remix')?firstStatus:404;
-            return {status,ok:status===200};
-        }};
+    let metadata=base+'/metadata.pngtube-remix.json', uid='b', rebind=false;
+    const ctx={RequestHelper:{fetchJson:async(url,opts)=>{
+        assert.equal(opts.cache,'no-store');
+        probes.push(url);
+        if (url==='/api/characters') return {'猫娘':{B:{_reserved:{character_uid:uid,avatar}}}};
+        assert.equal(url,'/api/characters/catgirl/B/pngtuber_metadata');
+        if (rebind) uid='other';
+        return {success:metadata!==null, idle_image:pngtuber.idle_image, metadata};
+    }}};
     vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady('),ctx);
     assert.equal(await ctx.verifyTransferDestination(receipt),false);
     assert.equal(expected.metadata,undefined);
-    firstStatus=503;
+    metadata=null;
     assert.equal(await ctx.verifyTransferDestination(receipt),null);
-    firstStatus=404;
+    metadata=base+'/metadata.json';
+    rebind=true;
+    assert.equal(await ctx.verifyTransferDestination(receipt),false);
+    assert.equal(expected.metadata,undefined);
+    rebind=false;
+    receipt.uid=uid=null;
     probes.length=0;
     assert.equal(await ctx.verifyTransferDestination(receipt),true);
-    assert.deepEqual(probes,['metadata.pngtube-remix.json','metadata.pngtuber-plus.json','metadata.json']
-        .map(file=>[base+'/'+file,'HEAD','no-store']));
+    assert.deepEqual(probes,['/api/characters/catgirl/B/pngtuber_metadata','/api/characters']);
     assert.equal(expected.metadata,avatar.pngtuber.layered_metadata);
     assert.equal(pngtuber.layered_metadata,undefined);
     receipt.result.status='ok';
@@ -1884,7 +1926,7 @@ test('lost PNG receipt resolves only the first inferred metadata file and pins i
     delete expected.metadata;
     pngtuber.metadata=base+'/explicit.json';
     assert.equal(await ctx.verifyTransferDestination(receipt),false);
-    assert.equal(probes.length,3);
+    assert.equal(probes.length,4);
 });
 
 for (const mode of ['live2d','vrm','mmd','pngtuber']) {

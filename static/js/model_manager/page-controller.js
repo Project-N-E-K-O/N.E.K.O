@@ -9330,23 +9330,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         ]);
     }
 
-    // Mirror _infer_pngtuber_metadata_from_idle only for a lost PUT response.
-    // Probe local assets in server order. A failed read is not proof of absence.
-    async function inferPNGTuberMetadata(idleImage) {
-        const parts = String(idleImage || '').trim().replace(/\\/g, '/').split('/').filter(Boolean);
-        const [root, folder] = parts;
-        if (parts.length < 3 || !['user_pngtuber', 'static', 'workshop'].includes(root)) return '';
-        if (folder === '.' || folder.includes('..')) return null;
-        for (const file of ['metadata.pngtube-remix.json', 'metadata.pngtuber-plus.json', 'metadata.json']) {
-            const response = await fetch('/' + root + '/' + encodeURIComponent(folder) + '/' + file, {
-                method: 'HEAD', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000)
-            });
-            if (response.ok) return '/' + root + '/' + folder + '/' + file;
-            if (response.status !== 404) return null;
-        }
-        return '';
-    }
-
     function matchesLive2DBinding(live, expected, uid) {
         // The resolver explicitly returns null for a legacy character. Never
         // downgrade a known UID or accept an older response missing this field.
@@ -9374,6 +9357,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             return matchesLive2DBinding(live, expected, uid);
         }
+        // Resolve before fetching the final UID and binding. The static workshop
+        // mount searches more libraries than the save handler does.
+        let inferred;
+        const png = expected.pngtuber;
+        if (type === 'pngtuber' && result.status === 'unconfirmed' && expected.metadata == null
+            && !String(png?.layered_metadata || png?.metadata || '').trim()) {
+            const idle = String(png?.idle_image || '').trim().replace(/\\/g, '/');
+            if (/^\/(?:user_pngtuber|static|workshop)\//.test(idle)) {
+                const probe = await RequestHelper.fetchJson(
+                    '/api/characters/catgirl/' + encodeURIComponent(name) + '/pngtuber_metadata', options);
+                if (!probe?.success || probe.idle_image !== idle || typeof probe.metadata !== 'string') return null;
+                inferred = probe.metadata;
+            }
+        }
         const data = await RequestHelper.fetchJson('/api/characters', options);
         const roster = data?.['猫娘'];
         if (!roster) return null;
@@ -9393,19 +9390,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (type === 'pngtuber') {
             const stored = avatar?.pngtuber || card.pngtuber;
             const submitted = expected.pngtuber;
-            if (result.status === 'unconfirmed' && expected.metadata == null
-                && !String(submitted?.layered_metadata || submitted?.metadata || '').trim()) {
-                const images = pngtuberBindingKey(submitted, '');
-                if (!images || images !== pngtuberBindingKey(stored, '')) return false;
-                const inferred = await inferPNGTuberMetadata(submitted.idle_image);
-                if (inferred === null) return null;
-                if (pngtuberBindingKey(submitted, inferred) !== pngtuberBindingKey(stored)) return false;
-                // Keep the original catalog identity separate from the saved appearance.
-                expected.metadata = inferred;
-                return true;
-            }
-            const key = pngtuberBindingKey(submitted, expected.metadata);
-            return !!key && pngtuberBindingKey(stored) === key;
+            const key = pngtuberBindingKey(submitted, inferred ?? expected.metadata);
+            if (!key || pngtuberBindingKey(stored) !== key) return false;
+            if (inferred !== undefined) expected.metadata = inferred;
+            return true;
         }
         return false;
     }

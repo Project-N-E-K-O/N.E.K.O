@@ -40,7 +40,8 @@ function refreshAfterRestoreCheck(name) {
     }
 }
 
-async function verifyCloudsaveRestore(name, key, previousFingerprint) {
+async function verifyCloudsaveRestore(name, key, ticket) {
+    let previousFingerprint = ticket.previousFingerprint;
     const delays = [2000, 5000, 10000, 20000, 40000, 60000, 120000, 180000];
     let sawPendingApply = false;
     try {
@@ -57,8 +58,13 @@ async function verifyCloudsaveRestore(name, key, previousFingerprint) {
                     continue;
                 }
                 const item = detail?.item;
-                // The final refresh below already covers the last attempt.
-                if (item?.relation_state === 'matched' || delay === delays.at(-1)) break;
+                // A same-name successor can match its own snapshot. Only end
+                // early for the original instance and requested cloud version.
+                // New and legacy cards without an initial UID use the bounded fallback.
+                const sameRestore = ticket.expectedUid && ticket.expectedFingerprint
+                    && detail?.local_summary?.character_uid === ticket.expectedUid
+                    && item?.cloud_fingerprint === ticket.expectedFingerprint;
+                if ((sameRestore && item.relation_state === 'matched') || delay === delays.at(-1)) break;
                 // Normalization can change the local fingerprint without an exact
                 // match. Refresh on change but keep checking for a final match.
                 if (item && (sawPendingApply ||
@@ -86,7 +92,7 @@ function checkEmbeddedRestore(data) {
     const key = JSON.stringify([name, data.restoreId]);
     if (pendingRestoreChecks.has(key)) return;
     pendingRestoreChecks.add(key);
-    verifyCloudsaveRestore(name, key, data.previousFingerprint)
+    verifyCloudsaveRestore(name, key, data)
         .catch(e => console.warn('Cloudsave refresh failed:', e));
 }
 

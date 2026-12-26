@@ -45,6 +45,30 @@ class DummyConfigManager:
         self.save_characters(characters, character_json_path)
 
 
+@pytest.mark.asyncio
+async def test_pngtuber_retry_uses_save_root_and_file_priority(monkeypatch, tmp_path):
+    idle = '/workshop/123/images/idle.png'
+    cfg = DummyConfigManager({'猫娘': {'B': {'_reserved': {'avatar': {'pngtuber': {'idle_image': idle}}}}}})
+    cfg.workshop_dir = tmp_path / 'primary'
+    extra = tmp_path / 'extra' / '123'
+    extra.mkdir(parents=True)
+    (extra / 'metadata.json').write_text('{}')
+    monkeypatch.setattr(characters_router_module, 'get_config_manager', lambda: cfg)
+
+    async def probe():
+        response = await characters_router_module.get_pngtuber_metadata_for_retry('B')
+        assert response.status_code == 200
+        return json.loads(response.body)['metadata']
+
+    assert await probe() == ''
+    root = cfg.workshop_dir / '123'
+    root.mkdir(parents=True)
+    for filename in ('metadata.json', 'metadata.pngtuber-plus.json', 'metadata.pngtube-remix.json'):
+        (root / filename).write_text('{}')
+        assert await probe() == '/workshop/123/' + filename
+        assert await probe() == characters_router_module._infer_pngtuber_metadata_from_idle(idle)
+
+
 def test_live2d_idle_animation_is_reserved_and_hidden_from_editable_fields():
     assert 'live2d_idle_animation' in CHARACTER_RESERVED_FIELDS
 
