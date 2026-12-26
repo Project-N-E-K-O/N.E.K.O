@@ -83,6 +83,13 @@ MANIFEST_NAME = "profiles.json"
 LAUNCHER_RECORD_NAME = "launcher.json"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 UID_RE = re.compile(r"^[0-9a-f]{32}$")
+# ``ps -o lstart=`` with LC_ALL=C, e.g. "Wed Dec 23 10:00:00 2026".  Older
+# manifests stored these in local time; newer ones store UTC.
+PS_LSTART_RE = re.compile(
+    r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+"
+    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+"
+    r"\d{1,2}\s+\d{1,2}:\d{2}:\d{2}\s+\d{4}$"
+)
 BASE_PORT = 49111
 PORT_STRIDE = 100
 PORT_KEYS = ("MAIN_SERVER_PORT", "MEMORY_SERVER_PORT", "TOOL_SERVER_PORT", "USER_PLUGIN_SERVER_PORT")
@@ -772,13 +779,19 @@ def _health_matches(health: Any, expected_instance_id: Any) -> bool:
 
 # ── Processes ────────────────────────────────────────────────────────────────
 
-def _ps_start_token(pid: int) -> str | None:
-    """Fallback start token for systems without /proc (macOS and friends)."""
+def _ps_start_token(pid: int, *, utc: bool = True) -> str | None:
+    """Fallback start token for systems without /proc (macOS and friends).
+
+    ``utc=False`` reproduces the pre-UTC local-time format used by old manifests.
+    """
+    env = {**os.environ, "LC_ALL": "C"}
+    if utc:
+        env["TZ"] = "UTC"
     try:
         res = subprocess.run(
             ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
             capture_output=True, text=True, timeout=5,
-            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+            env=env,
         )
     except Exception:
         return None
@@ -790,6 +803,17 @@ def _ps_start_token(pid: int) -> str | None:
         return None
     started = started.strip()
     return started or None
+
+
+def _ps_legacy_start_token(pid: int) -> str | None:
+    """The pre-UTC token: same ``ps`` query in local/old environment time."""
+    return _ps_start_token(pid, utc=False)
+
+
+def _looks_like_ps_start_token(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    return bool(PS_LSTART_RE.match(" ".join(value.split())))
 
 
 def _proc_start_token(pid: Any) -> str | None:
@@ -851,12 +875,52 @@ def _proc_start_token(pid: Any) -> str | None:
     return _ps_start_token(pid_i)
 
 
+def _process_liveness(pid: Any, token: Any) -> str:
+    """Classify a recorded process as ``alive``, ``dead`` or ``unknown``.
+
+    A plain mismatch is only *proof of a recycled PID* when both tokens use
+    the same format.  ``ps -o lstart=`` tokens written before the move to
+    ``TZ=UTC`` contain local wall-clock time, so they can differ from the new
+    UTC token while the process is still the same one.  Try the old local
+    query for those; if it does not match either (or the two tokens use
+    different formats), the identity is uncertain and the record must be
+    treated as unknown rather than dead (never signalled or cleared as a
+    stale record).
+    """
+    if pid in (None, "", 0):
+        return "dead"
+    try:
+        pid_i = int(pid)
+    except (TypeError, ValueError):
+        return "dead"
+    if pid_i <= 0:
+        return "dead"
+    current = _proc_start_token(pid_i)
+    if current is None:
+        return "dead"
+    if token in (None, ""):
+        return "unknown"
+    current_text = str(current)
+    stored_text = str(token)
+    if current_text == stored_text:
+        return "alive"
+    stored_is_ps = _looks_like_ps_start_token(stored_text)
+    current_is_ps = _looks_like_ps_start_token(current_text)
+    if stored_is_ps != current_is_ps:
+        return "unknown"
+    if stored_is_ps:
+        if " ".join(stored_text.split()) == " ".join(current_text.split()):
+            return "alive"
+        legacy = _ps_legacy_start_token(pid_i)
+        if legacy is not None and " ".join(str(legacy).split()) == " ".join(stored_text.split()):
+            return "alive"
+        return "unknown"
+    return "dead"
+
+
 def _alive(pid: Any, token: Any = None) -> bool:
     """True only when *pid* is alive **and** its start token matches ours."""
-    if pid in (None, "", 0) or token in (None, ""):
-        return False
-    current = _proc_start_token(pid)
-    return current is not None and str(current) == str(token)
+    return _process_liveness(pid, token) == "alive"
 
 
 def _live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
@@ -870,9 +934,11 @@ def _live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
 
 
 def _unverified_live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
-    """Recorded processes whose identity cannot be checked (no start token).
+    """Recorded live processes whose identity cannot be verified.
 
-    Such a PID is never signalled, but it also must not be treated as dead:
+    This covers a missing start token as well as a legacy macOS ``ps`` token
+    whose local-time value no longer matches the current (UTC) query.  Such a
+    PID is never signalled, but it also must not be treated as dead:
     destructive commands refuse while one is still alive.
     """
     unverified: list[tuple[str, int]] = []
@@ -880,13 +946,13 @@ def _unverified_live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
                           ("backend", "pid", "pid_token"),
                           ("shell", "shell_pid", "shell_token")):
         pid, token = profile.get(kp), profile.get(kt)
-        if not pid or token:
+        if not pid:
             continue
         try:
             pid_i = int(pid)
         except (TypeError, ValueError):
             continue
-        if _proc_start_token(pid_i) is not None:
+        if _process_liveness(pid_i, token) == "unknown":
             unverified.append((label, pid_i))
     return unverified
 
@@ -897,7 +963,8 @@ def _launch_reservation_info(profile: dict[str, Any]) -> tuple[str, int] | None:
     A launch records its own process identity before spawning the owner/backend, so
     two launches cannot both pass the unlocked liveness check and then overwrite the
     process records of the other.  ``live`` means the start token matches; ``unknown``
-    means the PID is alive but has no recorded token and is therefore still blocking.
+    means the PID is alive but has no recorded/verifiable token (missing or legacy)
+    and is therefore still blocking.
     """
     pid, token = profile.get("launch_pid"), profile.get("launch_token")
     if pid in (None, "", 0):
@@ -906,16 +973,19 @@ def _launch_reservation_info(profile: dict[str, Any]) -> tuple[str, int] | None:
         pid_i = int(pid)
     except (TypeError, ValueError):
         return None
-    if token:
-        return ("live", pid_i) if _alive(pid_i, token) else None
-    return ("unknown", pid_i) if _proc_start_token(pid_i) is not None else None
+    state = _process_liveness(pid_i, token)
+    if state == "alive":
+        return ("live", pid_i)
+    if state == "unknown":
+        return ("unknown", pid_i)
+    return None
 
 
 def _unverified_message(name: str, unverified: list[tuple[str, int]]) -> str:
     detail = ", ".join(f"{label} pid {pid}" for label, pid in unverified)
-    return (f"{name or '?'}: recorded process(es) have no start token and are still alive "
-            f"({detail}); refusing destructive action. Verify those processes have exited, "
-            "then remove their pid fields from the manifest.")
+    return (f"{name or '?'}: recorded process(es) have no start token or an unverifiable "
+            f"legacy token and are still alive ({detail}); refusing destructive action. "
+            "Verify those processes have exited, then remove their pid fields from the manifest.")
 
 
 def _clear_profile_process_fields(
@@ -995,9 +1065,17 @@ def _graceful_backend_shutdown(profile: dict[str, Any], *, timeout: float = GRAC
     token = str(profile.get("shutdown_token") or "")
     if not token:
         return False
-    owner_alive = lambda: _alive(profile.get("owner_pid"), profile.get("owner_token"))
-    backend_alive = lambda: _alive(profile.get("pid"), profile.get("pid_token"))
-    if not (owner_alive() or backend_alive()):
+
+    def _states() -> tuple[str, str]:
+        return (
+            _process_liveness(profile.get("owner_pid"), profile.get("owner_token")),
+            _process_liveness(profile.get("pid"), profile.get("pid_token")),
+        )
+
+    owner_state, backend_state = _states()
+    if "unknown" in (owner_state, backend_state):
+        return False
+    if owner_state != "alive" and backend_state != "alive":
         return True
     ports = profile.get("ports") if isinstance(profile.get("ports"), dict) else {}
     try:
@@ -1022,7 +1100,10 @@ def _graceful_backend_shutdown(profile: dict[str, Any], *, timeout: float = GRAC
         return False
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not (owner_alive() or backend_alive()):
+        owner_state, backend_state = _states()
+        if "unknown" in (owner_state, backend_state):
+            return False
+        if owner_state != "alive" and backend_state != "alive":
             return True
         time.sleep(0.25)
     return False
