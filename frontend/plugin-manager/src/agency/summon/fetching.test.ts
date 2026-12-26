@@ -239,6 +239,16 @@ describe('having the program of another maker fetched', () => {
     await settle()
     expect(step()).toContain('连不上下载的地方')
   })
+  it('says which version the desktop app has where that is too old by the time the small part is asked for', async () => {
+    vi.mocked(readInstall).mockResolvedValueOnce(told(app()))
+    show(BringIn, { row: rowOf('claude-code') })
+    await settle()
+    const old = app({ version: '2.1.100', fits: false, download_bytes: null, unpacked_bytes: null })
+    vi.mocked(readInstall).mockResolvedValueOnce(told(old, { install_error: 'in English', install_problem: { code: 'runtime_desktop_gone', desktop: true } }))
+    await press('bring-fetch')
+    expect(at('bring-fetch-note')!.textContent).toBe('桌面版里的是 2.1.100，太旧，用不上')
+    expect(step()).toContain('单独装一份要下载 125 MB')
+  })
   it('offers it as well where the user has one that is too old, beside updating their own', async () => {
     show(BringIn, { row: rowOf('codex', { installed: false, version: null, problem: { code: 'runtime_too_old', program: 'codex-acp', have: '2.1.0', need: '2.17.0' } }) })
     await settle()

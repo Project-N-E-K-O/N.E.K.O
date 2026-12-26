@@ -54,11 +54,13 @@ const help = computed(() => props.row.installation?.install_help)
 const signIn = computed(() => props.row.installation?.sign_in)
 /** What there is on this computer of the desktop app of its maker; before it was asked for by itself, as the page was told it. */
 const install = computed(() => fetching?.install.value ?? props.row.installation?.install)
-/** That the desktop app has it, or why it is to be fetched whole though that has one, or had. Not beside why it did not come. */
+/** That the desktop app has it, or why it is to be fetched whole though that has one, or had. Beside why it did not come, only that it is too old: nothing else there says so. */
 const found = computed(() => {
   const { desktop } = install.value ?? {}
-  if (!fetching || fetching.failed.value) return ''
-  if (desktop) return t(desktop.fits ? 'kinds.fetch.desktopHere' : 'kinds.fetch.desktopOld', { version: desktop.version })
+  if (!fetching) return ''
+  if (desktop && !desktop.fits) return t('kinds.fetch.desktopOld', { version: desktop.version })
+  if (fetching.failed.value) return ''
+  if (desktop) return t('kinds.fetch.desktopHere', { version: desktop.version })
   return props.row.problem?.code === 'runtime_desktop_gone' ? t('kinds.fetch.desktopGone') : ''
 })
 /** Whoever is signed in to the app expects to be signed in here too. */
