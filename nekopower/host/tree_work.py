@@ -1773,11 +1773,17 @@ class TreeWork:
                     # More was said to it meanwhile, and it is at work on that: landed once that run is over.
                     return
             # Its changes are landed (or left for the user), and how it ended could not be put on
-            # record: not left at work for nobody. Nothing is merged a second time. What the user says
-            # meanwhile waits, and takes it up again after: its worktree is gone, or is theirs to see to.
-            with self._nothing_more_said(commission_id):
-                await self._fail(commission_id, "what came of it could not be put on record", said="run")
-            await self._wrap_up_in_tree(commission_id)
+            # record: not left at work for nobody. Nothing is merged a second time. Its session is on its way
+            # out first, with nothing awaited since it was looked at: what the user says from here on begins
+            # no run there, to be cut off (in a worktree that may be gone), and has it taken up again after.
+            was = self._sessions.get(commission_id)
+            await self._close_after_landing(commission_id)
+            failed = await self._fail(
+                commission_id, "what came of it could not be put on record", said="run",
+                unless=lambda: self._taken_up_since(commission_id, was),
+            )
+            if failed or not self._taken_up_since(commission_id, was):
+                await self._end_what_it_started(commission_id)
 
     async def _landing_end_written(self, commission_id: str) -> None:
         """Wait until no landing is writing how a commission ends this moment (``_nothing_more_said``)."""
@@ -2853,6 +2859,10 @@ class TreeWork:
     async def _wrap_up_in_tree(self, commission_id: str) -> None:
         """End what a commission that is over had started, and close its session where it is still open."""
         await self._end_what_it_started(commission_id)
+        await self._close_after_landing(commission_id)
+
+    async def _close_after_landing(self, commission_id: str) -> None:
+        """Close the session of a commission where it is still open; on its way out from the moment this is called."""
         live = self._sessions.get(commission_id)
         if live is not None:
             try:

@@ -165,6 +165,32 @@ async def test_one_that_goes_on_as_that_it_failed_is_about_to_be_written_is_not_
     assert told_in(world.heard(), A) == [A]
 
 
+@pytest.mark.parametrize("at", range(8))
+async def test_what_is_said_as_that_it_failed_is_written_later_takes_it_up_again(world: World, at: int) -> None:
+    """At whichever look at the ledger, the very write of it included: heard once, by a run that goes on to its end."""
+    agents, ledger = world.host.task_agents, world.host.ledger
+    _will_not_start(world)
+    disk = Disk(world, "transition", lambda _of, status: status == "failed", of=agents._reporter)
+    commission_id = await world.dispatch()
+    await wait_until(lambda: agents._rows_owed, what="that it failed being owed")
+    runs, looks, said = ledger.run, [], []
+
+    async def looking(work: Any, **values: Any) -> Any:
+        if not disk.full and not said:
+            looks.append(1)
+            if len(looks) == at + 1:
+                said.append(asyncio.ensure_future(world.host.tell(commission_id, A)))
+        return await runs(work, **values)
+
+    world.monkeypatch.setattr(ledger, "run", looking)
+    disk.full = False
+    await wait_until(lambda: said and said[0].done(), what="that being taken")
+    assert said[0].result()
+    await world.status(commission_id, "done")
+    await nothing_owed(world)
+    assert (await ledger.get(commission_id)).status == "done" and told_in(world.heard(), A) == [A]
+
+
 async def test_a_session_is_free_again_though_that_its_work_was_not_handed_over_could_not_be_written(world: World) -> None:
     host = world.host
     session_id = (await host.open_session("Lan", "Moving"))["session_id"]

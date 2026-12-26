@@ -2553,31 +2553,67 @@ async def test_a_commission_whose_end_cannot_be_put_on_record_once_it_landed_is_
     await wait_until(lambda: two.commission_id not in host.task_agents._tree_of, what="its worktree being forgotten")
 
 
-async def test_what_is_said_as_a_landing_is_put_down_as_failed_takes_it_up_again(hosts, tmp_path, monkeypatch):
-    """That it is done could not be written, and its worktree is gone. Begun there before that it failed is written, a run would be cut off with what was said."""
+@pytest.mark.parametrize("owed", [False, True], ids=["written", "owed"])
+@pytest.mark.parametrize("at", range(6))
+async def test_what_is_said_as_a_landing_is_put_down_as_failed_takes_it_up_again(hosts, tmp_path, monkeypatch, at, owed):
+    """That it is done could not be written, and its worktree is gone. Said at whichever look at the ledger from then on, it is heard, by a run nobody cuts off."""
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
     host, trees, workdir, _one, two, members = await _two_members(hosts, tmp_path, second=[
         _write("links.txt", "repaired"), _report("links repaired"), _write("more.txt", "as well"), _report("that as well"),
     ])
+    agents, looks, said, runs, moves = host.task_agents, [], [], host.ledger.run, host.task_agents._reporter.transition
     _end_fails_once(host, two.commission_id)
-    reads, said = host.ledger.get_commission_archive, []
+    end = agents._end
 
-    async def as_it_is_told(of: str) -> Any:
-        if of == two.commission_id and trees.merged and not said:
-            said.append(asyncio.ensure_future(host.tell(two.commission_id, "and that as well")))
-            for _turn in range(200):
-                # (As far as that gets by itself before this is written.)
-                await asyncio.sleep(0)
-            await wait_until(lambda: not said[0].done() or len(members["broken links"].requests) >= 3, what="it waiting, or being acted on")
-        return await reads(of)
+    async def ends(ended: str, status: str, *args: Any, **values: Any) -> Any:
+        if ended == two.commission_id and status == "done" and not looks:
+            looks.append(0)
+        return await end(ended, status, *args, **values)
 
-    monkeypatch.setattr(host.ledger, "get_commission_archive", as_it_is_told)
+    async def looking(work: Any, **values: Any) -> Any:
+        if looks and not said:
+            looks.append(1)
+            if len(looks) == at + 2:
+                said.append(asyncio.ensure_future(host.tell(two.commission_id, "and that as well")))
+        return await runs(work, **values)
+
+    async def moving(commission_id: str, status: str, **values: Any) -> Any:
+        if owed and commission_id == two.commission_id and status == "failed" and len(looks) < 40:
+            looks.extend([1] * 10)
+            raise OSError("the disk is full")
+        return await moves(commission_id, status, **values)
+
+    monkeypatch.setattr(agents, "_end", ends)
+    monkeypatch.setattr(host.ledger, "run", looking)
+    monkeypatch.setattr(agents._reporter, "transition", moving)
     host.release.set()
     await wait_until(lambda: said and said[0].done(), what="that being taken")
     assert said[0].result()
     await wait_status(host, two.commission_id, "done")
-    assert [event["to"] for event in await _events(host, two.commission_id, "status")][-3:] == ["failed", "working", "done"]
-    assert "and that as well" in _said_to(members["broken links"])
+    assert str(members["broken links"].requests[-1]).count("and that as well") == 1
     assert (workdir / "links.txt").exists() and (workdir / "more.txt").exists()
+    await wait_until(lambda: two.commission_id not in agents._tree_of, what="its worktree being forgotten")
+
+
+async def test_a_worktree_is_the_users_to_see_to_where_that_it_is_could_not_be_written_as_it_was(hosts, tmp_path, monkeypatch):
+    """That its changes are left for the user could not be put on record, and its commission failed: nobody is at work in it any more."""
+    host, trees, workdir, _one, two, _members = await _two_members(hosts, tmp_path, second=[_write("links.txt", "repaired"), _report("links repaired")])
+    trees.results, updates, full = [MergeResult("failed", detail="links.txt could not be written")], host.ledger.update_tree, [1, 2]
+
+    async def updating(tree_id: str, **values: Any) -> Any:
+        if values.get("state") == "unlanded" and full:
+            full.pop()
+            raise OSError("the disk is full")
+        return await updates(tree_id, **values)
+
+    monkeypatch.setattr(host.ledger, "update_tree", updating)
+    host.release.set()
+    await wait_status(host, two.commission_id, "failed")
+    await wait_until(lambda: two.commission_id not in host.task_agents._tree_of, what="its worktree being left")
+    await wait_until(lambda: not host.task_agents._trees_in_hand, what="it being seen to")
+    (tree,) = await host.ledger.trees()
+    assert (await host.land_worktree(tree.id))["status"] == "landed" and (workdir / "links.txt").exists()
 
 
 @pytest.mark.parametrize("reports", [True, False], ids=["reported", "just-ended"])

@@ -1845,8 +1845,9 @@ class RuntimeEventsMixin:
             commission = await self._ledger.get(commission_id)
             # (Or put down as waiting for its turn on the way to being stuck, ``_fail_once``, and no further: with
             # nothing to start it, it would wait for good.)
-            waits = commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up
-            if commission is not None and (commission.status == "working" or commission.status == "queued" and not waits):
+            if commission is not None and (
+                commission.status == "working" or commission.status == "queued" and not self._taken_up_since(commission_id, session)
+            ):
                 failed = await self._fail(
                     commission_id, _NOT_ON_RECORD_REASON, said="run", owe=False,
                     unless=lambda: self._more_to_say(session), of=session,
@@ -2577,6 +2578,13 @@ class RuntimeEventsMixin:
             later=self._unless_it_goes_on(commission_id, failed),
         )
 
+    def _taken_up_since(self, commission_id: str, was: _Session | None) -> bool:
+        """Whether a commission is taken up again since ``was`` was its session: in another, or on its way to one."""
+        live = self._sessions.get(commission_id)
+        return live is not None and live is not was or (
+            commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up
+        )
+
     def _unless_it_goes_on(
         self, commission_id: str, write: Callable[[Callable[[], bool]], Awaitable[Any]]
     ) -> Callable[[], Awaitable[None]]:
@@ -2595,9 +2603,7 @@ class RuntimeEventsMixin:
 
         def goes_on() -> bool:
             live = self._sessions.get(commission_id)
-            if live is not None and (live is not was or sent_since(live, had)):
-                return True
-            return commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up
+            return self._taken_up_since(commission_id, was) or live is not None and sent_since(live, had)
 
         async def later() -> None:
             stands = None if goes_on() else await self._ledger.get(commission_id)
