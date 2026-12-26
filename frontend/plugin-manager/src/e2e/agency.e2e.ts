@@ -1777,7 +1777,7 @@ for (const [run, told] of [[12, true], [9, false]] as const) {
     const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/take-back'))
     answer()
     await failed
-    expect(asked).toEqual([{ run }])
+    expect(asked).toEqual([{ run, since: expect.any(Number) }])
     // The page has it by then, and has drawn what comes of it.
     await page.evaluate(() => new Promise((done) => setTimeout(() => requestAnimationFrame(done), 50)))
     await expect(page.locator('.heed')).toHaveCount(told ? 1 : 0)
