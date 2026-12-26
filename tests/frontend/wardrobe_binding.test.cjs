@@ -2713,6 +2713,26 @@ test('MMD restore fetches the target after an older request and refuses failed o
     assert.equal(await reload(),target);
 });
 
+test('ordinary MMD restore checks the physics flag returned by loadModel', () => {
+    const warning = section('if (restoring && !linkedTarget && (!settings || !mmdSnapshot ||',
+        'return !restoring || !linkedTarget || Boolean(settings);');
+    function warnings(enablePhysics, hasPhysics, settings = {}, mmdSnapshot = {}) {
+        const messages = [];
+        vm.runInNewContext(warning, {
+            restoring:true, linkedTarget:null, settings, mmdSnapshot,
+            window:{mmdManager:{enablePhysics}}, loadedModel:{hasPhysics},
+            t:key=>key, showModelManagerToast:key=>messages.push(key)
+        });
+        return messages;
+    }
+    assert.deepEqual(warnings(true, true), []);
+    assert.deepEqual(warnings(false, false), []);
+    const failure = ['modelManager.loadLightingConfigFailed'];
+    assert.deepEqual(warnings(true, false), failure);
+    assert.deepEqual(warnings(true, true, null), failure);
+    assert.deepEqual(warnings(true, true, {}, null), failure);
+});
+
 test('MMD restores target physics before loading and verifies the engine before releasing the link', async () => {
     const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
     const {ctx, target} = vrmReloadFixture();
@@ -2721,7 +2741,10 @@ test('MMD restores target physics before loading and verifies the engine before 
     const manager = {
         enablePhysics:false,
         applySettings(s){this.enablePhysics=s.physics.enabled; this.ambient=s.lighting.ambientIntensity;},
-        loadModel() {this.currentModel = {physics:this.enablePhysics ? {} : null}; return this.currentModel;}
+        loadModel() {
+            this.currentModel = {physics:this.enablePhysics ? {} : null};
+            return {hasPhysics:!!this.currentModel.physics};
+        }
     };
     const storage = {getItem:()=>JSON.stringify({physics:{enabled:false}}),setItem(k,v){cached=JSON.parse(v);}};
     const controls = createModelManagerLightingMmdControls({

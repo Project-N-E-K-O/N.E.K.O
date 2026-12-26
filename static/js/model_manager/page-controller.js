@@ -5467,7 +5467,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
                 restoreMMDCanvasForLoadingSession(mmdCanvas, loadingSessionId);
                 if (restoring && !linkedTarget && (!settings || !mmdSnapshot ||
-                    (window.mmdManager.enablePhysics && !loadedModel.physics))) {
+                    (window.mmdManager.enablePhysics && !loadedModel.hasPhysics))) {
                     showModelManagerToast(t('modelManager.loadLightingConfigFailed', '加载打光配置失败'), 4000, 'warning');
                 }
                 return !restoring || !linkedTarget || Boolean(settings);
