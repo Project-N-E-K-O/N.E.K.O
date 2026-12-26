@@ -30,14 +30,11 @@ const unread = shallowRef<unknown>(null)
 /** Of one that left no copy there is nothing to miss. */
 const lost = computed(() => (props.row.tree ? unread.value : null))
 const WAITS = new Set(['held', 'unlanded', 'kept', 'pr_open'])
-/** One a dialog is open for or under way: at work on it, the host has it stand otherwise, or no more. It stays until that is over. */
-let held = ''
+/** Those the user is asked about, or has something under way with: at work on one, the host has it stand otherwise, or no more. It stays until that is over. */
+const held = new Set<string>()
 function onDelivering(tree: string, active: boolean) {
-  if (active) held = tree
-  else if (held === tree) {
-    held = ''
-    void read()
-  }
+  if (active) held.add(tree)
+  else if (held.delete(tree)) void read()
 }
 let asked = 0
 async function read() {
@@ -46,8 +43,8 @@ async function read() {
   const [found, request] = await Promise.allSettled([listWorktrees(props.row.project), getFamiliarPullRequest(props.row.id)])
   if (mine !== asked) return
   if (found.status === 'fulfilled') {
-    const kept = trees.value.filter((tree) => tree.id === held)
-    trees.value = [...kept, ...found.value.worktrees.filter((tree) => tree.session_id === props.row.id && tree.id !== held && WAITS.has(tree.state))]
+    const kept = trees.value.filter((tree) => held.has(tree.id))
+    trees.value = [...kept, ...found.value.worktrees.filter((tree) => tree.session_id === props.row.id && !held.has(tree.id) && WAITS.has(tree.state))]
   }
   unread.value = found.status === 'rejected' ? found.reason : null
   if (request.status === 'fulfilled') pullRequest.value = request.value.pull_request

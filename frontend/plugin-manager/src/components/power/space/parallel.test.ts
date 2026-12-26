@@ -686,7 +686,7 @@ describe('more familiars for a project', () => {
 })
 
 describe('what is merged instead of the pull request it was meant for, from the card of its familiar', () => {
-  it('stays there with its question while the board has it at work, and says what came of it', async () => {
+  it.each([['left open', false], ['put away meanwhile', true]])('stays there while the board has it at work, its question %s, and says what came of it', async (_, away) => {
     const waits = tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_asked: true, pr_target: { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' } })
     const member = card({ id: 's2', name: 'App/worker', state: 'held', tree: waits })
     api.listWorktrees.mockResolvedValue({ worktrees: [] })
@@ -696,6 +696,7 @@ describe('what is merged instead of the pull request it was meant for, from the 
     await mount(FamiliarsPane, { project: 'App', selectedId: 's2' })
     await click(byTest('tree-land-instead'))
     await click(byTest('tree-land-instead-confirm'))
+    if (away) await click(byTest('tree-land-instead-confirm')?.previousElementSibling)
     // The host is at it: the board has nothing for the user to decide on any more.
     api.getProjectBoard.mockResolvedValue(board([card(), { ...member, state: 'landing', tree: null }]))
     const read = api.getProjectBoard.mock.calls.length

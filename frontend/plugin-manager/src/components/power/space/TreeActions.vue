@@ -136,8 +136,11 @@ const error = ref('')
 const discarding = ref(false)
 /** Asked whether to merge what its familiar wanted a pull request of. */
 const instead = ref(false)
-/** One of the two ways to land it that have a dialog is open or under way: whoever lists this keeps it until that is over. */
-const inDialog = computed(() => delivering.value || instead.value || busy.value === 'deliver')
+/**
+ * Something is asked about it, or was asked of the host and is not answered yet, also where the dialog was put away
+ * meanwhile. How the host has it stand changes on the way: whoever lists this keeps it until that is over, or what came of it is lost.
+ */
+const inHand = computed(() => delivering.value || instead.value || discarding.value || busy.value !== '')
 const delivering = ref(false)
 const deliverMode = ref<'branch' | 'pr' | 'update_pr'>('branch')
 const deliverTitle = computed(() => ({
@@ -186,7 +189,7 @@ const treeToneClass = computed(() => [
 ])
 
 watch(() => props.tree.id, (nextId, prevId) => {
-  if (prevId && prevId !== nextId && inDialog.value) {
+  if (prevId && prevId !== nextId && inHand.value) {
     emit('delivering', prevId, false)
   }
   note.value = ''
@@ -196,7 +199,7 @@ watch(() => props.tree.id, (nextId, prevId) => {
   instead.value = false
   delivering.value = false
 })
-watch(inDialog, active => {
+watch(inHand, active => {
   emit('delivering', props.tree.id, active)
 })
 

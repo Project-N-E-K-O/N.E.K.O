@@ -844,7 +844,7 @@ async function saveCard() {
   }
 }
 
-// The one a dialog of its card is open for or under way: at work on it, the host has it stand otherwise meanwhile, and the
+// The one its card asks about or has something under way with: at work on it, the host has it stand otherwise meanwhile, and the
 // board shows another or none. It is shown as it was until that is over, with what comes of it.
 const treeHeld = ref<BoardTree | null>(null)
 const treeShown = computed(() => treeHeld.value ?? selected.value?.tree ?? null)
