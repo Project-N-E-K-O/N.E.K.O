@@ -312,6 +312,7 @@ const messages: PowerMessages = {
         worktrees: 'Git-копии (worktree) фамильяров',
         space: 'Пространство фамильяров',
         dsh: 'DeepSeek Harness',
+        agents: 'Сторонние программы, установленные здесь для вас',
         browser_profile: 'Папка профиля браузера фамильяров',
         browser_headless_profile: 'Папка профиля безголового браузера фамильяров',
         account_backups: 'Копии сеансов удалённых аккаунтов',

@@ -63,6 +63,23 @@ const messages: KindsMessages = {
     copy: 'Copiar comando', copied: 'Copiado',
     check: 'Veja se já chegou', checkHow: 'Assim que chegar, dá para continuar', look: 'Olhar de novo',
   },
+  fetch: {
+    size: 'Baixa {download} e ocupa {installed} depois de instalado. Só é usado aqui; o que você instalou não muda',
+    starting: 'Conectando ao download', progress: '{done} de {total}', unpacking: 'Baixado. Instalando', cancel: 'Cancelar', again: 'Tentar de novo',
+    unsupported: 'Ele não é feito para este computador. Veja as instruções oficiais',
+    failed: {
+      network: 'Não deu para conectar a nenhum dos dois sites de download. Tente de novo quando tiver internet',
+      mismatch: 'O que chegou não era o arquivo oficial e foi apagado. Tente de novo',
+      disk: 'Faltam {short} no disco. Libere espaço e tente de novo',
+      busy: 'Outro programa está usando um dos arquivos, provavelmente o antivírus. Tente de novo daqui a pouco',
+      other: 'Não deu para instalar. Tente de novo',
+    },
+    signin: 'Faça login no próprio programa. Se você já fez neste computador, não precisa', own: 'Ou atualize a sua cópia pelas instruções oficiais', here: 'Dá para instalar por aqui',
+    by: 'Quem instalou', ours: 'NekoPower', yours: 'Você',
+    update: 'Atualizar para {version}', remove: 'Desinstalar', removeTitle: 'Desinstalar {name}?',
+    removeAbout: 'O programa é apagado deste computador e pode ser instalado de novo quando quiser. As contas e as conversas ficam',
+    inUse: 'Um familiar está usando; agora não dá para desinstalar', removeBusy: 'O programa ainda está aberto e nada foi apagado. Feche a janela dele e tente de novo',
+  },
   page: {
     parts: { accounts: 'Contas', can: 'Como ele é', installed: 'Onde está' },
     add: 'Adicionar conta', ownOnly: 'Há um só login para o computador todo',
@@ -89,7 +106,7 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: 'O que é novo vai primeiro para', swap: 'Trocar', now: 'O que está em andamento não muda', meanwhile: 'Ainda não pode vir. O novo vai para o da casa',
-    outside: 'Você instala e eles usam o seu login', reads: 'Leem arquivos sem perguntar e perguntam antes de mudar algo',
+    outside: 'Eles usam o seu próprio login', reads: 'Leem arquivos sem perguntar e perguntam antes de mudar algo',
     comes: 'Vem com o NekoPower', version: 'Versão {version}', using: '{count} familiar usando | {count} familiares usando', fetched: 'É baixado quando for preciso', how: 'Instale pelas instruções oficiais e ele aparece aqui', away: '{count} que ainda não veio | {count} que ainda não vieram',
     limits: {
       none: 'Sem limite', hoursNone: 'Sem limite de tempo', messagesNone: 'sem limite de mensagens',

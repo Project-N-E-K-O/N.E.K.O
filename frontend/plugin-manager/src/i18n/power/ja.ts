@@ -312,6 +312,7 @@ const messages: PowerMessages = {
         worktrees: '使い魔の Git 作業コピー',
         space: '使い魔スペース',
         dsh: 'DeepSeek Harness',
+        agents: 'ここで入れた外部プログラム',
         browser_profile: '使い魔のブラウザープロファイル',
         browser_headless_profile: '使い魔のヘッドレスブラウザープロファイル',
         account_backups: '削除したアカウントが残したセッションのバックアップ',

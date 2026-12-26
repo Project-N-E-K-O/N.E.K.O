@@ -312,6 +312,7 @@ const messages: PowerMessages = {
         worktrees: 'Cópias git (worktrees) dos familiares',
         space: 'Espaço dos familiares',
         dsh: 'DeepSeek Harness',
+        agents: 'Programas externos instalados aqui para você',
         browser_profile: 'Perfil de navegador dos familiares',
         browser_headless_profile: 'Perfil do navegador sem interface dos familiares',
         account_backups: 'Cópias das sessões de contas removidas',

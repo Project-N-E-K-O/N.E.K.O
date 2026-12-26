@@ -312,6 +312,7 @@ const messages: PowerMessages = {
         worktrees: '使魔的 Git 工作副本',
         space: '使魔空間',
         dsh: 'DeepSeek Harness',
+        agents: '這裡替你裝的外部程式',
         browser_profile: '使魔的瀏覽器資料目錄',
         browser_headless_profile: '使魔的無頭瀏覽器資料目錄',
         account_backups: '刪掉的帳號留下的工作階段備份',

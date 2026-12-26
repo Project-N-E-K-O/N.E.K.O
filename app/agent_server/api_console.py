@@ -393,7 +393,7 @@ def build_console_router(
         """Remove a runtime; refused while it is downloaded, and where it says itself why it is not removed.
 
         The codes of dsh are those its page has words for; any other
-        runtime is refused with its name and what it said.
+        runtime is refused with its name, its own code where it has one, and what it said.
         """
         install = install_of(name)
         running = install["task"]
@@ -404,7 +404,8 @@ def build_console_router(
         except Exception as exc:  # noqa: BLE001 - a runtime's own error, imported nowhere here
             if isinstance(exc, LookupError) or not host.runtime_refused(name, exc):
                 raise
-            code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else "runtime_refused"
+            said = getattr(exc, "code", None)
+            code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else said if isinstance(said, str) else "runtime_refused"
             raise _refuse(409, code, runtime=name, message=str(exc)) from None
         install["error"] = install["why"] = None
 

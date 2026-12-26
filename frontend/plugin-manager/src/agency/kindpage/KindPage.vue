@@ -26,6 +26,7 @@
             </div>
           </dl>
           <DshRemove v-if="row.name === 'dsh' && row.installed" :row="row" @gone="look" />
+          <ManagedKind v-else-if="row.managed" :key="`${row.name} ${row.version}`" :row="row" :name="name" @changed="look" />
         </section>
       </section>
       <div class="kpage__low">
@@ -72,6 +73,7 @@ import { useWords } from '../words'
 import AccountDesk from './AccountDesk.vue'
 import AccountList from './AccountList.vue'
 import DshRemove from './DshRemove.vue'
+import ManagedKind from './ManagedKind.vue'
 import { WAITS_MS } from './waits'
 
 /**
@@ -202,6 +204,8 @@ const facts = computed(() => {
   const { version, sessions, installation, problem } = row.value!
   const help = installation?.install_help
   const all = [
+    // Told only where it could be either.
+    { id: 'by', name: t('kinds.fetch.by'), value: row.value!.installed && row.value!.installable ? t(row.value!.managed ? 'kinds.fetch.ours' : 'kinds.fetch.yours') : '' },
     { id: 'version', name: t('kinds.page.version'), value: version ?? problem?.have },
     { id: 'needs', name: t('kinds.page.needs'), value: problem?.need },
     { id: 'use', name: t('kinds.page.inUse'), value: sessions ? n('kinds.page.familiars', sessions) : '' },
