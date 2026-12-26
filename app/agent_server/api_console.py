@@ -2488,7 +2488,7 @@ def build_console_router(
         return _refuse(
             409, code if code in (
                 "at_work", "busy", "gone", "not_opened", "moved",
-                "pr_confirmation_required", "pr_update_confirmation_required", "pr_repair_unavailable",
+                "pr_confirmation_required", "pr_begun", "pr_update_confirmation_required", "pr_repair_unavailable",
                 "pr_update_closed", "pr_update_merged", "pr_review_feedback_unavailable",
             ) else "worktree_refused",
         )
@@ -2502,12 +2502,19 @@ def build_console_router(
 
     @router.post("/worktrees/{tree_id}/land")
     async def land_worktree(tree_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
-        """Land what a worktree holds: working files by default, or onto a branch / pull request when requested."""
+        """Land what a worktree holds: working files by default, or onto a branch / pull request when requested.
+
+        ``instead_of_pr`` (with working files): merged although its task agent asked for a pull request.
+        """
         landing: Any = None
+        instead_of_pr = False
         if payload:
             strategy = payload.get("strategy", "working_files")
             if strategy in (None, "", "working_files"):
                 landing = None
+                instead_of_pr = payload.get("instead_of_pr", False)
+                if not isinstance(instead_of_pr, bool):
+                    raise _refuse(400, "bad_landing")
             elif strategy == "branch":
                 from nekopower.host.worktrees import BranchCommit
 
@@ -2561,7 +2568,8 @@ def build_console_router(
                 raise _refuse(400, "bad_landing")
         host = await get_host()
         try:
-            landed = await (host.land_worktree(tree_id, landing=landing) if landing is not None else host.land_worktree(tree_id))
+            more = {"landing": landing} if landing is not None else {"instead_of_pr": True} if instead_of_pr else {}
+            landed = await host.land_worktree(tree_id, **more)
         except (LookupError, ValueError) as exc:
             raise tree_refused(exc) from None
         return {"success": True, **landed}

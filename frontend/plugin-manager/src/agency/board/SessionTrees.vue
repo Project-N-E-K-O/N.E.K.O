@@ -2,7 +2,7 @@
   <div v-if="trees.length || pullRequest || failed || lost" class="strees">
     <p v-if="lost" class="strees__lost" role="status" data-testid="trees-lost"><span>{{ describeConsoleError(lost, tt, te) }}</span><button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" :disabled="loading" @click="read"><span>{{ t('board.usage.again') }}</span></button></p>
     <FamiliarPullRequest v-if="pullRequest || failed" :pull-request="pullRequest" :loading="loading" :failed="failed" @refresh="read" />
-    <TreeActions v-for="tree in trees" :key="tree.id" :tree="tree" :title="tree.title" @changed="read" />
+    <TreeActions v-for="tree in trees" :key="tree.id" :tree="tree" :title="tree.title" @changed="read" @delivering="onDelivering" />
   </div>
 </template>
 
@@ -30,13 +30,22 @@ const unread = shallowRef<unknown>(null)
 /** Of one that left no copy there is nothing to miss. */
 const lost = computed(() => (props.row.tree ? unread.value : null))
 const WAITS = new Set(['held', 'unlanded', 'kept', 'pr_open'])
+/** Those the user is asked about, or has something under way with: at work on one, the host has it stand otherwise, or no more. It stays until that is over. */
+const held = new Set<string>()
+function onDelivering(tree: string, active: boolean) {
+  if (active) held.add(tree)
+  else if (held.delete(tree)) void read()
+}
 let asked = 0
 async function read() {
   const mine = ++asked
   loading.value = true
   const [found, request] = await Promise.allSettled([listWorktrees(props.row.project), getFamiliarPullRequest(props.row.id)])
   if (mine !== asked) return
-  if (found.status === 'fulfilled') trees.value = found.value.worktrees.filter((tree) => tree.session_id === props.row.id && WAITS.has(tree.state))
+  if (found.status === 'fulfilled') {
+    const kept = trees.value.filter((tree) => held.has(tree.id))
+    trees.value = [...kept, ...found.value.worktrees.filter((tree) => tree.session_id === props.row.id && !held.has(tree.id) && WAITS.has(tree.state))]
+  }
   unread.value = found.status === 'rejected' ? found.reason : null
   if (request.status === 'fulfilled') pullRequest.value = request.value.pull_request
   failed.value = request.status === 'rejected'

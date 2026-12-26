@@ -424,6 +424,8 @@ export interface BoardTree {
   project_dir: string
   commission_id: string | null
   pr_target?: { remote: string; base_branch: string; repository: string }
+  /** The familiar asked for that pull request, nobody else did, and there is none yet: it can be merged instead. */
+  pr_asked?: boolean
   pr_url?: string
   pr_auto_repair?: boolean
 }
@@ -442,7 +444,7 @@ export interface Worktree extends BoardTree {
 
 /** Optional delivery payload when landing a worktree to a branch or pull request. */
 export type LandWorktreePayload =
-  | { strategy?: 'working_files' }
+  | { strategy?: 'working_files'; instead_of_pr?: boolean }
   | { strategy: 'update_pr' }
   | { strategy: 'branch'; branch?: string; message?: string; remote?: string | null; base_branch?: string | null }
   | {

@@ -66,6 +66,10 @@ const aloud = computed(() => t('row.aloud', { name: props.row.name, kind: kindOf
 .line__name, .line__doing { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .line__name { color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 .line__doing { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+/* Told apart without being read: what wants the user, what is going on or new, and what rests. */
+.line:is([data-status="working"], [data-status="helpers"], [data-status="unread"]) .line__doing { color: var(--nk-ink-ice); }
+.line:is([data-status="waiting"], [data-status="failed"]) .line__doing { color: var(--nk-warn); font-weight: 600; }
+.line[data-status="failed"] .line__doing { color: var(--nk-danger); }
 .line__end { align-self: start; padding-top: 12px; color: var(--nk-ink-2); font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; white-space: nowrap; }
 .line__dot { display: block; width: 8px; height: 8px; margin-top: 4px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent); }
 .line--strip { display: grid; grid-template-columns: 40px; justify-content: center; width: 52px; height: 52px; padding: 0; }

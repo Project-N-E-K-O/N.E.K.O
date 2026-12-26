@@ -8,7 +8,7 @@
             <div v-for="item in items" :key="String(item.key)" :ref="measure" :data-index="item.index">
               <TurnBlock
                 :hold="turns[item.index]!" :row="row" :latest="turns[item.index] === latest" :fresh="isFresh(turns[item.index]!.id)" :queued="isWaiting(turns[item.index]!)" :taking="taking" :since="since"
-                @again="journal.ensure(turns[item.index]!.id)" @back="emit('waiting', $event)"
+                @again="journal.ensure(turns[item.index]!.id)" @back="emit('waiting', $event)" @again-said="emit('again-said', $event)"
               />
             </div>
           </div>
@@ -75,7 +75,7 @@ import { motionSuppressed } from '@/motion/runtime'
  */
 const props = defineProps<{ journal: Journal; row: SessionRow; taking?: boolean }>()
 /** What could not be sent is wanted back in the input; or what waits for its turn. */
-const emit = defineEmits<{ back: [id: number]; waiting: [entry: BriefEntry] }>()
+const emit = defineEmits<{ back: [id: number]; waiting: [entry: BriefEntry]; 'again-said': [texts: string[]] }>()
 const { t } = useWords()
 const store = useAgencyStore()
 const chosen = provideChosen()

@@ -1,6 +1,7 @@
 /**
  * The programs of other makers: a familiar may be of their kind, and the user may have sessions of their own in them. In the order
- * their tags take their colors: the same color whichever of them are on this computer. The two letters are ours; the names are their makers'.
+ * their tags take their colors: the same color whichever of them are on this computer. The names are their makers', and so are the marks
+ * (`marks.ts`); the two letters, for where there is no mark, are ours.
  */
 import { registerKinds } from '../kinds'
 
