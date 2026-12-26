@@ -1595,12 +1595,16 @@ def require_launch_token(request: Request) -> None:
     computer that asks for the token first is not kept out by this.
 
     Where this process was given no token (the servers started one by one from the source, without a common
-    ``NEKO_INSTANCE_ID``), nothing is asked for: the main server made up another one of its own, and the
-    switches of the pages would not work. The launcher, the desktop app and Docker always give one.
+    ``NEKO_INSTANCE_ID``), none is asked for: the main server made up another one of its own, and the
+    switches of the pages would not work. A browser is refused then: the pages ask the main server, which
+    hands on nothing a browser marks its requests with, so it could only be some web page asking directly.
+    The launcher, the desktop app and Docker always give a token.
     """
     from config import AUTOSTART_CSRF_TOKEN_IS_SHARED
 
-    if AUTOSTART_CSRF_TOKEN_IS_SHARED and not brings_token(request, _console_token()):
+    if not AUTOSTART_CSRF_TOKEN_IS_SHARED:
+        _refuse_browser_internal_request(request)
+    elif not brings_token(request, _console_token()):
         raise HTTPException(403, {"code": "forbidden"})
 
 

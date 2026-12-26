@@ -39,7 +39,7 @@ Agent Server は内部ループバックサービスです。NekoPower ホスト
 
 `/api/agent/tasks/{task_id}/complete` と `/notify_config_changed` はプロセス内部用です。`/admin/control` と `/nekopower/*` ルートを信頼できないネットワークに公開しないでください。
 
-ソースから各サーバーを個別に起動した場合など、Agent Server の起動時に `NEKO_INSTANCE_ID` も `NEKO_AUTOSTART_CSRF_TOKEN` も設定されていないと、上記の `X-CSRF-Token` 必須のルートはこれを確認しません。launcher、デスクトップ版、Docker では必ず設定されます。
+ソースから各サーバーを個別に起動した場合など、Agent Server の起動時に `NEKO_INSTANCE_ID` も `NEKO_AUTOSTART_CSRF_TOKEN` も設定されていないと、上記の `X-CSRF-Token` 必須のルートはこれを確認しません。その場合、ブラウザーから直接届いたリクエストは拒否します。launcher、デスクトップ版、Docker では必ず設定されます。
 
 ## NekoPower ルート
 

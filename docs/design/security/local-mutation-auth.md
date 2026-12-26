@@ -18,7 +18,7 @@
 
 喵能力控制台的全部改动（`plugin/server/routes/console_proxy.py`，`/console/*` 的 POST/PUT/PATCH/DELETE）自 2026-12-26 起也在这一档：删除、放行权限这类事要由用户在页面上决定，本机请求不带 token 不再放行；`/console/*` 的读取不变。它只挡住“不带 token 直接发”的本机请求：能在本机发请求的程序仍可以先从引导路由取到 token，能执行命令的程序也可以直接改动磁盘上的文件，这一档不是针对本机进程的隔离。
 
-同一天起，控制台以外的三处也要求 token，规则和限制相同：移除插件项目（`DELETE /plugin-projects/{id}`，`token_router`）；主服务撤回一项设置改动和重试清理它留下的备份（`main_routers/self_settings_router.py`，在原有本机、同源和 JSON 检查之后再查 token）；agent 进程的喵能力开关（`POST /agent/command`、`POST /agent/flags`，以及 `POST /admin/control` 里改总开关的动作；其中叫停全部任务的 `end_all` 不要 token，令牌对不上时也停得下来；`app/agent_server/api_runtime.py` 的 `require_launch_token`），由主服务转发时带上。例外：agent 进程启动时 `NEKO_INSTANCE_ID` 和 `NEKO_AUTOSTART_CSRF_TOKEN` 都没设（从源码逐个启动几个服务），它的 token 是自己随机生成的，主服务不可能带对，这几个开关就不查 token（`AUTOSTART_CSRF_TOKEN_IS_SHARED`），这种启动方式下没有这层保护；launcher、桌面版和 Docker 总会设好。控制台没有这个例外。
+同一天起，控制台以外的三处也要求 token，规则和限制相同：移除插件项目（`DELETE /plugin-projects/{id}`，`token_router`）；主服务撤回一项设置改动和重试清理它留下的备份（`main_routers/self_settings_router.py`，在原有本机、同源和 JSON 检查之后再查 token）；agent 进程的喵能力开关（`POST /agent/command`、`POST /agent/flags`，以及 `POST /admin/control` 里改总开关的动作；其中叫停全部任务的 `end_all` 不要 token，令牌对不上时也停得下来；`app/agent_server/api_runtime.py` 的 `require_launch_token`），由主服务转发时带上。例外：agent 进程启动时 `NEKO_INSTANCE_ID` 和 `NEKO_AUTOSTART_CSRF_TOKEN` 都没设（从源码逐个启动几个服务），它的 token 是自己随机生成的，主服务不可能带对，这几个开关就不查 token（`AUTOSTART_CSRF_TOKEN_IS_SHARED`），只拒绝带 `Origin`、`Referer` 或 `Sec-Fetch-Site` 的请求（网页直接发来的；主服务转发时不带这些），这种启动方式下拦不住本机程序；launcher、桌面版和 Docker 总会设好。控制台没有这个例外。
 
 ## 插件页面兼容（市场插件优先）
 

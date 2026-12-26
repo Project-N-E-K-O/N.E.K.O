@@ -3261,6 +3261,17 @@ async def test_servers_started_one_by_one_without_a_common_token_can_still_be_sw
         assert (await client.post("/admin/control", json={"action": "unknown"}, headers=of_main)).status_code == 400
         refused = await client.post("/console/permissions", json={"category": "browser", "mode": "deny"}, headers=of_main)
         assert refused.status_code == 403
+        # A web page that asks this process directly is not the main server.
+        before = wiring.shared.Modules.analyzer_enabled
+        other = "disable_analyzer" if before else "enable_analyzer"
+        for mark in ({"Origin": "https://example.com"}, {"Referer": "https://example.com/"}, {"Sec-Fetch-Site": "cross-site"}):
+            for path, body in (
+                ("/agent/command", {"command": "set_agent_enabled", "enabled": not before}),
+                ("/agent/flags", {"computer_use_enabled": True}),
+                ("/admin/control", {"action": other}),
+            ):
+                assert (await client.post(path, json=body, headers={**of_main, **mark})).status_code == 403
+        assert wiring.shared.Modules.analyzer_enabled is before
 
 
 async def test_the_console_reads_the_switches_without_using_up_the_notification_for_the_main_page(wiring, monkeypatch):
