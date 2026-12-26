@@ -85,6 +85,10 @@ test('one that is pinned goes to the top and stays there, and back', async ({ pa
   await page.getByTestId('session-more').click()
   await page.getByRole('menuitem', { name: '取消置顶' }).click()
   await expect(head).toHaveCount(0)
+  // A member its leader has made is under that one as well, and lasts.
+  rowOf('s-dagong').lasts = true
+  await page.reload()
+  await expect(page.locator('[data-pin="s-dagong"]')).toHaveCount(1)
   // The pin takes the place of the time. Where there is none, among those put away, the time stays.
   const time = line.locator('.line__end')
   await line.hover()

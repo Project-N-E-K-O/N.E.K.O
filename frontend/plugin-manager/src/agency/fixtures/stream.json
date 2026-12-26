@@ -161,6 +161,7 @@
           "project": "搬家清单",
           "parent_id": null,
           "forked_from": null,
+          "lasts": true,
           "lanlan_name": "YUI",
           "state": "idle",
           "subagents_running": 0,

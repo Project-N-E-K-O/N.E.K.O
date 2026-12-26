@@ -294,7 +294,11 @@ async def test_one_another_started_and_a_copy_are_found_for_as_long_as_they_are_
 
     assert await found() == {painter.session_id, copy.id}
     # They are there for a while only: neither can be kept at the top, but the one they belong to.
-    assert [await host.pin_session(each, True) for each in (painter.session_id, copy.id, session.id)] == [False, False, True]
+    # A member the leader has made lasts, though it has that one to thank for it as well.
+    member = await host.ledger.create_session(lanlan_name="Lan", name="house/member", kind="line", project="house", parent_id=session.id)
+    each = [painter.session_id, copy.id, session.id, member.id]
+    rows = {row["id"]: row["lasts"] for row in (await listing.listing(host, archived=False))["sessions"]}
+    assert [rows[one] for one in each] == [await host.pin_session(one, True) for one in each] == [False, False, True, True]
     # Its part is over, and some time went by: it is in no list any more, and is not led to.
     await _done(host, painter.id)
     moved = await host.ledger.transition(lead.id, "done", reason="test", result_summary="done")

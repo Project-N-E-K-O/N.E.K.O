@@ -53,6 +53,8 @@ export interface SessionRow {
   project: string | null
   parent_id: string | null
   forked_from: string | null
+  /** A familiar of its own. Those another sent out, and copies, are in the list for a while only. */
+  lasts: boolean
   lanlan_name: string | null
   state: SessionState
   /** How many it started that are still at work. */

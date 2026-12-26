@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import fixture from '../fixtures/sessions.json'
 import type { SessionRow } from '../journal/types'
 import { kindOf, registerKinds, tagClass } from '../kinds'
-import { groupSessions, mayPin, SHOWN_PRESSING } from './groups'
+import { groupSessions, SHOWN_PRESSING } from './groups'
 import { accountStop, poseOf, statusOf } from './status'
 
 const rows = fixture.sessions as unknown as SessionRow[]
@@ -63,9 +63,6 @@ describe('the groups', () => {
     expect(groupSessions(many, { current: 'r19' })[0]!.rows).toHaveLength(SHOWN_PRESSING + 1)
     const quiet = Array.from({ length: 9 }, (_, at) => row(`r${at}`, { last_active_at: 100 - at }))
     expect(groupSessions(quiet, { current: 'r8' })[0]!.rows.map((each) => each.id)).toEqual(['r0', 'r1', 'r2', 'r3', 'r8'])
-  })
-  it('offers to pin those that last, and none that is in the list for a while only', () => {
-    expect([{}, { parent_id: 'a' }, { forked_from: 'a' }].map((more) => mayPin(row('b', more)))).toEqual([true, false, false])
   })
   it('keeps those that were pinned at the top in the order they were, with whom they sent out, wherever they belong', () => {
     const [first, second] = [row('a', { pinned_at: 20, project: '搬家清单' }), row('b', { pinned_at: 10, last_active_at: 50 })]

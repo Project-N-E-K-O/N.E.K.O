@@ -202,7 +202,7 @@ export const useOutsideStore = defineStore('agency-outside', () => {
 export function sessionOf(row: OutsideRow, untitled: string): SessionRow {
   return {
     id: row.id, rev: 0, name: row.title || untitled, runtime: row.runtime, preset: '', avatar: '', label: '', title: '', leader: false,
-    project: row.project || null, parent_id: null, forked_from: null, lanlan_name: null, state: 'idle', subagents_running: 0, unread: false,
+    project: row.project || null, parent_id: null, forked_from: null, lasts: false, lanlan_name: null, state: 'idle', subagents_running: 0, unread: false,
     last_failed: false, unlanded: false, archived: false, last_active_at: row.updated_at ?? 0, doing: '', commission: null, ask: null, asks_behind: 0,
     workdir: row.workdir || null, tree: null, model: null, cursor: 0, read_cursor: 0,
   }

@@ -54,7 +54,7 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
         some = session_ids[start : start + 200]
         holes = ", ".join("?" for _ in some)
         for row in conn.execute(
-            "SELECT s.id, s.kind, s.project, s.parent_id, s.forked_from, s.read_cursor, s.account, "
+            "SELECT s.id, s.kind, s.project, s.parent_id, s.forked_from, s.read_cursor, s.account, s.agent_id IS NOT NULL AS lasts, "
             # (One the user put away is at the top of nothing until it is recalled.)
             "(SELECT s.pinned_at WHERE NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = s.agent_id AND a.dismissed_at IS NOT NULL)) AS pinned_at, "
             "COALESCE(NULLIF(s.runtime, ''), NULLIF(s.wanted_runtime, '')) AS runtime, "
@@ -75,6 +75,7 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
                 "project": row["project"],
                 "runtime": row["runtime"],
                 "account": row["account"],
+                "lasts": bool(row["lasts"]),
                 "pinned_at": row["pinned_at"],
                 "parent_id": row["parent_id"],
                 "forked_from": row["forked_from"],
@@ -146,7 +147,9 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "last_failed": bool(standing.get("last_failed")),
         "unlanded": state in _UNLANDED,
         "tree": marks.get("tree"),
-        # Since when the user wants it at the top of the list; None for one they do not.
+        # A task agent of its own, and not one another started for a part of its work, or a copy: these are in the list for a while only.
+        "lasts": bool(marks.get("lasts")),
+        # Since when the user wants it at the top of the list; None for one they do not. (Only one that lasts can be there.)
         "pinned_at": marks.get("pinned_at"),
         "archived": archived,
         "last_active_at": card.get("last_active_at") or 0,
