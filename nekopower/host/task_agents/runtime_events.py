@@ -169,15 +169,16 @@ class RuntimeEventsMixin:
             logger.warning("a row of the journal (%s) could not be written", kind, exc_info=True)
             return None
 
-    async def _flush_what_is_left(self, session: _Session, *, at_the_end: bool = False) -> None:
+    async def _flush_what_is_left(self, session: _Session, *, at_the_end: bool = False) -> bool:
         """Write what an earlier write left in the buffers, where that can be done now: before a row it is not to come after.
 
         ``at_the_end`` of a run, of which nothing more comes for it to go
         with: tried a few times, as all that is written then. No longer than
         that: how the commission ended does not wait for its journal.
+        Returns whether nothing is left there.
         """
         if not (session.text or session.updates):
-            return
+            return True
         try:
             if at_the_end:
                 await self._looked(lambda: self._flush(session), what="to put down what a run said last")
@@ -187,11 +188,13 @@ class RuntimeEventsMixin:
             raise
         except Exception:  # noqa: BLE001 - it stays there, for the next write
             logger.warning("what the session of commission %s put out cannot be written yet", session.commission_id, exc_info=True)
+            return False
+        return True
 
     async def _begin_turn(self, session: _Session) -> None:
         """Begin a turn of the journal, where none is under way."""
-        if session.turn_id is None:
-            await self._flush_what_is_left(session)
+        # (Not ahead of what the one before it said last, which would be shown as of this one: begun with the next event then.)
+        if session.turn_id is None and await self._flush_what_is_left(session):
             begun = await self._journal_row(session, "turn_start", {})
             if begun is not None:
                 session.turn_id = f"{session.commission_id}/{begun}"
@@ -1629,7 +1632,13 @@ class RuntimeEventsMixin:
             if commission is not None and commission.status == "working":
                 # (What it reported before that, as far as it is on record.)
                 self._reported.pop(commission_id, None)
-                await self._fail(commission_id, "what came of it could not be put on record", said="run")
+                failed = await self._fail(
+                    commission_id, "what came of it could not be put on record", said="run",
+                    unless=lambda: self._more_to_say(session), hold=True,
+                )
+                if not failed and self._more_to_say(session):
+                    # Something was said to it meanwhile, which begins another run: that one's end decides.
+                    return False
             elif commission is not None and commission.status not in ENDED_STATUSES:
                 return False
             await self._end_what_it_started(commission_id)
@@ -2245,9 +2254,9 @@ class RuntimeEventsMixin:
     async def _fail(
         self, commission_id: str, reason: str, *, said: str, detail: str = "", free: bool = False,
         start_noted: bool | None = None, stops_seen: int | None = None, stuck_on: RuntimeUnavailable | None = None,
-        at_work: bool = False,
-    ) -> None:
-        """End a commission as failed for a reason of the host's own.
+        at_work: bool = False, unless: Callable[[], bool] | None = None, hold: bool = False,
+    ) -> bool:
+        """End a commission as failed for a reason of the host's own. Returns whether that was written (``unless``, ``hold``: as for ``_end``).
 
         As stuck, not failed, with ``stuck_on``: the runtime it was asked to
         run in by name cannot take it, or the account it works with there
@@ -2364,7 +2373,7 @@ class RuntimeEventsMixin:
                     **await self._said_of_account(stuck_on), **({"at_work": True} if at_work else {}),
                 },
             )
-        await self._end(
+        return await self._end(
             commission_id,
             "failed" if stuck_on is None else "blocked",
             reason=reason,
@@ -2373,6 +2382,8 @@ class RuntimeEventsMixin:
             ui_notice=ui_notice,
             quiet=said in _QUIET_FAILURES,
             result_summary=self._summary(told),
+            unless=unless,
+            hold=hold,
         )
 
     def _start_failed(self, session_id: str, stops_seen: int | None = None) -> bool:

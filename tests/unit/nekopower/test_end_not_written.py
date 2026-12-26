@@ -89,6 +89,31 @@ async def test_what_can_never_be_written_is_not_left_at_work(world: World) -> No
     assert len(await told(world)) == 1
 
 
+async def test_what_the_user_says_as_it_is_given_up_on_is_told_all_the_same(world: World) -> None:
+    """They were told that it is passed on: the commission is not put down as failed over that."""
+    agents, saying = world.host.task_agents, []
+    writes, fails = agents._reporter.transition, agents._fail
+
+    async def writing(commission_id: str, status: str, **values: Any) -> Any:
+        if status == "done" and not saying:
+            raise OSError("the disk is full")
+        return await writes(commission_id, status, **values)
+
+    async def failing(commission_id: str, *args: Any, **values: Any) -> Any:
+        if not saying:
+            saying.append(await world.host.tell(commission_id, A))
+        return await fails(commission_id, *args, **values)
+
+    world.monkeypatch.setattr(agents._reporter, "transition", writing)
+    world.monkeypatch.setattr(agents, "_fail", failing)
+    world.script(Turn("works", says=FIXED))
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "done", "failed")
+    await world.released()
+    assert (saying, told_in(world.heard(), A), len(await told(world))) == ([True], [A], 1)
+    assert (await world.host.ledger.get(commission_id)).status == "done"
+
+
 async def test_a_ledger_that_takes_nothing_for_long_is_waited_for(world: World) -> None:
     """Longer than it takes to give up on an end that alone cannot be written: that it failed is not to be written either."""
     from nekopower.host.task_agents import _END_LOOKS
