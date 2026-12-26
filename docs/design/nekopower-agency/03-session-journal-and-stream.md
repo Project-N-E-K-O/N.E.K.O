@@ -89,7 +89,7 @@
 | 思考 | `thinking` | 开头一段、有没有全文 |
 | 工具调用 | `tool_start` 加同调用号的 `tool_update`、`tool_end` | 调用号、工具名、归类、状态、参数预览、结果预览、有没有全文、起止时间、改了哪些文件、是不是派了子使魔（连到子会话） |
 | 计划 | `plan`，或最近一次 `todo_write` 的参数 | 整表 |
-| 提问 | `asked` 加之后的 `answered`、`tool_answered`、`question_withdrawn` | 问的是哪一种、摘要、现在答了没有 |
+| 提问 | `asked` 加之后的 `answered`、`tool_answered`、`question_withdrawn` | 问的是哪一种、摘要、现在答了没有、从什么时候起不再等回答（`ended_at`，页面算一步跑了多久时扣掉等的时间） |
 | 汇报 | `report` | 进展、等回话、办好、卡住、没办成；交付物。委托每次结束交了哪些，记在那次结束的 `status` 行里（`_made`，和存档一样记全，只有宿主自己读，页面拿不到路径），画在那一次最后一条办好、卡住或没办成的汇报下面：存档只留最后交的那批。最后一批里没有、或文件已经读不到的，就按编号去以前几次里找，从近到远取第一个读得到的。委托的交付物列表只列最后一批，其中每一样「在不在」也按这条看；以前几次的不进列表，凭日志里的编号照样取得到 |
 | 压缩 | `compacted` | 压缩前多大 |
 | 提示 | `runtime_fallback`、`model_fallback`、`capability_denied`、`queued`、`lesson` 等 | 给人看的一句话 |

@@ -373,6 +373,23 @@ def test_a_question_is_answered_or_withdrawn_in_its_entry():
     assert ask["state"] == "withdrawn" and ask["rev"] > ask["cursor"]
 
 
+def test_a_question_says_since_when_nobody_waits_for_its_answer():
+    """By the first row that says so: what it was answered may be put on record later, or never."""
+    def asked(name: str) -> tuple[str, dict[str, Any]]:
+        return ("asked", {"question_id": name, "kind": "report", "summary": "Which file?"})
+
+    waits, goes_on = ("status", {"from": "working", "to": "waiting_user"}), ("status", {"from": "waiting_user", "to": "working"})
+    rows = _rows(
+        ("turn_start", {}), asked("q1"), waits, goes_on, ("answered", {"text": "the second"}),
+        asked("q2"), ("tool_answered", {"text": "blue"}), asked("q3"), asked("q4"), ("question_withdrawn", {"question": "x"}), asked("q5"),
+    )
+    asks = _by_type(normalize(_facts(status="waiting_user"), rows), "ask")
+    assert [ask["ended_at"] for ask in asks] == [rows[at].ts for at in (3, 6, 8, 9)] + [None]
+    # Put on record once its commission had gone on already: nobody is known to have waited for it.
+    late = _by_type(normalize(_facts(), [*rows[:5], *_rows(asked("q2"), start=200)]), "ask")[1]
+    assert (late["state"], late["ended_at"]) == ("withdrawn", late["at"])
+
+
 def test_a_commission_that_never_got_to_work_has_a_turn_stuck_with_its_code():
     rows = _rows(
         ("created", {"source": "console"}),
