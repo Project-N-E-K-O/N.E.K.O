@@ -56,6 +56,8 @@ describe('the model the user set up with us, as one of the ways a kind can work'
     show(AccountPick, { accounts: [own, host(code)], modelValue: 'own' })
     expect((line('host') as HTMLButtonElement).disabled).toBe(true)
     expect(line('host').textContent).toContain(words)
+    // It may be cut short on its line: all of it is there to be read.
+    expect(line('host').querySelector<HTMLElement>('.accounts__out')!.title).toContain(words)
   })
   it('is picked like any other where it can be used', async () => {
     const onPick = vi.fn()

@@ -9,7 +9,7 @@
       <span class="accounts__name" :title="accountName(each, words)">{{ accountName(each, words) }}</span>
       <small v-if="each.model && usable(each)" class="accounts__model" :title="each.model">{{ each.model }}</small>
       <span class="accounts__using">{{ usingWords(each, words) }}</span>
-      <span v-if="!usable(each)" class="accounts__out">{{ outWords(each) }}</span>
+      <span v-if="!usable(each)" class="accounts__out" :title="outWords(each)">{{ outWords(each) }}</span>
       <span v-else-if="mainMeter(each)" class="accounts__left"><LeftBar :left="leftIn(mainMeter(each)!)" :low="isNearly(mainMeter(each)!)" /><b class="nk-num">{{ leftIn(mainMeter(each)!) }}%</b></span>
     </button>
   </div>
@@ -52,7 +52,8 @@ function outWords(each: KindAccount) {
 .accounts__using { flex: none; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .accounts__left { --left-w: 52px; display: inline-flex; flex: none; align-items: center; gap: 6px; margin-inline-start: auto; color: var(--nk-ink); font: var(--nk-type-value); }
 .accounts__left b { min-width: 34px; font-weight: 500; text-align: end; }
-.accounts__out { flex: none; margin-inline-start: auto; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
+/* Why is what gives way, down to a few words: which one it is has to be read first. All of it is in its title. */
+.accounts__out { flex: 0 99999 auto; min-width: 5em; overflow: hidden; text-overflow: ellipsis; margin-inline-start: auto; text-align: end; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
 .accounts__row:disabled { cursor: default; }
 .accounts__row:disabled .accounts__pick { opacity: .45; }
 .accounts__row:disabled .accounts__name { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; color: var(--nk-ink-3); }
