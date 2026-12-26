@@ -36,7 +36,6 @@ import pytest
 from app.agent_server.api_console import build_console_router
 from config import nekopower_settings
 from nekopower.acp.errors import AcpUnavailable
-from nekopower.host.journal import search
 from nekopower.host.journal.reader import _later
 from nekopower.host.journal.stream import Note
 from nekopower.host.outside import _Ours
