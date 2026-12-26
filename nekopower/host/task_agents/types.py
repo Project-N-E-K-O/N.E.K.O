@@ -391,6 +391,8 @@ class _Session:
     text_size: int = 0
     updates: dict[str, list[str]] = field(default_factory=dict)
     update_names: dict[str, str] = field(default_factory=dict)
+    # Whether an earlier write of what waits there failed: it is tried once more, and then let go (``_flush``).
+    flush_failed: bool = False
     # What the journal of the session is told as the run goes (``nekopower.host.journal``):
     # the turn under way (the id of its entry, from its ``turn_start`` row), the reply being
     # said (the id of its entry, from its ``reply_start`` row, and how long it is so far), the

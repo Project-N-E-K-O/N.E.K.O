@@ -21,6 +21,7 @@ is the one write that says how the commission stands.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +188,35 @@ async def test_a_run_that_failed_lets_its_place_go(world: World) -> None:
     await world.failed(commission_id)
     assert (len(tried), len(await told(world))) == (AT_ONCE + 2, 1)
     await world.goes_on(commission_id)
+
+
+@pytest.mark.parametrize("how", ["fails", "is_stuck"])
+async def test_what_the_user_says_as_a_worse_end_is_tried_again_is_told_all_the_same(world: World, how: str) -> None:
+    """They were told that it is passed on, and are not made to say it again: that it failed, or is stuck, is not written over it."""
+    agents, saying = world.host.task_agents, []
+    writes = agents._reporter.transition
+
+    async def writing(commission_id: str, status: str, **values: Any) -> Any:
+        if status in ("failed", "blocked") and not saying:
+            saying.append(await world.host.tell(commission_id, A))
+            # (What made it fail is over by then.)
+            world.script()
+            raise OSError("the disk is full")
+        return await writes(commission_id, status, **values)
+
+    async def waits_no_longer(*_args: Any) -> None:
+        # (Said as that is being written, it would wait for how it comes out: here that is what fails.)
+        return None
+
+    world.monkeypatch.setattr(agents._reporter, "transition", writing)
+    world.monkeypatch.setattr(agents, "_landing_end_written", waits_no_longer)
+    world.monkeypatch.setattr(agents, "_nothing_more_said", lambda _of: contextlib.nullcontext())
+    world.script(Turn(how, says=STUCK))
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "done", "failed", "blocked")
+    await world.released()
+    assert (await world.host.ledger.get(commission_id)).status == "done"
+    assert (saying, told_in(world.heard(), A)) == ([True], [A])
 
 
 async def test_a_session_that_went_meanwhile_leaves_its_commission_to_be_ended(world: World) -> None:

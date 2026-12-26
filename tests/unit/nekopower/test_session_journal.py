@@ -1734,7 +1734,7 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     seq = await host.ledger.append_event(cid, "tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}})
     session = SimpleNamespace(
         commission_id=cid, session_id=sid, text=[], text_size=0, updates={}, update_names={}, reply_id=None,
-        output_sizes={}, output_pending={}, call_seqs={"a": seq},
+        output_sizes={}, output_pending={}, call_seqs={"a": seq}, flush_failed=False,
     )
     append_events, may_keep = host.ledger.append_events, manager._may_keep
     at = {"piece": 0}
@@ -1782,7 +1782,7 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
         assert await as_it_stands() == (said, None)
 
 
-@pytest.mark.parametrize("busy", ["as-it-says-much", "as-a-call-begins", "as-its-run-ends", "for-a-while-then", "from-then-on"])
+@pytest.mark.parametrize("busy", ["as-it-says-much", "as-a-call-begins", "as-its-run-ends", "for-a-while-then"])
 async def test_what_it_said_is_in_the_journal_though_the_ledger_was_busy_as_it_was_to_be_written(hosts, tmp_path, monkeypatch, busy):
     """It goes with the next write, whole and once, in the reply it is of; and ahead of how the commission ended."""
     much = ["one " * 600, "two " * 600, "three " * 600]
@@ -1792,7 +1792,7 @@ async def test_what_it_said_is_in_the_journal_though_the_ledger_was_busy_as_it_w
     ]))
     writes, asked = host.ledger.append_events, []
     # Which write of what it said fails: that of a piece alone, of the rest before a call, of its last words.
-    fails = {"as-it-says-much": {1}, "as-a-call-begins": {2}, "as-its-run-ends": {3}, "for-a-while-then": {3, 4, 5}, "from-then-on": {1, 2}}[busy]
+    fails = {"as-it-says-much": {1}, "as-a-call-begins": {2}, "as-its-run-ends": {3}, "for-a-while-then": {3, 4, 5}}[busy]
 
     async def writing(commission_id: str, rows: Any) -> None:
         if any(kind == "text" for kind, _row in rows):
@@ -1809,6 +1809,42 @@ async def test_what_it_said_is_in_the_journal_though_the_ledger_was_busy_as_it_w
     assert "".join(said) == "".join([*much, "That is all."])
     rows = [(event.type, event.payload.get("to")) for event in await host.ledger.events(done.id)]
     assert max(at for at, (kind, _to) in enumerate(rows) if kind == "text") < rows.index(("status", "done"))
+
+
+@pytest.mark.parametrize("where", ["a-call", "the-next-turn"])
+async def test_what_could_not_be_written_twice_is_let_go_and_nothing_after_it(hosts, tmp_path, monkeypatch, where):
+    """It neither keeps what comes next off the record, nor is shown after that, or as said in another turn."""
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    cid = (await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", session_id=sid))[0].id
+    from nekopower.host.task_agents import _Session
+
+    manager, session, writes = host.task_agents, _Session(cid, session_id=sid), host.ledger.append_events
+    manager._sessions[cid], manager._held_by[sid] = session, cid
+
+    async def no_text(commission_id: str, rows: Any) -> None:
+        if any(kind == "text" for kind, _row in rows):
+            raise OSError("the ledger is busy")
+        await writes(commission_id, rows)
+
+    say_, sees = {"type": "text", "session_id": sid}, {"type": "tool_start", "session_id": sid, "tool_name": "glob", "args": {}}
+    try:
+        await manager._handle({**say_, "delta": "lost"})
+        monkeypatch.setattr(host.ledger, "append_events", no_text)
+        with pytest.raises(OSError):
+            await manager._handle({**sees, "tool_call_id": "c1"})
+        if where == "a-call":
+            await manager._handle({**sees, "tool_call_id": "c2"})
+        else:
+            session.turn_id = None
+        await manager._handle({**say_, "delta": "there"})
+        monkeypatch.setattr(host.ledger, "append_events", writes)
+        await manager._flush(session)
+    finally:
+        del manager._sessions[cid], manager._held_by[sid]
+    rows = [(event.type, event.payload.get("text") or event.payload.get("tool_call_id")) for event in await host.ledger.events(cid)]
+    kinds = [row for row in rows if row[0] in ("text", "tool_start")]
+    assert kinds == ([("tool_start", "c2")] if where == "a-call" else []) + [("text", "there")]
 
 
 async def test_what_can_never_be_written_does_not_keep_what_comes_after_it_out_of_the_journal(hosts, tmp_path):
