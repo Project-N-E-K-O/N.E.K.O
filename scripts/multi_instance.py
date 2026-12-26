@@ -102,6 +102,7 @@ PROCESS_FIELDS = (("owner_pid", "owner_token"), ("pid", "pid_token"), ("shell_pi
 GRACEFUL_SHUTDOWN_TIMEOUT = 50.0
 OWNER_MAX_RELAUNCHES = 5
 OWNER_RELAUNCH_READY_TIMEOUT = 120.0
+OWNER_REGISTER_WAIT_S = 3.0
 LAUNCHER_REGISTRATION_WAIT_S = 5.0
 REBUILD_JOURNAL_PREFIX = ".rebuild-"
 REMOVE_JOURNAL_PREFIX = ".remove-"
@@ -2846,7 +2847,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
         # be the process that runs _owner).  Fall back to the Popen pid only
         # if the owner has not managed to register itself.
         registered = False
-        register_deadline = time.monotonic() + 3.0
+        register_deadline = time.monotonic() + OWNER_REGISTER_WAIT_S
         while time.monotonic() < register_deadline:
             current = load_manifest(root)["profiles"].get(name) or {}
             if current.get("owner_pid") and _alive(current.get("owner_pid"), current.get("owner_token")):
@@ -2898,6 +2899,14 @@ def cmd_launch(args: argparse.Namespace) -> int:
             rc = 1
             continue
         _record, actual_ports = result
+        if not registered:
+            # The helper may have registered its own pid only after our
+            # fallback wrote the launcher-wrapper pid.  Readiness proves the
+            # helper started the launcher, so pin its identity now rather than
+            # treating the expected fallback replacement as an owner change.
+            current = load_manifest(root)["profiles"].get(name) or {}
+            effective_owner = int(current.get("owner_pid") or owner.pid)
+            expected_owner_token = current.get("owner_token")
         observed_launcher_pid = _launcher_record_pid(_record)
         try:
             committed = _commit_launch_ready(

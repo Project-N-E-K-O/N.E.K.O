@@ -986,6 +986,56 @@ def test_launch_shell_gets_isolated_profile_env_without_shutdown_token(
         assert owner_kwargs["start_new_session"] is True
 
 
+def test_launch_fallback_owner_refreshes_after_helper_registration(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    shell = tmp_path / "shell.exe"
+    shell.write_bytes(b"")
+    actual = mi.ports_for_base(49611)
+    captured = {}
+    real_owner_pid = os.getpid()
+    real_owner_token = mi._proc_start_token(real_owner_pid)
+    fallback_pid = 999999
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    def fake_popen(cmd, **kwargs):
+        assert "_owner" in cmd
+        return FakeProc(fallback_pid)
+
+    def fake_wait(profile, instance_id, timeout, watch_pid=None):
+        # The slow helper registers itself after the CLI's wrapper fallback.
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "owner_pid": real_owner_pid, "owner_token": real_owner_token,
+            "pid": real_owner_pid, "pid_token": real_owner_token,
+        }))
+        return {"state": "ready", "pid": real_owner_pid}, dict(actual)
+
+    def fake_spawn(root_, name_, instance_id_, shell_path_, shell_env):
+        captured["env"] = shell_env
+        return FakeProc(real_owner_pid)
+
+    monkeypatch.setattr(mi, "OWNER_REGISTER_WAIT_S", 0.05)
+    monkeypatch.setattr(mi.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mi, "wait_for_launch_ready", fake_wait)
+    monkeypatch.setattr(mi, "_spawn_shell_for_generation", fake_spawn)
+
+    assert mi.main([
+        "--root", str(root), "launch", "beta", "--shell", str(shell),
+    ]) == 0
+    profile = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert profile["ports"] == actual
+    assert profile["owner_pid"] == real_owner_pid
+    assert profile["pid"] == real_owner_pid
+    assert captured["env"]["NEKO_USER_DATA_DIR"] == profile["user_data_dir"]
+
+
 def test_launch_generation_change_does_not_stop_successor(tmp_path, monkeypatch, capsys):
     source = _make_source(tmp_path / "source-data")
     root = tmp_path / "instances"
