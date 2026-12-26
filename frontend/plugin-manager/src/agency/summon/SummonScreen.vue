@@ -77,7 +77,8 @@ const picked = ref<string | null>(null)
 const canUse = (id: string | null) => accounts.value.some((each) => each.id === id && usable(each))
 watch(accounts, (now) => {
   if (picked.value) account.value = canUse(picked.value) ? picked.value : null
-  else if (!canUse(account.value)) account.value = bestOf(now, last.value)?.id ?? null
+  // Nobody chose the model set up with us: it was taken as no sign-in could be used, and goes as soon as one can.
+  else if (!canUse(account.value) || (account.value === 'host' && last.value !== 'host')) account.value = bestOf(now, last.value)?.id ?? null
   // Read only once the user was past that: it stands on the page from now on.
   if (step.value === 'what') picked.value ??= account.value
 })

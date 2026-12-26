@@ -325,6 +325,31 @@ describe('what was read of an account a while ago', () => {
     await vi.advanceTimersByTimeAsync(92_000)
     expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
   })
+  it.each([['own', 'own'], ['host', 'host']])('gives its place back once a sign-in can be used, where nobody chose the model set up with us (used last: %s)', async (last, then) => {
+    vi.useFakeTimers()
+    const own = { ...spent(Date.now() / 1000 + 90), id: 'own', login: 'own' as const, used_by: [] }
+    const host = { ...own, id: 'host', login: 'host' as const, state: 'ok' as const, code: null, quota: null, model: 'deepseek-v4.1' }
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [own, host], default: last })
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    const chosen = () => document.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.dataset.account
+    expect(chosen()).toBe('host')
+    await vi.advanceTimersByTimeAsync(92_000)
+    expect(chosen()).toBe(then)
+  })
+  it('keeps the model set up with us where the user chose it, whatever can be used since', async () => {
+    vi.useFakeTimers()
+    const own = { ...spent(Date.now() / 1000 + 90), id: 'own', login: 'own' as const, used_by: [] }
+    const host = { ...own, id: 'host', login: 'host' as const, state: 'ok' as const, code: null, quota: null, model: 'deepseek-v4.1' }
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [own, host], default: 'own' })
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    document.querySelector<HTMLElement>('[data-account="host"]')!.click()
+    await vi.advanceTimersByTimeAsync(92_000)
+    expect(document.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.dataset.account).toBe('host')
+  })
   it('is not put in the place of what was read later, when one kind is looked at, another, and the first again', async () => {
     const slow: ((read: { accounts: KindAccount[]; default: string }) => void)[] = []
     vi.mocked(listAccounts).mockImplementation((name) => (name === 'codex' ? new Promise((resolve) => { slow.push(resolve) }) : Promise.resolve({ accounts: ACCOUNTS[name]!, default: 'own' })))

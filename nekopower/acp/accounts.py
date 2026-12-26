@@ -192,6 +192,11 @@ def _opencode_forwarded(to: Forwarded) -> tuple[dict[str, str], dict[str, Any]]:
         }},
         # One request more for each session, for a title nobody is shown.
         "agents": {"title": {"disabled": True}},
+        # No other, though the environment has a key for it: that stays there for the commands it runs (opencode.ai/docs/policies).
+        "policies": [
+            {"action": "provider.use", "resource": "*", "effect": "deny"},
+            {"action": "provider.use", "resource": "neko", "effect": "allow"},
+        ],
     }
 
 
@@ -376,11 +381,21 @@ def ways_of(kind_id: str) -> AccountWays | None:
     return _WAYS.get(kind_id)
 
 
-def interface_of(provider_type: str | None, dialect: str | None) -> ModelInterface:
-    """Return what a model the user set up is asked in. By the provider or protocol they chose, never by the address."""
+def interface_of(provider_type: str | None, dialect: str | None, base_url: str | None) -> ModelInterface | None:
+    """Return what a model the user set up is asked in; None where that is neither of the two.
+
+    By the provider or protocol they chose. Only Google's goes by one name
+    at both of its addresses: the one it speaks chat completions at, which
+    the named provider has, ends in ``/openai``.
+    """
+    from config.providers import is_gemini_native_dialect
     from utils.llm_client import _is_anthropic_endpoint
 
-    return "messages" if _is_anthropic_endpoint(provider_type=provider_type, dialect=dialect) else "chat"
+    if _is_anthropic_endpoint(provider_type=provider_type, dialect=dialect):
+        return "messages"
+    if is_gemini_native_dialect(dialect) and not str(base_url or "").split("?")[0].rstrip("/").endswith("/openai"):
+        return None
+    return "chat"
 
 
 def host_model_refusal(way: HostModelWay | None, model: Mapping[str, Any] | None, *, free: bool) -> str | None:
@@ -400,7 +415,7 @@ def host_model_refusal(way: HostModelWay | None, model: Mapping[str, Any] | None
     if free:
         # The owner, 2026-12-26: not for now.
         return "host_model_free"
-    if interface_of(model.get("provider_type"), model.get("api_protocol")) not in way.interfaces:
+    if interface_of(model.get("provider_type"), model.get("api_protocol"), model.get("base_url")) not in way.interfaces:
         return "host_model_interface"
     return None
 

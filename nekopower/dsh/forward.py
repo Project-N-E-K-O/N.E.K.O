@@ -144,6 +144,8 @@ class Route:
 
     session_id: str
     model: ModelConfig
+    # Who is told what they used, where it is not the forwarder's own listener.
+    on_usage: UsageListener | None = None
 
 
 def _text_of(content: Any) -> str:
@@ -314,6 +316,8 @@ class _UsageReader:
         self._whole: list[bytes] = []
         self._size = 0
         self.usage: dict[str, Any] | None = None
+        # Messages told what went in, and not yet what came out: the answer broke off before its end.
+        self.half_told = False
         # Whether the model has begun to write. An endpoint may open the answer long before that.
         self.begun = False
 
@@ -348,6 +352,7 @@ class _UsageReader:
         usage = begins.get("usage") if isinstance(begins, dict) else event.get("usage")
         if isinstance(usage, dict):
             in_parts = isinstance(event.get("type"), str)
+            self.half_told = isinstance(begins, dict)
             told = {name: value for name, value in usage.items() if value is not None}
             self.usage = {**(self.usage or {}), **told} if in_parts else usage
 
@@ -402,8 +407,8 @@ def _says_nothing(usage: dict[str, Any] | None) -> bool:
     return not (told.input or told.output or told.cache_read or told.cache_write)
 
 
-def _estimated_usage(body: dict[str, Any], reader: _UsageReader) -> dict[str, Any]:
-    """Return about what a request used whose answer did not say. Blocking.
+def _estimated_usage(body: dict[str, Any], reader: _UsageReader, told: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return about what a request used whose answer did not say, or said only of what went in (``told``). Blocking.
 
     Some services never tell, and a program may ask them not to. Left at
     nothing, work that is limited by what it uses would have no limit.
@@ -411,11 +416,14 @@ def _estimated_usage(body: dict[str, Any], reader: _UsageReader) -> dict[str, An
     from nekopower.runtime.model import _estimate_wire_tokens
     from utils.tokenize import count_tokens
 
+    written = max(1, count_tokens(reader.written()))
+    if told is not None:
+        return {**told, "output_tokens": max(written, int(told.get("output_tokens") or 0))}
     messages = body.get("messages")
     said = [{"system": body.get("system")}, *(messages if isinstance(messages, list) else ())]
     return {
         "input_tokens": _estimate_wire_tokens(said, body.get("tools")),
-        "output_tokens": max(1, count_tokens(reader.written())),
+        "output_tokens": written,
     }
 
 
@@ -456,8 +464,9 @@ class ModelForwarder:
         self._on_usage = on_usage
         # Asked before each request of a session is sent on, whether it may be; None lets every one by.
         self._gate = gate
-        # By process, where there is a ``gate``: how many of its requests may be under way.
+        # By process, where there is a ``gate``: how many of its requests may be under way, and those that are (``end``).
         self._at_once: dict[str, asyncio.Semaphore] = {}
+        self._under_way: dict[str, set[asyncio.Future[None]]] = {}
         # Told the session, the number of tokens and what was said, when a
         # model endpoint refuses a request as too long and states its window.
         self._on_window = on_window
@@ -494,13 +503,15 @@ class ModelForwarder:
 
     # -- routes -----------------------------------------------------------
 
-    def bind(self, process: str, slot: str, session_id: str, model: ModelConfig) -> None:
+    def bind(
+        self, process: str, slot: str, session_id: str, model: ModelConfig, on_usage: UsageListener | None = None,
+    ) -> None:
         """Send the requests of ``process`` that name ``slot`` to ``model``, on behalf of ``session_id``.
 
         ``process`` is whatever tells the dsh processes apart for whoever
         calls ``serve``: the token a process sends with its requests.
         """
-        self._routes[(process, slot)] = Route(session_id, model)
+        self._routes[(process, slot)] = Route(session_id, model, on_usage)
 
     def release(self, process: str, slot: str) -> None:
         self._routes.pop((process, slot), None)
@@ -509,6 +520,13 @@ class ModelForwarder:
 
     def route(self, process: str, slot: str) -> Route | None:
         return self._routes.get((process, slot)) or self._routes.get((process, ANY_MODEL))
+
+    async def end(self, process: str) -> None:
+        """Give up what is under way for a process whose session is over; returns once what that used was told."""
+        while under_way := self._under_way.get(process):
+            for request in under_way:
+                request.cancel()
+            await asyncio.wait(set(under_way))
 
     async def _http(self) -> Any:
         async with self._client_lock:
@@ -581,6 +599,16 @@ class ModelForwarder:
             await respond_json(send, 500, _error(f"{type(exc).__name__}: {exc}"))
             return
         work = asyncio.ensure_future(self._let_by(process, route, url, headers, upstream_body, streamed, send))
+        if self._gate is not None:
+            under_way = self._under_way.setdefault(process, set())
+            under_way.add(work)
+
+            def over(done: asyncio.Future[None]) -> None:
+                under_way.discard(done)
+                if not under_way and self._under_way.get(process) is under_way:
+                    del self._under_way[process]
+
+            work.add_done_callback(over)
         gone = asyncio.ensure_future(_wait_disconnect(receive))
         try:
             await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
@@ -588,6 +616,9 @@ class ModelForwarder:
                 # dsh gave the request up (its turn was stopped): so do we.
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
+                return
+            if work.cancelled():
+                # Its session is over (``end``).
                 return
             work.result()
         finally:
@@ -648,10 +679,13 @@ class ModelForwarder:
 
         async def hand_on(usage: dict[str, Any] | None, took: Took) -> None:
             try:
-                if self._gate is not None and answered and _says_nothing(usage):
-                    usage = await asyncio.to_thread(_estimated_usage, body, reader)
+                if self._gate is not None and answered:
+                    if _says_nothing(usage):
+                        usage = await asyncio.to_thread(_estimated_usage, body, reader)
+                    elif reader.half_told:
+                        usage = await asyncio.to_thread(_estimated_usage, body, reader, usage)
                 if usage is not None:
-                    self._on_usage(route.session_id, usage, took)
+                    (route.on_usage or self._on_usage)(route.session_id, usage, took)
             except Exception:  # noqa: BLE001 - counting must not fail the request
                 logger.exception("handing on the usage of a model request failed")
 

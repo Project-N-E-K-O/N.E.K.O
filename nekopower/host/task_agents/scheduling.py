@@ -1111,6 +1111,12 @@ class SchedulingMixin:
             choice = await self.session_model(kept)
             config = choice.config
             if not config or not config.get("model"):
+                if kept.account == HOST_ACCOUNT:
+                    # It uses that model in the program of another maker, and is stuck on it as on an account.
+                    raise RuntimeUnavailable(
+                        kept.runtime or kept.wanted_runtime, HOST_MODEL_REFUSALS["host_model_none"], "host_model_none",
+                        {"account": HOST_ACCOUNT},
+                    )
                 raise RuntimeError("no model is configured for task agents")
             chosen_as = kept.preset
             await self._use_project(commission)

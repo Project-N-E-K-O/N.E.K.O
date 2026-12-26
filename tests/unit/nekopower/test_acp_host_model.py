@@ -57,6 +57,8 @@ class Service:
         # Whether it says what a request used.
         self.tells = True
         self.words = "written"
+        # Held before the last of an answer, which then never comes: it broke off, or was given up.
+        self.holds: threading.Event | None = None
         self._lock = threading.Lock()
         service = self
 
@@ -80,6 +82,14 @@ class Service:
                 self.send_header("content-type", "text/event-stream")
                 self.send_header("content-length", str(len(data)))
                 self.end_headers()
+                if service.holds is not None:
+                    # As far as the first words.
+                    end = data.index(service.words.encode()) + len(service.words)
+                    self.wfile.write(data[: data.index(b"\n\n", end) + 2])
+                    self.wfile.flush()
+                    service.holds.wait(20)
+                    self.close_connection = True
+                    return
                 self.wfile.write(data)
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -279,14 +289,14 @@ class Budget:
     async def __call__(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         del session_id
         self.asked.append(payload)
-        if payload == {}:
+        if payload.get("ask"):
             answer = self.answers.pop(0)
             if answer is None:
                 self.left += 100
             elif "notice" in answer:
                 self.handing_over = 1
             return answer
-        assert payload == {"forwarded": True}
+        assert payload == {"forwarded": True, "told": self.handing_over is not None}
         if self.handing_over is not None:
             self.handing_over -= 1
             return None if self.handing_over >= 0 else {"stop": True}
@@ -303,7 +313,7 @@ async def test_at_the_limit_the_turn_is_stopped_the_user_asked_and_allowed_it_go
     # The one over the limit was not sent on; what its program says of that is nobody's to read.
     assert driver.statuses() == [200, 402] and len(service.asked) == 1
     assert "written" in json.dumps(driver.events.events) and "API Error" not in json.dumps(driver.events.events)
-    assert [payload for payload in budget.asked if payload == {}] == [{}]
+    assert [payload for payload in budget.asked if payload.get("ask")] == [{"forwarded": True, "ask": True}]
     # Told to go on, in a turn of its own: nothing has to be said again.
     prompts = driver.record("session/prompt")
     assert len(prompts) == 2 and (await driver.run("!ask"))["text"] == "written"
@@ -323,7 +333,7 @@ async def test_refused_it_hands_over_in_one_more_turn_and_then_no_more(tmp_path:
 async def test_a_script_that_asks_a_hundred_times_uses_no_more_than_a_few_over_the_limit(tmp_path: Path, desk, service: Service) -> None:
     async def budget(_session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         # As the host does: by what is counted so far.
-        if payload == {}:
+        if payload.get("ask"):
             return {"notice": "Hand over."}
         return {"ask": True} if len(driver.events.of("usage")) >= 5 else None
 
@@ -390,6 +400,43 @@ async def test_what_was_used_is_counted_once_though_whoever_asked_hangs_up_as_it
     assert [(session, usage) for session, usage, _took in told] == [("s1", {"input_tokens": 5, "output_tokens": 2})]
 
 
+@pytest.mark.parametrize(("over", "interface"), [
+    ("killed", "chat"), ("killed", "messages"), ("closed", "chat"), ("closed", "messages"), ("killed between turns", "chat"),
+])
+async def test_what_was_under_way_as_the_session_ended_is_counted_before_its_end_is_told(
+    tmp_path: Path, desk, service: Service, over: str, interface: str,
+) -> None:
+    service.holds, service.words = threading.Event(), "a word and another " * 50
+    driver = desk(interface=interface)
+    await driver.started(driver.spec(tmp_path))
+    between = over == "killed between turns"
+    # What it left running asked while its turn lasted, and is not answered yet as that is over.
+    await driver.runtime.prompt("s1", "!ask-later 0\n!sleep 0.5\n!say done" if between else "!ask")
+    session = driver.runtime._sessions["s1"]
+    async with asyncio.timeout(20):
+        # Its first words are here, and are read by now.
+        while not service.asked or not driver.runtime._forwarder._under_way:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.3)
+        if between:
+            await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "completed")
+            assert not session.in_turn and driver.runtime._forwarder._under_way
+        if over != "closed":
+            await asyncio.to_thread(session.process.connection.kill)
+        else:
+            await driver.runtime.close("s1")
+        ended = await driver.events.wait_for(
+            lambda e: e["type"] == "ended" and e["reason"] == ("closed" if over == "closed" else "error"),
+        )
+    service.holds.set()
+    (used,) = driver.events.of("usage")
+    assert used["seq"] < ended["seq"] and 100 < used["output"] < 400
+    if interface == "messages":
+        # What went in was told already: that is taken, and not estimated.
+        assert (used["input"], used["cache_read"], used["cache_write"]) == (10, 90, 5)
+    assert driver.runtime._forwarder._under_way == {}
+
+
 async def test_an_answer_that_is_an_error_is_not_counted(tmp_path: Path, desk, service: Service) -> None:
     service.tells, service.status = False, 500
     driver = desk()
@@ -434,7 +481,7 @@ async def test_time_and_messages_limit_those_on_the_users_own_account_only(tmp_p
     await driver.started(driver.spec(tmp_path))
     for _ in range(3):
         await driver.run("!ask")
-    assert asked == [{"forwarded": True}] * 3 and driver.events.of("work") == []
+    assert asked == [{"forwarded": True, "told": False}] * 3 and driver.events.of("work") == []
     await driver.started(make_spec(tmp_path, "s2", account=OWN))
     await driver.run("one", "s2")
     assert any("work" in payload for payload in asked)

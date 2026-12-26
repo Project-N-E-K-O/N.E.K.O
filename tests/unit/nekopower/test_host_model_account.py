@@ -10,13 +10,14 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from config import nekopower_settings
 from nekopower import runtime_drivers
-from nekopower.acp.accounts import HOST, AccountWays, HostModelWay, KeyField, ways_of
+from nekopower.acp.accounts import HOST, AccountWays, HostModelWay, KeyField, interface_of, ways_of
 from nekopower.acp.catalog import KINDS, Detect, Kind
 from nekopower.host.task_agents.types import _USAGE_REASON
 from nekopower.host.usage_board import UsageBoard
@@ -94,6 +95,7 @@ async def test_a_familiar_works_with_the_users_model_and_what_it_used_is_counted
     ({"model": "free", "api_key": "free-access", "base_url": "https://free.test/v1"}, "host_model_free"),
     ({"model": "x", "api_key": KEY, "base_url": "https://a.test", "provider_type": "anthropic"}, "host_model_interface"),
     ({"model": "x", "api_key": KEY, "base_url": "https://a.test", "provider_type": "chatgpt"}, "host_model_chatgpt"),
+    ({"model": "x", "api_key": KEY, "base_url": "https://google.test/v1beta", "api_protocol": "gemini"}, "host_model_interface"),
     (None, "host_model_none"),
 ])
 async def test_a_model_it_cannot_use_is_shown_with_why_and_not_the_one_a_new_one_gets(at, service: Service, model, code) -> None:  # noqa: F811
@@ -110,11 +112,12 @@ async def test_a_model_it_cannot_use_is_shown_with_why_and_not_the_one_a_new_one
     with pytest.raises(runtime_drivers.AccountRefused) as refused:
         await accounts.check_named("fake", HOST)
     assert refused.value.code == code
-    if model is not None:
-        # One that was begun with it does not go over to another by itself: it waits, and says why.
-        await at.worked(session_id, "blocked")
-        kept = await at.host.ledger.get_session(session_id)
-        assert (kept.runtime, kept.account) == ("fake", HOST) and len(service.asked) == 1
+    # One that was begun with it does not go over to another by itself: it waits, and says why.
+    commission = await at.worked(session_id, "blocked")
+    kept = await at.host.ledger.get_session(session_id)
+    assert (kept.runtime, kept.account) == ("fake", HOST) and len(service.asked) == 1
+    stuck = await at.host.task_agents.stuck_on_runtime(commission)
+    assert (stuck["code"], stuck["account"]["id"]) == (code, HOST)
 
 
 async def test_where_nobody_is_signed_in_the_users_model_is_what_a_new_one_gets(at) -> None:
@@ -145,11 +148,19 @@ async def test_before_a_request_is_sent_on_the_host_says_that_the_user_is_to_be_
     # It used 107 by now.
     monkeypatch.setattr(nekopower_settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 100)
     assert await agents._cb_budget(session_id, {"forwarded": True}) == {"ask": True} and asked == []
-    # The user refused more: it is told to hand over, and has a few requests left for that.
-    agents._refused_more.add(commission_id)
-    assert "notice" in await agents._cb_budget(session_id, {"forwarded": True})
-    answers = [await agents._cb_budget(session_id, {"forwarded": True}) for _ in range(4)]
-    assert answers[:3] == [None] * 3 and answers[3] == {"stop": True}
+    # Now they are, no request waiting for it, and allow no more: it is told to hand over, in so many requests.
+    async def refuses(*args: Any, **more: Any) -> Any:
+        asked.append(more.get("detail"))
+        return SimpleNamespace(allow=False)
+
+    monkeypatch.setattr(host.permissions, "ask_each_time", refuses)
+    left = nekopower_settings.TASK_AGENT_USAGE_WIND_UP_REQUESTS
+    assert f"{left}" in (await agents._cb_budget(session_id, {"forwarded": True, "ask": True}))["notice"] and len(asked) == 1
+    # A session of it that was not told (the host has started again) is, before it makes any.
+    assert f"{left}" in (await agents._cb_budget(session_id, {"forwarded": True, "told": False}))["notice"]
+    # It has all of those, and not one more.
+    answers = [await agents._cb_budget(session_id, {"forwarded": True, "told": True}) for _ in range(left + 1)]
+    assert answers == [None] * left + [{"stop": True}]
     # And it is said that it used what it may, not that it took too long.
     assert (await wait_status(host, commission_id, "blocked")).status_reason == _USAGE_REASON
 
@@ -171,6 +182,15 @@ def test_who_pays_and_what_is_told_goes_by_the_kind_and_the_account() -> None:
             assert spending == ("forwarded", "full")
         else:
             assert spending[0] == "own" and spending[1] in ("context", "none"), name
+
+
+@pytest.mark.parametrize(("dialect", "url", "interface"), [
+    ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/", "chat"), ("gemini", "https://google.test/v1beta", None),
+    ("qwen", "https://a.test/v1", "chat"), (None, "http://127.0.0.1:1234/v1", "chat"), ("claude", "https://api.anthropic.com/v1", "messages"),
+    ("kimi_code", "https://api.kimi.com/coding", "messages"), ("anthropic", "https://a.test", "messages"),
+])
+def test_what_a_model_is_asked_in_goes_by_what_the_user_chose(dialect: str | None, url: str, interface: str | None) -> None:
+    assert interface_of(None, dialect, url) == interface
 
 
 def test_only_the_kinds_that_were_tried_can_use_the_users_model() -> None:

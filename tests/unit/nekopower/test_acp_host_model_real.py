@@ -36,7 +36,8 @@ async def test_it_asks_the_model_of_the_host_and_nobody_else(
     name: str, interface: str, tmp_path: Path, service: Service,  # noqa: F811
 ) -> None:
     kind = KINDS[name]
-    environment = _alone(tmp_path / "home")
+    # A key of the user's for another service: it would be taken for one more provider.
+    environment = {**_alone(tmp_path / "home"), "OPENAI_API_KEY": "made-up", "OPENROUTER_API_KEY": "made-up"}
     events = Recorder()
     asked: list[dict[str, Any]] = []
 

@@ -694,10 +694,11 @@ class AcpRuntime:
             raise self.Unavailable(f"{self._name} cannot use the model set up with the host", code="host_model_unsupported")
         model = session.spec.model
         token = self._endpoint.issue_process_token()
-        self._forwarder.bind(token, ANY_MODEL, session.id, model)
+        # (Told by the session itself, and not by its id: it may be over by then, and still be the one that used it.)
+        self._forwarder.bind(token, ANY_MODEL, session.id, model, lambda _id, used, took: self._on_forwarded(session, used, took))
         variables, settings = way.points(Forwarded(
             url=self._endpoint.model_url, token=token, model=model.model,
-            interface=interface_of(model.provider_type, model.api_protocol), window=model.context_window,
+            interface=interface_of(model.provider_type, model.api_protocol, model.base_url) or "chat", window=model.context_window,
             output=model.max_output_tokens,
             # (The provider the user chose. Its protocol by itself is spoken by many a service.)
             anthropic=normalize_api_dialect(model.api_protocol) == "claude",
@@ -723,7 +724,7 @@ class AcpRuntime:
             return None
         turn = session.turn
         try:
-            reply = await self._host.call(session.id, "budget", {"forwarded": True})
+            reply = await self._host.call(session.id, "budget", {"forwarded": True, "told": session.winding_up})
         except Exception:  # noqa: BLE001 - more is allowed by an answer only; the program tries again
             logger.warning("asking whether a %s session may use more failed", self._name, exc_info=True)
             return Refused("the host could not say whether more may be used", "host_unsure", status=503)
@@ -750,13 +751,10 @@ class AcpRuntime:
             await asyncio.sleep(0)
         return Refused("this work has used as much as it may; the user is being asked", "usage_limit")
 
-    def _on_forwarded(self, session_id: str, metadata: dict[str, Any], took: Any) -> None:
+    def _on_forwarded(self, session: AcpSession, metadata: dict[str, Any], took: Any) -> None:
         """Tell what one model request of a session used, as its endpoint said. How full its context is, the program says itself."""
         from nekopower.runtime.model import usage_from_metadata
 
-        session = self._sessions.get(session_id)
-        if session is None:
-            return
         usage = usage_from_metadata(metadata)
         if not (usage.input or usage.cache_read or usage.cache_write or usage.output):
             return
@@ -765,6 +763,15 @@ class AcpRuntime:
             cache_write=usage.cache_write, reasoning=usage.reasoning, total_tokens=usage.total_tokens,
             duration_ms=took.duration_ms, first_output_ms=took.first_output_ms, model=session.spec.model.model,
         ))
+
+    async def _all_counted(self, session: AcpSession) -> None:
+        """Have what a session that is over still has under way given up, and told, before its end is: after that nobody hears of it."""
+        process = session.process
+        if process is not None and process.forwards and self._forwarder is not None:
+            ending = asyncio.ensure_future(self._forwarder.end(process.forwards))
+            self._closing_quietly.add(ending)
+            ending.add_done_callback(self._closing_quietly.discard)
+            await asyncio.wait({ending}, timeout=self._timeouts().close)
 
     # -- the accounts registered for the kind ------------------------------
 
@@ -1452,8 +1459,8 @@ class AcpRuntime:
                 # turns, waiting for the user say, nothing of it is unkept: told at once.)
                 session.gone = True
                 over = session.run
-            elif session.owed or session.note_behind:
-                # Noted first, for the same reason.
+            elif session.owed or session.note_behind or process.forwards:
+                # Noted first, and counted, for the same reason.
                 over = None
             else:
                 self._tell_gone(session)
@@ -1464,6 +1471,7 @@ class AcpRuntime:
 
     async def _note_and_tell_gone(self, session: AcpSession, run: asyncio.Task[None] | None) -> None:
         try:
+            await self._all_counted(session)
             await self._note_last(session, run)
         finally:
             del self._ending[session.id]
@@ -1944,8 +1952,8 @@ class AcpRuntime:
                 return False
             try:
                 if meter is None:
-                    # As the built-in runtime asks: no answer but these two is that more may be used.
-                    reply = await self._host.call(session.id, "budget", {})
+                    # Now the user is asked; no request waits for the answer. None but these two is that more may be used.
+                    reply = await self._host.call(session.id, "budget", {"forwarded": True, "ask": True})
                     said = reply if isinstance(reply, Mapping) else {}
                     reply = {**said, "allow": said.get("stop") is not True and not said.get("notice")}
                 else:
@@ -3078,6 +3086,7 @@ class AcpRuntime:
             logger.exception("closing %s session %s failed", self._name, session.id)
         finally:
             try:
+                await self._all_counted(session)
                 await self._keep_owed(session, until=until)
             finally:
                 self._forget(session, let_go=let_go)

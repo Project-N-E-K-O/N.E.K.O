@@ -1766,7 +1766,10 @@ class BillingUsageMixin:
 
         ``forwarded``: of a request that waits to be sent on, which cannot
         wait for the user: where they are to be asked, that is the answer
-        (``ask``), and nobody was yet.
+        (``ask``), and nobody was yet. Whoever asked then stops the turn and
+        asks with ``ask``, and no request waits for that: one that is told
+        to hand over has all of the requests it is told of. The same where it
+        was told before, and this session of it was not yet (not ``told``).
         """
         from config.nekopower_settings import TASK_AGENT_USAGE_WIND_UP_REQUESTS
         from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
@@ -1781,6 +1784,8 @@ class BillingUsageMixin:
         summary_required = bool(payload.get("summary_required")) if isinstance(payload, dict) else False
         # Asked by whoever sends on the request of another maker's program, in the middle of its turn.
         forwarded = bool(payload.get("forwarded")) if isinstance(payload, dict) else False
+        asking = forwarded and bool(payload.get("ask"))
+        unsent = forwarded and not payload.get("told")
         # Nothing of the run is under way here: where what another task agent
         # changed is being merged into the directory this one writes in, it
         # waits until that is through (``tree_work.py``).
@@ -1823,7 +1828,10 @@ class BillingUsageMixin:
             return self._merge_fallback_policy(None, deny_fallback)
 
         # 4. Graceful subagent interrupt wrap-up (MULTI-06).
-        if session is not None and commission_id is not None and commission_id in self._graceful_wind_up and not session.closing:
+        if (
+            session is not None and commission_id is not None and commission_id in self._graceful_wind_up
+            and not session.closing and not asking
+        ):
             verdict, caught_up = await self._cb_budget_graceful_wind_up(commission_id, session, caught_up=caught_up)
             if verdict is not None:
                 return self._merge_fallback_policy(verdict, deny_fallback)
@@ -1852,7 +1860,7 @@ class BillingUsageMixin:
         if not await self._hydrate_wind_up_left(commission_id, session):
             return None
         if session.wind_up_left is not None:
-            return self._merge_fallback_policy(await self._wind_up_step(session), deny_fallback)
+            return self._merge_fallback_policy(await self._wind_up_step(session, unsent=unsent), deny_fallback)
 
         standing = await self._usage_standing_over(commission_id, limit)
         if standing is None:
@@ -1863,7 +1871,7 @@ class BillingUsageMixin:
                 return stop_verdict
             return self._merge_fallback_policy(None, deny_fallback)
 
-        if forwarded and not standing.refused and standing.root not in self._refused_more:
+        if forwarded and not asking and not standing.refused and standing.root not in self._refused_more:
             # The program would give the request up before the user has answered: its turn is stopped first, and
             # then this is asked once more, as before any request (``AcpRuntime._limit_reached``).
             return {"ask": True}
@@ -1894,8 +1902,8 @@ class BillingUsageMixin:
             return stop_verdict
         if not self._is_live_session(commission_id, session):
             return {"stop": True}
-        # The request this is asked before is the first of those it has left.
-        session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - 1)
+        # The request this is asked before is the first of those it has left, where it is made (see ``forwarded``).
+        session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - (0 if forwarded else 1))
         self._winding_up[commission_id] = session.wind_up_left
         await self._persist_usage_refusal(commission_id, wind_up_left=session.wind_up_left)
         if not self._is_live_session(commission_id, session):
@@ -2088,16 +2096,24 @@ class BillingUsageMixin:
             logger.warning("closing the session of commission %s failed", commission_id, exc_info=True)
         return {"stop": True}
 
-    async def _wind_up_step(self, session: _Session, *, work: bool = False) -> dict[str, Any] | None:
+    async def _wind_up_step(self, session: _Session, *, work: bool = False, unsent: bool = False) -> dict[str, Any] | None:
         """Let a task agent that is handing over what it has make one more request, or end its commission.
 
         It was told how many requests it has for that. When they are used
         and it has reported nothing that ended the commission, the
         commission is put down as stuck with the reason, what it started
         is stopped, and its session is closed.
+
+        ``unsent``: it was not told yet, and is now in the place of the
+        request, which is not made and not one of those.
         """
         if session.wind_up_left:
             left = session.wind_up_left
+            if unsent:
+                from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
+
+                session.wind_up_told_again = True
+                return {"notice": TASK_AGENT_USAGE_WIND_UP.format(requests=left)}
             session.wind_up_left -= 1
             self._winding_up[session.commission_id] = session.wind_up_left
             await self._persist_usage_wind_up(session.commission_id, session.wind_up_left)
