@@ -62,7 +62,7 @@ const found = computed(() => {
   return props.row.problem?.code === 'runtime_desktop_gone' ? t('kinds.fetch.desktopGone') : ''
 })
 /** Whoever is signed in to the app expects to be signed in here too. */
-const apart = computed(() => (install.value?.desktop?.signs_in_apart && (install.value.adapter || (fetching && install.value.desktop.fits)) ? t('kinds.fetch.desktopSignin') : ''))
+const apart = computed(() => (install.value?.desktop?.signs_in_apart && ((install.value.adapter && install.value.installed) || (fetching && install.value.desktop.fits)) ? t('kinds.fetch.desktopSignin') : ''))
 const { copied, copy } = useCopied()
 /** What is to be done is to look once more: nothing is known of it, or it is here and that was not seen. */
 const again = computed(() => !!fetching && (fetching.lost.value || (fetching.here.value && !props.looking)))

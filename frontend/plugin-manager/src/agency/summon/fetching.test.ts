@@ -306,6 +306,12 @@ describe('one the host installed', () => {
     await press('kind-uninstall')
     await press('kind-uninstall-confirm')
     expect(uninstallKind).toHaveBeenCalledWith('codex')
+    // It is still the small part where the desktop app lost its own meanwhile: that goes, as was asked.
+    vi.mocked(uninstallKind).mockClear()
+    vi.mocked(readInstall).mockResolvedValueOnce(told({ installed: null, adapter: true, desktop: null }))
+    await press('kind-uninstall')
+    await press('kind-uninstall-confirm')
+    expect(uninstallKind).toHaveBeenCalledWith('codex')
     onChanged.mockClear()
     // What is there already is not taken for what was asked for.
     vi.mocked(readInstall).mockResolvedValueOnce(told({ installed: '0.180.0', adapter: true, desktop, ...doing(50) }))
@@ -332,6 +338,13 @@ describe('one the host installed', () => {
     await press('kind-uninstall-confirm')
     expect(uninstallKind).toHaveBeenLastCalledWith('codex')
     expect(onChanged).toHaveBeenCalledTimes(1)
+  })
+  it('is all there is to remove where the desktop app has it no more, and asks for nothing else', async () => {
+    show(ManagedKind, { row: ours({ installed: null, adapter: true, desktop: null }, { managed: false, installed: false }), name: 'Codex' })
+    await settle()
+    expect(at('kind-uninstall')!.textContent).toBe('移除转接程序')
+    expect(at('kind-update')).toBeNull()
+    expect(readInstall).not.toHaveBeenCalled()
   })
   it('is not to be removed while a familiar uses it', async () => {
     show(ManagedKind, { row: ours({}, { sessions: 2 }), name: 'Codex' })

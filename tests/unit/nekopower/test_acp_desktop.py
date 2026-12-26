@@ -297,7 +297,8 @@ async def test_without_the_program_it_says_so_and_works_again_once_that_is_back(
     # Nothing to replace what still runs, and nothing thrown away: what is left to do is to install it whole.
     assert not driver.superseded(began_with)
     state = driver.install_state()
-    assert state["installed"] is None and state["download_bytes"] > 0
+    # (It is there still, for the user to remove.)
+    assert state["installed"] is None and state["adapter"] is True and state["download_bytes"] > 0
     assert state["desktop"] == ({
         "version": "1.2.0", "fits": False, "signs_in_apart": False, "download_bytes": None, "unpacked_bytes": None,
     } if left == "old" else None)

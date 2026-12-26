@@ -262,8 +262,9 @@ class AgentPrograms:
         has, None where there is none: its ``version``; whether the adapter
         ``fits`` it; whether it is signed in to apart from the app; and, where
         it fits, the same two of the adapter alone.
-        ``installed``: the version of ours that is used; ``adapter``: that is
-        an adapter alone. ``update``: it is not the one of this build.
+        ``installed``: the version of ours that is used, None as well while
+        there is an adapter alone and nothing for it to drive; ``adapter``: ours is
+        an adapter alone. ``update``: what is used is not the one of this build.
         ``doing``: how far it is.
         """
         release, tag, can = self._releases.get(kind.id), self._tag(), self.can(kind)
@@ -278,7 +279,8 @@ class AgentPrograms:
             }
             if can and copy.fits:
                 there["download_bytes"], there["unpacked_bytes"] = self._amounts(release, tag, desktop=True)
-        item = self._driving(self._chosen(kind), copy)
+        chosen = self._chosen(kind)
+        item = self._driving(chosen, copy)
         doing = self._doing.get(kind.id)
         return {
             "can": can,
@@ -287,7 +289,7 @@ class AgentPrograms:
             "unpacked_bytes": unpacked,
             "desktop": there,
             "installed": item.shown if item is not None else None,
-            "adapter": item is not None and bool(item.desktop),
+            "adapter": chosen is not None and bool(chosen.desktop),
             "update": can and item is not None and item.name != (release.adapter_name if item.desktop else release.name),
             "doing": None if doing is None else {
                 "done_bytes": doing.done, "total_bytes": doing.total, "unpacking": doing.unpacking,

@@ -1,6 +1,7 @@
 <template>
   <!-- One the host installed for the user: another version of it is fetched beside the one in use, and it is ours to remove.
-       Of one that drives the program of the desktop app, only the small part is ours; the whole of it can be fetched instead. -->
+       Of one that drives the program of the desktop app, only the small part is ours; the whole of it can be fetched instead.
+       Where that app has it no more, the small part is here still, and all there is to do with it here is to remove it. -->
   <div class="mkind">
     <p v-if="fetching && (fetching.coming.value || fetching.failed.value || fetching.lost.value)" class="mkind__far" role="status" data-testid="kind-update-far"><LeftBar v-if="fetching.coming.value" :left="fetching.part.value ?? 0" /><span class="nk-num">{{ fetching.about.value }}</span></p>
     <div class="mkind__does">
@@ -39,7 +40,7 @@ const install = props.row.installation?.install
 // Of the small part a newer one comes first; where there is none, the whole of it can be had in its place.
 const way: Way = install?.adapter && install.update ? 'desktop' : 'whole'
 // Only where there is another one: nothing is asked for otherwise.
-const fetching = install?.update || install?.adapter || props.row.installing ? useFetching(props.row.name, () => emit('changed'), way) : null
+const fetching = install?.update || (install?.adapter && install.installed) || (props.row.installing && props.row.managed) ? useFetching(props.row.name, () => emit('changed'), way) : null
 const download = formatBytes(way === 'desktop' ? install?.desktop?.download_bytes : install?.download_bytes)
 const size = computed(() => (way === 'whole' && install?.download_bytes ? t('kinds.fetch.size', { download, installed: formatBytes(install.unpacked_bytes) }) : undefined))
 const label = computed(() => {

@@ -25,7 +25,7 @@ export interface InstallState {
   can: boolean; version?: string | null; download_bytes?: number | null; unpacked_bytes?: number | null
   /** The program the desktop app of its maker has here. Where it `fits`, a small part is all that is missing, and the bytes are of that. `signs_in_apart`: the app's own sign-in is of no use to it. */
   desktop?: { version: string; fits: boolean; signs_in_apart: boolean; download_bytes: number | null; unpacked_bytes: number | null } | null
-  /** The version of ours that is used; `adapter`: that is the small part alone; `update`: there is another one now. */
+  /** The version of ours that is used; `adapter`: ours is the small part alone, which is of no use (`installed` is null) while the desktop app has nothing for it; `update`: there is another one now. */
   installed?: string | null; adapter?: boolean; update?: boolean
   doing: { done_bytes: number; total_bytes: number; unpacking: boolean } | null
 }
