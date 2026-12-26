@@ -1189,18 +1189,23 @@ class NekoPowerHost:
         return {**answer, "found": found}
 
     async def pin_session(self, session_id: str, pinned: bool) -> bool:
-        """Put on record that the user wants a session at the top of the list, or no more; False for one not on record.
+        """Put on record that the user wants a session at the top of the list, or no more; False for one that cannot be kept there.
+
+        That is one not on record, and one that is no lasting task agent's: one
+        another started, or a copy, is in the list only for as long as it is on the board.
 
         One that is there already stays where it stands among the pinned. Of
         one its task agent was recalled out of, it is the session it works in now.
         """
         agent = (await self.ledger.agents_of([session_id])).get(session_id)
+        if agent is None:
+            return False
         now = self.ledger._clock()
 
         def stands(since: float | None) -> float | None:
             return (since if since is not None else now) if pinned else None
 
-        return await self.ledger.rewrite_session(agent.session_id if agent is not None else session_id, "pinned_at", stands)
+        return await self.ledger.rewrite_session(agent.session_id, "pinned_at", stands)
 
     async def mark_read(self, session_id: str, cursor: int) -> bool:
         """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record."""

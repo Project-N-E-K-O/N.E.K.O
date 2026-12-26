@@ -176,7 +176,7 @@ ACP 缺的三样由宿主补：
 | `GET /console/sessions/{sid}/journal?since=&limit=` | 只要变化：这个会话里 `rev`（6.3）比 `since` 大的所有条目，新写的、变了样的都算，不管属于哪一轮。按 `rev` 从小到大给，没给完时带上下一页从哪接着要。同一个 `rev` 的几条不拆到两页 |
 | `GET /console/sessions/{sid}/journal/content?commission=&seq=&field=&offset=` | 一段全文，按字符分页。参数只有（委托号，序号，字段），宿主核对这一行属于这个会话以后才去取 |
 | `GET /console/journal/search?q=&session=&offset=` | 跨会话找说过的话：命中的会话，每个里共几处、最近三处的片段；带 `session` 只找那一个，一次给到一百处，`offset` 接着往下要。见下面「搜索」 |
-| `POST /console/sessions/{sid}/pin`，带 `pinned` | 置顶、取消置顶。存在会话行上（`pinned_at`），几个窗口看到的一致 |
+| `POST /console/sessions/{sid}/pin`，带 `pinned` | 置顶、取消置顶。存在会话行上（`pinned_at`），几个窗口看到的一致。子使魔和分身不收，回 404 |
 | `GET /console/sessions/{sid}/meter`、`…/meter/context`，`GET /console/usage`、`/console/usage/requests` | 看板的数：一只使魔的几个小数字、上下文里是什么；用量页的总览、逐次请求 |
 
 日志的几个接口都带 `epoch`（别处会话的正文整段重写过几次，见 [08](08-outside-sessions.md)）；连着三次都读到一半被重写时回 503 `journal_changing`。每页默认 80 条，最多 500 条。

@@ -68,6 +68,9 @@ test('one that is pinned goes to the top and stays there, and back', async ({ pa
   const line = page.locator('[data-session="s-sanhuo"]')
   const head = page.locator('.rail__title', { hasText: '置顶' })
   await expect(head).toHaveCount(0)
+  // One that was sent out by another is there for a while only: it goes with that one, and has no pin.
+  await expect(page.locator('[data-session="s-dagong"]')).toBeVisible()
+  await expect(page.locator('[data-pin="s-dagong"]')).toHaveCount(0)
   await line.hover()
   await page.locator('[data-pin="s-sanhuo"]').click()
   await expect(head).toBeVisible()

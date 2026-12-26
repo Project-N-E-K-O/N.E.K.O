@@ -32,6 +32,9 @@ export function shownOf(rows: readonly SessionRow[], current: string | null): Se
   return rows.filter((row) => chosen.has(row))
 }
 
+/** Whether it can be kept at the top: one that was sent out, and a copy, are in the list for a while only, and go with the one they belong to. */
+export const mayPin = (row: SessionRow): boolean => !row.parent_id && !row.forked_from
+
 /** Those that were sent out stand below the one that sent them, where both are in the list. */
 export function nested(rows: readonly SessionRow[]): SessionRow[] {
   const here = new Set(rows.map((row) => row.id))

@@ -30,7 +30,7 @@
           </template>
           <template v-else-if="item.type === 'row'">
             <SessionLine data-line :row="item.row" :current="item.row.id === current" :strip="strip" :nested="nestedAt.get(item.row.id)" @click="emit('open', item.row.id)" />
-            <PinButton v-if="!strip && !shelf" class="rail__pin" :row="item.row" @failed="unpinned = $event" />
+            <PinButton v-if="!strip && !shelf && mayPin(item.row)" class="rail__pin" :row="item.row" @failed="unpinned = $event" />
           </template>
           <button v-else type="button" class="rail__more" :data-more="item.group.key" :aria-label="strip ? moreWords(item.group) : undefined" :title="strip ? moreWords(item.group) : undefined" @click="toggleAll(item.group.key)">{{ !strip ? moreWords(item.group) : opened.has(item.group.key) ? '−' : `+${item.group.hidden}` }}</button>
         </li>
@@ -60,7 +60,7 @@ import { describeConsoleError } from '@/components/power/powerFormat'
 import SessionLine from './SessionLine.vue'
 import type { FoundPlace, SessionRow } from '../journal/types'
 import { useFound } from '../sessions/found'
-import { groupSessions, SHOWN } from '../sessions/groups'
+import { groupSessions, mayPin, SHOWN } from '../sessions/groups'
 import type { SessionGroup } from '../sessions/groups'
 import PinButton from '../sessions/PinButton.vue'
 import { useAgencyStore } from '../store'

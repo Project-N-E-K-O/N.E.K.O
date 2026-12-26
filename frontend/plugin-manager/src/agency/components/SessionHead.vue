@@ -25,6 +25,7 @@ import { useOverview } from '../board/overview'
 import { spanWords } from '../format'
 import type { SessionRow } from '../journal/types'
 import { kindColor, kindOf } from '../kinds'
+import { mayPin } from '../sessions/groups'
 import { useNoticeChoice } from '../sessions/notice'
 import { isStuck, statusOf } from '../sessions/status'
 import { useAgencyStore } from '../store'
@@ -51,7 +52,7 @@ const since = computed(() => {
 /** One that goes on in another program has none of the host's tools, and so nobody to ask in. */
 const { allowed, on: told } = useNoticeChoice()
 const menu = computed(() => [
-  ...(props.row && (!props.row.archived || props.row.pinned_at) ? [{ id: 'pin', label: t(props.row.pinned_at ? 'rail.pin.off' : 'rail.pin.on'), icon: iconPin }] : []),
+  ...(props.row && mayPin(props.row) && (!props.row.archived || props.row.pinned_at) ? [{ id: 'pin', label: t(props.row.pinned_at ? 'rail.pin.off' : 'rail.pin.on'), icon: iconPin }] : []),
   ...(props.row?.outside ? [] : [{ id: 'partners', label: t('kinds.partners.entry'), icon: iconUsers }]),
   { id: 'console', label: t('shell.inConsole'), icon: iconPanel },
   // Of all of them, not of this one alone.

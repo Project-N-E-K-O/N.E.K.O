@@ -293,6 +293,8 @@ async def test_one_another_started_and_a_copy_are_found_for_as_long_as_they_are_
         return {each["session"] for each in answer["found"]}
 
     assert await found() == {painter.session_id, copy.id}
+    # They are there for a while only: neither can be kept at the top, but the one they belong to.
+    assert [await host.pin_session(each, True) for each in (painter.session_id, copy.id, session.id)] == [False, False, True]
     # Its part is over, and some time went by: it is in no list any more, and is not led to.
     await _done(host, painter.id)
     moved = await host.ledger.transition(lead.id, "done", reason="test", result_summary="done")
