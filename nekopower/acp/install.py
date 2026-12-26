@@ -430,14 +430,16 @@ class AgentPrograms:
     async def tidy(self, kind: Kind, *, wait: bool = True) -> None:
         """Remove the versions of a kind that are used no more. To be called with no session in it; never raises for one that stays.
 
-        ``wait`` False: not where it is being installed right now, which may take minutes.
+        ``wait`` False: nothing that waits for an installation, which may take minutes: neither where it is being
+        installed right now, nor the Node while one is fetched for another kind.
         """
         lock = self._locks.setdefault(kind.id, asyncio.Lock())
         if not wait and lock.locked():
             return
         async with lock:
             await to_thread_through_cancellation(self._take_away_old, kind)
-            await self._drop_nodes()
+            if wait or not self._node_lock.locked():
+                await self._drop_nodes()
 
     def _take_away(self, name: str, place: Callable[[], Path]) -> None:
         """Remove one directory below a place: moved aside whole first, which fails while a program in it runs. Blocking."""

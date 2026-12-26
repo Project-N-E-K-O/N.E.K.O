@@ -373,8 +373,12 @@ async def test_the_one_before_is_used_till_the_new_one_is_there_and_goes_once_no
     async with driver._programs._locks["adapted"]:
         await asyncio.wait_for(driver.prepare(runtime, None), 5)
     assert _directories(tmp_path) == both and runtime.prepared == 3
+    # Nor for the Node another kind is having fetched: what is its own goes, and the Node with the next.
+    async with driver._programs._node_lock:
+        await asyncio.wait_for(driver.prepare(runtime, None), 5)
+    assert _directories(tmp_path) == {**both, "adapted": ["2.1.0_1.6.0"]} and runtime.prepared == 4
     await driver.prepare(runtime, None)
-    assert _directories(tmp_path) == {"adapted": ["2.1.0_1.6.0"], "node": ["24.2.0"], "download": []} and runtime.prepared == 4
+    assert _directories(tmp_path) == {"adapted": ["2.1.0_1.6.0"], "node": ["24.2.0"], "download": []} and runtime.prepared == 5
 
 
 async def test_one_of_ours_that_is_older_than_is_taken_is_not_used(tmp_path: Path, maker: Maker) -> None:
