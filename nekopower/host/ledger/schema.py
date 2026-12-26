@@ -170,7 +170,7 @@ SHOWN_SESSION_COLUMNS: frozenset[str] = frozenset(
     {
         "name", "status", "kind", "project", "workdir", "runtime", "wanted_runtime", "title", "duty", "summary",
         "preset", "model_slot", "model_name", "model_ident", "model_set", "compacted_at", "seat",
-        "account", "partners", "pinned_at",
+        "account", "partners",
     }
 )
 # The kinds her commissions of a project are worked on in, one after the other.
@@ -293,7 +293,7 @@ HOST_SHUT_DOWN_REASON = "the host was shut down"
 # task agent is on record until it has it (``to_tell``); what was said to the commissions of an
 # earlier ledger that are not over is given its rows. So is what it reported done and nobody was told
 # (``commissions.reported``), and that it asked for a pull request (``worktrees.pr_asked``).
-# 26: a session may stand at the top of the list (``pinned_at``); none of an earlier ledger does.)
+# 26: a task agent may stand at the top of the list of sessions (``agents.pinned_at``); none of an earlier ledger does.)
 _SCHEMA_VERSION = 26
 # The first version in which what is to be said to a task agent is on record until it has it
 # (``to_tell``): what was said in a ledger of an earlier one is given its rows from ``events``.
@@ -438,8 +438,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     wanted_runtime TEXT NOT NULL DEFAULT '',
     read_cursor INTEGER NOT NULL DEFAULT 0,
     account TEXT NOT NULL DEFAULT '',
-    partners TEXT NOT NULL DEFAULT '',
-    pinned_at REAL
+    partners TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -451,7 +450,8 @@ CREATE TABLE IF NOT EXISTS agents (
     session_id TEXT NOT NULL,
     created_at REAL NOT NULL,
     dismissed_at REAL,
-    recalled_at REAL
+    recalled_at REAL,
+    pinned_at REAL
 );
 CREATE INDEX IF NOT EXISTS agents_by_owner ON agents (lanlan_name);
 CREATE TABLE IF NOT EXISTS agent_events (
@@ -1023,8 +1023,6 @@ class Session:
     account: str = ""
     # The other runtimes its task agent may have work done in, as JSON (``partners.py``).
     partners: str = ""
-    # Since when the user wants it at the top of the list of sessions; None for one they do not.
-    pinned_at: float | None = None
 
     @property
     def tokens(self) -> int:
@@ -1052,6 +1050,8 @@ class Agent:
     dismissed_at: float | None = None
     # When the user last recalled it: it counts as in use since then.
     recalled_at: float | None = None
+    # Since when the user wants it at the top of the list of sessions, in whichever it works; None for one they do not.
+    pinned_at: float | None = None
 
     def shelved(self, session: Session, now: float, lifetime: float) -> str:
         """Return how it stands as the task agent of ``session`` with nothing under way there (``SHELVED``).
@@ -1151,7 +1151,6 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("read_cursor", "INTEGER NOT NULL DEFAULT 0"),
     ("account", "TEXT NOT NULL DEFAULT ''"),
     ("partners", "TEXT NOT NULL DEFAULT ''"),
-    ("pinned_at", "REAL"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")
@@ -2286,6 +2285,7 @@ class SchemaLifecycleMixin:
     def _add_columns(conn: sqlite3.Connection) -> None:
         """Give a ledger made by an earlier build the columns added since (``_ADDED_COLUMNS``, ``_ADDED_SESSION_COLUMNS``)."""
         for table, added in (("commissions", _ledger_facade._ADDED_COLUMNS), ("sessions", _ledger_facade._ADDED_SESSION_COLUMNS),
+                             ("agents", (("pinned_at", "REAL"),)),
                              ("host_calls", (("grant_id", "TEXT"), ("scope_ref", "TEXT"))),
                              ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),
                                             ("pr_remote", "TEXT NOT NULL DEFAULT ''"),

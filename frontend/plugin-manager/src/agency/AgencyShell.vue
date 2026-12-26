@@ -91,7 +91,11 @@ const { said: unpinned, say: refused, hush } = useForAWhile<unknown>()
 watch(current, hush)
 function fromHead(what: string) {
   hush()
-  if (what === 'pin') return void (row.value && store.pin(row.value.id, !row.value.pinned_at).catch(refused))
+  if (what === 'pin' && row.value) {
+    const { id, pinned_at } = row.value
+    // Said where it was asked for: they may be at another one by then.
+    return void store.pin(id, !pinned_at).catch((reason) => { if (current.value === id) refused(reason) })
+  }
   if (what === 'notice') return void tellMe(!told.value)
   if (what !== 'partners') return toConsole(row.value)
   partnersAsked.value = true

@@ -636,7 +636,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   const forget = (id: number) => { sent.value = sent.value.filter((each) => each.id !== id) }
 
-  /** At the top of the list, or no more: at once here. Fails where the host did not take it: then it is as the host has it. */
+  /** At the top of the list, or no more: at once here. Fails where the host did not take what was chosen last: then it is as the host has it. */
   async function pin(session: string, on: boolean) {
     const show = (since: number | null) => {
       const row = rows.get(session)
@@ -656,6 +656,9 @@ export const useAgencyStore = defineStore('agency', () => {
       // Told later than that, it is as it was told: another window may have had it otherwise since.
       if (Boolean(choice.held) !== on && (rows.get(session)?.rev ?? 0) < rev) choice.held = since
       if (!live.value) void loadSessions()
+    } catch (reason) {
+      // They chose anew since: what became of this one is said no more.
+      if (choice.left === 1) throw reason
     } finally {
       choice.left -= 1
       if (!choice.left) {

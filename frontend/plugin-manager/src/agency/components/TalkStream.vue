@@ -1,6 +1,6 @@
 <template>
   <div class="stream">
-    <div ref="scroller" class="stream__scroll" :class="{ 'is-behind': behind }" tabindex="-1" data-testid="talk" @scroll.passive="onScroll" @wheel.passive="leave" @keydown="leave" @pointerdown.self="letGo">
+    <div ref="scroller" class="stream__scroll" :class="{ 'is-behind': behind }" tabindex="-1" data-testid="talk" @scroll.passive="onScroll" @wheel.passive="leave" @keydown="leave" @pointerdown.self="letGo" @touchmove.passive="letGo">
       <!-- What the user said themselves, and that nothing can be read, wait for nothing. -->
       <div ref="inner" class="stream__inner" :class="{ 'is-drawn': drawn || unreadable || waiting.length }">
         <div class="stream__col" :style="{ height: `${total}px` }">

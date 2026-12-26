@@ -132,7 +132,7 @@ test.describe('what they do before they are there counts, and not where they ask
 
   test('they went back to the end, scrolled away, or said something', async ({ page }) => {
     await open(page)
-    const [first, ...others] = [120, 60, 40, 20].map((at) => entryOf('s-xiaodi', 'brief', `c-l${at}`))
+    const [first, ...others] = [120, 60, 40, 20, 13].map((at) => entryOf('s-xiaodi', 'brief', `c-l${at}`))
     await finds(page, first!, ...others)
     const last = said(page, '第 200 件办好了')
     await place(page, 0).click()
@@ -151,6 +151,12 @@ test.describe('what they do before they are there counts, and not where they ask
     const before = await top()
     await page.mouse.wheel(0, 60)
     await expect.poll(top).toBeGreaterThan(before + 30)
+    await release()
+    await expect(said(page, '第 121 件事')).toBeInViewport()
+    // With a finger as well, which goes down on what was said.
+    release = await hold(page, OLDER)
+    await place(page, 4).click()
+    await page.locator('.turn .brief').first().dispatchEvent('touchmove')
     await release()
     await expect(said(page, '第 121 件事')).toBeInViewport()
     release = await hold(page, OLDER)
@@ -223,6 +229,21 @@ test('one that is pinned goes to the top and stays there, and back', async ({ pa
   await page.getByRole('menuitem', { name: '置顶' }).click()
   await expect(page.getByTestId('agency-unpinned')).toBeVisible()
   await expect(head).toHaveCount(0)
+  // Nor is it said at another one, where they went meanwhile.
+  await page.getByTestId('session-more').click()
+  let refuse = () => {}
+  const asked = new Promise<void>((done) => { refuse = done })
+  await page.route('**/pin', async (route) => { await asked; await route.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":{"code":"boom"}}' }) }, { times: 1 })
+  await page.getByRole('menuitem', { name: '置顶' }).click()
+  await expect(page.getByTestId('agency-unpinned')).toHaveCount(0)
+  await line.click()
+  await expect(page).toHaveURL(/s-sanhuo$/)
+  const answered = page.waitForResponse('**/pin')
+  refuse()
+  await answered
+  await page.waitForTimeout(200)
+  await expect(page.getByTestId('agency-unpinned')).toHaveCount(0)
+  await line.click()
   // One that was sent out by another is there for a while only: it goes with that one, and has no pin.
   await expect(page.locator('[data-session="s-dagong"]')).toBeVisible()
   await expect(page.locator('[data-pin="s-dagong"]')).toHaveCount(0)

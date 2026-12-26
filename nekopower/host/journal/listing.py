@@ -54,9 +54,10 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
         some = session_ids[start : start + 200]
         holes = ", ".join("?" for _ in some)
         for row in conn.execute(
-            "SELECT s.id, s.kind, s.project, s.parent_id, s.forked_from, s.read_cursor, s.account, s.agent_id IS NOT NULL AS lasts, "
+            "SELECT s.id, s.kind, s.project, s.parent_id, s.forked_from, s.read_cursor, s.account, "
+            "EXISTS (SELECT 1 FROM agents a WHERE a.session_id = s.id) AS lasts, "
             # (One the user put away is at the top of nothing until it is recalled.)
-            "(SELECT s.pinned_at WHERE NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = s.agent_id AND a.dismissed_at IS NOT NULL)) AS pinned_at, "
+            "(SELECT a.pinned_at FROM agents a WHERE a.session_id = s.id AND a.dismissed_at IS NULL) AS pinned_at, "
             "COALESCE(NULLIF(s.runtime, ''), NULLIF(s.wanted_runtime, '')) AS runtime, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN events e ON e.commission_id = c.id "
             " WHERE c.session_id = s.id) AS own, "
@@ -248,9 +249,8 @@ async def _idle_cards(host: Any, shown: set[str]) -> list[tuple[dict[str, Any], 
 def _pinned(conn: sqlite3.Connection) -> list[str]:
     """The sessions the user wants at the top of the list, but for those they put away since."""
     return [
-        str(row["id"]) for row in conn.execute(
-            "SELECT s.id FROM sessions s JOIN agents a ON a.id = s.agent_id AND a.session_id = s.id "
-            "WHERE s.pinned_at IS NOT NULL AND a.dismissed_at IS NULL"
+        str(row["session_id"]) for row in conn.execute(
+            "SELECT session_id FROM agents WHERE pinned_at IS NOT NULL AND dismissed_at IS NULL"
         )
     ]
 

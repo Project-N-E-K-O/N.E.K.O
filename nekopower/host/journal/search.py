@@ -328,11 +328,12 @@ def _sessions_of(
                 found[str(row[0])] = str(row[1])
     for start in range(0, len(theirs) if outside else 0, 400):
         some = theirs[start : start + 400]
-        # (Of one that was gone on with, what was said here stays when what was read of it is removed: that is told no more, should
-        # the file have it still.)
+        # (What was read of one may be removed from the ledger while it stays in the list, or what was said here does: should the file
+        # have it still, it is told no more.)
         found.update({
             f"{OUTSIDE_PREFIX}{row[0]}": str(row[0]) for row in conn.execute(
-                f"SELECT id, hidden FROM outside_sessions WHERE id IN ({', '.join('?' for _ in some)}) AND deleting_at IS NULL", some
+                f"SELECT id, hidden FROM outside_sessions WHERE id IN ({', '.join('?' for _ in some)}) AND deleting_at IS NULL "
+                "AND (opened_at IS NOT NULL OR continued_at IS NOT NULL)", some
             )
             if not row[1] or str(row[0]) in shown
         })

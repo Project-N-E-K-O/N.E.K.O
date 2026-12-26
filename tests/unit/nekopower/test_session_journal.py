@@ -228,11 +228,30 @@ async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed
     assert recalled and made.id != first
     rows = await listed()
     assert rows[made.id]["pinned_at"] is not None and rows[made.id]["archived"] is False
-    # Also where a page that has the session it was recalled out of asks for it.
-    assert await host.pin_session(first, False)
+    # A page that has the session it was recalled out of still, or asked for that some time ago, is not listened to.
+    assert await host.pin_session(first, False) is None
+    assert (await listed())[made.id]["pinned_at"] == rows[made.id]["pinned_at"]
+    assert await host.pin_session(made.id, False)
     assert (await listed())[made.id]["pinned_at"] is None
-    assert await host.pin_session(first, True) and await host.pin_session(made.id, False)
-    assert (await listed())[made.id]["pinned_at"] is None
+
+
+async def test_that_one_is_wanted_at_the_top_goes_with_it_and_not_to_the_one_it_is_merged_into(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    gone, stays = [
+        (await host.ledger.create_session(name=name, lanlan_name="Lan", kind="line", project="house")).id for name in ("house/a", "house/b")
+    ]
+
+    async def pinned() -> dict[str, bool]:
+        return {row["id"]: row["pinned_at"] is not None for row in (await host.sessions_listing())["sessions"]}
+
+    assert await host.pin_session(gone, True)
+    assert (await pinned())[gone] is True
+    now, _was, _passed = await host.ledger.merge_agents(gone, stays)
+    assert now is not None and await pinned() == {stays: False}
+    # Asked for before that was heard of, it means neither.
+    for wanted in (True, False):
+        assert await host.pin_session(gone, wanted) is None
+    assert await pinned() == {stays: False}
 
 
 async def test_a_ledger_of_a_build_that_pinned_nothing_goes_on_with_all_it_has(hosts, tmp_path):
@@ -248,7 +267,7 @@ async def test_a_ledger_of_a_build_that_pinned_nothing_goes_on_with_all_it_has(h
     )
 
     def as_it_was(conn: Any) -> None:
-        conn.execute("ALTER TABLE sessions DROP COLUMN pinned_at")
+        conn.execute("ALTER TABLE agents DROP COLUMN pinned_at")
         conn.execute("PRAGMA user_version=25")
 
     await earlier.run(as_it_was)

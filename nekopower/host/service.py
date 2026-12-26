@@ -1190,30 +1190,27 @@ class NekoPowerHost:
         return {**answer, "found": found}
 
     async def pin_session(self, session_id: str, pinned: bool) -> int | None:
-        """Put on record that the user wants a session at the top of the list, or no more; None for one that cannot be kept there.
+        """Put on record that the user wants a task agent at the top of the list, or no more, by the session it works in now.
 
-        That is one not on record, and one that is no lasting task agent's: one
-        another started, or a copy, is in the list only for as long as it is on the board.
+        None for any other: one that is no lasting task agent's (one another
+        started, or a copy, is in the list only for as long as it is on the
+        board), and one its task agent works in no longer. A page that asks
+        for that one has not heard yet that it was recalled into another, or
+        merged into somebody else, and means neither.
 
-        One that is there already stays where it stands among the pinned. Of
-        one its task agent was recalled out of, it is the session it works in now.
+        One that is there already stays where it stands among the pinned.
         Returns the latest row of ``events`` by then: a row of the list with a
         lower ``rev`` was told before this.
         """
         now = self.ledger._clock()
 
         def work(conn: sqlite3.Connection) -> int | None:
-            # (Which session that is, and what is written of it, in one: it may be recalled at any moment.)
-            row = conn.execute(
-                "SELECT works.id, works.pinned_at FROM sessions s JOIN agents a ON a.id = s.agent_id "
-                "JOIN sessions works ON works.id = a.session_id WHERE s.id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
+            agent = conn.execute("SELECT id, pinned_at FROM agents WHERE session_id = ?", (session_id,)).fetchone()
+            if agent is None:
                 return None
-            if (row["pinned_at"] is not None) != pinned:
-                conn.execute("UPDATE sessions SET pinned_at = ? WHERE id = ?", (now if pinned else None, row["id"]))
-                self.ledger._session_changed(conn, row["id"], "pinned_at")
+            if (agent["pinned_at"] is not None) != pinned:
+                conn.execute("UPDATE agents SET pinned_at = ? WHERE id = ?", (now if pinned else None, agent["id"]))
+                self.ledger._session_changed(conn, session_id, "pinned_at")
             return int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
 
         return await self.ledger.run(work)

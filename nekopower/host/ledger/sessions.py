@@ -2529,8 +2529,6 @@ class SessionsMixin:
                     "wanted_runtime": session.wanted_runtime,
                     "account": session.account if session.wanted_runtime else "",
                     "partners": session.partners,
-                    # That the user wants it at the top of the list is of the task agent as well.
-                    "pinned_at": session.pinned_at,
                     "created_at": at,
                     "last_active_at": at,
                     **{name: getattr(session, name) for name in sorted(_CARD_COLUMNS)},

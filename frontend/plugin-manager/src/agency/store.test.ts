@@ -111,7 +111,8 @@ describe('one that is wanted at the top', () => {
     answers[2]!.refuse()
     await settled()
     answers[3]!.refuse()
-    expect((await both).map((each) => each.status)).toEqual(['rejected', 'rejected'])
+    // Of the first nothing is said: they chose anew since.
+    expect((await both).map((each) => each.status)).toEqual(['fulfilled', 'rejected'])
     expect([top(), store.rowOf('a')?.read_cursor]).toEqual([false, 9])
     // Only the first was.
     both = Promise.allSettled([store.pin('a', true), store.pin('a', false)])

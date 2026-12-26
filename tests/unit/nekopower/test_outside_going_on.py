@@ -565,7 +565,9 @@ async def test_what_was_said_in_one_is_not_told_to_a_page_on_another_computer(th
 async def test_what_was_said_in_one_is_found_until_it_is_removed(there, tmp_path, monkeypatch):  # noqa: F811
     host, _client, _driver, theirs, session = await gone_on(there, tmp_path)
     theirs.put("theirs-2", "plum jam", workdir=str(tmp_path), title="Jam")
-    other = next(row["id"] for row in (await listed(host))["sessions"] if row["title"] == "Jam")
+    theirs.put("theirs-3", "quince jelly", workdir=str(tmp_path), title="Jelly")
+    ids = {row["title"]: row["id"] for row in (await listed(host))["sessions"]}
+    other = ids["Jam"]
     # Only what was read of it is there to be looked through.
     assert (await host.search_journals("plum"))["found"] == []
     await host.outside.open(other)
@@ -591,12 +593,17 @@ async def test_what_was_said_in_one_is_found_until_it_is_removed(there, tmp_path
     assert await found("plum") == []
 
     # Of one that was gone on with, what was said here stays: that is no reason to tell what was removed, should the file have it still.
-    async def shown() -> dict[str, str]:
-        return await host.ledger.read(lambda conn: search._sessions_of(conn, [f"outside:{session}"], True))
+    async def shown(which: str) -> dict[str, str]:
+        return await host.ledger.read(lambda conn: search._sessions_of(conn, [f"outside:{which}"], True))
 
-    assert await shown() == {f"outside:{session}": session}
+    assert await shown(session) == {f"outside:{session}": session}
     await host.outside.records.drop(session)
-    assert await shown() == {}
+    assert await shown(session) == {}
+    # Nor is the text of one that nobody looked at for long, which is let go of while it stays in the list.
+    await host.outside.open(ids["Jelly"])
+    assert await shown(ids["Jelly"]) == {f"outside:{ids['Jelly']}": ids["Jelly"]}
+    await host.outside.records.clear(ids["Jelly"])
+    assert await shown(ids["Jelly"]) == {}
 
 
 async def test_one_that_is_wanted_at_the_top_stays_there_however_long_it_was_out_of_use(there, tmp_path):  # noqa: F811
