@@ -33,7 +33,8 @@
         <div>
           <template v-if="!canCome(state) || signsIn">
             <h2 class="kpage__title">{{ t(state === 'signin' || signsIn ? 'kinds.bring.signinTitle' : 'kinds.bring.title') }}</h2>
-            <BringIn :key="row.name" :row="row" :looking="looking" :signin="signsIn" @look="look" />
+            <!-- Another one once it is there to be signed in to: nothing is left to be fetched then. -->
+            <BringIn :key="`${row.name} ${state === 'signin' || signsIn}`" :row="row" :looking="looking" :signin="signsIn" @look="look" />
           </template>
           <!-- Also where none of them holds: another may be signed in to again, or given a key. -->
           <AccountList v-if="row.accounts && (canCome(state) || state === 'signin') && accounts.length" class="kpage__accounts" :accounts="accounts" :ways="row.accounts" :asking="asking" :waiting="waiting" @add="desk!.start('add')" @act="act" />

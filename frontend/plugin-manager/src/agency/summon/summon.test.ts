@@ -20,7 +20,7 @@ import { bestOf, metersOf, spentUntil, usable } from './accounts'
 import type { KindAccount } from './accounts'
 import BringIn from './BringIn.vue'
 import { startCommission } from '../journal/client'
-import { askOwn, listAccounts, listKinds, readKind, readPartners, changePartners } from './client'
+import { askOwn, listAccounts, listKinds, readInstall, readKind, readPartners, changePartners } from './client'
 import { canCome, markFor, stateOf, toneOf } from './kindRow'
 import type { KindRow } from './kindRow'
 import SummonScreen from './SummonScreen.vue'
@@ -36,7 +36,7 @@ vi.mock('../store', async () => {
 })
 vi.mock('../journal/client', () => ({ startCommission: vi.fn(async () => ({ commission_id: 'c' })) }))
 vi.mock('@/utils/openExternal', () => ({ openExternalUrl: vi.fn() }))
-vi.mock('./client', () => ({ askOwn: vi.fn(async () => null), listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), changePartners: vi.fn() }))
+vi.mock('./client', () => ({ readInstall: vi.fn(), startInstall: vi.fn(async () => ({})), askOwn: vi.fn(async () => null), listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), changePartners: vi.fn() }))
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
   draftFamiliar: vi.fn(), getCommissionDetail: vi.fn(async () => ({ user_text: '把总表按重量排一下' })), getRuntime: vi.fn(), getTemplates: vi.fn(), installDsh: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(), setDefaultRuntime: vi.fn(),
@@ -192,7 +192,31 @@ describe('summoning one', () => {
     await press('summon-fill')
     expect(at('summon-trouble')!.textContent).toBe(i18n.global.t('power.home.drafts.timeout'))
   })
+  /** None of them is one the host fetches: the user installs it as its maker says. */
+  function byTheUser() {
+    vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS.map((row) => ({ ...row, installable: false })) })
+    vi.mocked(readKind).mockResolvedValue(rowOf('opencode', { installable: false }))
+  }
+  it('has one fetched that is not here, and says how it is signed in to once it is', async () => {
+    const install = { can: true, version: '2.6.7', download_bytes: 1, unpacked_bytes: 1, installed: null, update: false, doing: null }
+    vi.mocked(readKind).mockResolvedValue(rowOf('opencode'))
+    vi.mocked(readInstall).mockResolvedValueOnce({ installing: false, install, install_error: null, install_problem: null })
+    show(SummonScreen)
+    await settle()
+    await choose('opencode')
+    await press('summon-take')
+    const there = rowOf('opencode', { installed: true, managed: true, problem: null })
+    vi.mocked(readKind).mockResolvedValue({ ...there, accounts: { ...there.accounts!, signed_in: 'no' }, installation: { ...there.installation!, sign_in: { command: 'opencode auth login', then: null } } })
+    vi.mocked(readInstall).mockResolvedValue({ installing: false, install: { ...install, installed: '2.6.7' }, install_error: null, install_problem: null })
+    await press('bring-fetch')
+    await settle()
+    expect(document.querySelector('[data-step="fetch"]')).toBeNull()
+    expect(document.querySelector('[data-step="install"]')!.textContent).toContain('我们装的')
+    expect(document.querySelector('[data-step="signin"] code')!.textContent).toBe('opencode auth login')
+    expect(at('bring-signin')).not.toBeNull()
+  })
   it('brings one that is not here first, and counts that as a step', async () => {
+    byTheUser()
     show(SummonScreen)
     await settle()
     await choose('opencode')
@@ -202,7 +226,7 @@ describe('summoning one', () => {
     expect(openExternalUrl).toHaveBeenCalledWith('https://opencode.ai/docs/')
     await press('bring-check')
     expect(at('summon-about')).toBeNull()
-    vi.mocked(readKind).mockResolvedValue(rowOf('opencode', { installed: true, problem: null }))
+    vi.mocked(readKind).mockResolvedValue(rowOf('opencode', { installed: true, installable: false, problem: null }))
     await press('bring-check')
     expect(at('summon-about')).not.toBeNull()
     expect(document.querySelector('.nk-chip')!.textContent).toBe('召唤使魔 · 第 3 步')
@@ -214,6 +238,7 @@ describe('summoning one', () => {
     expect(at('summon-about')).not.toBeNull()
     unmount!()
     router.query = { kind: 'opencode', step: 'what' }
+    byTheUser()
     show(SummonScreen)
     await settle()
     expect(at('summon-about')).toBeNull()
