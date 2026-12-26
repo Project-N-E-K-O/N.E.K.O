@@ -166,6 +166,16 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
     actual = other;
     assert.equal(await ctx.loadCurrentCharacterModel(),true);
     assert.deepEqual(events,['load','load','ready','load','ready']);
+    // Legacy cards require an explicit null in the resolver response and
+    // a roster entry which also has no UID. Never lose a known UID.
+    delete config._reserved.character_uid;
+    actual = path;
+    result.model_info = {path};
+    assert.equal(await ctx.loadCurrentCharacterModel(expected,'uid-b'),false);
+    ctx.linkedUid = null;
+    assert.equal(await ctx.loadCurrentCharacterModel(expected,null),false);
+    result.character_uid = null;
+    assert.equal(await ctx.loadCurrentCharacterModel(expected,null),true);
 });
 
 test('linked PNGTuber verifies the submitted assets before reload and after runtime acceptance', async () => {
@@ -806,14 +816,15 @@ for (const replaced of [false,true]) {
     });
 }
 
-async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2d') {
+async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2d', uid = 'uid-b') {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const group = {name:'skin',keys:['skin','alternate']};
     const prior = serverOnly ? (extra.length ? JSON.stringify(extra) : null) : JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
     const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
     const ctx = {console:{warn(){}}, target:'A', switching:false, panel:{}, family:()=>type, groups:[group], roster:{B:{}},
         modelKey:option=>option.key, addMode:'', selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
-        groupKey:name=>name, cardUid:()=> 'uid-b',
+        groupKey:name=>name, cardUid:()=> uid,
+        RequestHelper:{fetchJson:async()=>({'猫娘':{B:{character_uid:uid}}})},
         groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)},
         window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
         readGroups:key=>({key, raw:data.get(key), entries:JSON.parse(data.get(key) || '[]')}),
@@ -832,6 +843,41 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
     assert.equal(data.get('B'),prior);
     assert.equal(ctx.ownedGroup().card,'B');
     return { ctx, data, prior, group };
+}
+
+for (const scenario of ['deleted','replaced','renamed','source-edited','offline','uid-missing','quota']) {
+    test('post-transfer owner recheck: '+scenario, async () => {
+        const {ctx,data,group} = await stageCollectionLink();
+        const result = {};
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+        assert.equal(data.get('A'),'[]');
+        const published=data.get('B');
+        const edit=JSON.stringify([{name:'external',keys:['x']}]);
+        if (scenario==='source-edited') data.set('A',edit);
+        if (scenario==='quota') ctx.localStorage.setItem=()=>{throw Error('quota');};
+        ctx.RequestHelper.fetchJson=async (url,options)=>{
+            assert.equal(url,'/api/characters');
+            assert.equal(options.cache,'no-store');
+            if(scenario==='offline') throw Error('offline');
+            const cards={A:{character_uid:'uid-a'}};
+            if(scenario==='renamed') cards.C={_reserved:{character_uid:'uid-b'}};
+            if(scenario==='replaced') cards.B={character_uid:'new-b'};
+            if(scenario==='uid-missing') cards.B={};
+            return {'猫娘':cards};
+        };
+        const outcome=await result.recoverSource();
+        if (scenario==='deleted' || scenario==='replaced') {
+            assert.equal(outcome,'restored');
+            assert.deepEqual(JSON.parse(data.get('A')),[group]);
+            data.set('A','[]');
+            assert.equal(await result.recoverSource(),'restored');
+            assert.equal(data.get('A'),'[]');
+        } else {
+            if (scenario==='source-edited' || scenario==='quota') assert.equal(outcome,'conflict');
+            assert.equal(data.get('A'),scenario==='source-edited'?edit:'[]');
+        }
+        assert.equal(data.get('B'),published);
+    });
 }
 
 test('saving a different skin in a linked collection commits the whole collection', async () => {
@@ -1770,6 +1816,34 @@ test('VRM reload requires target settings, replaces the prior motion and preserv
 for (const mode of ['live2d','vrm','mmd','pngtuber']) {
     const type = ['vrm','mmd'].includes(mode) ? 'live3d' : mode;
     const subType = type === 'live3d' ? mode : 'vrm';
+    test('legacy '+mode+' links check the exact binding while both sides lack a UID', async () => {
+        const {ctx,data}=await stageCollectionLink([],false,type,null);
+        const path='/model';
+        const pngtuber={idle_image:path};
+        const avatar={model_type:type,live3d_sub_type:subType,[subType]:{model_path:path},pngtuber};
+        const expectedBinding={characterName:'B',modelType:type,subType,path,pngtuber};
+        const receipt={name:'B',type,uid:null,result:{details:{expectedBinding}}};
+        const live={success:true,catgirl_name:'B',character_uid:null,model_type:type,model_name:'model',model_info:{path}};
+        const card={_reserved:{avatar}};
+        ctx.URLSearchParams=URLSearchParams;
+        ctx.RequestHelper.fetchJson=async url=>url==='/api/characters'?{'猫娘':{B:card}}:live;
+        vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady('),ctx);
+        assert.equal(await ctx.verifyTransferDestination({...receipt,uid:'known'}),'missingUid');
+        card._reserved.character_uid=live.character_uid='new-b';
+        assert.equal(await ctx.verifyTransferDestination(receipt),false);
+        delete card._reserved.character_uid;
+        live.character_uid=null;
+        avatar[subType].model_path=live.model_info.path='/another';
+        avatar.pngtuber={idle_image:'/another'};
+        assert.equal(await ctx.verifyTransferDestination(receipt),false);
+        avatar[subType].model_path=live.model_info.path=path;
+        avatar.pngtuber=pngtuber;
+        assert.equal(await ctx.verifyTransferDestination(receipt),true);
+        assert.equal(ctx.window.commitWardrobeTransfer('B',null),true);
+        assert.equal(data.get('A'),'[]');
+        assert.ok(JSON.parse(data.get('B'))[0].keys.includes('alternate'));
+    });
+
     test('retrying a committed ' + mode + ' link cannot overwrite a newer binding', async () => {
         const staged=await stageCollectionLink([],false,type);
         const checks=[];
@@ -1793,9 +1867,9 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
                 if (destination instanceof Error) throw destination;
                 if (url==='/api/characters/current_live2d_model?catgirl_name=B') {
                     return {success:true,catgirl_name:'B',model_name:'model',
-                        character_uid:destination?._reserved?.character_uid || destination?.character_uid,
+                        character_uid:destination?._reserved?.character_uid || destination?.character_uid || null,
                         model_type:destination?._reserved?.avatar?.model_type || destination?.model_type,
-                        model_info:{path:server,is_fallback:fallback}};
+                        model_info:{path:server,is_fallback:fallback || !destination}};
                 }
                 return {'猫娘':destination ? {B:destination} : {}};
             }},
@@ -1869,7 +1943,8 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
             assert.deepEqual(writes,[]);
             assert.deepEqual(reads,[]);
             assert.equal(notices.at(-1),destination instanceof Error
-                ? 'wardrobe.retry' : 'cloudsave.error.localCharacterChanged');
+                ? 'wardrobe.retry' : destination && !destination._reserved
+                    ? 'wardrobe.missingUid' : 'cloudsave.error.localCharacterChanged');
         }
         // A retained path for an inactive type (or 3D subtype) is not the binding.
         destination={character_uid:'uid-b',...avatar(),model_type:type==='live3d' ? type : 'live3d',
@@ -1951,6 +2026,30 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         assert.equal(notices.at(-1),'wardrobe.saved');
     });
 }
+
+test('failed restore compensates the just-committed move when a new character has taken the name', async () => {
+    const {ctx,data,group}=await stageCollectionLink();
+    const notices=[];
+    Object.assign(ctx,{
+        retry:null, restoreOnly:false, selectionGeneration:1, modelSavedAtLeastPartially:true,
+        saveContextStillCurrent:true, bindingOnly:true, modelFullySaved:true, linkedTarget:'B',
+        linkedUid:'uid-b', linkedSaveReceipt:null, saveContext:{characterName:'B',modelType:'live2d'},
+        currentReceipt:()=>ctx.linkedSaveReceipt, isCurrentPreview:()=>true,
+        modelSaveResult:{details:{}}, shouldOfferCardFace:false, verifyTransferDestination:async()=>true,
+        showStatus(){}, showModelManagerToast:key=>notices.push(key), t:key=>key,
+        loadCurrentCharacterModel:async()=>{
+            assert.equal(data.get('A'),'[]');
+            ctx.RequestHelper.fetchJson=async()=>({'猫娘':{A:{character_uid:'uid-a'},B:{character_uid:'new-b'}}});
+            return false;
+        }
+    });
+    const code=section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    await vm.runInNewContext('(async()=>{'+code+'})()',ctx);
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
+    assert.deepEqual(notices,['wardrobe.sourceRestored']);
+    assert.equal(ctx.linkedUid,'uid-b');
+    assert.equal(ctx.linkedSaveReceipt.transferComplete,true);
+});
 
 test('transfer preserves the source until a confirmed matching link and successful reload ends link mode', async () => {
     const { ctx, data, prior, group } = await stageCollectionLink();

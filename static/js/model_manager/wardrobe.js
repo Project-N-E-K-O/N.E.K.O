@@ -936,6 +936,13 @@
                 throw error;
             }
             if (cleaned) {
+                const restoreSource = () => {
+                    if (localStorage.getItem(cleaned.key) !== cleaned.raw) return false;
+                    localStorage.setItem(cleaned.key, source.raw ?? JSON.stringify([
+                        ...transfer.remaining, JSON.parse(source.group)
+                    ]));
+                    return true;
+                };
                 try {
                     if (localStorage.getItem(dest.key) !== dest.raw) {
                         throw new WardrobeConflictError('Destination changed during source cleanup');
@@ -943,12 +950,32 @@
                 } catch (error) {
                     recordPublishedEdits(transfer);
                     // Compensate only our cleanup. Never overwrite a newer revision on either side.
-                    if (localStorage.getItem(cleaned.key) === cleaned.raw) {
-                        localStorage.setItem(cleaned.key, source.raw ?? JSON.stringify([
-                            ...transfer.remaining, JSON.parse(source.group)
-                        ]));
-                    }
+                    restoreSource();
                     throw error;
+                }
+                // A deletion can race the preflight. Only compensate a confirmed
+                // orphan, never a rename, an asset load failure or a newer edit.
+                if (uid) {
+                    let outcome;
+                    result.recoverSource = async () => {
+                        if (outcome) return outcome;
+                        const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}).catch(() => null);
+                        const cards = data?.['猫娘'];
+                        if (!cards || typeof cards !== 'object' || Array.isArray(cards)) return;
+                        const ownerUid = card => card?._reserved?.character_uid || card?.character_uid;
+                        if (Object.hasOwn(cards, name) && !ownerUid(cards[name])) return;
+                        if (Object.values(cards).some(card => ownerUid(card) === uid)) {
+                            outcome = 'present';
+                            return outcome;
+                        }
+                        try {
+                            outcome = restoreSource() ? 'restored' : 'conflict';
+                        } catch (error) {
+                            console.warn('Cannot recover source wardrobe', error);
+                            outcome = 'conflict';
+                        }
+                        return outcome;
+                    };
                 }
             }
             result.groupSaved = true;

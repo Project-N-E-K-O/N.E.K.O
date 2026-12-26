@@ -7187,13 +7187,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                             dismissSavingToast?.();
                             return;
                         }
-                        if (!valid) {
+                        if (valid !== true) {
                             window.hasUnsavedChanges = true;
                             window._savedModelSnapshot = null;
                             if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
-                            const message = valid === false
-                                ? t('cloudsave.error.localCharacterChanged', '本地角色已变更，请刷新列表后重试。')
-                                : t('wardrobe.retry', '角色列表加载失败，请再次点击保存重试');
+                            const message = valid === 'missingUid'
+                                ? t('wardrobe.missingUid', '无法读取目标角色的 UID，已保留原分组。请刷新角色列表。')
+                                : valid === false
+                                    ? t('cloudsave.error.localCharacterChanged', '本地角色已变更，请刷新列表后重试。')
+                                    : t('wardrobe.retry', '角色列表加载失败，请再次点击保存重试');
                             showStatus(message, 6500, 'warning');
                             showModelManagerToast(message, 6500, 'warning');
                             return;
@@ -7214,6 +7216,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     linkedSaveReceipt.transferComplete = true;
                     linkedSaveReceipt.groupSaved ||= transferResult.groupSaved === true;
+                    if (transferResult.recoverSource) linkedSaveReceipt.recoverSource = transferResult.recoverSource;
                 }
                 if (!restoreOnly) await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {
@@ -7221,9 +7224,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expectedBinding, linkedSaveReceipt.uid) !== true
                         || (entry && window.live2dManager?._lastLoadedModelPath !== entry)) {
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
-                        const warning = linkedSaveReceipt.groupSaved
+                        const recovery = await linkedSaveReceipt.recoverSource?.();
+                        let warning = linkedSaveReceipt.groupSaved
                             ? t('wardrobe.groupSavedPreviewFailed', '皮肤分组已保存，但角色预览恢复失败。请先核对模型绑定。')
                             : t('live2d.loadCurrentModelFailed', '加载当前角色模型失败');
+                        if (recovery === 'restored') {
+                            warning = t('wardrobe.sourceRestored', '目标角色已不存在，皮肤分组已恢复到原角色。');
+                        } else if (recovery === 'conflict') {
+                            warning = t('wardrobe.sourceRecoveryFailed', '目标角色已不存在，无法安全恢复原分组。请检查原角色的衣橱。');
+                        }
                         showStatus(warning, 0, 'warning');
                         showModelManagerToast(warning, linkedSaveReceipt.groupSaved ? 6500 : 4000, 'warning');
                         return;
@@ -9286,7 +9295,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function matchesLive2DBinding(live, expected, uid) {
-        return !!uid && live?.success === true && live.catgirl_name === expected.characterName
+        // The resolver explicitly returns null for a legacy character. Never
+        // downgrade a known UID or accept an older response missing this field.
+        return live?.success === true && live.catgirl_name === expected.characterName
             && live.character_uid === uid && live.model_type === 'live2d'
             && !!live.model_name && !live.model_info?.is_fallback && !!expected.path
             && live.model_info?.path === expected.path;
@@ -9297,7 +9308,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // preview, changing the picker, or replacing the staged wardrobe.
     async function verifyTransferDestination({ name, uid, type, result }) {
         const expected = result.details?.expectedBinding;
-        if (!uid || !expected?.path || expected.characterName !== name || expected.modelType !== type) return false;
+        if (!expected?.path || expected.characterName !== name || expected.modelType !== type) return false;
         const options = { cache: 'no-store' };
         if (type === 'live2d') {
             // Resolve identity and catalog path from one character snapshot.
@@ -9305,13 +9316,19 @@ document.addEventListener('DOMContentLoaded', async () => {
             const params = new URLSearchParams({ catgirl_name: name });
             const live = await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params, options);
             if (!live?.success) return null;
+            if (live.character_uid === undefined || (uid && !live.character_uid && !live.model_info?.is_fallback)) {
+                return 'missingUid';
+            }
             return matchesLive2DBinding(live, expected, uid);
         }
         const data = await RequestHelper.fetchJson('/api/characters', options);
         const roster = data?.['猫娘'];
         if (!roster) return null;
         const card = Object.hasOwn(roster, name) && roster[name];
-        if (!card || (card._reserved?.character_uid || card.character_uid) !== uid) return false;
+        if (!card) return false;
+        const ownerUid = card._reserved?.character_uid || card.character_uid || null;
+        if (uid && !ownerUid) return 'missingUid';
+        if (ownerUid !== uid) return false;
         const avatar = card._reserved?.avatar;
         const active = avatar?.model_type || card.model_type;
         if ((active === 'vrm' ? 'live3d' : active) !== type) return false;
@@ -9414,9 +9431,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!catgirlConfig) {
                 return;
             }
-            const ownerUid = catgirlConfig._reserved?.character_uid || catgirlConfig.character_uid;
+            const ownerUid = catgirlConfig._reserved?.character_uid || catgirlConfig.character_uid || null;
             if (linkedTarget === characterName && linkedUid && ownerUid !== linkedUid) return false;
-            if (expectedBinding && (!expectedUid || ownerUid !== expectedUid)) return false;
+            if (expectedBinding && ownerUid !== expectedUid) return false;
 
             // 手动选择世代号复查（在 catgirlConfig 提取之后）：用户已手动选过模型，
             // 自动加载链整体让位——但休眠 Live2D 绑定仍须记录。当前类型不是 live2d
