@@ -445,7 +445,7 @@ export const useAgencyStore = defineStore('agency', () => {
         }
       }
       if (found) {
-        if (mine.state === 'back') isHeard(mine, { commission_id: found.commission, run: found.run })
+        if (mine.state === 'back') isHeard(mine, { commission_id: found.commission ?? undefined, run: found.run })
         else mine.state = 'there'
         // (Left as it was, it is not over.)
         if (mine.state !== 'back') known.add(mine.id)
