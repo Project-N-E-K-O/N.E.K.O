@@ -158,6 +158,24 @@ async def test_the_run_is_the_one_that_began_with_it_whichever_is_under_way_by_n
     assert await tab.host.run_of(tab.cid) != reply["run"] == (await tab.settle("start"))["run"]
 
 
+async def test_the_reply_names_the_run_that_began_with_it_whatever_came_before_it_was_made(tab: Page, monkeypatch: Any) -> None:
+    """Over, and taken up again, as the reply was made: that run is somebody else's."""
+    await _ready(tab, "start")
+    files = tab.host.commission_in_session
+
+    async def filed(*args: Any, **values: Any) -> str:
+        made = await files(*args, **values)
+        await wait_status(tab.host, made, "done")
+        await tab.host.ledger.append_event(made, "status", {"from": "failed", "to": "queued"})
+        return made
+
+    monkeypatch.setattr(tab.host, "commission_in_session", filed)
+    path, body = tab.asks("start")
+    reply = (await tab.post(path, request=N, **body))[1]
+    (said,) = await tab.said()
+    assert reply["run"] == said["run"] == (await tab.settle("start"))["run"] != await tab.host.run_of(reply["commission_id"])
+
+
 @pytest.mark.parametrize("ways, state", [(("cancelled",), "not_taken"), (("failed",), "not_taken"), (("working", "cancelled"), "taken")])
 async def test_work_no_task_agent_was_given_before_the_host_went_away_is_not_taken(tab: Page, ways: tuple[str, ...], state: str) -> None:
     """Down as stopped, or as failed, for the shutdown: by why it ended it does not look like work that was refused."""

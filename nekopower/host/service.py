@@ -855,9 +855,9 @@ class NekoPowerHost:
         """Put on record that the user took back a commission, which is stopped: of one that never began, its journal shows nothing."""
         await self.ledger.append_event(commission_id, "taken_back", {"all": True})
 
-    async def run_of(self, commission_id: str) -> int | None:
+    async def run_of(self, commission_id: str, *, first: bool = False) -> int | None:
         """Return which run of a commission is the one under way, or the last (``Ledger.run_of``); None for none on record."""
-        return await self.ledger.run_of(commission_id)
+        return await self.ledger.run_of(commission_id, first=first)
 
     async def give_to_builtin(self, commission_id: str) -> bool:
         """Have the built-in runtime take a commission that is stuck on the one it was asked to run in."""

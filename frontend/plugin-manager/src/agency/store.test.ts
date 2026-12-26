@@ -1414,6 +1414,19 @@ describe('what the user said', () => {
         expect(vi.mocked(takeBackCommission).mock.calls).toEqual([['c9', { run: 29 }]])
       })
     })
+    it.each([['taken', ''], ['not_taken', '再称一下']])('on record, and not heard yet, it stays in the input until the host says what became of it: %s', async (state, left) => {
+      vi.mocked(settleRequest).mockReset().mockRejectedValue(offline)
+      await store.say('a', '再称一下', 'tell')
+      await settle()
+      store.takeBack(store.sent[0]!.id)
+      pushed.item({ session: 'a', entry: { ...brief(30, '再称一下'), request: request(), unheard: true } })
+      await settle()
+      expect(store.drafts.a).toBe('再称一下')
+      vi.mocked(settleRequest).mockResolvedValue({ state } as never)
+      await vi.advanceTimersByTimeAsync(3000)
+      await settle()
+      expect([store.drafts.a, store.sent]).toEqual([left, []])
+    })
     it('only what was put back leaves the input, and nothing that was changed since or merely reads the same', async () => {
       for (const [written, after] of [
         ['再称一下\n别的\n再称一下', '再称一下\n别的'], ['再称一下\n别的\n再称一下\n还有', '再称一下\n别的\n还有'], ['再称一下\n别的\n再称两下', '再称一下\n别的\n再称两下'],

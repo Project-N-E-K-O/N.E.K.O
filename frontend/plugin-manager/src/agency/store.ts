@@ -424,6 +424,9 @@ export const useAgencyStore = defineStore('agency', () => {
         if ((mine.state === 'back' || mine.state === 'failed') && (mine.how !== 'start' || open.some((other) => other.id > mine.id && same(other)))) continue
         found = said.find((brief) => !brief.request && same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
       }
+      // On record, and not heard yet: it may still come to nothing, which only the host can say, and what the user has in the input
+      // would be gone.
+      if (found?.unheard && mine.state === 'back' && isUnsettled(mine)) continue
       if (found) {
         known.add(mine.id)
         if (mine.state === 'back') isHeard(mine, { commission_id: found.commission, run: found.run })

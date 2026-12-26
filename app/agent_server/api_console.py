@@ -1582,7 +1582,7 @@ def build_console_router(
                 code = str(exc)
                 known = ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long", "no_character")
                 raise _refuse(409, code if code in known or code.startswith("outside_") else "not_taken") from None
-            return {"success": True, "commission_id": commission_id, "run": await host.run_of(commission_id)}
+            return {"success": True, "commission_id": commission_id, "run": await host.run_of(commission_id, first=True)}
 
         return await once(number_of(payload or {}), handed)
 
