@@ -956,6 +956,8 @@
                 // A deletion can race the preflight. Only compensate a confirmed
                 // orphan, never a rename, an asset load failure or a newer edit.
                 if (uid) {
+                    // A restored group or a newer source revision ends this recovery.
+                    // Owner presence and storage availability can change before retry.
                     let outcome;
                     result.recoverSource = async () => {
                         if (outcome) return outcome;
@@ -964,15 +966,12 @@
                         if (!cards || typeof cards !== 'object' || Array.isArray(cards)) return;
                         const ownerUid = card => card?._reserved?.character_uid || card?.character_uid;
                         if (Object.hasOwn(cards, name) && !ownerUid(cards[name])) return;
-                        if (Object.values(cards).some(card => ownerUid(card) === uid)) {
-                            outcome = 'present';
-                            return outcome;
-                        }
+                        if (Object.values(cards).some(card => ownerUid(card) === uid)) return 'present';
                         try {
                             outcome = restoreSource() ? 'restored' : 'conflict';
                         } catch (error) {
                             console.warn('Cannot recover source wardrobe', error);
-                            outcome = 'conflict';
+                            return 'conflict';
                         }
                         return outcome;
                     };

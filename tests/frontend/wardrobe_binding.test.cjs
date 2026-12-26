@@ -854,6 +854,7 @@ for (const scenario of ['deleted','replaced','renamed','source-edited','offline'
         const published=data.get('B');
         const edit=JSON.stringify([{name:'external',keys:['x']}]);
         if (scenario==='source-edited') data.set('A',edit);
+        const write=ctx.localStorage.setItem;
         if (scenario==='quota') ctx.localStorage.setItem=()=>{throw Error('quota');};
         ctx.RequestHelper.fetchJson=async (url,options)=>{
             assert.equal(url,'/api/characters');
@@ -875,6 +876,11 @@ for (const scenario of ['deleted','replaced','renamed','source-edited','offline'
         } else {
             if (scenario==='source-edited' || scenario==='quota') assert.equal(outcome,'conflict');
             assert.equal(data.get('A'),scenario==='source-edited'?edit:'[]');
+            if (scenario==='quota') {
+                ctx.localStorage.setItem=write;
+                assert.equal(await result.recoverSource(),'restored');
+                assert.deepEqual(JSON.parse(data.get('A')),[group]);
+            }
         }
         assert.equal(data.get('B'),published);
     });
@@ -2026,6 +2032,41 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         assert.equal(notices.at(-1),'wardrobe.saved');
     });
 }
+
+test('restore-only retry rechecks an owner that existed on the first failed preview', async () => {
+    const {ctx,data,group}=await stageCollectionLink();
+    const notices=[];
+    const cards={A:{character_uid:'uid-a'},B:{character_uid:'uid-b'}};
+    let reads=0;
+    ctx.RequestHelper.fetchJson=async()=>{reads++;return {'猫娘':cards};};
+    Object.assign(ctx,{
+        retry:null, restoreOnly:false, selectionGeneration:1, modelSavedAtLeastPartially:true,
+        saveContextStillCurrent:true, bindingOnly:true, modelFullySaved:true, linkedTarget:'B',
+        linkedUid:'uid-b', linkedSaveReceipt:null, saveContext:{characterName:'B',modelType:'live2d'},
+        currentReceipt:()=>ctx.linkedSaveReceipt, isCurrentPreview:()=>true,
+        modelSaveResult:{details:{}}, shouldOfferCardFace:false, verifyTransferDestination:async()=>true,
+        showStatus(){}, showModelManagerToast:key=>notices.push(key), t:key=>key,
+        loadCurrentCharacterModel:async()=>false
+    });
+    const code=section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    const reload=()=>vm.runInNewContext('(async()=>{'+code+'})()',ctx);
+    await reload();
+    assert.equal(data.get('A'),'[]');
+    const published=data.get('B');
+    delete cards.B;
+    ctx.retry=ctx.linkedSaveReceipt;
+    ctx.restoreOnly=ctx.retry.transferComplete;
+    ctx.window.commitWardrobeTransfer=()=>assert.fail('must not repeat transfer');
+    await reload();
+    assert.equal(reads,2);
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
+    assert.equal(data.get('B'),published);
+    assert.deepEqual(notices,['wardrobe.groupSavedPreviewFailed','wardrobe.sourceRestored']);
+    data.set('A','[]');
+    await reload();
+    assert.equal(reads,2);
+    assert.equal(data.get('A'),'[]');
+});
 
 test('failed restore compensates the just-committed move when a new character has taken the name', async () => {
     const {ctx,data,group}=await stageCollectionLink();
