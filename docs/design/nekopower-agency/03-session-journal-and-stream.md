@@ -166,7 +166,7 @@ ACP 缺的三样由宿主补：
 
 ## 5. 读接口
 
-都在 `/console` 下，经插件服务转发，读请求过现有的同源检查（`plugin/server/routes/console_proxy.py:482-485`）。
+都在 `/console` 下，经插件服务转发，读请求过现有的同源检查（`plugin/server/routes/console_proxy.py` 的 `read_console`）。
 
 | 接口 | 回什么 |
 |---|---|
@@ -412,7 +412,7 @@ ACP 缺的三样由宿主补：
 | | 规矩 | 新接口 |
 |---|---|---|
 | 读 | 过同源检查（`plugin/server/infrastructure/mutation_auth.py:320-340`） | 列表、目录、条目、全文、搜索、推送 |
-| 写 | 过改动口令（`require_plugin_mutation_access`）；后端不在本机时一律 501（`console_proxy.py:488-497`） | 派活、收回、改用家里的办、已读位置、置顶 |
+| 写 | 必须带改动口令，本机请求也一样（`require_plugin_token_mutation_access`）；后端不在本机时一律 501（`console_proxy.py` 的 `change_console`） | 派活、收回、改用家里的办、已读位置、置顶 |
 | agent 服务一侧 | 整个 `/console` 路由要这次启动的口令（`api_console.py:215`），由插件服务转发时带上 | 推送的 GET 也带 |
 
 读也有一处例外：后端不在本机时，别处的会话一律不给，它们的列表、日志、搜索结果、推送都一样（08 第 3 节）。

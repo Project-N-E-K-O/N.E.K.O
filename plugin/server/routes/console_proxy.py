@@ -9,15 +9,18 @@ this launch that those routes ask for.
 
 Who may ask is decided here, where it is decided for the rest of the
 console: a request that changes something passes
-``require_plugin_mutation_access``; one that reads passes the check the
-token bootstrap uses, so a page of another site cannot read the user's
-rules or settings through this server. With the backend deployed away from
-the user, task-agent mutations and ``nekopower-enable:`` stay blocked (501),
-as the agent there acts on the server's machine; ``self-settings:`` card
-answers, setting rollbacks and scoped backup cleanup retries are
-intentionally exempted and forwarded to ``main_server`` (matching
-``self_settings_router`` and ``agent_router``), still requiring
-``require_plugin_mutation_access``.
+``require_plugin_token_mutation_access``, so it has to bring the token of
+this launch, also from this computer and without an ``Origin``: what is
+removed or allowed here is for the user to decide on the page. (A program
+that asks for the token first is not kept out by that.) One that reads
+passes the check the token bootstrap uses, so a page of another site cannot
+read the user's rules or settings through this server. With the backend
+deployed away from the user, task-agent mutations and ``nekopower-enable:``
+stay blocked (501), as the agent there acts on the server's machine;
+``self-settings:`` card answers, setting rollbacks and scoped backup cleanup
+retries are intentionally exempted and forwarded to ``main_server``
+(matching ``self_settings_router`` and ``agent_router``), still requiring
+``require_plugin_token_mutation_access``.
 """
 
 from __future__ import annotations
@@ -33,8 +36,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from plugin.server.infrastructure.mutation_auth import (
     csrf_token,
-    require_plugin_mutation_access,
     require_plugin_token_bootstrap_access,
+    require_plugin_token_mutation_access,
 )
 
 logger = logging.getLogger(__name__)
@@ -308,14 +311,14 @@ async def list_self_settings_changes(request: Request) -> JSONResponse:
     return await _forward_main(request, "/api/self-settings/changes")
 
 
-@router.post("/self-settings/changes/{change_id}/retry-backup-cleanup", dependencies=[Depends(require_plugin_mutation_access)])
+@router.post("/self-settings/changes/{change_id}/retry-backup-cleanup", dependencies=[Depends(require_plugin_token_mutation_access)])
 async def retry_self_settings_backup_cleanup(request: Request, change_id: str) -> JSONResponse:
     """Retry only the recovery backups selected by the original change on main_server."""
     encoded_id = _safe_segment(change_id)
     return await _forward_main(request, f"/api/self-settings/changes/{encoded_id}/retry-backup-cleanup")
 
 
-@router.post("/self-settings/changes/{change_id}/rollback", dependencies=[Depends(require_plugin_mutation_access)])
+@router.post("/self-settings/changes/{change_id}/rollback", dependencies=[Depends(require_plugin_token_mutation_access)])
 async def rollback_self_settings_change(request: Request, change_id: str) -> JSONResponse:
     """Roll back a self-settings change on main_server, preserving 409 drift JSON."""
     encoded_id = _safe_segment(change_id)
@@ -392,7 +395,7 @@ async def read_console_questions(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=200)
 
 
-@router.post("/commissions/{commission_id}/answer", dependencies=[Depends(require_plugin_mutation_access)])
+@router.post("/commissions/{commission_id}/answer", dependencies=[Depends(require_plugin_token_mutation_access)])
 async def answer_console_commission(request: Request, commission_id: str) -> JSONResponse:
     """Route main_server local cards to main_server and task-agent commissions to agent_server."""
     if commission_id.startswith(_SELF_SETTINGS_CARD_PREFIX):
@@ -414,7 +417,7 @@ _SWITCH_KEYS = frozenset({"computer_use_enabled", "browser_use_enabled", "headle
 _TASK_HUD_KEY = "task_hud_visible"
 
 
-@router.post("/switch", dependencies=[Depends(require_plugin_mutation_access)])
+@router.post("/switch", dependencies=[Depends(require_plugin_token_mutation_access)])
 async def set_switch(request: Request) -> JSONResponse:
     """Switch NekoPower on or off, one of the two device switches, or the task HUD.
 
@@ -621,7 +624,7 @@ async def read_console(request: Request, path: str) -> Response:
 @router.api_route(
     "/{path:path}",
     methods=["POST", "PUT", "PATCH", "DELETE"],
-    dependencies=[Depends(require_plugin_mutation_access)],
+    dependencies=[Depends(require_plugin_token_mutation_access)],
 )
 async def change_console(request: Request, path: str) -> JSONResponse:
     """Change something of the task agents for a console page."""

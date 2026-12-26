@@ -7,7 +7,7 @@
 - 根目录和 `plugin/tests` 的 `pytest.ini` 都钉了同一个 `--randomly-seed`（`plugin/tests` 不继承根目录的配置，两处要一起改）。「可复现」只在同一个提交上成立，增删用例会改变洗牌结果。为什么钉死、逃生开关是什么，写在根 `pytest.ini` 的注释里。
 - 症状「单独跑绿、整个文件或整套跑红」先按顺序依赖查：先单文件跑，再把怀疑的两个文件组合跑，不要先动版本控制。
 - 最常见的形态是产品代码里的进程级可变全局（缓存、注册表、单例）被前一条用例写脏。修法是给那个测试文件加 autouse fixture，前后清理。现成例子：`tests/unit/test_music_router.py` 的 `_reset_music_proxy_cache`。这通常是测试隔离问题，不是产品缺陷，判断前先看那个全局在产品里是怎么写入的。
-- 定时的随机顺序任务（`random-order-tests.yml`）红了，用日志开头打印的 seed 本地复现：`uv run pytest tests/unit -q --randomly-seed=<N>`。
+- 定时的随机顺序任务（`random-order-tests.yml`）红了，用日志里 `randomly-seed = <N>` 那一行的 seed 先单跑出错的文件：`uv run pytest tests/unit/<出错文件>.py -q --randomly-seed=<N>`；单跑不红时的步骤见工作流头部注释。
 
 ## `caplog` 是顺序依赖的
 

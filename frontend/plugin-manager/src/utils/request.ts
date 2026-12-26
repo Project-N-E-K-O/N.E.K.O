@@ -188,6 +188,8 @@ function requestPath(url: unknown): string {
  * scheduler / advisory mutations (/plugin/runtime/*).
  * Without a token the server rejects these, so a failed bootstrap stops them
  * before the request (and any package body) is sent.
+ * Changes under /console/ need the token as well and are left out on purpose:
+ * sent without one they are refused, and the one retry waits for the full bootstrap.
  */
 const PERMISSION_DECISION_PATH = /^\/plugin-permissions\/plugins\/[^/]+\/permissions\/[^/]+$/
 const CONSENT_DECISION_PATH = /^\/plugin-consent\/plugins\/[^/]+$/
@@ -340,7 +342,8 @@ const service: AxiosInstance = axios.create({
 service.interceptors.request.use(
   async (config: InternalAxiosRequestConfig) => {
     if (isMutationMethod(config.method) && !requiresCsrfToken(config)) {
-      // The server does not require the token here by default; send the
+      // The server does not require the token here by default (changes under
+      // /console/ are the exception: refused without it, then retried); send the
       // request without it and let a later token rejection explain why. A
       // retry after a token rejection means this deployment does require it,
       // so wait for the full bootstrap, ignoring the short cap and cooldown.

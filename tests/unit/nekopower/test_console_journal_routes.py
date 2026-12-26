@@ -968,15 +968,19 @@ async def _taken_up_again(agency: Any, monkeypatch: Any, *said: str, ends: str =
     cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "weigh them"}, headers=HEADERS)).json()["commission_id"]
     await wait_status(host, cid, ends)
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
-    gate = asyncio.Event()
+    gate, asked = asyncio.Event(), asyncio.Event()
 
     async def held() -> None:
+        asked.set()
         await gate.wait()
 
     llm.turns[:] = [[held, say("ok"), finish()]]
     first = await _session(client)
     other = (await client.post(f"/console/sessions/{first}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
     await wait_status(host, other, "working")
+    # On record as at work before it asks the model: a test that counts the
+    # requests from here on is not to count that one.
+    await wait_until(asked.is_set, what="the other's request to the model")
     before = await _as_it_stands(client, host, sid, cid)
     for text in said:
         assert (await client.post(f"/console/commissions/{cid}/tell", json={"text": text}, headers=HEADERS)).status_code == 200
