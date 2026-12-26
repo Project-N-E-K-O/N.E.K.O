@@ -514,9 +514,9 @@ describe('what the user said', () => {
       const no = (code: string, status = 409) => ({ response: { status, data: { detail: { code } } } })
       const offline = new Error('Network Error')
       /** What the host has on record: how the commission stands (null: it was cleared away), and the rows of what was said to it. */
-      function onRecord(status: string | null, rows: number[] = [], session: string | null = null) {
+      function onRecord(status: string | null, rows: number[] = [], session: string | null = null, unheard: number[] = []) {
         const asked = <T>(answer: T) => async () => { if (status === null) throw no('no_commission', 404); return answer as never }
-        vi.mocked(getCommissionDetail).mockImplementation(asked({ id: 'c-q', status, session_id: session }))
+        vi.mocked(getCommissionDetail).mockImplementation(asked({ id: 'c-q', status, session_id: session, unheard }))
         // Something else is on record of it after that.
         vi.mocked(getCommissionEvents).mockImplementation((_id, { after = 0 } = {}) => asked({ items: [...rows, 40].filter((seq) => seq > after).slice(0, 1).map((seq) => ({ seq })) })())
       }
@@ -628,6 +628,44 @@ describe('what the user said', () => {
           expect(store.drafts.a).toBe(back)
         })
       }
+      describe('to one at work, which did not hear it yet', () => {
+        const asksAgain = async () => {
+          vi.mocked(getCommissionDetail).mockClear()
+          pushed.sessions({ sessions: [row('b', { rev: 70 + vi.mocked(getCommissionEvents).mock.calls.length })] })
+          await wait()
+          return vi.mocked(getCommissionDetail).mock.calls.length > 0
+        }
+        // The answer is lost: what was asked may be on its way still.
+        it.each<[string, number[], number[], string | undefined]>([
+          ['it was taken back after all', [30], [], '先称厨房'],
+          ['it heard it', [30, 32], [], undefined],
+        ])('is asked about until it is settled where the answer is lost: %s', async (_what, rows, unheard, back) => {
+          onRecord('working', [30, 32], 'a', [32])
+          expect(await taken(word, offline)).toBe('told')
+          expect(store.unsureOf('a')).toBe(offline)
+          expect(store.drafts.a).toBeUndefined()
+          onRecord('working', rows, 'a', unheard)
+          expect(await asksAgain()).toBe(true)
+          expect(store.unsureOf('a')).toBeNull()
+          expect(store.drafts.a).toBe(back)
+          expect(await asksAgain()).toBe(false)
+        })
+        it.each(['begun', 'kept'])('is not to be had back where the host says so (%s), and that is all there is to it', async (code) => {
+          onRecord('working', [30, 32], 'a', [32])
+          expect(await taken(word, no(code))).toBe('told')
+          expect(store.unsureOf('a')).toBeNull()
+          expect(store.drafts.a).toBeUndefined()
+          expect(await asksAgain()).toBe(false)
+        })
+        it('but not where the answer to an earlier try was lost: that one may be the one that took it back', async () => {
+          onRecord('working', [30, 32], 'a', [32])
+          expect(await taken(word, offline)).toBe('told')
+          expect(await taken(word, no('kept'))).toBe('told')
+          onRecord('working', [30], 'a')
+          expect(await asksAgain()).toBe(true)
+          expect(store.drafts.a).toBe('先称厨房')
+        })
+      })
       it('where it is in no session while the user is asked who is to do it, it waits still as well', async () => {
         onRecord('waiting_user', [30, 32])
         expect(await taken(word, offline)).toBe('told')

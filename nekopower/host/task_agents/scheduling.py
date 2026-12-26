@@ -2667,6 +2667,11 @@ class SchedulingMixin:
                 self._tainted_commissions.add(commission_id)
             session.first_output.set()
             self._close_answer_receipts(session)
+            for whether in session.withdrawing.values():
+                # Its runtime says nothing of it any more: not known to be taken back, it is not.
+                if not whether.done():
+                    whether.set_result(False)
+            session.withdrawing.clear()
         # Drop both slot-ephemeral and round-ephemeral tables from the shared lifecycle spec;
         # terminal-only markers (e.g. ``_voice_dispatched``, ``_tainted_commissions``) stay
         # until ``_on_commission_change`` observes ``done`` / ``cancelled``.

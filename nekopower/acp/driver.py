@@ -230,6 +230,8 @@ class _Given(str):
     images: tuple[Any, ...] = ()
     # It opens a commission (``prompt(opening=True)``).
     opening: bool = False
+    # The sender's own number for it (``PromptCommand.serial``).
+    serial: int | None = None
 
     def __new__(cls, text: str, number: int, human: bool = True) -> "_Given":
         made = super().__new__(cls, text)
@@ -2348,13 +2350,14 @@ class AcpRuntime:
 
     def _queue(
         self, session: AcpSession, text: str, *, human: bool = False, opening: bool = False,
-        images: Sequence[Any] | None = (),
+        images: Sequence[Any] | None = (), serial: int | None = None,
     ) -> None:
         # Numbered as it is given, like the host numbers what it sends: a
         # text that is dropped before the agent has it leaves its number unused.
         session.given += 1
         given = self._given_type(text, session.given, human)
         given.opening = opening
+        given.serial = serial
         if images:
             given.images = tuple(images)
         self._mark_given(session, given, human=human, opening=opening)
@@ -2555,12 +2558,15 @@ class AcpRuntime:
                 if not session.queue or session.aborting or session.closing is not None:
                     break
                 texts, session.queue = _in_order(session.queue), []
+                sent = _numbers_of(texts)
+                if sent:
+                    # Out of the queue, they are the agent's: it says that it has them only as it answers (``_say_taken``).
+                    self._emit(session, protocol.HandedEvent(session_id=session.id, inputs=sent))
                 from_host = any(isinstance(text, _Given) for text in texts)
                 if from_host and session.owed:
                     # What came late and set nothing going goes with it, ahead of what is said now.
                     texts, session.owed = [*session.owed, *texts], []
                 late = [text for text in texts if isinstance(text, _Own) and text.what]
-                sent = _numbers_of(texts)
                 session.taken = max([session.taken, *sent])
                 session.unanswered = sent
                 self._before_turn(session, texts)
@@ -2761,7 +2767,7 @@ class AcpRuntime:
         elif session.run is not None:
             self._reject(session_id, "prompt", "a run is in progress", serial)
         else:
-            self._queue(session, text, human=human, opening=opening, images=images)
+            self._queue(session, text, human=human, opening=opening, images=images, serial=serial)
 
     async def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
         await self._add(session_id, "steer", text, serial, human)
@@ -2776,7 +2782,19 @@ class AcpRuntime:
         if self._shutdowns:
             self._reject(session_id, command, "the runtime is shutting down", serial)
             return
-        self._queue(session, text, human=human)
+        self._queue(session, text, human=human, serial=serial)
+
+    async def withdraw(self, session_id: str, serial: int) -> None:
+        session = await self._session(session_id, "withdraw", serial)
+        if session is None:
+            return
+        # Only what waits behind a turn: with none under way, what is queued is what the next one is begun for.
+        waits = session.queue if session.in_turn else ()
+        found = next((text for text in waits if isinstance(text, _Given) and text.serial == serial), None)
+        if found is not None:
+            # (By which it is, and not by what it says: the same may have been said twice.)
+            session.queue = [text for text in session.queue if text is not found]
+        self._emit(session, protocol.WithdrawnEvent(session_id=session.id, serial=serial, done=found is not None))
 
     async def abort(
         self, session_id: str, *, keep_queue: bool = False, spare_background_jobs: bool = False

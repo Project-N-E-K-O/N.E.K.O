@@ -488,6 +488,8 @@ export const useAgencyStore = defineStore('agency', () => {
     let failure: unknown = null
     /** Whether nobody goes on with it, by the answer. Null: that does not say. */
     let told: boolean | null
+    /** The host answered that it is heard, or will be: of one that is at work, nothing more is to come of it. */
+    let sure = false
     try {
       const { stopped } = await takeBackCommission(commission, entry.given ? { run: held?.id === commission ? held.run : null } : { entry: entry.id })
       // Over before that came, it was done: there is nothing to say again.
@@ -498,13 +500,14 @@ export const useAgencyStore = defineStore('agency', () => {
       // Down as stopped, though something of it is still to be closed: nobody goes on with it. Where not even that was written, it goes on.
       if (code === 'stop_unclosed') told = standsAs(reason) === 'cancelled'
       // That there is nothing to take back is said as well where that was done before, and the answer to that was lost.
-      else told = !refused(reason) || code === 'begun' || code === 'no_commission' ? null : false
+      else told = !refused(reason) || code === 'begun' || code === 'kept' || code === 'no_commission' ? null : false
+      sure = !before && (code === 'begun' || code === 'kept')
     }
     // Nor does it say what became of it where it was wanted back before, and nobody could say.
     if (told === false && before) told = null
     if (told) giveBack(marks)
     else if (told === false) for (const each of marks) takings.delete(each.id)
-    const back = told ?? await lookUp(marks, failure)
+    const back = told ?? await lookUp(marks, failure, sure)
     if (!back) {
       void readOn(session)
       // What was told of it on the way of that answer went by unheard.
@@ -525,7 +528,7 @@ export const useAgencyStore = defineStore('agency', () => {
    * What became of what is wanted back of one commission, as the host has it on record; and what follows from that. Whether nobody goes on with any of it.
    * While it waits, a request the answer to which was lost may still be on its way: what it comes to is looked up again then.
    */
-  async function lookUp(marks: readonly Taking[], failure?: unknown): Promise<boolean> {
+  async function lookUp(marks: readonly Taking[], failure?: unknown, sure = false): Promise<boolean> {
     let found: Awaited<ReturnType<typeof onRecord>> | null = null
     try {
       found = await onRecord(marks)
@@ -538,7 +541,7 @@ export const useAgencyStore = defineStore('agency', () => {
     giveBack(gone)
     for (const each of mine) {
       if (gone.includes(each)) continue
-      if (found && !found.waits) takings.delete(each.id)
+      if (found && !found.waits && (sure || !found.unheard.has(each.id))) takings.delete(each.id)
       else {
         each.state = 'unsure'
         if (each.failure === undefined) each.failure = failure ?? null
@@ -548,16 +551,16 @@ export const useAgencyStore = defineStore('agency', () => {
     return gone.length === mine.length
   }
   /**
-   * Which of these nobody goes on with, and whether their commission waits for its turn still. What is shown does not tell: a
+   * Which of these nobody goes on with, whether their commission waits for its turn still, and which its familiar does not have yet. What is shown does not tell: a
    * commission goes from one session to another, and no two things are read at the same moment. Fails where that cannot be told.
    */
-  async function onRecord(marks: readonly Taking[]): Promise<{ gone: ReadonlySet<string>; waits: boolean }> {
+  async function onRecord(marks: readonly Taking[]): Promise<{ gone: ReadonlySet<string>; waits: boolean; unheard: ReadonlySet<string> }> {
     const all = new Set(marks.map((each) => each.id))
     const commission = marks[0]!.commission
     try {
-      const { status, session_id: at } = await getCommissionDetail(commission)
+      const { status, session_id: at, unheard: said } = await getCommissionDetail(commission)
       // What it was given is taken back by stopping it, and of one that is stopped nobody hears a word.
-      if (status === 'cancelled') return { gone: all, waits: false }
+      if (status === 'cancelled') return { gone: all, waits: false, unheard: new Set() }
       const gone = new Set<string>()
       for (const { id, given } of marks) {
         if (given) continue
@@ -567,9 +570,9 @@ export const useAgencyStore = defineStore('agency', () => {
         if (items[0]?.seq !== seq) gone.add(id)
       }
       // (Nor has it begun while the user is asked who is to do it: it is in no session then. At work, it asks from one.)
-      return { gone, waits: status === 'queued' || (status === 'waiting_user' && !at) }
+      return { gone, waits: status === 'queued' || (status === 'waiting_user' && !at), unheard: new Set((said ?? []).map((seq) => `${commission}:${seq}`)) }
     } catch (failure) {
-      if (consoleErrorCode(failure) === 'no_commission') return { gone: all, waits: false }
+      if (consoleErrorCode(failure) === 'no_commission') return { gone: all, waits: false, unheard: new Set() }
       throw failure
     }
   }

@@ -1045,6 +1045,82 @@ async def test_what_was_not_said_before_is_shown_so_again_to_a_page_that_saw_it_
         gate.set()
 
 
+async def test_what_is_said_to_one_at_work_is_shown_as_not_heard_until_it_is_and_can_be_taken_back_until_then(agency, monkeypatch):
+    """All of it by the ledger: that it is not heard yet, that it is gone, and why it is not to be had back."""
+    client, host, llm = agency
+    gates = [asyncio.Event(), asyncio.Event()]
+
+    def held(gate: asyncio.Event) -> Any:
+        async def waits() -> None:
+            await gate.wait()
+
+        return waits
+
+    def looks() -> Any:
+        return call("todo_write", {"todos": [{"content": "look", "status": "in_progress"}]})
+
+    llm.turns.extend([[say("Looking. "), held(gates[0]), looks(), finish("tool_calls")], [held(gates[1]), say("ok"), finish()]])
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "sort them"}, headers=HEADERS)).json()["commission_id"]
+
+    async def begun() -> bool:
+        return any(entry["turn"] for entry in await _briefs(client, sid))
+
+    await wait_until(begun, what="its turn having begun")
+
+    async def shown() -> dict[str, bool]:
+        return {entry["text"]: entry.get("unheard") is True for entry in await _briefs(client, sid)}
+
+    async def told(since: int) -> tuple[list[dict[str, Any]], int]:
+        found = (await client.get(f"/console/sessions/{sid}/journal", params={"since": since}, headers=HEADERS)).json()["entries"]
+        return found, max([since, *(entry["rev"] for entry in found)])
+
+    async def takes_back(text: str) -> httpx.Response:
+        return await client.post(f"/console/commissions/{cid}/take-back", json={"entry": ids[text]}, headers=HEADERS)
+
+    try:
+        for text in ("by weight", "the small ones first", "and label them"):
+            assert (await client.post(f"/console/commissions/{cid}/tell", json={"text": text}, headers=HEADERS)).status_code == 200
+        assert await shown() == {"sort them": False, "by weight": True, "the small ones first": True, "and label them": True}
+        ids = {entry["text"]: entry["id"] for entry in await _briefs(client, sid)}
+        detail = (await client.get(f"/console/commissions/{cid}", headers=HEADERS)).json()
+        assert detail["unheard"] == [int(ids[text].rpartition(":")[2]) for text in ("by weight", "the small ones first", "and label them")]
+        _all, cursor = await told(0)
+        assert (await takes_back("by weight")).json() == {"success": True}
+        # A page that has it in its turn is told that it is gone; one that is opened now never hears of it.
+        (gone,), cursor = await told(cursor)
+        assert (gone["id"], gone["gone"], gone["text"], "unheard" in gone) == (ids["by weight"], True, "", False)
+        assert gone["turn"] is not None and "by weight" not in await shown()
+        # Its runtime says nothing in time: it is said, and that is what the user is told.
+        runtime = host.task_agents._runtime_of(host.task_agents._sessions[cid])
+
+        async def says_nothing(*_args: Any) -> None:
+            return None
+
+        with monkeypatch.context() as patched:
+            patched.setattr(runtime, "withdraw", says_nothing)
+            patched.setattr("config.nekopower_settings.TAKE_BACK_ANSWER_SECONDS", 0.05)
+            kept = await takes_back("the small ones first")
+        assert (kept.status_code, kept.json()["detail"]["code"]) == (409, "kept")
+        gates[0].set()
+        await wait_until(lambda: len(llm.requests) == 2, what="it being at its next request")
+
+        async def heard() -> bool:
+            return not any((await shown()).values())
+
+        await wait_until(heard, what="it being shown that it heard them")
+        now, _cursor = await told(cursor)
+        assert {entry["text"] for entry in now if entry["type"] == "brief"} == {"the small ones first", "and label them"}
+        late = await takes_back("and label them")
+        assert (late.status_code, late.json()["detail"]["code"]) == (409, "begun")
+    finally:
+        for gate in gates:
+            gate.set()
+    await wait_status(host, cid, "done")
+    said = str(llm.requests[-1])
+    assert "by weight" not in said and said.count("the small ones first") == 1 and said.count("and label them") == 1
+
+
 async def test_one_that_has_more_to_go_on_with_waits_on_until_the_last_of_it_is_taken_back(agency, monkeypatch):
     client, host, _llm, sid, cid, gate, before = await _taken_up_again(agency, monkeypatch, "try the other scales", "and the small ones")
     try:

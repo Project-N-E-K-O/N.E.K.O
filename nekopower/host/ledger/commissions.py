@@ -692,6 +692,10 @@ class CommissionsMixin:
             self._event(conn, commission_id, "transition_refused", {"from": current.status, "to": status, "reason": reason})
             return Transition(False, current, current.status, refusal)
 
+        if status in ENDED_STATUSES and current.status in ("working", "waiting_user"):
+            # What it did not hear by now it is told as it goes on, and may have been handed: its runtime, or the host itself,
+            # may have gone away before that was put down. None of it is to be had back from here on.
+            self._waits_no_more(conn, commission_id, self._unheard(conn, commission_id))
         now = self._clock()
         if (current.status in ENDED_STATUSES and current.ended_at is not None
                 and current.ended_at <= now - _ledger_facade.call_audit.RETENTION):

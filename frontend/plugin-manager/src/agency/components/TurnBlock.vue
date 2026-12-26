@@ -3,21 +3,26 @@
     <template v-if="between">
       <template v-for="entry in hold.entries.value" :key="entry.id">
         <LineNote v-if="(entry.type === 'notice' || entry.type === 'compacted') && !isQueued(entry)" :entry="entry" />
-        <!-- It waits for its turn, and goes into that as it begins. -->
+        <!-- It waits for its turn, and goes into that as it begins. (What its familiar may have by now is told once more, and is not to be had back. Its session may be at another one meanwhile.) -->
         <BriefBubble v-else-if="entry.type === 'brief'" :from="fromWords(entry)" :time="momentWords(entry.at, now, locale)" :text="entry.text">
-          <WaitLine v-if="queued" :word="t('notice.queued')" :back="entry.from === 'user'" :busy="taking" data-testid="brief-queued" @back="emit('back', entry)" />
+          <WaitLine v-if="queued" :word="t('notice.queued')" :back="entry.from === 'user' && (entry.given === true || entry.unheard === true)" :busy="taking" data-testid="brief-queued" @back="emit('back', entry)" />
+          <WaitLine v-else-if="isUnheard(entry)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', entry)" />
         </BriefBubble>
       </template>
     </template>
     <template v-else>
-      <BriefBubble v-for="brief in view.briefs" :key="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh" />
+      <BriefBubble v-for="brief in view.briefs" :key="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh">
+        <WaitLine v-if="isUnheard(brief)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', brief)" />
+      </BriefBubble>
       <SpeakerLine class="turn__who" :row="row" :at="view.at" :live="view.end === null && lastWho < 0" />
       <div class="turn__body">
         <template v-if="view.loaded">
           <template v-for="(piece, index) in view.pieces" :key="piece.id">
               <ProcessGroup v-if="piece.kind === 'process'" :block="piece" :end="view.end" :waiting="waiting && index === lastProcess" />
               <ReplyBlock v-else-if="piece.kind === 'reply'" :text="piece.text" :draft="piece.draft" />
-              <BriefBubble v-else-if="piece.kind === 'brief'" class="turn__aside" :from="fromWords(piece.entry)" :time="momentWords(piece.entry.at, now, locale)" :text="piece.entry.text" />
+              <BriefBubble v-else-if="piece.kind === 'brief'" class="turn__aside" :from="fromWords(piece.entry)" :time="momentWords(piece.entry.at, now, locale)" :text="piece.entry.text">
+                <WaitLine v-if="isUnheard(piece.entry)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', piece.entry)" />
+              </BriefBubble>
               <SpeakerLine v-else-if="piece.kind === 'who'" class="turn__again" :row="row" :at="piece.at" :live="view.end === null && index === lastWho" />
               <LineNote v-else :entry="piece.entry" :under="view.pieces[index - 1]?.kind === 'process'" />
             </template>
@@ -83,6 +88,9 @@ const writing = computed(() => {
 /** That it tries again says more. */
 const still = computed(() => (props.latest && typeof props.since === 'number' && view.value.end === null && !view.value.retrying
   ? stillOf(props.hold.entries.value, { since: props.since, heard: props.hold.lastWord.value, now: now.value }) : null))
+/** It is at work on what this was said to, and does not have it yet. (Of one that is over or stuck, nobody is about to hear it.) */
+const AT_IT = new Set(['queued', 'working', 'waiting_user', 'resting'])
+const isUnheard = (brief: BriefEntry) => brief.unheard === true && props.row.commission?.id === brief.commission && AT_IT.has(props.row.commission.status)
 function fromWords(brief: BriefEntry): string {
   if (brief.from === 'user') return t('turn.you')
   if (brief.from === 'character') return t('turn.her', { name: props.row.lanlan_name ?? '' })

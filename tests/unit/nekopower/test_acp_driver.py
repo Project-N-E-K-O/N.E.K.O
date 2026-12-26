@@ -395,6 +395,42 @@ async def test_what_comes_while_a_turn_is_under_way_waits_for_the_next(tmp_path:
     assert [row["text"] for row in driver.record("session/prompt")][-1] == "one more"
 
 
+async def test_what_waits_for_the_next_turn_is_given_back_and_what_the_agent_was_handed_is_not(tmp_path: Path, agent) -> None:
+    """It is the agent's as it leaves the queue, and that is told then: that the agent has it only once the turn is over."""
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    gate, second = tmp_path / "gate", tmp_path / "second"
+    position = len(driver.events.events)
+    withdraw = driver.runtime.withdraw
+    await driver.runtime.prompt("s1", f"!until {gate}", serial=1)
+    await driver.events.wait_for(lambda event: event["type"] == "handed")
+    # (The same words twice: which of them is meant is told by the number.)
+    for serial, text in ((2, "one more"), (3, "one more"), (4, f"!until {second}")):
+        await driver.runtime.steer("s1", text, serial=serial)
+    for serial in (1, 3, 3, 9):
+        await withdraw("s1", serial)
+    told = [(event["serial"], event["done"]) for event in driver.events.events if event["type"] == "withdrawn"]
+    assert told == [(1, False), (3, True), (3, False), (9, False)]
+    gate.write_text("go", encoding="utf-8")
+    handed = await driver.events.wait_for(lambda event: event["type"] == "handed" and event["inputs"] != [1])
+    assert handed["inputs"] == [2, 4]
+    before = [event["inputs"] for event in driver.events.events if event["type"] == "taken"]
+    await withdraw("s1", 4)
+    assert before == [1] and [event for event in driver.events.events if event["type"] == "withdrawn"][-1]["done"] is False
+    second.write_text("go", encoding="utf-8")
+    ended = await driver.events.wait_ended("s1", start=position)
+    assert ended["inputs"] == 4 and driver.record("session/prompt")[-1]["text"].count("one more") == 1
+    # With no turn under way, what is queued is what the next one is made for.
+    third = tmp_path / "third"
+    position = len(driver.events.events)
+    await driver.runtime.steer("s1", f"!until {third}", serial=5)
+    await withdraw("s1", 5)
+    refused = [event for event in driver.events.events if event["type"] == "withdrawn"][-1]
+    assert (refused["serial"], refused["done"]) == (5, False)
+    third.write_text("go", encoding="utf-8")
+    await driver.events.wait_ended("s1", start=position)
+
+
 async def test_an_agent_that_stops_where_it_was_refused_is_told_to_go_on_without(tmp_path: Path, agent) -> None:
     """Codex and OpenCode end their turn at a refusal: the commission would be put down as stopped, with no word of what is not done."""
     from config.prompts.prompts_nekopower_acp import ACP_NOT_ALLOWED_GO_ON

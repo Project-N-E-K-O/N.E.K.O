@@ -267,6 +267,56 @@ def test_what_the_user_said_and_it_was_not_told_as_it_ended_is_marked_until_it_g
     assert [unsaid for _text, unsaid, _rev in said(done)] == [True, True]
 
 
+def test_what_the_user_said_is_shown_as_not_heard_until_it_is_on_record_that_it_waits_no_more():
+    said = [("told", {"text": text, "_waits": True}) for text in ("make it blue", "keep the logo", "mind the margins")]
+
+    def shown(made: Any) -> list[tuple[str, bool, int]]:
+        return [(entry["text"], entry.get("unheard", False), entry["rev"]) for entry in _by_type(made, "brief")[1:]]
+
+    rows = _rows(("turn_start", {}), *said, ("waits_no_more", {"of": [2, 4]}), ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3]}))
+    at_work = normalize(_facts(), rows[:4])
+    assert shown(at_work) == [(text, True, row.rowid) for text, row in zip(("make it blue", "keep the logo", "mind the margins"), rows[1:4], strict=True)]
+    # As new as the row that says so: a page that looks on is told.
+    heard = normalize(_facts(), rows[:5])
+    assert shown(heard) == [("make it blue", False, rows[4].rowid), ("keep the logo", True, rows[2].rowid), ("mind the margins", False, rows[4].rowid)]
+    # Over, or stuck, nobody is about to hear the rest: that it was not said is told by another mark.
+    over = normalize(_facts(), rows)
+    assert [(text, unheard) for text, unheard, _rev in shown(over)] == [(text, False) for text in ("make it blue", "keep the logo", "mind the margins")]
+    assert [entry["text"] for entry in _by_type(over, "brief") if entry.get("unsaid")] == ["keep the logo"]
+    # Taken up again it is about to be heard, and is to be had back; not what the agent was handed, whatever came of that.
+    goes_on = ("status", {"from": "failed", "to": "queued", "reason": "again"})
+    again = normalize(_facts(), _rows(("turn_start", {}), *said, ("waits_no_more", {"of": [2, 4]}), ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3, 4]}), goes_on))
+    assert [(text, unheard) for text, unheard, _rev in shown(again)] == [("make it blue", False), ("keep the logo", True), ("mind the margins", False)]
+    # What was handed over may be put on record only once it is over: that says nothing of the rest.
+    late = _rows(("turn_start", {}), *said, ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3, 4]}), ("waits_no_more", {"of": [2]}))
+    assert not any(unheard for _text, unheard, _rev in shown(normalize(_facts(), late)))
+    # Nor is any of it newer for that: a page is told of nothing.
+    assert _by_type(normalize(_facts(), late), "brief") == _by_type(normalize(_facts(), late[:-1]), "brief")
+    # Of one that was done nothing is still to be said.
+    done = normalize(_facts(), _rows(("turn_start", {}), *said, ("status", {"from": "working", "to": "done", "reason": "ok"}), ("status", {"from": "done", "to": "queued", "reason": "again"})))
+    assert not any(unheard for _text, unheard, _rev in shown(done))
+    # What was put on record before anybody kept that is shown as it was.
+    assert shown(normalize(_facts(), _rows(("turn_start", {}), ("told", {"text": "make it blue"}))))[0][1] is False
+
+
+def test_what_the_user_took_back_is_gone_from_its_turn_and_a_page_that_has_it_is_told():
+    said = ("taken_back", {"text": "make it blue", "_waits": True})
+    more = ("told", {"text": "keep the logo", "_waits": True})
+    rows = _rows(("turn_start", {}), said, more, ("taken_back", {"of": 2}))
+    made = normalize(_facts(), rows)
+    gone, stays = _by_type(made, "brief")[1:]
+    # In its place still, with nothing of what was said, and as new as its being taken back.
+    assert (gone["id"], gone["gone"], gone["text"], gone["turn"], gone["cursor"], gone["rev"]) == (f"{CID}:2", True, "", f"{CID}/1", rows[1].rowid, rows[3].rowid)
+    assert "unheard" not in gone and (stays["text"], stays["unheard"], stays["rev"]) == ("keep the logo", True, rows[2].rowid)
+    assert made.outlines[0]["rev"] == rows[3].rowid
+    # It began the turn it was said before: a page has it in that by now.
+    before = normalize(_facts(), _rows(said, ("turn_start", {}), ("taken_back", {"of": 1})))
+    assert [entry["turn"] for entry in _by_type(before, "brief") if entry.get("gone")] == [f"{CID}/2"]
+    # Taken back before any began, it is nowhere, nor in the one that does.
+    never = normalize(_facts(), _rows(said, ("taken_back", {"of": 1}), more, ("turn_start", {})))
+    assert [entry["text"] for entry in _by_type(never, "brief")][1:] == ["keep the logo"]
+
+
 def test_a_call_without_an_end_is_interrupted_with_its_turn_and_one_without_a_start_is_passed_over():
     rows = _rows(
         ("turn_start", {}),

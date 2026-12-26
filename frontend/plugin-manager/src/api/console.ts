@@ -1080,6 +1080,8 @@ export interface CommissionLandedFile {
 export interface CommissionDetail {
   id: string
   status: string
+  /** The rows of what the user said to it and it does not have yet, while it is at work: each can be taken back. */
+  unheard?: number[]
   title: string
   dispatch_text?: string | null
   user_text?: string | null

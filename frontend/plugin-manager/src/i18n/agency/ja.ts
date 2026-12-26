@@ -60,6 +60,7 @@ const messages: AgencyMessages = {
     usage: { full: '使った量が見えます', context: 'どれだけ覚えているかだけ見えます', none: '用事ごとに使った量は見えません' },
   },
   turn: {
+    unheard: 'まだ聞いていません',
     you: 'あなた',
     her: '{name}からの取り次ぎ',
     familiar: '{name}から',
@@ -251,6 +252,7 @@ const messages: AgencyMessages = {
       too_long: '長すぎます。何回かに分けてください',
       session_busy: '前の用事がまだ終わっていません。少し待ってから頼んでください',
       begun: 'もう始めているので、取り消せません',
+      kept: 'この一言は取り消せません。このまま伝わります',
       not_taking_work: 'この会話では新しい用事を受け付けていません',
       stop_unclosed: '止めた扱いになりましたが、まだ閉じていないものがあります。もう一度止められます',
     },

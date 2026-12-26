@@ -135,6 +135,10 @@ export interface BriefEntry extends EntryBase {
   name?: string
   /** What the commission was given, not something said to it since. */
   given?: boolean
+  /** The user said it, and the familiar does not have it yet: it can be taken back. */
+  unheard?: boolean
+  /** The user took it back. It is only told to a page that has it: nothing of it is shown. */
+  gone?: boolean
   text: string
 }
 export interface ReplyEntry extends EntryBase { type: 'reply'; text: string }

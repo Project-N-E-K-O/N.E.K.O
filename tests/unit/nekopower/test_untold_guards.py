@@ -451,7 +451,7 @@ async def test_what_the_user_takes_back_before_it_began_is_not_said_but_is_where
     commission_id = await world.dispatch()
     await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
     await add(world, commission_id, A, B, C)
-    first, second, _third = [event.seq for event in await ledger.events(commission_id) if event.type == "told"]
+    first, second, third = [event.seq for event in await ledger.events(commission_id) if event.type == "told"]
     assert await world.host.take_back(commission_id, first)
 
     async def begins_first(*args: Any) -> bool:
@@ -466,10 +466,11 @@ async def test_what_the_user_takes_back_before_it_began_is_not_said_but_is_where
     if written:
         assert await world.host.take_back(commission_id, second)
     else:
+        # (It waits behind what its task agent is at now, and is to be had back from there: ``test_take_back_while_busy.py``.)
         with pytest.raises(OSError):
             await world.host.take_back(commission_id, second)
-    # By now its task agent may have the rest.
-    assert not await world.host.take_back(commission_id, second)
+    # What it began with is not.
+    assert not await world.host.take_back(commission_id, third)
     world.let_go()
     await world.status(commission_id, "done")
     assert told_in(world.heard(), A, B, C) == ([C] if written else [C, B])

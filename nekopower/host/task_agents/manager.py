@@ -97,7 +97,7 @@ from .opening import OpeningMixin
 from .scheduling import SchedulingMixin
 from .runtime_events import RuntimeEventsMixin
 from .steering import SteeringMixin
-from .untold import Untold
+from .untold import Untold, Word, withdrawn
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -305,10 +305,12 @@ class TaskAgentManager(
         # What became of rows that wait to be written so (``_write_settled``): of each its state, why, and
         # the session that has it.
         self._settles: dict[int, tuple[str, str, str | None]] = {}
-        # What the user is taking back this moment, by its row (``take_back``): not read back in from the ledger meanwhile.
-        # Of a commission that is taken up again, that one: it may have nothing left to go on with, and is not started until
-        # that is known (``_start_next``). Else "".
-        self._taking_back: dict[int, str] = {}
+        # What the user is taking back this moment (``take_back``): not read back in from the ledger meanwhile. Of a
+        # commission that is taken up again, with that one: it may have nothing left to go on with, and is not started
+        # until that is known (``_start_next``). Else with "".
+        self._taking_back: dict[Word, str] = {}
+        # Each such request under way, by its commission and the row: asked for once more meanwhile, it is the same one.
+        self._takes_back: dict[tuple[str, int], asyncio.Task[bool]] = {}
         # What a commission's task agent reported done while more was to be said to it, and nobody was told yet, as
         # the ledger has it (``commissions.reported``): told with how the commission ends (``_end``). (Of one that was
         # started by this process: that reads it in, ``_reported_before``. Of any other only the ledger has it.)
@@ -2132,6 +2134,12 @@ class TaskAgentManager(
                 # one. What the refused text brought stays on record as on
                 # its way, which the next process puts right.
                 self._text_refused(session, event)
+            elif event.get("type") == "withdrawn" and event.get("done") is True:
+                # Its runtime gave it back, and that it was taken back is not on record: it waits
+                # for the next process, and nothing that was said after this is of it.
+                serial = _number(event.get("serial"))
+                if serial is not None:
+                    withdrawn(session, serial)
             elif event.get("type") == "taken" and number is not None:
                 given = self._text_taken(session, number)
                 self._pr_repair_prompt_taken(session, number)

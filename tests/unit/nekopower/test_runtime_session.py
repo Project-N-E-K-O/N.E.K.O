@@ -415,6 +415,65 @@ async def test_what_is_given_as_a_run_is_about_to_end_is_read_before_it_does(tmp
         await session.close()
 
 
+async def test_what_waits_to_be_read_is_given_back_by_the_number_it_was_sent_under(tmp_path: Path) -> None:
+    session: Any = None
+
+    async def more_is_said() -> None:
+        # (The same words twice: which of them is meant is told by the number.)
+        for serial, text in ((11, "Use blue."), (12, "Use blue."), (13, "Add a legend.")):
+            session.steer(text, serial=serial)
+        assert session.withdraw(12) and not session.withdraw(12) and not session.withdraw(99)
+
+    llm = ScriptedLLM([[more_is_said, call("todo_write", {"todos": [{"content": "look", "status": "in_progress"}]}), finish("tool_calls")],
+                       [say("ok"), finish()]])
+    session, events = await open_session(make_spec(tmp_path), llm)
+    try:
+        session.prompt("Draw the chart.")
+        ended = await events.wait_ended()
+        assert [(event["serial"], event["done"]) for event in events.of("withdrawn")] == [(12, True), (12, False), (99, False)]
+        said = [message["content"] for message in llm.requests[-1] if message["role"] == "user"]
+        assert sum("Use blue." in text for text in said) == 1 and sum("Add a legend." in text for text in said) == 1
+        # Its number stays unused.
+        assert [event["inputs"] for event in events.of("taken")] == [1, 2, 4] and ended["inputs"] == ended["given"] == 4
+        # What it has read it does not give back.
+        assert not session.withdraw(13)
+    finally:
+        await session.close()
+
+
+async def test_what_a_run_goes_on_for_as_it_was_about_to_end_is_not_given_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Given back then, the model would be asked once more with nothing new to answer."""
+    from nekopower.runtime import session as runtime_session
+
+    looks, said = runtime_session.next_goal_round, []
+
+    def as_it_looks_for_more(goals: Any) -> Any:
+        if not said:
+            said.append(True)
+            session.steer("Use blue.", serial=7)
+            goes_on = session.harness.continue_
+
+            def begun() -> Any:
+                stream = goes_on()
+                said.append(session.withdraw(7))
+                return stream
+
+            monkeypatch.setattr(session.harness, "continue_", begun)
+        return looks(goals)
+
+    monkeypatch.setattr(runtime_session, "next_goal_round", as_it_looks_for_more)
+    llm = ScriptedLLM([[say("Done."), finish()], [say("Blue."), finish()]])
+    session, events = await open_session(make_spec(tmp_path), llm)
+    try:
+        session.prompt("Draw the chart.")
+        await events.wait_ended()
+        assert said == [True, False] and len(llm.requests) == 2 and "Use blue." in str(llm.requests[-1][-1]["content"])
+        # What is said once that was read is to be had back as before.
+        assert session.harness._begun_for_queued is False
+    finally:
+        await session.close()
+
+
 async def test_a_report_says_which_of_what_it_was_given_it_knew_of(tmp_path: Path) -> None:
     session: Any = None
 

@@ -401,12 +401,18 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         return json({ status: 'cancelled', stopped: true })
       }
       if (what === 'take-back') {
-        // One sentence of those that wait, or all of what never began: nothing of it is left.
+        // One sentence of those that wait or are not heard yet, or all of what never began: nothing of it is left.
         const list = state.journals.get(row.id) ?? []
-        const word = body.entry ? list.find((each) => each.id === body.entry && each.turn === null) : null
+        const word = body.entry ? list.find((each) => each.id === body.entry && each.unheard) : null
         if (body.entry && !word) return refuse('begun')
         if (!word && body.run !== undefined && body.run !== row.commission.run) return refuse('not_taken')
         if (!word && over) return json({ status: 'done', stopped: false })
+        if (word?.turn) {
+          // In the midst of a turn: a page that has it is told that it is gone.
+          const { unheard, ...gone } = word
+          put(row.id, { ...gone, gone: true, text: '' })
+          return json({ success: true })
+        }
         const began = list.some((each) => each.type === 'turn' && each.commission === id)
         if (word || !began) {
           state.journals.set(row.id, list.filter((each) => (word ? each !== word : each.commission !== id)))
@@ -428,12 +434,13 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     const asked = /^\/console\/commissions\/([^/]+)$/.exec(path)
     if (asked && request.method === 'GET') {
       const row = holding(asked[1])
-      return row ? json({ success: true, ...row.commission, session_id: row.id }) : refuse('no_commission', 404)
+      const unheard = (state.journals.get(row?.id) ?? []).filter((each) => each.unheard && each.commission === asked[1]).map((each) => Number(each.id.split(':').pop()))
+      return row ? json({ success: true, ...row.commission, session_id: row.id, unheard }) : refuse('no_commission', 404)
     }
     if (commission && commission[2] === 'events') {
       if (!holding(commission[1])) return refuse('no_commission', 404)
       const from = Number(url.searchParams.get('after') ?? 0)
-      const rows = [...state.journals.values()].flat().filter((each) => each.type === 'brief' && each.id.startsWith(`${commission[1]}:`)).map((each) => Number(each.id.split(':').pop()))
+      const rows = [...state.journals.values()].flat().filter((each) => each.type === 'brief' && !each.gone && each.id.startsWith(`${commission[1]}:`)).map((each) => Number(each.id.split(':').pop()))
       return json({ items: rows.filter((seq) => seq > from).sort((a, b) => a - b).slice(0, Number(url.searchParams.get('limit') ?? 200)).map((seq) => ({ seq, kind: 'told', ts: 0, payload: {} })), next_after: null, has_more: false })
     }
     if (commission && commission[2] === 'plan') return json({ available: false, content: '' })

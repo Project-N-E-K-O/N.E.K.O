@@ -749,6 +749,23 @@ describe('an open journal', () => {
     journal.put({ type: 'turn', id: 't9', cursor: 55, rev: 55, at: 9, turn: 't9', commission: 'c9', ended_at: null, end: null })
     expect([...journal.queued.value]).toEqual(['c4'])
   })
+  it('no longer has a word that was taken back in the midst of a turn, once it is told so, and is not told it anew by an older answer', async () => {
+    const journal = openJournal('s')
+    await journal.load()
+    const word = (rev: number, more: object = {}): JournalEntry => ({ type: 'brief', id: 'c4:42', cursor: 42, rev, at: 9, turn: 't4', commission: 'c4', from: 'user', human: true, text: '先称厨房', ...more })
+    journal.put(word(42, { unheard: true }))
+    const shown = () => journal.turns.value.find((turn) => turn.id === 't4')!.view.value
+    const texts = () => [...shown().briefs, ...shown().pieces.flatMap((piece) => (piece.kind === 'brief' ? [piece.entry] : []))].map((entry) => entry.text)
+    expect(texts()).toContain('先称厨房')
+    expect(journal.said().map((entry) => entry.id)).toContain('c4:42')
+    vi.mocked(getChanges).mockResolvedValue({ entries: [word(60, { gone: true, text: '' })], next: null })
+    expect(await journal.load()).toBe(true)
+    expect(texts()).not.toContain('先称厨房')
+    expect(texts()).not.toContain('')
+    expect(journal.said().map((entry) => entry.id)).not.toContain('c4:42')
+    journal.put(word(50))
+    expect(texts()).not.toContain('先称厨房')
+  })
   describe('what went to another session', () => {
     const ids = (journal: ReturnType<typeof openJournal>) => journal.turns.value.map((turn) => turn.id)
     const told = (which: number[], cursor: number, between: JournalEntry[] = []) =>

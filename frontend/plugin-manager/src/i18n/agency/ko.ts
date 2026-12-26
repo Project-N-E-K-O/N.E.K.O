@@ -60,6 +60,7 @@ const messages: AgencyMessages = {
     usage: { full: '얼마나 썼는지 보여요', context: '얼마나 기억하는지만 보여요', none: '일마다 얼마나 썼는지 안 보여요' },
   },
   turn: {
+    unheard: '아직 못 들었어요',
     you: '나',
     her: '{name}의 전달',
     familiar: '{name}의 부탁',
@@ -251,6 +252,7 @@ const messages: AgencyMessages = {
       too_long: '너무 길어요. 나눠서 말해 주세요',
       session_busy: '아직 앞의 일을 하고 있어요. 조금 뒤에 맡겨 주세요',
       begun: '이미 시작해서 되돌릴 수 없어요',
+      kept: '이 말은 되돌릴 수 없어요. 그대로 전해져요',
       not_taking_work: '이 대화는 새 일을 받지 않아요',
       stop_unclosed: '멈춘 것으로 기록됐지만 아직 닫히지 않은 게 있어요. 한 번 더 멈출 수 있어요',
     },

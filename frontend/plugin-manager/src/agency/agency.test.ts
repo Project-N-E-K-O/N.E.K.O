@@ -550,12 +550,13 @@ describe('between two turns', () => {
 
 it('what the user said to one that waits for its turn is there meanwhile', () => {
   const journal = openJournal('s')
-  journal.put({ type: 'brief', id: 'b1', cursor: 9, rev: 9, at: 1, turn: null, commission: 'c', from: 'user', human: true, text: '先称厨房那几箱' })
+  const word = { type: 'brief', id: 'b1', cursor: 9, rev: 9, at: 1, turn: null, commission: 'c', from: 'user', human: true, unheard: true, text: '先称厨房那几箱' } as const
+  journal.put(word)
   const back = vi.fn()
-  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: false, fresh: false, onBack: back })
+  const waits = { ...row, commission: { ...row.commission!, id: 'c', status: 'queued' } }
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: waits, latest: false, fresh: false, onBack: back })
   expect(get(host, 'brief')!.textContent).toMatch(/你.*先称厨房那几箱/s)
   expect(get(host, 'brief-queued')).toBeNull()
-  journal.close()
   return set({ queued: true }).then(async () => {
     expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
     get(host, 'brief-queued')!.querySelector('button')!.click()
@@ -564,7 +565,48 @@ it('what the user said to one that waits for its turn is there meanwhile', () =>
     expect(back.mock.calls).toEqual([[expect.objectContaining({ id: 'b1' })]])
     await set({ taking: true })
     expect(get(host, 'brief-queued')!.querySelector('button')!.disabled).toBe(true)
+    // Its session is at another one meanwhile, which it stands behind.
+    await set({ taking: false, row: { ...waits, commission: { ...waits.commission, id: 'another', status: 'working' } } })
+    expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
+    // Said before it was at work last, its familiar may have it: it waits as well, and nothing is offered that the host would refuse.
+    const { unheard: _heard, ...had } = word
+    journal.put({ ...had, rev: 10 })
+    await set({ taking: false })
+    expect(get(host, 'brief-queued')!.textContent).toBe('在排队')
+    // What it was given is another matter: that is all of it, which is stopped.
+    journal.put({ ...had, given: true, rev: 11 })
+    await set({ taking: false })
+    expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
+    journal.close()
   })
+})
+it('what the user said to one at work and it did not hear yet says so where it stands, and can be taken back', async () => {
+  const journal = openJournal('s')
+  const at = (id: string, cursor: number, more: object) => ({ id, cursor, rev: cursor, at: cursor, turn: 't1', commission: 'c', ...more }) as JournalEntry
+  const word = (id: string, cursor: number, more: object = {}) => at(id, cursor, { type: 'brief', from: 'user', human: true, text: `${id} 的话`, ...more })
+  journal.put(at('t1', 1, { type: 'turn', ended_at: null, end: null }))
+  // Before it did anything, and in the midst of what it does; one it heard, and one that was taken back.
+  for (const entry of [word('b1', 2, { unheard: true }), at('r1', 3, { type: 'reply', text: '在称了' }), word('b2', 4, { unheard: true }), word('b3', 5), word('b4', 6, { gone: true, text: '' })]) journal.put(entry)
+  const back = vi.fn()
+  const working = { ...row, commission: { ...row.commission!, id: 'c', status: 'working' } }
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: working, latest: true, fresh: false, onBack: back })
+  const lines = () => [...host.querySelectorAll<HTMLElement>('[data-testid="brief-unheard"]')]
+  expect([...host.querySelectorAll('[data-testid="brief"]')].map((each) => each.textContent!.replace(/^.*?(?=b\d)/s, ''))).toEqual([
+    'b1 的话还没听到放回输入框', 'b2 的话还没听到放回输入框', 'b3 的话',
+  ])
+  lines()[1]!.querySelector('button')!.click()
+  expect(back.mock.calls).toEqual([[expect.objectContaining({ id: 'b2' })]])
+  await set({ taking: true })
+  expect(lines().every((line) => line.querySelector('button')!.disabled)).toBe(true)
+  // It hears it: that is all there is to say. Nor is anybody about to hear what was said to one that is over, or to another one.
+  journal.put(word('b2', 4, { rev: 9 }))
+  await set({ taking: false })
+  expect(lines()).toHaveLength(1)
+  await set({ row: { ...working, commission: { ...working.commission, status: 'failed' } } })
+  expect(lines()).toHaveLength(0)
+  await set({ row: { ...working, commission: { ...working.commission, id: 'c2' } } })
+  expect(lines()).toHaveLength(0)
+  journal.close()
 })
 it('what somebody else gave it waits as well, and is not the user\'s to take back', () => {
   const journal = openJournal('s')
@@ -582,8 +624,8 @@ describe('why the host would not', () => {
       unmount?.()
       return said
     }
-    expect(['no_room', 'switched_off', 'too_long', 'session_busy', 'not_taking_work', 'begun', 'stop_unclosed', 'outside_in_use', 'no_character'].map(of)).toEqual([
-      '磁盘空间不够，没法开始', '喵能力关着，没法交代新事情', '太长了，分几次说', '它还在忙上一件，等一下再交代', '这个会话不接新的事情', '它已经开始办了，收不回来',
+    expect(['no_room', 'switched_off', 'too_long', 'session_busy', 'not_taking_work', 'begun', 'kept', 'stop_unclosed', 'outside_in_use', 'no_character'].map(of)).toEqual([
+      '磁盘空间不够，没法开始', '喵能力关着，没法交代新事情', '太长了，分几次说', '它还在忙上一件，等一下再交代', '这个会话不接新的事情', '它已经开始办了，收不回来', '这句收不回，它会照常听到',
       '记成叫停了，但还有没关掉的，可以再叫停一次', expect.stringContaining('正在别处开着'), expect.stringContaining('不知道是替谁'),
     ])
   })

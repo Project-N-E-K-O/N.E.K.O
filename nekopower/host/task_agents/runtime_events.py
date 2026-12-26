@@ -460,6 +460,15 @@ class RuntimeEventsMixin:
             except Exception:  # noqa: BLE001 - what was told before stands; what comes next is acted on all the same
                 logger.warning("what a runtime told of commission %s (%s) could not be put down", session.commission_id, kind, exc_info=True)
             return
+        if kind == "handed":
+            # With the agent, though that says only later that it has it: from here on it is not to be had back.
+            await self._note_handed(session, event.get("inputs"))
+            return
+        if kind == "withdrawn" or (kind == "error" and event.get("command") == "withdraw"):
+            serial = _number(event.get("serial"))
+            if serial is not None:
+                await self._on_withdrawn(session, serial, event.get("done") is True)
+            return
         if kind == "retrying":
             # For a page alone. It is no sign either that the run is at work or took what it was sent; but it is
             # under way, and what was begun is over: whatever comes next has a row of its own after this one.
@@ -572,6 +581,16 @@ class RuntimeEventsMixin:
                 self._finish_control_event(session, event)
         # What it says became of what the session was sent (``what_became_of``), before anything is awaited.
         self._note_what_became(session, event)
+        if kind == "taken" and session.handing_over is not None:
+            # (The one it goes to is told it as well: ``what_became_of``. This one has it all the same.)
+            await self._note_handed(session, [1, event.get("inputs")])
+        elif kind == "ended" and event.get("given") is None:
+            from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+            if event.get("error") == PROCESS_EXITED_ERROR:
+                # Its process went away with nothing said of what it had taken by then: it may have any of it. (Mostly its commission
+                # fails with that, ``_transition``; one that is being handed over, or back, goes on.)
+                await self._note_handed(session, list(range(1, len(session.given) + 1)))
         if kind == "taken":
             taken_num = _number(event.get("inputs"))
             if taken_num is not None:
@@ -932,6 +951,23 @@ class RuntimeEventsMixin:
         if self._settles and not self._closed:
             # (As the host shuts down, ``_settle_at_close`` writes it.)
             self._spawn(self._write_settled())
+
+    async def _note_handed(self, session: _Session, numbers: Any) -> None:
+        """Put on record which of the user's sentences a session has, or may have: none of them is to be had back from here on, whatever becomes of its turn."""
+        given = [given_as(session, _number(number)) for number in (numbers if isinstance(numbers, list) else ())]
+        seqs = [word.event_seq for each in given if each is not None for word in each.words if word.event_seq is not None]
+        if not seqs:
+            return
+        try:
+            # (Tried again a few times. Where it cannot be put down, its runtime gives none of it back all the same; and
+            # with a turn that fails it is put down with that, ``_transition``.)
+            await self._looked(
+                lambda: self._ledger.waits_no_more(session.commission_id, seqs), what="to put down what a task agent was handed",
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the runtime gives none of it back all the same
+            logger.warning("noting what the agent of commission %s was handed failed", session.commission_id, exc_info=True)
 
     def _mark_what_it_has(self, session: _Session, upto: int | None) -> None:
         """Note on a commission and its session that they hold what was read outside, where one of its texts up to a number brought that.
