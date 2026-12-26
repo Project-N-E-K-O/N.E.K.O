@@ -1569,9 +1569,13 @@ function captureModelReloads(context) {
         notifyCardMakerFallbackOwnerClosing() {}, isModelManagerSettingsWaiting: () => false,
         sendMessageToMainPage(type, data) { reloads.push([type, data.lanlan_name]); }
     });
-    let unload;
+    const events = new EventTarget();
     context.window.opener = {};
-    context.window.addEventListener = (_, listener) => { unload = listener; };
+    context.window.addEventListener = events.addEventListener.bind(events);
+    const unload = () => {
+        events.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+        events.dispatchEvent(new Event('pagehide'));
+    };
     vm.runInNewContext(fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/window-lifecycle.js'), 'utf8'), context);
     return { reloads, unload };
 }

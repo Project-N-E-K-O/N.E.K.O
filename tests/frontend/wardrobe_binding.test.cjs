@@ -589,22 +589,46 @@ test('editor drafts survive the settings snapshot check and trigger the leave pr
     assert.equal(prompts,2);
 
     const lifecycle=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/window-lifecycle.js'),'utf8');
-    ctx.window.addEventListener=(_,fn)=>{ctx.unload=fn;};
-    ctx.notifyCardMakerFallbackOwnerClosing=()=>{};
+    const events = new EventTarget();
+    const reloads = [];
+    Object.assign(ctx.window, {
+        addEventListener:events.addEventListener.bind(events),
+        removeEventListener:events.removeEventListener.bind(events),
+        opener:{}, _modelManagerReloadCharacterName:'A'
+    });
+    ctx.sendMessageToMainPage=(action,data)=>reloads.push([action,data.lanlan_name]);
+    let fallbackCloses=0;
+    ctx.notifyCardMakerFallbackOwnerClosing=()=>{fallbackCloses++;};
     ctx.isFullscreen=()=>false;
     ctx.clearPendingParameterEditorSaveState=async()=>{};
     vm.runInNewContext(lifecycle,ctx);
-    let blocked=0;
-    const unload=()=>ctx.unload({preventDefault(){blocked++;}});
+    const unload=()=>events.dispatchEvent(new Event('beforeunload',{cancelable:true}));
+    const hide=()=>events.dispatchEvent(new Event('pagehide'));
     vm.runInNewContext('drafts.set("face",{})',ctx);
-    unload();
-    assert.equal(blocked,1);
+    // Repeated cancelled native closes must neither refresh nor stack notifications.
+    assert.equal(unload(),false);
+    assert.equal(unload(),false);
+    assert.deepEqual(reloads,[]);
+    assert.equal(fallbackCloses,0);
+    ctx.window._modelManagerReloadCharacterName='B';
+    assert.equal(unload(),false);
+    hide();
+    assert.equal(fallbackCloses,1);
+    assert.deepEqual(reloads.splice(0),[['reload_model','B']]);
+
+    // A cancelled native close followed by in-page confirmation only sends once.
+    assert.equal(unload(),false);
     ctx.showConfirm=async()=>true;
     assert.equal(await ctx.confirmLeaveModelManager(),true);
-    unload();
-    assert.equal(blocked,1);
-    unload();
-    assert.equal(blocked,2);
+    assert.equal(unload(),true);
+    assert.equal(fallbackCloses,1);
+    hide();
+    assert.equal(fallbackCloses,2);
+    assert.deepEqual(reloads.splice(0),[['reload_model','B']]);
+    ctx.window._modelManagerReloadCharacterName='';
+    assert.equal(unload(),false);
+    hide();
+    assert.deepEqual(reloads,[]);
 });
 
 test('workshop checks existing editor drafts before applying and again before reload',async()=>{
@@ -1505,6 +1529,40 @@ test('linking a separate recovered group keeps later main skin edits through ret
     assert.equal(data.has(ctx.groupKey('B')),false);
 });
 
+for (const offline of [false, true]) {
+    test('missing legacy source and deleted UID target allow explicit recovery, offline='+offline,async()=>{
+        const {ctx,data,group}=await stageCollectionLink([],false,'live2d','uid-b',true,null);
+        const a=ctx.groupKey('A'), b=ctx.groupKey('B'), result={};
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+        const published=data.get(b);
+        assert.equal(result.finishSource(),true);
+        const cards={A2:{},D:{character_uid:'uid-d'}};
+        ctx.RequestHelper.fetchJson=async()=>({'猫娘':offline ? null : cards});
+        assert.equal(await result.verifyCleanup(),false);
+        if (offline) {
+            assert.equal(result.reselectTarget,undefined);
+            ctx.RequestHelper.fetchJson=async()=>({'猫娘':cards});
+            ctx.linkedSaveReceipt={cleanup:result};
+            vm.runInNewContext(section('async function restoreWardrobeSource(', 'function modelSaveBlocked('),ctx);
+            assert.equal(await ctx.restoreWardrobeSource(result),true);
+            assert.equal(ctx.linkedSaveReceipt,null);
+        }
+        assert.equal(result.reselectTarget,true);
+        assert.equal(result.restoreSource,undefined);
+        assert.equal(data.get(a),'[]');
+        assert.equal(data.get(b),published);
+        assert.deepEqual(Array.from(ctx.activeGroup.keys),group.keys);
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',{}),false);
+        assert.equal(data.has(ctx.groupKey('A2')),false);
+        await ctx.linkCard('D',{owner:'B',type:'live2d',key:'skin',group:ctx.activeGroup});
+        assert.equal(data.has(ctx.groupKey('D')),false);
+        assert.equal(ctx.window.commitWardrobeTransfer('D','uid-d',{}),true);
+        assert.deepEqual(JSON.parse(data.get(ctx.groupKey('D')))[0].keys,group.keys);
+        assert.equal(data.get(b),published);
+        assert.equal(data.get(a),'[]');
+    });
+}
+
 test('legacy recovery checks the current source owner again before each write', async()=>{
     const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true,null);
     const a=ctx.groupKey('A'),before=data.get(a),result={};
@@ -1514,7 +1572,7 @@ test('legacy recovery checks the current source owner again before each write', 
     ctx.RequestHelper.fetchJson=async()=>({'猫娘':cards});
     assert.equal(await result.verifyCleanup(),false);
     assert.equal(data.get(a),'[]');
-    for (cards of [{A2:{}},null,{A:{character_uid:'replacement'}}]) {
+    for (cards of [{A2:{},B:{character_uid:'uid-b'}},null,{A:{character_uid:'replacement'}}]) {
         assert.equal(await result.restoreSource(),false);
         assert.equal(data.get(a),'[]');
     }

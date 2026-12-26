@@ -6919,7 +6919,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         // A legacy source requires a fresh owner read. Serialize it with saves and switches.
         savingInProgress = true;
         try {
-            return await cleanup.restoreSource();
+            const restored = await cleanup.restoreSource();
+            if (cleanup.reselectTarget && linkedSaveReceipt?.cleanup === cleanup) {
+                // The detached wardrobe now owns recovery. Let the existing
+                // Save guard ask for a new target instead of retrying the old one.
+                linkedSaveReceipt = null;
+                return true;
+            }
+            return restored;
         } finally {
             savingInProgress = false;
         }

@@ -987,6 +987,16 @@
                         group.name === original.name || group.keys.some(key => source.keys.includes(key)))) return null;
                     return remaining;
                 }
+                function retainDraft(draft) {
+                    pendingTransfer = draft;
+                    deferredDestination = null;
+                    result.reselectTarget = true;
+                    if (target === name && family() === transfer.type) {
+                        loadGroups(draft.destination);
+                        activeGroup = ownedGroup();
+                        sync();
+                    }
+                }
                 // Keep both revisions on the receipt until compensation succeeds.
                 // Recovery must not require a working preview or a live target.
                 function rollback(cleaned, before) {
@@ -1016,7 +1026,24 @@
                         try {
                             const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'});
                             const cards = data?.['猫娘'];
-                            const card = cards && Object.hasOwn(cards, source.owner) && cards[source.owner];
+                            if (!cards || typeof cards !== 'object' || Array.isArray(cards)) return false;
+                            if (!Object.hasOwn(cards, source.owner)) {
+                                // The name-only source may have been renamed. If the UID destination
+                                // also vanished, keep our own skins for explicit re-linking only.
+                                const profiles = Object.values(cards);
+                                if (!uid || !profiles.length || profiles.some(profile =>
+                                    !profile || typeof profile !== 'object' || Array.isArray(profile) ||
+                                    (profile._reserved?.character_uid || profile.character_uid) === uid) ||
+                                    pendingTransfer || deferredDestination !== destination ||
+                                    localStorage.getItem(source.key) !== cleaned ||
+                                    localStorage.getItem(dest.key) !== publishedDestination) return false;
+                                const draft = detachedEdits(transfer, publishedDestination, priorDestination, false);
+                                roster = cards;
+                                delete result.restoreSource;
+                                retainDraft(draft);
+                                return false;
+                            }
+                            const card = cards[source.owner];
                             if (!card || typeof card !== 'object' || Array.isArray(card) ||
                                 card._reserved?.character_uid || card.character_uid) return false;
                             return restore();
@@ -1100,15 +1127,8 @@
                                     if (draft) {
                                         // Keep the unpublished edits in this window across list refreshes.
                                         // Neither the old name nor the successor UID owns this draft.
-                                        pendingTransfer = draft;
-                                        deferredDestination = null;
                                         roster[name] = replacement;
-                                        result.reselectTarget = true;
-                                        if (target === name && family() === transfer.type) {
-                                            loadGroups(draft.destination);
-                                            activeGroup = ownedGroup();
-                                            sync();
-                                        }
+                                        retainDraft(draft);
                                     }
                                 } catch (error) {
                                     console.warn('Cannot retract legacy wardrobe transfer', error);
@@ -1189,9 +1209,9 @@
         }
     };
 
-    // The source already has its collection back. Recover only new edits,
-    // never the legacy target's pre-existing groups or another writer's keys.
-    function detachedEdits(transfer, published, prior) {
+    // Recover our edits and any unrestored source collection, never the
+    // target's pre-existing groups or another writer's keys.
+    function detachedEdits(transfer, published, prior, sourceRestored = true) {
         const known = new Set([...parseGroups(prior).flatMap(group => group.keys), ...transfer.source.keys]);
         for (const initial of transfer.initialKeys.values()) {
             for (const key of initial) known.add(key);
@@ -1201,10 +1221,10 @@
             const keys = group.keys.filter(key => !known.has(key));
             if (keys.length) additions.push({name:group.name, keys, last:keys.includes(group.last) ? group.last : keys[0]});
         }
-        if (!additions.length) return null;
+        if (sourceRestored && !additions.length) return null;
         const keys = [...transfer.source.keys];
         const preview = {name:transfer.name, card:transfer.name, keys, last:keys[0]};
-        return {name:transfer.name, type:transfer.type, keys, detached:true, restoredKeys:new Set(keys),
+        return {name:transfer.name, type:transfer.type, keys, detached:true, restoredKeys:new Set(sourceRestored ? keys : []),
             destination:{entries:[preview, ...additions]}};
     }
 
@@ -1701,7 +1721,7 @@
         if (generation !== portraitGeneration) return;
         roster = data['猫娘'] || {};
         const names = Object.keys(roster);
-        if (!switching && names.length) {
+        if (!switching && names.length && !pendingTransfer?.detached) {
             const added = previous && names.find(name => !previous.has(name));
             let desired = names.includes(selected) ? selected : added || current;
             if (!names.includes(desired)) {
