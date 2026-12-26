@@ -195,6 +195,23 @@ async def test_what_was_said_to_work_that_did_not_begin_yet_is_taken_it_is_told_
     assert (await tab.settle("tell"))["state"] == "taken"
 
 
+@pytest.mark.parametrize("status, state", [("done", "not_taken"), ("failed", "taken")])
+async def test_what_was_taken_and_is_not_heard_any_more_is_not_said_to_be(tab: Page, status: str, state: str) -> None:
+    """The work was over before it was heard: what waits to be said to it is told nobody, unless it can be taken up again."""
+    made, _new = await tab.host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent")
+    tab.cid = made.id
+
+    async def said() -> dict[str, Any]:
+        await tab.host.ledger.to_tell_add(made.id, "said", "the boxes", noted=("told", {"text": "the boxes", "_request": N}))
+        return {"success": True}
+
+    assert (await tab.host.requests.once(N, said, made.id))["success"]
+    assert (await tab.settle("tell"))["state"] == "taken"
+    for way in ("working", status):
+        await tab.host.ledger.transition(made.id, way)
+    assert (await tab.settle("tell"))["state"] == state
+
+
 async def test_work_handed_over_is_known_however_much_was_since(tab: Page) -> None:
     await _ready(tab, "start")
     path, body = tab.asks("start")

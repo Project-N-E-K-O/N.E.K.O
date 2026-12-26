@@ -422,17 +422,22 @@ export const useAgencyStore = defineStore('agency', () => {
     for (const mine of open) {
       const same = (each: { text: string }) => each.text.trim() === mine.text.trim()
       let found = said.find((brief) => brief.request === mine.request)
-      // (What nobody was told, or will be, stands there as that; and as not sent here, for as long as the user leaves it.)
-      if (mine.known === 'not' && (!found || found.unsaid)) continue
+      if (mine.known === 'not' && !found) continue
       if (!found) {
         // By its words, where what is on record has no number.
         // Said again in the same words since, what turns up is that: this went nowhere, or its own reply still tells what it became.
         if ((mine.state === 'back' || mine.state === 'failed') && (mine.how !== 'start' || open.some((other) => other.id > mine.id && same(other)))) continue
         found = said.find((brief) => !brief.request && same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
       }
-      // On record, and not heard yet: it may still come to nothing, which only the host can say, and what the user has in the input
-      // would be gone.
-      if (found?.unheard && mine.state === 'back' && isUnsettled(mine)) continue
+      if (found && mine.state === 'back' && mine.how !== 'start') {
+        // On record, and not heard: whether it will be, once that is gone on with, only the host can say, and what the user has in the
+        // input would be gone. Where it never says so, it stays there, or goes with what it is in by now.
+        if ((found.unheard || found.unsaid) && isUnsettled(mine)) continue
+        if (found.unsaid) {
+          known.add(mine.id)
+          continue
+        }
+      }
       if (found) {
         known.add(mine.id)
         if (mine.state === 'back') isHeard(mine, { commission_id: found.commission, run: found.run })

@@ -1256,10 +1256,10 @@ describe('what the user said', () => {
         await store.say('a', '甲', 'start')
         await settle()
         expect(store.sent.map((each) => [each.state, each.known])).toEqual([['failed', 'not']])
-        pushed.item({ session: 'a', entry: { ...brief(30, '甲'), request: begun(), unsaid: true } })
+        pushed.item({ session: 'a', entry: { ...brief(30, '甲'), request: 'another' } })
         await settle()
         expect(store.sent).toHaveLength(1)
-        pushed.item({ session: 'a', entry: { ...brief(30, '甲'), rev: 31, request: begun() } })
+        pushed.item({ session: 'a', entry: { ...brief(31, '甲'), request: begun() } })
         await settle()
         expect(store.sent).toEqual([])
       })
@@ -1491,6 +1491,29 @@ describe('what the user said', () => {
       await vi.advanceTimersByTimeAsync(3000)
       await settle()
       expect([store.drafts.a, store.sent]).toEqual([left, []])
+    })
+    it('on record as something nobody was told, it stays in the input, and is sent with what is written under it', async () => {
+      for (const under of [false, true]) {
+        vi.mocked(tellCommission).mockReset().mockRejectedValueOnce(offline).mockResolvedValue({ success: true })
+        const asked = later<never>()
+        vi.mocked(settleRequest).mockReset().mockRejectedValueOnce(offline).mockReturnValue(asked.answer)
+        await store.say('a', '再称一下', 'tell')
+        await settle()
+        const number = request()
+        store.takeBack(store.sent[0]!.id)
+        const said = under ? (store.drafts.a = '', store.say('a', '再称一下\n还有', 'tell')) : null
+        pushed.item({ session: 'a', entry: { ...brief(under ? 31 : 30, '再称一下'), request: number, unsaid: true } })
+        await settle()
+        expect(store.drafts.a).toBe(under ? '' : '再称一下')
+        asked.give({ state: 'not_taken' } as never)
+        await said
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect(store.sent.filter((each) => each.state !== 'there')).toEqual([])
+        expect(store.drafts.a).toBe(under ? '' : '再称一下')
+        expect(vi.mocked(tellCommission).mock.calls.slice(1).map((call) => call[1])).toEqual(under ? ['再称一下\n还有'] : [])
+        store.drafts.a = ''
+      }
     })
     it('only what was put back leaves the input, and nothing that was changed since or merely reads the same', async () => {
       for (const [written, after] of [
