@@ -73,7 +73,7 @@ const messages: KindsMessages = {
       disk: '磁碟不夠，還差 {short}。騰出地方再試一次',
       busy: '檔案被別的程式占著，多半是防毒軟體。過一會兒再試',
       other: '沒裝成，再試一次看看',
-      desktop: '桌面版裡的那份剛剛找不到了。單獨裝一份要下載 {download}，裝好占 {installed}',
+      desktop: '桌面版裡的那份用不上了。單獨裝一份要下載 {download}，裝好占 {installed}',
     },
     signin: '在它自己的程式裡登入。這台電腦上登入過的，不用再登', own: '或者照官方的說明，更新你自己的那份', here: '點進去就能裝',
     by: '誰裝的', ours: '我們裝的', yours: '你自己裝的',
@@ -84,7 +84,7 @@ const messages: KindsMessages = {
     /** Its desktop app has its program already: only a small part is missing. */
     desktopHere: '你的桌面版裡已經有它了（{version}）', desktop: '只要再下載 {download}，不動你的桌面版',
     desktopOld: '桌面版裡的是 {version}，太舊，用不上',
-    desktopGone: '桌面版裡的那份找不到了，要單獨裝一份',
+    desktopGone: '桌面版裡的那份用不上了，要單獨裝一份',
     desktopSignin: '桌面版的登入這裡用不了，要單獨登入一次',
     byDesktop: '你的桌面版', updateAdapter: '更新（{download}）', whole: '單獨裝一份（{download}）',
     removeAdapter: '移除轉接程式', removeAdapterTitle: '移除 {name} 的轉接程式？',

@@ -73,7 +73,7 @@ const messages: KindsMessages = {
       disk: '디스크 공간이 {short} 모자라요. 공간을 비우고 다시 해 보세요',
       busy: '다른 프로그램이 파일을 쓰고 있어요. 백신일 가능성이 커요. 잠시 뒤에 다시 해 보세요',
       other: '설치하지 못했어요. 다시 해 보세요',
-      desktop: '데스크톱 앱에 있던 게 방금 사라졌어요. 따로 설치하면 {download} 내려받고 {installed} 써요',
+      desktop: '데스크톱 앱에 있던 걸 쓸 수 없게 됐어요. 따로 설치하면 {download} 내려받고 {installed} 써요',
     },
     signin: '그 프로그램에서 로그인해요. 이 컴퓨터에서 로그인한 적이 있으면 안 해도 돼요', own: '또는 공식 안내대로 직접 설치한 쪽을 업데이트해요', here: '들어가면 바로 설치할 수 있어요',
     by: '설치한 쪽', ours: '여기서', yours: '직접',
@@ -84,7 +84,7 @@ const messages: KindsMessages = {
     /** Its desktop app has its program already: only a small part is missing. */
     desktopHere: '데스크톱 앱에 이미 있어요({version})', desktop: '{download}만 더 받으면 돼요. 앱은 건드리지 않아요',
     desktopOld: '데스크톱 앱에 있는 버전({version})은 너무 오래돼서 쓸 수 없어요',
-    desktopGone: '데스크톱 앱에 있던 게 보이지 않아요. 따로 설치해야 해요',
+    desktopGone: '데스크톱 앱에 있던 걸 쓸 수 없게 됐어요. 따로 설치해야 해요',
     desktopSignin: '데스크톱 앱의 로그인은 여기서 쓸 수 없어요. 한 번만 따로 로그인해 주세요',
     byDesktop: '데스크톱 앱', updateAdapter: '업데이트({download})', whole: '따로 설치({download})',
     removeAdapter: '어댑터 제거', removeAdapterTitle: '{name} 어댑터를 제거할까요?',

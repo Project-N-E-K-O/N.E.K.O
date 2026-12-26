@@ -163,7 +163,7 @@ const messages = {
       runtime_uncounted: 'It does not count its requests, and this role may make only so many',
       runtime_version_unknown: 'It does not say which version it is',
       runtime_node_too_old: 'Node.js on this computer is too old for it',
-      runtime_desktop_gone: 'It ran on the one in your desktop app, which is gone',
+      runtime_desktop_gone: 'It ran on the one in your desktop app, which can no longer be used',
       account_needs_login: 'Its account has to be signed in to again',
       account_or_network: 'It needs you to sign in, or it cannot reach the network',
       account_gone: 'Its account was removed',

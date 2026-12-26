@@ -25,7 +25,7 @@ import { useI18n } from 'vue-i18n'
 import { consoleErrorCode } from '@/api/console'
 import { describeConsoleError, formatBytes } from '@/components/power/powerFormat'
 import LeftBar from '../components/LeftBar.vue'
-import { uninstallKind } from '../summon/client'
+import { readInstall, uninstallKind } from '../summon/client'
 import { useFetching } from '../summon/fetching'
 import type { Way } from '../summon/fetching'
 import type { KindRow } from '../summon/kindRow'
@@ -55,6 +55,11 @@ const REFUSED: Record<string, string> = { runtime_in_use: 'kinds.fetch.inUse', r
 async function remove() {
   busy.value = true
   try {
+    // The small part was asked about: what another window put in its place since is not to go with it.
+    if (install?.adapter && !(await readInstall(props.row.name)).install?.adapter) {
+      asking.value = false
+      return emit('changed')
+    }
     await uninstallKind(props.row.name)
     asking.value = false
     emit('changed')

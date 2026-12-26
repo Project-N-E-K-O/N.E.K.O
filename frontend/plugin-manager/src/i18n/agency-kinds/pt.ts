@@ -73,7 +73,7 @@ const messages: KindsMessages = {
       disk: 'Faltam {short} no disco. Libere espaço e tente de novo',
       busy: 'Outro programa está usando um dos arquivos, provavelmente o antivírus. Tente de novo daqui a pouco',
       other: 'Não deu para instalar. Tente de novo',
-      desktop: 'O do seu app de desktop acabou de sumir. A própria cópia baixa {download} e ocupa {installed}',
+      desktop: 'O do seu app de desktop não pode mais ser usado. A própria cópia baixa {download} e ocupa {installed}',
     },
     signin: 'Faça login no próprio programa. Se você já fez neste computador, não precisa', own: 'Ou atualize a sua cópia pelas instruções oficiais', here: 'Dá para instalar por aqui',
     by: 'Quem instalou', ours: 'NekoPower', yours: 'Você',
@@ -84,7 +84,7 @@ const messages: KindsMessages = {
     /** Its desktop app has its program already: only a small part is missing. */
     desktopHere: 'Seu app de desktop já tem ele ({version})', desktop: 'Só faltam {download} para baixar. O app de desktop não muda',
     desktopOld: 'O do seu app de desktop é {version}, antigo demais para usar aqui',
-    desktopGone: 'O do seu app de desktop não está mais lá: ele precisa da própria cópia',
+    desktopGone: 'O do seu app de desktop não pode mais ser usado: ele precisa da própria cópia',
     desktopSignin: 'O login do app de desktop não vale aqui. Faça login mais uma vez, só para isto',
     byDesktop: 'Seu app de desktop', updateAdapter: 'Atualizar ({download})', whole: 'Instalar cópia própria ({download})',
     removeAdapter: 'Remover o adaptador', removeAdapterTitle: 'Remover o adaptador do {name}?',

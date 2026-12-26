@@ -388,7 +388,8 @@ def build_console_router(
                 install["error"] = str(exc)
                 code, facts = getattr(exc, "code", None), getattr(exc, "facts", None)
                 if isinstance(code, str):
-                    install["why"] = {**(facts if isinstance(facts, dict) else {}), "code": code}
+                    # With how it was to come: the next press may be for the other way, which is to be said then.
+                    install["why"] = {**(facts if isinstance(facts, dict) else {}), "code": code, **{key: True for key, asked in how.items() if asked}}
                 logger.warning("installing %s failed (exc_type=%s)", name, type(exc).__name__)
 
         install["task"] = asyncio.create_task(work())

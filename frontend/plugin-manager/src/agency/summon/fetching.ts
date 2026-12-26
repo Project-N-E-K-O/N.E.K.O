@@ -41,8 +41,8 @@ export function wordsOfInstall({ installing, install, install_problem: problem, 
     return t('kinds.fetch.progress', { done: formatBytes(doing.done_bytes), total: formatBytes(doing.total_bytes) })
   }
   const large = { download: formatBytes(install.download_bytes), installed: formatBytes(install.unpacked_bytes) }
-  // (That it is not there after all comes with how large the whole of it is: that is what the next press fetches.)
-  if (problem || error) return t(`kinds.fetch.failed.${FAILED[problem?.code ?? ''] ?? 'other'}`, { ...large, short: formatBytes(problem?.short) })
+  // Where the small part was asked for and the next press fetches the whole of it, that and how large it is comes before why the last did not come.
+  if (problem || error) return t(`kinds.fetch.failed.${problem?.desktop && way === 'whole' ? 'desktop' : FAILED[problem?.code ?? ''] ?? 'other'}`, { ...large, short: formatBytes(problem?.short) })
   if (way === 'desktop' && install.desktop) return t('kinds.fetch.desktop', { download: formatBytes(install.desktop.download_bytes) })
   return install.download_bytes ? t('kinds.fetch.size', large) : ''
 }
@@ -81,7 +81,7 @@ export function useFetching(name: string, changed: () => void, wanted?: Way) {
     if (name === 'dsh') return installDsh().then(ofDsh)
     const mine = asked
     // The way whose size was shown: where the desktop app has lost its own by now, the host says so and fetches nothing.
-    await startInstall(name, now.value?.way === 'desktop')
+    await startInstall(name, (now.value?.way ?? wanted) === 'desktop')
     // It has begun, whatever becomes of the next question; what the user did since has the say.
     if (mine === asked) now.value = { ...now.value!, coming: true, failed: false, part: null, words: () => words.t('kinds.fetch.starting') }
     return readInstall(name).then(ofOther)

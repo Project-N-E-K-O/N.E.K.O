@@ -98,7 +98,9 @@ async def test_it_comes_as_it_was_written_down_and_greets(name: str, tmp_path: P
 
 
 @pytest.mark.parametrize("name", sorted(kind.id for kind in KINDS.values() if kind.desktop is not None))
-async def test_its_adapter_alone_drives_the_one_a_desktop_app_has_here(name: str, tmp_path: Path) -> None:
+async def test_its_adapter_alone_drives_the_one_a_desktop_app_has_here(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(install_module, "NPM_HOSTS", releases.NPM_HOSTS[HOST : HOST + 1])
+    monkeypatch.setattr(install_module, "NODE_HOSTS", releases.NODE_HOSTS[HOST : HOST + 1])
     kind, programs = KINDS[name], AgentPrograms(Path(INTO or "").resolve() / "desktop")
     there = programs.state(kind)["desktop"]
     if there is None or not there["fits"]:

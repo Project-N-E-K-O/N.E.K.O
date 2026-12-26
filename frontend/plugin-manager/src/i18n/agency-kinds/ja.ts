@@ -73,7 +73,7 @@ const messages: KindsMessages = {
       disk: 'ディスクの空きが {short} 足りません。空きを作って、もう一度試してください',
       busy: 'ほかのプログラムがファイルを使っています。ウイルス対策ソフトかもしれません。少し待って、もう一度試してください',
       other: 'インストールできませんでした。もう一度試してください',
-      desktop: 'デスクトップ版にあったものが見つからなくなりました。別に入れると {download} をダウンロードし、{installed} 使います',
+      desktop: 'デスクトップ版のものが使えなくなりました。別に入れると {download} をダウンロードし、{installed} 使います',
     },
     signin: '専用のプログラムでログインします。このパソコンでログイン済みなら、必要ありません', own: 'または、公式の説明に沿って自分の方を更新します', here: '開くと、ここから入れられます',
     by: '入れた人', ours: 'こちらで', yours: '自分で',
@@ -84,7 +84,7 @@ const messages: KindsMessages = {
     /** Its desktop app has its program already: only a small part is missing. */
     desktopHere: 'デスクトップ版にあります（{version}）', desktop: 'あと {download} のダウンロードだけ。デスクトップ版はそのままです',
     desktopOld: 'デスクトップ版にあるのは {version} で、古くて使えません',
-    desktopGone: 'デスクトップ版にあったものが見つからないので、別に入れる必要があります',
+    desktopGone: 'デスクトップ版のものが使えなくなったので、別に入れる必要があります',
     desktopSignin: 'デスクトップ版のログインはここでは使えません。一度だけ別にログインしてください',
     byDesktop: 'デスクトップ版', updateAdapter: '更新（{download}）', whole: '別に入れる（{download}）',
     removeAdapter: 'アダプターを削除', removeAdapterTitle: '{name} のアダプターを削除しますか？',

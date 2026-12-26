@@ -373,7 +373,7 @@ async def test_a_page_says_which_of_the_two_it_offered(tmp_path: Path, maker: Ma
             await client.post("/console/runtimes/adapted/install", json=payload or None)
             return await _until(client, lambda told: not told["installing"], "adapted")
 
-        assert (await install(desktop=True))["install_problem"] == {"code": "runtime_desktop_gone"}
+        assert (await install(desktop=True))["install_problem"] == {"code": "runtime_desktop_gone", "desktop": True}
         app.brings("1.7.0")
         told = await install(desktop=True)
         assert told["install"]["adapter"] is True and told["install"]["installed"] == "1.7.0" and told["install_problem"] is None

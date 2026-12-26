@@ -29,8 +29,8 @@ export interface InstallState {
   installed?: string | null; adapter?: boolean; update?: boolean
   doing: { done_bytes: number; total_bytes: number; unpacking: boolean } | null
 }
-/** `install_problem`: why the last try came to nothing; `short`: by how many bytes the disk was too full. */
-export interface InstallAnswer { installing: boolean; install: InstallState | null; install_error: string | null; install_problem: { code: string; short?: number } | null }
+/** `install_problem`: why the last try came to nothing; `short`: by how many bytes the disk was too full; `desktop`: it was the small part that was asked for. */
+export interface InstallAnswer { installing: boolean; install: InstallState | null; install_error: string | null; install_problem: { code: string; short?: number; desktop?: boolean } | null }
 export const readInstall = (name: string) => get<InstallAnswer>(`${kindAt(name)}/install`)
 const does = <T>(url: string, data?: unknown) => request.post<T, T>(url, data, quiet) as Promise<T>
 /** `desktop`: only what is missing beside the program of the desktop app. */

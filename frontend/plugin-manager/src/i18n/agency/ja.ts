@@ -155,7 +155,7 @@ const messages: AgencyMessages = {
       runtime_uncounted: 'リクエスト回数を数えられませんが、この役割には回数の上限があります',
       runtime_version_unknown: 'バージョンがわかりません',
       runtime_node_too_old: 'このパソコンの Node.js が古すぎて動きません',
-      runtime_desktop_gone: 'デスクトップ版のプログラムを使っていましたが、見つかりません',
+      runtime_desktop_gone: 'デスクトップ版のプログラムを使っていましたが、使えなくなりました',
       account_needs_login: 'アカウントの再ログインが必要です',
       account_or_network: 'ログインが必要か、ネットワークにつながっていません',
       account_gone: '使っていたアカウントが削除されました',
