@@ -10,6 +10,7 @@ Yozai, which ships in this repository and has one-em quotes too. Without the fix
 wherever it runs. (local() inside the fix looks at the machine's own fonts, never at the page's stand-ins.)
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,13 @@ def test_the_system_font_preset_still_wins_in_the_chat_window(page: Page) -> Non
 def test_the_english_docs_home_page_has_narrow_quotes(page: Page) -> None:
     widths = _measure(page, "en", [DOCS], ["--nk-font", "--nk-font-display"], QUOTES)
     assert {font: marks for font, marks in widths.items() if max(marks.values()) > 0.6} == {}
+
+
+def test_the_docs_copy_of_the_quote_faces_is_the_same_as_the_library() -> None:
+    """The width test above only sees the fonts of the machine it runs on; a name left out of the copy shows here."""
+    faces = [re.findall(r'@font-face \{\n  font-family: "Neko Latin Quotes[^}]*\}', (ROOT / sheet).read_text("utf-8")) for sheet in (LIBRARY, DOCS)]
+    assert len(faces[0]) == 2
+    assert faces[0] == faces[1]
 
 
 @pytest.mark.frontend

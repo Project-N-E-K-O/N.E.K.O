@@ -128,14 +128,14 @@
  * a Chinese character unless asked for its proportional set. */
 @font-face {
   font-family: "Neko Latin Quotes";
-  src: local("Noto Sans SC"), local("NotoSansSC-Regular"), local("Source Han Sans SC"), local("SourceHanSansSC-Regular"), local("Segoe UI"), local("Helvetica Neue"), local("Arial");
+  src: local("Noto Sans SC"), local("NotoSansSC-Regular"), local("Source Han Sans SC"), local("SourceHanSansSC-Regular"), local("Segoe UI"), local("Helvetica Neue"), local("Arial"), local("Roboto"), local("Liberation Sans"), local("DejaVu Sans");
   font-weight: 100 900;
   font-feature-settings: "pwid";
   unicode-range: U+2018-2019, U+201C-201D;
 }
 @font-face {
   font-family: "Neko Latin Quotes Serif";
-  src: local("Noto Serif SC"), local("NotoSerifSC-Regular"), local("Source Han Serif SC"), local("SourceHanSerifSC-Regular"), local("Georgia"), local("Times New Roman");
+  src: local("Noto Serif SC"), local("NotoSerifSC-Regular"), local("Source Han Serif SC"), local("SourceHanSerifSC-Regular"), local("Georgia"), local("Times New Roman"), local("Liberation Serif"), local("DejaVu Serif");
   font-weight: 100 900;
   font-feature-settings: "pwid";
   unicode-range: U+2018-2019, U+201C-201D;
