@@ -46,6 +46,14 @@ _DAILY_BASENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-[^/]+)?\.md$", re.IGNO
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _LIST_RE = re.compile(r"^\s{0,3}(?:[-+*]|\d+[.)])\s+(.+?)\s*$")
 _FIELD_RE = re.compile(r"^\*{0,2}([^:*]{1,80})\*{0,2}\s*:\s*(.+)$")
+# "- **Name:** Alice": a label whose colon sits inside the emphasis, the style of
+# the OpenClaw USER.md template. _FIELD_RE only knows "**Name**: Alice".
+# An empty label is left alone when more text of the same entry follows below it:
+# without the emphasis, _FIELD_RE would take that line as its value.
+_BOLD_LABEL_RE = re.compile(
+    r"(?m)^([ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?)(\*{1,2})(?!\s)"
+    r"([^:*\n]{1,80}):\2(?!\*)(?!\s*\n\s*\S)"
+)
 # Hermes section-sign delimiter. Shared by auto-detection and the splitter so
 # the two never disagree on what counts as a delimiter (indentation, boundaries).
 _HERMES_DELIM_RE = re.compile(r"(?m)^\s*§\s*$")
@@ -194,8 +202,12 @@ def detect_source_format(files: Iterable[MarkdownSourceFile], requested: str = "
     return "openclaw"
 
 
-def _clean_fragment(text: str) -> str:
+def _clean_fragment(text: str, *, clean_labels: bool = False) -> str:
     text = text.strip()
+    if clean_labels:
+        # Comments go first: "**Name:** <!-- hint -->" is an empty label.
+        text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL).strip()
+        text = _BOLD_LABEL_RE.sub(r"\1\3:", text)
     field = _FIELD_RE.match(text)
     if field:
         text = f"{field.group(1).strip()}: {field.group(2).strip()}"
@@ -297,8 +309,14 @@ def _strip_fenced_code(text: str) -> str:
     return "\n".join(out)
 
 
-def split_markdown_entries(text: str, *, hermes_delimiter: bool = False) -> list[dict[str, str]]:
-    """Split free Markdown into ``{section, text}`` entries."""
+def split_markdown_entries(
+    text: str, *, hermes_delimiter: bool = False, clean_labels: bool = False
+) -> list[dict[str, str]]:
+    """Split free Markdown into ``{section, text}`` entries.
+
+    ``clean_labels`` drops the emphasis of ``**Label:**`` in each entry. It runs
+    after the split, so a label never turns into a heading, list item or fence.
+    """
     if hermes_delimiter:
         # Strip fenced code BEFORE searching/splitting on §: a § that appears inside
         # a ``` block must not be treated as a delimiter (splitting the fence would
@@ -309,7 +327,7 @@ def split_markdown_entries(text: str, *, hermes_delimiter: bool = False) -> list
             return [
                 {"section": "", "text": piece}
                 for block in blocks
-                for piece in _split_long_fragment(_clean_fragment(block))
+                for piece in _split_long_fragment(_clean_fragment(block, clean_labels=clean_labels))
                 if piece
             ]
 
@@ -321,7 +339,7 @@ def split_markdown_entries(text: str, *, hermes_delimiter: bool = False) -> list
     def flush() -> None:
         if not paragraph:
             return
-        raw = _clean_fragment("\n".join(paragraph))
+        raw = _clean_fragment("\n".join(paragraph), clean_labels=clean_labels)
         paragraph.clear()
         for piece in _split_long_fragment(raw):
             if piece:
@@ -345,7 +363,7 @@ def split_markdown_entries(text: str, *, hermes_delimiter: bool = False) -> list
             item = _LIST_RE.match(line)
             if item:
                 flush()
-                cleaned = _clean_fragment(item.group(1))
+                cleaned = _clean_fragment(item.group(1), clean_labels=clean_labels)
                 # Mirror the paragraph path: a single list item can exceed
                 # MAX_ENTRY_CHARS, so split it instead of emitting an oversized
                 # entry the memory server would later reject.
@@ -413,6 +431,11 @@ def build_import_candidates(
             # daily also uses section-sign splitting: daily->facts persists entries individually rather than merging and redigesting them, so split
             # section-sign chunks or an entire diary becomes a single fact (Codex P2). SOUL merges, so it does not need this.
             hermes_delimiter=(detected == "hermes" and kind in {"user", "memory", "daily"}),
+            # Profile files only: facts are deduplicated by exact text and daily
+            # files by a text fingerprint, so changing their text would import
+            # already imported entries again. An already imported profile is
+            # only merged by persona fusion once more.
+            clean_labels=kind in {"user", "soul"},
         )
         for fragment in fragments:
             text = _candidate_text(fragment["section"], fragment["text"])
