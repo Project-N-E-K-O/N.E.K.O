@@ -741,6 +741,28 @@ def test_parallel_data_dirs_namespace_livekit_rooms(tmp_path):
     assert second_claims["video"]["room"] == second_room
 
 
+def test_livekit_room_namespace_uses_persisted_server_secret(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    secret_one = bytes.fromhex("11" * 32)
+    (data / lvs.SERVER_SECRET_FILENAME).write_text("11" * 32 + "\n", encoding="ascii")
+    assert lvs._livekit_room_namespace(data) == lvs._livekit_namespace_from_secret(secret_one)
+    secret_two = bytes.fromhex("22" * 32)
+    (data / lvs.SERVER_SECRET_FILENAME).write_text("22" * 32 + "\n", encoding="ascii")
+    assert lvs._livekit_room_namespace(data) == lvs._livekit_namespace_from_secret(secret_two)
+    assert lvs._livekit_namespace_from_secret(secret_one) != lvs._livekit_namespace_from_secret(
+        secret_two)
+
+    state = lvs.VisitState(lvs.ServerConfig(data_dir=tmp_path / "state-data", users=USERS))
+    try:
+        assert state.livekit_namespace == lvs._livekit_namespace_from_secret(state.server_secret)
+        assert state.config.livekit_room_namespace == state.livekit_namespace
+        assert state.livekit_room_name(VISIT_ID) == lvs._livekit_room_name(
+            state.data_dir, VISIT_ID)
+    finally:
+        state.close()
+
+
 # ── invite expiry / room deadlines (injected clock) ─────────────────────────
 
 

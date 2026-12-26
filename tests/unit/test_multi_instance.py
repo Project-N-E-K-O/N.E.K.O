@@ -271,6 +271,66 @@ def test_ps_start_state_marks_utc_and_failures_are_unknown(monkeypatch):
     assert mi._ps_start_state(424242) == ("unknown", None)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows OpenProcess error path")
+def test_windows_open_process_error_5_is_unknown(monkeypatch):
+    import ctypes
+
+    class FakeFn:
+        def __init__(self, result=0):
+            self.result = result
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args):
+            return self.result
+
+    fake_kernel32 = SimpleNamespace(
+        OpenProcess=FakeFn(0), GetExitCodeProcess=FakeFn(0),
+        GetProcessTimes=FakeFn(0), CloseHandle=FakeFn(0),
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: fake_kernel32)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5)
+    assert mi._windows_start_state(424242) == ("unknown", None)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 87)
+    assert mi._windows_start_state(424242) == ("dead", None)
+
+
+def test_windows_access_denied_recycled_pid_does_not_block_launch(tmp_path, monkeypatch):
+    old_seconds = time.time() - 3600
+    ticks = int((old_seconds + 11644473600.0) * 10_000_000)
+    token = f"{ticks:016x}"
+    # Simulate OpenProcess ERROR_ACCESS_DENIED (state unknown) and a psutil
+    # creation time that clearly belongs to a different, later process.
+    monkeypatch.setattr(mi, "_proc_start_state", lambda pid: ("unknown", None))
+    monkeypatch.setattr(
+        mi, "_windows_fallback_creation_time", lambda pid: old_seconds + 3600,
+    )
+    assert mi._process_liveness(424242, token) == "dead"
+    assert mi._launch_reservation_info({
+        "launch_pid": 424242, "launch_token": token,
+    }) is None
+    root = tmp_path / "instances"
+    root.mkdir()
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "build_id": "b1", "instance_id": "A",
+        "launch_pid": 424242, "launch_token": token,
+    }}})
+    assert mi._begin_launch_generation(
+        root, "beta", "B", expected_build_id="b1", expected_instance_id="A",
+        launch_pid=os.getpid(), launch_token="self",
+    ) is True
+
+    # A creation time equal within the tolerance (or unavailable) is still
+    # ambiguous and must not authorize signalling.
+    monkeypatch.setattr(
+        mi, "_windows_fallback_creation_time", lambda pid: old_seconds + 1.0,
+    )
+    assert mi._process_liveness(424242, token) == "unknown"
+    monkeypatch.setattr(mi, "_windows_fallback_creation_time", lambda pid: None)
+    assert mi._process_liveness(424242, token) == "unknown"
+    assert mi._process_liveness(424242, "0" * 16) == "unknown"
+
+
 def test_manifest_save_retries_transient_replace_denial(tmp_path, monkeypatch):
     root = tmp_path / "instances"
     original = Path.replace
@@ -630,6 +690,42 @@ def test_init_copies_subscriptions_from_anchor_after_storage_move(tmp_path, monk
     target = Path(profile["data_root"]) / "state" / "subscriptions.json"
     assert _read_json(target) == anchor_subscriptions
     assert _read_json(target)["plans"].keys() == {"anchor-plan"}
+
+
+def test_init_prefers_policy_anchor_root_for_subscriptions(tmp_path, monkeypatch):
+    default = tmp_path / "default-data"
+    (default / "state").mkdir(parents=True)
+    moved = _make_source(tmp_path / "moved-data")
+    anchor = tmp_path / "policy-anchor"
+    (anchor / "state").mkdir(parents=True)
+    (default / "state" / "storage_policy.json").write_text(json.dumps({
+        "first_run_completed": True, "selected_root": str(moved),
+        "anchor_root": str(anchor),
+    }), encoding="utf-8")
+    policy_subscriptions = {
+        "version": 1,
+        "plans": {"policy-anchor-plan": {
+            "enabled": True, "tiers": {"text": "policy-model"},
+            "api_key": "policy-secret",
+        }},
+    }
+    (anchor / "state" / "subscriptions.json").write_text(
+        json.dumps(policy_subscriptions), encoding="utf-8")
+    # The default data root's own state file is a decoy; the policy's
+    # committed anchor_root wins.
+    (default / "state" / "subscriptions.json").write_text(json.dumps({
+        "version": 1, "plans": {"default-decoy": {"enabled": True, "tiers": {}}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(mi, "default_data_root", lambda: default)
+    monkeypatch.setattr(mi, "default_electron_config", lambda: None)
+
+    root = tmp_path / "instances"
+    assert mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
+                    "--port-base", "49611"]) == 0
+    profile = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert Path(profile["source_data_root"]) == moved.resolve()
+    target = Path(profile["data_root"]) / "state" / "subscriptions.json"
+    assert _read_json(target) == policy_subscriptions
 
 
 def test_init_refuses_unregistered_directory(tmp_path):
@@ -1415,6 +1511,34 @@ def test_shutdown_uses_ready_record_ports_before_manifest_commit(tmp_path, monke
         assert sleeper.poll() is None
     finally:
         _kill_quietly(sleeper)
+
+
+def test_graceful_wait_keeps_waiting_through_transient_unknown(monkeypatch):
+    profile = {
+        "owner_pid": 111, "owner_token": "owner-token",
+        "pid": 222, "pid_token": "backend-token",
+        "shutdown_token": "tok", "instance_id": "iid",
+        "ports": {"MAIN_SERVER_PORT": 12345},
+    }
+    calls = []
+    states = iter([
+        "alive", "alive",       # initial _states before POST
+        "unknown", "dead",      # one transient query failure during wait
+        "dead", "dead",         # both confirmed stopped
+    ])
+
+    def fake_state(pid, token):
+        calls.append((pid, token))
+        return next(states)
+
+    monkeypatch.setattr(mi, "_process_liveness", fake_state)
+    monkeypatch.setattr(
+        mi, "fetch_health",
+        lambda port, timeout=2.0: {"service": "main", "instance_id": "iid"},
+    )
+    monkeypatch.setattr(mi, "_post_json", lambda *args, **kwargs: (202, {"success": True}))
+    assert mi._graceful_backend_shutdown(profile, timeout=2.0) is True
+    assert len(calls) == 6
 
 
 def test_shutdown_does_not_clear_when_final_identity_is_unknown(tmp_path, monkeypatch):

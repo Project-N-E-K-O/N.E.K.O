@@ -116,20 +116,37 @@ DATA_DIR_LOCK_FILENAME = ".visit_server.lock"
 LIVEKIT_ROOM_PREFIX = "neko-visit-"
 
 
+def _livekit_namespace_from_secret(secret: bytes) -> str:
+    return hmac.new(
+        secret, b"neko-local-visit-livekit-room", hashlib.sha256,
+    ).hexdigest()[:24]
+
+
 def _livekit_room_namespace(data_dir: Path) -> str:
-    """A stable per-data-dir namespace for LiveKit room names.
+    """A LiveKit room namespace derived from the persisted server secret.
 
     Two local Visit Servers that share one LiveKit instance (the guide runs
     parallel data dirs against ``--dev``) must not issue credentials for each
-    other's media rooms.  Room names embed this namespace so a visit id that
-    is unregistered in one server can only name that server's room.
+    other's media rooms.  The per-data-dir secret is saved with the server, so
+    two machines using the same filesystem path still get different namespaces.
+    Config-only unit tests without a VisitState fall back to the resolved path.
     """
+    try:
+        text = (Path(data_dir) / SERVER_SECRET_FILENAME).read_text(encoding="ascii").strip()
+        secret = bytes.fromhex(text)
+    except (OSError, ValueError):
+        secret = b""
+    if len(secret) == 32:
+        return _livekit_namespace_from_secret(secret)
     resolved = str(Path(data_dir).resolve())
     return hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:24]
 
 
-def _livekit_room_name(data_dir: Path, visit_id: str) -> str:
-    return f"{LIVEKIT_ROOM_PREFIX}{_livekit_room_namespace(data_dir)}-{visit_id}"
+def _livekit_room_name(
+    data_dir: Path, visit_id: str, *, namespace: str | None = None,
+) -> str:
+    resolved_namespace = namespace if namespace is not None else _livekit_room_namespace(data_dir)
+    return f"{LIVEKIT_ROOM_PREFIX}{resolved_namespace}-{visit_id}"
 
 # Two fixed local accounts; the tokens are bearer tokens for this dev server
 # only.  Their UUIDs are what /api/users/me returns as user.id.
@@ -480,6 +497,8 @@ class ServerConfig:
     livekit_url: str = DEFAULT_LIVEKIT_URL
     livekit_api_key: str = DEFAULT_LIVEKIT_API_KEY
     livekit_api_secret: str = DEFAULT_LIVEKIT_API_SECRET
+    livekit_room_namespace: str = ""
+    """Derived from the persisted server secret by ``VisitState``."""
     audio_bridge: bool = False
     """Whether credentials grant the TTS audio relay (``publish.audio``).
 
@@ -509,7 +528,6 @@ class VisitState:
         self.config = config
         self.clock = config.clock
         self.data_dir = Path(config.data_dir)
-        self.livekit_namespace = _livekit_room_namespace(self.data_dir)
         _ensure_private_dir(self.data_dir)
         self._data_dir_lock: _DataDirLock | None = _acquire_data_dir_lock(self.data_dir)
         try:
@@ -524,6 +542,8 @@ class VisitState:
             )
             self.key = _load_or_create_key(self.key_file)
             self.server_secret = _load_or_create_server_secret(self.data_dir / SERVER_SECRET_FILENAME)
+            self.livekit_namespace = _livekit_namespace_from_secret(self.server_secret)
+            self.config.livekit_room_namespace = self.livekit_namespace
             self._accounts_path = self.data_dir / ACCOUNTS_FILENAME
             self.account_uids = _load_account_uids(self._accounts_path)
             self._seen_visits_path = self.data_dir / SEEN_VISITS_FILENAME
@@ -753,8 +773,9 @@ def _livekit_joined_guests(
     if not targets:
         return GuestProbeResult()
     expected = {visit_id: guest_vid for visit_id, guest_vid in targets}
+    namespace = config.livekit_room_namespace or None
     room_names = {
-        visit_id: _livekit_room_name(config.data_dir, visit_id)
+        visit_id: _livekit_room_name(config.data_dir, visit_id, namespace=namespace)
         for visit_id in expected
     }
     counts = _livekit_room_counts(config, list(room_names.values()))

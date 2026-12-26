@@ -113,12 +113,15 @@ livekit-server --dev --keys "mykey: mysecret"
 本脚本**不会**通过 LiveKit API 删房，所以房主取消邀请/房间到期只影响本服务签发的凭证与邀请码，
 已在 LiveKit 里的客户端不会被踢。
 
-每个 `--data-dir` 有独立的 LiveKit 房间命名空间：房名是
-`neko-visit-<由解析后的 data-dir 绝对路径派生的 24 位十六进制>-<visit_id>`，稳定且对同一 data-dir 的重启一致。
-因此按第 1 节为多个本地 Visit Servers 使用不同 data-dir、却共用同一个 `livekit-server --dev` 时，
-一个服务签发的 LiveKit 凭据只能进入它自己的房间；即使 host 在服务 A 里选择了一个服务 B 已登记的
-`visit_id`，A 签出的房名仍带 A 的命名空间，不会拿到指向 B 媒体房间的凭据。数据目录独占锁仍只约束
-同一个目录，但媒体房间的跨目录隔离由这个命名空间提供，不依赖各服务各自占位或 `visit_id` 全局唯一。
+每个 `--data-dir` 有独立的 LiveKit 房间命名空间：由该目录持久化的 `server_secret` 派生
+（`HMAC-SHA256(server_secret, ...)` 的 24 位十六进制），房名是
+`neko-visit-<server_secret 派生命名空间>-<visit_id>`，稳定且对同一 data-dir 的重启一致。
+即使两台机器用了相同路径、又共用同一个 `livekit-server --dev`，各自的 `server_secret` 不同，
+房名也不会重名。因此按第 1 节为多个本地 Visit Servers 使用不同 data-dir、却共用同一个
+`livekit-server --dev` 时，一个服务签发的 LiveKit 凭据只能进入它自己的房间；即使 host 在服务 A
+里选择了一个服务 B 已登记的 `visit_id`，A 签出的房名仍带 A 的命名空间，不会拿到指向 B 媒体房间的凭据。
+数据目录独占锁仍只约束同一个目录，但媒体房间的跨目录隔离由这个命名空间提供，不依赖各服务各自占位
+或 `visit_id` 全局唯一。
 
 ## 3. 两个 N.E.K.O 实例的环境变量
 
@@ -279,8 +282,8 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
   `exp`=now+600。房间授权对象同时写在 `video` 和 `grants` 两个 claim 里：**LiveKit 服务端读的是 `video`**
   （见 [LiveKit Tokens & grants](https://docs.livekit.io/home/server/generating-tokens/)），`grants` 是同一对象
   的副本，用于对齐本任务描述的字段名；LiveKit 会忽略未知 claim。授权内容：
-  `{room: neko-visit-<data-dir 命名空间>-<visit_id>, roomJoin: true, canPublish: true, canPublishSources: [...], canSubscribe: true, canPublishData: true}`
-  （房名带数据目录命名空间，见第 2 节；客户端直接使用 JWT 里的房名，不需要自己拼）。
+  `{room: neko-visit-<server_secret 命名空间>-<visit_id>, roomJoin: true, canPublish: true, canPublishSources: [...], canSubscribe: true, canPublishData: true}`
+  （房名带由该数据目录 `server_secret` 派生的命名空间，见第 2 节；客户端直接使用 JWT 里的房名，不需要自己拼）。
   其中 `canPublishSources` 在服务端独立于客户端限制媒体来源：默认 `--audio-bridge` 关时 host 为
   `canPublish:false` / `[]`（不能发布任何媒体），guest 只有 `["camera"]`（自己的相机视频）；启用
   `--audio-bridge` 后 host 才允许 `["microphone"]`（只发 TTS 音频）、guest 为 `["microphone","camera"]`。

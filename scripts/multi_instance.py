@@ -172,6 +172,26 @@ def _committed_selected_root(data_root: Path) -> Path | None:
     return candidate
 
 
+def _committed_anchor_root(data_root: Path) -> Path | None:
+    """Read an absolute committed anchor_root without probing its directory."""
+    try:
+        policy = _read_json(data_root / "state" / "storage_policy.json")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(policy, dict):
+        return None
+    raw = str(policy.get("anchor_root") or "").strip()
+    if not raw:
+        return None
+    try:
+        candidate = Path(raw).expanduser()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not candidate.is_absolute():
+        return None
+    return candidate
+
+
 def _selected_root_from_default_policy() -> Path | None:
     candidate = _committed_selected_root(default_data_root())
     if candidate is None:
@@ -873,6 +893,8 @@ def _windows_start_state(pid: int) -> tuple[str, str | None]:
         if not handle:
             # ERROR_INVALID_PARAMETER (87) means the PID does not exist;
             # access denied/transient failures are "cannot verify", not dead.
+            # _process_liveness may still prove a recycled PID with the
+            # psutil system-process-table creation time fallback.
             return ("dead", None) if ctypes.get_last_error() == 87 else ("unknown", None)
         try:
             code = wintypes.DWORD()
@@ -894,6 +916,50 @@ def _windows_start_state(pid: int) -> tuple[str, str | None]:
             k32.CloseHandle(handle)
     except Exception:
         return ("unknown", None)
+
+
+_WINDOWS_FILETIME_EPOCH_DELTA_S = 11644473600.0
+_WINDOWS_FILETIME_TICKS_PER_S = 10_000_000
+_WINDOWS_CREATE_TIME_TOLERANCE_S = 2.0
+
+
+def _windows_filetime_seconds(value: Any) -> float | None:
+    """Convert a recorded Windows FILETIME token into Unix seconds."""
+    text = str(value).strip().lower()
+    if len(text) != 16 or any(ch not in "0123456789abcdef" for ch in text):
+        return None
+    try:
+        ticks = int(text, 16)
+    except ValueError:
+        return None
+    if ticks <= 0:
+        return None
+    return ticks / _WINDOWS_FILETIME_TICKS_PER_S - _WINDOWS_FILETIME_EPOCH_DELTA_S
+
+
+def _windows_fallback_creation_time(pid: int) -> float | None:
+    """Creation time via psutil, which can query the system process table.
+
+    Used only after OpenProcess was denied/otherwise failed.  ``None`` means
+    the fallback itself could not provide a time.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import psutil
+        return float(psutil.Process(pid).create_time())
+    except Exception:
+        return None
+
+
+def _windows_fallback_proves_recycled(pid: int, token: Any) -> bool:
+    recorded = _windows_filetime_seconds(token)
+    if recorded is None:
+        return False
+    actual = _windows_fallback_creation_time(pid)
+    if actual is None:
+        return False
+    return abs(actual - recorded) > _WINDOWS_CREATE_TIME_TOLERANCE_S
 
 
 def _posix_start_state(pid: int) -> tuple[str, str | None]:
@@ -977,6 +1043,12 @@ def _process_liveness(pid: Any, token: Any) -> str:
     if state == "dead":
         return "dead"
     if state == "unknown":
+        # Windows can deny OpenProcess for a system-owned PID.  A psutil
+        # creation-time lookup may still show that the PID was reincarnated
+        # long after the recorded FILETIME; a matching (or unavailable) time
+        # stays unknown and never authorizes a signal.
+        if _windows_fallback_proves_recycled(pid_i, token):
+            return "dead"
         return "unknown"
     if token in (None, ""):
         return "unknown"
@@ -1203,10 +1275,12 @@ def _graceful_backend_shutdown(profile: dict[str, Any], *, timeout: float = GRAC
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         owner_state, backend_state = _states()
-        if "unknown" in (owner_state, backend_state):
-            return False
         if owner_state != "alive" and backend_state != "alive":
-            return True
+            if "unknown" not in (owner_state, backend_state):
+                return True
+            # A transient identity-query failure must not cut the graceful
+            # exit wait short; keep waiting until the deadline and let the
+            # caller re-check the final states before falling back.
         time.sleep(0.25)
     return False
 
@@ -1776,8 +1850,11 @@ def cmd_init(args: argparse.Namespace) -> int:
     else:
         source = default_source_data_root()
         # subscriptions.json belongs to the anchor, not the relocated
-        # selected_root that holds config/ when storage was moved.
-        subscription_source = default_data_root()
+        # selected_root that holds config/ when storage was moved.  The
+        # policy's committed anchor_root wins over the default data root.
+        subscription_source = (
+            _committed_anchor_root(default_data_root()) or default_data_root()
+        )
 
     # Validate everything that can be checked without touching the profile
     # first; a bad role/source/port must not stop a running instance.
