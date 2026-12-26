@@ -1979,8 +1979,12 @@ class RuntimeEventsMixin:
         left, session.report_left = session.report_left, None
         if left is None or left[1] != session.sent or self._more_to_say(session):
             return False
+        # What the user says as it is put to them waits until that is written, and is the answer then (``tell``): taken in
+        # as something said to one at work, it would wait behind the question.
+        asks = left[0].get("status") == "waiting"
         try:
-            await self._on_report(session, left[0])
+            with self._nothing_more_said(session.commission_id) if asks else contextlib.nullcontext():
+                await self._on_report(session, left[0])
         except BaseException:
             session.report_left = left
             raise

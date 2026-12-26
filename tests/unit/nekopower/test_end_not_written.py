@@ -181,6 +181,33 @@ async def test_one_that_asked_the_user_something_is_not_put_down_as_done(world: 
     assert told_in(world.heard(), A) == [A]
 
 
+async def test_what_the_user_says_as_that_is_asked_after_all_is_the_answer(world: World) -> None:
+    """Taken in as something said to one at work, it would wait behind the question until they answer that as well."""
+    agents, ledger, tried, saying, held_up = world.host.task_agents, world.host.ledger, [], [], []
+    moves, waits = ledger.transition, agents._landing_end_written
+
+    async def moving(commission_id: str, status: str, **values: Any) -> Any:
+        if status == "waiting_user":
+            tried.append(status)
+            if len(tried) == 1:
+                raise OSError("the disk is full")
+            saying.append(asyncio.ensure_future(world.host.tell(commission_id, A)))
+            await wait_until(lambda: held_up or saying[0].done(), what="that being said")
+        return await moves(commission_id, status, **values)
+
+    async def waited(of: str) -> None:
+        if of in agents._landing_ends:
+            held_up.append(of)
+        await waits(of)
+
+    world.monkeypatch.setattr(ledger, "transition", moving)
+    world.monkeypatch.setattr(agents, "_landing_end_written", waited)
+    world.script("asks")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "done")
+    assert (len(tried), await saying[0], told_in(world.heard(), A)) == (2, True, [A])
+
+
 async def test_a_run_that_failed_lets_its_place_go(world: World) -> None:
     tried = unwritten(world, "failed", times=AT_ONCE + 1)
     world.script("fails")
