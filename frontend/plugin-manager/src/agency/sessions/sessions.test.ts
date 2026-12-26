@@ -94,7 +94,9 @@ describe('kinds', () => {
     expect(tagClass('six')).toEqual(['nk-ktag--1', 'nk-ktag--hollow'])
   })
   it('has the marks of their makers for the kinds there are, and none of its own for the house or one it does not know', () => {
-    expect(markOf('codebuddy')).toMatch(/codebuddy.*\.svg/)
+    for (const kind of ['dsh', 'codex', 'claude-code', 'opencode', 'kimi-code', 'qwen-code', 'codebuddy', 'qoder', 'zcode', 'antigravity']) {
+      expect(markOf(kind)).toMatch(new RegExp(`/${kind}[^/]*\\.(svg|png)`))
+    }
     expect(['builtin', 'gemini-cli'].map(markOf)).toEqual(['', ''])
     expect(markOf('qoder-cn')).toBe(markOf('qoder'))
   })
