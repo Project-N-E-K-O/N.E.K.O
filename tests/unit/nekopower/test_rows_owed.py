@@ -158,11 +158,12 @@ async def test_one_that_goes_on_as_that_it_failed_is_about_to_be_written_is_not_
 
     world.monkeypatch.setattr(ledger, "get_commission_archive", as_it_is_told)
     disk.full = False
-    await nothing_owed(world)
-    assert said and (await ledger.get(commission_id)).status == "working"
+    await world.at_turn(1)
+    await world.status(commission_id, "working")
     world.let_go()
     await world.status(commission_id, "done")
-    assert told_in(world.heard(), A) == [A]
+    assert said and told_in(world.heard(), A) == [A]
+    assert "failed" not in [event.payload["to"] for event in await ledger.events(commission_id) if event.type == "status"]
 
 
 async def test_what_two_say_at_once_is_not_given_up_by_one_as_the_other_has_it_come_along(world: World) -> None:
@@ -197,6 +198,32 @@ async def test_what_two_say_at_once_is_not_given_up_by_one_as_the_other_has_it_c
     assert await asyncio.wait_for(telling, 10)
     await world.status(commission_id, "done")
     assert told_in(world.heard(), A) == [A]
+
+
+async def test_one_that_went_on_and_waits_with_no_session_open_is_not_put_down_as_failed(world: World) -> None:
+    """Nobody is at it, nor on the way to it: as before that it failed. That is not owed any more once it had a place again."""
+    agents = world.host.task_agents
+    _will_not_start(world)
+    disk = Disk(world, "transition", lambda _of, status: status == "failed", of=agents._reporter)
+    commission_id = await world.dispatch()
+    await wait_until(lambda: agents._rows_owed, what="that it failed being owed")
+    # (The next try is as late as it may be.)
+    writes = agents._write_rows_owed
+
+    async def later(*_args: Any, **_values: Any) -> bool:
+        return False
+
+    world.monkeypatch.setattr(agents, "_write_rows_owed", later)
+    world.script("asks")
+    assert await world.host.tell(commission_id, A)
+    await world.status(commission_id, "waiting_user")
+    await wait_until(lambda: agents._sessions[commission_id].run_ended, what="the asking run ending")
+    await agents._builtin_runtime.close(agents._sessions[commission_id].session_id)
+    await wait_until(lambda: commission_id not in agents._sessions, what="its idle session being closed")
+    disk.full = False
+    assert await writes() and not agents._rows_owed
+    assert (await world.host.ledger.get(commission_id)).status == "waiting_user"
+    assert not await outbox(world.host, "task_result")
 
 
 async def test_whoever_puts_down_that_it_failed_is_told_whether_that_was_written(world: World) -> None:

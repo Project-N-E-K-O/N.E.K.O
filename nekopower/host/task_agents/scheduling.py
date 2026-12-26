@@ -384,6 +384,9 @@ class SchedulingMixin:
             return False
         self._sessions[commission_id] = _Session(commission_id, session_id=session_id, stops_seen=self._starts_forgotten)
         self._held_by[session_id] = commission_id
+        # That it failed before, where the ledger did not take it yet (``_fail``), does not hold any more: it goes on,
+        # and may be at rest, with no session open, by the time that would be written.
+        self._rows_owed.pop((commission_id, "failed"), None)
         # It is no longer idle. (One that is being summed up right now is
         # cut short where the commission is started, ``_start``.)
         self._drop_idle_timer(session_id)

@@ -826,11 +826,10 @@ class Reporter:
             ),
             "delivery_mode": "proactive",
         }
-        if not self._user_sees(commission):
-            return await self._add(commission, KIND_QUESTION, payload, again=again)
-        item_id = await self._add(commission, KIND_QUESTION, payload, held=QUESTION_HELD_WHILE_SEEN_SECONDS, again=again)
-        if not self._user_sees(commission):
-            # The page went as it was being written, which found nothing to let go of yet.
+        held = QUESTION_HELD_WHILE_SEEN_SECONDS if self._user_sees(commission) else 0.0
+        item_id = await self._add(commission, KIND_QUESTION, payload, held=held, again=again)
+        if (held or again) and not self._user_sees(commission):
+            # The page went as it was being written, which found nothing to let go of yet; or that failed, and it is held still.
             await self.nobody_sees([str(commission.session_id)])
         return item_id
 
