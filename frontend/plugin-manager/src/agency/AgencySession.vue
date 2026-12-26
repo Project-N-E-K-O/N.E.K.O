@@ -331,17 +331,14 @@ const shows = computed(() => (panel.value ? panel.value === 'made' && (!viewed.v
 watchEffect(() => { if (fresh.value && place.value !== 'off' && shows.value) looked.set(session, task.value!.madeAt) })
 const toUsage = () => void router.push({ name: 'AgencyUsage' })
 const go = (to: string) => void router.push({ name: 'AgencySession', params: { session: to } })
-/** What a step of it did is shown where it was done. What lies over the conversation makes room for that. */
 const talk = ref<InstanceType<typeof TalkStream> | null>(null)
-function show(where: Place) {
-  overview.leave()
-  void talk.value?.show(where)
-}
-/** What was looked for and found in it: there, once all of it is drawn. */
+/** What a step of it did is shown where it was done. */
+const show = ({ turn, entry }: Place) => { store.wanted = { session, turn, entry } }
+/** Where they asked to be taken in it: there, once all of it is drawn. What lies over the conversation makes room for that. */
 watch([() => store.wanted, talk, () => journal.value?.ready.value], ([place, there, ready]) => {
   if (place?.session !== session || !there || !ready) return
-  store.wanted = null
-  show(place)
+  overview.leave()
+  void there.show(place)
 }, { immediate: true, flush: 'post' })
 /** Something they handed over is under way, and nobody else is going to tell them that it is over. */
 const { open: askable } = useNoticeChoice()

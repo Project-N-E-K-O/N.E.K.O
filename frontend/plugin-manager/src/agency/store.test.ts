@@ -53,6 +53,17 @@ beforeEach(() => {
 })
 afterEach(() => { store.stop(); vi.useRealTimers(); vi.clearAllMocks() })
 
+describe('where the user asked to be taken', () => {
+  it('is let go of with the conversation it is in, and with no other', async () => {
+    await store.start()
+    store.wanted = { session: 'b', turn: 't', entry: 'e' }
+    store.show('b')
+    expect(store.wanted).not.toBeNull()
+    store.show(null)
+    expect(store.wanted).toBeNull()
+  })
+})
+
 describe('one that is wanted at the top', () => {
   it('is there at once, and is not where the host did not take it', async () => {
     await store.start()

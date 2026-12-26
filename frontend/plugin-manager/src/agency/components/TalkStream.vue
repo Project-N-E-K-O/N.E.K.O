@@ -1,6 +1,6 @@
 <template>
   <div class="stream">
-    <div ref="scroller" class="stream__scroll" :class="{ 'is-behind': behind }" tabindex="-1" data-testid="talk" @scroll.passive="onScroll" @wheel.passive="leave" @keydown="leave">
+    <div ref="scroller" class="stream__scroll" :class="{ 'is-behind': behind }" tabindex="-1" data-testid="talk" @scroll.passive="onScroll" @wheel.passive="leave" @keydown="leave" @pointerdown.self="letGo">
       <!-- What the user said themselves, and that nothing can be read, wait for nothing. -->
       <div ref="inner" class="stream__inner" :class="{ 'is-drawn': drawn || unreadable || waiting.length }">
         <div class="stream__col" :style="{ height: `${total}px` }">
@@ -64,6 +64,7 @@ import type { Still } from '../journal/still'
 import type { BriefEntry, SessionRow } from '../journal/types'
 import { useRefusals } from '../refusals'
 import { useAgencyStore } from '../store'
+import type { Wanted } from '../store'
 import { provideChosen } from '../useChosen'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
@@ -185,8 +186,14 @@ function atEnd() {
   return Boolean(el) && endOf(el!) - el!.scrollTop <= END
 }
 const UP = new Set(['ArrowUp', 'PageUp', 'Home'])
+const GOING = new Set([...UP, 'ArrowDown', 'PageDown', 'End', ' '])
+/** They go somewhere themselves: they are not taken to what they asked for before that. */
+function letGo() {
+  if (store.wanted?.session === props.journal.session) store.wanted = null
+}
 /** Let go as the user begins to go up: the scroll glides, and what is drawn next would cut it short before it got anywhere. */
 function leave(event: WheelEvent | KeyboardEvent) {
+  if (!('key' in event) || GOING.has(event.key)) letGo()
   const up = 'key' in event ? UP.has(event.key) || (event.key === ' ' && event.shiftKey) : event.deltaY < 0 && !event.ctrlKey
   // What lies in it and is scrolled down itself (the whole output of a step) goes up first; the conversation stays.
   let el = event.target as Element | null
@@ -220,6 +227,7 @@ function settle() {
 }
 onUpdated(settle)
 async function toLatest() {
+  letGo()
   follow.value = true
   // Far away, the turns on the way are not worth drawing: there at once.
   stick()
@@ -255,6 +263,7 @@ watch([ready, scroller], async ([now, there]) => {
 watch(() => waiting.value.length, (now, before) => {
   if (now <= (before ?? 0)) return
   // What the user just said is followed, wherever the conversation was scrolled to.
+  letGo()
   follow.value = true
   void nextTick(stick)
 })
@@ -279,20 +288,26 @@ watch([() => latest.value?.id ?? '', () => {
 }], ([of, text]) => { if (drawn.value && (text || of !== aloud.value.of)) aloud.value = { of, text } })
 /** For how long a place that was gone to is kept in sight while what is around it is still being drawn. */
 const FINDING_MS = 500
-/** Where the user asked to be taken last, until they are there. */
-let bound: { turn: string; entry: string } | null = null
-/** To something that was done, wherever it is: its turn is drawn, the process it is in opens, and it stands a third of the way down. */
-async function show(place: { turn: string; entry: string }) {
+let glow: Animation | null = null
+/**
+ * To something that was said or done, wherever it is: its turn is drawn, the process it is in opens, and it stands a third of the
+ * way down. `place` is what `store.wanted` holds, until the user is there: after every wait it is asked whether it still is that.
+ * They may have asked for another place, or for the same once more, or have gone somewhere themselves (`letGo`).
+ */
+async function show(place: Wanted) {
   const { turn, entry } = place
-  if (!turns.value.some((each) => each.id === turn)) return
-  bound = place
+  const el = scroller.value
+  // (Nor does one go on, or say that they are there, whose screen gave way to another.)
+  const still = () => store.wanted === place && Boolean(el) && scroller.value === el
+  const done = () => { if (still()) store.wanted = null }
+  glow?.cancel()
+  if (!turns.value.some((each) => each.id === turn)) return done()
   follow.value = false
   await props.journal.ensure(turn)
-  // They asked for another place meanwhile.
-  if (bound !== place) return
+  if (!el || !still()) return
   const index = turns.value.findIndex((each) => each.id === turn)
   const held = turns.value[index]
-  if (!held) return
+  if (!held) return done()
   const within = held.view.value.pieces.find((piece) => piece.kind === 'process' && piece.steps.some((step) => step.id === entry))
   if (within) for (const id of [within.id, `${within.id}:all`]) chosen.set(id, true)
   virtual.value.scrollToIndex(index, { align: 'start' })
@@ -300,29 +315,25 @@ async function show(place: { turn: string; entry: string }) {
   if (held.failed.value && !held.loaded.value) return
   const until = performance.now() + FINDING_MS
   let found: HTMLElement | null = null
-  let going = true
-  const mine = () => { going = false }
-  const el = scroller.value
-  el?.addEventListener('wheel', mine, { passive: true, once: true })
-  while (el && performance.now() < until) {
+  while (performance.now() < until) {
     await new Promise((resolve) => requestAnimationFrame(resolve))
-    // The user took the wheel, or asked for another place meanwhile.
-    if (!going || bound !== place) break
+    if (!still()) return
     const here = el.querySelector<HTMLElement>(`[data-entry~="${CSS.escape(entry)}"]`)
     if (!here) continue
     if (!found) {
-      if (!motionSuppressed()) here.animate([{ backgroundColor: 'var(--nk-primary-soft)' }, { backgroundColor: 'var(--nk-primary-soft)', offset: .6 }, { backgroundColor: 'transparent' }], 1800)
-      here.querySelector<HTMLElement>('.step__line')?.focus({ preventScroll: true })
+      if (!motionSuppressed()) glow = here.animate([{ backgroundColor: 'var(--nk-primary-soft)' }, { backgroundColor: 'var(--nk-primary-soft)', offset: .6 }, { backgroundColor: 'transparent' }], 1800)
+      // Not from under their hands, where they are writing something by now.
+      if (!document.activeElement?.matches('input, textarea')) here.querySelector<HTMLElement>('.step__line')?.focus({ preventScroll: true })
     }
     found = here
     el.scrollTop += here.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientHeight / 3
   }
-  el?.removeEventListener('wheel', mine)
-  if (bound === place) bound = null
+  done()
 }
 async function again(turn: string) {
   await props.journal.ensure(turn)
-  if (bound?.turn === turn) void show(bound)
+  const place = store.wanted
+  if (place?.session === props.journal.session && place.turn === turn) void show(place)
 }
 defineExpose({ toLatest, show })
 </script>

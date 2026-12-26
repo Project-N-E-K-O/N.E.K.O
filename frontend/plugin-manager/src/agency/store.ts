@@ -74,6 +74,8 @@ const refused = (failure: unknown) => {
 const standsAs = (failure: unknown) => (failure as { response?: { data?: { detail?: { status?: string } } } } | undefined)?.response?.data?.detail?.status
 /** Something to do of which it is not known whether the host has it. */
 const isOpen = (each: Sent) => each.state !== 'failed' || (each.how === 'start' && !refused(each.failure))
+/** A place in a conversation: something that was said or done, and the turn it is in. */
+export interface Wanted { session: string; turn: string; entry: string }
 /** A question asked beside the work: it and its answer are not kept. */
 export interface Aside { id: number; session: string; question: string; answer: string; state: 'asking' | 'answered' | 'failed'; failure?: unknown }
 
@@ -116,8 +118,11 @@ export const useAgencyStore = defineStore('agency', () => {
   const sessions = computed(() => [...rows.values()].filter((row) => !row.archived))
   /** With those that were put away for being out of use, and that the user wants at the top all the same. */
   const listed = computed(() => [...rows.values()].filter((row) => !row.archived || row.pinned_at))
-  /** Where in a conversation the user wants to be taken: until that one is shown, and is there. */
-  const wanted = shallowRef<{ session: string; turn: string; entry: string } | null>(null)
+  /**
+   * Where the user asked to be taken last, until they are there or went somewhere themselves. The only word on that: whatever takes
+   * them there asks after every wait whether it still is what it set out for.
+   */
+  const wanted = shallowRef<Wanted | null>(null)
   /** Those put away: not kept up to date, read when they are looked at. */
   const archived = ref<SessionRow[]>([])
   const shelfFailure = shallowRef<unknown>(null)
@@ -377,6 +382,8 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   /** Show one session (null: none), and listen to what happens in it. */
   function show(session: string | null) {
+    // What they asked for in the one they leave is not gone to when they are back some time.
+    if (wanted.value?.session !== session) wanted.value = null
     if ((journal.value?.session ?? null) === session) return
     journal.value?.close()
     aside.value = null

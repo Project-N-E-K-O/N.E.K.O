@@ -101,6 +101,117 @@ test('the place that was asked for last is the one that is gone to, and one that
   })).toBe(3)
 })
 
+test.describe('what they do before they are there counts, and not where they asked to be taken before that', () => {
+  const said = (page: Page, words: string) => page.locator('[data-entry]', { hasText: words }).first()
+  const entryOf = (session: string, type: string, commission?: string) =>
+    mock.state.journals.get(session)!.find((each) => each.type === type && (!commission || each.commission === commission))!
+  /** These places are what is found, whatever is looked for. */
+  async function finds(page: Page, ...entries: ReturnType<typeof entryOf>[]) {
+    const found = entries.map((entry, at) => {
+      const session = [...mock.state.journals].find(([, list]) => list.includes(entry))![0]
+      const { name, preset, avatar, runtime, project, archived } = rowOf(session)
+      return { session, total: 1, theirs: null, who: { id: session, name, preset, avatar, runtime, project, archived, outside: false },
+        places: [{ commission: entry.commission, entry: entry.id, turn: entry.turn, cursor: entry.cursor, at: 9 - at, what: 'brief', from: 'user', pieces: [{ text: `place ${at}`, found: true }] }] }
+    })
+    // (Of one session there is one: the places of it are together.)
+    const together = found.filter((each, at) => found.findIndex((other) => other.session === each.session) === at)
+      .map((each) => ({ ...each, places: found.filter((other) => other.session === each.session).flatMap((other) => other.places) }))
+    await page.route('**/journal/search*', (route) => route.fulfill({ json: { success: true, found: together, next: null, whole: true } }))
+    await find(page, 'anything')
+    await expect(page.locator('.found__place')).toHaveCount(entries.length)
+  }
+  const place = (page: Page, at: number) => page.locator('.found__place', { hasText: `place ${at}` })
+  /** What is asked for from here on waits until it is let go. */
+  async function hold(page: Page, what: RegExp) {
+    let go = () => {}
+    const gone = new Promise<void>((done) => { go = done })
+    await page.route(what, async (route) => { await gone; await route.continue() })
+    return async () => { go(); await page.waitForTimeout(800) }
+  }
+  const OLDER = /\/journal\?.*before=/
+
+  test('they went back to the end, scrolled away, or said something', async ({ page }) => {
+    await open(page)
+    const [first, ...others] = [120, 60, 40, 20].map((at) => entryOf('s-xiaodi', 'brief', `c-l${at}`))
+    await finds(page, first!, ...others)
+    const last = said(page, '第 200 件办好了')
+    await place(page, 0).click()
+    await expect(said(page, '第 121 件事')).toBeInViewport()
+    let release = await hold(page, OLDER)
+    await place(page, 1).click()
+    await page.getByTestId('to-latest').click()
+    await release()
+    await expect(last).toBeInViewport()
+    await place(page, 0).click()
+    await expect(said(page, '第 121 件事')).toBeInViewport()
+    release = await hold(page, OLDER)
+    await place(page, 2).click()
+    await page.getByTestId('talk').hover()
+    const top = () => page.getByTestId('talk').evaluate((el) => el.scrollTop)
+    const before = await top()
+    await page.mouse.wheel(0, 60)
+    await expect.poll(top).toBeGreaterThan(before + 30)
+    await release()
+    await expect(said(page, '第 121 件事')).toBeInViewport()
+    release = await hold(page, OLDER)
+    await place(page, 3).click()
+    await page.locator('.session__dock textarea').fill('先别管那个')
+    await page.locator('.session__dock textarea').press('Enter')
+    await release()
+    await expect(page.locator('.stream', { hasText: '先别管那个' }).getByText('先别管那个').last()).toBeInViewport()
+  })
+
+  test('they left, and are back some time', async ({ page }) => {
+    await open(page, 's-zhencha')
+    await finds(page, entryOf('s-xiaodi', 'brief', 'c-l60'))
+    const release = await hold(page, /s-xiaodi\/journal/)
+    await place(page, 0).click()
+    await expect(page).toHaveURL(/s-xiaodi$/)
+    await page.locator('.rail__star').click()
+    await expect(page.getByTestId('agency-home')).toBeVisible()
+    await release()
+    await page.goBack()
+    await expect(said(page, '第 200 件办好了')).toBeInViewport()
+    await page.waitForTimeout(800)
+    await expect(said(page, '第 200 件办好了')).toBeInViewport()
+  })
+
+  test('they asked for another place while one conversation gave way to the other, and that one alone is lit', async ({ page }) => {
+    await open(page)
+    await finds(page, entryOf('s-xiaodi', 'brief', 'c-l60'), entryOf('s-xiaodi', 'brief', 'c-l61'), entryOf('s-zhencha', 'brief'))
+    await page.evaluate(async () => {
+      const at = (words: string) => [...document.querySelectorAll<HTMLElement>('.found__place')].find((each) => each.textContent!.includes(words))!
+      at('place 2').click()
+      await new Promise((done) => setTimeout(done, 30))
+      at('place 0').click()
+    })
+    await expect(page).toHaveURL(/s-xiaodi$/)
+    await expect(said(page, '第 61 件事')).toBeInViewport()
+    const lit = () => page.evaluate(() => document.getAnimations()
+      .filter((each) => (each.effect as KeyframeEffect).getTiming().duration === 1800)
+      .map((each) => ((each.effect as KeyframeEffect).target as HTMLElement).textContent!.match(/第 \d+ 件事/)?.[0]))
+    await expect.poll(lit).toEqual(['第 61 件事'])
+    await place(page, 1).click()
+    await expect.poll(lit).toEqual(['第 62 件事'])
+    await place(page, 1).click()
+    await page.waitForTimeout(100)
+    expect(await lit()).toEqual(['第 62 件事'])
+  })
+
+  test('they went on typing', async ({ page }) => {
+    await open(page)
+    const step = entryOf('s-xiaodi', 'tool', 'c-l60')
+    await finds(page, step)
+    const release = await hold(page, OLDER)
+    await place(page, 0).click()
+    const field = page.locator('.rail__field input')
+    await field.click()
+    await release()
+    await expect(page.locator(`[data-entry~="${step.id}"]`)).toBeInViewport()
+    await expect(field).toBeFocused()
+  })
+})
+
 test('one that is pinned goes to the top and stays there, and back', async ({ page }) => {
   await open(page)
   const line = page.locator('[data-session="s-sanhuo"]')
