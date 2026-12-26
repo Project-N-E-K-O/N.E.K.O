@@ -21,6 +21,7 @@ WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
 NODECODE = 'https://api.nodecode.ai/v1'
 HOPSCOTCH = 'https://api.hopscotchlabs.ai/v1'
 STANDARDCOMPUTE = 'https://api.stdcmpt.com/v1'
+GLM_CODING_PLAN = 'https://open.bigmodel.cn/api/coding/paas/v4'
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
 # Provider behaviour follows the provider the slot chose (its request dialect),
 # not the address; any other endpoint here stands for a custom slot.
@@ -28,6 +29,7 @@ _DIALECTS = {
     OPPER: 'opper', ORCAROUTER: 'orcarouter', OPENROUTER: 'openrouter', REQUESTY: 'requesty',
     ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', NODECODE: 'nodecode',
     HOPSCOTCH: 'hopscotch', STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
+    GLM_CODING_PLAN: 'glm_coding_plan',
 }
 
 
@@ -596,8 +598,8 @@ def test_nodecode_focus_turn_keeps_low_effort_when_tools_are_sent():
 
 @pytest.mark.unit
 def test_hopscotch_glm_sends_top_level_effort_both_ways():
-    """Hopscotch answers 400 to GLM's registered thinking:{type:disabled}, so z-ai/glm-5.3 gets
-    reasoning_effort=low regularly (the floor there) and high on Focus (measured 2026-12-26)."""
+    """z-ai/glm-5.3 gets reasoning_effort=low regularly (the floor there) and high on Focus
+    (measured 2026-12-26), though the registry has one low body for both modes."""
     from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
 
     profile = DEFAULT_ASSIST_API_PROFILES['hopscotch']
@@ -631,9 +633,31 @@ def test_hopscotch_glm_flash_keeps_the_registered_low_effort():
 
 @pytest.mark.unit
 def test_hopscotch_rules_stay_on_the_hopscotch_dialect():
-    """A custom slot or the native GLM provider keeps the registered thinking body."""
+    """A custom slot or the native GLM provider keeps the registered body on Focus turns too."""
     assert P.resolve_router_model('z-ai/glm-5.3', '') == 'z-ai/glm-5.3'
-    assert P.get_extra_body('glm-5.3', 'glm') == P.EXTRA_BODY_CLAUDE
+    for dialect in ('', 'glm', 'glm_coding_plan'):
+        assert P.get_extra_body('glm-5.3', dialect) == {'reasoning_effort': 'low'}
+        assert focus_extra_body('glm-5.3', dialect) == {'reasoning_effort': 'low'}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('model', ['glm-5.3', 'glm-5.4'])
+def test_glm_coding_plan_models_never_send_a_thinking_block(model):
+    """GLM-5.3 / 5.4 always think and reject thinking:{type:disabled}; low is the floor.
+
+    They are the GLM Coding Plan's memory / agent / summary defaults, so a disabled block
+    would fail every one of those calls."""
+    tools = [{'type': 'function', 'function': {
+        'name': 'look', 'parameters': {'type': 'object', 'properties': {}},
+    }}]
+    focus = focus_extra_body(model, _dialect(GLM_CODING_PLAN))
+    bodies, _ = _wire_bodies(model, GLM_CODING_PLAN, (
+        {}, {'extra_body': focus}, {'tools': tools},
+    ))
+    for body in bodies:
+        assert body['reasoning_effort'] == 'low'
+        assert 'thinking' not in body
+        assert 'enable_thinking' not in body
 
 
 @pytest.mark.unit
