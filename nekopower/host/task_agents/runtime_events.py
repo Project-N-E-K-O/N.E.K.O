@@ -1138,13 +1138,15 @@ class RuntimeEventsMixin:
             # (As the host shuts down, ``_settle_at_close`` writes it.)
             self._spawn(self._write_settled())
 
-    def _told_of_itself(self, session: _Session, event: dict[str, Any]) -> tuple[str, str, Callable[[], Awaitable[Any]]]:
-        """Return what puts down how a runtime says that a session stands (``context``, ``work``), and of what that is said."""
+    def _told_of_itself(
+        self, session: _Session, event: dict[str, Any]
+    ) -> tuple[str, str, Callable[[], Awaitable[Any]], dict[str, Any]]:
+        """Return how a runtime says that a session stands (``context``, ``work``), as ``_put_down_at_last`` takes it."""
         kind = str(event.get("type"))
         told = {key: value for key, value in self._compact(event).items() if key != "seq" and value is not None}
         # How full its context is is of the session, whichever commission it is at: among the rows of its own.
         of = session.commission_id if kind == "work" else f"{SESSION_ROWS_PREFIX}{session.session_id}"
-        return of, kind, lambda: self._ledger.append_event(of, kind, told)
+        return of, kind, lambda: self._ledger.append_event(of, kind, told), told
 
     async def _note_handed(self, session: _Session, numbers: Any) -> None:
         """Put on record which of the user's sentences a session has, or may have: none of them is to be had back from here on, whatever becomes of its turn."""
@@ -1370,7 +1372,8 @@ class RuntimeEventsMixin:
                 async def told_later() -> None:
                     stands = await self._ledger.get(commission_id)
                     if stands is not None and stands.status == "waiting_user" and (stands.question() or {}).get("id") == question["id"]:
-                        await self._reporter.question(stands, question)
+                        # (Cut off, or failed at the last, it may be on record.)
+                        await self._reporter.question(stands, question, again=True)
 
                 # (Asked once more, it would not be told: it waits by then.)
                 await self._put_down_at_last(
@@ -2561,21 +2564,26 @@ class RuntimeEventsMixin:
         if not owe:
             return await self._fail_once(commission_id, reason, done, **how)
 
-        async def failed() -> None:
+        async def failed(goes_on: Callable[[], bool]) -> None:
             try:
-                await self._fail_once(commission_id, reason, done, **how)
+                await self._fail_once(commission_id, reason, done, **{**how, "unless": goes_on})
             except _UNWRITABLE:
                 # Not with those words, nor with what it reported before that is on no record.
                 self._reported.pop(commission_id, None)
-                await self._fail_once(commission_id, _NOT_ON_RECORD_REASON, done, said="run")
+                await self._fail_once(commission_id, _NOT_ON_RECORD_REASON, done, said="run", unless=goes_on)
 
         return await self._put_down_at_last(
             commission_id, "failed", lambda: self._fail_once(commission_id, reason, done, **how),
             later=self._unless_it_goes_on(commission_id, failed),
         )
 
-    def _unless_it_goes_on(self, commission_id: str, write: Callable[[], Awaitable[Any]]) -> Callable[[], Awaitable[None]]:
+    def _unless_it_goes_on(
+        self, commission_id: str, write: Callable[[Callable[[], bool]], Awaitable[Any]]
+    ) -> Callable[[], Awaitable[None]]:
         """Return what writes later that a commission failed (``_put_down_at_last``), unless it goes on by then.
+
+        ``write`` is given what tells whether it does, for as long as it
+        awaits anything before the ledger is asked (``_end``'s ``unless``).
 
         Said something to meanwhile, it is taken up again, and is not put
         down as failed under that. One that is on record as waiting for its
@@ -2595,9 +2603,9 @@ class RuntimeEventsMixin:
             stands = None if goes_on() else await self._ledger.get(commission_id)
             if stands is None or stands.status in ENDED_STATUSES or goes_on():
                 return
-            await write()
+            await write(goes_on)
             said = next((word for word in self._untold.of(commission_id) if word.by_the_user and word not in before), None)
-            if said is not None and not self._closed:
+            if said is not None and not self._closed and not goes_on():
                 self._spawn(self._pass_on(said, None, True))
 
         return later

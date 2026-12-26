@@ -2553,6 +2553,33 @@ async def test_a_commission_whose_end_cannot_be_put_on_record_once_it_landed_is_
     await wait_until(lambda: two.commission_id not in host.task_agents._tree_of, what="its worktree being forgotten")
 
 
+async def test_what_is_said_as_a_landing_is_put_down_as_failed_takes_it_up_again(hosts, tmp_path, monkeypatch):
+    """That it is done could not be written, and its worktree is gone. Begun there before that it failed is written, a run would be cut off with what was said."""
+    host, trees, workdir, _one, two, members = await _two_members(hosts, tmp_path, second=[
+        _write("links.txt", "repaired"), _report("links repaired"), _write("more.txt", "as well"), _report("that as well"),
+    ])
+    _end_fails_once(host, two.commission_id)
+    reads, said = host.ledger.get_commission_archive, []
+
+    async def as_it_is_told(of: str) -> Any:
+        if of == two.commission_id and trees.merged and not said:
+            said.append(asyncio.ensure_future(host.tell(two.commission_id, "and that as well")))
+            for _turn in range(200):
+                # (As far as that gets by itself before this is written.)
+                await asyncio.sleep(0)
+            await wait_until(lambda: not said[0].done() or len(members["broken links"].requests) >= 3, what="it waiting, or being acted on")
+        return await reads(of)
+
+    monkeypatch.setattr(host.ledger, "get_commission_archive", as_it_is_told)
+    host.release.set()
+    await wait_until(lambda: said and said[0].done(), what="that being taken")
+    assert said[0].result()
+    await wait_status(host, two.commission_id, "done")
+    assert [event["to"] for event in await _events(host, two.commission_id, "status")][-3:] == ["failed", "working", "done"]
+    assert "and that as well" in _said_to(members["broken links"])
+    assert (workdir / "links.txt").exists() and (workdir / "more.txt").exists()
+
+
 @pytest.mark.parametrize("reports", [True, False], ids=["reported", "just-ended"])
 async def test_what_a_run_came_to_is_on_record_before_that_its_commission_is_done_with_it(hosts, tmp_path, monkeypatch, reports):
     """Whoever lands its changes writes nothing of its journal: a page has what was handed over with the report before the end."""

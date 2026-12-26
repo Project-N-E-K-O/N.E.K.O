@@ -257,37 +257,43 @@ class MessagingMixin:
         await self._write_rows_owed()
 
     async def _put_down_at_last(
-        self, of: str, what: Any, write: Callable[[], Awaitable[Any]], *, later: Callable[[], Awaitable[Any]] | None = None
+        self, of: str, what: Any, write: Callable[[], Awaitable[Any]], says: dict[str, Any] | None = None, *,
+        later: Callable[[], Awaitable[Any]] | None = None,
     ) -> bool:
         """Write something that is told once and nobody comes back to; owed where the ledger does not take it this moment.
 
         Whoever calls goes on as if it were written. ``of`` and ``what`` say
         what it is: of the same, the last one holds. ``later`` writes it
         where it is owed by then, and sees for itself whether it holds still
-        (``write`` again, where that needs no look). Returns whether it is
-        written.
+        (``write`` again, where that needs no look). ``says``: what a reader
+        of the ledger is to go by meanwhile. Returns whether it is written.
         """
         self._rows_owed.pop((of, what), None)
         try:
             await write()
         except asyncio.CancelledError:
             # The ledger's thread may have written it all the same: written twice, it is as written once.
-            self._owe_row(of, what, later or write)
+            self._owe_row(of, what, later or write, says)
             raise
         except Exception:  # noqa: BLE001 - owed from here on
             logger.warning("putting down %s of %s failed; it is written later", what, of, exc_info=True)
-            self._owe_row(of, what, later or write)
+            self._owe_row(of, what, later or write, says)
             return False
         return True
 
-    def _owe_row(self, of: str, what: Any, write: Callable[[], Awaitable[Any]]) -> None:
+    def _owe_row(self, of: str, what: Any, write: Callable[[], Awaitable[Any]], says: dict[str, Any] | None = None) -> None:
         """Have something written once the ledger can be; as the host shuts down, for that to write (``_settle_at_close``)."""
-        self._rows_owed[of, what] = _OwedRow(write)
+        self._rows_owed[of, what] = _OwedRow(write, says)
         if not self._closed and (self._returning is None or self._returning.done()):
             self._returning = self._spawn(self._return_later())
 
-    async def _write_rows_owed(self, of: str | None = None) -> bool:
-        """Write what is owed (of one commission); returns whether nothing of it is left to write.
+    async def _write_rows_owed(self, handed_to: str | None = None) -> bool:
+        """Write what is owed; returns whether nothing of it is left to write.
+
+        By the task that tries again, and by nobody else meanwhile. But for
+        what the task agent of one commission was handed (``handed_to``,
+        ``_note_handed``): whoever has to know writes that, which is only
+        ever marked, however often.
 
         One that the ledger does not take though it takes others is not
         owed for good: given up after a while (``_OWED_TRIES``), or at once
@@ -295,7 +301,7 @@ class MessagingMixin:
         """
         left = False
         for key, owed in list(self._rows_owed.items()):
-            if of is not None and key[0] != of or self._rows_owed.get(key) is not owed:
+            if self._rows_owed.get(key) is not owed or handed_to is not None and (key[0] != handed_to or key[1][:1] != ("handed",)):
                 continue
             try:
                 await owed.write()
@@ -2229,12 +2235,13 @@ class MessagingMixin:
                     # that ended its turn to wait for the answer is not
                     # left waiting for it. One that was stopped is not
                     # woken by this.
-                    def failed() -> Awaitable[Any]:
+                    def failed(goes_on: Callable[[], bool] | None = None) -> Awaitable[Any]:
                         return self._end(
                             filed[0].id,
                             "failed",
                             reason=_ASK_NOT_HANDED_OVER_REASON,
                             text=_ASK_NOT_HANDED_OVER_REASON,
+                            unless=goes_on,
                         )
 
                     await self._put_down_at_last(
@@ -2624,7 +2631,7 @@ class MessagingMixin:
             if queued:
                 self._queue.remove(commission.id)
 
-            async def not_handed_over() -> None:
+            async def not_handed_over(_goes_on: Any = None) -> None:
                 moved = await self._ledger.transition(commission.id, "failed", reason=_NOT_HANDED_OVER, only_from=("queued",))
                 if queued and moved.applied:
                     self._discard_unplaced(commission.id)

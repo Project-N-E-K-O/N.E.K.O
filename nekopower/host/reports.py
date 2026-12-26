@@ -535,8 +535,8 @@ class Reporter:
         # Whether a page on the screen shows a session just now (``journal.stream.Hub.seen``); None: none can.
         self.seen: Callable[[str], bool] | None = None
 
-    async def _add(self, commission: Commission | None, kind: str, payload: dict[str, Any], *, held: float = 0.0) -> int:
-        item_id = await self._ledger.outbox_add(commission.id if commission else None, kind, payload, held=held)
+    async def _add(self, commission: Commission | None, kind: str, payload: dict[str, Any], **how: Any) -> int:
+        item_id = await self._ledger.outbox_add(commission.id if commission else None, kind, payload, **how)
         if self._sender is not None:
             self._sender.kick()
         return item_id
@@ -786,8 +786,11 @@ class Reporter:
             self._sender.kick()
         return moved
 
-    async def question(self, commission: Commission, question: dict[str, Any]) -> int | None:
+    async def question(self, commission: Commission, question: dict[str, Any], *, again: bool = False) -> int | None:
         """Report that a commission waits for the user to answer or approve.
+
+        ``again``: this was tried before, and is stored once all the same
+        (``Ledger.outbox_add``).
 
         ``text`` is the question as one sentence for her to pass on, in the
         commission's language; ``question`` keeps its parts, and ``card``
@@ -824,8 +827,8 @@ class Reporter:
             "delivery_mode": "proactive",
         }
         if not self._user_sees(commission):
-            return await self._add(commission, KIND_QUESTION, payload)
-        item_id = await self._add(commission, KIND_QUESTION, payload, held=QUESTION_HELD_WHILE_SEEN_SECONDS)
+            return await self._add(commission, KIND_QUESTION, payload, again=again)
+        item_id = await self._add(commission, KIND_QUESTION, payload, held=QUESTION_HELD_WHILE_SEEN_SECONDS, again=again)
         if not self._user_sees(commission):
             # The page went as it was being written, which found nothing to let go of yet.
             await self.nobody_sees([str(commission.session_id)])

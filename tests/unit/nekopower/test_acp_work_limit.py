@@ -189,6 +189,40 @@ async def test_what_a_runtime_tells_of_itself_is_put_down_once_the_ledger_takes_
     await let_go(host)
 
 
+async def test_a_commission_goes_on_from_what_it_took_though_that_is_not_on_record_yet(hosts, tmp_path, monkeypatch) -> None:
+    """Given an older count, it would be given more than the user allows; and with none at all it would not go on."""
+    from config import nekopower_settings
+
+    monkeypatch.setattr(nekopower_settings, "OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr(nekopower_settings, "OUTBOX_RETRY_MAX_SECONDS", 0.02)
+    host, commission_id, session_id, release = await _at_work(hosts, tmp_path)
+    manager, append, locked = host.task_agents, host.ledger.append_event, []
+
+    async def writing(of: str, row: str, payload: Any = None) -> int:
+        if row == "work" and locked:
+            raise RuntimeError("database is locked")
+        return await append(of, row, payload)
+
+    async def takes_anything() -> bool:
+        return not locked
+
+    monkeypatch.setattr(host.ledger, "append_event", writing)
+    monkeypatch.setattr(host.ledger, "takes_writes", takes_anything)
+    first, then = {"seconds": 60.0, "messages": 3}, {"seconds": 90.0, "messages": 9}
+    manager._on_runtime_event({"type": "work", "session_id": session_id, "seq": 7, **first})
+    assert await manager._cb_budget(session_id, {"work": {"standing": True}}) == {"allow": True, "took": first}
+    locked.append(True)
+    manager._on_runtime_event({"type": "work", "session_id": session_id, "seq": 8, **then})
+    assert await manager._cb_budget(session_id, {"work": {"standing": True}}) == {"allow": True, "took": then}
+    assert await host.ledger.last_event_of(commission_id, "work") == first
+    locked.clear()
+    await wait_until(lambda: not manager._rows_owed, what="that being put down")
+    assert await manager._cb_budget(session_id, {"work": {"standing": True}}) == {"allow": True, "took": then}
+    release.set()
+    await wait_status(host, commission_id, "done")
+    await let_go(host)
+
+
 async def test_how_full_the_context_is_cuts_nothing_the_agent_says_and_begins_no_turn(hosts, tmp_path) -> None:
     host, commission_id, session_id, release = await _at_work(hosts, tmp_path)
     manager = host.task_agents

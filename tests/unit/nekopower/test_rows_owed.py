@@ -139,6 +139,32 @@ async def test_one_that_goes_on_meanwhile_is_not_put_down_as_failed(world: World
     assert told_in(world.heard(), A) == [A]
 
 
+async def test_one_that_goes_on_as_that_it_failed_is_about_to_be_written_is_not_put_down_as_failed(world: World) -> None:
+    """Said once it was looked at whether it goes on, and before the ledger has it: what it goes by is looked at again right before that."""
+    agents, ledger = world.host.task_agents, world.host.ledger
+    _will_not_start(world)
+    disk = Disk(world, "transition", lambda _of, status: status == "failed", of=agents._reporter)
+    commission_id = await world.dispatch()
+    await wait_until(lambda: agents._rows_owed, what="that it failed being owed")
+    world.script(held())
+    reads, said = ledger.get_commission_archive, []
+
+    async def as_it_is_told(of: str) -> Any:
+        if of == commission_id and not said:
+            said.append(True)
+            assert await world.host.tell(commission_id, A)
+            await world.at_turn(1)
+        return await reads(of)
+
+    world.monkeypatch.setattr(ledger, "get_commission_archive", as_it_is_told)
+    disk.full = False
+    await nothing_owed(world)
+    assert said and (await ledger.get(commission_id)).status == "working"
+    world.let_go()
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A) == [A]
+
+
 async def test_a_session_is_free_again_though_that_its_work_was_not_handed_over_could_not_be_written(world: World) -> None:
     host = world.host
     session_id = (await host.open_session("Lan", "Moving"))["session_id"]
@@ -213,6 +239,44 @@ async def test_the_user_is_told_what_is_asked_though_that_could_not_be_written_a
     disk.full = False
     await nothing_owed(world)
     assert len(await outbox(world.host, "question")) == 1
+
+
+async def test_a_question_that_is_on_record_after_all_is_not_told_twice(world: World) -> None:
+    """Whoever wrote it was cut off, or told that it failed, once it was written."""
+    ledger, tries = world.host.ledger, []
+    writes = ledger.outbox_add
+
+    async def written_all_the_same(*args: Any, **values: Any) -> int:
+        item = await writes(*args, **values)
+        tries.append(item)
+        if len(tries) == 1:
+            raise OSError("the disk went away")
+        return item
+
+    world.monkeypatch.setattr(ledger, "outbox_add", written_all_the_same)
+    world.script("asks")
+    await world.status(await world.dispatch(), "waiting_user")
+    await wait_until(lambda: len(tries) > 1, what="it being tried again")
+    await nothing_owed(world)
+    assert len(await outbox(world.host, "question")) == 1 and tries[0] == tries[1]
+
+
+async def test_what_the_user_takes_back_waits_for_nothing_else_that_is_owed_and_writes_none_of_it(world: World) -> None:
+    """That its task agent was not handed it is all that it goes by; the rest is written by one alone, and not by two at once."""
+    session = await busy(world, A)
+    commission_id, agents, tries = session.commission_id, world.host.task_agents, []
+
+    async def never() -> None:
+        tries.append(asyncio.current_task())
+        raise OSError("the disk is full")
+
+    agents._owe_row(commission_id, "question told", never)
+    await wait_until(lambda: tries, what="it being tried")
+    (seq,) = await world.host.ledger.unheard(commission_id)
+    assert await world.host.take_back(commission_id, seq)
+    assert set(tries) == {agents._returning}
+    agents._rows_owed.clear()
+    world.let_go()
 
 
 async def test_what_is_answered_by_then_is_not_told_as_a_question(world: World) -> None:

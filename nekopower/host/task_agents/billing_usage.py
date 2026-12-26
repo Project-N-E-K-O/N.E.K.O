@@ -1973,11 +1973,12 @@ class BillingUsageMixin:
         """Return what a runtime that measures the work of a commission goes on from: ``took`` and ``limits``, each where there is any.
 
         ``took`` is the commission's latest ``work`` row: what its runtime
-        said last that it took in all, in whichever session. A ledger that
-        cannot be read raises: nothing is sent then (``AcpRuntime._standing``).
+        said last that it took in all, in whichever session, be it on record
+        or owed yet. A ledger that cannot be read raises: nothing is sent
+        then (``AcpRuntime._standing``).
         """
-        await self._write_rows_owed(commission_id)
-        took = await self._ledger.last_event_of(commission_id, "work")
+        owed = self._rows_owed.get((commission_id, "work"))
+        took = await self._ledger.last_event_of(commission_id, "work") if owed is None else owed.says
         limits = await self._work_limits()
         return {**({"took": took} if took else {}), **({"limits": limits} if limits else {})}
 

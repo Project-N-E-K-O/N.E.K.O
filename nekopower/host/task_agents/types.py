@@ -378,6 +378,8 @@ class _OwedRow:
 
     # Writes it; asked later on, it sees for itself whether it holds by then.
     write: Callable[[], Awaitable[Any]]
+    # What it says, for whoever would read it from the ledger (``_work_so_far``).
+    says: dict[str, Any] | None = None
     # How often it was not taken by a ledger that takes other things.
     tries: int = 0
 

@@ -1755,8 +1755,10 @@ class TreeWork:
             done = self._dones.pop(commission_id, None)
             tree_id = self._tree_of.get(commission_id)
             try:
-                row = await self._ledger.get_tree(tree_id) if tree_id else None
-                commission = await self._ledger.get(commission_id)
+                # (As for its end, which could not be written: nothing is awaited in between.)
+                with self._nothing_more_said(commission_id):
+                    row = await self._ledger.get_tree(tree_id) if tree_id else None
+                    commission = await self._ledger.get(commission_id)
                 if row is not None and commission is not None and done is not None:
                     await self._not_landed(row, commission, done, REASON_FAILED, detail="the host could not land it")
                     return
@@ -1771,8 +1773,10 @@ class TreeWork:
                     # More was said to it meanwhile, and it is at work on that: landed once that run is over.
                     return
             # Its changes are landed (or left for the user), and how it ended could not be put on
-            # record: not left at work for nobody. Nothing is merged a second time.
-            await self._fail(commission_id, "what came of it could not be put on record", said="run")
+            # record: not left at work for nobody. Nothing is merged a second time. What the user says
+            # meanwhile waits, and takes it up again after: its worktree is gone, or is theirs to see to.
+            with self._nothing_more_said(commission_id):
+                await self._fail(commission_id, "what came of it could not be put on record", said="run")
             await self._wrap_up_in_tree(commission_id)
 
     async def _landing_end_written(self, commission_id: str) -> None:

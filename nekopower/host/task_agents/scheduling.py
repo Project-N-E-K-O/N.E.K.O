@@ -1951,7 +1951,7 @@ class SchedulingMixin:
                 # The task agent that asked for it is told by the tool it called, and decides there.
                 self._starts_awaited[commission_id] = str(exc)
 
-                def failed() -> Awaitable[Any]:
+                def failed(_goes_on: Any = None) -> Awaitable[Any]:
                     return self._ledger.transition(commission_id, "failed", reason=reason)
 
                 await self._put_down_at_last(
