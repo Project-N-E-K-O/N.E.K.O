@@ -481,11 +481,12 @@ export const useAgencyStore = defineStore('agency', () => {
       // (Of the others nobody will ever say.)
       for (const each of firstOf(whole)) if (each.how !== 'start') forget(each.id)
       if (how === 'start' && whole.to) {
-        // The rest is for what began with the words before it, unless that is over by now: the list says so.
+        // The rest is for what began with the words before it, unless that is over by now: the list says so. (Where it cannot be
+        // read, and that is not in it yet, it is taken to be under way: the host has just said that it began.)
         await loadSessions()
         if (!now()) return
         const held = rows.get(session)?.commission
-        if (held?.id === whole.to && IN_HAND.has(held.status)) {
+        if (held?.id === whole.to ? IN_HAND.has(held.status) : failure.value) {
           whole.how = how = 'tell'
           commission = whole.to
         } else whole.to = undefined

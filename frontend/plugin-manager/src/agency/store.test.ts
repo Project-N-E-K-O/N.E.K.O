@@ -1363,6 +1363,18 @@ describe('what the user said', () => {
         expect(store.sent.map((each) => [each.text, each.state, each.commission])).toEqual(stopped ? [] : [['甲', 'there', 'c9']])
         expect(startCommission).toHaveBeenCalledTimes(1)
       })
+      it('also where the list cannot be read by then', async () => {
+        vi.mocked(getSessions).mockResolvedValue(list(row('a', { commission: null })))
+        await store.loadSessions()
+        vi.mocked(tellCommission).mockReset().mockResolvedValue({ success: true })
+        vi.mocked(startCommission).mockReset().mockRejectedValueOnce(offline)
+        const { said } = await again('甲\n乙', 'start')
+        vi.mocked(getSessions).mockRejectedValue(offline)
+        asked.give({ state: 'taken', commission_id: 'c9', run: 1 } as never)
+        await said
+        expect(vi.mocked(tellCommission).mock.calls.map((call) => call.slice(0, 2))).toEqual([['c9', '乙']])
+        expect(startCommission).toHaveBeenCalledTimes(1)
+      })
       it.each(['c9', 'c10'])('and where that is over already, it begins something of its own; the last there was: %s', async (id) => {
         vi.mocked(getSessions).mockResolvedValue(list(row('a', { commission: null })))
         await store.loadSessions()
