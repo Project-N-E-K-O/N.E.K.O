@@ -242,8 +242,8 @@ def _mismatches(dialect: str, url: str, *, body_cache: bool = True) -> list[str]
 
     ``body_cache=False``: the dialect never enables body-level cache_control
     (the custom dashscope protocol); everything else must match, except the
-    bodies GLM-5.3 / 5.4 have on the custom anthropic protocol, a rule the
-    address lookup never had."""
+    bodies GLM-5.3 / 5.4 have on the custom anthropic protocol and a dialect's
+    own memory-thinking body, rules the address lookup never had."""
     out: list[str] = []
     own_bodies = P.ANTHROPIC_PROTOCOL_EXTRA_BODY if dialect == P.API_PROTOCOL_ANTHROPIC else {}
 
@@ -257,8 +257,9 @@ def _mismatches(dialect: str, url: str, *, body_cache: bool = True) -> list[str]
 
     check('token_limit_field', P.get_token_limit_field(dialect), _legacy_get_token_limit_field(url))
     for cap in (1, 100, 8192, 20000):
-        check(f'memory_thinking[{cap}]', P.memory_thinking_extra_body(dialect, cap),
-              _legacy_memory_thinking_extra_body(url, cap))
+        if dialect not in P.DIALECT_MEMORY_THINKING_EXTRA_BODY:
+            check(f'memory_thinking[{cap}]', P.memory_thinking_extra_body(dialect, cap),
+                  _legacy_memory_thinking_extra_body(url, cap))
     check('cache_kwargs[no model]', P.get_cache_kwargs(dialect), _legacy_cache(url))
     for model in MODEL_IDS:
         check(f'{model}: cache_kwargs', P.get_cache_kwargs(dialect, model=model),
