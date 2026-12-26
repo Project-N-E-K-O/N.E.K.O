@@ -157,6 +157,7 @@ const messages: AgencyMessages = {
       runtime_uncounted: 'Não conta os pedidos, e esta função tem um limite',
       runtime_version_unknown: 'Não diz que versão é',
       runtime_node_too_old: 'O Node.js deste computador é antigo demais',
+      runtime_desktop_gone: 'Usava o programa do seu app de desktop, que não está mais lá',
       account_needs_login: 'É preciso entrar de novo na conta dele',
       account_or_network: 'É preciso entrar na conta, ou ele está sem conexão com a rede',
       account_gone: 'A conta dele foi removida',

@@ -23,15 +23,18 @@ export const readKind = (name: string) => get<{ runtime: KindRow }>(kindAt(name)
 /** What there is to install of one, and how far that is. No program is started to say so. */
 export interface InstallState {
   can: boolean; version?: string | null; download_bytes?: number | null; unpacked_bytes?: number | null
-  /** The version of ours that is used; `update`: there is another one now. */
-  installed?: string | null; update?: boolean
+  /** The program the desktop app of its maker has here. Where it `fits`, a small part is all that is missing, and the bytes are of that. `signs_in_apart`: the app's own sign-in is of no use to it. */
+  desktop?: { version: string; fits: boolean; signs_in_apart: boolean; download_bytes: number | null; unpacked_bytes: number | null } | null
+  /** The version of ours that is used; `adapter`: that is the small part alone; `update`: there is another one now. */
+  installed?: string | null; adapter?: boolean; update?: boolean
   doing: { done_bytes: number; total_bytes: number; unpacking: boolean } | null
 }
 /** `install_problem`: why the last try came to nothing; `short`: by how many bytes the disk was too full. */
 export interface InstallAnswer { installing: boolean; install: InstallState | null; install_error: string | null; install_problem: { code: string; short?: number } | null }
 export const readInstall = (name: string) => get<InstallAnswer>(`${kindAt(name)}/install`)
 const does = <T>(url: string, data?: unknown) => request.post<T, T>(url, data, quiet) as Promise<T>
-export const startInstall = (name: string) => does<unknown>(`${kindAt(name)}/install`)
+/** `desktop`: only what is missing beside the program of the desktop app. */
+export const startInstall = (name: string, desktop = false) => does<unknown>(`${kindAt(name)}/install`, { desktop })
 export const cancelInstall = (name: string) => does<InstallAnswer>(`${kindAt(name)}/install/cancel`)
 export const uninstallKind = (name: string) => does<unknown>(`${kindAt(name)}/uninstall`)
 export const listAccounts = (name: string) => get<{ accounts: KindAccount[]; default: string | null }>(`${kindAt(name)}/accounts`)

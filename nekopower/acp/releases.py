@@ -106,6 +106,11 @@ class Release:
         return f"{self.version}_{self.engine}" if self.engine else self.version
 
     @property
+    def adapter_name(self) -> str:
+        """Return the same of its adapter alone, which drives a program that is there already (``desktop.py``)."""
+        return f"{self.version}_desktop"
+
+    @property
     def shown(self) -> str:
         """Return the version the user knows it by."""
         return self.engine or self.version

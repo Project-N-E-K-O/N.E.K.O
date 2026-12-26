@@ -102,6 +102,21 @@ class Requires:
     variable: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class Desktop:
+    """Where the desktop app of a kind's maker keeps the program the kind's adapter drives (``desktop.py``)."""
+
+    # Older than this the adapter does not take.
+    min_version: str
+    # Of an app of the Windows Store: its name, its publisher's id, and where the program is in it. Looked in first.
+    packages: tuple[tuple[str, str, str], ...] = ()
+    # A directory, written as ``Detect.places`` are, and a pattern of what is below it.
+    places: tuple[tuple[str, str], ...] = ()
+    version_args: tuple[str, ...] = ("--version",)
+    # Whoever is signed in to the app is not signed in to the program for that: the app hands it its own sign-in.
+    signs_in_apart: bool = False
+
+
 def _laid_over(theirs: Mapping[str, Any], ours: Mapping[str, Any]) -> dict[str, Any]:
     """Return settings with ours over the user's: what both say is ours, and the rest of theirs stays, at every depth."""
     whole = dict(theirs)
@@ -186,6 +201,8 @@ class Kind:
     # The Node it needs, where it runs on Node, as a whole version (``"22.0.0"``); empty where it does not.
     needs_node: str = ""
     requires: Requires | None = None
+    # The desktop app of its maker that has the program its adapter drives, where one is known to.
+    desktop: Desktop | None = None
     cautious: Cautious = field(default_factory=Cautious)
     # What it declares and is not to be used (``handshake.WITHHOLDABLE``).
     withheld: tuple[str, ...] = ()
@@ -228,6 +245,9 @@ class Kind:
         """What it is taken to ask about: until it was seen, that it asks before writes and commands only."""
         return self.asks_before or "writes_and_commands"
 
+
+# The oldest Claude Code its adapter drives, whoever brought it.
+_CLAUDE_CODE_LEAST = "2.1.327"
 
 # The host's own tools by the names OpenCode's rules know them by: the service's, then the tool's.
 _OPENCODE_OWN = (
@@ -295,6 +315,14 @@ CATALOG: tuple[Kind, ...] = (
         needs_node="18.0.0",
         # Older ones (before 2.14.0) have the folder trusted whatever they are told of it; this one was tried.
         min_version="2.17.0",
+        # Seen on a Windows computer on 2026-12-27: the app runs the first; it left the second there in an earlier
+        # version, and one in ``bin`` itself that is older than any the adapter takes.
+        desktop=Desktop(
+            # What the adapter says of itself (``minimumCodexVersion`` in its package).
+            min_version="0.166.0",
+            packages=(("OpenAI.Codex", "2p2nqsd0c76g0", "app\\resources\\codex.exe"),),
+            places=(("%LOCALAPPDATA%\\OpenAI\\Codex\\bin", "*/codex.exe"),),
+        ),
         # Its mode that asks before it edits or runs anything.
         cautious=Cautious(modes=("read-only",), settings=("CODEX_CONFIG", _codex_folder)),
         # Which folder is not to be trusted is said to a process as it starts.
@@ -322,8 +350,19 @@ CATALOG: tuple[Kind, ...] = (
         # The adapter drives the user's own Claude Code, signed in by the user in it.
         requires=Requires(
             detect=Detect(names=("claude",), places=("~/.local/bin", "%USERPROFILE%\\.local\\bin", "%APPDATA%\\npm")),
-            min_version="2.1.327",
+            min_version=_CLAUDE_CODE_LEAST,
             variable="CLAUDE_CODE_EXECUTABLE",
+        ),
+        # The first was seen on a Windows computer on 2026-12-27 (the app of the Windows Store); the others are from
+        # what users wrote in public of the app on macOS and Linux, and were not tried.
+        desktop=Desktop(
+            min_version=_CLAUDE_CODE_LEAST,
+            places=(
+                ("%LOCALAPPDATA%\\Claude-Data", "claude_*/claude-code/*/*/claude.exe"),
+                ("~/Library/Application Support/Claude/claude-code", "*/claude.app/Contents/MacOS/claude"),
+                ("~/.config/Claude/claude-code", "*/claude"),
+            ),
+            signs_in_apart=True,
         ),
         # Its mode that asks before every edit and command; never the one that asks nothing.
         # The user's own settings are read, and not the folder's: those name commands (hooks, tools,
@@ -638,9 +677,11 @@ class Found:
     settings: Mapping[str, Any] = field(default_factory=dict)
     # The host installed it for the user (``install.py``).
     managed: bool = False
+    # What the host installed is the adapter alone: it drives the program the desktop app of its maker has, which is there.
+    desktop: str = ""
 
 
-def _number_of(text: str) -> str | None:
+def number_of(text: str) -> str | None:
     """Return the version number in what a program said of its version, as it wrote it; None where there is none."""
     match = _VERSION.search(text or "")
     return match.group(0) if match is not None else None
@@ -665,7 +706,7 @@ def new_enough(version: str, least: str) -> bool:
     return want is None or (have is not None and have >= want)
 
 
-def _expanded(place: str) -> str:
+def expanded(place: str) -> str:
     return os.path.expanduser(os.path.expandvars(place))
 
 
@@ -678,7 +719,7 @@ def _which(detect: Detect, search: Sequence[str] | None, environment: Mapping[st
             return found
     if search is not None:
         return None
-    places = os.pathsep.join(_expanded(place) for place in detect.places)
+    places = os.pathsep.join(expanded(place) for place in detect.places)
     for name in detect.names:
         found = shutil.which(name, path=places) if places else None
         if found:
@@ -689,7 +730,7 @@ def _which(detect: Detect, search: Sequence[str] | None, environment: Mapping[st
 def _in_an_app(detect: Detect) -> tuple[str, str] | None:
     """Return the program of a desktop app that is installed, and the command line it has in it."""
     for program, script in detect.apps:
-        at = Path(_expanded(program))
+        at = Path(expanded(program))
         inside = at.parent / script
         if at.is_file() and inside.is_file():
             return str(at), os.path.normpath(inside)
@@ -765,7 +806,7 @@ def _node_fits(display: str, command: Sequence[str], least: str, environment: Ma
         said = f"is {version}" if version else "did not say its version"
         raise _unfit(
             f"{display} cannot be used: it needs Node {least} or newer, and the Node it runs on {said}",
-            "runtime_node_too_old", "node", have=_number_of(version), need=least,
+            "runtime_node_too_old", "node", have=number_of(version), need=least,
         )
 
 
@@ -785,7 +826,7 @@ def _fit(display: str, program: str, version: str, least: str) -> None:
     if not new_enough(version, least):
         raise _unfit(
             f"{display} {version} is too old: {least} or newer is needed",
-            "runtime_too_old", program, have=_number_of(version), need=least,
+            "runtime_too_old", program, have=number_of(version), need=least,
         )
 
 
@@ -841,7 +882,9 @@ class Finder:
 
     ``managed`` returns what the host installed of it, which goes before what
     the user has elsewhere. That one is not started for it: what it is was
-    known before it was fetched. Blocking.
+    known before it was fetched. It raises ``AcpUnavailable`` where what the
+    host installed cannot be used: that is said where the user has none
+    elsewhere. Blocking.
     """
 
     def __init__(
@@ -866,11 +909,15 @@ class Finder:
         unfit: AcpUnavailable | None = None
         try:
             found = self._managed() if self._managed is not None else None
-            if found is None:
-                found = find(self.kind, search=self._search, environment=self._environment)
         except AcpUnavailable as exc:
             # Kept without where it was raised: that holds on to what the look had in hand.
             unfit = exc.with_traceback(None)
+        if found is None:
+            try:
+                found = find(self.kind, search=self._search, environment=self._environment)
+                unfit = None
+            except AcpUnavailable as exc:
+                unfit = unfit or exc.with_traceback(None)
         if forgotten == self._forgotten:
             self._kept = (now, found, unfit)
         return found, unfit

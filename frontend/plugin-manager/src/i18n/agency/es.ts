@@ -157,6 +157,7 @@ const messages: AgencyMessages = {
       runtime_uncounted: 'No cuenta sus peticiones, y este papel tiene un máximo',
       runtime_version_unknown: 'No dice qué versión es',
       runtime_node_too_old: 'El Node.js de este equipo es demasiado antiguo',
+      runtime_desktop_gone: 'Usaba el programa de tu app de escritorio, y ya no está',
       account_needs_login: 'Hay que volver a iniciar sesión en su cuenta',
       account_or_network: 'Hay que iniciar sesión, o no tiene conexión a la red',
       account_gone: 'Su cuenta se eliminó',

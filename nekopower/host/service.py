@@ -2625,8 +2625,8 @@ class NekoPowerHost:
             installation = {**installation, "sign_in": await accounts.own_sign_in(name)}
         return {**(await self._runtime_view(name, await self.default_runtime())), "installation": installation}
 
-    async def install_runtime(self, name: str, on_progress: Any = None) -> dict[str, Any]:
-        await self._runtime_driver(name).install(partial(self.task_agents.stop_runtime, name), on_progress)
+    async def install_runtime(self, name: str, on_progress: Any = None, *, desktop: bool = False) -> dict[str, Any]:
+        await self._runtime_driver(name).install(partial(self.task_agents.stop_runtime, name), on_progress, desktop=desktop)
         return await self.runtime_status(name)
 
     async def uninstall_runtime(self, name: str, *, purge: bool = False) -> dict[str, Any]:

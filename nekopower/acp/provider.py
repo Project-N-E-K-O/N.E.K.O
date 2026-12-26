@@ -141,9 +141,13 @@ class AcpKindDriver:
         )
 
     def superseded(self, launch: Any) -> bool:
-        """Whether the host installed another program of it since a process was started. Blocking; asks no program anything."""
-        ours = self._programs.found(self.kind) if self._programs is not None else None
-        return ours is not None and ours.path != launch.path
+        """Whether the host installed another program of it since a process was started, or the desktop app whose program it drives has another. Blocking."""
+        try:
+            ours = self._programs.found(self.kind) if self._programs is not None else None
+        except AcpUnavailable:
+            # There is none to start instead.
+            return False
+        return ours is not None and (ours.path != launch.path or any(launch.env.get(name) != value for name, value in ours.env.items()))
 
     def launch(self) -> Any:
         """Return how to start the kind's program; raises ``AcpUnavailable`` when it is not there or not fit. Blocking."""
@@ -198,11 +202,12 @@ class AcpKindDriver:
             "version": found.version or None if found is not None else None,
             "min_version": self.kind.min_version or None, "problem": problem,
             # Whether it is one the host installed, and whether the host can.
-            "managed": found is not None and found.managed, "installable": self.install_state()["can"],
+            "managed": found is not None and found.managed,
+            "installable": self._programs is not None and self._programs.can(self.kind),
         }
 
     def install_state(self) -> dict[str, Any]:
-        """What there is of the host installing it (``AgentPrograms.state``); starts nothing and asks no program. Blocking."""
+        """What there is of the host installing it (``AgentPrograms.state``); starts no session. Blocking."""
         return {"can": False, "doing": None} if self._programs is None else self._programs.state(self.kind)
 
     def unsupported_reason(self, model: Any) -> str | None:
@@ -278,7 +283,7 @@ class AcpKindDriver:
         return {
             "installed": found is not None,
             "reason": str(unfit) if unfit is not None else None,
-            "path": found.path if found is not None else None,
+            "path": (found.desktop or found.path) if found is not None else None,
             "version": found.version if found is not None else None,
             "min_version": kind.min_version or None,
             "install_help": kind.install_help,
@@ -292,14 +297,17 @@ class AcpKindDriver:
             "install": await asyncio.to_thread(self.install_state),
         }
 
-    async def install(self, stop: StopRuntime, on_progress: Any = None) -> None:
-        """Fetch the version of it this build has. Sessions at work go on in the one they began with; the next begins in this one."""
+    async def install(self, stop: StopRuntime, on_progress: Any = None, *, desktop: bool = False) -> None:
+        """Fetch the version of it this build has. Sessions at work go on in the one they began with; the next begins in this one.
+
+        With ``desktop`` its adapter alone, for the program the desktop app of its maker has.
+        """
         from utils.asyncio_executor import finish_through_cancellation
 
         if self._programs is None:
             raise AcpUnavailable(NOT_INSTALLED_BY_THIS_BUILD)
         try:
-            new = await self._programs.install(self.kind, on_progress)
+            new = await self._programs.install(self.kind, on_progress, desktop=desktop)
         finally:
             # Also where it was given up a moment after it was there.
             self.finder.forget()
