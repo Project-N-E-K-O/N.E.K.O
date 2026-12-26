@@ -426,7 +426,7 @@ export const useAgencyStore = defineStore('agency', () => {
       }
       if (found) {
         known.add(mine.id)
-        if (mine.state === 'back') isHeard(mine, { commission_id: found.commission })
+        if (mine.state === 'back') isHeard(mine, { commission_id: found.commission, run: found.run })
         else mine.state = 'there'
         // Said twice in the same words: each has an entry of its own.
         for (const other of open) if (other !== mine && same(other)) other.after = Math.max(other.after, found.cursor)
@@ -480,12 +480,18 @@ export const useAgencyStore = defineStore('agency', () => {
       }
       // (Of the others nobody will ever say.)
       for (const each of firstOf(whole)) if (each.how !== 'start') forget(each.id)
+      if (how === 'start' && whole.to) {
+        // The rest is for what began with the words before it, unless that is over by now: the list says so.
+        await loadSessions()
+        if (!now()) return
+        const held = rows.get(session)?.commission
+        if (held?.id === whole.to && IN_HAND.has(held.status)) {
+          whole.how = how = 'tell'
+          commission = whole.to
+        } else whole.to = undefined
+      }
       whole.first = undefined
       ;({ text } = whole)
-      if (how === 'start' && whole.to) {
-        how = 'tell'
-        commission = whole.to
-      }
     }
     // Of what was taken back and never heard of again, in the same words: taken for this, this would be stopped. In other words
     // it is still to be stopped, should it turn up; and what the host can be asked about goes by its number.
@@ -540,11 +546,12 @@ export const useAgencyStore = defineStore('agency', () => {
     for (const whole of wholes) {
       const { under } = whole.first!.find((at) => at.id === mine.id)!
       const gone = { under, text: mine.text }
+      whole.first = whole.first!.filter((at) => at.id !== mine.id)
+      // It began something else than what is told the same now.
+      if (how === 'start' && whole.how !== 'start' && made && made !== whole.to) continue
       whole.text = isSame(mine, whole.text) ? '' : without(whole.text, gone) ?? whole.text
-      whole.first = whole.first!.filter((at) => at.id !== mine.id).map((at) => ({ ...at, under: without(at.under, gone) ?? at.under }))
-      // The rest is for what began with this, unless that is over already.
-      const held = rows.get(session)?.commission
-      if (whole.how === 'start' && how === 'start' && made && (held?.id !== made || IN_HAND.has(held.status))) Object.assign(whole, { how: 'tell', to: made })
+      whole.first = whole.first.map((at) => ({ ...at, under: without(at.under, gone) ?? at.under }))
+      if (whole.how === 'start' && how === 'start') whole.to = made
       if (!whole.text) forget(whole.id)
     }
     const inInput = mine.state === 'back' && !wholes.length

@@ -109,7 +109,7 @@ async def test_what_was_taken_is_known_as_that_and_shown_by_its_number(tab: Page
     tab.gate.set()
     await wait_status(tab.host, tab.cid, "done")
     (said,) = await tab.said()
-    assert said["request"] == N and tab.heard() == 1 and N not in str(tab.llm.requests)
+    assert said["request"] == N and said.get("run") == settled.get("run") and tab.heard() == 1 and N not in str(tab.llm.requests)
 
 
 @ALL
@@ -165,6 +165,16 @@ async def test_work_no_task_agent_was_given_before_the_host_went_away_is_not_tak
     for way in ways:
         await tab.host.ledger.transition(made.id, way, reason="the host was shut down")
     assert (await tab.settle("start"))["state"] == state
+
+
+async def test_what_was_said_to_work_that_did_not_begin_yet_is_taken_it_is_told_once_that_is_taken_up_again(tab: Page) -> None:
+    """The host went away before its turn came: failed, and what waits to be said to it does so still."""
+    made, _new = await tab.host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent")
+    tab.cid = made.id
+    await tab.host.ledger.to_tell_add(made.id, "said", "the boxes", noted=("told", {"text": "the boxes", "_request": N}))
+    await tab.host.ledger.transition(made.id, "failed", reason="the host was shut down")
+    assert [row.text for row in await tab.host.ledger.to_tell_waiting(made.id)] == ["the boxes"]
+    assert (await tab.settle("tell"))["state"] == "taken"
 
 
 async def test_work_handed_over_is_known_however_much_was_since(tab: Page) -> None:

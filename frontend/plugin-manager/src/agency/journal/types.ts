@@ -179,6 +179,8 @@ export interface BriefEntry extends EntryBase {
   gone?: boolean
   /** The number of the request of a page that it came with. */
   request?: string
+  /** Of what a request handed over: the run of the commission that began with it, whichever is under way by now. */
+  run?: number
   text: string
 }
 export interface ReplyEntry extends EntryBase { type: 'reply'; text: string }

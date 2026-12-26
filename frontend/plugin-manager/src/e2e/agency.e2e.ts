@@ -1134,6 +1134,27 @@ test('answered twice, with the first reply lost: that it did not stop is said, w
   expect(await elsewhere()).toBe(false)
 })
 
+test('an answer that is known to have arrived late does not take away that it could not be stopped since', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  await asksWhich(page)
+  let online = false
+  await page.route('**/console/**', (route) => (online ? route.continue() : route.abort()))
+  for (const each of mock.state.listeners) each.response.destroy()
+  await page.route('**/answer', async (route) => { await route.fetch(); await route.abort() })
+  await card(page).locator('[data-option="厨房"]').click()
+  await page.getByTestId('ask-main').click()
+  await expect(page.getByTestId('ask-main')).toBeEnabled({ timeout: 12_000 })
+  await page.getByTestId('ask-stop').click()
+  await expect(page.locator('.heed')).toBeVisible()
+  const why = await page.locator('.heed').innerText()
+  const settled = page.waitForResponse('**/settle')
+  online = true
+  await settled
+  await expect(card(page)).toHaveCount(0)
+  await expect(page.locator('.heed')).toHaveText(why)
+})
+
 /** Whether it was said, for however short a while, that a question was answered elsewhere. */
 async function elsewhereSaid(page: Page) {
   await page.evaluate(() => {

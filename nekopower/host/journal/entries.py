@@ -111,7 +111,7 @@ class Row:
     payload: Mapping[str, Any]
 
 
-def _asked_by(payload: Mapping[str, Any]) -> dict[str, str]:
+def _asked_by(payload: Mapping[str, Any]) -> dict[str, Any]:
     """``request``: the number of the page's request that what was said came with, where it had one."""
     number = payload.get("_request")
     return {"request": number} if isinstance(number, str) and number else {}
@@ -297,9 +297,12 @@ class _Builder:
         self.briefed = True
         who, human = _FROM_SOURCE.get(self.facts.source, ("host", False))
         first = self.first or row
+        asked = _asked_by(first.payload)
+        if asked and first.type == "created":
+            # The run it was filed for (``Ledger.run_of``): what a page that takes it back is to stop, and none since.
+            asked["run"] = first.rowid
         return self._brief(
-            row, who, human, self.facts.given, name=self.facts.filed_by, id_=f"{self.facts.id}:{first.seq}", given=True,
-            **_asked_by(first.payload),
+            row, who, human, self.facts.given, name=self.facts.filed_by, id_=f"{self.facts.id}:{first.seq}", given=True, **asked,
         )
 
     def _open_turn(self, row: Row) -> dict[str, Any]:

@@ -173,7 +173,7 @@ const toStop = computed<{ id: string; run: number | null }>((was) => {
  * stopped, which is for good, it is the same one too: the host writes that first and closes what works on it afterwards. Where
  * that failed it is said, before or after the row has changed, and it can be stopped once more: the host closes what is left.
  */
-const hold = computed(() => shallowReactive({ commission: toStop.value.id, run: toStop.value.run, stopping: false, unstopped: '' }))
+const hold = computed(() => shallowReactive({ commission: toStop.value.id, run: toStop.value.run, stopping: false, unstopped: '', tries: 0 }))
 const stoppable = computed(() => busy.value || hold.value.stopping || Boolean(hold.value.unstopped))
 /** What was to be taken back, and nobody can say yet whether it was: said for as long as that is so, also where the page was left meanwhile. */
 const unsure = computed(() => store.unsureOf(session))
@@ -222,6 +222,7 @@ async function answer(what: GivenAnswer, andStop: boolean) {
   tries.add(request)
   /** Whether the host is asked on about it. */
   let asked = false
+  const { tries: stops } = held
   answering.value = mine
   // Its reply may come late, when the next question was answered as well: then nothing is said of this one any more.
   const latest = () => last === mine
@@ -234,10 +235,13 @@ async function answer(what: GivenAnswer, andStop: boolean) {
     tries.delete(request)
     if (!latest()) return
     answering.value = mine
+    // It was to be stopped by itself since: how that went is what counts.
+    const since = held.tries === stops ? null : held.unstopped
     letGo(held)
     if (done?.note_taken === false) said.value = tt('power.ask.noteLost')
     // One that came to its end by itself with the answer was not stopped either: there is nothing left to stop.
-    if (andStop && !done?.stopped && !(done?.status && !done.code)) held.unstopped = t('ask.notStopped')
+    if (since !== null) held.unstopped = since
+    else if (andStop && !done?.stopped && !(done?.status && !done.code)) held.unstopped = t('ask.notStopped')
     given.value = mine
   }
   try {
@@ -415,7 +419,7 @@ async function stop() {
   const held = hold.value
   if (!stoppable.value || held.stopping) return
   letGo()
-  Object.assign(held, { stopping: true, unstopped: '' })
+  Object.assign(held, { stopping: true, unstopped: '', tries: held.tries + 1 })
   // The question it waits on goes with it, whichever comes first, the push or the reply: it was not answered elsewhere.
   const left = question.value?.id ?? ''
   if (left) answering.value = left

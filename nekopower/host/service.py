@@ -884,8 +884,10 @@ class NekoPowerHost:
         if found is None:
             return None
         # Neither what nobody was told after all, nor work that was over before any task agent was given it (for want of
-        # room, or the host shutting down): it may be asked for again.
-        taken = not found["void"] and (found["status"] not in ENDED_STATUSES or found["started_at"] is not None)
+        # room, or the host shutting down): it may be asked for again. (What was said to such work is still told, once it
+        # is taken up again.)
+        never_begun = commission_id is None and found["status"] in ENDED_STATUSES and found["started_at"] is None
+        taken = not found["void"] and not never_begun
         return {"commission_id": found["commission_id"], "run": found["run"], "taken": taken}
 
     async def import_space_guides(
