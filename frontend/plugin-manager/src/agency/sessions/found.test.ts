@@ -93,6 +93,11 @@ describe('what was said', () => {
     expect([shown(), said.state.value]).toEqual([[[5, 4, 3], 5], 'done'])
     await said.further('a')
     expect(shown()).toEqual([[5, 4, 3, 2, 1], 5])
+    // Asked for twice at once, the second time brings nothing: there may be more all the same.
+    said.found.value = [{ ...one('a', 5), places: places.slice(0, 1) }]
+    await Promise.all([said.further('a'), said.further('a')])
+    expect(shown()).toEqual([[5, 4, 3], 5])
+    await said.further('a')
     // Counted as there and gone since: nothing is offered that does not come.
     said.found.value = [{ ...said.found.value[0]!, total: 6 }]
     await said.further('a')

@@ -105,15 +105,18 @@ export function useFound(typed: () => string) {
   async function further(session: string) {
     if (state.value === 'asking') return
     const mine = turn
+    const offset = found.value.find((each) => each.session === session)?.places.length ?? 0
     try {
-      const { found: [only] } = await findSaid(words.value, { session, offset: found.value.find((each) => each.session === session)?.places.length })
+      const { found: [only] } = await findSaid(words.value, { session, offset })
       if (mine !== turn) return
       failure.value = null
       found.value = found.value.map((each) => {
         if (each.session !== session) return each
         const places = both(each.places, only?.places ?? [])
-        // Where none came, there are no more, whatever was said before.
-        return { ...each, places, total: only && places.length > each.places.length ? only.total : places.length }
+        // Where none came after the last that is there, there are no more, whatever was said before. (Asked for twice at once, those of
+        // the second are there already: that says nothing of what comes after them.)
+        const end = places.length === each.places.length && offset === places.length
+        return { ...each, places, total: end ? places.length : only?.total ?? each.total }
       })
     } catch (reason) {
       if (mine === turn) failure.value = reason
