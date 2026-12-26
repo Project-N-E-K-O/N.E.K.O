@@ -15,7 +15,7 @@
       <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
       <router-view v-slot="{ Component, route: shown }">
         <Transition name="agency-swap" mode="out-in">
-          <component :is="Component" :key="shown.fullPath" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : shown.name === 'AgencyUsage' || shown.name === 'AgencyElsewhere' ? { open } : {}" />
+          <component :is="Component" :key="`${shown.fullPath} ${anew}`" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : shown.name === 'AgencyUsage' || shown.name === 'AgencyElsewhere' ? { open } : {}" />
         </Transition>
       </router-view>
     </main>
@@ -180,6 +180,16 @@ async function onMessage(event: MessageEvent) {
   }
 }
 
+/** How often the page that is shown was asked for again as its address has it. */
+const anew = ref(0)
+/** Sent to a page by another window (`openAgency`). */
+function goTo(page: string) {
+  const to = router.resolve(`/agency${page}`)
+  // Which kind is chosen there is not in the address: the one that is named has it begin with that one again, whatever was chosen since.
+  if (to.query.kind && to.fullPath === route.fullPath) anew.value += 1
+  else void router.push(to)
+}
+
 const BOOT_SHELL = 'plugin-manager-boot-shell'
 let stopWaiting: (() => void) | null = null
 onMounted(() => {
@@ -187,7 +197,7 @@ onMounted(() => {
   window.addEventListener('resize', fit)
   window.addEventListener('keydown', onKey)
   window.addEventListener('message', onMessage)
-  ;(window as GoesWithin).nekoAgencyGo = (page) => void router.push(`/agency${page}`)
+  ;(window as GoesWithin).nekoAgencyGo = goTo
   // The picture shown before the application was there (index.html) goes once this one stands.
   stopWaiting = waitForPendingPaletteBoot(() => document.getElementById(BOOT_SHELL)?.remove())
 })
