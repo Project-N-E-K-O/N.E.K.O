@@ -99,7 +99,7 @@ import { useQuotaNote } from './quotaNote'
 import NoticeLine from './sessions/NoticeLine.vue'
 import { useNoticeChoice } from './sessions/notice'
 import { useRefusals } from './refusals'
-import { useAgencyStore } from './store'
+import { IN_HAND, useAgencyStore } from './store'
 import type { Say } from './store'
 import { useWords } from './words'
 
@@ -153,7 +153,6 @@ watch(missing, async (now) => {
 const unlisted = computed(() => store.failure ?? store.shelfFailure)
 const absent = computed(() => (row.value ? '' : unlisted.value ? describe(unlisted.value) : missing.value && sought.value ? t('turn.gone') : ''))
 const abilities = computed(() => store.abilitiesOf(row.value?.runtime ?? 'builtin'))
-const IN_HAND = new Set(['queued', 'working', 'waiting_user', 'resting'])
 const busy = computed(() => IN_HAND.has(row.value?.commission?.status ?? ''))
 const commission = computed(() => row.value?.commission?.id ?? '')
 const draft = computed({ get: () => store.drafts[session] ?? '', set: (text) => { store.drafts[session] = text } })

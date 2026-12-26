@@ -52,10 +52,11 @@ export type Say = 'tell' | 'redirect' | 'aside'
  * has it. It is not shown any more; where it turns out that it has, that is stopped (or, said to one at work, it is said, and is no
  * more to be sent). `commission`: what was made of it. `to`: the one it was said to. `request`: the number it goes by.
  * `known`: what the host said of it since, as no reply came: it does not have it, and will not; or that it cannot say.
- * `under`: what stood in the input as it was put back there, under that. `again`: it is said once more, and the host is asked
- * about it before that goes (`askFirst`). `bounced`: that nobody could say then is why the words are in the input again.
+ * `under`: what stood in the input as it was put back there, under that. `first`: what it has in it that no reply came to, and what
+ * stands over that in it: the host is asked about those before it goes, and what it has is not said again. `bounced`: that nobody
+ * could say then is why the words are in the input again.
  */
-export interface Sent { id: number; request: string; session: string; text: string; how: Say | 'start'; to?: string; state: 'going' | 'there' | 'failed' | 'back'; at: number; after: number; commission?: string; run?: number | null; failure?: unknown; known?: 'not' | 'never'; under?: string; again?: boolean; bounced?: boolean }
+export interface Sent { id: number; request: string; session: string; text: string; how: Say | 'start'; to?: string; state: 'going' | 'there' | 'failed' | 'back'; at: number; after: number; commission?: string; run?: number | null; failure?: unknown; known?: 'not' | 'never'; under?: string; first?: { id: number; under: string }[]; bounced?: boolean }
 /**
  * Something that waits for its turn and is wanted back: from when the user said so until it is known what became of it, and what is
  * shown is of after that. It says only that this was asked for. What became of it the host is asked, each time.
@@ -74,10 +75,12 @@ function takingKept(): [string, Taking][] {
 }
 /** How the host says a commission stands, with why it could not be stopped. */
 const standsAs = (failure: unknown) => (failure as { response?: { data?: { detail?: { status?: string } } } } | undefined)?.response?.data?.detail?.status
+/** How a commission stands while it is not over: what is said goes to it. */
+export const IN_HAND: ReadonlySet<string> = new Set(['queued', 'working', 'waiting_user', 'resting'])
 /** Something to do of which it is not known whether the host has it. */
 const isOpen = (each: Sent) => each.state !== 'failed' || (!refused(each.failure) && each.known !== 'not')
 /** No reply came to it: the host is asked what became of it, until it says so. */
-const isUnsettled = (each: Sent) => (each.state === 'failed' || each.state === 'back') && !!each.failure && !refused(each.failure) && !each.known && !each.again
+const isUnsettled = (each: Sent) => (each.state === 'failed' || each.state === 'back') && !!each.failure && !refused(each.failure) && !each.known
 /** Whether something was said in the same words. */
 const isSame = (each: Sent, text: string) => each.text.trim() === text.trim()
 /** A place in a conversation: something that was said or done, and the turn it is in. `found`: of what was looked for, where it stood as it was found. */
@@ -423,10 +426,8 @@ export const useAgencyStore = defineStore('agency', () => {
       }
       if (found) {
         known.add(mine.id)
-        // (Said for whoever waits to hear of it, too: `askFirst`.)
-        if (mine.state !== 'back' || mine.again) mine.state = 'there'
-        else if (mine.how !== 'start') undraft(mine)
-        else if (found.commission) void callOff(mine.session, found.commission)
+        if (mine.state === 'back') isHeard(mine, { commission_id: found.commission })
+        else mine.state = 'there'
         // Said twice in the same words: each has an entry of its own.
         for (const other of open) if (other !== mine && same(other)) other.after = Math.max(other.after, found.cursor)
         // Taken by the host, and more than a page has happened since: it stands further up.
@@ -460,19 +461,30 @@ export const useAgencyStore = defineStore('agency', () => {
     // What no reply came to, said once more: alone, or among other words where it was put back into the input. Not where more is asked
     // for with it than was (to leave off for it what is being done), nor where another is told.
     const isAgain = (each: Sent) => (how !== 'redirect' || each.how === 'redirect') && (!each.to || !mine.to || each.to === mine.to)
+    // (Said another time while that is asked, it is that.)
+    if (sent.value.some((each) => each.session === session && each.first && isAgain(each) && isSame(each, text))) return
     const again = sent.value.filter((each) => each.session === session && isUnsettled(each) && isAgain(each) && (isSame(each, text) || without(text, atStart(each)) !== null))
+    if (again.length) mine.first = again.map((each) => ({ id: each.id, under: isSame(each, text) ? '' : atStart(each).under! }))
     sent.value.push(mine)
     const now = () => sent.value.find((each) => each.id === mine.id)
     if (again.length) {
-      const left = await askFirst(mine.id, again)
-      if (!left) return void forget(mine.id)
-      text = now()!.text = left
-      // The rest of it goes to what began with the words before it.
-      const begun = how === 'start' ? again.find((each) => each.how === 'start' && each.state === 'there')?.commission : undefined
-      if (begun) {
+      // (Not shown beside it.)
+      for (const each of again) Object.assign(each, { state: 'back', under: undefined, bounced: undefined })
+      await Promise.all(again.map(settle))
+      const whole = now()
+      // The host has all of it, or the user took it back.
+      if (!whole) return
+      if (firstOf(whole).some(isUnsettled)) {
+        putBack(whole, true)
+        return lookSoon()
+      }
+      // (Of the others nobody will ever say.)
+      for (const each of firstOf(whole)) if (each.how !== 'start') forget(each.id)
+      whole.first = undefined
+      ;({ text } = whole)
+      if (how === 'start' && whole.to) {
         how = 'tell'
-        commission = begun
-        Object.assign(now()!, { how, to: begun })
+        commission = whole.to
       }
     }
     // Of what was taken back and never heard of again, in the same words: taken for this, this would be stopped. In other words
@@ -515,50 +527,40 @@ export const useAgencyStore = defineStore('agency', () => {
       return null
     }
   }
-  /** It is with the host, and shown as that until it is among the entries. */
-  const isThere = (mine: Sent, { commission_id: made, run }: Partial<Settled>) =>
-    Object.assign(mine, { state: 'there', failure: undefined, under: undefined, bounced: undefined, ...(mine.how === 'start' && { commission: made, run }) })
+  /** What it has in it that the host is asked about first. */
+  const firstOf = (whole: Sent) => sent.value.filter((each) => whole.first?.some((at) => at.id === each.id))
   /**
-   * What is said now (`id`) has in it what no reply came to (`again`): the host is asked about that first. Returns what is left to be
-   * said: nothing of what the host has. None where nobody can say yet, or the user took it back meanwhile: it is not sent then. It is in
-   * the input again, as it was put together there, and why is said (`unsureOf`); what stands among the words as not sent stays there.
+   * The host has something no reply came to: it is not to be said once more. It leaves what is about to be said, and the input. Taken back
+   * and not said again, what was made of it is stopped; else it is shown until it is among the entries.
    */
-  async function askFirst(id: number, again: Sent[]): Promise<string | null> {
-    const were = again.map((each) => each.state)
-    // Not shown beside what is said now, and nobody else's to act on.
-    for (const each of again) Object.assign(each, { state: 'back', again: true, ...atStart(each) })
-    const answers = await Promise.all(again.map(ask))
-    const mine = sent.value.find((each) => each.id === id)
-    const session = again[0]!.session
-    const all = mine?.text ?? ''
-    let left = all
-    let open = false
-    again.forEach((each, at) => {
-      each.again = undefined
-      const answer = answers[at]
-      if ((each.state as string) === 'there' || answer?.state === 'taken') {
-        left = isSame(each, left) ? '' : without(left, each) ?? left
-        moveUp(each)
-        if (answer) isThere(each, answer)
-      } else if (answer) forget(each.id)
-      else {
-        each.state = were[at]!
-        open ||= !each.known
-      }
-    })
-    reconcile()
-    if (!mine || mine.state === 'back' || !open) {
-      // (Taken back, it was put into the input as it was: less what is said.)
-      if (mine?.state === 'back' && left !== all) drafts[session] = joined(mine.under, left)
-      return mine?.state === 'back' ? null : left
+  function isHeard(mine: Sent, { commission_id: made, run }: Partial<Settled>) {
+    const { session, how } = mine
+    const wholes = sent.value.filter((each) => each.first?.some((at) => at.id === mine.id))
+    for (const whole of wholes) {
+      const { under } = whole.first!.find((at) => at.id === mine.id)!
+      const gone = { under, text: mine.text }
+      whole.text = isSame(mine, whole.text) ? '' : without(whole.text, gone) ?? whole.text
+      whole.first = whole.first!.filter((at) => at.id !== mine.id).map((at) => ({ ...at, under: without(at.under, gone) ?? at.under }))
+      // The rest is for what began with this, unless that is over already.
+      const held = rows.get(session)?.commission
+      if (whole.how === 'start' && how === 'start' && made && (held?.id !== made || IN_HAND.has(held.status))) Object.assign(whole, { how: 'tell', to: made })
+      if (!whole.text) forget(whole.id)
     }
-    lookSoon()
-    // Written anew, it stands among the words already.
-    if (again.some((each) => each.state === 'failed' && isUnsettled(each))) return null
-    const under = drafts[session]
-    for (const each of again) if (isUnsettled(each)) Object.assign(each, { bounced: true, under: joined(under, without(left, each) === null ? '' : each.under) })
-    draft(session, left)
-    return null
+    if (mine.state === 'back' && !wholes.length) {
+      forget(mine.id)
+      if (how !== 'start') undraft(mine)
+      else if (made) void callOff(session, made, run)
+      return
+    }
+    undraft(mine)
+    Object.assign(mine, { state: 'there', failure: undefined, under: undefined, bounced: undefined, ...(how === 'start' && { commission: made, run }) })
+  }
+  /** Something that was not sent yet, into the input again. What it has in it that no reply came to stands there as if put back by itself. */
+  function putBack(whole: Sent, bounced?: boolean) {
+    const under = drafts[whole.session]
+    draft(whole.session, whole.text)
+    for (const each of firstOf(whole)) Object.assign(each, { under: joined(under, whole.first!.find((at) => at.id === each.id)!.under), bounced })
+    forget(whole.id)
   }
   async function settle(mine: Sent) {
     const answer = await ask(mine)
@@ -569,11 +571,7 @@ export const useAgencyStore = defineStore('agency', () => {
       else mine.known = 'not'
       return
     }
-    if (mine.state === 'back') {
-      forget(mine.id)
-      if (mine.how !== 'start') undraft(mine)
-      else if (answer.commission_id) void callOff(mine.session, answer.commission_id, answer.run)
-    } else isThere(mine, answer)
+    isHeard(mine, answer)
     reconcile()
     if (!live.value) void catchUp()
   }
@@ -584,6 +582,7 @@ export const useAgencyStore = defineStore('agency', () => {
   function takeBack(id: number) {
     const mine = sent.value.find((each) => each.id === id)
     if (!mine) return
+    if (mine.first) return putBack(mine)
     mine.under = drafts[mine.session] ?? ''
     draft(mine.session, mine.text)
     const { commission, run } = mine
