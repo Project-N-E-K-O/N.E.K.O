@@ -582,6 +582,7 @@ class CharacterOperationJournal:
         character_uid: str | None = None,
         unsafe_name_rescue: bool = False,
         tombstone_state: dict[str, Any] | None = None,
+        card_sources: dict[str, str] | None = None,
     ) -> None:
         """Persist the intent. Must return before the first destructive step.
 
@@ -590,7 +591,9 @@ class CharacterOperationJournal:
         characters.json before the operation; the entry of ``old_name`` and
         its position are kept so a rollback can put it back.
         ``tombstone_state`` is the tombstone file as it was before a delete,
-        ``None`` when the delete does not write one. Raises
+        ``None`` when the delete does not write one. ``card_sources`` holds
+        the file names (``face`` / ``meta``) a rename resolved as the source
+        of the card files, so recovery moves the same files. Raises
         when the marker cannot be written, so the caller stops while nothing
         has changed yet.
         """
@@ -620,6 +623,11 @@ class CharacterOperationJournal:
             "tombstone_captured": tombstone_state is not None,
             "tombstone_before": tombstone_before,
             "records": self._encode_records(records),
+            "card_sources": {
+                key: value
+                for key, value in (card_sources or {}).items()
+                if key in ("face", "meta") and _is_plain_name(value)
+            },
             "recovery_attempts": 0,
             "started_at": now,
             "updated_at": now,
@@ -1091,13 +1099,21 @@ class _Recovery:
             faces_dir = Path(self.config_manager.card_faces_dir)
             meta_path = self.config_manager.card_face_meta_path
             stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+            # Move the files the live rename resolved (the source may differ
+            # from the name only in case). Looking them up again could pick a
+            # different file once the source has already moved.
+            sources = self.payload.get("card_sources")
+            sources = sources if isinstance(sources, dict) else {}
+            face_source = sources.get("face")
+            meta_source = sources.get("meta")
+            old_meta = Path(meta_path(old_name))
             migrate_renamed_card_file(
-                faces_dir / f"{old_name}.png",
+                faces_dir / (face_source if _is_plain_name(face_source) else f"{old_name}.png"),
                 faces_dir / f"{new_name}.png",
                 faces_dir / f"{new_name}.png.conflict-{stamp}.bak",
             )
             migrate_renamed_card_file(
-                Path(meta_path(old_name)),
+                old_meta.parent / meta_source if _is_plain_name(meta_source) else old_meta,
                 Path(meta_path(new_name)),
                 Path(meta_path(f"{new_name}.conflict-{stamp}.bak")),
             )

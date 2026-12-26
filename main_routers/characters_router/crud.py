@@ -169,6 +169,7 @@ from services.character_operation_journal import (
     take_back,
 )
 from services.chat_sync import host as _chat_sync_host
+from utils.card_face_files import card_face_path, card_meta_path, resolve_card_asset_path
 
 
 # Ordered at the same authority boundary as current-character publication.
@@ -1491,12 +1492,13 @@ def _find_self_referential_card_symlink(
     config_manager,
     old_name: str,
     new_name: str,
+    character_names=None,
 ) -> Path | None:
     """Return source cover/meta path if it is a symlink resolving to its own rename target."""
     card_faces_dir = getattr(config_manager, "card_faces_dir", None)
     if isinstance(card_faces_dir, (str, os.PathLike)):
         faces_root = Path(card_faces_dir)
-        old_face = faces_root / f"{old_name}.png"
+        old_face = resolve_card_asset_path(faces_root / f"{old_name}.png", old_name, character_names)
         new_face = faces_root / f"{new_name}.png"
         if symlink_chain_reaches_path(old_face, new_face):
             return old_face
@@ -1507,7 +1509,7 @@ def _find_self_referential_card_symlink(
         if isinstance(old_meta, (str, os.PathLike)) and isinstance(
             new_meta, (str, os.PathLike)
         ):
-            old_meta_path = Path(old_meta)
+            old_meta_path = resolve_card_asset_path(Path(old_meta), old_name, character_names)
             if symlink_chain_reaches_path(old_meta_path, Path(new_meta)):
                 return old_meta_path
     return None
@@ -1581,7 +1583,7 @@ def _find_card_asset_co_owner_sync(
     names = (
         [str(name) for name in existing_names if isinstance(name, str) and name]
         if existing_names is not None
-        else iter_authoritative_catgirl_names(config_manager)
+        else list(iter_authoritative_catgirl_names(config_manager))
     )
     faces_dir = getattr(config_manager, "card_faces_dir", None)
     meta_fn = getattr(config_manager, "card_face_meta_path", None)
@@ -1596,7 +1598,13 @@ def _find_card_asset_co_owner_sync(
                     other_path = Path(candidate)
         elif isinstance(faces_dir, (str, os.PathLike)):
             other_path = Path(faces_dir) / f"{other_name}.png"
-        if other_path is not None and paths_refer_to_same_entry(other_path, asset_path):
+        if other_path is None:
+            continue
+        # Another character's asset may sit under a name differing only in case.
+        # A tuple, not a set: Windows paths compare equal ignoring case, and a set
+        # would drop the resolved spelling in a case-sensitive directory.
+        candidates = (other_path, resolve_card_asset_path(other_path, other_name, names))
+        if any(paths_refer_to_same_entry(candidate, asset_path) for candidate in candidates):
             return other_name
     return None
 
@@ -1727,6 +1735,7 @@ async def _rename_catgirl_serialized(old_name: str, new_name: str, *, sync_commi
         )
     unsafe_card_asset = await asyncio.to_thread(
         _find_self_referential_card_symlink, _config_manager, old_name, new_name,
+        list(characters['猫娘'].keys()),
     )
     if unsafe_card_asset is not None:
         return JSONResponse(
@@ -1909,9 +1918,11 @@ async def _rename_catgirl_transaction(
             exc, numeric_theater_root, "重命名角色预检失败",
         )
     # Include cover files in the snapshot so failed migration can roll back.
-    old_face = _config_manager.card_faces_dir / f"{old_name}.png"
+    # The source may sit under a name differing only in case (YUI.png for Yui).
+    _roster_names = list(characters['猫娘'].keys())
+    old_face = await asyncio.to_thread(card_face_path, _config_manager, old_name, _roster_names)
     new_face = _config_manager.card_faces_dir / f"{new_name}.png"
-    old_meta = _config_manager.card_face_meta_path(old_name)
+    old_meta = await asyncio.to_thread(card_meta_path, _config_manager, old_name, _roster_names)
     new_meta = _config_manager.card_face_meta_path(new_name)
     memory_root = Path(_config_manager.memory_dir)
     moved_paths = (
@@ -2023,6 +2034,7 @@ async def _rename_catgirl_transaction(
                 new_name=new_name,
                 roster=characters_snapshot["猫娘"],
                 character_id=renamed_character_id,
+                card_sources={"face": old_face.name, "meta": old_meta.name},
             )
 
             # to_thread: recent.json reads/writes in rename acquire file locks, never on the event-loop
@@ -3494,8 +3506,9 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
         }
 
     characters_snapshot = copy.deepcopy(characters)
-    face_path = _config_manager.card_faces_dir / f"{name}.png"
-    meta_path = _config_manager.card_face_meta_path(name)
+    _roster_names = list((characters.get("猫娘") or {}).keys())
+    face_path = await asyncio.to_thread(card_face_path, _config_manager, name, _roster_names)
+    meta_path = await asyncio.to_thread(card_meta_path, _config_manager, name, _roster_names)
 
     def _collect_delete_snapshot_targets_sync() -> list[Path]:
         existing_names = list((characters.get("猫娘") or {}).keys())
