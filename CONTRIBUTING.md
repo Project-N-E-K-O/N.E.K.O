@@ -49,7 +49,7 @@ uv run python -m app.main_server
 # Optional: uv run python -m app.agent_server
 ```
 
-When main_server and agent_server run as separate commands, plugin LLM tools register only if both get the same tool registration credential: write one random value into two files and start each server with `NEKO_TOOL_REGISTRATION_TOKEN_FILE` pointing at its own file (each server deletes its file after reading it; a configured file that is missing, empty or cannot be deleted stops that server). Running `plugin/user_plugin_server.py` on its own in place of agent_server works the same way: point its `NEKO_TOOL_REGISTRATION_TOKEN_FILE` at the second file. They also need the same `NEKO_INSTANCE_ID` in their environment: without it, switching NekoPower on or off is refused with `403`. `uv run python launcher.py` sets all of this up by itself.
+When main_server and agent_server run as separate commands, plugin LLM tools register only if both get the same tool registration credential: write one random value into two files and start each server with `NEKO_TOOL_REGISTRATION_TOKEN_FILE` pointing at its own file (each server deletes its file after reading it; a configured file that is missing, empty or cannot be deleted stops that server). Running `plugin/user_plugin_server.py` on its own in place of agent_server works the same way: point its `NEKO_TOOL_REGISTRATION_TOKEN_FILE` at the second file. They also need the same `NEKO_INSTANCE_ID` in their environment: without it agent_server refuses to switch NekoPower on or off (`403`), and the main UI gets a `502`. `uv run python launcher.py` sets all of this up by itself.
 
 Visit `http://localhost:48911` to configure API keys and start using.
 
