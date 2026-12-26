@@ -1869,7 +1869,9 @@ async def proxy_admin_control(payload: dict = Body(...)):
         return blocked
     try:
         client = _get_http_client()
-        r = await client.post(f"{TOOL_SERVER_BASE}/admin/control", json=payload, timeout=5.0)
+        r = await client.post(
+            f"{TOOL_SERVER_BASE}/admin/control", json=payload, headers=_launch_token_header(), timeout=5.0,
+        )
         if not r.is_success:
             return JSONResponse({"success": False, "error": f"tool_server responded {r.status_code}"}, status_code=502)
 

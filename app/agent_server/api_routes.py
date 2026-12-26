@@ -1244,7 +1244,7 @@ async def _close_browser_at_end_all(*, track: str = "all") -> None:
                 builtin_provider.kill_browser_unwaited(track=track)
 
 
-@app.post("/admin/control")
+@app.post("/admin/control", dependencies=[Depends(require_launch_token)])
 async def admin_control(payload: Dict[str, Any]):
     action = (payload or {}).get("action")
     if action == "end_all":

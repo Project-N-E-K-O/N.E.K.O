@@ -3221,6 +3221,8 @@ async def test_the_switches_are_changed_only_with_the_token_of_this_launch(wirin
         ("/agent/command", {"command": "set_agent_enabled", "enabled": not before[0]}),
         ("/agent/command", {"command": "set_flag", "key": "browser_use_enabled", "value": True}),
         ("/agent/flags", {"computer_use_enabled": True}),
+        # The other way to the same switch.
+        ("/admin/control", {"action": "disable_analyzer" if before[0] else "enable_analyzer"}),
     ]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         for path, body in changes:
@@ -3231,6 +3233,8 @@ async def test_the_switches_are_changed_only_with_the_token_of_this_launch(wirin
         assert (await client.get("/agent/flags")).status_code == 200
         for path, body in (("/agent/command", {"command": "refresh_state"}), ("/agent/flags", {})):
             assert (await client.post(path, json=body, headers={TOKEN_HEADER: "the-launch"})).status_code == 200
+        let_in = await client.post("/admin/control", json={"action": "nothing of the kind"}, headers={TOKEN_HEADER: "the-launch"})
+        assert let_in.status_code == 400
 
 
 async def test_the_console_reads_the_switches_without_using_up_the_notification_for_the_main_page(wiring, monkeypatch):

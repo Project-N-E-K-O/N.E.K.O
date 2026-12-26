@@ -554,7 +554,7 @@ async def test_a_command_whose_answer_never_came_does_not_stand_in_the_way_of_th
 
 @pytest.mark.asyncio
 async def test_every_switch_handed_on_brings_the_token_the_agent_process_asks_for(monkeypatch):
-    """The panel's command and flags, the card that switches on, and switching off with the character."""
+    """The panel's command and flags, the card that switches on, switching off with the character, and stopping everything."""
     import httpx2 as httpx
 
     import config
@@ -574,7 +574,8 @@ async def test_every_switch_handed_on_brings_the_token_the_agent_process_asks_fo
     assert (await router.update_agent_flags(_Asked({"lanlan_name": "Lan", "flags": {"browser_use_enabled": True}})))["success"] is True
     assert await router._switch_nekopower_on(manager, "Lan") == ""
     assert await router.force_disable_agent_for_character_switch("Lan") is True
-    assert reached == ["/agent/command", "/agent/flags", "/agent/command", "/agent/command"]
+    assert (await router.proxy_admin_control({"action": "end_all"}))["success"] is True
+    assert reached == ["/agent/command", "/agent/flags", "/agent/command", "/agent/command", "/admin/control"]
 
 
 class _Asked:

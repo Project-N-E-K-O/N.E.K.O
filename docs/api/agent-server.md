@@ -32,7 +32,7 @@ Main and Agent use HTTP for control and queries and ZeroMQ for events in separat
 | `GET` | `/tasks/{task_id}` | Read one task; unknown task returns `404` |
 | `POST` | `/tasks/{task_id}/cancel` | Stop one task; unknown task returns `404`, an already ended one returns `success: false` with its `status` |
 | `POST` | `/api/agent/tasks/{task_id}/complete` | Completion callback for a plugin's deferred result |
-| `POST` | `/admin/control` | Administrative control; `action: "end_all"` stops every task under way |
+| `POST` | `/admin/control` | Administrative control; `action: "end_all"` stops every task under way; needs `X-CSRF-Token` |
 | `POST` | `/notify_config_changed` | Internal notification after model/API configuration changes |
 
 The task object returned by `/tasks` is described under "Task object" in [Agent API](/api/rest/agent). Its fields may grow.
