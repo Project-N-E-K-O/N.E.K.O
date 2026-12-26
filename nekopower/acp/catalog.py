@@ -884,7 +884,8 @@ class Finder:
     the user has elsewhere. That one is not started for it: what it is was
     known before it was fetched. It raises ``AcpUnavailable`` where what the
     host installed cannot be used: that is said where the user has none
-    elsewhere. Blocking.
+    elsewhere. A program of a desktop app is not taken for there once it is
+    gone, however short that is: the app removes one as it updates. Blocking.
     """
 
     def __init__(
@@ -903,7 +904,9 @@ class Finder:
         """Return what was found, or None and why not (its text, code and facts). Blocking."""
         now = time.monotonic()
         if not again and self._kept is not None and now - self._kept[0] < _FOUND_KEPT_SECONDS:
-            return self._kept[1], self._kept[2]
+            kept = self._kept[1]
+            if kept is None or not kept.desktop or os.path.isfile(kept.desktop):
+                return kept, self._kept[2]
         forgotten = self._forgotten
         found: Found | None = None
         unfit: AcpUnavailable | None = None

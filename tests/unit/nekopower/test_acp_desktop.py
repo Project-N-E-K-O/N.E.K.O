@@ -313,6 +313,39 @@ async def test_without_the_program_it_says_so_and_works_again_once_that_is_back(
     assert driver.launch().env["PROGRAM_PATH"] == back
 
 
+async def test_once_the_program_is_gone_the_next_session_is_in_the_users_own(
+    tmp_path: Path, maker: Maker, app: App, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("nekopower.acp.catalog._node_fits", lambda *_how: None)
+    _program(tmp_path / "bin", "nowhere-adapter", "nowhere-adapter 2.0.0")
+    _program(tmp_path / "bin", "nowhere-program", "1.6.0")
+    path = app.brings("1.7.0")
+    driver = AcpKindDriver(app.kind, search=[str(tmp_path / "bin")], programs=_with(maker, tmp_path / "agents", app))
+    await driver.install(_idle, desktop=True)
+    began_with = driver.launch()
+    assert began_with.env["PROGRAM_PATH"] == path and not driver.superseded(began_with)
+    app.drops(path)
+    # A process that holds many sessions would start the next in what is gone, though there is another.
+    assert driver.superseded(began_with)
+    after = driver.launch()
+    assert "2.0.0" in after.version and not driver.superseded(after)
+    # Back in the one of the app once that has it again.
+    app.brings("1.9.0")
+    assert driver.superseded(after)
+
+
+async def test_what_was_found_a_moment_ago_is_not_used_once_the_app_removed_it(tmp_path: Path, maker: Maker, app: App) -> None:
+    first = app.brings("1.7.0")
+    driver = AcpKindDriver(app.kind, search=[], programs=_with(maker, tmp_path / "agents", app))
+    await driver.install(_idle, desktop=True)
+    # As the window for signing in looks for it.
+    assert driver.finder.found().env["PROGRAM_PATH"] == first
+    second = app.brings("1.8.0")
+    assert driver.finder.found().env["PROGRAM_PATH"] == first
+    app.drops(first)
+    assert driver.finder.found().env["PROGRAM_PATH"] == second
+
+
 async def test_it_is_not_fetched_whole_where_the_program_went_after_the_page_was_drawn(tmp_path: Path, maker: Maker, app: App) -> None:
     programs = _with(maker, tmp_path, app)
     for version in (None, "1.2.0"):
