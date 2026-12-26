@@ -24,6 +24,7 @@ own tests use (``frontend/plugin-manager/src/agency/fixtures``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 from typing import Any
@@ -1845,6 +1846,47 @@ async def test_what_could_not_be_written_twice_is_let_go_and_nothing_after_it(ho
     rows = [(event.type, event.payload.get("text") or event.payload.get("tool_call_id")) for event in await host.ledger.events(cid)]
     kinds = [row for row in rows if row[0] in ("text", "tool_start")]
     assert kinds == ([("tool_start", "c2")] if where == "a-call" else []) + [("text", "there")]
+
+
+@pytest.mark.parametrize("busy", [1, 3])
+@pytest.mark.parametrize("piece", ["a", "a" * 5000], ids=["short", "more-than-waits"])
+async def test_what_a_turn_begins_with_is_of_that_turn_though_the_ledger_was_busy_as_it_began(hosts, tmp_path, monkeypatch, busy, piece):
+    """Its first words wait for the row it begins with, and none of them is let go for that."""
+    from nekopower.host.task_agents import _Session
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    cid = (await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", session_id=sid))[0].id
+    manager, session = host.task_agents, _Session(cid, session_id=sid)
+    manager._sessions[cid], manager._held_by[sid] = session, cid
+    writes, rows_of, left = host.ledger.append_event, host.ledger.append_events, [busy]
+
+    async def one(commission_id: str, *args: Any, **values: Any) -> Any:
+        if left[0]:
+            raise OSError("the ledger is busy")
+        return await writes(commission_id, *args, **values)
+
+    async def many(commission_id: str, rows: Any) -> None:
+        if left[0]:
+            raise OSError("the ledger is busy")
+        await rows_of(commission_id, rows)
+
+    monkeypatch.setattr(host.ledger, "append_event", one)
+    monkeypatch.setattr(host.ledger, "append_events", many)
+    said = [letter * len(piece) for letter in "ABCDE"]
+    try:
+        for delta in said:
+            with contextlib.suppress(OSError):
+                await manager._handle({"type": "text", "session_id": sid, "delta": delta})
+            left[0] = max(0, left[0] - 1)
+        await manager._flush(session)
+    finally:
+        del manager._sessions[cid], manager._held_by[sid]
+    rows = await host.ledger.run(lambda conn: conn.execute(
+        "SELECT type, payload FROM events WHERE commission_id = ? AND type IN ('turn_start', 'text') ORDER BY seq", (cid,)
+    ).fetchall())
+    assert [row["type"] for row in rows].index("turn_start") == 0
+    assert "".join(json.loads(row["payload"]).get("text", "") for row in rows) == "".join(said)
 
 
 async def test_what_can_never_be_written_does_not_keep_what_comes_after_it_out_of_the_journal(hosts, tmp_path):

@@ -65,6 +65,8 @@ from .types import (
     _ENDS_A_THOUGHT,
     _END_LOOKS,
     _LOOKS,
+    _COUNTED,
+    _SINCE,
     _NEXT,
     _UNWRITABLE,
 )
@@ -201,7 +203,10 @@ class RuntimeEventsMixin:
     async def _begin_turn(self, session: _Session) -> None:
         """Begin a turn of the journal, where none is under way."""
         if session.turn_id is None:
+            # Of the turn before. What waits there from here on is of this one, and comes after its row.
             await self._flush_what_is_left(session)
+            session.turn_id = ""
+        if not session.turn_id:
             begun = await self._journal_row(session, "turn_start", {})
             if begun is not None:
                 session.turn_id = f"{session.commission_id}/{begun}"
@@ -213,7 +218,7 @@ class RuntimeEventsMixin:
             return
         hub.delta(
             {
-                "session": session.session_id, "entry": entry, "type": kind, "turn": session.turn_id,
+                "session": session.session_id, "entry": entry, "type": kind, "turn": session.turn_id or None,
                 "commission": session.commission_id, "offset": offset, "text": text,
             }
         )
@@ -1241,9 +1246,10 @@ class RuntimeEventsMixin:
         def told_more() -> bool:
             return session.sent != sent_before or self._more_to_say(session) or self._not_known_of(session, event)
 
+        await self._takes_its_question_back(session, status)
+        # (After what may fail: this is acted on again then (``_reported_after_all``), with what the user allowed for it.)
         pr_permit = session.pr_permit if event.get("create_pr") is True else None
         session.pr_permit = None
-        await self._takes_its_question_back(session, status)
         if target == "done" and told_more():
             # It is not the last of it: what it is still to be told is said once this run is over, or was said just
             # now, after this was put on record as it came (``_as_it_goes_on``).
@@ -1303,6 +1309,8 @@ class RuntimeEventsMixin:
         ):
             return event
         await self._reported_too_soon(session, event)
+        # In hand no more: acted on again as its run ends, it would be told twice.
+        session.report_left = None
         kept = {name: event[name] for name in ("type", "session_id", "seq", "given", "artifacts") if name in event}
         return {**kept, "status": "progress", "summary": event.get("summary"), "details": event.get("details"), "done_so_far": True}
 
@@ -1609,6 +1617,8 @@ class RuntimeEventsMixin:
 
     async def _stands_by_now(self, session: _Session, event: dict[str, Any], sent: int) -> None:
         """Act on the end of a run that was held (``_stands_later``), unless another run decides."""
+        from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
         commission_id = session.commission_id
         live = self._sessions.get(commission_id)
         if self._closed or session.held_end is not event or live is not None and live is not session:
@@ -1616,7 +1626,9 @@ class RuntimeEventsMixin:
             return
         if live is None and (commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up):
             return
-        if session.sent != sent or live is not None and (live.closing or not live.idle):
+        # (None is, in one whose process is gone, whatever it was sent.)
+        busy = event.get("error") != PROCESS_EXITED_ERROR and (session.sent != sent or live is not None and not live.idle)
+        if busy or live is not None and live.closing:
             # A run is under way, whose end decides. What began it may be refused yet, though, and this one stands then;
             # and a session on its way out may be gone with nobody else to come by.
             self._stands_later(session, event, sent)
@@ -1695,8 +1707,10 @@ class RuntimeEventsMixin:
         from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
         commission_id = session.commission_id
-        since = self._said_since(session)
         reason = event.get("reason")
+        # Its process is gone: nothing that is said to it now reaches it, or begins another run.
+        gone = reason == "error" and event.get("error") == PROCESS_EXITED_ERROR
+        since = event.setdefault(_SINCE, self._said_since(session, gone=gone))
         if "waking_jobs" in event and isinstance(event.get("waking_jobs"), int):
             session.waking_jobs = max(0, int(event["waking_jobs"]))
         if reason != "closed" and event.get("redirected") is True:
@@ -1889,29 +1903,34 @@ class RuntimeEventsMixin:
         elif reason == "error" and _LOOKS in event and commission.status in ENDED_STATUSES:
             # Down as failed since this was looked at first: only its session was still to be let go.
             pass
+        elif gone and _LOOKS in event and since():
+            await self._goes_on_elsewhere(session)
+            return
         elif reason == "error":
-            if event.get("error") != PROCESS_EXITED_ERROR and (
-                event.get("model_error") is True or event.get("stop_reason") == "error"
-            ):
-                err_model = str(event.get("error_model") or "")
-                if not err_model and session.model is not None and len(session.model) >= 2:
-                    err_model = str(session.model[1] or "")
-                self._record_token_tracker_error(
-                    model=err_model or "task_agent",
-                    call_type="task_agent",
-                )
-            error_kind = event.get("error_kind")
-            if isinstance(error_kind, str) and error_kind:
-                try:
-                    await self._ledger.append_event(
-                        commission_id,
-                        "error_classified",
-                        {"error_kind": error_kind, "error": str(event.get("error") or "")[:300]},
+            if _COUNTED not in event:
+                event[_COUNTED] = None
+                if event.get("error") != PROCESS_EXITED_ERROR and (
+                    event.get("model_error") is True or event.get("stop_reason") == "error"
+                ):
+                    err_model = str(event.get("error_model") or "")
+                    if not err_model and session.model is not None and len(session.model) >= 2:
+                        err_model = str(session.model[1] or "")
+                    self._record_token_tracker_error(
+                        model=err_model or "task_agent",
+                        call_type="task_agent",
                     )
-                except asyncio.CancelledError:
-                    raise
-                except Exception:  # noqa: BLE001 - classification note is diagnostic only
-                    logger.debug("noting classified error failed", exc_info=True)
+                error_kind = event.get("error_kind")
+                if isinstance(error_kind, str) and error_kind:
+                    try:
+                        await self._ledger.append_event(
+                            commission_id,
+                            "error_classified",
+                            {"error_kind": error_kind, "error": str(event.get("error") or "")[:300]},
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - classification note is diagnostic only
+                        logger.debug("noting classified error failed", exc_info=True)
             # A start's texts are numbered from 1, its first work (its opening, where it has
             # one) first: a run that says it took none of them (it ended before it was sent
             # anything: the host could not say it may be worked on, say) took nothing this start sent.
@@ -1926,8 +1945,10 @@ class RuntimeEventsMixin:
                 # Nothing of it was taken: it did not start, rather than stop. (Not so of a
                 # commission opened by an earlier start, which this one only went on with.)
                 said = "start" if session.sent == 0 or session.opening_sent else "run"
+                if said == "start" and event[_COUNTED] is None and commission.session_id:
+                    event[_COUNTED] = self._start_failed(commission.session_id, session.stops_seen)
                 ended = await self._fail(
-                    commission_id, error or "the run failed", said=said, detail=error, free=session.free,
+                    commission_id, error or "the run failed", said=said, detail=error, free=session.free, start_noted=event[_COUNTED],
                     stuck_on=self._stuck_on_account(session, event), since=since,
                 )
             else:
@@ -1961,12 +1982,24 @@ class RuntimeEventsMixin:
                     commission_id, error or "the run failed", said="run", detail=error, free=session.free,
                     stuck_on=self._stuck_on_account(session, event), at_work=True, since=since,
                 )
+            if gone and not ended and since():
+                await self._goes_on_elsewhere(session)
+                return
             if not ended and since():
                 # Said while that could not be written: it is passed on, as the user was told, and begins another run.
                 session.held_end = event
                 return
         await self._end_what_it_started(commission_id)
         self._give_back_woken(commission_id)
+        await self._close_session(session)
+
+    async def _goes_on_elsewhere(self, session: _Session) -> None:
+        """Let go of a session whose process is gone, where something was said to it while that its commission failed could not be written.
+
+        The user was told that it is passed on: its commission, at work
+        still, is taken up again with that (``_release``). It is not over,
+        and so what it started goes on as well.
+        """
         await self._close_session(session)
 
     async def _reported_after_all(self, session: _Session) -> bool:
@@ -1990,12 +2023,19 @@ class RuntimeEventsMixin:
             raise
         return session.handing_back is not None
 
-    def _said_since(self, session: _Session) -> Callable[[], bool]:
-        """Return what tells whether something was said to a session from here on, sent to it by then or not."""
+    def _said_since(self, session: _Session, *, gone: bool = False) -> Callable[[], bool]:
+        """Return what tells whether something was said to a session from here on, sent to it by then or not.
+
+        Of one that is ``gone``, also what it turned away too often to be
+        sent it once more.
+        """
         sent, before = session.sent, set(self._untold.of(session.commission_id))
-        return lambda: session.sent != sent or session.wind_up_left is None and any(
-            word not in before for word in self._untold.sayable(session)
-        )
+
+        def said() -> bool:
+            waits = self._untold.waiting(session.commission_id, session) if gone else self._untold.sayable(session)
+            return session.sent != sent or session.wind_up_left is None and any(word not in before for word in waits)
+
+        return said
 
     def _more_to_say(self, session: _Session) -> bool:
         """Whether something waits that a session can still be told; not one that hands over what it has, being allowed no more.

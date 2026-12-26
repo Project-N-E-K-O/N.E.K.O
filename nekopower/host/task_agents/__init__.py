@@ -171,6 +171,8 @@ from .types import (  # noqa: F401
     _THEN,
     _NEXT,
     _LOOKS,
+    _COUNTED,
+    _SINCE,
     _END_LOOKS,
     _UNWRITABLE,
     _CAUGHT_UP_SECONDS,

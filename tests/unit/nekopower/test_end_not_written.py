@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 
 from tests.unit.nekopower.host_fakes import outbox, wait_until
-from tests.unit.nekopower.untold_world import ACP, BUILTIN, Turn, World, told_in
+from tests.unit.nekopower.untold_world import ACP, BUILTIN, Turn, World, held, told_in
 
 pytestmark = pytest.mark.integration_serial
 
@@ -215,6 +215,117 @@ async def test_a_run_that_failed_lets_its_place_go(world: World) -> None:
     await world.failed(commission_id)
     assert (len(tried), len(await told(world))) == (AT_ONCE + 2, 1)
     await world.goes_on(commission_id)
+
+
+@pytest.mark.parametrize("at_try", [1, AT_ONCE], ids=["between-two-tries", "before-it-is-looked-at-again"])
+async def test_what_the_user_says_as_its_process_is_gone_is_told_to_the_next(world: World, at_try: int) -> None:
+    """Nothing begins another run in one that is gone: it is let go, and its commission taken up again with that. What it started goes on."""
+    if world.name == BUILTIN:
+        pytest.skip("it is worked on in no process of its own")
+    agents, saying, tried = world.host.task_agents, [], []
+    writes = agents._reporter.transition
+
+    async def writing(commission_id: str, status: str, **values: Any) -> Any:
+        if status == "failed" and commission_id == of and len(tried) < AT_ONCE:
+            tried.append(status)
+            if len(tried) == at_try:
+                saying.append(asyncio.ensure_future(world.host.tell(commission_id, A)))
+                await asyncio.sleep(0)
+            raise OSError("the disk is full")
+        return await writes(commission_id, status, **values)
+
+    world.monkeypatch.setattr(agents._reporter, "transition", writing)
+    world.script(held("goes_away"))
+    of = commission_id = await world.dispatch()
+    await world.at_turn(1)
+    child, _made = await world.host.ledger.create(
+        lanlan_name="Lan", title="read the pages", dispatch_text="read the pages", source="task_agent", route="task_agent",
+        parent_id=commission_id, status="working",
+    )
+    world.let_go_to()
+    await world.at_turn(2)
+    assert (await world.host.ledger.get(child.id)).status == "working"
+    await world.host.ledger.transition(child.id, "done", reason="it is done")
+    await world.host.task_agents._tell_parent(await world.host.ledger.get(child.id), "completed", "")
+    await world.status(commission_id, "done")
+    await world.released()
+    assert (await saying[0], told_in(world.heard(), A)) == (True, [A])
+
+
+async def test_a_failure_that_is_looked_at_again_is_counted_once(world: World) -> None:
+    """With each look the pause before the next start in its session would double, and one error be many."""
+    agents, starts, errors = world.host.task_agents, [], []
+    notes = agents._start_failed
+    world.monkeypatch.setattr(agents, "_start_failed", lambda *args: starts.append(args) or notes(*args))
+    world.monkeypatch.setattr(agents, "_record_token_tracker_error", lambda **values: errors.append(values))
+    tried = unwritten(world, "failed", times=2 * AT_ONCE)
+    world.script("fails")
+    ends = agents._act_on_end
+
+    async def as_it_began(session: Any, event: dict[str, Any]) -> None:
+        # (As where the host could not say that it may be worked on, or its model turned it down.)
+        event.update({"inputs": 0, "model_error": True, "error_kind": "server"})
+        session.opening_sent = True
+        await ends(session, event)
+
+    world.monkeypatch.setattr(agents, "_act_on_end", as_it_began)
+    commission_id = await world.dispatch()
+    await world.failed(commission_id)
+    kinds = [event.type for event in await world.host.ledger.events(commission_id)]
+    assert len(tried) == 2 * AT_ONCE + 1
+    assert (len(starts), len(errors), kinds.count("error_classified")) == (1, 1, 1)
+
+
+async def test_what_was_reported_done_too_soon_is_told_once_though_its_row_could_not_be_written(world: World) -> None:
+    """More was said to it by then, so it is a step on the way, and is kept as that: not acted on once more as its run ends."""
+    if world.name == ACP:
+        pytest.skip("its driver makes that of it itself")
+    ledger, failed = world.host.ledger, []
+    writes = ledger.append_event
+
+    async def not_once(commission_id: str, kind: str, *args: Any, **values: Any) -> Any:
+        if kind == "report" and not failed:
+            failed.append(kind)
+            raise OSError("the disk is full")
+        return await writes(commission_id, kind, *args, **values)
+
+    world.monkeypatch.setattr(ledger, "append_event", not_once)
+    world.script(held("reports", says=FIXED), Turn("works", says="and it is blue"))
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    assert await world.host.tell(commission_id, A)
+    world.let_go()
+    await world.status(commission_id, "done")
+    await world.released()
+    (said,) = await told(world)
+    assert failed and (said.count(FIXED), said.count("and it is blue")) == (1, 1)
+
+
+async def test_a_report_that_is_acted_on_again_has_what_the_user_allowed_for_it(world: World) -> None:
+    """Whether its pull request may be opened was asked, and is not asked a second time."""
+    from nekopower.host.task_agents import _Session
+
+    agents, allowed, landed = world.host.task_agents, lambda: True, []
+    session = _Session("c1", session_id="s1", pr_repository="shop/site", pr_permit=allowed)
+
+    async def fails(*_args: Any) -> None:
+        raise OSError("the disk is full")
+
+    async def lands(_session: Any, **how: Any) -> bool:
+        landed.append(how["pr_permit"])
+        return True
+
+    async def well(*_args: Any) -> None:
+        return None
+
+    world.monkeypatch.setattr(agents, "_lands_first", lands)
+    session.report_left = ({"type": "report", "status": "ready", "summary": FIXED, "create_pr": True}, session.sent)
+    world.monkeypatch.setattr(agents, "_takes_its_question_back", fails)
+    with pytest.raises(OSError):
+        await agents._reported_after_all(session)
+    world.monkeypatch.setattr(agents, "_takes_its_question_back", well)
+    await agents._reported_after_all(session)
+    assert landed == [allowed] and session.pr_permit is None
 
 
 @pytest.mark.parametrize("how", ["fails", "is_stuck"])

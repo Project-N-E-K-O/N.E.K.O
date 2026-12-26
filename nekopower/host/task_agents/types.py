@@ -92,6 +92,11 @@ _NEXT = "nekopower/next"
 # looks (about a minute) it is not the ledger that is busy: the commission is put down as failed instead.
 _LOOKS = "nekopower/looks"
 _END_LOOKS = 6
+# In the end of a run that failed: that its error was counted, which is done once however often it is looked at; and
+# whether it was noted as a start that failed in its session (``_start_failed``), None where it was not one.
+_COUNTED = "nekopower/counted"
+# In the same: what tells whether something was said to the session since it was first looked at (``_said_since``).
+_SINCE = "nekopower/since"
 # What the ledger says of a row it can never take, for what is in it (text that is no text, say): trying again
 # would not help. Anything else it says of itself, and of this moment.
 _UNWRITABLE = (ValueError, TypeError, OverflowError, sqlite3.DataError, sqlite3.InterfaceError)
@@ -399,6 +404,7 @@ class _Session:
     # thought being had (the sequence number of its ``thinking`` row, and its words so far),
     # each call by the sequence number of its ``tool_start`` row, and how much output each sent
     # so far. Lengths in UTF-16 code units. Never anything a model is given.
+    # (The turn is "" where it is under way and its row could not be written yet: tried again with what comes next.)
     turn_id: str | None = None
     reply_id: str | None = None
     reply_size: int = 0
