@@ -25,14 +25,12 @@ import './catalog'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { draftFamiliar, getCommissionDetail, getTemplates, makeFamiliar, pickDirectory, whatBecameOf } from '@/api/console'
+import { draftFamiliar, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
 import type { FamiliarTemplate } from '@/api/console'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
-import { startCommission } from '../journal/client'
 import { refused } from '../refused'
-import { randomId } from '@/utils/randomId'
 import { kindOf } from '../kinds'
 import { useAgencyStore } from '../store'
 import { strong } from '../strong'
@@ -179,12 +177,14 @@ const DUTY_MOST = 200
 let madeOf = ''
 /** For the user to send: under whatever they wrote to it meanwhile. */
 const leave = (session: string, text: string) => { store.drafts[session] = [store.drafts[session], text].filter(Boolean).join('\n') }
-/** Whether a familiar is at what it was told, where no answer came. It may be at something it was given in another window meanwhile. */
-async function isAt(session: string, text: string): Promise<boolean> {
-  const now = store.rowOf(session)?.commission
-  if (!now || ['cancelled', 'failed'].includes(now.status)) return false
-  // Where that cannot be asked either, it most likely is.
-  return getCommissionDetail(now.id).then((all) => (all.user_text || all.dispatch_text || '').trim() === text, () => true)
+/**
+ * Given it as if the user said it there, and seen through as that is: where no answer came, it stands there as not sent until the host
+ * says what became of it. Refused, it waits in the input. (It may be on record all the same, as stopped or failed.)
+ */
+async function give(session: string, text: string) {
+  await store.say(session, text, 'start')
+  const left = store.sent.find((each) => each.session === session && each.state === 'failed' && refused(each.failure))
+  if (left) store.takeBack(left.id)
 }
 async function make() {
   if (busy.value) return
@@ -195,20 +195,12 @@ async function make() {
   if (hand) store.handingOver.add(hand.session)
   const made = await during('make', async () => {
     const one = await makeFamiliar(asked)
-    // It is here either way. What it did not get to hear waits in its input: it was refused, or no answer came and it has nothing in hand.
-    // (What was refused may be on record all the same, as stopped or failed.)
-    const text = hand ? about.trim() : ''
-    const request = randomId()
-    const heard = !text || await startCommission(one.session_id, text, request).then(() => true, async (error) => {
-      if (refused(error)) return false
-      const settled = await whatBecameOf(request)
-      return settled && settled.state === 'taken'
-    })
+    // It is here either way.
+    if (hand && about.trim()) await give(one.session_id, about.trim())
     // What found no room in what it is there for, or was said beside that, is not lost either: it waits there as well.
     const rest = hand || about.trim() === madeOf ? '' : about.trim()
     if (rest && rest !== asked.duty) leave(one.session_id, rest)
     await store.loadSessions()
-    if (!(heard ?? await isAt(one.session_id, text))) leave(one.session_id, text)
     return one
   }).finally(() => { if (hand) store.handingOver.delete(hand.session) })
   if (!made) return

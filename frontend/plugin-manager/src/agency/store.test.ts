@@ -600,14 +600,14 @@ describe('what the user said', () => {
     it('and said again in the same words before anything is heard of it: that goes on, and this is stopped as what its own reply says', async () => {
       for (const [made, stopped] of [['c-first', [['c-first', { run: null }]]], [null, []]] as const) {
         const reply = later<{ commission_id: string }>()
+        const [cursor, id] = made ? [30, 'c1'] : [40, 'c2']
         vi.mocked(takeBackCommission).mockClear()
-        vi.mocked(startCommission).mockReturnValueOnce(reply.answer).mockResolvedValueOnce({ commission_id: 'c1' })
+        vi.mocked(startCommission).mockReturnValueOnce(reply.answer).mockResolvedValueOnce({ commission_id: id })
         const saying = store.say('a', '排一下', 'start')
         store.takeBack(store.sent.at(-1)!.id)
         const again = store.say('a', '排一下', 'start')
-        const cursor = made ? 30 : 40
-        pushed.item({ session: 'a', entry: brief(cursor, '排一下') })
         await again
+        pushed.item({ session: 'a', entry: { ...brief(cursor, '排一下'), commission: id } })
         await settle()
         expect(takeBackCommission).not.toHaveBeenCalled()
         expect(store.sent.map((each) => each.state)).toEqual(['back'])
@@ -1023,14 +1023,14 @@ describe('what the user said', () => {
       }
     })
   })
-  it('said again in the same words where it could not be sent, that is the one that turns up; the other stays, to be seen to', async () => {
+  it('said again in the same words where it could not be sent, that takes the place of the other: put back as well, it would be said twice', async () => {
     pushed.open()
     vi.mocked(startCommission).mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValueOnce({ commission_id: 'c1' })
     await store.say('a', '排一下', 'start')
     await store.say('a', '排一下', 'start')
     pushed.item({ session: 'a', entry: brief(30, '排一下') })
     await settle()
-    expect(store.sent.map((each) => [each.id, each.state])).toEqual([[1, 'failed']])
+    expect(store.sent.map((each) => [each.id, each.state])).toEqual([])
   })
   it('goes by what became of it where that is known, not by its words', async () => {
     pushed.open()
@@ -1197,13 +1197,16 @@ describe('what the user said', () => {
       await store.say('a', '换一箱', 'tell')
       expect(tellCommission).not.toHaveBeenCalled()
     })
-    it('and so it is to tell another the same', async () => {
-      vi.mocked(settleRequest).mockReset().mockRejectedValue(offline)
+    it.each([['taken', []], ['not_taken', ['c2']]])('whatever is in hand by then, it is the same familiar that heard it: %s', async (state, told) => {
+      vi.mocked(settleRequest).mockReset().mockRejectedValueOnce(offline).mockResolvedValue({ state } as never)
       await store.say('a', '再称一下', 'tell')
+      await settle()
+      vi.mocked(tellCommission).mockClear()
       vi.mocked(getSessions).mockResolvedValue(list(row('a', { commission: { id: 'c2', status: 'working' } as SessionRow['commission'] })))
       await store.loadSessions()
       await store.say('a', '再称一下', 'tell')
-      expect(vi.mocked(tellCommission).mock.calls.map((call) => call[0])).toEqual(['c1', 'c2'])
+      expect(settleRequest).toHaveBeenLastCalledWith(expect.any(String), 'c1')
+      expect(vi.mocked(tellCommission).mock.calls.map((call) => call[0])).toEqual(told)
     })
     it('nor is it sent beside it where it was written anew, and not put back', async () => {
       vi.mocked(settleRequest).mockRejectedValue(offline)
@@ -1235,6 +1238,81 @@ describe('what the user said', () => {
       await settle()
       expect(settleRequest).toHaveBeenCalledTimes(1)
       expect(store.sent.map((each) => [each.text, each.state])).toEqual([['甲', 'there'], ['乙', 'failed']])
+    })
+    describe('whatever comes meanwhile', () => {
+      const idle = () => vi.mocked(getSessions).mockResolvedValue(list(row('a', { commission: null })))
+      const working = (id: string, run = 1) => vi.mocked(getSessions).mockResolvedValue(list(row('a', { commission: { id, status: 'working', run } as SessionRow['commission'] })))
+      const begun = () => vi.mocked(startCommission).mock.lastCall![2]!
+      beforeEach(async () => {
+        idle()
+        await store.loadSessions()
+        vi.mocked(takeBackCommission).mockClear()
+        vi.mocked(settleRequest).mockReset().mockRejectedValue(offline)
+        vi.mocked(tellCommission).mockReset().mockResolvedValue({ success: true })
+        vi.mocked(startCommission).mockReset().mockRejectedValueOnce(offline).mockResolvedValue({ commission_id: 'c10', run: 2 })
+      })
+      it('not taken, and gone on with since: it is in the journal, and no more said to have gone nowhere', async () => {
+        vi.mocked(settleRequest).mockResolvedValue({ state: 'not_taken' })
+        await store.say('a', '甲', 'start')
+        await settle()
+        expect(store.sent.map((each) => [each.state, each.known])).toEqual([['failed', 'not']])
+        pushed.item({ session: 'a', entry: { ...brief(30, '甲'), request: begun(), unsaid: true } })
+        await settle()
+        expect(store.sent).toHaveLength(1)
+        pushed.item({ session: 'a', entry: { ...brief(30, '甲'), rev: 31, request: begun() } })
+        await settle()
+        expect(store.sent).toEqual([])
+      })
+      it('taken back before there was a reply, and said again: the host is asked, and it goes on where it has it', async () => {
+        const reply = later<never>()
+        vi.mocked(startCommission).mockReset().mockReturnValueOnce(reply.answer)
+        const first = store.say('a', '甲', 'start')
+        store.takeBack(store.sent[0]!.id)
+        store.drafts.a = ''
+        // Nobody can say: it is in the input again, and why is said, though no try has failed.
+        await store.say('a', '甲', 'start')
+        expect([store.drafts.a, store.unsureOf('a')]).toEqual(['甲', expect.any(Error)])
+        store.drafts.a = ''
+        vi.mocked(settleRequest).mockResolvedValue({ state: 'taken', commission_id: 'c9', run: 1 })
+        await store.say('a', '甲', 'start')
+        reply.give({ commission_id: 'c9', run: 1 } as never)
+        await first
+        await settle()
+        expect(startCommission).toHaveBeenCalledTimes(1)
+        expect(takeBackCommission).not.toHaveBeenCalled()
+        expect([store.drafts.a, store.sent.map((each) => each.state)]).toEqual(['', ['there']])
+      })
+      it.each([[true, []], [false, [['c9', { run: 1 }]]]])('taken back, what it began is stopped, and not where the user told that more since: %s', async (more, stopped) => {
+        await store.say('a', '甲', 'start')
+        await settle()
+        store.takeBack(store.sent[0]!.id)
+        working('c9')
+        await store.loadSessions()
+        store.drafts.a = ''
+        if (more) await store.say('a', '甲改过', 'tell')
+        vi.mocked(settleRequest).mockResolvedValue({ state: 'taken', commission_id: 'c9', run: 1 })
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect(vi.mocked(takeBackCommission).mock.calls).toEqual(stopped)
+      })
+      it.each([
+        ['改过的\n甲\n乙', '改过的\n乙'], ['甲\n乙', '乙'], ['改过的\n甲改过', '改过的\n甲改过'],
+        // Which of them it is nobody can say.
+        ['改过的\n甲\n甲', '改过的\n甲\n甲'],
+      ])('what stands over it in the input was changed: it is found by its own line, in 「%s」', async (written, left) => {
+        store.drafts.a = '先前写的'
+        working('c1')
+        await store.loadSessions()
+        vi.mocked(tellCommission).mockReset().mockRejectedValueOnce(offline)
+        await store.say('a', '甲', 'tell')
+        await settle()
+        store.takeBack(store.sent.at(-1)!.id)
+        store.drafts.a = written
+        vi.mocked(settleRequest).mockResolvedValue({ state: 'taken' })
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect(store.drafts.a).toBe(left)
+      })
     })
     describe('several of them put back, and sent as they stand', () => {
       const answers = (first: string, second: string) => vi.mocked(settleRequest).mockReset().mockImplementation(async (request) => {
@@ -1386,19 +1464,6 @@ describe('what the user said', () => {
         await said
         expect(vi.mocked(startCommission).mock.calls.map((call) => call[1])).toEqual(['甲', '乙'])
         expect(store.sent.at(-1)).toMatchObject({ text: '乙', how: 'start', commission: 'c10' })
-      })
-      it('told to another than it began, the same words are for that one', async () => {
-        vi.mocked(getSessions).mockResolvedValue(list(row('a', { commission: null })))
-        await store.loadSessions()
-        vi.mocked(startCommission).mockReset().mockRejectedValueOnce(offline)
-        vi.mocked(tellCommission).mockReset().mockResolvedValue({ success: true })
-        vi.mocked(settleRequest).mockReset().mockRejectedValueOnce(offline).mockResolvedValueOnce({ state: 'taken', commission_id: 'c9', run: 1 } as never)
-        await store.say('a', '甲', 'start')
-        await settle()
-        vi.mocked(getSessions).mockResolvedValue(list(row('a', { commission: { id: 'c2', status: 'working' } as SessionRow['commission'] })))
-        await store.loadSessions()
-        await store.say('a', '甲', 'tell')
-        expect(vi.mocked(tellCommission).mock.calls.map((call) => call.slice(0, 2))).toEqual([['c2', '甲']])
       })
       it('taken back, the run it began is stopped, as the journal tells, and none since', async () => {
         vi.mocked(takeBackCommission).mockClear()

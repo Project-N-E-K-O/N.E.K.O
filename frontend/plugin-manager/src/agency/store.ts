@@ -50,7 +50,8 @@ export type Say = 'tell' | 'redirect' | 'aside'
 /**
  * Something the user said that is not among the entries yet. `back`: they took it back while nobody could tell whether the host
  * has it. It is not shown any more; where it turns out that it has, that is stopped (or, said to one at work, it is said, and is no
- * more to be sent). `commission`: what was made of it. `to`: the one it was said to. `request`: the number it goes by.
+ * more to be sent). `at`, `after`: when it was said, or taken back, by the clock and by the journal. `commission`: what was made of it.
+ * `to`: the one it was said to. `request`: the number it goes by.
  * `known`: what the host said of it since, as no reply came: it does not have it, and will not; or that it cannot say.
  * `under`: what stood in the input as it was put back there, under that. `first`: what it has in it that no reply came to, and what
  * stands over that in it: the host is asked about those before it goes, and what it has is not said again. `bounced`: the words
@@ -79,8 +80,10 @@ const standsAs = (failure: unknown) => (failure as { response?: { data?: { detai
 export const IN_HAND: ReadonlySet<string> = new Set(['queued', 'working', 'waiting_user', 'resting'])
 /** Something to do of which it is not known whether the host has it. */
 const isOpen = (each: Sent) => each.state !== 'failed' || (!refused(each.failure) && each.known !== 'not')
-/** No reply came to it: the host is asked what became of it, until it says so. */
-const isUnsettled = (each: Sent) => (each.state === 'failed' || each.state === 'back') && !!each.failure && !refused(each.failure) && !each.known
+/** No reply came to it, or none yet and the user took it back: the host is asked what became of it, until it says so. */
+const isUnsettled = (each: Sent) => !each.known && (each.state === 'failed' || each.state === 'back') && (each.failure ? !refused(each.failure) : each.state === 'back')
+/** Why nobody can say, where no try has failed yet. */
+const NO_REPLY = new Error('no reply yet')
 /** Whether something was said in the same words. */
 const isSame = (each: Sent, text: string) => each.text.trim() === text.trim()
 /** A place in a conversation: something that was said or done, and the turn it is in. `found`: of what was looked for, where it stood as it was found. */
@@ -411,13 +414,16 @@ export const useAgencyStore = defineStore('agency', () => {
   /** What the user said is written down now, however that came to be known: the copy shown meanwhile goes. */
   function reconcile() {
     const at = journal.value
-    const open = sent.value.filter((each) => each.session === at?.session && isOpen(each))
+    // (What waits to be sent is nowhere yet.)
+    const open = sent.value.filter((each) => each.session === at?.session && !each.first && (isOpen(each) || each.known === 'not'))
     if (!at || !open.length) return
     const said = at.said()
     const known = new Set<number>()
     for (const mine of open) {
       const same = (each: { text: string }) => each.text.trim() === mine.text.trim()
       let found = said.find((brief) => brief.request === mine.request)
+      // (What nobody was told, or will be, stands there as that; and as not sent here, for as long as the user leaves it.)
+      if (mine.known === 'not' && (!found || found.unsaid)) continue
       if (!found) {
         // By its words, where what is on record has no number.
         // Said again in the same words since, what turns up is that: this went nowhere, or its own reply still tells what it became.
@@ -462,8 +468,8 @@ export const useAgencyStore = defineStore('agency', () => {
     // The journal may not be read yet: then the list knows how far the session has come.
     const mine: Sent = { id: ++count, request: randomId(), session, text, how, ...(how !== 'start' && { to: commission }), state: 'going', at: Date.now() / 1000, after: Math.max(journal.value?.last.value ?? 0, row?.cursor ?? 0) }
     // What no reply came to, said once more: alone, or among other words where it was put back into the input. Not where more is asked
-    // for with it than was (to leave off for it what is being done), nor where another is told.
-    const isAgain = (each: Sent) => (how !== 'redirect' || each.how === 'redirect') && (!each.to || !mine.to || each.to === mine.to)
+    // for with it than was (to leave off for it what is being done). Whatever is in hand by now: it is the same familiar that heard it.
+    const isAgain = (each: Sent) => how !== 'redirect' || each.how === 'redirect'
     // (Said another time while that is asked, it is that.)
     if (sent.value.some((each) => each.session === session && each.first && isAgain(each) && isSame(each, text))) return
     const again = sent.value.filter((each) => each.session === session && isUnsettled(each) && isAgain(each) && (isSame(each, text) || without(text, atStart(each)) !== null))
@@ -497,17 +503,15 @@ export const useAgencyStore = defineStore('agency', () => {
       whole.first = undefined
       ;({ text } = whole)
     }
-    // Of what was taken back and never heard of again, in the same words: taken for this, this would be stopped. In other words
-    // it is still to be stopped, should it turn up; and what the host can be asked about goes by its number.
-    sent.value = sent.value.filter((each) => each.state !== 'back' || each.session !== session || !each.failure || !isSame(each, text) || isUnsettled(each))
+    // Of what went nowhere, in the same words: it is said now. (And taken back, and never heard of again: taken for this, this would be
+    // stopped. In other words it is still to be stopped, should it turn up; and what the host can be asked about goes by its number.)
+    sent.value = sent.value.filter((each) => (each.state !== 'back' && each.state !== 'failed') || each.session !== session || !isSame(each, text) || !each.failure || isUnsettled(each))
     try {
       if (how === 'start') {
         const { commission_id: made, run } = await startCommission(session, text, mine.request)
         const shown = now()
-        if (shown?.state === 'back') {
-          forget(mine.id)
-          void callOff(session, made, run)
-        } else if (shown) Object.assign(shown, { commission: made, run })
+        if (shown?.state === 'back') isHeard(shown, { commission_id: made, run })
+        else if (shown) Object.assign(shown, { commission: made, run })
       } else if (!commission) throw new Error('nothing in hand')
       else if (how === 'redirect') await redirectCommission(commission, text, true, mine.request)
       // From the input, which gives way to a question: none was seen.
@@ -542,7 +546,7 @@ export const useAgencyStore = defineStore('agency', () => {
   /**
    * The host has something no reply came to: it is not to be said once more. It leaves what is about to be said, and the input. Taken back
    * and not said again, what was made of it is stopped: also where nobody could say as it was said again, and the user changed it in the
-   * input since. Else it is shown until it is among the entries.
+   * input since; and not where the user told that more since. Else it is shown until it is among the entries.
    */
   function isHeard(mine: Sent, { commission_id: made, run }: Partial<Settled>) {
     const { session, how } = mine
@@ -551,15 +555,13 @@ export const useAgencyStore = defineStore('agency', () => {
       const { under } = whole.first!.find((at) => at.id === mine.id)!
       const gone = { under, text: mine.text }
       whole.first = whole.first!.filter((at) => at.id !== mine.id)
-      // It began something else than what is told the same now.
-      if (how === 'start' && whole.how !== 'start' && made && made !== whole.to) continue
       whole.text = isSame(mine, whole.text) ? '' : without(whole.text, gone) ?? whole.text
       whole.first = whole.first.map((at) => ({ ...at, under: without(at.under, gone) ?? at.under }))
       if (whole.how === 'start' && how === 'start') whole.to = made
       if (!whole.text) forget(whole.id)
     }
     const inInput = mine.state === 'back' && !wholes.length
-    if (inInput && how === 'start' && (mine.bounced === undefined || without(drafts[session] ?? '', mine) === null)) {
+    if (inInput && how === 'start' && !(made && isToldMore(mine, made)) && (mine.bounced === undefined || without(drafts[session] ?? '', mine) === null)) {
       forget(mine.id)
       if (made) void callOff(session, made, run)
       return
@@ -568,11 +570,16 @@ export const useAgencyStore = defineStore('agency', () => {
     if (inInput && how !== 'start') return forget(mine.id)
     Object.assign(mine, { state: 'there', failure: undefined, under: undefined, bounced: undefined, ...(how === 'start' && { commission: made, run }) })
   }
+  /** Whether the user said more to what was made of something, after they took that back: then it is to go on. */
+  const isToldMore = (mine: Sent, made: string) => sent.value.some((each) => each.to === made && each.at >= mine.at && isOpen(each) && each.state !== 'back')
+    || (journal.value?.session === mine.session && journal.value.said().some((each) => each.commission === made && !isSame(mine, each.text) && !each.unsaid && each.cursor > mine.after))
+  /** As of now it is in the input again. */
+  const takenBack = (mine: Sent) => Object.assign(mine, { state: 'back', at: Date.now() / 1000, after: Math.max(mine.after, journal.value?.session === mine.session ? journal.value.last.value : 0) })
   /** Something that was not sent yet, into the input again. What it has in it that no reply came to stands there as if put back by itself. */
   function putBack(whole: Sent, bounced?: boolean) {
     const under = drafts[whole.session]
     draft(whole.session, whole.text)
-    for (const each of firstOf(whole)) Object.assign(each, { under: joined(under, whole.first!.find((at) => at.id === each.id)!.under), bounced })
+    for (const each of firstOf(whole)) Object.assign(takenBack(each), { under: joined(under, whole.first!.find((at) => at.id === each.id)!.under), bounced })
     forget(whole.id)
   }
   async function settle(mine: Sent) {
@@ -599,17 +606,25 @@ export const useAgencyStore = defineStore('agency', () => {
     mine.under = drafts[mine.session] ?? ''
     draft(mine.session, mine.text)
     const { commission, run } = mine
-    if (isOpen(mine) && !commission && (mine.how === 'start' || isUnsettled(mine))) mine.state = 'back'
+    if (isOpen(mine) && !commission && (mine.how === 'start' || isUnsettled(mine))) takenBack(mine)
     else forget(id)
+    lookSoon()
     if (commission) void callOff(mine.session, commission, run)
   }
   const draft = (session: string, text: string) => { drafts[session] = [drafts[session], text].filter(Boolean).join('\n') }
   const joined = (...parts: (string | undefined)[]) => parts.filter(Boolean).join('\n')
-  /** The rest of what is written, without something that was put back there. Null where it does not stand there as it was put: with anything of that changed since, it is something else. */
+  /**
+   * The rest of what is written, without something that was put back there. Null where it does not stand there as it was put: with anything
+   * of that changed since, it is something else. Where what stands over it was changed, it is found by its lines, if that is one place,
+   * and nothing over it read the same as it was put there.
+   */
   function without(all: string, { under, text }: Pick<Sent, 'under' | 'text'>): string | null {
     if (under === undefined) return null
     const put = joined(under, text)
-    return all === put || all.startsWith(`${put}\n`) ? joined(under, all.slice(put.length + 1)) : null
+    if (all === put || all.startsWith(`${put}\n`)) return joined(under, all.slice(put.length + 1))
+    const at = `\n${all}\n`.indexOf(`\n${text}\n`)
+    if (at < 0 || `\n${all}\n`.includes(`\n${text}\n`, at + 1) || hasLines(under, text)) return null
+    return joined(all.slice(0, Math.max(0, at - 1)), all.slice(at + text.length + 1))
   }
   /** Where it stands in what is sent, which begins with a word. */
   const atStart = ({ under, text }: Sent) => ({ under: under?.trimStart(), text })
@@ -790,7 +805,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   /** Why nobody could say yet what became of something that is wanted back there. */
   const unsureOf = (session: string) => unsure().find((each) => each.session === session && each.failure)?.failure
-    ?? sent.value.find((each) => each.session === session && each.bounced && isUnsettled(each))?.failure ?? null
+    ?? sent.value.filter((each) => each.session === session && each.bounced && isUnsettled(each)).map((each) => each.failure ?? NO_REPLY)[0] ?? null
   /** The user goes on with something else: that is not said any more. It is looked up all the same. */
   function hush(session: string) {
     for (const each of unsure()) if (each.session === session) each.failure = null

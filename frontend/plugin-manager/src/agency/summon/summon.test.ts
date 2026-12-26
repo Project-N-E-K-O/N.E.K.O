@@ -4,7 +4,7 @@ import { createPinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { draftFamiliar, getCommissionDetail, getRuntime, getTemplates, installDsh, makeFamiliar, pickDirectory, setDefaultRuntime, whatBecameOf } from '@/api/console'
+import { draftFamiliar, getRuntime, getTemplates, installDsh, makeFamiliar, pickDirectory, setDefaultRuntime } from '@/api/console'
 import { i18n } from '@/i18n'
 import { openExternalUrl } from '@/utils/openExternal'
 import UnderBar from '../components/UnderBar.vue'
@@ -14,12 +14,11 @@ import sessions from '../fixtures/sessions.json'
 import AccountList from '../kindpage/AccountList.vue'
 import KindPage from '../kindpage/KindPage.vue'
 import PartnerDrawer from '../partners/PartnerDrawer.vue'
-import type { Handing } from '../store'
+import type { Handing, Sent } from '../store'
 import { provideWords } from '../words'
 import { bestOf, metersOf, spentUntil, usable } from './accounts'
 import type { KindAccount } from './accounts'
 import BringIn from './BringIn.vue'
-import { startCommission } from '../journal/client'
 import { askOwn, listAccounts, listKinds, readInstall, readKind, readPartners, changePartners } from './client'
 import { canCome, markFor, stateOf, toneOf } from './kindRow'
 import type { KindRow } from './kindRow'
@@ -27,19 +26,24 @@ import SummonScreen from './SummonScreen.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), query: {} as Record<string, string> }))
 const loadSessions = vi.hoisted(() => vi.fn(async () => true))
-const rowOf_ = vi.hoisted(() => vi.fn<(id: string) => { commission: { id?: string; status: string } | null } | null>(() => null))
-const held = vi.hoisted(() => ({ handing: null as null | Handing, handingOver: new Set<string>(), drafts: {} as Record<string, string> }))
+/** What is said to a familiar goes through the store, as it does from its own page; `fails`: why it did not go. */
+const said = vi.hoisted(() => vi.fn<(session: string, text: string, how: string) => Promise<void>>())
+let fails: unknown = null
+const held = vi.hoisted(() => ({ handing: null as null | Handing, handingOver: new Set<string>(), drafts: {} as Record<string, string>, sent: [] as Partial<Sent>[] }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push, replace: router.replace }), useRoute: () => ({ query: router.query }) }))
 vi.mock('../store', async () => {
   const live = (await import('vue')).shallowReactive(held)
-  return { useAgencyStore: () => Object.assign(live, { loadSessions, rowOf: rowOf_ }) }
+  const takeBack = (id: number) => {
+    const [mine] = held.sent.splice(held.sent.findIndex((each) => each.id === id), 1)
+    held.drafts[mine!.session!] = [held.drafts[mine!.session!], mine!.text].filter(Boolean).join('\n')
+  }
+  return { useAgencyStore: () => Object.assign(live, { loadSessions, say: said, takeBack }) }
 })
-vi.mock('../journal/client', () => ({ startCommission: vi.fn(async () => ({ commission_id: 'c' })) }))
 vi.mock('@/utils/openExternal', () => ({ openExternalUrl: vi.fn() }))
 vi.mock('./client', () => ({ readInstall: vi.fn(), startInstall: vi.fn(async () => ({})), askOwn: vi.fn(async () => null), listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), changePartners: vi.fn() }))
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
-  draftFamiliar: vi.fn(), whatBecameOf: vi.fn(async () => null), getCommissionDetail: vi.fn(async () => ({ user_text: '把总表按重量排一下' })), getRuntime: vi.fn(), getTemplates: vi.fn(), installDsh: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(), setDefaultRuntime: vi.fn(),
+  draftFamiliar: vi.fn(), getRuntime: vi.fn(), getTemplates: vi.fn(), installDsh: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(), setDefaultRuntime: vi.fn(),
 }))
 
 const ROWS = [...runtimes.runtimes, ...kinds.runtimes] as unknown as KindRow[]
@@ -75,7 +79,9 @@ async function choose(kind: string) { document.querySelector<HTMLElement>(`.tile
 beforeEach(() => {
   vi.clearAllMocks()
   router.query = {}
-  Object.assign(held, { handing: null, handingOver: reactive(new Set()), drafts: {} })
+  Object.assign(held, { handing: null, handingOver: reactive(new Set()), drafts: {}, sent: [] })
+  fails = null
+  said.mockImplementation(async (session, text) => { if (fails) held.sent.push({ id: 1, session, text, state: 'failed', failure: fails }) })
   vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS })
   vi.mocked(readKind).mockImplementation(async (name) => rowOf(name))
   vi.mocked(listAccounts).mockImplementation(async (name) => ({ accounts: ACCOUNTS[name] ?? [], default: 'own' }))
@@ -543,81 +549,30 @@ describe('summoning another to take something over', () => {
     await press('summon-make')
     // What it is to do once is not what it looks after.
     expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'codex', account: 'acc_work', workdir: 'D:/搬家', duty: '' }))
-    expect(startCommission).toHaveBeenCalledWith('s-new', '把总表按重量排一下', expect.any(String))
+    expect(said).toHaveBeenCalledWith('s-new', '把总表按重量排一下', 'start')
     expect(held.handing).toBeNull()
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
   })
-  it('is not left in the input as well where only the answer was lost: it would be done twice', async () => {
+  it('is said there as the user says it: where no answer came, it stands there as not sent until that is known, and not in the input', async () => {
     handing()
-    vi.mocked(startCommission).mockRejectedValueOnce({ message: 'timeout' })
-    rowOf_.mockReturnValueOnce({ commission: { status: 'working' } })
+    fails = { message: 'timeout' }
     show(SummonScreen)
     await settle()
     await filled()
     await press('summon-make')
-    expect(held.drafts).toEqual({})
+    expect([held.drafts, held.sent.map((each) => each.state)]).toEqual([{}, ['failed']])
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
   })
-  it('is in the input where no answer came and what it is at was given to it in another window', async () => {
-    handing()
-    vi.mocked(startCommission).mockRejectedValueOnce({ message: 'timeout' })
-    rowOf_.mockReturnValueOnce({ commission: { id: 'c-theirs', status: 'working' } })
-    vi.mocked(getCommissionDetail).mockResolvedValueOnce({ user_text: '看看有没有新版本' } as never)
-    show(SummonScreen)
-    await settle()
-    await filled()
-    await press('summon-make')
-    expect(getCommissionDetail).toHaveBeenLastCalledWith('c-theirs')
-    expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
-  })
-  it('is where the host says it is, where no answer came and it can be asked: whatever it is at by then', async () => {
-    for (const [state, left, failure] of [
-      ['taken', {}, { message: 'timeout' }], ['not_taken', { 's-new': '把总表按重量排一下' }, { message: 'timeout' }],
-      // Said by whoever stands before the host: nor is that a refusal.
-      ['taken', {}, { response: { status: 502, data: { detail: { code: 'agent_unreachable' } } } }],
-    ] as const) {
+  it('is in the input where it was refused, though it is on record, under what the user wrote there meanwhile', async () => {
+    for (const code of ['switched_off', 'no_room', 'not_taken']) {
       handing()
-      held.drafts = {}
-      vi.mocked(startCommission).mockRejectedValueOnce(failure)
-      vi.mocked(whatBecameOf).mockResolvedValueOnce({ state })
-      vi.mocked(getCommissionDetail).mockClear()
+      Object.assign(held, { drafts: { 's-new': '先别动总表' }, sent: [] })
+      fails = refusal(code)
       show(SummonScreen)
       await settle()
       await filled()
       await press('summon-make')
-      expect(whatBecameOf).toHaveBeenLastCalledWith(vi.mocked(startCommission).mock.lastCall![2])
-      expect(getCommissionDetail).not.toHaveBeenCalled()
-      expect(held.drafts).toEqual(left)
-      unmount!()
-    }
-  })
-  it('is put under what the user wrote to it meanwhile, and not in place of that', async () => {
-    handing()
-    held.drafts = {}
-    vi.mocked(startCommission).mockRejectedValueOnce({ message: 'timeout' })
-    rowOf_.mockReturnValueOnce({ commission: { id: 'c-theirs', status: 'working' } })
-    let answer: () => void = () => {}
-    vi.mocked(getCommissionDetail).mockImplementationOnce(() => new Promise((done) => { answer = () => done({ user_text: '看看有没有新版本' } as never) }))
-    show(SummonScreen)
-    await settle()
-    await filled()
-    await press('summon-make')
-    held.drafts['s-new'] = '先别动总表'
-    answer()
-    await settle()
-    expect(held.drafts).toEqual({ 's-new': '先别动总表\n把总表按重量排一下' })
-  })
-  it('is in the input where it was refused, or went nowhere, though it is on record', async () => {
-    for (const [refused, status] of [[refusal('switched_off'), 'cancelled'], [refusal('no_room'), 'failed'], [refusal('not_taken'), 'working'], [{ message: 'timeout' }, 'cancelled']] as const) {
-      handing()
-      held.drafts = {}
-      vi.mocked(startCommission).mockRejectedValueOnce(refused)
-      rowOf_.mockReturnValueOnce({ commission: { status } })
-      show(SummonScreen)
-      await settle()
-      await filled()
-      await press('summon-make')
-      expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
+      expect([held.drafts, held.sent]).toEqual([{ 's-new': '先别动总表\n把总表按重量排一下' }, []])
       unmount!()
     }
   })
@@ -646,7 +601,7 @@ describe('summoning another to take something over', () => {
   it('leaves alone what another could not go on with since', async () => {
     handing()
     let go: () => void = () => {}
-    vi.mocked(startCommission).mockImplementationOnce(() => new Promise((done) => { go = () => done({ commission_id: 'c' }) }))
+    said.mockImplementationOnce(() => new Promise((done) => { go = done }))
     show(SummonScreen)
     await settle()
     await filled()
@@ -673,7 +628,7 @@ describe('summoning another to take something over', () => {
   it('is under way until it is handed over: pressed again it asks for nobody else', async () => {
     handing()
     let go: () => void = () => {}
-    vi.mocked(startCommission).mockImplementationOnce(() => new Promise((done) => { go = () => done({ commission_id: 'c' }) }))
+    said.mockImplementationOnce(() => new Promise((done) => { go = done }))
     show(SummonScreen)
     await settle()
     await filled()
@@ -715,16 +670,6 @@ describe('summoning another to take something over', () => {
     await choose('builtin')
     expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
   })
-  it('keeps it in the input of the new one where it could not be given', async () => {
-    handing()
-    vi.mocked(startCommission).mockRejectedValueOnce({ response: { status: 502 } })
-    show(SummonScreen)
-    await settle()
-    await filled()
-    await press('summon-make')
-    expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
-    expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
-  })
   it('goes without the folder that was the other’s own', async () => {
     handing()
     vi.mocked(makeFamiliar).mockRejectedValueOnce(refusal('host_directory'))
@@ -744,7 +689,7 @@ describe('summoning another to take something over', () => {
     await filled()
     expect(at('summon-make')!.textContent).toBe('召唤')
     await press('summon-make')
-    expect(startCommission).not.toHaveBeenCalled()
+    expect(said).not.toHaveBeenCalled()
   })
 })
 

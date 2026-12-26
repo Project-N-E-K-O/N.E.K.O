@@ -279,9 +279,11 @@ watch([question, commission], ([now, by], [before, was]) => {
     const settled = store.settled.get(session)
     const same = settled?.question_id === before.id ? settled : null
     const choice = same?.choice ?? ''
-    // Put down as stopped, or something else in hand by now: it may have gone with the work, and only the host can say that it was answered.
-    const went = by !== was || row.value?.commission?.status === 'cancelled'
+    // Put down as stopped or failed, or something else in hand by now: it may have gone with the work, and only the host can say that it was
+    // answered. (Nor by whom, where an answer had gone from here: begun anew since, it knows nothing of that any more.)
+    const went = by !== was || ['cancelled', 'failed'].includes(row.value?.commission?.status ?? '')
     elsewhere.value = same?.state === 'withdrawn' ? t('ask.withdrawn')
+      : went && last === before.id ? ''
       : choice && has(`ask.choices.${choice}`) ? t('ask.elsewhereWith', { choice: t(`ask.choices.${choice}`) })
         : same || !went ? t('ask.elsewhere') : ''
     if (clearing) clearTimeout(clearing)
@@ -430,7 +432,8 @@ async function stop() {
     if (!store.live) await store.loadSessions()
   } catch (failure) {
     held.unstopped = describe(failure)
-    if (left && answering.value === left) answering.value = ''
+    // (An answer to it may have gone from here as well, of which nothing is known yet.)
+    if (left && answering.value === left && !(last === left && tries.size)) answering.value = ''
   } finally {
     held.stopping = false
   }
