@@ -7,6 +7,7 @@ import { iconChart, iconChat, iconShield } from 'virtual:neko-icons'
 import type { KindAbilities } from '../journal/types'
 import type { Pose } from '../sessions/status'
 import type { Words } from '../words'
+import type { InstallState } from './client'
 
 /** One of the fields of a sign-in by key; with `choices` it is one of those. */
 export interface KeyField { name: 'key' | 'base_url' | 'model' | 'region'; required: boolean; choices?: string[] }
@@ -25,6 +26,9 @@ export interface KindRow {
   min_version?: string | null
   /** Why it cannot be used: which program, the version there is and the one it takes (numbers only). */
   problem?: { code: string; program: string; have: string | null; need: string | null } | null
+  /** It is one the host installed for the user; `installable`: it is one the host can. */
+  managed?: boolean
+  installable?: boolean
   /** How its sign-ins work; null for the kinds that go by the host's own models. */
   accounts?: {
     subscription: 'many' | 'own_only' | 'none'; key: boolean; key_fields: KeyField[]; quota: 'none' | 'before_session' | 'after_session'; count: number; default: string
@@ -32,7 +36,7 @@ export interface KindRow {
     signed_in: 'yes' | 'no' | 'unknown'
   } | null
   /** Asked for one kind by its name only. */
-  installation?: { path: string | null; install_help: string | null; sign_in?: { command: string; then: string | null } | null } | null
+  installation?: { path: string | null; install_help: string | null; sign_in?: { command: string; then: string | null } | null; install?: InstallState | null } | null
 }
 
 /**
@@ -46,13 +50,16 @@ export type KindState = 'house' | 'ready' | 'tripped' | 'signin' | 'broken' | 'o
 const PROBLEMS: Record<string, KindState> = { runtime_too_old: 'old', runtime_version_unknown: 'unread', runtime_node_too_old: 'node', runtime_not_started: 'broken' }
 export function stateOf(row: KindRow): KindState {
   if (row.name === 'builtin') return 'house'
-  if (row.installing) return 'coming'
+  // One that is there is used while another version of it is fetched.
+  if (row.installing && !row.installed) return 'coming'
   if (!row.installed) return PROBLEMS[row.problem?.code ?? ''] ?? 'away'
   if (row.accounts?.signed_in === 'no') return 'signin'
   return row.last_error ? 'tripped' : 'ready'
 }
 /** Those that come with us, or are ours to install; the others are programs of the user's own. */
 export const isOurs = (row: Pick<KindRow, 'name'>) => row.name === 'builtin' || row.name === 'dsh'
+/** Those the host can fetch: ours, and a few of another maker's. */
+export const canFetch = (row: Pick<KindRow, 'name' | 'installable'>) => row.name === 'dsh' || !!row.installable
 /** Another maker's has sign-ins. The list has none of one whose cannot be read just then either: only the answer for it by its name tells that from being given none. */
 export const hasSignIns = (row: Pick<KindRow, 'name'>) => !isOurs(row)
 export const canCome = (state: KindState) => state === 'house' || state === 'ready' || state === 'tripped'

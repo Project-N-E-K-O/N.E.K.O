@@ -329,7 +329,7 @@ def dsh_driver(
 
 def shipped_drivers(
     dsh: Any = None, dsh_factory: InstalledRuntimeFactory | None = None, *, dsh_root: Any = None,
-    accounts_root: Any = None,
+    accounts_root: Any = None, programs_root: Any = None,
 ) -> tuple[ManagedRuntimeDriver, ...]:
     """Return the optional runtimes this build knows, in the order they are listed; none is started or looked for.
 
@@ -337,10 +337,15 @@ def shipped_drivers(
     (``nekopower/acp/catalog.py``), each of which is used where the user installed it.
     ``accounts_root`` is where the accounts registered for those are kept (a
     directory, or what returns it); without it they have the user's own sign-in only.
+    ``programs_root`` is where the host installs those it can, as the user asks for one;
+    without it, it installs none.
     """
     from nekopower.acp.provider import catalog_drivers
 
-    return (dsh_driver(dsh, dsh_factory, root=dsh_root), *catalog_drivers(accounts_root=accounts_root))
+    return (
+        dsh_driver(dsh, dsh_factory, root=dsh_root),
+        *catalog_drivers(accounts_root=accounts_root, programs_root=programs_root),
+    )
 
 
 def default_dsh_runtime_factory(on_event: EventSink, host: Any, installation: Any) -> Any:

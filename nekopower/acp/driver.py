@@ -142,8 +142,12 @@ class AcpLaunch:
     unset: tuple[str, ...] = ()
     # The version of the program found, for the note of a session.
     version: str = ""
+    # Where that program is.
+    path: str = ""
     # What stands between the process and the driver, for an agent that does not speak ACP itself (``AcpConnection.open``).
     through: Callable[[Any], None] | None = None
+    # What goes into the kind's settings besides, for this program of it.
+    settings: Mapping[str, Any] = field(default_factory=dict)
 
 
 # Returns how to start the agent; raises ``AcpUnavailable`` when it cannot be. Blocking.
@@ -215,6 +219,8 @@ class AcpProcess:
     agent: "Negotiated | None" = None
     # It said nobody is signed in: one that is started once somebody is does not have to notice that.
     signed_out: bool = False
+    # What it was started with; None for a subclass that has no use for it.
+    launch: AcpLaunch | None = None
 
     @property
     def unreleased(self) -> bool:
@@ -537,11 +543,14 @@ class AcpRuntime:
         idle_exit_seconds: float | None = None,
         environment: Mapping[str, str] | None = None,
         accounts: "AccountBook | None" = None,
+        superseded: Callable[[AcpLaunch], bool] | None = None,
     ) -> None:
         """``name`` is what the agent is called in what is told of it; ``kind`` its catalog record, if it has one.
 
         ``accounts`` are those registered for the kind; without them every
-        session works with the user's own sign-in.
+        session works with the user's own sign-in. ``superseded`` says whether
+        a process was started with a program another took the place of since
+        (blocking): it goes on with the sessions it has, and is given no other.
         """
         self._name = name
         self._kind = kind
@@ -549,6 +558,7 @@ class AcpRuntime:
         self._on_event = on_event
         self._host: HostBridge = host if host is not None else NoHost()
         self._launch = launch
+        self._superseded = superseded
         self._idle_exit_seconds = idle_exit_seconds
         self._environment = environment
         self._sessions: dict[str, AcpSession] = {}
@@ -622,6 +632,12 @@ class AcpRuntime:
         """Whether a process nobody is in should be replaced by a new one for the next session."""
         return process.signed_out
 
+    async def _of_another_program(self, process: AcpProcess) -> bool:
+        """Whether a process is given no new session, though some are in it: its program was replaced since."""
+        if self._superseded is None or process.launch is None:
+            return False
+        return await asyncio.to_thread(self._superseded, process.launch)
+
     async def _plan_launch(self, key: Hashable) -> LaunchPlan:
         """Work out what a process is started with; raises ``Unavailable`` when it cannot be."""
         if self._launch is None:
@@ -638,7 +654,9 @@ class AcpRuntime:
             base.pop(name, None)
         base.update(launch.env)
         if self._kind is not None:
-            base.update(self._kind.cautious.settings_in(base, key.workdir if isinstance(key, OwnProcess) else ""))
+            base.update(self._kind.cautious.settings_in(
+                base, key.workdir if isinstance(key, OwnProcess) else "", launch.settings,
+            ))
         await self._endpoint.start()
         # A process of one session is started where that session works (some
         # agents work nowhere else); a shared one where no session does, as each says its own.
@@ -775,8 +793,7 @@ class AcpRuntime:
         return True
 
     def _make_process(self, key: Hashable, connection: AcpConnection, plan: LaunchPlan) -> AcpProcess:
-        del plan
-        return AcpProcess(key=key, connection=connection)
+        return AcpProcess(key=key, connection=connection, launch=plan.extra.get("launch"))
 
     def _release_process(self, process: AcpProcess) -> None:
         """Give back what a process held that is not its sessions' (it did not start, or is gone)."""
@@ -1222,19 +1239,21 @@ class AcpRuntime:
         async with self._process_lock:
             process = self._processes.get(key)
             if process is not None and process.connection.alive and not process.retiring and not process.unreleased:
+                replaced_program = await self._of_another_program(process)
                 changed = not process.sessions and await self._stale(process)
                 # Looked at again: meanwhile it may have been ended for being idle.
                 if process.connection.alive and not process.retiring:
-                    if process.sessions or not changed:
+                    if not replaced_program and (process.sessions or not changed):
                         return process
-                    # Nobody is in it and it was started otherwise than one
-                    # would be now: the next session gets one as it is now.
-                    await self._retire(process)
+                    if not process.sessions:
+                        # Nobody is in it and it was started otherwise than one
+                        # would be now: the next session gets one as it is now.
+                        await self._retire(process)
             replaced = self._processes.get(key)
             process = await self._start_process(key)
             self._processes[key] = process
             if replaced is not None and replaced is not process:
-                # One given no new session (``unreleased``): it ends once it has none.
+                # One given no new session (``unreleased``, or of another program): it ends once it has none.
                 self._end_if_done(replaced)
             return process
 

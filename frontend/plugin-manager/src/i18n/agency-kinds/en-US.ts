@@ -63,6 +63,23 @@ const messages: KindsMessages = {
     copy: 'Copy the command', copied: 'Copied',
     check: 'See if it is here', checkHow: 'Once it is, you can go on', look: 'Look again',
   },
+  fetch: {
+    size: 'Downloads {download} and takes {installed} once installed. Used here only; what you installed yourself stays as it is',
+    starting: 'Reaching the download', progress: '{done} of {total}', unpacking: 'Downloaded. Putting it in place', cancel: 'Cancel', again: 'Try again',
+    unsupported: 'It is not made for this computer. See its maker’s instructions',
+    failed: {
+      network: 'Neither of the two download sites could be reached. Try again once you are online',
+      mismatch: 'What arrived was not the official file, so it was deleted. Try again',
+      disk: 'The disk is short of {short}. Free some space and try again',
+      busy: 'Another program holds one of the files, most likely your antivirus. Try again in a while',
+      other: 'It could not be installed. Try again',
+    },
+    signin: 'Sign in in its own program. If you did on this computer before, there is no need to', own: 'Or update your own copy as its maker says', here: 'You can install it from here',
+    by: 'Installed by', ours: 'Us', yours: 'You',
+    update: 'Update to {version}', remove: 'Uninstall', removeTitle: 'Uninstall {name}?',
+    removeAbout: 'The program is deleted from this computer, and can be installed again any time. Its accounts and conversations stay',
+    inUse: 'A familiar is using it, so it cannot be uninstalled now', removeBusy: 'Its program is still open, so nothing was removed. Close its window and try again',
+  },
   page: {
     parts: { accounts: 'Accounts', can: 'What it is like', installed: 'Where it is' },
     add: 'Add account', ownOnly: 'It has one sign-in for the whole computer',
@@ -89,7 +106,7 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: 'New work goes first to', swap: 'Change', now: 'Work in hand stays where it is', meanwhile: 'It cannot come yet. New work goes to the house one',
-    outside: 'You install them and sign in yourself', reads: 'They read files without asking, and ask before they change anything',
+    outside: 'They use your own sign-in', reads: 'They read files without asking, and ask before they change anything',
     comes: 'Comes with NekoPower', version: 'Version {version}', using: '{count} familiar uses it | {count} familiars use it', fetched: 'Downloaded when it is needed', how: 'Install it as its maker says, and it shows up here', away: '{count} more kind not here yet | {count} more kinds not here yet',
     limits: {
       none: 'No limit', hoursNone: 'No time limit', messagesNone: 'no message limit',
