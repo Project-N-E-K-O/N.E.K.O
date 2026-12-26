@@ -26,6 +26,8 @@ import SummonScreen from './SummonScreen.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), query: {} as Record<string, string> }))
 const loadSessions = vi.hoisted(() => vi.fn(async () => true))
+/** What the host says at last of what no reply came to. */
+const whenKnown = vi.hoisted(() => vi.fn<(request: string) => Promise<{ state: string } | null>>())
 /** What is said to a familiar goes through the store, as it does from its own page; `fails`: why it did not go. */
 const said = vi.hoisted(() => vi.fn<(session: string, text: string, how: string) => Promise<void>>())
 let fails: unknown = null
@@ -37,7 +39,7 @@ vi.mock('../store', async () => {
     const [mine] = held.sent.splice(held.sent.findIndex((each) => each.id === id), 1)
     held.drafts[mine!.session!] = [held.drafts[mine!.session!], mine!.text].filter(Boolean).join('\n')
   }
-  return { useAgencyStore: () => Object.assign(live, { loadSessions, say: said, takeBack }) }
+  return { useAgencyStore: () => Object.assign(live, { loadSessions, say: said, takeBack, whenKnown }) }
 })
 vi.mock('@/utils/openExternal', () => ({ openExternalUrl: vi.fn() }))
 vi.mock('./client', () => ({ readInstall: vi.fn(), startInstall: vi.fn(async () => ({})), askOwn: vi.fn(async () => null), listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), changePartners: vi.fn() }))
@@ -81,7 +83,8 @@ beforeEach(() => {
   router.query = {}
   Object.assign(held, { handing: null, handingOver: reactive(new Set()), drafts: {}, sent: [] })
   fails = null
-  said.mockImplementation(async (session, text) => { if (fails) held.sent.push({ id: 1, session, text, state: 'failed', failure: fails }) })
+  whenKnown.mockImplementation(() => new Promise(() => {}))
+  said.mockImplementation(async (session, text) => { if (fails) held.sent.push({ id: 1, request: 'n-1', session, text, state: 'failed', failure: fails }) })
   vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS })
   vi.mocked(readKind).mockImplementation(async (name) => rowOf(name))
   vi.mocked(listAccounts).mockImplementation(async (name) => ({ accounts: ACCOUNTS[name] ?? [], default: 'own' }))
@@ -608,6 +611,34 @@ describe('summoning another to take something over', () => {
     await press('summon-make')
     expect([held.drafts, held.sent.map((each) => each.state)]).toEqual([{}, ['failed']])
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
+  })
+  it('is in the input, where it is kept, once the host says that it did not take it; and is left where that is not so, or it was seen to since', async () => {
+    const back = [{ 's-new': '把总表按重量排一下' }, []]
+    for (const [later, since, stands] of [
+      [{ state: 'not_taken' }, () => {}, back],
+      [{ state: 'taken' }, () => {}, [{}, ['failed']]],
+      [null, () => {}, [{}, ['failed']]],
+      // The user had it back, or it is about to be said with something else.
+      [{ state: 'not_taken' }, () => { held.sent.splice(0) }, [{}, []]],
+      [{ state: 'not_taken' }, () => { held.sent.push({ id: 2, session: 's-new', state: 'going', first: [{ id: 1, under: '' }] }) }, [{}, ['failed', 'going']]],
+    ] as const) {
+      handing()
+      Object.assign(held, { drafts: {}, sent: [] })
+      fails = { message: 'timeout' }
+      let tell: (what: { state: string } | null) => void = () => {}
+      whenKnown.mockImplementationOnce(() => new Promise((known) => { tell = known }))
+      show(SummonScreen)
+      await settle()
+      await filled()
+      await press('summon-make')
+      expect(whenKnown).toHaveBeenLastCalledWith('n-1')
+      // (The page is left by then: they are at the new one.)
+      unmount!()
+      since()
+      tell(later)
+      await settle()
+      expect([held.drafts, held.sent.map((each) => each.state)]).toEqual(stands)
+    }
   })
   it('is in the input where it was refused, though it is on record, under what the user wrote there meanwhile', async () => {
     for (const code of ['switched_off', 'no_room', 'not_taken']) {

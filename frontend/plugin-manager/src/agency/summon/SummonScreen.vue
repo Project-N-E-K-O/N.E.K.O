@@ -182,12 +182,17 @@ let madeOf = ''
 const leave = (session: string, text: string) => { store.drafts[session] = [store.drafts[session], text].filter(Boolean).join('\n') }
 /**
  * Given it as if the user said it there, and seen through as that is: where no answer came, it stands there as not sent until the host
- * says what became of it. Refused, it waits in the input. (It may be on record all the same, as stopped or failed.)
+ * says what became of it. Refused, or not taken as the host says then, it waits in the input, where it is kept. (It may be on record all
+ * the same, as stopped or failed.)
  */
 async function give(session: string, text: string) {
   await store.say(session, text, 'start')
-  const left = store.sent.find((each) => each.session === session && each.state === 'failed' && refused(each.failure))
-  if (left) store.takeBack(left.id)
+  const left = store.sent.find((each) => each.session === session && each.state === 'failed')
+  if (!left) return
+  // (Not where the user had it back, or said it once more meanwhile.)
+  const back = () => { if (store.sent.some((each) => each.id === left.id && each.state === 'failed') && !store.sent.some((each) => each.first?.some((at) => at.id === left.id))) store.takeBack(left.id) }
+  if (refused(left.failure)) back()
+  else void store.whenKnown(left.request).then((later) => { if (later?.state === 'not_taken') back() })
 }
 async function make() {
   if (busy.value) return
