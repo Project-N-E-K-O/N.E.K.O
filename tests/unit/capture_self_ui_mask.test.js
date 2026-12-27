@@ -767,9 +767,11 @@ test('reporter: every fresh page (reload, page after a renderer crash) reports o
     assert.deepEqual(reports[0], { version: 1, visible: false, viewport: { width: 1000, height: 800 }, rects: [] });
 });
 
-test('reporter: removing inert alone schedules a new mask for revealed choices', () => {
+test('reporter: revealing compact choices reports before paint even with a pending timer', () => {
     const area = { x: 100, y: 80, w: 300, h: 100 };
     const layer = makeElement(area, { opacity: '0' });
+    layer.getAttribute = (name) => name === 'data-compact-geometry-item' ? 'choice' : null;
+    layer.hasAttribute = (name) => name === 'inert' && layer.style.opacity === '0';
     const { w } = makeWindow({ elements: [makeElement(area, {}, layer)] });
     const reports = [];
     const timers = [];
@@ -779,21 +781,29 @@ test('reporter: removing inert alone schedules a new mask for revealed choices',
     w.MutationObserver = class {
         constructor(callback) { this.callback = callback; }
         observe(root, options) {
-            attributeChanged = (name) => {
-                if (options.attributes && options.subtree && options.attributeFilter.includes(name)) this.callback();
+            attributeChanged = (name, target = layer) => {
+                if (options.attributes && options.subtree && options.attributeFilter.includes(name)) {
+                    this.callback([{ type: 'attributes', attributeName: name, target }]);
+                }
             };
         }
     };
     w.appCaptureMask.startShellReporter(w, w.document);
     timers.shift()();
     assert.equal(reports[0].visible, false);
-    // The CSS selector stops matching without a style/class mutation or animationend.
+    attributeChanged('style');
+    assert.equal(timers.length, 1);
+    // Only this layer's inert removal should bypass the pending throttle.
     layer.style.opacity = '1';
+    attributeChanged('inert', { getAttribute: () => null, hasAttribute: () => false });
+    assert.equal(reports.length, 1);
     attributeChanged('inert');
+    assert.equal(reports.length, 2);
+    assert.equal(reports[1].visible, true);
+    approxRects(reports[1].rects, [{ x: 92, y: 72, width: 316, height: 116 }]);
     assert.equal(timers.length, 1);
     timers.shift()();
-    assert.equal(reports[1].visible, true);
-    assert.equal(reports[1].rects.length, 1);
+    assert.equal(reports.length, 2, 'deferred recheck does not resend unchanged geometry');
 });
 
 test('reporter: reports once on start (new page after navigation) and again on resize', async () => {
