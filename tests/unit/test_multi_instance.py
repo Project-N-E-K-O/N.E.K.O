@@ -544,7 +544,12 @@ def test_launcher_stops_when_only_the_owner_is_killed(tmp_path):
     owner = subprocess.Popen([sys.executable, "-c", code])
     profile: dict = {}
     try:
-        assert _wait_for(lambda: ready.is_file() and bool(ready.read_text()), timeout=20)
+        # The owner registers the launcher only after starting it, so the ready file may come first.
+        assert _wait_for(
+            lambda: ready.is_file() and bool(ready.read_text())
+            and bool(_read_json(root / "profiles.json")["profiles"]["beta"].get("pid_token")),
+            timeout=20,
+        )
         profile = _read_json(root / "profiles.json")["profiles"]["beta"]
         assert ready.read_text() == str(profile["owner_pid"])
         # Not _terminate(): on Windows it takes the whole tree down.
