@@ -43,6 +43,22 @@ async function fixture({ manual = false } = {}) {
     return f;
 }
 
+for (const cleared of [false, true]) {
+    test('saved preview mapping '+(cleared ? 'clears' : 'redirects')+' a native motion group', async () => {
+        const f = await fixture();
+        try {
+            f.native.definitions.PreviewAll = [{File:'new.motion3.json'}];
+            f.native.motionGroups.PreviewAll = [];
+            f.manager.emotionMapping.motions = {happy:cleared ? [] : ['new.motion3.json']};
+            f.manager._editedMotionGroups = new WeakMap([[f.model,new Set(['happy'])]]);
+            const starts = [];
+            f.native.on('motionStart', (group,index)=>starts.push([group,index]));
+            await f.manager.playMotion('happy');
+            assert.deepEqual(starts,cleared ? [] : [['PreviewAll',0]]);
+        } finally { f.release(); }
+    });
+}
+
 test('an active action rejects transient expressions and combined emotions without changing the action', async () => {
     const f = await fixture();
     try {

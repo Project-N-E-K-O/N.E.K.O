@@ -1880,7 +1880,10 @@ Live2DManager.prototype._playMotionNow = async function(emotion, options = {}) {
 
     let motions = null;
     let motionsUseRuntimeIndexes = false;
-    if (this.fileReferences && this.fileReferences.Motions && this.fileReferences.Motions[emotion]) {
+    // The editor may have replaced or explicitly cleared this group since
+    // model load. Resolve its new files against the original runtime indexes.
+    const edited = this._editedMotionGroups?.get(playMotionModel)?.has(emotion);
+    if (!edited && this.fileReferences?.Motions?.[emotion]) {
         motions = this.fileReferences.Motions[emotion]; // 形如 [{ File: "motions/xxx.motion3.json" }, ...]
         motionsUseRuntimeIndexes = true;
     } else if (this.emotionMapping && this.emotionMapping.motions && this.emotionMapping.motions[emotion]) {

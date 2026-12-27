@@ -1207,9 +1207,9 @@
                         replacement = owner;
                         return 'replaced';
                     }
-                    if (Object.hasOwn(cards, name) && !ownerUid(cards[name])) return;
                     const owners = Object.values(cards).map(ownerUid);
                     if (owners.includes(uid)) return 'present';
+                    if (Object.hasOwn(cards, name) && !ownerUid(cards[name])) return;
                     if (!source.uid || !owners.includes(source.uid)) return 'conflict';
                     try {
                         return withoutOriginal(localStorage.getItem(source.key)) ? 'retained' : 'conflict';

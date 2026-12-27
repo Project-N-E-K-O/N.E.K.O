@@ -218,9 +218,18 @@ window.createLiveEditors = function (panel, tr, framePreview) {
             // A panel switch can finish before the write. Update only the
             // committed model and leave its verified, unrelated groups intact.
             if (window.getWardrobeLiveModel()?.model === s.model) {
-                const mapping = window.live2dManager.emotionMapping ||= {};
+                const manager = window.live2dManager;
+                const mapping = manager.emotionMapping ||= {};
                 for (const [key, changes] of Object.entries(s.draft)) {
                     Object.assign(mapping[key] ||= {}, changes);
+                }
+                if (s.draft.motions) {
+                    // Keep Cubism's registered file/index pairs unchanged. Only
+                    // groups edited on this model should bypass their old defaults.
+                    const edited = manager._editedMotionGroups ||= new WeakMap();
+                    const groups = edited.get(s.model) || new Set();
+                    for (const mood of Object.keys(s.draft.motions)) groups.add(mood);
+                    edited.set(s.model, groups);
                 }
                 await s.reloadMapping();
             }

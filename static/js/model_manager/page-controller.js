@@ -425,7 +425,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let vrmAnimationPlaybackRequestId = 0;
     let lastVrmAnimationSelection = '_no_motion_';
     let isVrmExpressionPlaying = false; // 跟踪VRM表情播放状态
-    let pendingMmdPreviews = 0;
+    const pendingMmdPreviews = new Set();
     let isMmdAnimationPlaying = false; // 跟踪MMD手动预览动画播放状态
     let isMmdIdlePlaying = false; // 跟踪MMD待机动画播放状态（与手动预览分离）
     let isMmdAnimationUploading = false; // 防止VMD动画重复上传
@@ -5135,6 +5135,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         return manualMmdOwner;
     }
 
+    // Multiple previews may overlap. Each completion releases only its own guard.
+    function beginMmdPreview() {
+        const manager = window.mmdManager;
+        const model = manager.currentModel;
+        const isCurrent = () => window.mmdManager === manager && manager.currentModel === model;
+        pendingMmdPreviews.add(isCurrent);
+        return isCurrent;
+    }
+
     async function loadMMDAnimations({refreshIdle = false, isSuperseded, onSelectionRemoved} = {}) {
         // Upload, delete and mode initialization can finish out of order.
         const request = {};
@@ -5692,12 +5701,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (!window.mmdManager) return;
 
-            pendingMmdPreviews++;
+            const previewIsCurrent = beginMmdPreview();
             try {
                 // 不在此处 stopAnimation — loadAnimation 内部会清理旧动画
                 // 保持旧动画播放直到新动画加载完成，避免 T-pose 闪烁
                 showStatus(t('live2d.mmdAnimation.loading', '正在加载VMD动画...'), 0);
                 await window.mmdManager.loadAnimation(animPath);
+                if (!previewIsCurrent()) return;
                 if (playMmdAnimationBtn) playMmdAnimationBtn.disabled = false;
                 // 加载成功后自动播放
                 window.mmdManager.playAnimation();
@@ -5705,11 +5715,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 updateMMDAnimationPlayButtonIcon();
                 showStatus(t('live2d.mmdAnimation.playing', 'VMD动画开始播放'), 2000);
             } catch (error) {
+                if (!previewIsCurrent()) return;
                 console.error('加载VMD动画失败:', error);
                 showStatus(t('live2d.mmdAnimation.loadFailed', 'VMD动画加载失败: {{error}}', { error: error.message }), 3000);
                 if (playMmdAnimationBtn) playMmdAnimationBtn.disabled = true;
             } finally {
-                pendingMmdPreviews--;
+                pendingMmdPreviews.delete(previewIsCurrent);
             }
         });
     }
@@ -5749,18 +5760,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             } else {
                 stopIdleRotation('mmd');
                 // 加载用户选中的动画 (idle rotation 可能已替换为 idle clip)
-                pendingMmdPreviews++;
+                const previewIsCurrent = beginMmdPreview();
                 try {
                     await window.mmdManager.loadAnimation(mmdAnimationSelect.value);
+                    if (!previewIsCurrent()) return;
                     window.mmdManager.playAnimation();
                     isMmdAnimationPlaying = true;
                     updateMMDAnimationPlayButtonIcon();
                     showStatus(t('live2d.mmdAnimation.playing', 'VMD动画开始播放'), 2000);
                 } catch (e) {
+                    if (!previewIsCurrent()) return;
                     console.warn('[MMD] 加载手动动画失败:', e);
                     showStatus(t('live2d.mmdAnimation.playFailed', '播放动画失败'), 2000);
                 } finally {
-                    pendingMmdPreviews--;
+                    pendingMmdPreviews.delete(previewIsCurrent);
                 }
             }
         });
@@ -8219,7 +8232,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // Uploading adds an option without interrupting a manual preview
                     // or changing the selected motion while it is still loading.
                     if (refreshed === 'ready' && mmdAnimationSelect && mmdMotionSelection === selectionAtUpload &&
-                        !isMmdAnimationPlaying && !pendingMmdPreviews) {
+                        !isMmdAnimationPlaying && !Array.from(pendingMmdPreviews).some(isCurrent => isCurrent())) {
                         const newOption = findUploadedMMDAnimationOption(mmdAnimationSelect.options, result);
                         
                         if (newOption) {

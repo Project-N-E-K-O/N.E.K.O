@@ -149,6 +149,83 @@ test('new edits following a failed mirror do not replay previously committed fie
     assert.deepEqual(state.mirrors,[{a:0.6},{a:0.8,b:0.4}]);
 });
 
+test('saved motion edits override only the current model and keep runtime groups intact', async t => {
+    const {window,panel,state,manager,editor,save} = fixture(t);
+    const active = window.getWardrobeLiveModel();
+    active.motions = ['a.motion3.json','b.motion3.json'];
+    state.mapping.motions = {happy:[active.motions[0]]};
+    const native = manager.fileReferences = {Motions:{happy:[{File:active.motions[0]}]}};
+    await editor.open('mood');
+    const boxes = panel.querySelectorAll('.le-choices input');
+    boxes[0].click();
+    boxes[1].click();
+    await save.onclick();
+    assert.deepEqual([...manager.emotionMapping.motions.happy],[active.motions[1]]);
+    assert.deepEqual([...manager._editedMotionGroups.get(active.model)],['happy']);
+    assert.equal(manager._editedMotionGroups.has({}),false);
+    boxes[1].click();
+    await save.onclick();
+    assert.deepEqual([...manager.emotionMapping.motions.happy],[]);
+    assert.deepEqual(native.Motions.happy,[{File:active.motions[0]}]);
+});
+
+for (const success of [true,false]) {
+    test('reopening touch bindings waits for the inline area write, success='+success, async t => {
+        const dom = new JSDOM('<section></section>');
+        const {window} = dom;
+        const {document} = window;
+        t.after(()=>window.close());
+        const model = {internalModel:{settings:{json:{}}}};
+        window.lanlan_config = {lanlan_name:'A'};
+        window.live2dManager = {modelName:'cat',getCurrentModel:()=>model,
+            _touchSetLoadedAt:1,touchSet:{cat:{head:{motions:[],expressions:[]}}}};
+        let finish;
+        const writes = [];
+        const ctx = {window,document,URLSearchParams,console:{log(){},error(){}},
+            fetch:async (_,opts)=>{
+                writes.push(JSON.parse(opts.body).touch_set);
+                if (writes.length === 1) await new Promise(resolve=>{finish=resolve;});
+                return {json:async()=>({success:writes.length > 1 || success})};
+            },
+            touchConfigIcon:()=>null,touchAnimText:(_,fallback)=>fallback,closeAllMultiselects(){},closeMultiSelect(){},
+            showSaveIndicator(){},broadcastTouchSetUpdated(){},setTimeout(){},
+            touchConfigDirty:false,autoSaveTimeout:null,isSaving:false,
+            renderTouchAreaConfigList(el,_hits,_motions,_expressions,data){el.textContent=JSON.stringify(data);},
+            collectAllTouchSetData:()=>JSON.parse(document.querySelector('.hitarea-config').textContent),
+            saveButton:{},cancelButton:{},inline:document.querySelector('section'),saveBeforeCloseInProgress:false,
+            manager:window.live2dManager,model,selectionToNormalizedRect:()=>({x:0,y:0,width:1,height:1}),
+            getEffectivePiecesForDraft:()=>[{}],draftAreaId:'extra',draftCreatedAt:1,nameInput:{value:'New area'}
+        };
+        const src=read('touch-config.js');
+        const part=(start,end)=>src.slice(src.indexOf(start),src.indexOf(end,src.indexOf(start)));
+        vm.runInNewContext(part('function getCurrentModelTouchSet()', 'async function InitializationTouchSet(')
+            +part('async function saveTouchSetToServer(', 'function collectAllTouchSetData(')
+            +part('function showTouchSetConfigWindow(', 'function getMotionOptionsForTouchConfig(')
+            +part('async function waitForActiveTouchSetSave()', 'floatingWindow.onClose = async function()'),ctx);
+        await ctx.touchPage_open({inlineHost:ctx.inline});
+        const saving=ctx.saveButton.onclick();
+        await new Promise(resolve=>setImmediate(resolve));
+        ctx.inline.dispatchEvent(new window.Event('touch-config-close'));
+        ctx.inline.remove();
+        const transient=document.createElement('section');
+        document.body.append(transient);
+        const abandoned=ctx.touchPage_open({inlineHost:transient});
+        transient.remove();
+        const next=document.createElement('section');
+        document.body.append(next);
+        const reopening=ctx.touchPage_open({inlineHost:next});
+        assert.equal(next.querySelector('.hitarea-config'),null);
+        finish();
+        await Promise.all([saving,abandoned,reopening]);
+        assert.equal(transient.querySelector('.hitarea-config'),null);
+        assert.equal(Boolean(ctx.collectAllTouchSetData().extra),success);
+        await ctx.saveTouchSetToServer();
+        assert.equal(writes.length,2);
+        assert.equal(Boolean(writes[1].extra),success);
+        assert.ok(writes[1].head);
+    });
+}
+
 test('unchecking the final expression explicitly clears the saved and active group', async t => {
     const {panel,state,manager,editor,save} = fixture(t);
     await editor.open('mood');

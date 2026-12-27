@@ -256,6 +256,7 @@ function hasLoadedTouchSetForModel(manager, modelName) {
 }
 
 let touchPageOpenInFlight = false
+let pendingInlineAreaSave = null
 
 async function touchPage_open({ inlineHost } = {}){
     const showError = ({ content }) => {
@@ -267,6 +268,13 @@ async function touchPage_open({ inlineHost } = {}){
     }
     if (!inlineHost) touchPageOpenInFlight = true
     try {
+        // Leave the previous form in charge of the manager snapshot until
+        // its area write settles, even when its DOM has already been removed.
+        if (pendingInlineAreaSave) {
+            if (inlineHost) inlineHost.textContent = window.t?.('live2d.savingSettings', '正在保存设置...') || '正在保存设置...'
+            await pendingInlineAreaSave
+        }
+        if (inlineHost && !inlineHost.isConnected) return
         const live2dManager = window.live2dManager
         if (!live2dManager) {
             showError({ content: window.t('live2d.touchAnim.managerNotFound', 'Live2DManager 未找到') })
@@ -580,7 +588,7 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions, inlineHost){
             clearTimeout(autoSaveTimeout)
             autoSaveTimeout = null
         }
-        if (hasLoadedSnapshot && (hadPendingAutoSave || (touchConfigDirty && !isSaving))) {
+        if (!pendingInlineAreaSave && hasLoadedSnapshot && (hadPendingAutoSave || (touchConfigDirty && !isSaving))) {
             saveTouchSetToServer()
         }
         cleanupMultiselect()
@@ -2071,9 +2079,13 @@ function openCustomTouchAreaWindow(options = {}) {
         saveButton.disabled = true
         cancelButton.disabled = true
         saveBeforeCloseInProgress = true
+        const saving = flushTouchSetSaveBeforePreviewClose(snapshot).finally(() => {
+            if (pendingInlineAreaSave === saving) pendingInlineAreaSave = null
+        })
+        if (inline) pendingInlineAreaSave = saving
         try {
             const [saveSuccess] = await Promise.all([
-                flushTouchSetSaveBeforePreviewClose(snapshot),
+                saving,
                 inline && window.NekoUI?.waitFlash?.(saveButton)
             ])
             if (inline && !inline.isConnected) return

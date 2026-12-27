@@ -192,7 +192,7 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         mmdMotionSelection: null,
         isMmdAnimationUploading: false,
         isMmdAnimationPlaying: false,
-        pendingMmdPreviews: 0,
+        pendingMmdPreviews: new Set(),
         mmdAnimationFileUpload: {
             value: '',
             addEventListener(type, handler) {
@@ -217,7 +217,8 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         notices,
         playButton: sandbox.playMmdAnimationBtn,
         get playing() { return sandbox.isMmdAnimationPlaying; },
-        set loading(value) { sandbox.pendingMmdPreviews = Number(value); },
+        set loading(value) { if (value) sandbox.beginMmdPreview(); },
+        switchModel() { sandbox.window.mmdManager.currentModel = {}; },
         set playing(value) { sandbox.isMmdAnimationPlaying = value; },
         choose(value) {
             select.value = value;
@@ -253,6 +254,23 @@ for (const playing of [true, false]) {
         assert.match(page.notices.at(-1), /上传成功/);
     });
 }
+
+test('VMD upload ignores a pending preview for the previous model', async () => {
+    const current = listEntry('/user_mmd/animation', 'current.vmd');
+    const uploaded = listEntry('/user_mmd/animation', 'new.vmd');
+    const page = loadVmdUploadHandler({
+        listBefore: { success: true, animations: [current] },
+        listAfter: { success: true, animations: [current, uploaded] },
+        uploadResponse: uploadResult('new.vmd'),
+    });
+    await page.loadInitialList();
+    page.choose(current.url);
+    page.loading = true;
+    page.switchModel();
+    await page.upload('new.vmd');
+    assert.equal(page.select.value, uploaded.url);
+    assert.equal(page.playing, false);
+});
 
 for (const state of ['playing', 'loading']) {
     test('VMD upload keeps the selected motion while a preview is '+state, async () => {
