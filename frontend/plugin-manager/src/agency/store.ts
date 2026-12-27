@@ -46,8 +46,8 @@ const HOUSE: KindAbilities = {
   steer_mid_turn: true, host_compacts: true, images: true, resume: true, usage: 'full', asks_before: 'every_tool', model_route: 'host',
 }
 
-/** Something to do that another is to take over; `kind`: what the one before was. `text`: as the user has it by now in the form there. `spent`: the sign-in it used up, until `at` where that is known, as was found out at `since`. */
-export interface Handing { session: string; kind: string; text: string; workdir: string; spent: { id: string; at: number | null; since: number } | null }
+/** Something to do that another is to take over; `kind`: what the one before was. `text`: as the user has it by now in the form there; `of`: as it was. `spent`: the sign-in it used up, until `at` where that is known, as was found out at `since`. */
+export interface Handing { session: string; kind: string; text: string; of: string; workdir: string; spent: { id: string; at: number | null; since: number } | null }
 /**
  * That on its way to another: one is made for it, and is given it (`text`: as it was when that was pressed). `make`, `give`: the numbers these
  * two requests go by. `made`: its session, once it is here. `said`: it is not to be sent once more. `cut`: the window was loaded anew since,
@@ -86,8 +86,8 @@ function takingKept(): [string, Taking][] {
 }
 const areWords = (...all: unknown[]) => all.every((each) => typeof each === 'string')
 function handingKept(): Handing | null {
-  const { session, kind, text, workdir, spent } = (kept(HANDING_KEY) ?? {}) as Partial<Handing>
-  return areWords(session, kind, text, workdir) ? { session: session!, kind: kind!, text: text!, workdir: workdir!, spent: spent && areWords(spent.id) ? spent : null } : null
+  const { session, kind, text, of, workdir, spent } = (kept(HANDING_KEY) ?? {}) as Partial<Handing>
+  return areWords(session, kind, text, of, workdir) ? { session: session!, kind: kind!, text: text!, of: of!, workdir: workdir!, spent: spent && areWords(spent.id) ? spent : null } : null
 }
 function handingOverKept(): [string, HandingOver][] {
   const all = kept(HANDING_OVER_KEY)

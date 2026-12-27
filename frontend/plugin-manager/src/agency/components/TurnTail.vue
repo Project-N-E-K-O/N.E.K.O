@@ -196,7 +196,9 @@ async function act(what: Trouble['acts'][number]['id']) {
   }
   if (what === 'another') {
     const { kind, stop, account, back } = stopped.value!
-    store.handing = { session: row.id, kind, text: handed.value, workdir: row.workdir ?? '', spent: stop === 'quota' && account ? { id: account.id, at: back, since: stoppedAt.value } : null }
+    // Come back for the same, they find it as they left it there.
+    const { text } = store.handing?.session === row.id && store.handing.of === handed.value ? store.handing : { text: handed.value }
+    store.handing = { session: row.id, kind, text, of: handed.value, workdir: row.workdir ?? '', spent: stop === 'quota' && account ? { id: account.id, at: back, since: stoppedAt.value } : null }
     return void router.push({ name: 'AgencySummon', query: { kind, hand: row.id } })
   }
   busy.value = true

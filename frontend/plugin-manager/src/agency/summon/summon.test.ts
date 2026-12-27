@@ -587,7 +587,7 @@ describe('with which sign-in, before that is settled', () => {
 })
 
 describe('summoning another to take something over', () => {
-  const handing = () => { router.query = { kind: 'codex', hand: 's-old' }; held.handing = { session: 's-old', kind: 'codex', text: '把总表按重量排一下', workdir: 'D:/搬家', spent: null } }
+  const handing = () => { router.query = { kind: 'codex', hand: 's-old' }; held.handing = { session: 's-old', kind: 'codex', text: '把总表按重量排一下', of: '把总表按重量排一下', workdir: 'D:/搬家', spent: null } }
   const filled = async () => { await press('summon-take'); await type('summon-name', '接手的') }
   it('gives it what the other could not go on with, in the same folder', async () => {
     handing()
@@ -684,7 +684,7 @@ describe('summoning another to take something over', () => {
     await settle()
     await filled()
     await press('summon-make')
-    const later = { session: 's-other', kind: 'codex', text: '别的事', workdir: '', spent: null }
+    const later = { session: 's-other', kind: 'codex', text: '别的事', of: '别的事', workdir: '', spent: null }
     held.handing = later
     go()
     await settle()

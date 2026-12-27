@@ -3,13 +3,18 @@
 import ElementPlus from 'element-plus'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { createApp, defineComponent, effectScope, h, nextTick } from 'vue'
+import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeFamiliar, settleRequest } from '@/api/console'
 import { i18n } from '@/i18n'
+import TurnTail from './components/TurnTail.vue'
 import runtimes from './fixtures/runtimes.json'
+import sessions from './fixtures/sessions.json'
 import { carryOn, handOver } from './handOver'
 import { getSessions, startCommission } from './journal/client'
 import { useAgencyStore } from './store'
+import type { TurnView } from './journal/turns'
+import type { SessionRow } from './journal/types'
 import type { Handing } from './store'
 import SummonScreen from './summon/SummonScreen.vue'
 import { provideWords } from './words'
@@ -23,7 +28,7 @@ vi.mock('./journal/client', () => ({
 }))
 vi.mock('@/api/console', async (load) => ({ ...(await load<typeof import('@/api/console')>()), makeFamiliar: vi.fn(), settleRequest: vi.fn(), getTemplates: vi.fn(async () => ({ templates: [] })) }))
 
-const WORK: Handing = { session: 's-old', kind: 'codex', text: '把总表按重量排一下', workdir: 'D:/搬家', spent: { id: 'acc_spare', at: null, since: 1 } }
+const WORK: Handing = { session: 's-old', kind: 'codex', text: '把总表按重量排一下', of: '把总表按重量排一下', workdir: 'D:/搬家', spent: { id: 'acc_spare', at: null, since: 1 } }
 const FORM = { name: '接手的', title: '', preset: 'general', duty: '', description: '', rules: '' }
 /** Of a page that is gone before it comes. */
 const never = () => new Promise<never>(() => {})
@@ -210,10 +215,19 @@ describe('what the user wrote last is somewhere, whenever they wrote it: given, 
   const WROTE = [['nothing more', null], ['something else', '别动总表'], ['nothing at all any more', '']] as const
   let close = () => {}
   const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
-  async function open() {
+  /** The one that cannot go on, with the way to give that to another: how a user comes to the page where one is summoned, also the next time. */
+  async function press(words: string) {
+    const brief = { type: 'brief', from: 'user', human: true, id: 'c:1', cursor: 2, rev: 2, at: 1, turn: 't', commission: 'c', text: words }
+    const view = { id: 't', commission: 'c', at: 1, endedAt: 9, end: 'blocked', reason: '', code: 'account_gone', account: null, resets_at: null, briefs: [brief], pieces: [], files: [], artifacts: [], retrying: false, loaded: true, outline: null } as unknown as TurnView
+    await open(TurnTail, { view, row: { ...(sessions.sessions[0] as unknown as SessionRow), id: 's-old', runtime: 'codex', parent_id: null, archived: false }, latest: true })
+    at('trouble-another')!.click()
+    close()
+    await open()
+  }
+  async function open(page: Component = SummonScreen, props = {}) {
     const host = document.createElement('div')
     document.body.append(host)
-    const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(SummonScreen) } }))
+    const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(page, props) } }))
     app.use(i18n).use(getActivePinia()!).use(ElementPlus).mount(host)
     close = () => { app.unmount(); host.remove(); close = () => {} }
     await settle()
@@ -231,8 +245,7 @@ describe('what the user wrote last is somewhere, whenever they wrote it: given, 
     const isLost = when.includes('no answer')
     let answer!: { made: (one: never) => void; fail: (why: unknown) => void }
     vi.mocked(makeFamiliar).mockImplementation(() => new Promise((made, fail) => { answer = { made, fail } }))
-    store.handing = { ...WORK }
-    await open()
+    await press(WORK.text)
     let last = WORK.text
     if (when !== 'before it is pressed') {
       await type('summon-about', last = PRESSED)
@@ -257,8 +270,15 @@ describe('what the user wrote last is somewhere, whenever they wrote it: given, 
       await vi.advanceTimersByTimeAsync(4000)
       await settle()
     }
-    if (between === 'the page left' && !isMade) await open()
+    if (between === 'the page left' && !isMade) await press(WORK.text)
     expect({ given: vi.mocked(startCommission).mock.calls.map(([, words]) => words), input: store.drafts['s-new'] || null, form: isMade ? null : (at('summon-about') as HTMLTextAreaElement).value })
       .toEqual(isMade ? { given: [PRESSED], input: last && last !== PRESSED ? last : null, form: null } : { given: [], input: null, form: last })
+  })
+  it('but not where there is something else to do by now', async () => {
+    await press(WORK.text)
+    await type('summon-about', '别动总表')
+    close()
+    await press('再加一列编号')
+    expect((at('summon-about') as HTMLTextAreaElement).value).toBe('再加一列编号')
   })
 })
