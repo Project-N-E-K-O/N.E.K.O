@@ -16,6 +16,8 @@ const OPENER_ORIGIN_QUERY_PARAM = 'yui_opener_origin'
 const NAVIGATE_POWER_MESSAGE_TYPE = 'neko:navigate_power'
 const DASHBOARD_READY_MESSAGE_TYPE = 'neko:power_dashboard_ready'
 const DASHBOARD_UNLOADING_MESSAGE_TYPE = 'neko:power_dashboard_unloading'
+/** Asked of a window that is there, with every press on the main page (`requestOpenedWindowRestore` of static/common_dialogs.js). */
+const RESTORE_WINDOW_MESSAGE_TYPE = 'neko:restore-window'
 const SAFE_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/
 const COMMISSION_TABS = new Set<string>(['overview', 'trace', 'diff', 'plan', 'artifacts'])
@@ -182,6 +184,11 @@ export function initPowerDeepLinkBridge(router: Router): () => void {
   const handleMessage = (event: MessageEvent) => {
     if (!isOriginAuthorized(event.origin)) return
     const data = event.data as { type?: unknown; ref?: unknown } | null
+    if (data?.type === RESTORE_WINDOW_MESSAGE_TYPE && event.source !== window.opener) {
+      // Whoever has hold of this window and is its opener no more was not told that it is there: the console may have opened it again while it loaded.
+      ;(event.source as Window | null)?.postMessage({ type: DASHBOARD_READY_MESSAGE_TYPE }, event.origin)
+      return
+    }
     if (!data || data.type !== NAVIGATE_POWER_MESSAGE_TYPE) return
     const target = resolvePowerDeepLinkLocation(data.ref)
     if (!target) return

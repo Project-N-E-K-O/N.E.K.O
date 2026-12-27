@@ -133,6 +133,25 @@ describe('powerDeepLink', () => {
     teardown()
   })
 
+  it('tells the main page that it is there when that asks for it and is its opener no more', () => {
+    const mainPage = { closed: false, postMessage: vi.fn() }
+    const ask = (origin: string) => window.dispatchEvent(new MessageEvent('message', { origin, source: mainPage as unknown as Window, data: { type: 'neko:restore-window' } }))
+    const router = { push: vi.fn() } as unknown as Router
+    // It is told by itself as this window comes to be: not once more.
+    Object.defineProperty(window, 'opener', { configurable: true, value: mainPage })
+    const teardown = initPowerDeepLinkBridge(router)
+    mainPage.postMessage.mockClear()
+    ask('http://127.0.0.1:48911')
+    expect(mainPage.postMessage).not.toHaveBeenCalled()
+    Object.defineProperty(window, 'opener', { configurable: true, value: { closed: false, postMessage: vi.fn() } })
+    ask('https://evil.example')
+    expect(mainPage.postMessage).not.toHaveBeenCalled()
+    ask('http://127.0.0.1:48911')
+    expect(mainPage.postMessage.mock.calls).toEqual([[{ type: 'neko:power_dashboard_ready' }, 'http://127.0.0.1:48911']])
+    expect(router.push).not.toHaveBeenCalled()
+    teardown()
+  })
+
   it('announces readiness to opener and navigates only on messages of an origin it trusts', () => {
     const postMessage = vi.fn()
     const fakeOpener = { closed: false, postMessage } as unknown as Window
