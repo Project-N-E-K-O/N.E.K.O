@@ -917,19 +917,58 @@ def test_init_force_keeps_profile_that_already_has_memory(tmp_path, monkeypatch,
     assert recent.exists() is relocated
 
 
+def test_refuse_memory_loss_only_accepts_provably_empty_memory(tmp_path, monkeypatch):
+    prof_dir = tmp_path / "beta"
+    moved = tmp_path / "moved-profile"
+    args = SimpleNamespace(name="beta", discard_memory=False)
+    profile = {"storage_selected_root": str(moved)}
+
+    mi._refuse_memory_loss({}, prof_dir, args)  # the profile directory is gone
+    policy_path = prof_dir / "data" / "state" / "storage_policy.json"
+    policy_path.parent.mkdir(parents=True)
+    for broken in (None, "{", "{}"):
+        if broken is not None:
+            policy_path.write_text(broken, encoding="utf-8")
+        with pytest.raises(SystemExit, match="unknown data root"):
+            mi._refuse_memory_loss({}, prof_dir, args)
+    policy_path.write_text(json.dumps({"selected_root": str(moved)}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="cannot be checked"):
+        mi._refuse_memory_loss(profile, prof_dir, args)  # the moved root is not mounted
+    moved.mkdir()
+    mi._refuse_memory_loss(profile, prof_dir, args)
+    (moved / "memory" / "BETA").mkdir(parents=True)
+    mi._refuse_memory_loss(profile, prof_dir, args)  # only empty folders
+
+    real_scandir = os.scandir
+
+    def _scandir(path):
+        if Path(path).name == "BETA":
+            raise PermissionError(13, "denied", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(mi.os, "scandir", _scandir)
+    with pytest.raises(SystemExit, match="cannot be checked"):
+        mi._refuse_memory_loss(profile, prof_dir, args)
+    args.discard_memory = True
+    mi._refuse_memory_loss(profile, prof_dir, args)
+
+
 def test_refuse_memory_loss_counts_a_linked_folder(tmp_path):
     chats = tmp_path / "chats"
     chats.mkdir()
     (chats / "recent.json").write_text("[]", encoding="utf-8")
-    memory = tmp_path / "beta" / "data" / "memory"
+    data = tmp_path / "beta" / "data"
+    memory = data / "memory"
     memory.mkdir(parents=True)
+    mi.write_json(data / "state" / "storage_policy.json", {"selected_root": str(data)})
     try:
         (memory / "BETA").symlink_to(chats, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks are not available")
     args = SimpleNamespace(name="beta", discard_memory=False)
-    with pytest.raises(SystemExit, match="--discard-memory"):
+    with pytest.raises(SystemExit) as exc:
         mi._refuse_memory_loss({}, tmp_path / "beta", args)
+    assert str(memory) in str(exc.value)
 
 
 def test_init_force_rechecks_memory_written_before_the_instance_stopped(tmp_path, monkeypatch):

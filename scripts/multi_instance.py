@@ -2221,28 +2221,50 @@ def _stage_profile_dir(
         raise
 
 
+def _holds_files(folder: Path) -> bool:
+    """Whether anything but empty folders is inside; ``OSError`` if that is unknown."""
+    def _fail(exc: OSError) -> None:
+        raise exc
+
+    for base, dirs, files in os.walk(folder, onerror=_fail):
+        # Linked folders are not entered, so a link counts by itself.
+        if files or any(os.path.islink(os.path.join(base, name)) for name in dirs):
+            return True
+    return False
+
+
 def _refuse_memory_loss(
     profile: dict[str, Any], prof_dir: Path, args: argparse.Namespace,
 ) -> None:
-    """A rebuild starts from empty memory; never drop existing memory silently."""
+    """A rebuild starts from empty memory: refuse unless there provably is none."""
     if args.discard_memory:
         return
+    data_root = prof_dir / "data"
+    committed = _committed_selected_root(data_root)
     # The same places a launch may resolve the data root from, manifest cache included.
     roots = dict.fromkeys(Path(root) for root in (
-        prof_dir / "data",
-        _selected_root_from_profile_policy(profile),
-        profile.get("storage_selected_root"),
+        data_root, committed, profile.get("storage_selected_root"),
     ) if root)
-    # rglob does not enter linked folders, so a link counts as memory by itself.
-    found = [
-        root / "memory" for root in roots
-        if any(path.is_file() or path.is_symlink() for path in (root / "memory").rglob("*"))
-    ]
+    found: list[str] = []
+    if committed is None and data_root.is_dir():
+        # The cache may lag behind a finished move, so it cannot stand in here.
+        found.append(f"unknown data root ({data_root / 'state' / 'storage_policy.json'} "
+                     "is missing or invalid)")
+    for root in roots:
+        memory = root / "memory"
+        try:
+            if _holds_files(memory):
+                found.append(str(memory))
+        except FileNotFoundError as exc:
+            # No memory folder yet -- unless a moved data root is just not mounted.
+            if not _is_within(root, prof_dir) and not root.is_dir():
+                found.append(f"{memory} (cannot be checked: {exc})")
+        except OSError as exc:
+            found.append(f"{memory} (cannot be checked: {exc})")
     if found:
         raise SystemExit(
-            f"profile {args.name!r} already has chat memory, and a rebuild starts from empty "
-            f"memory: {', '.join(map(str, found))}; back it up if needed, then pass "
-            "--discard-memory to rebuild anyway"
+            f"profile {args.name!r} has chat memory that a rebuild would leave behind or delete: "
+            f"{', '.join(found)}; back it up if needed, then pass --discard-memory to rebuild anyway"
         )
 
 
