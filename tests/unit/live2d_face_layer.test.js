@@ -550,7 +550,7 @@ test('speech arriving after the text-only run has finished still gets the senten
     bridge._onSpeechStart({ detail: { turnId: 'W' } });
     assert.equal(B.tl.line.sentences[0] && B.tl.line.sentences[0].text, '慢一点的语音。');
     bridge._onSpeechEnd({ detail: { turnId: 'W' } });
-    B.sawSpeech = false;
+    B.sawSpeech = false; B.silentRuns = 1;
     bridge._onTurnStart({ detail: { turnId: 'E' } });
     bridge._onText({ detail: { turnId: 'E', text: '一句话。' } });
     bridge._onTurnEnd({ detail: { turnId: 'E' } });
@@ -707,7 +707,7 @@ test('a turn that ends while another turn is speaking waits and plays after it',
     bridge._onTurnStart({ detail: { turnId: 'P' } });
     bridge._onText({ detail: { turnId: 'P', text: '先说的。' } });
     bridge._onSpeechStart({ detail: { turnId: 'P' } });
-    B.sawSpeech = false;                    // keep the short fallback wait for this test
+    B.sawSpeech = false; B.silentRuns = 1;                    // keep the short fallback wait for this test
     bridge._onTurnStart({ detail: { turnId: 'Q' } });
     bridge._onText({ detail: { turnId: 'Q', text: '后到的。' } });
     bridge._onTurnEnd({ detail: { turnId: 'Q' } });
@@ -784,4 +784,29 @@ test('TTS wait: long before any audio, learned from measured delays after, short
     B.ttsLags = [0.2]; assert.equal(bridge._ttsWait(), 2);
     B.ttsLags = [17]; assert.equal(bridge._ttsWait(), 8);
     B.sawSpeech = keep.s; B.silentRuns = keep.r; B.ttsLags = keep.l;
+});
+
+test('a turn with no audio only counts as "TTS is off" after 25 s of silence; any audio clears it', async () => {
+    const B = bridge._B;
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, newTurn() {} };
+    B.face = face; B.queues.clear(); B.replays.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.waiting = []; B.sawSpeech = false; B.silentRuns = 0;
+    const realST = globalThis.setTimeout, timers = [];
+    globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return 0; };
+    try {
+        bridge._onTurnStart({ detail: { turnId: 'S' } });
+        bridge._onText({ detail: { turnId: 'S', text: '（只有旁白）' } });
+        bridge._onTurnEnd({ detail: { turnId: 'S' } });
+        const t25 = timers.find(x => x.ms === 25000);
+        assert.ok(t25, 'a 25 s silence check is armed');
+        t25.fn();
+        assert.equal(B.silentRuns, 1);
+        bridge._onTurnStart({ detail: { turnId: 'T' } });
+        bridge._onText({ detail: { turnId: 'T', text: '有声的。' } });
+        bridge._onTurnEnd({ detail: { turnId: 'T' } });
+        bridge._onSpeechStart({ detail: { turnId: 'T' } });
+        assert.equal(B.silentRuns, 0, 'audio came: TTS is on after all');
+        timers.filter(x => x.ms === 25000).pop().fn();
+        assert.equal(B.silentRuns, 0, 'a turn that did get audio is not counted');
+    } finally { globalThis.setTimeout = realST; }
+    bridge._onSpeechCancel(); B.face = null;
 });

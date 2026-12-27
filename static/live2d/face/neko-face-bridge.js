@@ -410,7 +410,7 @@
     B.replays.delete(k);
     B.textOnly = null; B.speakTurn = null;
     if (id === B.turnId) flushText();             // 先把还没断句的文字收进这一回合的队列，再切到「在说」
-    B.speaking = true; B.speakTurn = id; B.envS = 0; B.sawSpeech = true;
+    B.speaking = true; B.speakTurn = id; B.envS = 0; B.sawSpeech = true; B.silentRuns = 0;
     if (B.turnEndAt.has(k)) { B.ttsLags.push(Math.max(0, now() - B.turnEndAt.get(k))); B.turnEndAt.delete(k); if (B.ttsLags.length > 5) B.ttsLags.shift(); }   // 实测语音延迟
     const q = takeQueue(id).filter(x => !back || !back.includes(x));   // 被打断后放回队列的句子已经在整段里了
     B.tl.pending = (back || []).concat(q);
@@ -435,7 +435,10 @@
     if (!B.face) return;           // 正在说别的回合也要排上：定时回调里决定立即演还是排队
     // 一段时间都没出声：TTS 可能关着，按文字估计时长演完（之后真出声了会把句子放回去重来）
     const id = ((e && e.detail) || {}).turnId || B.turnId, gen = B.turnGen;
-    B.turnEndAt.set(id || '_', now()); if (B.turnEndAt.size > 6) B.turnEndAt.delete(B.turnEndAt.keys().next().value);
+    const endAt = now(), ek = id || '_';
+    B.turnEndAt.set(ek, endAt); if (B.turnEndAt.size > 6) B.turnEndAt.delete(B.turnEndAt.keys().next().value);
+    // 回合结束 25 秒都没出声，才算「TTS 关着」的证据（只有括号旁白的回复 TTS 本来就不读，不能据此缩短等待）
+    setTimeout(() => { if (B.turnEndAt.get(ek) === endAt) B.silentRuns = (B.silentRuns || 0) + 1; }, 25000);
     setTimeout(() => {
       if (gen !== B.turnGen) return;
       const L = B.queues.get(id || '_') || [];
@@ -447,13 +450,12 @@
   // 回合文字到齐后等多久语音才算「没来」：
   //   还没出过声：TTS 刚启动时很慢（实测十几秒），等 20 秒；
   //   出过声：按最近几次「回合结束 → 出声」实测的延迟，最慢那次 ×1.5 + 1 秒（2~8 秒）；
-  //   确认 TTS 没声音（纯文字演过、语音一直没来）：1.5 秒
+  //   确认 TTS 没声音（回合结束 25 秒语音都没来）：1.5 秒
   function ttsWait() {
     if (B.sawSpeech) return Math.min(8, Math.max(2, Math.max(0, ...B.ttsLags) * 1.5 + 1));
     return B.silentRuns ? 1.5 : 20;
   }
   function startTextOnly(id) {
-    B.silentRuns = (B.silentRuns || 0) + 1;
     B.tl.pending = takeQueue(id); B.speakTurn = id;
     // 按回合记下整段：演完（或被别的回合打断）之后它的语音才到，也能把句子拿回来；被打断后接着演的那次不覆盖整段
     const k = id || '_';
