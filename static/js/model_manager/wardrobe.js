@@ -151,11 +151,17 @@
             (is3D() ? ['vrm','mmd'].includes(o.dataset.subType) :
                 o.dataset.modelType === family() && o.dataset.optionalUnavailable !== 'true'));
     }
-    function parseGroups(raw) {
+    function parseGroups(raw, uidOwner = null) {
         const entries = JSON.parse(raw ?? '[]');
         if (!Array.isArray(entries) || !entries.every(g => typeof g?.name === 'string' &&
             Array.isArray(g.keys) && g.keys.every(k => typeof k === 'string'))) {
             throw new Error('Invalid wardrobe');
+        }
+        // The UID partition survives renames, including edits in a separate window.
+        if (uidOwner) for (const entry of entries) {
+            if (!entry.card || typeof entry.card !== 'string') continue;
+            if (entry.name === entry.card) entry.name = uidOwner;
+            entry.card = uidOwner;
         }
         return entries;
     }
@@ -186,13 +192,7 @@
                 }
             }
         }
-        const entries = parseGroups(migration?.raw ?? raw);
-        // The UID partition survives renames, including edits in a separate window.
-        if (key !== legacy) for (const entry of entries) {
-            if (!entry.card) continue;
-            if (entry.name === entry.card) entry.name = owner;
-            entry.card = owner;
-        }
+        const entries = parseGroups(migration?.raw ?? raw, key !== legacy ? owner : null);
         return { key, raw, entries, migration };
     }
     function loadGroups(preview = null) {
@@ -1081,6 +1081,9 @@
                     // Synchronous storage failures leave this recovery on the receipt.
                     return false;
                 }
+                // Use the same owner normalization as readGroups, without writing
+                // back the old name over another window's rename. Legacy keys stay exact.
+                const destinationGroups = raw => parseGroups(raw, uid ? name : null);
                 function ownsCollection(latest) {
                     const matches = latest.filter(group => group.card === name);
                     return matches.length === 1 && source.keys.every(key => matches[0].keys.includes(key)) &&
@@ -1106,7 +1109,7 @@
                             // An unrelated group may have changed during preview. Accept
                             // that revision without republishing our stale destination.
                             if (!uid || groupKey(name) !== dest.key) return false;
-                            const latest = parseGroups(checked);
+                            const latest = destinationGroups(checked);
                             if (!ownsCollection(latest)) return false;
                             refreshed = {key:dest.key, raw:checked, entries:latest};
                         }
@@ -1130,7 +1133,7 @@
                             let state;
                             try {
                                 state = await result.checkSource();
-                                if (state === 'present' && ownsCollection(parseGroups(localStorage.getItem(dest.key)))) {
+                                if (state === 'present' && ownsCollection(destinationGroups(localStorage.getItem(dest.key)))) {
                                     deferredDestination = null;
                                     return true;
                                 }

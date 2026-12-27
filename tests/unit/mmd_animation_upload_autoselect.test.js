@@ -192,6 +192,7 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         mmdMotionSelection: null,
         isMmdAnimationUploading: false,
         isMmdAnimationPlaying: false,
+        pendingMmdPreviews: 0,
         mmdAnimationFileUpload: {
             value: '',
             addEventListener(type, handler) {
@@ -216,6 +217,7 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         notices,
         playButton: sandbox.playMmdAnimationBtn,
         get playing() { return sandbox.isMmdAnimationPlaying; },
+        set loading(value) { sandbox.pendingMmdPreviews = Number(value); },
         set playing(value) { sandbox.isMmdAnimationPlaying = value; },
         choose(value) {
             select.value = value;
@@ -246,6 +248,33 @@ for (const playing of [true, false]) {
         finish({ success: true, animations: [previous, uploaded] });
         await upload;
         assert.equal(page.playing, playing);
+        assert.equal(page.select.value, playing ? previous.url : uploaded.url);
+        assert.equal(page.buttonTextUpdates.at(-1), page.select.value);
+        assert.match(page.notices.at(-1), /上传成功/);
+    });
+}
+
+for (const state of ['playing', 'loading']) {
+    test('VMD upload keeps the selected motion while a preview is '+state, async () => {
+        const current = listEntry('/user_mmd/animation', 'current.vmd');
+        const uploaded = listEntry('/user_mmd/animation', 'new.vmd');
+        const page = loadVmdUploadHandler({
+            listBefore: { success: true, animations: [current] },
+            listAfter: { success: true, animations: [current, uploaded] },
+            uploadResponse: uploadResult('new.vmd'),
+        });
+        await page.loadInitialList();
+        page.choose(current.url);
+        page.playButton.disabled = false;
+        page.playing = state === 'playing';
+        page.loading = state === 'loading';
+        await page.upload('new.vmd');
+        assert.equal(page.select.value, current.url);
+        assert.equal(page.buttonTextUpdates.at(-1), current.url);
+        assert.equal(page.playing, state === 'playing');
+        assert.equal(page.playButton.disabled, false);
+        assert.equal(page.uploadOwner, undefined);
+        assert.ok(page.select.options.some(option => option.value === uploaded.url));
         assert.match(page.notices.at(-1), /上传成功/);
     });
 }

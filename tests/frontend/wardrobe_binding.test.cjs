@@ -1904,6 +1904,40 @@ for (const mode of ['cleaned','missing','newer','already-restored']) {
     });
 }
 
+for (const type of ['live2d','live3d','pngtuber']) {
+    for (const timing of ['before cleanup','during verification']) {
+        test(type+' transfer follows a renamed UID saved in another window '+timing, async () => {
+            const {ctx,data}=await stageCollectionLink([],false,type,'uid-b',true);
+            const source=ctx.groupKey('A'), destination=ctx.groupKey('B');
+            const result={};
+            assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+            const cards={A:{character_uid:'uid-a'},B2:{_reserved:{character_uid:'uid-b'}}};
+            let updated;
+            function saveRenamed() {
+                const roster=ctx.roster;
+                ctx.roster=cards;
+                const snapshot=ctx.readGroups('B2');
+                assert.equal(snapshot.key,destination);
+                assert.equal(snapshot.entries[0].card,'B2');
+                snapshot.entries.push({name:'sibling',keys:['extra']});
+                ctx.writeGroups(snapshot,snapshot.entries);
+                updated=data.get(destination);
+                ctx.roster=roster;
+            }
+            if (timing==='before cleanup') saveRenamed();
+            assert.equal(result.finishSource(),true);
+            ctx.RequestHelper.fetchJson=async()=>{
+                if (timing==='during verification') saveRenamed();
+                return {'猫娘':cards};
+            };
+            assert.equal(await result.verifyCleanup(),true);
+            assert.equal(data.get(source),'[]');
+            assert.equal(data.get(destination),updated);
+            assert.equal(result.restoreSource,undefined);
+        });
+    }
+}
+
 for (const mode of ['deleted','replaced','renamed','unavailable','lost-skins','quota']) {
     test('controller rechecks target after local cleanup: '+mode,async()=>{
         const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true);
@@ -2836,7 +2870,7 @@ function mmdMotionFixture(t) {
         isCurrentPreview:()=>true,
         mmdAnimationSelect:document.querySelector('select'), playMmdAnimationBtn:null,
         mmdAnimationSelectBtn:null, updateMMDAnimationDropdown(){}, isMmdIdlePlaying:false,
-        mmdIdleOwner:null, mmdMotionSelection:null, manualMmdOwner:null, isMmdAnimationPlaying:false,
+        mmdIdleOwner:null, mmdMotionSelection:null, manualMmdOwner:null, isMmdAnimationPlaying:false, pendingMmdPreviews:0,
         updateMMDAnimationPlayButtonIcon(){}, updateMMDAnimationSelectButtonText(){}, startIdleRotation(){}, loadMmdSettingsFromServer:async()=>true,
         getMmdSettingsUid:()=>owner.uid, savingModelType:'live3d', effectiveLive3dSubType:'mmd',
         positionPath:'', captureSettingsSnapshot:()=>({live3d:'cat.pmx'}),
@@ -3226,6 +3260,30 @@ test('MMD idle refresh cannot restore deleted files from a slower model request'
     assert.equal(await loading,target);
     assert.deepEqual(Array.from(document.querySelectorAll('input'),el=>el.value),['wait01.vmd','added.vmd']);
     assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd']});
+});
+
+test('MMD manual selection and play button both guard auto-selection until loading settles', async t => {
+    const {ctx,document,dom}=mmdMotionFixture(t);
+    const loads=[];
+    Object.assign(ctx,{playMmdAnimationBtn:document.createElement('button'),stopIdleRotation(){},console:{warn(){}},
+        showStatus(){},t:key=>key});
+    ctx.window.mmdManager={
+        loadAnimation:()=>new Promise((resolve,reject)=>loads.push({resolve,reject})),
+        playAnimation(){}
+    };
+    vm.runInContext('if (playMmdAnimationBtn) {' +
+        section("playMmdAnimationBtn.addEventListener('click'",'// MMD 模型下拉按钮点击'),ctx);
+    ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
+    assert.equal(ctx.pendingMmdPreviews,1);
+    ctx.playMmdAnimationBtn.click();
+    assert.equal(ctx.pendingMmdPreviews,2);
+    loads[1].reject(new Error('load failed'));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(ctx.pendingMmdPreviews,1);
+    loads[0].resolve();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(ctx.pendingMmdPreviews,0);
+    assert.equal(ctx.isMmdAnimationPlaying,true);
 });
 
 test('MMD catalog keeps the latest choice during refresh and reports only a missing selection', async t => {

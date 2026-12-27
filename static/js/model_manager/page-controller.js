@@ -425,6 +425,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let vrmAnimationPlaybackRequestId = 0;
     let lastVrmAnimationSelection = '_no_motion_';
     let isVrmExpressionPlaying = false; // 跟踪VRM表情播放状态
+    let pendingMmdPreviews = 0;
     let isMmdAnimationPlaying = false; // 跟踪MMD手动预览动画播放状态
     let isMmdIdlePlaying = false; // 跟踪MMD待机动画播放状态（与手动预览分离）
     let isMmdAnimationUploading = false; // 防止VMD动画重复上传
@@ -5691,6 +5692,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (!window.mmdManager) return;
 
+            pendingMmdPreviews++;
             try {
                 // 不在此处 stopAnimation — loadAnimation 内部会清理旧动画
                 // 保持旧动画播放直到新动画加载完成，避免 T-pose 闪烁
@@ -5706,6 +5708,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 console.error('加载VMD动画失败:', error);
                 showStatus(t('live2d.mmdAnimation.loadFailed', 'VMD动画加载失败: {{error}}', { error: error.message }), 3000);
                 if (playMmdAnimationBtn) playMmdAnimationBtn.disabled = true;
+            } finally {
+                pendingMmdPreviews--;
             }
         });
     }
@@ -5745,6 +5749,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             } else {
                 stopIdleRotation('mmd');
                 // 加载用户选中的动画 (idle rotation 可能已替换为 idle clip)
+                pendingMmdPreviews++;
                 try {
                     await window.mmdManager.loadAnimation(mmdAnimationSelect.value);
                     window.mmdManager.playAnimation();
@@ -5754,6 +5759,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 } catch (e) {
                     console.warn('[MMD] 加载手动动画失败:', e);
                     showStatus(t('live2d.mmdAnimation.playFailed', '播放动画失败'), 2000);
+                } finally {
+                    pendingMmdPreviews--;
                 }
             }
         });
@@ -8209,8 +8216,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (result.success) {
                     const refreshed = await loadMMDAnimations({refreshIdle:true});
 
-                    // A later manual choice wins. Playback stays owned by the play/stop handlers.
-                    if (refreshed === 'ready' && mmdAnimationSelect && mmdMotionSelection === selectionAtUpload) {
+                    // Uploading adds an option without interrupting a manual preview
+                    // or changing the selected motion while it is still loading.
+                    if (refreshed === 'ready' && mmdAnimationSelect && mmdMotionSelection === selectionAtUpload &&
+                        !isMmdAnimationPlaying && !pendingMmdPreviews) {
                         const newOption = findUploadedMMDAnimationOption(mmdAnimationSelect.options, result);
                         
                         if (newOption) {
