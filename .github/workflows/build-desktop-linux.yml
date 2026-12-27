@@ -367,6 +367,10 @@ jobs:
           # including a 130k+ line gpt2 benchmark C unit that crashes the C backend.
           # Mirrors build-desktop.yml.
           NUITKA_OPTS="$NUITKA_OPTS --nofollow-import-to=onnxruntime.transformers"
+          # google.genai.types is 24k+ lines of pydantic models; compiled to C it exhausts
+          # the MSVC heap on the Windows runner (C1002). Keep this one module as bytecode:
+          # it stays in the bundle. --nofollow-import-to would drop it and break Gemini.
+          NUITKA_OPTS="$NUITKA_OPTS --noinclude-custom-mode=google.genai.types:bytecode"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=tokenizers"
 
           # Package data
