@@ -281,6 +281,33 @@ describe('compact yarn fold', () => {
     expect(layer.hasAttribute('inert')).toBe(clipped);
   });
 
+  it.each([
+    { top: 140, placement: 'below', clipped: true },
+    { top: 30, placement: 'below', clipped: false },
+    { top: 140, placement: null, clipped: true },
+  ])('checks the new side before revealing choices at $top (desktop placement $placement)', async ({ top, placement, clipped }) => {
+    const windowBounds = { x: 0, y: 0, width: 500, height: 240 };
+    const surface = { left: 20, top, width: 430, height: 54 };
+    vi.stubGlobal('__nekoDesktopCompactLayout', { windowBounds, surface, workArea: windowBounds, compactChoicePlacement: 'above' });
+    const props = { galgameModeEnabled: true, galgameOptions: [{ label: 'A', text: 'Option A' }] };
+    const view = render(<App chatSurfaceMode="minimized" {...props} />);
+    view.rerender(<App chatSurfaceMode="compact" {...props} />);
+    await advance(FOLD_MS * 1.2);
+    const layer = document.querySelector<HTMLElement>('.compact-chat-choice-anchor')!;
+    expect(layer).toHaveAttribute('data-compact-choice-placement', 'above');
+    vi.spyOn(layer, 'getBoundingClientRect').mockImplementation(() => {
+      const below = layer.dataset.compactChoicePlacement === 'below';
+      return new DOMRect(30, below ? top + surface.height + 8 : top - 102, 420, 90);
+    });
+    act(() => { window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change', {
+      detail: { windowBounds, surface, workArea: { y: 0, height: 900 }, compactChoicePlacement: placement },
+    })); });
+    if (clipped) expect(layer).toHaveAttribute('inert');
+    await advance(32);
+    expect(layer).toHaveAttribute('data-compact-choice-placement', 'below');
+    expect(layer.hasAttribute('inert')).toBe(clipped);
+  });
+
   it('reveals choices that arrive mid-unfold even if the desktop layout event is lost', async () => {
     vi.stubGlobal('__nekoDesktopCompactLayout', { windowBounds: { x: 0, y: 0, width: 500, height: 400 } });
     const view = render(<App chatSurfaceMode="minimized" galgameModeEnabled />);

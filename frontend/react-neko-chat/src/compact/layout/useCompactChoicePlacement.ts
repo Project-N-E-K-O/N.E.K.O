@@ -46,6 +46,7 @@ export function useCompactChoicePlacement({
   const compactVisitLayerRef = useRef<HTMLDivElement | null>(null);
   const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
   const [compactChoiceLayoutPending, setCompactChoiceLayoutPending] = useState(!isCompactSurface);
+  const [layoutCheck, setLayoutCheck] = useState<{ height: number; reveal: () => void } | null>(null);
   const refreshCompactStackPlacement = useCompactStackPlacement({
     enabled: isCompactSurface,
     shellRef: compactInputShellRef,
@@ -66,17 +67,15 @@ export function useCompactChoicePlacement({
     const cancelWait = () => {
       window.clearTimeout(fallback);
       window.removeEventListener('neko:desktop-compact-layout-change', onLayout);
+      setLayoutCheck(null);
     };
     function reveal() {
       cancelWait();
       setCompactChoiceLayoutPending(false);
     }
     function onLayout(event: Event) {
-      // 宿主可能先回传一次旧窗口的尺寸。选项仍越界时继续等，保留原来的超时上限。
       const height = Number(getDesktopCompactLayout(event)?.windowBounds?.height);
-      const rect = compactChoiceLayerRef.current?.getBoundingClientRect();
-      if (rect && rect.height > 0 && Number.isFinite(height) && (rect.top < 0 || rect.bottom > height)) return;
-      reveal();
+      setLayoutCheck({ height, reveal });
     }
     const syncFold = () => {
       cancelWait();
@@ -98,6 +97,15 @@ export function useCompactChoicePlacement({
       window.removeEventListener('neko:compact-yarn-fold-state', syncFold);
     };
   }, [isCompactSurface, compactInputShellRef]);
+
+  // 同一次通知也可能让选项换边。等 React 把新方位写进 DOM 后再量，越界时沿用原来的超时上限。
+  useLayoutEffect(() => {
+    if (!layoutCheck || !isCompactSurface) return;
+    const { height, reveal } = layoutCheck;
+    const rect = compactChoiceLayerRef.current?.getBoundingClientRect();
+    if (rect && rect.height > 0 && Number.isFinite(height) && (rect.top < 0 || rect.bottom > height)) return;
+    reveal();
+  }, [layoutCheck, isCompactSurface]);
 
   useEffect(() => {
     if (!isCompactSurface) return;
@@ -129,12 +137,12 @@ export function useCompactChoicePlacement({
       return { left, top, width, height };
     };
 
-    const getDesktopPlacementSpace = (surfaceRect: { top: number; height: number }) => {
-      const layout = (window as typeof window & {
-        __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
-      }).__nekoDesktopCompactLayout;
-      const windowBounds = layout?.windowBounds;
-      const workArea = layout?.workArea;
+    const getDesktopPlacementSpace = (
+      surfaceRect: { top: number; height: number },
+      layout?: DesktopCompactChoicePlacementLayout | null,
+    ) => {
+      const windowBounds = layout?.windowBounds ?? getDesktopCompactLayout()?.windowBounds;
+      const workArea = layout?.workArea ?? getDesktopCompactLayout()?.workArea;
       const windowY = Number(windowBounds?.y);
       const workAreaY = Number(workArea?.y);
       const workAreaHeight = Number(workArea?.height);
@@ -210,7 +218,7 @@ export function useCompactChoicePlacement({
       const layerRect = nextLayerNode.getBoundingClientRect();
       const layerHeight = Math.max(layerRect.height, nextLayerNode.scrollHeight);
       const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-      const desktopSpace = getDesktopPlacementSpace(surfaceRect);
+      const desktopSpace = getDesktopPlacementSpace(surfaceRect, desktopLayout);
       const availableBelow = desktopSpace?.availableBelow ?? Math.max(0, viewportHeight - surfaceRect.bottom);
       const availableAbove = desktopSpace?.availableAbove ?? Math.max(0, surfaceRect.top);
       const visitLayerNode = compactVisitLayerRef.current;
@@ -287,6 +295,14 @@ export function useCompactChoicePlacement({
     };
     const handleDesktopCompactLayoutChange = (event: Event) => {
       const layout = getDesktopCompactLayout(event);
+      if (layerNode.hasAttribute('inert')) {
+        // 等待展开时，方位和窗口边界要在同一次渲染中生效。取消旧帧，防止它再写回上一次布局。
+        if (frameId !== null) window.cancelAnimationFrame(frameId);
+        frameId = null;
+        scheduledDesktopLayoutOverride = undefined;
+        updatePlacement(layout);
+        return;
+      }
       syncChoiceLayerSurfaceVars(layout);
       schedulePlacementUpdateWithDesktopLayout(layout);
     };
