@@ -340,7 +340,7 @@
     // 先把文件加载好再占动作槽：加载慢时不挡宿主的动作，也不会过了很久才冒出来
     return Promise.race([Promise.resolve().then(() => mm.loadMotion(group, index)), cancelled]).then(motion => {
       clearTimeout(late);
-      if (!motion || !current()) return false;
+      if (!motion || !current() || now() - own.at > OWN_LOAD_MAX) return false;      // 电脑睡眠、页面卡住时定时器会晚到，按实际时间再核对一次
       own.phase = 'start';
       // motion 锁是表情层自己拿着的：只在提交请求的这一下放行（playActionMotion 在第一个 await 之前查锁）
       const bypass = m._avatarPerformanceBypassLocks;
@@ -460,8 +460,9 @@
     B.attaching = { model, p };
     return p;
   }
-  // 建档时停掉主界面的渲染：rAF 的 ticker 或定时器驱动（低帧率 / 空闲时），量完原样恢复
-  function hostPause(m) {
+  // 建档时停掉主界面的渲染：rAF 的 ticker 或定时器驱动（低帧率 / 空闲时），量完原样恢复。
+  // 量的中途模型被换掉：主程序卸载时自己重启过渲染，切到别的模型类型时又停掉，这时不能再替它开
+  function hostPause(m, model) {
     const app = m.pixi_app, st = { idle: false, ticker: false };
     return {
       pause() {
@@ -469,6 +470,7 @@
         else if (app && app.ticker && app.ticker.started) { app.ticker.stop(); st.ticker = true; }
       },
       resume() {
+        if (m.currentModel !== model) return;
         if (st.idle && m._idleTickMode && !m._idleTickTimer && typeof m._startTimerTick === 'function') m._idleTickTimer = m._startTimerTick(m._idleTickFps);
         else if (st.ticker && app && app.ticker) app.ticker.start();
       },
@@ -480,7 +482,7 @@
     B.gen = gen;
     let prof = null;
     try {
-      const hp = hostPause(m);
+      const hp = hostPause(m, model);
       prof = await global.NekoAdapter.profile(m.pixi_app || null, model, String(url || ''), {
         pauseTicker: true, pause: hp.pause, resume: hp.resume,
         rawUpdate: typeof m._origCoreModelUpdate === 'function' ? m._origCoreModelUpdate : null,   // 不经过主程序写口型 / 睁眼 / 常驻表情的包装

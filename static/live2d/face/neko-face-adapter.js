@@ -542,10 +542,10 @@
       CAL.noise = +noise.toFixed(4); CAL.area = area;
       R.push(`校准：噪声 ${noise.toFixed(4)}，面积 ${area}；眉 ×${prof.gains.brow || 1}，嘴 ×${prof.gains.mouth || 1}，睁眼笑${prof.flags.smileOpen ? '看得见' : '看不见（只在闭眼时用）'}，耳朵 ${prof.ears.length} 个有效，尾巴 ${prof.tails.length} 条`);
     } finally {
+      rt.destroy(true);                                // 先放掉纹理：量的中途换了模型，下面的恢复会抛错
       for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, saved[i]);
       upd(core);
       model.x = keep.x; model.y = keep.y; model.scale.set(keep.sx, keep.sy); model.anchor.set(keep.ax, keep.ay); model.visible = keep.vis; model.mask = keep.mask;
-      rt.destroy(true);
     }
     return prof;
   }

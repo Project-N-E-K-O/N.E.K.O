@@ -118,6 +118,13 @@ test('a file that never arrives does not keep the caller waiting: letting go ans
     await f.seconds(1); assert.equal(second, false);
 }));
 
+test('a file that arrives after the computer slept through the 15 s is not played, even if the timer has not fired yet', () => withFace(async f => {
+    const gate = deferred(), load = f.load; f.load = async g => { await gate.promise; return load(g); };
+    const p = f.m.playMotion('happy'); await f.frames(2);
+    f.ctx.clock += 60000; gate.resolve();
+    assert.equal(await p, false); assert.equal(f.starts.length, 0);
+}));
+
 test('an emotion asked for on the old model does not start on the new one', () => withFace(async f => {
     const gate = deferred(), load = f.load; f.load = async g => { await gate.promise; return load(g); };
     const p = f.m.playMotion('happy'); await f.frames(2);

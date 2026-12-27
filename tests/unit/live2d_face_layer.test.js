@@ -953,6 +953,33 @@ test('one broken expression file is skipped; a server hiccup keeps the profile o
     } finally { globalThis.fetch = realFetch; delete globalThis.localStorage; }
 });
 
+test('rendering paused for measuring is resumed, unless the model was swapped out meanwhile', async () => {
+    const ticker = { started: true, start() { this.started = true; }, stop() { this.started = false; } };
+    const model = { internalModel: {} };
+    const m = globalThis.live2dManager = { currentModel: model, pixi_app: { ticker } };
+    let swap = false;
+    globalThis.NekoAdapter = { profile: async (app, mo, url, o) => { o.pause(); assert.equal(ticker.started, false); if (swap) m.currentModel = null; o.resume(); return { report: [] }; }, toFaceOpts: () => ({ ids: {} }) };
+    const log = console.log; console.log = () => {};
+    try {
+        await bridge._attachNow(m, model, ''); assert.equal(ticker.started, true);
+        swap = true; await bridge._attachNow(m, model, ''); assert.equal(ticker.started, false, 'the host stopped it for another kind of avatar');
+    } finally { console.log = log; delete globalThis.NekoAdapter; delete globalThis.live2dManager; }
+});
+
+test('measuring frees its texture when the model is destroyed half way', async () => {
+    let gone = false, freed = 0; const realST = globalThis.setTimeout;
+    const guard = () => { if (gone) throw new Error('released'); };
+    const core = { _model: { parameters: { count: 1, ids: ['A'] } }, getParameterDefaultValue: () => 0, getParameterValueByIndex: () => 0, getParameterMinimumValue: () => 0, getParameterMaximumValue: () => 1,
+        setParameterValueByIndex() { guard(); }, update() { guard(); } };
+    const P2 = () => ({ x: 1, y: 1, set() {} });
+    const model = { x: 0, y: 0, scale: P2(), anchor: P2(), visible: true, mask: null, internalModel: { width: 10, height: 10, coreModel: core } };
+    globalThis.PIXI = { RenderTexture: { create: ({ width, height }) => ({ width, height, destroy() { freed++; } }) } };
+    globalThis.setTimeout = fn => { gone = true; return realST(fn, 0); };
+    try { await assert.rejects(adapter.calibrate({ renderer: { render() {}, extract: { pixels: () => new Uint8Array(4) } } }, model, { ids: {}, report: [] })); }
+    finally { globalThis.setTimeout = realST; delete globalThis.PIXI; }
+    assert.equal(freed, 1);
+});
+
 test('a measuring step that throws half way still puts the model back and resumes rendering', async () => {
     const P2 = (x, y) => ({ x, y, set(a, b) { this.x = a; this.y = b ?? a; } });
     const model = { x: 10, y: 20, scale: P2(2, 2), anchor: P2(.5, .5), visible: true, mask: 'M', internalModel: { coreModel: { getParameterCount: () => 0 } } };
