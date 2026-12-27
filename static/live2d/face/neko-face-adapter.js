@@ -34,6 +34,9 @@
   const hasWord = (s, W) => words(s).some(w => W.includes(w));
   // 正则认中文 / 日文和固定写法，英文单词按整词认：Sweater 不是汗，Crystal 不是哭，Mistletoe 不是雾
   const either = (rx, W) => ({ test: t => rx.test(t) || hasWord(t, W) });
+  // Star Eye 相邻才算（Star Eyeliner 是化妆）；Flower 后面只许跟左右 / 编号（Flower Crown 是头饰）
+  const starEye = t => { const w = words(t); return w.some((x, i) => /^stareyes?$/.test(x) || (x === 'star' && /^eyes?$/.test(w[i + 1] || ''))); };
+  const flowerOnly = t => { const w = words(t); return /^flowers?$/.test(w[0] || '') && w.slice(1).every(x => ['l', 'r', 'left', 'right'].includes(x)); };
 
   // ------------------------------------------------------------ 符号 / 大表情（按显示名认，中 / 日 / 英）
   //  kind: 'eye' 眼睛上的符号（同时只亮一个）；'face' 脸上；'mouth' 嘴型变体；'lid' 眼型变体
@@ -41,7 +44,7 @@
     ['tearful', 'eye',  either(/涙目|泪眼|泪光|うるうる/, ['teary', 'tearful'])],
     ['tear',    'eye',  either(/流泪|眼泪|^泪$|^涙$|涙(?!目)|哭哭/, ['cry', 'crying', 'tear', 'tears'])],
     ['heart',   'eye',  /心心眼|爱心眼|愛心眼|ハート|heart.?eye|^爱心$|^heart$/i],
-    ['star',    'eye',  either(/星星眼|キラ|亮晶晶|star.?eye|^星星$/i, ['sparkle', 'sparkles', 'sparkling', 'sparkly'])],
+    ['star',    'eye',  { test: t => /星星眼|キラ|亮晶晶|^星星$/.test(t) || starEye(t) || hasWord(t, ['sparkle', 'sparkles', 'sparkling', 'sparkly']) }],
     ['swirl',   'eye',  /(?<![红紅腮])晕|(?<![红紅腮])暈|眩|ぐるぐる|spiral|dizzy|蚊香/i],       // 晕 / 眩都算（头晕、眼晕、目眩），只排除「红晕、腮晕」这类脸红
     ['money',   'eye',  /打米|钱眼|money|\$/i],
     ['squeeze', 'lid',  /[＞>]\s*[＜<]|xx眼|＞＜/],
@@ -52,7 +55,7 @@
     ['sweat',   'face', either(/汗/, ['sweat', 'sweats', 'sweating', 'sweatdrop', 'sweatdrops'])],
     ['ellipsis', 'face', /省略号|点点点|^…+$|^\.{3}$|ellipsis/i],
     ['anger',   'face', either(/^生气$|怒|青筋|angry.?mark|井字/i, ['anger'])],
-    ['flower',  'face', /花花|^flowers?(?:[\s_]*(?:l|r|left|right|\d+))*$/i],
+    ['flower',  'face', { test: t => /花花/.test(t) || flowerOnly(t) }],
     ['fog',     'face', either(/^雾$|雾气/, ['mist', 'fog', 'foggy'])],
     ['sleep',   'face', either(/^睡觉$|^睡眠|zzz/i, ['sleep', 'sleeping', 'sleepy', 'asleep'])],
     ['pout',    'mouth', either(/嘟嘴|cheek.?puff|^puff$/i, ['pout', 'pouting'])],
