@@ -268,7 +268,7 @@ async def test_a_parked_ambiguous_marker_still_protects_its_names(tmp_path):
         await lc.begin_rename(tmp_path, "A", "A3", CHAR_UID_A,
                                names={"A", "A2", "A3", "B2"},
                                uid_of={"A": CHAR_UID_A, "A2": CHAR_UID_B, "A3": "f" * 32, "B2": "e" * 32})
-    assert caught.value.ambiguous == frozenset({"A", "A2"})
+    assert caught.value.ambiguous == ("A2", "A")
     assert await roster.get_char_entry(PEER_X, "A") is not None
     data = _peers(tmp_path)
     assert data["pending_rename"] == stale and "pending_rename_queue" not in data
@@ -350,7 +350,7 @@ async def test_renaming_a_character_in_a_permanently_ambiguous_marker_reports_it
     with pytest.raises(lc.RenamePendingElsewhere) as caught:
         await lc.begin_rename(tmp_path, "A", "A3", CHAR_UID_B, names={"A", "A2", "A3", "B"},
                                uid_of={"A": CHAR_UID_B, "A2": CHAR_UID_A, "A3": "e" * 32, "B": CHAR_UID_B})
-    assert caught.value.ambiguous == frozenset({"A", "A2"})
+    assert caught.value.ambiguous == ("A2", "A")
 
 
 async def test_renaming_a_character_in_a_settled_slot_ignores_a_failing_queued_marker(tmp_path, monkeypatch):
@@ -1353,8 +1353,20 @@ async def test_renaming_the_fresh_holder_stays_refused_when_the_handing_rename_i
     with pytest.raises(lc.RenamePendingElsewhere) as caught:
         await lc.begin_rename(tmp_path, "A", "D", CHAR_UID_B, names=set(uid_of), uid_of=uid_of)
     # Deleting A would settle nothing (its name was handed over): only the original character, now C, and B's holder are named
-    assert caught.value.ambiguous == frozenset({"B", "C"})
+    assert caught.value.ambiguous == ("C", "B")
     assert _peers(tmp_path)["pending_rename"] == handed
+
+
+async def test_a_refusal_names_the_renamed_character_when_several_others_took_its_names(tmp_path):
+    await seed_roster(tmp_path, own_char="A")
+    handed = {"old": "A", "new": "B", "uid": CHAR_UID_A, "source": lc.CLOUDSAVE_SOURCE,
+              "handed_over": ["A"], "chained": ["C", "D"]}
+    await set_roster_marker(tmp_path, "pending_rename", handed)
+    uid_of = {"A": CHAR_UID_B, "B": "e" * 32, "C": "f" * 32, "D": CHAR_UID_A}
+    # Deleting B or C alone leaves the other in the way; D, the renamed one, always settles it and must be offered
+    with pytest.raises(lc.RenamePendingElsewhere) as caught:
+        await lc.begin_rename(tmp_path, "A", "Z", CHAR_UID_B, names=set(uid_of), uid_of=uid_of)
+    assert caught.value.ambiguous == ("D", "B")
 
 
 async def test_reconcile_renames_can_leave_deleted_characters_queued_renames_alone(tmp_path, monkeypatch):

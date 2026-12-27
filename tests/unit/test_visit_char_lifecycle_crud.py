@@ -1377,9 +1377,9 @@ async def test_a_name_queued_behind_an_ambiguous_rename_is_busy_not_ambiguous(en
     await _queue_behind(config_dir, ambiguous)
     unlock()
     # Old is blocked by someone else's ambiguity: respond 'retry later', not advice to delete Other/New; ignoring names must fail
-    assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, frozenset())
+    assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, ())
     assert await character_hooks.name_block_reason(cm, "Other") == (
-        character_hooks.NAME_AMBIGUOUS, frozenset({"Other", "New"}))
+        character_hooks.NAME_AMBIGUOUS, ("Current", "Other"))
 
 
 async def test_a_rename_queued_behind_an_unrelated_ambiguous_rename_still_settles(env, monkeypatch):
@@ -1397,7 +1397,7 @@ async def test_a_rename_queued_behind_an_unrelated_ambiguous_rename_still_settle
     data = _peers(config_dir)
     assert data["pending_rename"] == ambiguous and "pending_rename_queue" not in data
     assert await character_hooks.name_block_reason(cm, "Other") == (
-        character_hooks.NAME_AMBIGUOUS, frozenset({"Other", "Current"}))
+        character_hooks.NAME_AMBIGUOUS, ("Current", "Other"))
 
 
 async def test_deleting_a_character_whose_rename_is_stuck_in_the_queue_retires_its_other_name(env, monkeypatch):
@@ -1428,7 +1428,7 @@ async def test_reconciling_on_demand_refuses_a_fallback_character_config(env, mo
     Path(path).write_text("{broken", encoding="utf-8")
     try:
         # Mutation: reconciling fallback configuration and allowing progress without a strict read must fail
-        assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, frozenset())
+        assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, ())
         assert _peers(config_dir)["pending_rename"] == marker
         assert (await VisitSpool(config_dir, vid(1)).read_state())["own_char"] == "Old"
     finally:
@@ -1446,7 +1446,7 @@ async def test_reconciling_on_demand_refuses_a_missing_runtime_character_config(
     try:
         # Markers prove this machine previously had characters; missing runtime files do not mean fresh installation, and fallback seed characters cannot reconcile state
         # Mutation: allowing absent runtime files must fail
-        assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, frozenset())
+        assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, ())
         assert _peers(config_dir)["pending_rename"] == marker
     finally:
         runtime_path.write_text(original, encoding="utf-8")
@@ -1482,7 +1482,7 @@ async def test_a_rename_waiting_for_a_retirement_is_busy_not_ambiguous(env, monk
     monkeypatch.setattr(lc, "replay_retires", still_failing)
     # Rename awaits target-name retirement completion, retaining markers like permanent ambiguity; it is merely waiting its turn, so respond 'retry later',
     # not advice to delete a character (ignoring retirement must fail); attempt retirement completion before deciding (omitting that attempt must fail)
-    assert await character_hooks.name_block_reason(cm, "Gone") == (character_hooks.NAME_BUSY, frozenset())
+    assert await character_hooks.name_block_reason(cm, "Gone") == (character_hooks.NAME_BUSY, ())
     assert replays
 
 
@@ -1517,9 +1517,9 @@ async def test_an_ambiguous_rename_reports_only_its_own_names(env, monkeypatch):
     await add_roster_marker_item(config_dir, "pending_rename_queue", second)
     # Report only the entry involving this name, never advise deleting unrelated characters in the other entry; reporting all pending names must fail
     assert await character_hooks.name_block_reason(cm, "Old") == (
-        character_hooks.NAME_AMBIGUOUS, frozenset({"Extra", "Old"}))
+        character_hooks.NAME_AMBIGUOUS, ("Old", "Extra"))
     assert await character_hooks.name_block_reason(cm, "Current") == (
-        character_hooks.NAME_AMBIGUOUS, frozenset({"Other", "Current"}))
+        character_hooks.NAME_AMBIGUOUS, ("Current", "Other"))
 
 
 async def test_an_ambiguous_rename_is_reported_while_its_name_also_has_a_roster_done_retirement(env, monkeypatch):
@@ -1536,7 +1536,7 @@ async def test_an_ambiguous_rename_is_reported_while_its_name_also_has_a_roster_
     monkeypatch.setattr(lc, "settle_retire", stuck)
     # Still block the name, but permanent ambiguity requires 'delete one first', not endless 'retry later'; stopping after the retirement check must fail
     assert await character_hooks.name_block_reason(cm, "Current") == (
-        character_hooks.NAME_AMBIGUOUS, frozenset({"Other", "Current"}))
+        character_hooks.NAME_AMBIGUOUS, ("Current", "Other"))
 
 # ── Permanent rename ambiguity is reported as such by character endpoints ────────────────────────────────
 
@@ -1552,7 +1552,8 @@ async def _ambiguous_free_name(env):
     cm, _path, config_dir = env
     await _seed(cm, config_dir)
     # The uid's character is Current while the other rename name belongs to Other, so the rename can never settle;
-    # Gone is not configured, so creating a character named Gone meets the ambiguity.
+    # Gone is not configured, so creating a character named Gone meets the ambiguity; the refusal must name
+    # Current and Other, the two that can be deleted, not Gone.
     marker = {"old": "Gone", "new": "Other", "uid": _uid(cm, "Current")}
     await set_roster_marker(config_dir, "pending_rename", marker)
     return cm, config_dir, marker
@@ -1562,7 +1563,7 @@ async def test_adding_a_name_in_a_permanently_ambiguous_marker_reports_both_name
     cm, config_dir, marker = await _ambiguous_free_name(env)
     status, body = await _add(cm, "Gone")
     assert status == 409
-    _assert_ambiguous_refusal(body, "Gone", "Other")
+    _assert_ambiguous_refusal(body, "Current", "Other")
     assert "Gone" not in cm.load_characters()["猫娘"]
     assert _peers(config_dir)["pending_rename"] == marker
 
@@ -1634,7 +1635,7 @@ async def test_renaming_into_a_name_in_a_permanently_ambiguous_marker_reports_bo
     cm, _config_dir, marker = await _ambiguous_free_name(env)
     status, body = await _rename(cm, "Old", "Gone")
     assert status == 409
-    _assert_ambiguous_refusal(body, "Gone", "Other")
+    _assert_ambiguous_refusal(body, "Current", "Other")
     assert "Old" in cm.load_characters()["猫娘"]
     assert _peers(_config_dir)["pending_rename"] == marker
 
@@ -1645,7 +1646,7 @@ async def test_card_save_of_a_new_character_in_a_permanently_ambiguous_marker_re
     await _ambiguous_free_name(env)
     status, body = await _save_card(cm, "Gone")
     assert status == 409
-    _assert_ambiguous_refusal(body, "Gone", "Other")
+    _assert_ambiguous_refusal(body, "Current", "Other")
     assert "Gone" not in cm.load_characters()["猫娘"]
 
 
@@ -1668,7 +1669,7 @@ async def test_card_import_of_a_name_in_a_permanently_ambiguous_marker_reports_b
     cm, _config_dir, _marker = await _ambiguous_free_name(env)
     status, body = await _import_card(cm, "Gone")
     assert status == 409
-    _assert_ambiguous_refusal(body, "Gone", "Other")
+    _assert_ambiguous_refusal(body, "Current", "Other")
     assert "Gone" not in cm.load_characters()["猫娘"]
 
 
@@ -1703,4 +1704,4 @@ async def test_workshop_sync_skips_a_permanently_ambiguous_name_and_logs_once(en
     assert calls == ["Gone"]
     messages = [record.getMessage() for record in caplog.records if "同名角色间有无法自动整理的改名" in record.getMessage()]
     assert len(messages) == 1
-    assert "Gone" in messages[0] and "Other" in messages[0] and "删除其中一个角色" in messages[0]
+    assert "Current, Other" in messages[0] and "Gone" in messages[0] and "删除其中一个角色" in messages[0]

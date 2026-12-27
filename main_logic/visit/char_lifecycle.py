@@ -105,15 +105,15 @@ LoadNames = Callable[[], Awaitable[tuple[set[str], dict[str, str] | None]]]
 class RenamePendingElsewhere(RuntimeError):
     """An earlier rename's marker is still unreconciled, so a new rename cannot write its own.
 
-    ``ambiguous`` carries the characters a permanently ambiguous rename is
-    stuck between (see :func:`_conflicting_names`) when deleting one of them
-    is needed; it is empty while retrying later can still settle the earlier
-    rename.
+    ``ambiguous`` carries the two characters a permanently ambiguous rename is
+    stuck between (see :func:`conflicting_characters`) when deleting one of
+    them is needed; it is empty while retrying later can still settle the
+    earlier rename.
     """
 
-    def __init__(self, message: str = "", *, ambiguous: frozenset[str] = frozenset()) -> None:
+    def __init__(self, message: str = "", *, ambiguous: tuple[str, ...] = ()) -> None:
         super().__init__(message)
-        self.ambiguous = frozenset(ambiguous)
+        self.ambiguous = tuple(ambiguous)
 
 
 def _may_exist(path: Path) -> bool:
@@ -334,8 +334,8 @@ async def drop_malformed_queued_renames(config_dir: str | Path) -> None:
 
 async def reconcile_renames(
     config_dir: Path, names: set[str], uid_of: dict[str, str] | None = None,
-    reconcile: Callable[[], Awaitable[Any]] | None = None, pending_groups: list[frozenset[str]] | None = None,
-    drop_deleted: bool = True, pending_markers: list[tuple[Any, frozenset[str]]] | None = None,
+    reconcile: Callable[[], Awaitable[Any]] | None = None,
+    pending_markers: list[tuple[Any, frozenset[str]]] | None = None, drop_deleted: bool = True,
 ) -> Any:
     """:func:`reconcile_rename` for the slot and every queued rename; return the names still unsettled.
 
@@ -350,10 +350,9 @@ async def reconcile_renames(
     all settled), or ``ALL_NAMES`` when the roster is unreadable.
     ``reconcile`` (startup recovery: under the character's lifecycle guard)
     replaces the plain :func:`reconcile_rename` of the slot.
-    ``pending_groups`` (optional) receives the names of each rename still
-    pending, one set per rename. ``pending_markers`` (optional) receives each
-    still-pending marker paired with those names, for callers that must tell
-    which marker blocks them. ``drop_deleted=False`` skips dropping the
+    ``pending_markers`` (optional) receives each still-pending marker paired
+    with its names, for callers that must tell which rename blocks them.
+    ``drop_deleted=False`` skips dropping the
     deleted characters' queued renames (startup recovery already did it
     under the character-config lock, with a fresher map).
     """
@@ -390,8 +389,6 @@ async def reconcile_renames(
             if not unsettled:
                 continue
             pending |= unsettled
-            if pending_groups is not None:
-                pending_groups.append(unsettled)
             if pending_markers is not None:
                 pending_markers.append((marker, unsettled))
         # Still pending due to permanent ambiguity/retirement: move to queue tail so other characters reconcile normally
@@ -411,21 +408,25 @@ def _handed_over_names(marker: Any) -> frozenset[str]:
     return frozenset(name for name in names if isinstance(name, str) and name)
 
 
-def _conflicting_names(marker: Any, held: frozenset[str], uid_of: Mapping[str, str] | None) -> frozenset[str]:
-    """The characters to choose between for the ambiguous rename ``marker``: the renamed one and who took its name.
+def conflicting_characters(marker: Any, held: frozenset[str], uid_of: Mapping[str, str] | None) -> tuple[str, str]:
+    """The two characters to choose between for the ambiguous rename ``marker``: the renamed one, then who took its name.
 
-    Named as they are called now, so each can be found and deleted. ``held``
-    (what :func:`reconcile_rename` returned) may also carry names nobody has
-    any more, or one handed over to a character whose deletion settles
-    nothing. Falls back to ``held`` when the marker has no uid to go by.
+    Named as they are called now, so both can be found and deleted. The names
+    the marker holds (``held``, what :func:`reconcile_rename` returned) do not
+    say that: some may belong to nobody any more, or were handed over to a
+    character whose deletion settles nothing. Deleting the renamed character
+    always settles it; when several took a name, the next refusal names the
+    next one. Without a uid to go by, the marker's own two names.
     """
+    names = [name for name in rename_marker_names(marker) or () if name in held] or sorted(held)
     uid = marker.get("uid") if isinstance(marker, dict) else None
-    if not uid or not uid_of:
-        return held
-    handed = _handed_over_names(marker)
-    renamed = {name for name, value in uid_of.items() if value == uid}
-    taken = {name for name in held if name not in handed and uid_of.get(name) not in (None, uid)}
-    return frozenset(renamed | taken) if renamed and taken else held
+    if uid and uid_of:
+        handed = _handed_over_names(marker)
+        renamed = [name for name, value in uid_of.items() if value == uid]
+        taken = [name for name in names if name not in handed and uid_of.get(name) not in (None, uid)]
+        if renamed and taken:
+            return renamed[0], taken[0]
+    return names[0], names[-1]
 
 
 async def begin_rename(
@@ -473,7 +474,7 @@ async def begin_rename(
                 # Permanent ambiguity (another character occupies the other name): retries cannot resolve it; one character must be deleted
                 raise RenamePendingElsewhere(
                     "an earlier rename is permanently ambiguous",
-                    ambiguous=_conflicting_names(pending_marker, group, uid_of),
+                    ambiguous=conflicting_characters(pending_marker, group, uid_of),
                 )
 
     async def names_held() -> bool:
@@ -845,14 +846,14 @@ async def _handed_over_pending(config_dir: Path, name: str, character_uid: str |
 
 async def _settle_handed_over(
     config_dir: Path, name: str, character_uid: str | None, load_names: LoadNames,
-) -> frozenset[str] | None:
+) -> tuple[str, str] | None:
     """Reconcile the renames that handed ``name`` over before it is renamed or deleted.
 
     A cloudsave import gave ``name`` to this character while another
     character's rename still owns the entries under it: retiring or moving
     them by name would destroy or carry off that character's data. Returns
-    ``None`` when no handed-over rename remains pending, or the characters the
-    rename that stays ambiguous for good is stuck between (the entries must
+    ``None`` when no handed-over rename remains pending, or the two characters
+    the rename that stays ambiguous for good is stuck between (the entries must
     stay under ``name``, which the rename keeps holding); raises
     :class:`RenamePendingElsewhere` while it can still settle (unreadable
     spools, waiting for a retirement or for another rename).
@@ -872,7 +873,7 @@ async def _settle_handed_over(
     if isinstance(unsettled, frozenset) and held is not None and not await names_retiring(config_dir, held):
         # The rename handing over this name is permanently ambiguous and cannot finish; blocking would make the receiving character permanently undeletable
         logger.warning("visit lifecycle: rename handing %r over is ambiguous; its entries stay under the name", name)
-        return _conflicting_names(marker, held, uid_of)
+        return conflicting_characters(marker, held, uid_of)
     raise RenamePendingElsewhere("another character's rename still owns this name's visit data")
 
 

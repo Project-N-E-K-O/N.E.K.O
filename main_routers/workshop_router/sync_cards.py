@@ -636,7 +636,7 @@ async def sync_workshop_character_cards(
                                         ambiguous_visit_names.add(chara_name)
                                         logger.warning(
                                             "sync_workshop_character_cards: 同名角色间有无法自动整理的改名（涉及 %s），需先删除其中一个角色才能添加 '%s'，暂跳过 (物品 %s)",
-                                            ", ".join(sorted(ambiguous_names)),
+                                            ", ".join(ambiguous_names),
                                             chara_name,
                                             item_id,
                                         )

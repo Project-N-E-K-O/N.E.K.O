@@ -1796,16 +1796,9 @@ async def _rename_catgirl_serialized(old_name: str, new_name: str, *, sync_commi
             )
         except Exception as exc:
             logger.warning("改名前写串门迁移标记失败，已阻止改名: %s -> %s: %r", old_name, new_name, exc)
-            ambiguous = getattr(exc, "ambiguous", None) or frozenset()
+            ambiguous = getattr(exc, "ambiguous", ())
             if ambiguous:
-                if old_name in ambiguous:
-                    name = old_name
-                elif new_name in ambiguous:
-                    name = new_name
-                else:
-                    # Neither is one of the two characters in conflict (this one merely took over a handed-over name)
-                    name = await visit_hooks.ambiguous_other_name(_config_manager, "", ambiguous)
-                return await _visit_name_ambiguous_refusal(_config_manager, name, ambiguous)
+                return _visit_name_ambiguous_refusal(*ambiguous)
             return _visit_busy_refusal()
         visit_settled = True
         settle_cancelled = False
@@ -1859,13 +1852,11 @@ def _visit_busy_refusal():
         status_code=409,
     )
 
-async def _visit_name_ambiguous_refusal(config_manager, name: str, names):
-    """409 ``VISIT_DATA_AMBIGUOUS`` naming the two characters whose rename cannot be settled."""
-    from main_routers.visit_router import character_hooks as visit_hooks
 
-    other = await visit_hooks.ambiguous_other_name(config_manager, name, names)
+def _visit_name_ambiguous_refusal(first: str, second: str):
+    """409 ``VISIT_DATA_AMBIGUOUS`` naming the two characters whose rename cannot be settled."""
     message = (
-        f'An unfinished rename between "{name}" and "{other}" left their visit data impossible to '
+        f'An unfinished rename between "{first}" and "{second}" left their visit data impossible to '
         "separate automatically. Delete one of the two characters, then try again."
     )
     return JSONResponse(
@@ -1875,10 +1866,11 @@ async def _visit_name_ambiguous_refusal(config_manager, name: str, names):
             'error': message,
             'message': message,
             'message_key': 'character.visitDataAmbiguous',
-            'message_params': {'first': name, 'second': other},
+            'message_params': {'first': first, 'second': second},
         },
         status_code=409,
     )
+
 
 async def _visit_name_refusal(config_manager, name: str, _label: str = ""):
     """409 while ``name`` is held by a pending retirement or rename of the visit data (design OD-13).
@@ -1896,7 +1888,7 @@ async def _visit_name_refusal(config_manager, name: str, _label: str = ""):
         return None
     reason, names = blocked
     if reason == visit_hooks.NAME_AMBIGUOUS:
-        return await _visit_name_ambiguous_refusal(config_manager, name, names)
+        return _visit_name_ambiguous_refusal(*names)
     return _visit_busy_refusal()
 
 
