@@ -931,6 +931,36 @@ async def test_an_import_after_a_rolled_back_one_starts_the_rename_over(tmp_path
     assert machine.entries() == {2: ["D"], 3: ["E"]}
 
 
+@pytest.mark.parametrize("onward", [False, True])
+async def test_entries_made_under_a_name_the_character_came_back_from_follow(tmp_path, onward):
+    machine = _Machine(tmp_path, {1: "A"})
+    await machine.visit(1)
+    machine.snapshot({1: "B"})
+    # The import committed and 1 visits as B before any recovery succeeded; the next snapshot calls it A again
+    await machine.visit(1)
+    machine.snapshot({1: "A"})
+    if onward:
+        machine.snapshot({1: "C"})
+    # Mutation: taking this for an import that rolled back forgets B and leaves the entries there
+    assert await machine.reconcile() == frozenset()
+    assert machine.markers() == []
+    assert machine.entries() == {1: ["C" if onward else "A"]}
+
+
+async def test_coming_back_from_a_name_still_being_retired_brings_nothing_along(tmp_path):
+    machine = _Machine(tmp_path, {1: "A", 9: "B"})
+    await machine.visit(1, 9)
+    await machine.delete(9)
+    machine.snapshot({1: "B"})
+    assert await machine.reconcile()
+    machine.snapshot({1: "A"})
+    # What B holds is the deleted character's, left to its retirement (mutation: moving it back gives it to 1)
+    assert await machine.reconcile() == frozenset()
+    assert machine.entries() == {1: ["A"], 9: ["B"]}
+    assert await machine.retire()
+    assert machine.entries() == {1: ["A"]}
+
+
 async def test_renaming_a_character_whose_rename_waits_for_a_queued_one_settles_both(tmp_path):
     machine = _Machine(tmp_path, {1: "B", 2: "E"})
     await machine.visit(1, 2)

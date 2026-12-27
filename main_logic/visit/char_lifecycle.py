@@ -949,6 +949,10 @@ async def names_retiring(config_dir: str | Path, names: Iterable[str]) -> bool:
         retiring = await read_roster_marker(config_dir, PENDING_RETIRE)
     except RosterCorruptError:
         return True
+    return _still_retiring(retiring, wanted)
+
+
+def _still_retiring(retiring: Any, wanted: set[str]) -> bool:
     # roster_done retirement entries no longer block rename migration, so exclude them here too
     return isinstance(retiring, list) and any(
         (_item_fields(item) or ("", None))[0] in wanted and item.get("roster_done") is not True
@@ -1153,7 +1157,8 @@ def record_renamed_characters_sync(config_dir: str | Path, renamed: Iterable[Map
             continue
         if not _has_visit_files_sync(config_dir, uid):
             continue
-        slot, queued = read_roster_markers_sync(config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE)
+        slot, queued, retiring = read_roster_markers_sync(
+            config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE, PENDING_RETIRE)
         pending = [(PENDING_RENAME, slot), *((PENDING_RENAME_QUEUE, item) for item in _queued_renames(queued))]
         lent = _handed_over_by_another((item for _key, item in pending), old, uid)
         # Chained renaming: old name immediately passes to another local character whose rename is queued later; reconciliation must not count that as reuse
@@ -1176,6 +1181,9 @@ def record_renamed_characters_sync(config_dir: str | Path, renamed: Iterable[Map
             elif new not in chained and new not in (existing.get("old"), existing.get("new")):
                 value["chained"] = [*chained, new]
                 unowned |= {new}
+            elif not _still_retiring(retiring, {old}):
+                # Back to an earlier name from one it really had: that import committed, and the entries made there since follow
+                value["migrated"] = True
             # Carry handed_over into existing markers too, when chained rename passes the old name to the next local character
             for field, names in (("handed_over", _handed_over_names(existing) | handed),
                                  ("unowned", unowned)):
