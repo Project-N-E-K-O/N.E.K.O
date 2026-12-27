@@ -215,7 +215,11 @@ def install() -> None:
 
 @contextlib.contextmanager
 def wall_clock_timeouts() -> Iterator[None]:
-    """Give the block the standard library's own functions, whose limits run on the wall clock."""
+    """Give the block the standard library's own functions, whose limits run on the wall clock.
+
+    They are put back on the asyncio modules, so call them as ``asyncio.timeout(...)``: a name
+    bound earlier with ``from asyncio import timeout`` keeps the version that forgives stalls.
+    """
     before = tuple((owner, name, getattr(owner, name)) for owner, name, _ in _STDLIB)
     _put(_STDLIB)
     try:
