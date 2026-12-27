@@ -188,8 +188,10 @@
     return Promise.resolve().then(() => {
       if (B.given === g) B.given = null;
       const cur = B.speaking || B.textOnly ? B.speakTurn : B.turnId;
-      if (g.turn == null) keepMood(cur, emotion);              // 别处直接要的情绪：算在眼下这个回合
-      else if (g.turn !== cur) return;                         // 说的是别的回合：已经记在它名下
+      // 只读终端收到的结果没有回合号，也没有后面那个事件：它说的总是最新那段回复
+      if (g.turn == null && global.nekoTerminalControl && global.nekoTerminalControl.isReadonly() && B.turnId) keepMood(g.turn = B.turnId, emotion);
+      if (g.turn != null) { if (g.turn !== cur) return; }      // 说的是别的回合：已经记在它名下
+      else if (B.face && B.face.knows(emotion) && !B.moods.has(cur || '_')) keepMood(cur, emotion);      // 别处临时要的情绪（小游戏、连点）：不盖掉这个回合自己的
       if (B.face) { try { B.face.hostMood(emotion); } catch (_) {} }
     });
   }

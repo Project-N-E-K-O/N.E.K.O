@@ -681,14 +681,14 @@
       this.dimTarget = d; this.lastDims = d; this.plan = null; this._log('mood', { label });
     }
     // 认得的情绪，或者用户给它绑了表情
-    _usable(label) { return !!(LABEL[label] || (this.mapExps || {})[label]); }
+    knows(label) { label = String(label || '').toLowerCase(); return !!(LABEL[label] || (this.mapExps || {})[label]); }
     // 只记下正在说的这一回合是什么情绪，不动脸上：下一句开始用
-    turnMood(label) { label = String(label || '').toLowerCase(); this.hostLabel = this._usable(label) ? label : null; }
+    turnMood(label) { label = String(label || '').toLowerCase(); this.hostLabel = this.knows(label) ? label : null; }
     // 主程序自己算出的情绪（任何语言都有）：没读出情绪的句子用它兜底；没在说话时直接作为余味
     hostMood(label) {
       label = String(label || '').toLowerCase();
-      if (/^(neutral|calm|normal)$/.test(label) && !this._usable(label)) { this.hostLabel = null; this._log('hostMood', { label }); return; }   // 平静：清掉之前的兜底情绪；用户给平静绑了表情的照挂
-      if (!this._usable(label)) return;
+      if (/^(neutral|calm|normal)$/.test(label) && !this.knows(label)) { this.hostLabel = null; this._log('hostMood', { label }); return; }   // 平静：清掉之前的兜底情绪；用户给平静绑了表情的照挂
+      if (!this.knows(label)) return;
       this.hostLabel = label; this._log('hostMood', { label });
       if (!LABEL[label]) { if (this.state === 'idle') this._linger(label); return; }   // 只有用户绑定的表情，没有对应成分：直接挂表情
       if (this.state === 'speaking' && this.plan) {      // 说到一半才算出来：从这一句起就用上

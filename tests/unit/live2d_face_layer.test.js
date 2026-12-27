@@ -373,7 +373,7 @@ test('music playing, a click action or a click effect make the face layer step a
 test('a model with too few recognised channels is not taken over; a good one routes setEmotion into the face', async () => {
     const B = bridge._B;
     const made = [];
-    class FakeFace { constructor() { made.push(this); this.moods = []; } setActive(on) { this.enabled = on; } hostMood(l) { this.moods.push(l); } destroy() {} }
+    class FakeFace { constructor() { made.push(this); this.moods = []; } setActive(on) { this.enabled = on; } hostMood(l) { this.moods.push(l); } knows() { return true; } destroy() {} }
     globalThis.NekoFace = FakeFace;
     let ids = {};
     globalThis.NekoAdapter = { profile: async () => ({ report: [] }), toFaceOpts: () => ({ ids }) };
@@ -942,7 +942,7 @@ test('expression names: English counts as whole words, the usual ways of writing
     for (const n of ['Crystal', 'Teardrop Earring', 'Danger', 'Danger Sign', 'Clover', 'Star Eyeliner', 'Star Eyelash', 'STAREYELASH', 'Star Earring', 'Heart Necklace', 'Sweater', 'Flower Crown', 'Sparkling Dress', 'Moths', 'Handbag', 'XXL', 'Gloves', 'Started', 'Mistletoe', 'Huge Bow'])
         assert.equal(emo(n), null, n);
     const want = { sad: ['cry', 'Crying', 'sad_face', 'SadFace', 'sadface', 'tears', 'sad2', '难过', '哭哭'], anger: ['Angry', 'ANGRY', 'angry_01', 'angryface', '生气'], affection: ['heart', 'HeartEyes', 'hearteyes', 'heart_eye', 'exp_love', 'Love2', '爱心'],
-        excite: ['star', 'Star1', 'StarEyes', 'star_eyes', 'STAREYEL', 'exp_star', 'Sparkle', 'xxy', '星星眼'], joy: ['smile', 'Smile_01', 'smiling', 'happyface', 'eyeSmile', '笑'], shy: ['blush', 'Shy'], surprise: ['surprised', 'Shock'],
+        excite: ['star', 'Star1', 'StarEyes', 'star_eyes', 'STAREYEL', 'exp_star', 'Sparkle', 'xxy', '星星眼'], joy: ['smile', 'Smile_01', 'smiling', 'happyface', 'eyeSmile', 'bigsmile', '笑'], shy: ['blush', 'Shy'], surprise: ['surprised', 'Shock', 'shocking'],
         fear: ['scared'], sleepy: ['sleepy', 'bzy'], worry: ['sweat', 'panic'], tease: ['tongue', '舌头'], weary: ['speechless', 'wy', 'by'], dizzy: ['dizzy', 'yyy'], amuse: ['xx', '><'], gesture: ['sbx', 'swz', 'syhs', 'szhs', 'neutral_syhs', 'hand', 'bx'] };
     for (const [e, names] of Object.entries(want)) for (const n of names) assert.equal(emo(n), e, n);
 });
@@ -1020,7 +1020,7 @@ test('the profile is handed over before the vision model answers; its labels are
     const core = { getParameterCount: () => 1, getParameterValueByIndex: () => 0, setParameterValueByIndex() {}, getParameterDefaultValue: () => 0, update() {}, _model: { parameters: { count: 1, ids: ['A'] } } };
     const P2 = () => ({ x: 1, y: 1, set() {} }), json = { FileReferences: {} };
     const model = { x: 0, y: 0, scale: P2(), anchor: P2(), mask: null, internalModel: { width: 10, height: 10, coreModel: core, settings: { json } } };
-    store['nekoAdapter:m'] = JSON.stringify({ v: 10, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
+    store['nekoAdapter:m'] = JSON.stringify({ v: 11, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
     const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,AA' });
     globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
     const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };
@@ -1065,7 +1065,7 @@ test('a chat model that cannot read images is mentioned once per character; a ti
     const P2 = () => ({ x: 1, y: 1, set() {} });
     const model = { x: 0, y: 0, scale: P2(), anchor: P2(), mask: null, internalModel: { width: 10, height: 10, coreModel: core, settings: { json: { FileReferences: {} } } } };
     const prof = { exps: [{ name: 'e1', kind: 'face', label: null, params: [['A', 1, 'Add']] }], report: [], ids: {} };
-    store['nekoAdapter:m'] = JSON.stringify({ v: 10, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
+    store['nekoAdapter:m'] = JSON.stringify({ v: 11, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
     const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,AA' });
     globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
     const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };

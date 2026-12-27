@@ -354,3 +354,18 @@ test('a very long reply keeps its emotion to the end', () => withFace(async f =>
     t.say('A', PLAIN.repeat(60)); await f.seconds(.3); await t.mood('A', 'happy'); await f.seconds(110);
     assert.ok(f.B.speaking && t.dims().joy > .4);
 }));
+
+test('an emotion asked for from elsewhere does not replace the one the reply already has', () => withFace(async f => {
+    const t = turn(f);
+    t.start('A'); t.text('A', PLAIN); await t.mood('A', 'sad');
+    for (const other of ['excited', 'happy', 'neutral']) await f.m.setEmotion(other);
+    t.speak('A'); await f.seconds(.5); assert.ok(t.dims().sad > .5 && t.dims().joy === 0);
+}));
+
+test('on a read-only terminal, where results come without a turn, they belong to the latest reply', () => withFace(async f => {
+    const t = turn(f); f.ctx.nekoTerminalControl = { isReadonly: () => true };
+    t.say('A', PLAIN.repeat(4)); await f.seconds(.3); await f.m.setEmotion('happy');
+    t.start('B'); t.text('B', PLAIN); await f.m.setEmotion('sad');
+    await f.seconds(6); assert.ok(t.dims().joy > .4 && t.dims().sad === 0, 'A keeps its own');
+    t.end('A'); t.speak('B'); await f.seconds(.5); assert.ok(t.dims().sad > .5 && t.dims().joy === 0, 'B has its own');
+}));

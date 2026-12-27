@@ -206,10 +206,10 @@
     [named(/星星眼|xxy|キラ/i, 'sparkle sparkles sparkling sparkly', 'star stars starry'), 'excite'], [{ test: starEye }, 'excite'],
     [named(/心心|爱心|ハート/, 'love loving', 'heart hearts'), 'affection'],
     [named(/哭|泣|涙|泪|悲|难过|かなし/, 'cry cries crying tear tears tearful teary sad sadness'), 'sad'], [named(/生气|怒|おこ|ぷんぷん/, 'angry anger'), 'anger'],
-    [named(/嘟嘴|ぷく/, 'pout pouting'), 'sulk'], [named(/惊|驚|びっくり|吃惊/, 'surprise surprised surprising shock shocked'), 'surprise'], [named(/害怕|怖|こわ/, 'fear fearful scare scared scary'), 'fear'],
+    [named(/嘟嘴|ぷく/, 'pout pouting'), 'sulk'], [named(/惊|驚|びっくり|吃惊/, 'surprise surprised surprising shock shocked shocking'), 'surprise'], [named(/害怕|怖|こわ/, 'fear fearful scare scared scary'), 'fear'],
     [named(/脸红|害羞|照れ|赤面/, 'blush blushing shy'), 'shy'], [named(/无语|wuyu|^wy$|呆れ|ジト/i, 'speechless'), 'weary'], [named(/白眼|^by$|嫌/i, 'disgust disgusted'), 'weary'],
     [named(/(?<![红紅腮])[晕暈]|眩|yyy|ぐるぐる/i, 'dizzy spiral'), 'dizzy'], [named(/半睁|bzy|眠|睡|ねむ/i, 'sleep sleepy sleeping asleep'), 'sleepy'], [named(/慌|焦|あせ|汗/, 'panic sweat sweating sweatdrop'), 'worry'],
-    [named(/舌|べー|略/, 'tongue'), 'tease'], [named(/笑|开心|嬉|喜|にこ|わら/, 'happy happiness joy joyful smile smiles smiling'), 'joy'], [named(/＞＜|></, 'xx'), 'amuse'],
+    [named(/舌|べー|略/, 'tongue'), 'tease'], [named(/笑|开心|嬉|喜|にこ|わら/, 'happy happiness joy joyful smile smiles smiling smiley bigsmile'), 'joy'], [named(/＞＜|></, 'xx'), 'amuse'],
     [named(/比心|bx|捂嘴|swz|挥手|(?:^|_)(?:s[yz])?hs$|手势|手$/i, 'hand hands'), 'gesture'],
   ];
   const PREFIX = { happy: 'joy', sad: 'sad', angry: 'anger', surprised: 'surprise' };
@@ -612,7 +612,7 @@
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型缓存）
   async function profile(app, model, modelUrl, opts = {}) {
     const key = 'nekoAdapter:' + modelUrl, fp = fingerprint(model);
-    const save = (prof, pending, at = Date.now()) => { try { localStorage.setItem(key, JSON.stringify({ v: 10, fp, prof, pendingVision: !!pending, visionAt: at })); } catch (_) {} };
+    const save = (prof, pending, at = Date.now()) => { try { localStorage.setItem(key, JSON.stringify({ v: 11, fp, prof, pendingVision: !!pending, visionAt: at })); } catch (_) {} };
     // 聊天模型看不了图：每个角色只告诉用户一次，真显示出来才算（记在档案里）。答案到的时候已经切走了，就等这个角色再上场时说
     const tell = prof => { if (prof.noImages && !prof.toldNoImages && typeof opts.onNoImages === 'function') prof.toldNoImages = opts.onNoImages(prof) === true; return !!prof.toldNoImages; };
     // 看图模型一个个答，慢的时候要几分钟：调用方给了 onLabelled 就先存一份「待重试」的、马上交出去用，答完再补标签
@@ -630,7 +630,7 @@
     if (!opts.fresh) {
       const run = asking.get(key); if (run && run.fp === fp) return run.prof;
       let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
-      if (c && c.v === 10 && c.fp === fp) {
+      if (c && c.v === 11 && c.fp === fp) {
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
         if (c.pendingVision && app && opts.vision !== false && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
           const prof = c.prof;
