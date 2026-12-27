@@ -177,6 +177,10 @@ button.step__line:hover { background: var(--nk-primary-soft); }
 /* One of several, under the step that sent them: its head stands where the words above it begin. */
 .step__line--one { padding-inline-start: 39px; }
 .step__end { display: inline-flex; flex: none; align-items: center; gap: 10px; margin-inline-start: auto; padding-inline: 6px 0; font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; font-variant-numeric: tabular-nums; color: var(--nk-ink-3); }
+/* An answer may be as long as what was asked: neither pushes the other out, and all of it is there once the line is opened. */
+.step[data-step="ask"] > .step__line > .step__end { flex: 0 1 auto; min-width: 0; max-width: 50%; }
+.step[data-step="ask"] > .step__line > .step__end > span { flex: none; white-space: nowrap; }
+.step[data-step="ask"] > .step__line > .step__end > span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .plus { color: var(--nk-ok); }
 .minus { color: var(--nk-danger); }
 .pm { display: inline-flex; gap: 5px; }
