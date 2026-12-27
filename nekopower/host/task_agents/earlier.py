@@ -63,6 +63,8 @@ class Said:
     is_before: bool = True
     # The one that heard it last did so in another conversation (``SaidTo.elsewhere``).
     is_elsewhere: bool = False
+    # It is what one of the commissions was given, and not only what one was told since.
+    was_given: bool = False
 
     @property
     def text(self) -> str:
@@ -76,11 +78,6 @@ class Said:
 
     def became(self, at: int, *, heard: bool, waits: bool) -> None:
         self.last, self.heard_with, self.waits = at, at if heard else self.heard_with, waits
-
-    @property
-    def was_given(self) -> bool:
-        """Whether it is what a commission was given, and not what was said to it since."""
-        return self.row is None or self.row.more.get("given") is True
 
     def shown(self) -> str:
         """The user's words, for a page: an answer is told the task agent as its runtime reads answers."""
@@ -190,6 +187,7 @@ def said_earlier(along: Sequence[SaidTo], left_out: Collection[str] = ()) -> Ear
                 each = Said(told.entry, "said", _given(commission), commission.created_at, told.filed_at, at)
                 said.append(each)
             known[told.entry] = each
+            each.was_given = True
             if at == itself:
                 given = each
             else:
@@ -201,7 +199,7 @@ def said_earlier(along: Sequence[SaidTo], left_out: Collection[str] = ()) -> Ear
             first = str(row.more.get("of") or "") or entry
             each = known.get(first) or known.get(entry)
             if each is None:
-                each = known[first] = Said(first, row.kind, (str(row.text),), row.created_at, place, at, row)
+                each = known[first] = Said(first, row.kind, (str(row.text),), row.created_at, place, at, row, was_given=row.more.get("given") is True)
                 said.append(each)
             known[entry] = each
             waits = row.state == "waiting" and is_undone and at != itself

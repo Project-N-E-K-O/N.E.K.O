@@ -921,6 +921,26 @@ async def test_what_nobody_began_is_taken_along_whatever_its_length(world: World
     assert told.count(long) == 1 and told_in([told], *ALL) == ([A, C, D] if typed else [A, C]) and LEFT_OUT not in told
 
 
+@runtimes(BUILTIN, ACP)
+async def test_what_was_added_and_then_given_once_more_is_taken_along_whatever_its_length(world: World) -> None:
+    from config.nekopower_settings import TASK_AGENT_SAID_EARLIER_MAX_TOKENS
+    from config.prompts.prompts_nekopower_brain import TASK_AGENT_SAID_EARLIER_LEFT_OUT as LEFT_OUT
+
+    long = ("the footer is to be blue " * (TASK_AGENT_SAID_EARLIER_MAX_TOKENS // 5)).strip()
+    _starts_come_to(world, "no-quota", long)
+    first = await hand_over(world, WORK)
+    await world.status(first, "failed")
+    await world.released()
+    (added,) = [row for row in await world.host.ledger.to_tell_waiting(first) if row.text == long]
+    # "Try again", which comes to nothing as well: that is what this one was given.
+    _starts_come_to(world, "no-quota")
+    await world.status(await hand_over(world, long, again=f"{first}:{added.event_seq}"), "failed")
+    await world.released()
+    _starts_come_to(world, "")
+    _third, told = await goes_on(world, D)
+    assert told.count(long) == 1 and told_in([told], *ALL) == [WORK, D] and LEFT_OUT not in told
+
+
 @runtimes()
 async def test_a_session_begun_anew_that_was_told_nothing_yet_hears_which_rules_changed(world: World) -> None:
     first, agents = await undone(world), world.host.task_agents
