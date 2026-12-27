@@ -95,7 +95,7 @@ class Word:
     # Of what the user said to a commission this one goes on with (``earlier.py``): whether that was before what this one
     # was given ("first") or after it ("then"). "" for all that is said to this one itself.
     earlier: str = ""
-    # And the rows that wait with it there: once a session has it, it is said there no more.
+    # And the rows that wait with it there: once a session has it, from here or there, it is said nowhere else.
     repeats: tuple[int, ...] = ()
     # The session it is with: sent to it, or being opened with it. And whether that one turned it away,
     # or failed over it.
@@ -208,6 +208,13 @@ class Untold:
         """Take out what waits by these rows of the ledger, whichever commissions it is of: they were settled there."""
         rows = set(rows)
         self.drop([word for words in list(self._words.values()) for word in words if word.id in rows])
+
+    def nowhere_else(self, word: Word) -> None:
+        """Take out what says the same thing with other commissions (``Word.repeats``), before or since: a session has it, or the user took it back."""
+        self.drop([
+            other for words in list(self._words.values()) for other in words
+            if other is not word and (other.id in word.repeats or (word.id is not None and word.id in other.repeats))
+        ])
 
     def stand_anew(self, commission_id: str, rows: Iterable[ToTell]) -> list[Word]:
         """Have what is to be said to a commission stand as it was put down anew (``Ledger.to_tell_move`` with nothing said first); returns what a session had already, and is said again.

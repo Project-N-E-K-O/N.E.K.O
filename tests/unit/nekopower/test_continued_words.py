@@ -446,7 +446,7 @@ def test_a_question_takes_its_room_with_the_answer() -> None:
     # Also where the answer itself has to be cut.
     (told,) = _along({"given": WORK, "said": [("a long answer " * 1000, "taken", "answer")]})
     told.rows[0].more["asked"] = answer.asked
-    ((_each, text),), left_out = within([Said("c0:2", "answer", (str(told.rows[0].text),), 0.0, 0, told.rows[0], heard=True)], 2400, cuts=True)
+    ((_each, text),), left_out = within([Said("c0:2", "answer", (str(told.rows[0].text),), 0.0, 0, 0, told.rows[0], heard_with=0)], 2400, cuts=True)
     assert left_out and 0 < count_tokens(text) <= TASK_AGENT_SAID_EARLIER_MAX_TOKENS - TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
 
 
@@ -469,7 +469,10 @@ def _along(*told: dict[str, Any]) -> list[Any]:
             id=f"c{at}", source=one.get("source", "console"), parent_id=None, user_text=one["given"], dispatch_text=one.get("task", one["given"]),
             created_at=0.0, status=one.get("status", "failed"),
         )
-        along.append(SaidTo(commission, f"c{at}:1", one.get("again", ""), one.get("opened", True), one.get("is_there", False), tuple(rows)))
+        along.append(SaidTo(
+            commission, f"c{at}:1", one.get("again", ""), one.get("opened", True), one.get("is_there", False), tuple(rows),
+            filed_at=at * 100, said_at=tuple(one.get("at", range(at * 100 + 1, at * 100 + 1 + len(rows)))),
+        ))
     return along
 
 
@@ -737,6 +740,45 @@ async def test_what_waited_for_an_answer_and_the_answer_are_there_once_where_the
     await world.status(first, "failed")
     _second, told = await goes_on(world, D)
     assert told_in([told], *ALL) == [A, B, C, D]
+    await world.read_anew()
+
+
+def test_what_was_said_to_one_taken_up_again_after_the_next_was_filed_is_said_after_what_that_one_was_told() -> None:
+    blue, green = "make it blue", "make it green"
+    first, new = {"given": WORK, "said": [(A, "taken"), (blue, "taken")], "at": (1, 250)}, {"given": D, "status": "queued"}
+    assert _found(first, {"given": C, "said": [(green, "taken")]}, new)["had"] == [WORK, A, C, green, blue]
+    # An answer put on record late, or not at all yet, stands where it was asked for all the same.
+    late = {"given": WORK, "said": [(A, "taken"), (blue, "taken", "answer"), (B, "taken")]}
+    for at in ((1, 250, 3), (1, None, 3), (None, None, None)):
+        assert _found({**late, "at": at}, {"given": C}, new)["had"] == [WORK, A, blue, B, C]
+
+
+@runtimes(ACP)
+@pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
+async def test_each_is_heard_once_whichever_of_the_two_is_gone_on_with_first(world: World, forgot: bool) -> None:
+    """One carried it and failed before it was opened; the one before it, taken up again itself, says it. Then so does nobody else."""
+    first = await undone(world)
+    agents = world.host.task_agents
+    pays = agents._pay_first_request
+
+    async def nothing_left(_session: Any) -> bool:
+        return False
+
+    world.monkeypatch.setattr(agents, "_pay_first_request", nothing_left)
+    second, _told = await goes_on(world, C, ends="failed")
+    world.monkeypatch.setattr(agents, "_pay_first_request", pays)
+    before = len(world.heard())
+    world.script("acts")
+    assert await world.host.tell(first, "in blue")
+    await world.failed(first)
+    assert await world.host.ledger.to_tell_waiting(second) == []
+    if forgot:
+        await forgets(world, first)
+    await world.goes_on(second, D)
+    told = "\n".join(world.heard()[before:])
+    framed, _now = before_and_now(told)
+    assert told_in([told], B, C, D, "in blue") == [B, "in blue", C, *([B, "in blue"] if forgot else []), D]
+    assert told_in([framed], B, "in blue") == ([B, "in blue"] if forgot else [])
     await world.read_anew()
 
 

@@ -254,7 +254,7 @@ class SteeringMixin:
                 self._untold.add(word)
                 self._say_soon(commission_id)
             elif taken:
-                self._untold.settle(word.repeats)
+                self._untold.nowhere_else(word)
             self.poke_queue()
         return bool(taken)
 
@@ -321,7 +321,7 @@ class SteeringMixin:
                 # (Nobody waits for it any more, having been told that it is said after all; or nobody did.)
                 if whether is not None and await self._ledger.take_back_said(word.commission_id, word.event_seq):
                     taken = True
-                    self._untold.settle(word.repeats)
+                    self._untold.nowhere_else(word)
                     self._untold.drop([each for each in self._untold.of(word.commission_id) if each.event_seq == word.event_seq])
         except Exception as exc:  # noqa: BLE001 - whoever wants it back is told
             failed = exc
@@ -1902,7 +1902,7 @@ class SteeringMixin:
             if word.id is not None:
                 self._settles[word.id] = (state, reason, session_id)
             if word.said:
-                self._untold.settle(word.repeats)
+                self._untold.nowhere_else(word)
         self._untold.drop(words)
 
     async def _write_settled(self) -> bool:

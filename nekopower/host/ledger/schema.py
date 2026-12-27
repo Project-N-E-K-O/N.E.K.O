@@ -1405,6 +1405,10 @@ class SaidTo:
     is_there: bool
     # All they said to it since, whatever became of that, in the order it was said.
     rows: tuple[ToTell, ...]
+    # When it was filed, and when each of those was said (None: no event shows that yet), among all that was said to any
+    # commission: the numbers of the events (``rowid``), not a clock's.
+    filed_at: int = 0
+    said_at: tuple[int | None, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

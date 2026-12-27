@@ -382,7 +382,7 @@ class UntoldMixin:
             along: list[SaidTo] = []
             for row in [*sorted(went.values(), key=lambda each: each["number"]), itself]:
                 filed = conn.execute(
-                    "SELECT seq, payload FROM events WHERE commission_id = ? AND type = 'created' ORDER BY seq LIMIT 1", (row["id"],)
+                    "SELECT rowid AS at, seq, payload FROM events WHERE commission_id = ? AND type = 'created' ORDER BY seq LIMIT 1", (row["id"],)
                 ).fetchone()
                 opened = conn.execute("SELECT 1 FROM events WHERE commission_id = ? AND type = 'opened' LIMIT 1", (row["id"],)).fetchone()
                 there = conn.execute(
@@ -391,8 +391,9 @@ class UntoldMixin:
                     (row["id"], itself["session_id"], itself["session_id"]),
                 ).fetchone()
                 said = conn.execute(
-                    f"SELECT * FROM to_tell WHERE commission_id = ? AND kind IN ({', '.join('?' for _ in users)}) "
-                    "AND COALESCE(text, '') != '' ORDER BY id",
+                    "SELECT to_tell.*, (SELECT events.rowid FROM events WHERE events.commission_id = to_tell.commission_id "
+                    "AND events.seq = to_tell.event_seq) AS at FROM to_tell "
+                    f"WHERE commission_id = ? AND kind IN ({', '.join('?' for _ in users)}) AND COALESCE(text, '') != '' ORDER BY id",
                     (row["id"], *users),
                 ).fetchall()
                 found = _commission(row)
@@ -404,6 +405,8 @@ class UntoldMixin:
                     opened=opened is not None,
                     is_there=there is not None,
                     rows=tuple(item for item in map(_to_tell_row, said) if item is not None),
+                    filed_at=int(filed["at"]) if filed is not None else 0,
+                    said_at=tuple(each["at"] for each in said),
                 ))
             return along
 
@@ -415,7 +418,7 @@ class UntoldMixin:
         Each of ``said`` is the words a page shows, and the columns of the row
         it gets here: ``more`` has the rows that wait with it there (``rows``;
         none for what such a commission was given and nobody took). Those wait
-        on until its task agent has it from this one (``_said_with_the_next``):
+        on until a task agent has it, from this one or there (``_said_nowhere_else``):
         come to nothing before that, this one leaves everything as it was.
 
         Left out is what waits there no longer: it was said, or taken back, or
@@ -451,14 +454,16 @@ class UntoldMixin:
 
         return await self.run(work)
 
-    def _said_with_the_next(self, conn: sqlite3.Connection, row_id: int, reason: str = SAID_WITH_THE_NEXT_REASON) -> None:
-        """What a row says for earlier commissions (``to_tell_carry``) is with a task agent, or was taken back: it is said there no more, should those be taken up again."""
+    def _said_nowhere_else(self, conn: sqlite3.Connection, row_id: int, reason: str = SAID_WITH_THE_NEXT_REASON) -> None:
+        """What a row says is with a task agent, or was taken back: where it waits with other commissions as well (``to_tell_carry``), before or since, it is said no more, should those be taken up again."""
         row = conn.execute("SELECT more FROM to_tell WHERE id = ?", (row_id,)).fetchone()
-        for earlier in _load(row["more"]).get("rows") or () if row is not None else ():
-            was = conn.execute("SELECT commission_id, event_seq FROM to_tell WHERE id = ? AND state = 'waiting'", (earlier,)).fetchone()
-            if was is None:
-                continue
-            self._settle_to_tell(conn, "id = ?", (earlier,), state="void", reason=reason, now=self._clock())
+        rows = list(_load(row["more"]).get("rows") or ()) if row is not None else []
+        for was in conn.execute(
+            f"SELECT id, commission_id, event_seq FROM to_tell WHERE state = 'waiting' AND id != ? AND (id IN ({', '.join('?' for _ in rows)}) "
+            "OR CASE WHEN json_valid(more) THEN EXISTS (SELECT 1 FROM json_each(more, '$.rows') WHERE value = ?) END)",
+            (row_id, *rows, row_id),
+        ).fetchall():
+            self._settle_to_tell(conn, "id = ?", (was["id"],), state="void", reason=reason, now=self._clock())
             if was["event_seq"] is not None:
                 # (Shown there as what that one did not hear, whatever becomes of it.)
                 self._event(conn, was["commission_id"], "waits_no_more", {"of": [int(was["event_seq"])], "void": True})
@@ -488,7 +493,7 @@ class UntoldMixin:
             # (No such sentence of theirs: nothing is written.)
             return False
         self._settle_to_tell(conn, "id = ?", (row["id"],), state="void", reason="the user took it back", now=self._clock())
-        self._said_with_the_next(conn, int(row["id"]), "the user took it back")
+        self._said_nowhere_else(conn, int(row["id"]), "the user took it back")
         self._event(conn, commission_id, "taken_back", {"of": seq})
         return True
 
@@ -611,7 +616,7 @@ class UntoldMixin:
                 row = conn.execute("SELECT commission_id, event_seq, state, kind FROM to_tell WHERE id = ? AND event_seq IS NOT NULL", (row_id,)).fetchone()
                 self._settle_to_tell(conn, "id = ?", (row_id,), state=state, reason=reason, session_id=session_id, now=now)
                 if state != "void":
-                    self._said_with_the_next(conn, row_id)
+                    self._said_nowhere_else(conn, row_id)
                 if row is None:
                     continue
                 of = (row["commission_id"], int(row["event_seq"]))
