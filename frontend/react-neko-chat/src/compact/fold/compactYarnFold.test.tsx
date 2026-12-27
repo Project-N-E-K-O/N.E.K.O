@@ -248,6 +248,42 @@ describe('compact yarn fold', () => {
     expect(css).toMatch(/\[inert\] \.composer-galgame-option\s*\{[^}]*animation: none;/);
   });
 
+  it('keeps the desktop layout wait across clearing and refilling choices', async () => {
+    vi.stubGlobal('__nekoDesktopCompactLayout', { windowBounds: { x: 0, y: 0, width: 500, height: 160 } });
+    const props = { galgameModeEnabled: true, galgameOptions: [{ label: 'A', text: 'Option A' }] };
+    const view = render(<App chatSurfaceMode="minimized" {...props} />);
+    view.rerender(<App chatSurfaceMode="compact" {...props} />);
+    await advance(FOLD_MS * 1.2);
+    const layer = document.querySelector<HTMLElement>('.compact-chat-choice-anchor')!;
+    expect(layer).toHaveAttribute('inert');
+    view.rerender(<App chatSurfaceMode="compact" galgameModeEnabled galgameOptions={[]} />);
+    expect(layer).toHaveAttribute('data-choice-layer-open', 'false');
+    view.rerender(<App chatSurfaceMode="compact" {...props} />);
+    expect(layer).toHaveAttribute('inert');
+    expect(layer.querySelector('button')).toBeDisabled();
+    act(() => { window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change')); });
+    expect(layer).not.toHaveAttribute('inert');
+    expect(layer.querySelector('button')).toBeEnabled();
+  });
+
+  it('restores choices when reopening after the host declined the folded ball', async () => {
+    const props = {
+      galgameModeEnabled: true, galgameOptions: [{ label: 'A', text: 'Option A' }],
+      onCompactMinimizeRequest: () => false,
+    };
+    const view = render(<App chatSurfaceMode="compact" {...props} />);
+    const layer = document.querySelector<HTMLElement>('.compact-chat-choice-anchor')!;
+    fireEvent.click(ball(view.container));
+    await advance(FOLD_MS * 1.2);
+    expect(shell(view.container)).not.toHaveAttribute('data-compact-yarn-phase');
+    expect(shell(view.container)).toHaveAttribute('data-compact-yarn-rolling');
+    expect(layer).toHaveAttribute('inert');
+    view.rerender(<App chatSurfaceMode="compact" {...props} compactMinimizeCancelSeq={1} />);
+    expect(shell(view.container)).not.toHaveAttribute('data-compact-yarn-rolling');
+    expect(layer).not.toHaveAttribute('inert');
+    expect(layer.querySelector('button')).toBeEnabled();
+  });
+
   it('does not offer the "collapse into a ball" hint while the ball is rolling', async () => {
     const { container } = render(<App chatSurfaceMode="compact" onCompactMinimizeRequest={vi.fn()} />);
     expect(ball(container)).toHaveAttribute('data-neko-tooltip');

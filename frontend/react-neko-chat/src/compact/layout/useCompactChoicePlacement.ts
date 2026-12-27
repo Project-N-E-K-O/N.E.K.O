@@ -35,17 +35,17 @@ export function useCompactChoicePlacement({
   const compactChoiceLayerRef = useRef<HTMLDivElement | null>(null);
   const compactVisitLayerRef = useRef<HTMLDivElement | null>(null);
   const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
-  const [compactChoicesSuspended, setCompactChoicesSuspended] = useState(false);
+  const [compactChoiceLayoutPending, setCompactChoiceLayoutPending] = useState(false);
   const refreshCompactStackPlacement = useCompactStackPlacement({
     enabled: isCompactSurface,
     shellRef: compactInputShellRef,
     frameRef: compactFrameRef,
   });
 
-  // 收放期间桌面窗口沿用收起前的大小。选项留在布局里供宿主量全高，等窗口按新尺寸排好再显示。
+  // 收放期间桌面窗口沿用收起前的大小。布局等待跟随聊天条，选项清空再到达也不打断或重启等待。
   useLayoutEffect(() => {
     const shell = compactInputShellRef.current;
-    if (!compactChoiceLayerOpen || !shell) return;
+    if (!isCompactSurface || !shell) return;
 
     let fallback: number | undefined;
     const cancelWait = () => {
@@ -54,28 +54,29 @@ export function useCompactChoicePlacement({
     };
     function reveal() {
       cancelWait();
-      setCompactChoicesSuspended(false);
+      setCompactChoiceLayoutPending(false);
     }
     const syncFold = () => {
       cancelWait();
-      if (shell.hasAttribute('data-compact-yarn-rolling')) {
-        setCompactChoicesSuspended(true);
-      } else if (isDesktopCompactSurfaceLayoutActive()) {
+      if (shell.hasAttribute('data-compact-yarn-phase')) {
+        setCompactChoiceLayoutPending(true);
+      } else if (!shell.hasAttribute('data-compact-yarn-rolling') && isDesktopCompactSurfaceLayoutActive()) {
         window.addEventListener('neko:desktop-compact-layout-change', reveal);
         // 宿主未回传布局时也不能让选项一直藏着。
         fallback = window.setTimeout(reveal, DESKTOP_CHOICE_LAYOUT_FALLBACK_MS);
       } else {
-        setCompactChoicesSuspended(false);
+        // 宿主拒绝接手时，静止的小球仍有 rolling 样式。由 compactCollapsing 隐藏选项，复位时随内容一起恢复。
+        setCompactChoiceLayoutPending(false);
       }
     };
-    // 从毛线球恢复或中途才收到回复时，开始收放的事件已经发过了。
-    setCompactChoicesSuspended(shell.hasAttribute('data-compact-yarn-rolling'));
+    // 从毛线球恢复时，开始放线的事件已经发过了。
+    setCompactChoiceLayoutPending(shell.hasAttribute('data-compact-yarn-phase'));
     window.addEventListener('neko:compact-yarn-fold-state', syncFold);
     return () => {
       cancelWait();
       window.removeEventListener('neko:compact-yarn-fold-state', syncFold);
     };
-  }, [compactChoiceLayerOpen, compactInputShellRef]);
+  }, [isCompactSurface, compactInputShellRef]);
 
   useEffect(() => {
     if (!isCompactSurface) return;
@@ -359,7 +360,7 @@ export function useCompactChoicePlacement({
     compactChoiceLayerRef,
     compactVisitLayerRef,
     compactChoiceLayerPlacement,
-    compactChoicesSuspended,
+    compactChoiceLayoutPending,
     refreshCompactStackPlacement,
   };
 }

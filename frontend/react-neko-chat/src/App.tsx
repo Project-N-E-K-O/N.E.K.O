@@ -1150,7 +1150,7 @@ function CompactChatApp(props: CompactChatAppProps) {
     compactChoiceLayerRef,
     compactVisitLayerRef,
     compactChoiceLayerPlacement,
-    compactChoicesSuspended,
+    compactChoiceLayoutPending,
     refreshCompactStackPlacement,
   } = useCompactChoicePlacement({
     galgameOptions,
@@ -1459,6 +1459,7 @@ function CompactChatApp(props: CompactChatAppProps) {
 
   // 选项冒出来：鼠标底下可能换成了选项。和选项按钮自己的可点条件一致：加载占位、加载中的旧选项、
   // 输入框禁用时（比如在录音）都是灰的，变成能点的那一刻也算冒出来
+  const compactChoicesSuspended = compactCollapsing || compactChoiceLayoutPending;
   const compactChoicesDisabled = composerDisabled || compactChoicesSuspended;
   const compactChoicesClickable = compactChoiceLayerOpen
     && !compactChoicesDisabled
