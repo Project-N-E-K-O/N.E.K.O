@@ -517,6 +517,22 @@ def test_what_was_said_once_more_and_taken_back_leaves_it_as_it_was_said_before(
     assert _found(first, {"given": "a border", "said": [(green, "taken")]}, new)["had"] == [blue, "a border", green]
 
 
+def test_only_what_is_said_now_stands_for_what_was_said_before() -> None:
+    from nekopower.host.task_agents.earlier import said_earlier
+
+    green = "make it green"
+    first = {"given": WORK, "said": [(green, "taken"), (A, "waiting")]}
+    later = {"given": "a border", "said": [(f"{green}\n{A}\nand so on", "waiting")]}
+    # Nobody but another session has filed it: the user is not speaking, and what waits goes on waiting.
+    assert _found(first, later, {"given": D, "source": "session", "status": "queued"})["had"] == [WORK, green, "a border"]
+    found = said_earlier(_along(first, later, {"given": D, "status": "queued"}))
+    assert [each.text for each in found.before] == [WORK, "a border"] and len(found.over) == 1
+    # There is no room for it: what it says once more is as it was.
+    (long,) = found.now
+    found.leave_out({long.entry})
+    assert [each.text for each in found.before] == [WORK, green, "a border"] and found.over == []
+
+
 def test_what_merely_stands_within_other_words_is_something_else() -> None:
     new = {"given": "make the logo bigger", "status": "queued"}
     assert _found({"given": WORK, "said": [("the logo", "waiting")]}, new)["first"] == ["the logo"]

@@ -469,10 +469,12 @@ class OpeningMixin:
         What does not fit, whole, in the message that opens it (``TASK_AGENT_SAID_EARLIER_MAX_TOKENS``)
         stays there alone. Raises as ``_moved_to`` does.
         """
+        kept, is_left_out = await self._now_said(earlier, opening)
+        if is_left_out:
+            earlier.leave_out({each.entry for each in earlier.now} - {each.entry for each, _text in kept})
         session.said_once_more = tuple(earlier.over)
         if not earlier.now:
             return [], False
-        kept, is_left_out = await self._now_said(earlier, opening)
         if not await self._write_settled():
             raise RuntimeError("what became of what was said to it could not be put on record")
         rows = await self._ledger.to_tell_carry(commission.id, [(each.waiting, each.shown(), each.carried()) for each, _text in kept])

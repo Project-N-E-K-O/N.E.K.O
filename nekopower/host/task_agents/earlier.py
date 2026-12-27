@@ -25,7 +25,7 @@ now, what they had is said to a session that holds none of it as said before
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -113,6 +113,13 @@ class Earlier:
     before: list[Said] = field(default_factory=list)
     # The rows of what is said already with what the commission was given, or was told since.
     over: list[int] = field(default_factory=list)
+    # What it was made of.
+    along: Sequence[SaidTo] = ()
+
+    def leave_out(self, entries: Collection[str]) -> None:
+        """Some of ``now`` is not said after all, for want of room: what that says once more is as it was before."""
+        again = said_earlier(self.along, entries)
+        self.before, self.over = again.before, again.over
 
 
 def _places(told: SaidTo) -> list[int]:
@@ -152,12 +159,13 @@ def _on_lines_of_its_own(text: str, whole: str) -> bool:
     return f"\n{text.strip()}\n" in f"\n{whole.strip()}\n"
 
 
-def said_earlier(along: Sequence[SaidTo]) -> Earlier:
+def said_earlier(along: Sequence[SaidTo], left_out: Collection[str] = ()) -> Earlier:
     """Return what of the user's words the last of these commissions is to be told, those before it being the ones it goes on with.
 
     A page's "try again" files one with words that were said before
     (``SaidTo.again``): they stand where they were first said, what came after
     them being what they were changed by. What the user wrote anew was said last.
+    ``left_out``: what nobody heard and is not said now either (``Earlier.leave_out``), by its entries.
     """
     if not along:
         return Earlier()
@@ -213,18 +221,20 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
             told.is_there and (told.opened_at is None or heard.at <= told.opened_at) for told in since
         )
 
-    found = Earlier()
+    found = Earlier(along=along)
     where = said.index(given) if given is not None else len(said)
     for at, each in enumerate(said):
         if each.is_its_own:
             continue
         each.is_before = at <= where
         # Said once more since, to another one: put back into the input, or in the same words. (The same words twice to one
-        # are two things said. And of two questions answered alike, both answers were given. Taken back, or called off, before
-        # anybody heard it, it was not said once more.)
+        # are two things said. And of two questions answered alike, both answers were given. What nobody heard counts only
+        # where it is said now: not taken back, or called off, nor left where it waits.)
         since = [*(words if at <= where else ()), *(
             part for later in said[at + 1:]
-            if later.last != each.last and later.kind != "answer" and (later.is_its_own or later.waits or later.heard_with is not None)
+            if later.last != each.last and later.kind != "answer" and (
+                later.is_its_own or later.heard_with is not None or later.waits and given is not None and later.entry not in left_out
+            )
             for part in later.parts
         )]
         left = tuple(part for part in each.parts if not any(_on_lines_of_its_own(part, whole) for whole in since))
