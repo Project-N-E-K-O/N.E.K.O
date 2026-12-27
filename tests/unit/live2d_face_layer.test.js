@@ -810,3 +810,42 @@ test('a turn with no audio only counts as "TTS is off" after 25 s of silence; an
     } finally { globalThis.setTimeout = realST; }
     bridge._onSpeechCancel(); B.face = null;
 });
+
+test('a plain click is answered by the face itself; a configured touch reaction still goes to the host', async () => {
+    const B = bridge._B;
+    class FakeFace { constructor() { this.pokes = 0; } setActive() {} hostMood() {} poke() { this.pokes++; } destroy() {} }
+    globalThis.NekoFace = FakeFace;
+    globalThis.NekoAdapter = { profile: async () => ({ report: [] }), toFaceOpts: () => ({ ids: { eyeLOpen: ['E'], angleX: ['A'], mouthForm: ['M'] } }) };
+    let released = 0;
+    globalThis.AvatarPerformance = { getDefaultCoordinator: () => ({ acquire: () => ({ id: 'sp' }), release() { released++; } }) };
+    const calls = [], model = {};
+    const randomEmotion = async () => calls.push('random'), touchAnim = async () => calls.push('touch:' + (B.session ? 'locked' : 'free'));
+    const m = globalThis.live2dManager = { currentModel: model, setEmotion: async () => 'host', _applyTemporaryPoseOverride() {}, triggerRandomEmotion: randomEmotion, _playTouchSetAnimation: touchAnim };
+    await bridge._attachNow(m, model, '');
+    await m.triggerRandomEmotion();
+    assert.deepEqual(calls, [], 'no configured reaction: the host\'s random old expression is not played');
+    assert.equal(B.face.pokes, 1);
+    assert.ok(B.session, 'the face keeps the lock');
+    await m._playTouchSetAnimation('head');
+    assert.deepEqual(calls, ['touch:free'], 'a configured reaction plays, after the face has let go');
+    assert.equal(released, 1);
+    globalThis.NekoFaceBridge.detach();
+    assert.equal(m.triggerRandomEmotion, randomEmotion);
+    assert.equal(m._playTouchSetAnimation, touchAnim);
+    B.yieldUntil = 0;
+    globalThis.NekoFace = NekoFace;
+    delete globalThis.NekoAdapter; delete globalThis.AvatarPerformance; delete globalThis.live2dManager;
+});
+
+test('poke: a startle and a look at you, then a smile / shy / curious beat; the third poke in a short while is a pout', () => {
+    const self = Object.setPrototypeOf({ getTime: () => 0, enabled: true, clock: 10, events: [], pulses: [], P: { earL: {} }, gaze: {}, blink: {}, stats: { blinks: 0 }, lastDims: null }, NekoFace.prototype);
+    self.poke();
+    const kinds = self.pulses.map(p => p.kind);
+    assert.ok(kinds.includes('startle'));
+    assert.ok(kinds.some(k => /^poke(Smile|Shy|Curious)$/.test(k)));
+    assert.ok(self.gaze.glanceUntil > 10, 'she looks at you');
+    self.clock = 12; self.poke(); self.clock = 14; self.pulses = []; self.poke();
+    assert.ok(self.pulses.some(p => p.kind === 'pokePout'));
+    self.clock = 40; self.pulses = []; self.poke();
+    assert.ok(!self.pulses.some(p => p.kind === 'pokePout'), 'after a quiet while she is not annoyed any more');
+});

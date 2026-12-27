@@ -912,6 +912,32 @@
         if (this.state === 'idle') this._linger(label);       // 在想 / 在听的时候先不挂，等说完再挂
       }
     }
+    // 被用户点了一下（没配触摸反应的普通单击）：先轻轻一愣、看向你，再按情况笑一下 / 害羞 / 歪头好奇；
+    // 短时间里接连被点（不算连击的那种间隔）：第三下起有点嗔怪
+    poke() {
+      if (!this.enabled) return;
+      const now = this.clock, P = this.pokes = (this.pokes || []).filter(t => now - t < 15);
+      P.push(now); this.lastUser = now;
+      const side = Math.random() < .5 ? -1 : 1, g = this.gaze;
+      this._startle();
+      if (Math.random() < .5) this._blink();
+      g.tx = rnd(-.03, .03); g.ty = rnd(0, .04); g.glanceUntil = now + 2.4;          // 看向你
+      if (this.P.earL || this.P.earR || Object.keys(this.P).some(k => k.startsWith('ear:'))) { if (Math.random() < .7) this._earTwitch(); }
+      let kind;
+      if (P.length >= 3) {
+        kind = 'pout';
+        this._push({ kind: 'pokePout', a: .25, h: rnd(1.2, 1.8), r: .9, t0off: .3, ch: { browA: .35, browY: -.15, mouthForm: -.25, cheek: .4, headX: side * 6, headZ: side * 3, earBack: .5, tailLash: .6 } });
+        this._push({ kind: 'peek', a: .12, h: .45, r: .2, t0off: 1.3, ch: { gazeX: -side * .4 } });
+      } else {
+        const r = Math.random(), mood = this.lastDims || {};
+        kind = (mood.sad || 0) + (mood.weary || 0) > .5 ? 'soft' : r < .45 ? 'smile' : r < .8 ? 'shy' : 'curious';
+        if (kind === 'smile') this._push({ kind: 'pokeSmile', a: .25, h: rnd(1, 1.8), r: .9, t0off: .3, ch: { eyeSmile: .45, mouthForm: .45, browY: .15, headZ: side * 4, earUp: .35, tailHz: .5 } });
+        else if (kind === 'shy') this._push({ kind: 'pokeShy', a: .3, h: rnd(1.2, 2), r: 1, t0off: .3, ch: { eyeSmile: .3, mouthForm: .25, cheek: .6, headY: -2.5, gazeY: -.15, eyeOpen: -.1, earDroop: .25 } });
+        else if (kind === 'curious') this._push({ kind: 'pokeCurious', a: .25, h: 1.2, r: .8, t0off: .3, ch: { browY: .35, eyeOpen: .12, headZ: side * 5, earUp: .5 } });
+        else this._push({ kind: 'pokeSoft', a: .35, h: 1.4, r: 1, t0off: .3, ch: { eyeSmile: .2, mouthForm: .15, browA: .2, headZ: side * 2 } });   // 心情低落时：只是淡淡一笑
+      }
+      this._log('poke', { kind, n: P.length });
+    }
     // 新的一个回合：上一回合的情绪标签不再兜底
     newTurn() { this.hostLabel = null; }
     speak(line) {

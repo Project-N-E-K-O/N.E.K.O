@@ -203,6 +203,8 @@
       if (m._applyTemporaryPoseOverride === B.wrapped.fn) m._applyTemporaryPoseOverride = B.wrapped.orig;
       if (m.setEmotion === B.wrapped.emoFn) m.setEmotion = B.wrapped.emo;
       if (B.wrapped.breathFn && m._updateRuntimeBreath === B.wrapped.breathFn) m._updateRuntimeBreath = B.wrapped.breath;
+      if (B.wrapped.tsaFn && m._playTouchSetAnimation === B.wrapped.tsaFn) m._playTouchSetAnimation = B.wrapped.tsa;
+      if (B.wrapped.rndFn && m.triggerRandomEmotion === B.wrapped.rndFn) m.triggerRandomEmotion = B.wrapped.rnd;
     }
     B.wrapped = null;
     stopLoop();
@@ -319,6 +321,19 @@
         return emo.apply(this, arguments);
       };
       B.wrapped.emoFn = emoFn; m.setEmotion = emoFn;
+    }
+    // 点击：用户在「触摸设置」里给这个部位配了反应 → 让开给主程序播；没配（主程序会随机放一个旧表情）→ 表情层自己反应
+    const tsa = m._playTouchSetAnimation, rnd = m.triggerRandomEmotion;
+    if (typeof tsa === 'function') {
+      const tsaFn = function () { if (B.face && B.model === this.currentModel) yieldToUser(); return tsa.apply(this, arguments); };
+      B.wrapped.tsa = tsa; B.wrapped.tsaFn = tsaFn; m._playTouchSetAnimation = tsaFn;
+    }
+    if (typeof rnd === 'function') {
+      const rndFn = function () {
+        if (B.session && B.face && B.model === this.currentModel) { try { B.face.poke(); } catch (_) {} return Promise.resolve(); }
+        return rnd.apply(this, arguments);
+      };
+      B.wrapped.rnd = rnd; B.wrapped.rndFn = rndFn; m.triggerRandomEmotion = rndFn;
     }
     // 主程序的后备呼吸（SDK 呼吸停了它就补上）：接管期间呼吸由表情层按情绪推，别叠两份
     const br = m._updateRuntimeBreath;
@@ -493,7 +508,6 @@
     global.addEventListener('neko-assistant-speech-cancel', onSpeechCancel);
     // 点 / 连点角色：在主程序的点击处理之前（捕获阶段）让开
     global.addEventListener('neko:avatar-click-combo-emotion', () => yieldToUser(5), { capture: true });
-    global.addEventListener('pointerdown', e => { const m = mgr(), v = m && m.pixi_app && m.pixi_app.view; if (v && e && e.target === v) yieldToUser(); }, { capture: true, passive: true });
     if (global.document) global.document.addEventListener('input', onInput, true);
     global.addEventListener('pointermove', () => { B.lastPointer = now(); }, { passive: true });
     subscribeTyping();
