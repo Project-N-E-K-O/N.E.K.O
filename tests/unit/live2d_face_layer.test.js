@@ -942,6 +942,8 @@ test('one broken expression file is skipped; a server hiccup keeps the profile o
         assert.deepEqual(src.expressions.map(e => e.name), ['ok']); assert.equal(src.partial, false);
         files['bad.exp3.json'] = { ok: false, status: 404 };
         assert.equal((await adapter.loadSource(model, 'm/x.model3.json')).partial, false, 'a missing file stays missing');
+        files['bad.exp3.json'] = { ok: true, json: async () => { throw new TypeError('network error'); } };
+        assert.equal((await adapter.loadSource(model, 'm/x.model3.json')).partial, true, 'cut off while reading the body');
         files['bad.exp3.json'] = { ok: false, status: 503 };
         assert.equal((await adapter.loadSource(model, 'm/x.model3.json')).partial, true);
         const store = {}; globalThis.localStorage = { getItem: k => store[k] ?? null, setItem(k, v) { store[k] = v; } };

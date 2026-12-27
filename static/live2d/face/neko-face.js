@@ -609,7 +609,7 @@
       if (!opts.deferActive) this.setActive(true); else this.enabled = false;
       // 动作更新之前：撤销上一帧的叠加量；交还后要放回默认值的参数也在这里写（之后新持有者的动作会盖上去）
       this._onBefore = () => {
-        if (this._pendingReset) { const R = this._pendingReset; this._pendingReset = null; for (const [i, v] of R) this.core.setParameterValueByIndex(i, v); }
+        this._flushReset();
         this._undoAdds();
       };
       this._onUpdate = () => this._tick();
@@ -650,6 +650,7 @@
       for (const A of (this.anims || [])) if (A && A.i != null) ids.add(A.i);
       try { this._pendingReset = [...ids].map(i => [i, this._neutral({ i, min: -Infinity, max: Infinity, def: this.core.getParameterDefaultValue(i) })]); } catch (_) { this._pendingReset = null; }   // 换模型时旧模型可能已经销毁
     }
+    _flushReset() { const R = this._pendingReset; this._pendingReset = null; if (R) for (const [i, v] of R) this.core.setParameterValueByIndex(i, v); }
     _restoreIdle(im) {
       const S = this._stripped; if (!S) return;
       this._resetWritten();
@@ -674,6 +675,7 @@
         im.off('afterMotionUpdate', this._onUpdate); im.off('beforeMotionUpdate', this._onBefore); im.off('beforeModelUpdate', this._onFinal);
         this._undoAdds();
         this.setActive(false);
+        this._flushReset();        // 没有下一帧来写了：模型还在的话现在就放回去
       } catch (_) {}
     }
     _resolveParams() {

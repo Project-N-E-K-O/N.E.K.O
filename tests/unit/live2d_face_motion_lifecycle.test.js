@@ -105,6 +105,37 @@ test('a file that takes 3 s to load still plays; one that takes 16 s is dropped'
     assert.ok(f.B.session);
 }));
 
+test('a file that never arrives does not keep the caller waiting: letting go answers at once, 15 s answers anyway', () => withFace(async f => {
+    f.load = () => new Promise(() => {});
+    let first = null, second = null;
+    f.m.playMotion('happy').then(v => { first = v; });
+    await f.frames(3); assert.equal(first, null);
+    f.bridge._yieldToUser(); await f.tick();
+    assert.equal(first, false);
+    await f.seconds(8); assert.ok(f.B.session);
+    f.m.playMotion('sad').then(v => { second = v; });
+    await f.seconds(14.5); assert.equal(second, null);
+    await f.seconds(1); assert.equal(second, false);
+}));
+
+test('an emotion asked for on the old model does not start on the new one', () => withFace(async f => {
+    const gate = deferred(), load = f.load; f.load = async g => { await gate.promise; return load(g); };
+    const p = f.m.playMotion('happy'); await f.frames(2);
+    let asked = 0; const real = f.m.playActionMotion; f.m.playActionMotion = (...a) => { asked++; return real.apply(f.m, a); };
+    const next = Object.assign({}, f.model); f.m.currentModel = next;      // swapped in, not announced ready yet
+    gate.resolve();
+    assert.equal(await p, false); assert.equal(asked, 0);
+    f.m.currentModel = f.model;
+}));
+
+test('detaching from a model that stays on screen puts the face back', () => withFace(async f => {
+    const brow = () => f.core.getParameterValueByIndex(f.core.getParameterIndex('ParamBrowLY'));
+    const i = f.core.getParameterIndex('ParamBrowLY'); f.core.setParameterValueByIndex(i, .8); f.core.saveParameters();
+    f.ctx.NekoFaceBridge.detach();
+    await f.frames(2);
+    assert.ok(Math.abs(brow()) < .01, `brow left at ${brow()}`);
+}));
+
 test('a newer emotion replaces one that is still loading, and is refused while one is playing', () => withFace(async f => {
     const gate = deferred(), load = f.load;
     f.load = async g => { if (g === 'happy') await gate.promise; return load(g); };

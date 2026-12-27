@@ -332,11 +332,15 @@
     if (prev && prev.phase !== 'load') return null;      // 自己的还在播：和主程序的动作槽一样，不叠新的
     if (prev) prev.ctl.abort();                          // 前一个文件还没加载完：以新的为准
     const own = B.own = { model, group, index, phase: 'load', at: now(), ctl: new AbortController(), written: new Set(), hostReset: [] };
-    const current = () => B.own === own && B.session === sess && !own.ctl.signal.aborted;
+    const current = () => B.own === own && B.session === sess && m.currentModel === model && !own.ctl.signal.aborted;
     const over = () => { if (B.own === own) B.own = null; return false; };
+    // 运行库加载文件没有超时：到点或被取消就立刻答复调用方，晚到的文件只留在运行库的缓存里
+    const cancelled = new Promise(resolve => own.ctl.signal.addEventListener('abort', () => resolve(null), { once: true }));
+    const late = setTimeout(() => own.ctl.abort(), OWN_LOAD_MAX * 1000);
     // 先把文件加载好再占动作槽：加载慢时不挡宿主的动作，也不会过了很久才冒出来
-    return Promise.resolve().then(() => mm.loadMotion(group, index)).then(motion => {
-      if (!motion || !current() || now() - own.at > OWN_LOAD_MAX) return false;
+    return Promise.race([Promise.resolve().then(() => mm.loadMotion(group, index)), cancelled]).then(motion => {
+      clearTimeout(late);
+      if (!motion || !current()) return false;
       own.phase = 'start';
       // motion 锁是表情层自己拿着的：只在提交请求的这一下放行（playActionMotion 在第一个 await 之前查锁）
       const bypass = m._avatarPerformanceBypassLocks;
@@ -352,7 +356,7 @@
       // 主程序在动作结束的那一下会把头身角度这几个参数直接写回复位值（动作没用到也写）
       try { own.hostReset = [...m._getDefaultMotionParameterIds()].map(id => paramIndex(model, id)).filter(i => i >= 0); } catch (_) {}
       return true;
-    }).catch(over);
+    }).catch(() => { clearTimeout(late); return over(); });
   }
   const paramIds = core => (core && core._model && core._model.parameters && core._model.parameters.ids) || [];
   // 不用 getParameterIndex：Cubism 4 会给不存在的 ID 分配一个虚拟序号

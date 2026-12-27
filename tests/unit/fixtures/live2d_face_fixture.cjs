@@ -25,6 +25,10 @@ const ARMS = ['ParamArmLA01', 'ParamArmRA01'];
 async function createFaceFixture({ bridgeSource = read('static/live2d/face/neko-face-bridge.js') } = {}) {
     const runtime = await loadRuntime(), ctx = runtime.context;
     ctx.document.body.classList.remove = () => {};
+    // Timers follow the test clock and fire between frames.
+    const timers = new Set();
+    ctx.setTimeout = (fn, ms = 0) => { const h = { fn, at: ctx.clock + ms }; timers.add(h); return h; };
+    ctx.clearTimeout = h => { timers.delete(h); };
     let paced = null;
     ctx.nekoFramePacing = { requestPacedFrame(fn) { paced = fn; return () => { if (paced === fn) paced = null; }; } };
     const run = (source, file) => vm.runInContext(source, ctx, { filename: path.resolve(__dirname, '../../..', file) });
@@ -63,7 +67,13 @@ async function createFaceFixture({ bridgeSource = read('static/live2d/face/neko-
     };
     f.faceFrame = () => { const fn = paced; paced = null; if (fn) fn(); };
     f.tick = () => new Promise(resolve => setImmediate(resolve));
-    f.frame = async (ms = 1000 / 30) => { ctx.clock += ms; f.modelFrame(); f.faceFrame(); await f.tick(); };
+    f.frame = async (ms = 1000 / 30) => {
+        ctx.clock += ms;
+        for (const h of [...timers]) if (h.at <= ctx.clock && timers.delete(h)) h.fn();
+        f.modelFrame();
+        f.faceFrame();
+        await f.tick();
+    };
     f.frames = async n => { for (let i = 0; i < n; i++) await f.frame(); };
     f.seconds = s => f.frames(Math.ceil(s * 30));
     f.offset = id => Math.abs(f.value(id) - f.core.getParameterDefaultValue(f.core.getParameterIndex(id)));

@@ -281,12 +281,14 @@
     model.mask = null; model.anchor.set(.5, 0);
     const s0 = Math.min(512 / model.internalModel.width, 820 / model.internalModel.height); model.scale.set(s0); model.x = 256; model.y = 0;
     const draw = (set, rt) => { for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, def[i]); for (const k in set) core.setParameterValueByIndex(+k, set[k]); upd(core); app.renderer.render(model, { renderTexture: rt, clear: true }); };
-    draw({}, bigRT); const a = app.renderer.extract.pixels(bigRT);
+    let a, b;
+    try {
+    draw({}, bigRT); a = app.renderer.extract.pixels(bigRT);
     const ie = ids.indexOf((prof.ids.eyeLOpen || ['ParamEyeLOpen'])[0]), ie2 = ids.indexOf((prof.ids.eyeROpen || ['ParamEyeROpen'])[0]);
-    const cl = {}; if (ie >= 0) cl[ie] = 0; if (ie2 >= 0) cl[ie2] = 0; draw(cl, bigRT); const b = app.renderer.extract.pixels(bigRT);
+    const cl = {}; if (ie >= 0) cl[ie] = 0; if (ie2 >= 0) cl[ie2] = 0; draw(cl, bigRT); b = app.renderer.extract.pixels(bigRT);
+    } finally { bigRT.destroy(true); }
     let sx = 0, sy = 0, c = 0, x0 = 1e9, x1 = -1;
     for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 60) { const q = i / 4, x = q % 512, y = Math.floor(q / 512); sx += x; sy += y; c++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
-    bigRT.destroy(true);
     const cx = c ? sx / c : 256, cy = c ? sy / c : 200, eyeSpan = c ? Math.max(40, x1 - x0) : 160;
     const side = eyeSpan * 2.6 * (opts.wide ? 1.8 : 1);                 // 两眼宽 × 2.6 ≈ 整张脸 + 一点头发 / 手
     const k = W / side; model.scale.set(s0 * k); model.x = W / 2 - (cx - 256) * k; model.y = H * .42 - cy * k;
@@ -384,13 +386,13 @@
   async function loadSource(model, modelUrl, opts = {}) {
     const S = model.internalModel.settings, base = modelUrl.replace(/[^/]*$/, '');
     const fr = (S.json && S.json.FileReferences) || {};
-    // 文件缺了 / 内容坏了：这一个不用，其余照常。连不上或服务端出错是暂时的：标 partial，这次的档案不进缓存
+    // 文件缺了 / 内容坏了：这一个不用，其余照常。连不上、读到一半断了、服务端出错是暂时的：标 partial，这次的档案不进缓存
     let partial = false;
     const get = async f => {
       if (!f) return null;
       let r; try { r = await fetch(base + f.split('/').map(encodeURIComponent).join('/')); } catch (_) { partial = true; return null; }
       if (!r.ok) { if (r.status >= 500) partial = true; return null; }
-      try { return await r.json(); } catch (_) { return null; }
+      try { return await r.json(); } catch (e) { if (!e || e.name !== 'SyntaxError') partial = true; return null; }
     };
     const cdi = await get(fr.DisplayInfo), phys = await get(fr.Physics);
     const core = model.internalModel.coreModel, n = core.getParameterCount ? core.getParameterCount() : core._model.parameters.count;
@@ -443,6 +445,7 @@
       upd(core); app.renderer.render(model, { renderTexture: rt, clear: true });
       return app.renderer.extract.pixels(rt);
     };
+    try {
     for (let k = 0; k < 4; k++) snap({});               // 预热：第一次画的时候贴图可能还没传上去
     await new Promise(r => setTimeout(r, 60)); snap({});
     const base = snap({});
@@ -469,7 +472,6 @@
     };
     const onOf = (id, on) => { const i = idx(id); return on != null ? on : (Math.abs(mx(i) - def[i]) >= Math.abs(mn(i) - def[i]) ? mx(i) : mn(i)); };
     const R = prof.report, CAL = prof.cal = {};
-    try {
       // 参照：闭一只眼变多少（眼睛上的符号和眼睛差不多大，按它来判断「看不看得见」，不受全身 / 半身构图影响）
       const er = test((prof.ids.eyeLOpen || [])[0], 0) || { vis: 0, sum: 0 };
       const eyeRef = Math.max(.0005, er.vis), eyeSum = Math.max(.01, er.sum); test.eyeSum = eyeSum;
