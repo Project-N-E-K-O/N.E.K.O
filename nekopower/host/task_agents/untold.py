@@ -45,6 +45,8 @@ from nekopower.host.ledger import TO_TELL_BY_THE_USER, ToTell
 if TYPE_CHECKING:
     from nekopower.host import call_audit
 
+# What a session hears while it waits for the user's answer to what it reported: only what it had asked others for. The rest waits for that.
+HEARD_BEFORE_THE_ANSWER = frozenset({"child", "asked", "host"})
 # How often a session is sent the same thing at the most. Turned away, it is sent once more before
 # the commission is done there; turned away again, it is not sent forever.
 SENT_AT_MOST = 2

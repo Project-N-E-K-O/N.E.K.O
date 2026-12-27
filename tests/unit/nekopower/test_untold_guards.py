@@ -874,6 +874,145 @@ async def test_what_waits_behind_a_question_comes_after_its_answer(world: World)
     as_said(world.heard(), A, C)
 
 
+async def _asks_with_that_unheard(world: World, *said: str, when: str = "before") -> str:
+    """One that was told this (``when``: as it was at work, or as it had asked and the host did not know yet) and stands at a question now."""
+    agents = world.host.task_agents
+    handles, told = agents._handle, []
+
+    async def as_it_asks(event: dict[str, Any]) -> None:
+        if event.get("type") == "report" and not told:
+            told.append(1)
+            await add(world, commission_id, *said)
+        await handles(event)
+
+    world.script(held("asks"))
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    if when == "before":
+        await add(world, commission_id, *said)
+        await wait_until(lambda: [len(of.given) for of in agents._sessions.values()] == [1 + len(said)], what="its runtime having it")
+    else:
+        world.monkeypatch.setattr(agents, "_handle", as_it_asks)
+    world.let_go_to()
+    await world.status(commission_id, "waiting_user")
+    await world.at_rest(commission_id)
+    # Its question open, it does not go to work with that: what needs the user's word then would be refused.
+    assert (world.turns(), (await world.host.ledger.get(commission_id)).status) == (1, "waiting_user")
+    return commission_id
+
+
+@runtimes(BUILTIN, DSH, ACP)
+@pytest.mark.parametrize("when", ["before", "as-it-asks"])
+async def test_what_it_had_not_heard_as_it_asked_goes_with_the_answer(world: World, when: str) -> None:
+    """In one message, in the order it was said; and nobody answers the question for the user, or takes it back."""
+    commission_id = await _asks_with_that_unheard(world, A, B, when=when)
+    given = world.given()
+    assert await world.host.answer(commission_id, C)
+    await world.status(commission_id, "done")
+    assert given == [("prompt", f"{A}\n\n{B}\n\n{C}", True, False)] and world.turns() == 2
+    as_said(world.heard(), A, B, C)
+    assert not [event for event in await world.host.ledger.events(commission_id) if event.type == "question_withdrawn"]
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_it_had_not_heard_as_it_asked_goes_with_the_answer_where_its_session_was_closed_meanwhile(world: World) -> None:
+    commission_id = await _asks_with_that_unheard(world, A)
+    (session,) = world.host.task_agents._sessions.values()
+    await world.host.task_agents._runtime_of(session).close(session.session_id)
+    await world.released()
+    given = world.given()
+    assert await world.host.answer(commission_id, C)
+    await world.status(commission_id, "done")
+    assert [text for _command, text, *_more in given] == [f"{A}\n\n{C}"]
+    as_said(world.heard(), A, C)
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_a_task_agent_hands_back_while_it_asks_brings_nothing_the_user_said(world: World) -> None:
+    """It gets a turn by that, as it always did; what the user said waits for their answer all the same."""
+    commission_id = await _asks_with_that_unheard(world, A)
+    await hands_back(world, commission_id, FOUND)
+    await wait_until(lambda: told_in(world.heard(), FOUND), what="it hearing of that")
+    await wait_until(lambda: [of.run_ended for of in world.host.task_agents._sessions.values()] == [True], what="that turn being over")
+    assert told_in(world.heard(), A) == [] and (await world.host.ledger.get(commission_id)).status == "waiting_user"
+    assert await world.host.answer(commission_id, C)
+    await world.status(commission_id, "done")
+    as_said(world.heard(), FOUND, A, C)
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_a_task_agent_handed_back_before_it_asked_is_left_with_it(world: World) -> None:
+    """It hears that next, without it being sent once more, and may find that it needs no answer; not what the user said."""
+    given = world.given()
+    world.script(held("asks"))
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    await add(world, commission_id, A)
+    await hands_back(world, commission_id, FOUND)
+    world.let_go_to(held())
+    await world.at_turn(2)
+    await world.status(commission_id, "waiting_user")
+    assert [command for command, text, *_more in given if FOUND in text] == ["steer"]
+    assert told_in(world.heard(), A, FOUND) == [FOUND]
+    world.let_go()
+    await wait_until(lambda: [of.run_ended for of in world.host.task_agents._sessions.values()] == [True], what="that turn being over")
+    assert await world.host.answer(commission_id, C)
+    await world.status(commission_id, "done")
+    as_said(world.heard(), FOUND, A, C)
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_is_handed_back_as_an_answer_is_put_down_does_not_get_in_its_way(world: World) -> None:
+    """Begun by that, a run would have the answer refused, and the commission fail."""
+    commission_id = await _asks_with_that_unheard(world, A)
+    agents = world.host.task_agents
+    notes = agents._note_answered
+
+    async def meanwhile(*args: Any, **more: Any) -> None:
+        await notes(*args, **more)
+        await hands_back(world, commission_id, FOUND)
+
+    world.monkeypatch.setattr(agents, "_note_answered", meanwhile)
+    assert await world.host.answer(commission_id, C)
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A, C, FOUND)
+
+
+@runtimes(DSH, ACP)
+async def test_what_waits_for_the_answer_does_not_keep_one_going_that_gets_nowhere(world: World) -> None:
+    """It went on by itself with its question open, and was refused time and again: nobody said how it is to go on."""
+    commission_id = await _asks_with_that_unheard(world, A)
+    agents = world.host.task_agents
+    (session,) = agents._sessions.values()
+    assert "allow" not in await agents._stuck_over_refusals(session, 3, session.sent)
+    await world.status(commission_id, "blocked")
+    await world.released()
+    assert await world.unsaid(commission_id) == [A]
+    await world.goes_on(commission_id)
+    as_said(world.heard(), A, "go on")
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_a_question_is_put_though_what_it_did_not_hear_cannot_be_asked_back(world: World) -> None:
+    """It hears that by itself then, as it would have; and the answer after it."""
+    from nekopower.acp.driver import AcpRuntime
+    from nekopower.runtime.core import InProcessRuntime
+
+    async def fails(*_args: Any) -> None:
+        raise OSError("the pipe is gone")
+
+    world.monkeypatch.setattr(InProcessRuntime if world.name == BUILTIN else AcpRuntime, "withdraw", fails)
+    world.script(held("asks"))
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    await add(world, commission_id, A)
+    world.let_go()
+    await world.status(commission_id, "waiting_user")
+    assert await world.host.answer(commission_id, C)
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A, C)
+
+
 @runtimes(BUILTIN, DSH, ACP)
 async def test_an_answer_to_one_whose_session_was_closed_as_it_waited(world: World) -> None:
     world.script("asks")

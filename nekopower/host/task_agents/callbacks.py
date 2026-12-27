@@ -1268,6 +1268,10 @@ class CallbacksMixin:
             await self._authorize_pr_report(session_id, payload)
         if payload.get("status") == "ready":
             await self._note_pr_asked(session_id, payload.get("create_pr") is True)
+        if payload.get("status") == "waiting":
+            # Its event came first here. Until this returns the session comes to nothing of what it was sent: by then
+            # its question stands, and that is asked back (``_on_report``).
+            await self._caught_up()
         duty = payload.get("duty")
         if not isinstance(duty, str) or not duty.strip():
             return None
