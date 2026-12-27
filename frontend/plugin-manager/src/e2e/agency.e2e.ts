@@ -1887,13 +1887,13 @@ test('the console it opens is told to come to the front, also when it was there 
   await page.addInitScript(() => {
     const told: unknown[] = []
     // (Wide enough for all of it: as large as the main page opens it.)
-    Object.defineProperty(window, 'screen', { value: { width: 1920, height: 1080, availLeft: 1920, availTop: 0 } })
+    Object.defineProperty(window, 'screen', { value: { width: 1920, height: 1080, availWidth: 1920, availHeight: 1040, availLeft: 1920, availTop: 40 } })
     Object.assign(window, { told, open: (_url: string, name: string, size: string) => ({ focus: () => {}, postMessage: (data: unknown) => { told.push([name, size, data]) } }) })
   })
   await open(page)
   await page.getByTestId('agency-console').click()
   expect(await page.evaluate(() => (window as unknown as { told: unknown[] }).told)).toEqual([
-    ['neko_plugin_dashboard', 'popup,width=1280,height=864,left=2240,top=108', { type: 'neko:restore-window' }],
+    ['neko_plugin_dashboard', 'popup,width=1280,height=864,left=2240,top=128', { type: 'neko:restore-window' }],
   ])
 })
 

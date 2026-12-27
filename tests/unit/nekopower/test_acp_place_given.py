@@ -21,6 +21,7 @@ that path as by a location it said; a write or a command never does.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -56,8 +57,31 @@ def test_a_read_or_a_search_that_says_no_location_is_about_the_path_it_is_given(
         (str(tmp_path / "work-old"), outside, tmp_path / "work-old"),
     ):
         assert _asked(work, kind, {"path": given, "pattern": "x"}) == [(category, str(path), default)], given
-    # Where the call says it runs somewhere else, from there.
-    assert _asked(work, kind, {"path": "notes", "cwd": str(beside)}) == [("outside_read", str(beside / "notes"), "ask")]
+    # Where the call says it runs somewhere else, a path from there is not known; a whole one is.
+    assert _asked(work, kind, {"path": "notes", "cwd": str(beside)}) == [("outside_read", None, "ask")]
+    assert _asked(work, kind, {"path": str(work / "notes"), "cwd": str(beside)}) == [("workdir_files", str(work / "notes"), "allow")]
+
+
+def test_a_path_back_out_of_a_link_is_let_by_only_where_it_leads_inside(tmp_path: Path) -> None:
+    work, beside = tmp_path / "work", tmp_path / "beside"
+    for each in (work, beside / "deep"):
+        each.mkdir(parents=True)
+    (work / "a.md").write_text("inside", encoding="utf-8")
+    (beside / "a.md").write_text("outside", encoding="utf-8")
+    link = work / "link"
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(beside / "deep"), str(link))
+    else:
+        link.symlink_to(beside / "deep", target_is_directory=True)
+    given = os.path.join("link", "..", "a.md")
+    # What a program that opens it as it is given finds there differs by system.
+    with open(os.path.join(work, given), encoding="utf-8") as opened:
+        inside = opened.read() == "inside"
+    assert _asked(work, "search", {"path": given}) == [("workdir_files", str(work / "a.md"), "allow") if inside else ("outside_read", None, "ask")]
+    # Through the link it is what it leads to, on every system.
+    assert _asked(work, "search", {"path": "link"}) == [("outside_read", str(link), "ask")]
 
 
 @pytest.mark.parametrize("given", [

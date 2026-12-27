@@ -125,7 +125,7 @@ def test_a_report_is_what_it_said_where_it_said_nothing_itself_since_its_last_st
 
 
 def test_why_a_turn_ended_has_a_code_where_the_host_puts_it_down_in_a_sentence_of_its_own():
-    from nekopower.host.ledger import HOST_ENDED_REASON
+    from nekopower.host.ledger import HOST_ENDED_REASON, HOST_SHUT_DOWN_REASON
     from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
     def why(*rows: tuple[str, dict[str, Any]]) -> tuple[Any, ...]:
@@ -138,6 +138,10 @@ def test_why_a_turn_ended_has_a_code_where_the_host_puts_it_down_in_a_sentence_o
     # Put down once its run was over.
     assert why(("ended", {"reason": "completed"}), gone) == ("failed", PROCESS_EXITED_ERROR, "process_exited")
     assert why(("status", {"from": "working", "to": "failed", "reason": HOST_ENDED_REASON})) == ("failed", HOST_ENDED_REASON, "host_ended")
+    # Closed as it should be, whichever is on record first: that, or that the run was let go of.
+    closed = ("status", {"from": "working", "to": "failed", "reason": HOST_SHUT_DOWN_REASON})
+    for rows in ((closed,), (closed, ("ended", {"reason": "closed"})), (("ended", {"reason": "completed"}), closed)):
+        assert why(*rows) == ("failed", HOST_SHUT_DOWN_REASON, "host_ended"), rows
     # Whatever else it says is said as it is; a code goes with the reason it is of, and no other.
     assert why(("ended", {"reason": "error", "error": "no such model"})) == ("failed", "no such model", None)
     ended = ("ended", {"reason": "error", "error": PROCESS_EXITED_ERROR})

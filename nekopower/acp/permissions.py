@@ -165,15 +165,23 @@ def _cwd_of(raw_input: Any, workdir: Path) -> str:
 def _place_given(raw_input: Any, workdir: Path) -> list[str]:
     """Return where a call reads by the ``path`` it is given, or nothing where it is given none.
 
-    Taken from where the call says it runs, as its tool takes it. An
-    address (``file://``) is no path that can be ruled on: as if none were given.
+    Nothing either where it is not certain which place its tool takes that
+    for: an address (``file://``), a path from a directory of the call's own,
+    or one that goes back (``..``) out of a link, which leads beside the link
+    or beside what it links to.
     """
     from nekopower.runtime.tools.base import resolve_path
 
     path = raw_input.get("path") if isinstance(raw_input, Mapping) else None
     if not isinstance(path, str) or not path.strip() or "://" in path:
         return []
-    return [str(resolve_path(Path(_cwd_of(raw_input, workdir)), path))]
+    given = os.path.expanduser(path.strip())
+    if not os.path.isabs(given) and _cwd_of(raw_input, workdir) != str(workdir):
+        return []
+    place = resolve_path(workdir, path)
+    if os.path.realpath(os.path.join(workdir, given)) != os.path.realpath(place):
+        return []
+    return [str(place)]
 
 
 def _service_call(raw_input: Any) -> tuple[str, str, Any] | None:

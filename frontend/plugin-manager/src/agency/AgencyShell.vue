@@ -75,10 +75,10 @@ useNotice(() => store.rows.values(), () => (store.loaded && !store.failure ? sto
 const { on: told, turn: tellMe } = useNoticeChoice()
 /** As large as the main page opens it (`buildPluginDashboardWindowFeatures` of static/common-ui-hud.js), in the middle of the screen this window is on. */
 function consoleFeatures(): string {
-  const { width: across, height: down, availLeft = 0, availTop = 0 } = window.screen as Screen & { availLeft?: number; availTop?: number }
+  const { width: across, height: down, availWidth, availHeight, availLeft = 0, availTop = 0 } = window.screen as Screen & { availLeft?: number; availTop?: number }
   const width = Math.min(1280, Math.round(across * 0.8))
   const height = Math.min(900, Math.round(down * 0.8))
-  return `popup,width=${width},height=${height},left=${availLeft + Math.floor((across - width) / 2)},top=${availTop + Math.floor((down - height) / 2)}`
+  return `popup,width=${width},height=${height},left=${availLeft + Math.floor((availWidth - width) / 2)},top=${availTop + Math.floor((availHeight - height) / 2)}`
 }
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {

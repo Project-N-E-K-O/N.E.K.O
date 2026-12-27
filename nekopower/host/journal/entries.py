@@ -205,10 +205,14 @@ def _files(value: Any) -> list[dict[str, Any]]:
 
 def _code_of(reason: str | None) -> str | None:
     """The code of why a turn ended, of what the host itself puts down in one set sentence: a page has words of its own for it."""
-    from nekopower.host.ledger import HOST_ENDED_REASON
+    from nekopower.host.ledger import HOST_ENDED_REASON, HOST_SHUT_DOWN_REASON
     from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
-    return {PROCESS_EXITED_ERROR: "process_exited", HOST_ENDED_REASON: "host_ended"}.get(reason or "")
+    return {
+        PROCESS_EXITED_ERROR: "process_exited",
+        # Closed by the user, or gone some other way: found out as it starts again.
+        HOST_SHUT_DOWN_REASON: "host_ended", HOST_ENDED_REASON: "host_ended",
+    }.get(reason or "")
 
 
 def _say_why(turn: dict[str, Any], reason: str, code: str | None = None) -> None:
