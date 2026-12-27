@@ -970,52 +970,80 @@ async def test_what_went_out_with_one_stopped_before_that_was_heard_of_was_said_
 
 
 @runtimes(BUILTIN)
-async def test_what_went_out_waits_until_it_is_on_record_that_the_stopped_one_had_begun(world: World) -> None:
-    """Were it called off before that, and the host gone in between, nobody would say it, nor that it was said."""
-    world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
-    world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_MAX_SECONDS", 0.02)
-    first, ledger = await undone(world), world.host.ledger
-    appends, waited = ledger.append_event, []
-
-    async def not_at_once(of: str, kind: str, *args: Any, **values: Any) -> Any:
-        if kind == "opened":
-            waited.append([row.text for row in await ledger.to_tell_waiting(first)])
-            if len(waited) < 3:
-                raise OSError("the disk is full")
-        return await appends(of, kind, *args, **values)
-
-    world.monkeypatch.setattr(ledger, "append_event", not_at_once)
-    second = await _stopped_before_that_is_heard_of(world, D)
-    await wait_until_opened(world, second)
-    assert waited == [[B]] * 3
-    await wait_until(lambda: not world.host.task_agents._rows_owed, what="what is owed being written")
-    assert await ledger.to_tell_waiting(first) == []
-    _third, told = await goes_on(world, C)
-    assert told_in([told], *ALL) == [C]
-
-
-@runtimes(BUILTIN)
-async def test_that_the_stopped_one_had_begun_is_on_record_too_where_the_host_shuts_down_as_it_is_written(world: World) -> None:
+@pytest.mark.parametrize("why", ["the-disk-is-full", "the-host-shuts-down"])
+async def test_what_went_out_is_said_once_more_where_it_is_not_on_record_that_the_stopped_one_had_begun(world: World, why: str) -> None:
+    """Called off all the same, it would be lost to a copy: nothing says that it was said."""
     first, ledger = await undone(world), world.host.ledger
     appends, writing = ledger.append_event, asyncio.Event()
 
-    async def cut_off(of: str, kind: str, *args: Any, **values: Any) -> Any:
-        if kind == "opened" and not writing.is_set():
+    async def not_this(of: str, kind: str, *args: Any, **values: Any) -> Any:
+        if kind == "opened":
             writing.set()
+            if why == "the-disk-is-full":
+                raise OSError("the disk is full")
             await asyncio.Event().wait()
         return await appends(of, kind, *args, **values)
 
-    world.monkeypatch.setattr(ledger, "append_event", cut_off)
+    world.monkeypatch.setattr(ledger, "append_event", not_this)
     stopped = asyncio.ensure_future(_stopped_before_that_is_heard_of(world, D))
     await asyncio.wait_for(writing.wait(), 30)
-    await world.went_away(cleanly=True)
+    if why == "the-host-shuts-down":
+        await world.went_away(cleanly=True)
     await stopped
-    await world.open()
+    world.monkeypatch.setattr(ledger, "append_event", appends)
+    if why == "the-host-shuts-down":
+        await world.open()
+    assert [row.text for row in await world.host.ledger.to_tell_waiting(first)] == [B]
     third, told = await goes_on(world, C)
-    second = (await world.host.ledger.get(third)).continues
-    assert second != first and any(event.type == "opened" for event in await world.host.ledger.events(second))
-    assert await world.host.ledger.to_tell_waiting(first) == []
-    assert told_in([told], *ALL) == [C]
+    assert (await world.host.ledger.get(third)).continues == first
+    assert told_in([told], *ALL) == [B, C]
+
+
+@runtimes(BUILTIN)
+async def test_that_the_stopped_one_had_begun_does_not_get_on_record_after_the_next_one_did(world: World) -> None:
+    """It would pass for the one its session was at last: a copy that goes on with that knows nothing of what was said to the next."""
+    world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_MAX_SECONDS", 0.02)
+    await undone(world)
+    source, ledger = await session_id(world), world.host.ledger
+    appends, takes, refused = ledger.append_event, ledger.takes_writes, []
+
+    async def not_of_that_one(of: str, kind: str, *args: Any, **values: Any) -> Any:
+        if kind == "opened" and of in (refused or [of]):
+            refused[:] = [of]
+            raise OSError("the disk is full")
+        return await appends(of, kind, *args, **values)
+
+    async def takes_nothing() -> bool:
+        return False
+
+    world.monkeypatch.setattr(ledger, "append_event", not_of_that_one)
+    world.monkeypatch.setattr(ledger, "takes_writes", takes_nothing)
+    second = await _stopped_before_that_is_heard_of(world, D)
+    turns = world.turns()
+    world.script(held("acts"))
+    third = await hand_over(world, C)
+    await world.at_turn(turns + 1)
+    await add(world, third, "in capitals")
+    world.let_go()
+    await world.status(third, "failed")
+    await world.released()
+    copy = (await world.host.fork_session(source)).id
+    assert refused == [second]
+    world.monkeypatch.setattr(ledger, "append_event", appends)
+    world.monkeypatch.setattr(ledger, "takes_writes", takes)
+    await wait_until(lambda: not world.host.task_agents._rows_owed, what="what is owed being written")
+    world.script()
+    # (As it is filed in the session, and worked on in a copy of that.)
+    made, _ = await ledger.create(
+        lanlan_name="Lan", title="and a border", dispatch_text="and a border", user_text="and a border", source="console", route="task_agent",
+        session_id=copy, continues=await ledger.opened_last(source), delivery="silent",
+    )
+    await world.host.task_agents.submit(made)
+    await world.status(made.id, "done")
+    before, now = before_and_now(re.sub(r'(earlier commission,? )".*?"', r"\1", world.heard(copy)[-1]))
+    assert (told_in([before], *ALL), told_in([now], "in capitals", "and a border", *ALL)) == ([], ["in capitals", "and a border"])
+    assert {B, C} <= set(told_in(world.heard(copy), *ALL))
 
 
 @runtimes(DSH, ACP)
