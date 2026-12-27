@@ -205,7 +205,7 @@ const messages: AgencyMessages = {
       run_command: '想跑一條指令',
       outside_read: '想看資料夾外面的東西',
       outside_write: '想改資料夾外面的東西',
-      own_read: '想看的地方裡有 N.E.K.O 的資料',
+      own_read: '會看到 N.E.K.O 的資料',
       own_write: '想改 N.E.K.O 的資料',
       workdir_files: '想改一個檔案',
       browser: '想用瀏覽器',

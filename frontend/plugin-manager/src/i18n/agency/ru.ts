@@ -207,7 +207,7 @@ const messages: AgencyMessages = {
       run_command: 'Хочет выполнить команду',
       outside_read: 'Хочет читать за пределами папки',
       outside_write: 'Хочет менять за пределами папки',
-      own_read: 'Хочет читать там, где лежат данные N.E.K.O',
+      own_read: 'Увидит данные N.E.K.O',
       own_write: 'Хочет менять данные N.E.K.O',
       workdir_files: 'Хочет изменить файл',
       browser: 'Хочет открыть браузер',

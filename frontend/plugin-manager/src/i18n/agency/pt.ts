@@ -207,7 +207,7 @@ const messages: AgencyMessages = {
       run_command: 'Quer executar um comando',
       outside_read: 'Quer ler fora da pasta',
       outside_write: 'Quer mudar algo fora da pasta',
-      own_read: 'Quer ler um lugar onde há dados do N.E.K.O',
+      own_read: 'Veria dados do N.E.K.O',
       own_write: 'Quer mudar dados do N.E.K.O',
       workdir_files: 'Quer alterar um arquivo',
       browser: 'Quer usar o navegador',

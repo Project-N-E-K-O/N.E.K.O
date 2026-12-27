@@ -205,7 +205,7 @@ const messages: AgencyMessages = {
       run_command: '想跑一条命令',
       outside_read: '想看文件夹外面的东西',
       outside_write: '想改文件夹外面的东西',
-      own_read: '想看的地方里有 N.E.K.O 的数据',
+      own_read: '会看到 N.E.K.O 的数据',
       own_write: '想改 N.E.K.O 的数据',
       workdir_files: '想改一个文件',
       browser: '想用浏览器',

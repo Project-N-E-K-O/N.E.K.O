@@ -213,7 +213,7 @@ const messages = {
       run_command: 'Wants to run a command',
       outside_read: 'Wants to read outside its folder',
       outside_write: 'Wants to change something outside its folder',
-      own_read: 'Wants to read a place with N.E.K.O’s data in it',
+      own_read: 'Would see N.E.K.O’s data',
       own_write: 'Wants to change N.E.K.O’s data',
       workdir_files: 'Wants to change a file',
       browser: 'Wants to use the browser',
