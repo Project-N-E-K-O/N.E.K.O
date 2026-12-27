@@ -913,16 +913,15 @@ async def test_a_session_given_another_preset_is_not_summed_up_while_idle_until_
 
 def test_a_text_that_was_refused_does_not_leave_its_note_to_be_taken_for_told():
     from nekopower.host import task_agents as module
+    from nekopower.host.task_agents.untold import Given, turned_away
 
     session = module._Session(commission_id="c1", session_id="s1")
     # The first text tells it of a change of its preset; the runtime refuses it, and takes the next.
-    session.sent, session.numbered = 2, {7: 1, 8: 2}
-    session.started_as, session.started_as_with = "scout", 1
-    module._withdraw(session, 7)
+    session.given, session.started_as = [Given(7, tells_preset=True), Given(8)], "scout"
+    turned_away(session, 7)
     # What is taken as the first from here on is the other text: it says nothing of the change.
-    assert session.started_as is None and session.numbered == {8: 1}
+    assert session.started_as is None and [given.serial for given in session.given] == [8]
     # Another text withdrawn leaves a note that is on its way alone.
-    session.sent, session.numbered = 2, {7: 1, 8: 2}
-    session.started_as, session.started_as_with = "scout", 1
-    module._withdraw(session, 8)
+    session.given, session.started_as = [Given(7, tells_preset=True), Given(8)], "scout"
+    turned_away(session, 8)
     assert session.started_as == "scout"

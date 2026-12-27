@@ -213,7 +213,7 @@ class UsageBoard:
 
     async def meter(self, session_id: str) -> dict[str, Any] | None:
         """Return ``{"kind", "reports", "context", "speed", "allowance", "helpers"}`` of a session; None for an unknown one."""
-        from nekopower.runtime_drivers import RUNTIME_BUILTIN, recorded_capabilities
+        from nekopower.runtime_drivers import HOST_ACCOUNT, RUNTIME_BUILTIN, recorded_capabilities, spending_of
 
         found = await self._ledger.usage_in_hand(session_id)
         if found is None:
@@ -222,18 +222,24 @@ class UsageBoard:
         kind = session.runtime or (latest.runtime if latest is not None else None) or session.wanted_runtime or RUNTIME_BUILTIN
         can = recorded_capabilities(kind)
         now = self._clock()
-        counted = can.usage == "full"
+        spending = spending_of(kind, session.account, can)
+        counted = spending.counted
         rows = await self._ledger.read(lambda conn: _of_session(conn, session_id, latest.id if latest else None, now, counted))
         told: dict[str, Any] = {
-            "kind": kind, "reports": can.usage, "context": None, "speed": None, "allowance": None,
+            "kind": kind, "reports": spending.usage, "context": None, "speed": None, "allowance": None,
             "helpers": rows["helpers"],
         }
+        own = await self._own(kind, session)
         if not counted:
             told["context"] = rows["context"]
+            told["allowance"] = {"commission": None, "own": own, "daily": None} if own is not None else None
         else:
-            told["context"] = await self._context(session, latest, can, rows["last"])
+            # One that uses the host's model in the program of another maker is told by that how full its context is, and
+            # the host counts the rest. Of any other, what such a program said was before it came to where it is now.
+            said = rows["context"] if session.account == HOST_ACCOUNT else None
+            told["context"] = said or await self._context(session, latest, can, rows["last"])
             told["speed"] = rows["speed"]
-            told["allowance"] = await self._allowance(session, held or latest, standing)
+            told["allowance"] = await self._allowance(session, held or latest, standing, own)
         return told
 
     async def _context(self, session: Any, latest: Any, can: Any, last: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -267,7 +273,19 @@ class UsageBoard:
             logger.warning("reading the window of a session failed", exc_info=True)
         return None
 
-    async def _allowance(self, session: Any, commission: Any, standing: Any) -> dict[str, Any] | None:
+    async def _own(self, kind: str, session: Any) -> dict[str, Any] | None:
+        """What is left of the user's account the session works with, as its agent said it last; None where nothing is said of one."""
+        from nekopower.host.familiar_accounts import OWN
+
+        # (One begun before accounts were kept works with the user's own sign-in.)
+        account = session.account or (OWN if session.runtime else "")
+        try:
+            return await self._host.accounts.left(kind, account) if account else None
+        except Exception:  # noqa: BLE001 - the rest is told all the same
+            logger.warning("reading what is left of an account failed", exc_info=True)
+            return None
+
+    async def _allowance(self, session: Any, commission: Any, standing: Any, own: dict[str, Any] | None) -> dict[str, Any] | None:
         of_commission = None
         if commission is not None:
             if standing is None:
@@ -285,9 +303,9 @@ class UsageBoard:
                 "ended_at": commission.ended_at,
             }
         daily = await self._daily(True) if session.model_free else None
-        if of_commission is None and daily is None:
+        if of_commission is None and daily is None and own is None:
             return None
-        return {"commission": of_commission, "own": None, "daily": daily}
+        return {"commission": of_commission, "own": own, "daily": daily}
 
     async def _daily(self, metered: bool | None) -> dict[str, Any] | None:
         if self._free_quota is None:
@@ -305,14 +323,15 @@ class UsageBoard:
         None for any other. ``rules`` is None where it cannot be told
         from ``brief`` (a session that is not open).
         """
-        from nekopower.runtime_drivers import recorded_capabilities
+        from nekopower.runtime_drivers import recorded_capabilities, spending_of
 
         session = await self._ledger.get_session(session_id)
         if session is None:
             return None
-        can = recorded_capabilities(session.runtime or session.wanted_runtime)
+        kind = session.runtime or session.wanted_runtime
+        can = recorded_capabilities(kind)
         found = None
-        if can.usage == "full" and not can.owns_transcript and session.requests > 0:
+        if spending_of(kind, session.account, can).counted and not can.owns_transcript and session.requests > 0:
             found = await self._host.session_context(session_id)
         if found is None:
             return {"parts": None, "estimated": False}
@@ -356,6 +375,7 @@ def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | 
     """The latest requests of a session, how its latest turn went, and the task agents its commission started.
 
     Of a kind whose requests are not told one by one (``counted``), how full its context is in place of the first two.
+    That is there as well where such a kind uses the host's model: it says so itself, and the host counts its requests.
     """
     if not counted:
         return {"context": _context_told(conn, session_id), "helpers": _helpers(conn, commission_id) if commission_id else []}
@@ -386,6 +406,7 @@ def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | 
             ],
         }
     return {
+        "context": _context_told(conn, session_id),
         "last": recent[-1][1] if recent else None,
         "speed": speed,
         "helpers": _helpers(conn, commission_id) if commission_id else [],
@@ -517,10 +538,11 @@ def _last_before(conn: sqlite3.Connection, commission_id: str, seq: int) -> floa
     """When the last row before this one of a commission was written.
 
     That a host went down is written by the next one as it starts, however much later that is: it was at work until about here.
+    (And with that, in a row before it, what is not to be had back any more: ``_transition``.)
     """
     return float(
         conn.execute(
-            "SELECT ts FROM events WHERE commission_id = ? AND seq < ? ORDER BY seq DESC LIMIT 1", (commission_id, seq)
+            "SELECT ts FROM events WHERE commission_id = ? AND seq < ? AND type != 'waits_no_more' ORDER BY seq DESC LIMIT 1", (commission_id, seq)
         ).fetchone()["ts"]
     )
 
@@ -536,17 +558,18 @@ def _covered(spans: list[tuple[float, float]]) -> float:
 
 
 def _helpers(conn: sqlite3.Connection, commission_id: str) -> list[dict[str, Any]]:
-    from nekopower.runtime_drivers import recorded_capabilities
+    from nekopower.runtime_drivers import spending_of
 
     helpers = []
     for row in conn.execute(
         f"SELECT c.id, c.session_id, c.status, c.resting_since, c.requests, "
         "c.tokens_in + c.tokens_out + c.tokens_cache_read + c.tokens_cache_write AS tokens, "
-        f"COALESCE(NULLIF(s.name, ''), c.name, '') AS name, COALESCE(s.preset, '') AS preset, {_KIND} AS kind "
+        f"COALESCE(NULLIF(s.name, ''), c.name, '') AS name, COALESCE(s.preset, '') AS preset, {_KIND} AS kind, "
+        "COALESCE(s.account, '') AS account "
         "FROM commissions c LEFT JOIN sessions s ON s.id = c.session_id WHERE c.parent_id = ? ORDER BY c.created_at, c.rowid",
         (commission_id,),
     ):
-        counted = recorded_capabilities(row["kind"]).usage == "full"
+        counted = spending_of(row["kind"], row["account"]).counted
         helpers.append(
             {
                 "commission_id": row["id"], "session_id": row["session_id"], "name": row["name"], "kind": row["kind"],
@@ -594,7 +617,7 @@ def _elsewhere(conn: sqlite3.Connection) -> set[str]:
 
 def _overview(conn: sqlite3.Connection, now: float, days: int, outside: bool) -> dict[str, Any]:
     from nekopower.host.ledger import ENDED_STATUSES
-    from nekopower.runtime_drivers import RUNTIME_BUILTIN, recorded_capabilities
+    from nekopower.runtime_drivers import RUNTIME_BUILTIN, spending_of
 
     today = datetime.datetime.fromtimestamp(now).date()
     first = today - datetime.timedelta(days=days - 1)
@@ -661,7 +684,9 @@ def _overview(conn: sqlite3.Connection, now: float, days: int, outside: bool) ->
         )
     of_kinds = []
     for kind in {*kinds, *ended}:
-        reports = recorded_capabilities(kind).usage
+        # Of a kind that tells nothing by itself, what was counted is of those of it that used the host's model: it is
+        # told then. (On the user's own account there no request is counted, and none is among ``kinds``.)
+        reports = "full" if kind in kinds else spending_of(kind, None).usage
         # Of a kind that reports nothing it is not known what it used, and that is not nothing.
         used = kinds.get(kind) or (dict.fromkeys(total, 0) if reports == "full" else dict.fromkeys(total))
         commissions = ended.get(kind, [])

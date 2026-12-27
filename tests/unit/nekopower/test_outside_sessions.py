@@ -95,7 +95,12 @@ def there(at: Any, monkeypatch: Any) -> tuple[Any, Any, Any, Theirs]:  # noqa: F
 
 
 async def listed(host: Any, **chosen: Any) -> dict[str, Any]:
-    """The list once every place was asked."""
+    """The list once every place was asked, after all that was done from here."""
+    # What was renamed, put away or deleted from here in the very tick of the clock a place is asked in counts as done
+    # since, and what the place tells of it is left out. A tick is 16 ms on Windows, and a test asks within 2.
+    records = host.outside.records
+    done = max((*records._touched.values(), *records._dropped.values()), default=-1.0)
+    await wait_until(lambda: host.ledger._clock() > done, what="the clock going on")
     chosen.setdefault("days", 30)
     host.outside.refresh(days=chosen["days"])
     await wait_until(lambda: host.outside._refreshing.done(), what="the places being asked")

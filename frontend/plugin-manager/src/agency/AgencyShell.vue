@@ -11,10 +11,11 @@
     <main class="agency__main">
       <SessionHead :row="current ? row : null" @menu="fromHead" />
       <p v-if="lost" class="agency__lost" role="status" data-testid="agency-lost">{{ t('shell.lost') }}</p>
+      <p v-else-if="unpinned" class="agency__lost" role="status" data-testid="agency-unpinned">{{ describe(unpinned) }}</p>
       <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
       <router-view v-slot="{ Component, route: shown }">
         <Transition name="agency-swap" mode="out-in">
-          <component :is="Component" :key="shown.fullPath" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : shown.name === 'AgencyUsage' || shown.name === 'AgencyElsewhere' ? { open } : {}" />
+          <component :is="Component" :key="`${shown.fullPath} ${anew}`" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : shown.name === 'AgencyUsage' || shown.name === 'AgencyElsewhere' ? { open } : {}" />
         </Transition>
       </router-view>
     </main>
@@ -31,18 +32,25 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { rememberAsks } from '@/components/power/ask'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
+import type { GoesWithin } from '@/utils/openAgency'
+import { front } from '@/utils/windowFront'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
-import type { SessionRow } from './journal/types'
+import type { FoundPlace, SessionRow } from './journal/types'
 import { sessionOf, useOutsideStore } from './outside/store'
+import { betweenOf } from './journal/journal'
+import { useRefusals } from './refusals'
+import { useNotice, useNoticeChoice } from './sessions/notice'
 import { useAgencyStore } from './store'
+import { useForAWhile } from './useForAWhile'
 import { provideWords } from './words'
 
 /**
  * The agency's window: the familiars on the left, one's conversation (or the colony) beside them.
  * A window of its own, `neko_agency`, apart from the console, whose layout it does not share.
  */
-const { t } = provideWords()
+const words = provideWords()
+const { t } = words
 const { t: tt } = useI18n()
 const store = useAgencyStore()
 const route = useRoute()
@@ -58,12 +66,19 @@ const row = computed(() => {
 })
 watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'AgencyUsage' ? 'board.usage.title' : route.name === 'AgencyElsewhere' ? 'outside.title' : 'title')} - ${tt('app.titleSuffix')}` })
 
-const open = (session: string) => void router.push({ name: 'AgencySession', params: { session } })
+/** `place`: something that was looked for and found in it. */
+function open(session: string, place?: FoundPlace) {
+  store.wanted = place ? { session, turn: place.turn ?? betweenOf(place.entry), entry: place.entry, found: { commission: place.commission, cursor: place.cursor } } : null
+  void router.push({ name: 'AgencySession', params: { session } })
+}
+useNotice(() => store.rows.values(), () => (store.loaded && !store.failure ? store.asOf() : null), words, open)
+const { on: told, turn: tellMe } = useNoticeChoice()
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {
   // (One of another program is a member of no project: there it is among those that belong to none.)
-  const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
-  window.open(router.resolve(to).href, 'neko_plugin_dashboard')
+  const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id } } : { path: '/' }
+  const console_ = window.open(router.resolve(to).href, 'neko_plugin_dashboard')
+  if (console_) front(console_)
 }
 const PartnerDrawer = defineAsyncComponent(() => import('./partners/PartnerDrawer.vue'))
 const partnersAsked = ref(false)
@@ -73,7 +88,17 @@ watch(current, (session) => {
   partners.value = false
   store.show(session)
 }, { immediate: true, flush: 'sync' })
+const describe = useRefusals()
+const { said: unpinned, say: refused, hush } = useForAWhile<unknown>()
+watch(current, hush)
 function fromHead(what: string) {
+  hush()
+  if (what === 'pin' && row.value) {
+    const { id, pinned_at } = row.value
+    // Said where it was asked for: they may be at another one by then.
+    return void store.pin(id, !pinned_at).catch((reason) => { if (current.value === id) refused(reason) })
+  }
+  if (what === 'notice') return void tellMe(!told.value)
   if (what !== 'partners') return toConsole(row.value)
   partnersAsked.value = true
   partners.value = true
@@ -147,12 +172,23 @@ function onKey(event: KeyboardEvent) {
   event.preventDefault()
 }
 
+/** How often the page that is shown was asked for again as its address has it. */
+const anew = ref(0)
+/** Sent to a page by another window (`openAgency`). */
+function goTo(page: string) {
+  const to = router.resolve(`/agency${page}`)
+  // Which kind is chosen there is not in the address: the one that is named has it begin with that one again, whatever was chosen since.
+  if (to.query.kind && to.fullPath === route.fullPath) anew.value += 1
+  else void router.push(to)
+}
+
 const BOOT_SHELL = 'plugin-manager-boot-shell'
 let stopWaiting: (() => void) | null = null
 onMounted(() => {
   void store.start()
   window.addEventListener('resize', fit)
   window.addEventListener('keydown', onKey)
+  ;(window as GoesWithin).nekoAgencyGo = goTo
   // The picture shown before the application was there (index.html) goes once this one stands.
   stopWaiting = waitForPendingPaletteBoot(() => document.getElementById(BOOT_SHELL)?.remove())
 })
@@ -163,6 +199,7 @@ onBeforeUnmount(() => {
   if (losing) clearTimeout(losing)
   window.removeEventListener('resize', fit)
   window.removeEventListener('keydown', onKey)
+  delete (window as GoesWithin).nekoAgencyGo
 })
 </script>
 

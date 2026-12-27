@@ -22,6 +22,12 @@ const messages: KindsMessages = {
     windowHours: '{count} 小時', windowDays: '{count} 天', noQuota: '這一種不報額度', unknown: '沒查過', signedIn: '登入中', unread: '帳號沒讀出來',
     inHours: '{count} 小時後', inDays: '{count} 天後',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '還剩 {share}', week: '{name}這一週只剩 {left}', plain: '{name}的額度只剩 {left}', out: '{name}的額度用完了', back: '{said}，{when}回滿',
+    extra: '{name}的方案額度用完了，現在用的是額外用量',
+    unknown: '現在不知道還剩多少', full: '{when}回滿', stops: '用完了它會停在半路，不會自己換號',
+  },
   her: {
     house: '拿不準就選家裡的，它什麼都會一點',
     account: '{busy}有{who}在用，這次用{free}吧', accountPlain: '有帳號正忙著，這次用閒著的吧', first: '原來那個',
@@ -57,9 +63,37 @@ const messages: KindsMessages = {
     copy: '複製登入指令', copied: '複製好了',
     check: '看一眼來了沒有', checkHow: '它一到，就能接著往下走', look: '再看一眼',
   },
+  fetch: {
+    size: '要下載 {download}，裝好占 {installed}。只給這裡用，不動你自己裝的',
+    starting: '正在連下載的地方', progress: '下了 {done}，共 {total}', unpacking: '下載好了，正在裝', cancel: '取消', again: '再試一次',
+    unsupported: '這台電腦的系統裝不了它，可以看看官方的說明',
+    failed: {
+      network: '連不上下載的地方，換了兩處都沒成。網路通了再試一次',
+      mismatch: '下來的檔案和官方的對不上，已經刪掉了。再試一次看看',
+      disk: '磁碟不夠，還差 {short}。騰出地方再試一次',
+      busy: '檔案被別的程式占著，多半是防毒軟體。過一會兒再試',
+      other: '沒裝成，再試一次看看',
+      desktop: '桌面版裡的那份用不上了。單獨裝一份要下載 {download}，裝好占 {installed}',
+    },
+    signin: '在它自己的程式裡登入。這台電腦上登入過的，不用再登', own: '或者照官方的說明，更新你自己的那份', here: '點進去就能裝',
+    by: '誰裝的', ours: '我們裝的', yours: '你自己裝的',
+    update: '更新到 {version}', remove: '解除安裝', removeTitle: '解除安裝 {name}？',
+    removeAbout: '程式會從這台電腦上刪掉，要用的時候再裝一次。它的帳號和說過的話都留著',
+    inUse: '有使魔在用它，這時不能解除安裝', removeBusy: '它的程式還開著，沒有解除安裝。關掉它的視窗再試',
+    signinOr: '在它自己的程式裡登入，或者直接用「AI 服務」裡的模型，不用登入',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: '你的桌面版裡已經有它了（{version}）', desktop: '只要再下載 {download}，不動你的桌面版',
+    desktopOld: '桌面版裡的是 {version}，太舊，用不上',
+    desktopGone: '桌面版裡的那份用不上了，要單獨裝一份',
+    desktopSignin: '桌面版的登入這裡用不了，要單獨登入一次',
+    byDesktop: '你的桌面版', updateAdapter: '更新（{download}）', whole: '單獨裝一份（{download}）',
+    removeAdapter: '移除轉接程式', removeAdapterTitle: '移除 {name} 的轉接程式？',
+    removeAdapterAbout: '只刪我們裝的這一小塊，不動你的桌面版。它的帳號和說過的話都留著，要用時再裝一次',
+  },
   page: {
     parts: { accounts: '帳號', can: '它的脾氣', installed: '裝在哪' },
     add: '加帳號', ownOnly: '它的登入是整台電腦共用一份，分不開',
+    hostModel: 'AI 服務裡的模型', hostAbout: '不用登入，用的是「AI 服務」裡設定的模型和金鑰', hostReady: '可以用',
     ownAccount: '這台電腦原來的登入', noName: '沒取名字的帳號', byKey: '用金鑰', same: '和「{name}」是同一個帳號', seen: '知道了',
     ownSignin: '在你自己的終端機裡登入',
     resets: '{when}回來', left: '還剩',
@@ -78,16 +112,16 @@ const messages: KindsMessages = {
   partners: {
     title: '可以請誰幫忙', about: '勾上的這幾種，{name}辦事時可以自己叫來幫忙',
     outside: '它們不在我們的沙箱裡，用的是那一家帳號上的額度',
-    from: '勾了就算，從下一件事開始', note: '它負責什麼', noteHint: '例如：審程式碼', entry: '可以請誰幫忙',
+    from: '勾了就算，從下一件事開始', note: '它負責什麼', noteHint: '例如：審程式碼', noteElsewhere: '這句備註在別的視窗改過了，先留著那邊的', entry: '可以請誰幫忙',
     ours: '我們帶的', outsideTitle: '外部程式',
   },
   runtime: {
     first: '新工作先交給', swap: '換一種', now: '正在辦的工作不會換', meanwhile: '它還來不了，新工作先給家裡的',
-    outside: '用的是你自己裝、自己登入的那份', reads: '讀檔案不會先問你，改東西前才問',
+    outside: '用的是你自己登入的那份', reads: '讀檔案不會先問你，改東西前才問',
     comes: '隨喵能力內建', version: '版本 {version}', using: '{count} 隻使魔在用', fetched: '用到的時候再下載', how: '照官方的說明裝好，再回來就能看見它', away: '還沒請來的 {count} 種',
     limits: {
       none: '不限', hoursNone: '不限時長', messagesNone: '不限則數',
-      title: '什麼時候停下來問你', hours: '{count} 小時', messages: '{count} 則', from: '只管外部程式，改了從下一件事開始算',
+      title: '什麼時候停下來問你', hours: '{count} 小時', messages: '{count} 則', from: '只管外部程式。正在辦的不變，新開工和停下再接著辦的按新的算；之前你多准的還算數',
       hoursName: '一件事最多連著辦多久', hoursHint: '到了就停下來，問你要不要接著辦', hoursUnit: '小時',
       messagesName: '一件事最多來回多少則', messagesHint: '它們不報用了多少，只能這樣替你數著', messagesUnit: '則',
     },
@@ -103,6 +137,7 @@ const messages: KindsMessages = {
     keep: '加上', save: '儲存', cancel: '取消', later: '先放著', signedIn: '登好了',
     notYet: '還沒看到登入，登完再按一次', unanswered: '沒查出來登沒登好，可以直接用用看',
     remove: '刪除「{name}」', removeAbout: '它的登入和記在它名下的對話會一起刪掉，不會替你在那一家登出', waiting: '在等正讀著它對話的程式結束，最長三分鐘左右',
+    undeleted: '帳號刪了，資料夾還沒刪乾淨', undeletedAbout: '它的登入檔案可能還在最後這個資料夾裡。下次啟動會接著刪，急的話可以自己刪掉它',
     removed: '刪掉了，備份還在', kept: '共用對話前留的備份沒有刪，裡面可能有別處沒有的對話。現在放在這裡，不要了可以自己刪', keptLater: '共用對話前留的備份沒有刪，裡面可能有別處沒有的對話。有的還被別的程式佔著，下次啟動時才會全挪到這裡，它的登入檔案也到那時才刪掉',
     removeUsed: '{names}在用它，刪了以後接不上原來的對話，下一件事會卡住', between: '、',
   },
@@ -123,7 +158,9 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: '它的帳號要重新登入', row: '帳號要重新登入', how: '登好以後，回來接著辦' },
+    key: { what: '它的金鑰用不了', row: '金鑰用不了', how: '換一個金鑰，回來接著辦' },
     either: { what: '它需要登入，或者連不上網路', row: '要登入，或者沒網路', how: '它自己分不清是哪一種。網路通了可以接著辦，還不行再去登入' },
+    model: { what: '「AI 服務」裡的模型它用不了', row: '「AI 服務」的模型用不了', how: '在「AI 服務」裡換一個它能用的，回來接著辦' },
     gone: { what: '它的帳號已經刪了', row: '帳號已經刪了', how: '可以另請一隻，把這件事交給它' },
     quota: { what: '它的帳號額度用完了', row: '帳號額度用完了', how: '可以等額度回來接著辦，也可以另請一隻，把這件事交給它' },
     which: '用的是「{account}」', back: '{when}回來', signin: '去登入', carry: '接著辦', another: '另請一隻',

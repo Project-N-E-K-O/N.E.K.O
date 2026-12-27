@@ -41,11 +41,11 @@
     "frontend/plugin-manager/src/assets/familiars/formal/props/whistle.png": "0ceb6021f928a9814e12681580a2911d380f8c4ecc02684f30724c0ac79ba9a0",
     "frontend/plugin-manager/src/components/power/colony/figure/familiarArt.ts": "e7ad0f3b97470548ff85c8eb402a2e59983e885732cb5e84983a7cca42df7ff2",
     "frontend/plugin-manager/src/components/power/colony/figure/familiarIdentity.ts": "ee2bc2540ef895e0437468b05403f03918a08b32e4d879bf36bec54e6949dd38",
-    "frontend/plugin-manager/src/components/power/colony/figure/familiarRig.ts": "01724cf377440eea66971cc92d626fac5c725cbd0dcecc0c1a640e16a15263bf"
+    "frontend/plugin-manager/src/components/power/colony/figure/familiarRig.ts": "2e95e5ce880258c7a91d5547eaa9f939c0472be0eff09f26177fa7766c3c0700"
   },
   "mirrors": {
-    "frontend/plugin-manager/src/components/power/colony/figure/FamiliarFigure.vue": "b8f95f746a144a9c32f6f27bca085441b333f6c049653281041051574fe647e5",
-    "frontend/plugin-manager/src/components/power/colony/figure/familiarMotion.css": "e99c2ffdb2d92b9ae741f26c3f9228cd219301af17d5b2063c714e8f019f2cd5"
+    "frontend/plugin-manager/src/components/power/colony/figure/FamiliarFigure.vue": "490b10ac036e959602435a5526ec89b660a62b3d5d391e7f623f193b302024f7",
+    "frontend/plugin-manager/src/components/power/colony/figure/familiarMotion.css": "d74a12cfafb82fb48e64a86dec17ee09ee333b9f7f4a31db72506702b9e13752"
   },
   "frame": {
     "pad": 12,

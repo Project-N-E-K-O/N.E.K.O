@@ -22,6 +22,12 @@ const messages: KindsMessages = {
     windowHours: '{count} h', windowDays: '{count} d', noQuota: 'Este tipo no dice cuánto queda', unknown: 'Sin comprobar', signedIn: 'Sesión iniciada', unread: 'No se pudieron leer las cuentas',
     inHours: 'en {count} h', inDays: 'en {count} d',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: 'queda {share}', week: 'A {name} solo le queda {left} esta semana', plain: 'A {name} solo le queda {left}', out: '{name} está agotada', back: '{said}, vuelve completa {when}',
+    extra: '{name} agotó su plan y ahora usa consumo extra',
+    unknown: 'Ahora no se sabe cuánto queda', full: 'vuelve {when}', stops: 'Cuando se agota, el trabajo se detiene donde esté. La cuenta nunca se cambia sola',
+  },
   her: {
     house: '¿Dudas? Elige el de casa. Sabe hacer un poco de todo',
     account: '{who} está usando {busy}. Esta vez usa {free}', accountPlain: 'Hay una cuenta ocupada. Usa una libre esta vez', first: 'la primera',
@@ -57,9 +63,37 @@ const messages: KindsMessages = {
     copy: 'Copiar comando', copied: 'Copiado',
     check: 'Mira si ya está', checkHow: 'En cuanto llegue, puedes seguir', look: 'Mirar otra vez',
   },
+  fetch: {
+    size: 'Descarga {download} y ocupa {installed} una vez instalado. Solo se usa aquí; lo que instalaste tú no se toca',
+    starting: 'Conectando con la descarga', progress: '{done} de {total}', unpacking: 'Descargado. Se está instalando', cancel: 'Cancelar', again: 'Reintentar',
+    unsupported: 'No está hecho para este equipo. Mira las instrucciones oficiales',
+    failed: {
+      network: 'No se pudo conectar con ninguno de los dos sitios de descarga. Reinténtalo cuando tengas conexión',
+      mismatch: 'Lo que llegó no era el archivo oficial y se borró. Reinténtalo',
+      disk: 'Faltan {short} en el disco. Libera espacio y reinténtalo',
+      busy: 'Otro programa tiene ocupado un archivo, seguramente el antivirus. Reinténtalo dentro de un rato',
+      other: 'No se pudo instalar. Reinténtalo',
+      desktop: 'El de tu app de escritorio ya no se puede usar. Su propia copia descarga {download} y ocupa {installed}',
+    },
+    signin: 'Inicia sesión en su propio programa. Si ya lo hiciste en este equipo, no hace falta', own: 'O actualiza tu copia con las instrucciones oficiales', here: 'Se puede instalar desde aquí',
+    by: 'Lo instaló', ours: 'NekoPower', yours: 'Tú',
+    update: 'Actualizar a {version}', remove: 'Desinstalar', removeTitle: '¿Desinstalar {name}?',
+    removeAbout: 'El programa se borra de este equipo y se puede volver a instalar cuando quieras. Sus cuentas y conversaciones se quedan',
+    inUse: 'Un familiar lo está usando; ahora no se puede desinstalar', removeBusy: 'Su programa sigue abierto y no se borró nada. Cierra su ventana y reinténtalo',
+    signinOr: 'Inicia sesión en su propio programa o usa el modelo de «Servicio IA» sin iniciar sesión',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: 'Tu app de escritorio ya lo trae ({version})', desktop: 'Solo faltan {download}. La app no se toca',
+    desktopOld: 'El de tu app de escritorio es {version}, demasiado antiguo para usarlo aquí',
+    desktopGone: 'El de tu app de escritorio ya no se puede usar: necesita su propia copia',
+    desktopSignin: 'La sesión de la app de escritorio no sirve aquí. Inicia sesión una vez más, solo para esto',
+    byDesktop: 'Tu app de escritorio', updateAdapter: 'Actualizar ({download})', whole: 'Instalar su propia copia ({download})',
+    removeAdapter: 'Quitar el adaptador', removeAdapterTitle: '¿Quitar el adaptador de {name}?',
+    removeAdapterAbout: 'Solo se borra la pequeña parte que instalamos; tu app de escritorio no se toca. Las cuentas y conversaciones se quedan, y se puede volver a instalar cuando quieras',
+  },
   page: {
     parts: { accounts: 'Cuentas', can: 'Cómo es', installed: 'Dónde está' },
     add: 'Añadir cuenta', ownOnly: 'Tiene una sola sesión para todo el equipo',
+    hostModel: 'Modelo de Servicio IA', hostAbout: 'Sin iniciar sesión: usa el modelo y la clave de «Servicio IA»', hostReady: 'Listo',
     ownAccount: 'La sesión de este equipo', noName: 'Cuenta sin nombre', byKey: 'Con clave', same: 'Es la misma cuenta que «{name}»', seen: 'Entendido',
     ownSignin: 'Inicia sesión en tu propia terminal',
     resets: 'vuelve {when}', left: 'Queda',
@@ -78,16 +112,16 @@ const messages: KindsMessages = {
   partners: {
     title: 'Quién puede ayudar', about: 'Mientras trabaja, {name} puede llamar a los tipos marcados',
     outside: 'Están fuera de nuestro sandbox y gastan el cupo de tu cuenta con ese fabricante',
-    from: 'Cuenta desde la próxima tarea', note: 'Se encarga de', noteHint: 'Ej.: revisar código', entry: 'Quién puede ayudar',
+    from: 'Cuenta desde la próxima tarea', note: 'Se encarga de', noteHint: 'Ej.: revisar código', noteElsewhere: 'Esa nota se cambió en otra ventana, así que se queda la otra', entry: 'Quién puede ayudar',
     ours: 'Los nuestros', outsideTitle: 'Programas externos',
   },
   runtime: {
     first: 'Lo nuevo va primero a', swap: 'Cambiar', now: 'Lo que está en marcha no cambia', meanwhile: 'Aún no puede venir. Lo nuevo va al de casa',
-    outside: 'Los instalas tú y usan tu sesión', reads: 'Leen archivos sin preguntar y preguntan antes de cambiar algo',
+    outside: 'Usan tu propia sesión', reads: 'Leen archivos sin preguntar y preguntan antes de cambiar algo',
     comes: 'Viene con NekoPower', version: 'Versión {version}', using: 'Lo usa {count} familiar | Lo usan {count} familiares', fetched: 'Se descarga cuando hace falta', how: 'Instálalo con las instrucciones oficiales y aparecerá aquí', away: '{count} que aún no está | {count} que aún no están',
     limits: {
       none: 'Sin límite', hoursNone: 'Sin límite de tiempo', messagesNone: 'sin límite de mensajes',
-      title: 'Cuándo parar y preguntarte', hours: '{count} hora | {count} horas', messages: '{count} mensaje | {count} mensajes', from: 'Solo para programas externos, desde la próxima tarea',
+      title: 'Cuándo parar y preguntarte', hours: '{count} hora | {count} horas', messages: '{count} mensaje | {count} mensajes', from: 'Solo para programas externos. Lo que está en marcha no cambia; las tareas nuevas, y las paradas que se retoman, usan los límites nuevos. Lo que ya permitiste de más sigue valiendo',
       hoursName: 'Máximo de tiempo por tarea', hoursHint: 'Después para y te pregunta si sigue', hoursUnit: 'horas',
       messagesName: 'Máximo de mensajes por tarea', messagesHint: 'No dicen cuánto gastan, así que lo contamos por ti', messagesUnit: 'mensajes',
     },
@@ -103,6 +137,7 @@ const messages: KindsMessages = {
     keep: 'Añadir', save: 'Guardar', cancel: 'Cancelar', later: 'Más tarde', signedIn: 'Ya inicié sesión',
     notYet: 'Aún no se ve la sesión. Pulsa otra vez cuando termines', unanswered: 'No hemos podido saber si has iniciado sesión. Pruébalo directamente',
     remove: 'Eliminar «{name}»', removeAbout: 'Se borran de este equipo su inicio de sesión y las conversaciones guardadas con ella. No cierra tu sesión con el proveedor', waiting: 'Esperando a que se cierre un programa que está leyendo sus conversaciones. Puede tardar unos tres minutos',
+    undeleted: 'Eliminada, pero su carpeta sigue ahí', undeletedAbout: 'Puede que sus archivos de inicio de sesión sigan en la última carpeta. El resto se borra en el próximo inicio, o puedes borrarla tú',
     removed: 'Eliminada. La copia sigue ahí', kept: 'No se borró la copia de seguridad de antes de compartir sus conversaciones: puede tener algunas que no están en otro sitio. Ahora está aquí, y puedes borrarla tú', keptLater: 'No se borró la copia de seguridad de antes de compartir sus conversaciones: puede tener algunas que no están en otro sitio. Otro programa aún usa una parte, así que estará toda aquí tras el próximo inicio, y solo entonces se borrarán sus archivos de inicio de sesión',
     removeUsed: 'La usa {names}. Sin ella no podrá seguir su conversación y su próxima tarea se atascará | La usan {names}. Sin ella no podrán seguir sus conversaciones y su próxima tarea se atascará', between: ', ',
   },
@@ -123,7 +158,9 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'Hay que iniciar sesión otra vez en su cuenta', row: 'Falta iniciar sesión', how: 'Inicia sesión y vuelve para continuar' },
+    key: { what: 'Su clave no sirve', row: 'La clave no sirve', how: 'Cambia la clave y vuelve para continuar' },
     either: { what: 'Hay que iniciar sesión, o no tiene conexión a la red', row: 'Sesión o red', how: 'No distingue cuál de las dos. Continúa cuando haya conexión y, si no basta, inicia sesión' },
+    model: { what: 'No puede usar el modelo de «Servicio IA»', row: 'Modelo de «Servicio IA» no válido', how: 'Elige en «Servicio IA» uno que pueda usar y vuelve para continuar' },
     gone: { what: 'Su cuenta se eliminó', row: 'Cuenta eliminada', how: 'Puedes invocar a otro y encargarle esto' },
     quota: { what: 'Se agotó el límite de su cuenta', row: 'Límite de la cuenta agotado', how: 'Puedes esperar a que vuelva el límite y continuar, o invocar a otro y encargarle esto' },
     which: 'Usa «{account}»', back: 'vuelve {when}', signin: 'Iniciar sesión', carry: 'Continuar', another: 'Invocar a otro',

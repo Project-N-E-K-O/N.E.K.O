@@ -208,6 +208,7 @@ class HostTools:
         top_level: bool,
         disabled: tuple[str, ...],
         emit_report: Callable[[dict[str, Any]], None],
+        knows: Callable[[], int] | None = None,
         partners: bool = False,
     ) -> list[str]:
         """Build a session's tools and return their names, as the built-in runtime names them.
@@ -236,6 +237,7 @@ class HostTools:
             todos=None,  # type: ignore[arg-type]
             goals=None,  # type: ignore[arg-type]
             emit_report=emit_report,
+            knows=knows,
             top_level=top_level,
         )
         from nekopower.runtime.execution import managed_tool

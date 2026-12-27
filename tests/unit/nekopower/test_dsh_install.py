@@ -157,11 +157,11 @@ def test_what_dsh_holds_of_the_sessions_a_directory_had_before_is_removed_with_t
 async def test_a_host_that_sends_more_than_the_file_is_cut_off_and_its_file_refused(
     tmp_path: Path, release, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from nekopower.dsh import download
+    from nekopower import downloads
 
     data = release(_release())
     # The file arrives whole in one piece, and the host goes on sending.
-    monkeypatch.setattr(download, "CHUNK_BYTES", len(data))
+    monkeypatch.setattr(downloads, "CHUNK_BYTES", len(data))
     sent: list[int] = []
 
     class Endless(httpx.AsyncByteStream):

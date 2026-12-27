@@ -75,13 +75,14 @@ class UsageLimitStore:
         return Path(source() if callable(source) else source)
 
     def _read(self, path: Path | None = None) -> int | None:
+        """Read what the user set; raises ``OSError`` where that cannot be told this moment."""
         import json
 
         try:
             raw = json.loads((path or self._path()).read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
-        except (OSError, ValueError) as exc:
+        except ValueError as exc:
             logger.warning("the usage limit cannot be read (%s); the default is used", type(exc).__name__)
             return None
         return self._of_file(raw) if isinstance(raw, dict) else None
@@ -115,7 +116,12 @@ class UsageLimitStore:
             # Not beside a write: what it writes is what holds afterwards.
             async with self._lock:
                 if not self._known:
-                    self._kept = await asyncio.to_thread(self._read)
+                    try:
+                        self._kept = await asyncio.to_thread(self._read)
+                    except OSError as exc:
+                        # In use by another program, say: the default holds for now, and it is read again the next time.
+                        logger.warning("the usage limit cannot be read this moment (%s); the default is used", type(exc).__name__)
+                        return None
                     self._known = True
         return self._kept
 

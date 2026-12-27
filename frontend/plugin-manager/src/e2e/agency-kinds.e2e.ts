@@ -36,7 +36,34 @@ test('one of another program is summoned with an account, given somebody to call
 
   await page.getByTestId('composer-field').fill('先排客厅的')
   await page.keyboard.press('Enter')
-  await expect.poll(() => asked('POST', /commissions$/)).toEqual([{ text: '先排客厅的' }])
+  await expect.poll(() => asked('POST', /commissions$/)).toEqual([{ text: '先排客厅的', request: expect.any(String) }])
+})
+
+test('asked by the console to summon one of a kind, it begins with that kind, whatever was chosen there since', async ({ page }) => {
+  const go = (to: string) => page.evaluate((to) => (window as unknown as { nekoAgencyGo: (page: string) => void }).nekoAgencyGo(to), to)
+  const one = page.locator('.summon__one h2')
+  const name = page.locator('input[data-testid="summon-name"], [data-testid="summon-name"] input')
+  await page.goto(`${origin}/ui/agency/summon?kind=codex&step=what`)
+  await expect(one).toHaveText('Codex')
+  await page.getByTestId('summon-back').click()
+  await page.locator('.tile[data-kind="claude-code"]').click()
+  await page.getByTestId('summon-take').click()
+  await expect(one).toHaveText('Claude Code')
+  await name.fill('搬家')
+  // The address is what it was all along.
+  await expect(page).toHaveURL(/summon\?kind=codex&step=what$/)
+  await go('/summon?kind=codex&step=what')
+  await expect(one).toHaveText('Codex')
+  await expect(name).toHaveValue('')
+  // Asked for no kind, it goes where one is picked; asked again, what is filled in there stays.
+  await go('/summon')
+  await expect(page).toHaveURL(/\/agency\/summon$/)
+  await page.locator('.tile[data-kind="codex"]').click()
+  await page.getByTestId('summon-take').click()
+  await name.fill('搬家')
+  await go('/summon')
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 400)))
+  await expect(name).toHaveValue('搬家')
 })
 
 test('a second account is signed in to in its own window, and is there to pick once that is done', async ({ page }) => {
@@ -104,7 +131,7 @@ test('what one could not go on with for its account is given to another, with an
   await page.getByTestId('summon-make').click()
   await expect(page).toHaveURL(/\/agency\/s\/s-new-/)
   expect(asked('POST', /familiars$/)).toEqual([expect.objectContaining({ name: '接手的', account: 'acc_work', duty: '' })])
-  expect(asked('POST', /commissions$/)).toEqual([{ text: words }])
+  expect(asked('POST', /commissions$/)).toEqual([{ text: words, request: expect.any(String) }])
 })
 
 test('an agent of another maker is not called in by an Enter: the keys stand on the button that refuses', async ({ page }) => {
@@ -150,6 +177,36 @@ test('whom one may call in is asked of the familiar it was opened for, and of no
   await expect(page.locator('.mates')).toHaveCount(0)
 })
 
+test('the program of another maker is fetched at a press, given up, fetched after all, and removed again', async ({ page }) => {
+  const kinds = mock.state.kinds!
+  await page.goto(`${origin}/ui/agency/kinds/opencode`)
+  await page.getByTestId('bring-fetch').click()
+  await expect(page.getByTestId('bring-cancel')).toBeVisible()
+  kinds.installation.opencode.install.doing.done_bytes = 54 * 1024 * 1024
+  await expect(page.locator('[data-step="fetch"]')).toContainText('下了 54.0 MB，共 125 MB')
+  // It goes on over there: whoever comes back finds it as far as it is.
+  await page.reload()
+  await expect(page.locator('[data-step="fetch"]')).toContainText('下了 54.0 MB')
+  await page.getByTestId('bring-cancel').click()
+  await expect(page.getByTestId('bring-fetch')).toBeVisible()
+  expect(asked('POST', /opencode\/install\/cancel$/)).toHaveLength(1)
+
+  await page.getByTestId('bring-fetch').click()
+  await expect(page.getByTestId('bring-cancel')).toBeVisible()
+  kinds.failed('opencode', { code: 'runtime_install_disk', short: 300 * 1024 * 1024 })
+  await expect(page.locator('[data-step="fetch"]')).toContainText('还差 300 MB')
+  await page.getByTestId('bring-fetch').click()
+  await expect(page.getByTestId('bring-cancel')).toBeVisible()
+  kinds.arrived('opencode')
+  await expect(page.locator('[data-fact="by"]')).toContainText('我们装的')
+  await expect(page.locator('[data-step="fetch"]')).toHaveCount(0)
+
+  await page.getByTestId('kind-uninstall').click()
+  await page.getByTestId('kind-uninstall-confirm').click()
+  await expect(page.getByTestId('bring-fetch')).toBeVisible()
+  expect(asked('POST', /opencode\/uninstall$/)).toHaveLength(1)
+})
+
 test('a key that no longer holds is changed, and the kind can come again', async ({ page }) => {
   await page.goto(`${origin}/ui/agency/kinds/codebuddy`)
   await expect(page.getByTestId('bring-signin')).toBeVisible()
@@ -159,4 +216,33 @@ test('a key that no longer holds is changed, and the kind can come again', async
   await page.getByTestId('account-go').click()
   await expect(page.locator('.alist__row[data-account="acc_key"]')).toHaveAttribute('data-state', 'unknown')
   await expect(page.getByTestId('bring-signin')).toHaveCount(0)
+})
+
+test('in the list those asleep and at work move a little and nobody else; the large one moves in layers; with reduced motion none does', async ({ page }) => {
+  const rows = mock.state.sessions.filter((row) => !row.archived)
+  Object.assign(rows[0]!, { state: 'asleep', ask: null, unread: false, last_failed: false, subagents_running: 0 })
+  Object.assign(rows[1]!, { state: 'working', ask: null, unread: false, last_failed: false })
+  Object.assign(rows[2]!, { state: 'idle', ask: null, unread: false, last_failed: false, unlanded: false, subagents_running: 0 })
+  await page.goto(`${origin}/ui/agency`)
+  /** Whose head moves, by how it stands. */
+  const moving = () => page.locator('.rail [data-session] .nk-fam').evaluateAll((heads) => heads.map((head) => [head.className.match(/is-(\w+)/)?.[1], head.querySelector('img')!.getAnimations().length]))
+  await expect(page.locator('.rail .nk-fam.is-sleeping').first()).toBeVisible()
+  const heads = await moving()
+  for (const [pose, count] of heads) expect([pose, count]).toEqual([pose, pose === 'sleeping' || pose === 'working' ? 1 : 0])
+  expect(new Set(heads.map(([pose]) => pose))).toEqual(new Set([...heads.map(([pose]) => pose), 'sleeping', 'working', 'idle']))
+
+  await page.goto(`${origin}/ui/agency/summon`)
+  // The heads to choose from stand still.
+  expect(await page.locator('.tile .nk-fam img').evaluateAll((all) => all.reduce((sum, one) => sum + one.getAnimations().length, 0))).toBe(0)
+  await page.locator('.tile:has(.khead--away)').first().click()
+  const large = page.locator('.figure__rig .sprite[data-state="sleeping"]')
+  await expect(large).toBeVisible()
+  const running = () => large.evaluate((el) => el.getAnimations({ subtree: true }).filter((each) => each.playState === 'running').length)
+  // Its body, its bubble and three z.
+  expect(await running()).toBe(5)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect.poll(running).toBe(0)
+  await page.goto(`${origin}/ui/agency`)
+  await expect(page.locator('.rail .nk-fam.is-sleeping').first()).toBeVisible()
+  for (const [, count] of await moving()) expect(count).toBe(0)
 })

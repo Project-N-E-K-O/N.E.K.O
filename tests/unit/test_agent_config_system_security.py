@@ -227,8 +227,8 @@ async def test_console_proxy_set_switch_passes_real_agent_router_csrf_guard(monk
     forwarded_commands: list[dict] = []
 
     class _FakeToolClient:
-        async def post(self, url, *, json=None, timeout=None):
-            forwarded_commands.append({"url": url, "json": json, "timeout": timeout})
+        async def post(self, url, *, json=None, headers=None, timeout=None):
+            forwarded_commands.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
             return httpx.Response(200, json={"success": True, "request_id": json.get("request_id")})
 
     monkeypatch.setattr(agent_router, "get_session_manager", lambda: {})
@@ -270,6 +270,8 @@ async def test_console_proxy_set_switch_passes_real_agent_router_csrf_guard(monk
             assert r2.status_code == 200 and r2.json() == {"success": True}
 
     assert [cmd["json"]["command"] for cmd in forwarded_commands] == ["set_agent_enabled", "set_flag"]
+    # The agent process asks for the token as well.
+    assert all(set(cmd["headers"]) == {"X-CSRF-Token"} and cmd["headers"]["X-CSRF-Token"] for cmd in forwarded_commands)
     assert forwarded_commands[0]["json"]["enabled"] is False
     assert forwarded_commands[1]["json"]["key"] == "browser_use_enabled"
     assert forwarded_commands[1]["json"]["value"] is True

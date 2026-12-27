@@ -118,6 +118,7 @@ const lately = computed(() => live.value.filter((row) => row.doing && ['idle', '
 .home__colony :deep(.cc-tag--ask .cc-tag__note) { color: var(--nk-warn); }
 .home__colony :deep(.cc-tag__main) { background: var(--nk-surface-solid); box-shadow: 0 0 0 .75px var(--nk-card-edge); }
 .home__tag { position: absolute; right: 18px; bottom: 26px; scale: 1.55; }
+.home__tag.nk-ktag--mark { --nk-ktag-size: 28px; --nk-ktag-mark: 21px; scale: none; }
 .home__her { grid-column: 2; align-self: end; justify-self: end; --nk-guide-pet: 208px; --nk-guide-w: 300px; --nk-guide-font: var(--nk-fs-md); }
 .home__failed { grid-column: 1 / -1; margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .home__lately { display: flex; align-items: baseline; gap: 10px; min-height: 24px; margin: 8px 0 0; overflow: hidden; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }

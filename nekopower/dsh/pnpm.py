@@ -36,9 +36,10 @@ import stat
 import tarfile
 import tempfile
 from collections.abc import Mapping
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
+from nekopower.downloads import unpack_npm
 from nekopower.dsh.download import Progress, client_options, fetch_checked, remove_path
 from nekopower.dsh.profile import DshPluginError, DshUnavailable
 from utils.asyncio_executor import to_thread_through_cancellation
@@ -200,7 +201,7 @@ async def fetch(
                 on_progress=progress,
             )
             before += int(item["size"])
-            await to_thread_through_cancellation(_unpack, archive, staging / directory)
+            await to_thread_through_cancellation(unpack_npm, archive, staging / directory)
         await to_thread_through_cancellation(_put_in_place, staging, program_dir(root))
         # The larger file came from it: it is the one that delivers here.
         await asyncio.to_thread(remember_registry, root, first)
@@ -220,28 +221,6 @@ def _begin(root: Path) -> Path:
     for left in directory.parent.glob(f"{directory.name}{_PARTIAL}*"):
         remove_path(left)
     return Path(tempfile.mkdtemp(prefix=f"{directory.name}{_PARTIAL}", dir=directory.parent))
-
-
-def _unpack(archive: Path, target: Path) -> None:
-    """Blocking: unpack the files of an npm package, without the directory everything in it lies in."""
-    target.mkdir()
-    root = os.path.realpath(target)
-    with tarfile.open(archive, "r:gz") as bundle:
-        for member in bundle:
-            inner = PurePosixPath(member.name).parts[1:]
-            if not member.isfile() or not inner:
-                continue
-            # Not ``extract`` with its ``filter``, which Python has since 3.11.4 only.
-            path = os.path.realpath(os.path.join(root, *inner))
-            if os.path.commonpath([root, path]) != root:
-                raise tarfile.TarError(f"{member.name!r} leads outside the package")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            source = bundle.extractfile(member)
-            assert source is not None  # it is a file
-            with source, open(path, "wb") as sink:
-                shutil.copyfileobj(source, sink)
-            if member.mode & stat.S_IXUSR and os.name != "nt":
-                os.chmod(path, 0o755)
 
 
 def _put_in_place(staging: Path, directory: Path) -> None:

@@ -22,6 +22,12 @@ const messages: KindsMessages = {
     windowHours: '{count} h', windowDays: '{count} d', noQuota: 'This kind does not say what is left', unknown: 'Not checked', signedIn: 'Signed in', unread: 'The accounts could not be read',
     inHours: 'in {count} h', inDays: 'in {count} d',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '{share} left', week: '{name} has only {left} left this week', plain: '{name} has only {left} left', out: '{name} is used up', back: '{said}, full again {when}',
+    extra: '{name} has used up its plan and is on extra usage now',
+    unknown: 'What is left is not known right now', full: 'back {when}', stops: 'Once it is used up, work stops where it is. The account is never changed for you',
+  },
   her: {
     house: 'Not sure? Take the in-house one. It can do a bit of everything',
     account: '{who} is using {busy}. Take {free} this time', accountPlain: 'One account is busy. Take a free one this time', first: 'the first one',
@@ -57,9 +63,37 @@ const messages: KindsMessages = {
     copy: 'Copy the command', copied: 'Copied',
     check: 'See if it is here', checkHow: 'Once it is, you can go on', look: 'Look again',
   },
+  fetch: {
+    size: 'Downloads {download} and takes {installed} once installed. Used here only; what you installed yourself stays as it is',
+    starting: 'Reaching the download', progress: '{done} of {total}', unpacking: 'Downloaded. Putting it in place', cancel: 'Cancel', again: 'Try again',
+    unsupported: 'It is not made for this computer. See its maker’s instructions',
+    failed: {
+      network: 'Neither of the two download sites could be reached. Try again once you are online',
+      mismatch: 'What arrived was not the official file, so it was deleted. Try again',
+      disk: 'The disk is short of {short}. Free some space and try again',
+      busy: 'Another program holds one of the files, most likely your antivirus. Try again in a while',
+      other: 'It could not be installed. Try again',
+      desktop: 'The one in your desktop app can no longer be used. Its own copy downloads {download} and takes {installed} once installed',
+    },
+    signin: 'Sign in in its own program. If you did on this computer before, there is no need to', own: 'Or update your own copy as its maker says', here: 'You can install it from here',
+    by: 'Installed by', ours: 'Us', yours: 'You',
+    update: 'Update to {version}', remove: 'Uninstall', removeTitle: 'Uninstall {name}?',
+    removeAbout: 'The program is deleted from this computer, and can be installed again any time. Its accounts and conversations stay',
+    inUse: 'A familiar is using it, so it cannot be uninstalled now', removeBusy: 'Its program is still open, so nothing was removed. Close its window and try again',
+    signinOr: 'Sign in in its own program, or use the model from AI Service without signing in',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: 'Your desktop app already has it ({version})', desktop: 'Only {download} to download. The app is left alone',
+    desktopOld: 'The one in your desktop app is {version}, too old to be used here',
+    desktopGone: 'The one in your desktop app can no longer be used, so it needs its own copy',
+    desktopSignin: 'Your desktop sign-in does not work here. Sign in once more, just for this',
+    byDesktop: 'Your desktop app', updateAdapter: 'Update ({download})', whole: 'Install its own copy ({download})',
+    removeAdapter: 'Remove our adapter', removeAdapterTitle: 'Remove the adapter for {name}?',
+    removeAdapterAbout: 'Only the small part we installed is deleted; your desktop app is left alone. Accounts and conversations stay, and it can be installed again any time',
+  },
   page: {
     parts: { accounts: 'Accounts', can: 'What it is like', installed: 'Where it is' },
     add: 'Add account', ownOnly: 'It has one sign-in for the whole computer',
+    hostModel: 'Model from AI Service', hostAbout: 'No sign-in: it uses the model and key set up in AI Service', hostReady: 'Ready',
     ownAccount: 'This computer’s own sign-in', noName: 'Account without a name', byKey: 'With a key', same: 'Same account as “{name}”', seen: 'Got it',
     ownSignin: 'Sign in in your own terminal',
     resets: 'back {when}', left: 'Left',
@@ -78,16 +112,16 @@ const messages: KindsMessages = {
   partners: {
     title: 'Who can help', about: 'While it works, {name} may call in the kinds ticked here',
     outside: 'They are outside our sandbox and use what your account with their maker allows',
-    from: 'A tick counts from the next task on', note: 'Looks after', noteHint: 'Say, code review', entry: 'Who can help',
+    from: 'A tick counts from the next task on', note: 'Looks after', noteHint: 'Say, code review', noteElsewhere: 'That note was changed in another window, so the other one stays', entry: 'Who can help',
     ours: 'Ours', outsideTitle: 'Other programs',
   },
   runtime: {
     first: 'New work goes first to', swap: 'Change', now: 'Work in hand stays where it is', meanwhile: 'It cannot come yet. New work goes to the house one',
-    outside: 'You install them and sign in yourself', reads: 'They read files without asking, and ask before they change anything',
+    outside: 'They use your own sign-in', reads: 'They read files without asking, and ask before they change anything',
     comes: 'Comes with NekoPower', version: 'Version {version}', using: '{count} familiar uses it | {count} familiars use it', fetched: 'Downloaded when it is needed', how: 'Install it as its maker says, and it shows up here', away: '{count} more kind not here yet | {count} more kinds not here yet',
     limits: {
       none: 'No limit', hoursNone: 'No time limit', messagesNone: 'no message limit',
-      title: 'When to stop and ask you', hours: '{count} hour | {count} hours', messages: '{count} message | {count} messages', from: 'For other programs only, from the next task on',
+      title: 'When to stop and ask you', hours: '{count} hour | {count} hours', messages: '{count} message | {count} messages', from: 'For other programs only. What is under way keeps the old limits; new tasks, and stopped ones taken up again, go by the new ones. What you already allowed on top still holds',
       hoursName: 'Longest a task may run on', hoursHint: 'Then it stops and asks whether to go on', hoursUnit: 'hours',
       messagesName: 'Most messages in a task', messagesHint: 'They do not say what they use, so this is counted for you', messagesUnit: 'messages',
     },
@@ -103,6 +137,7 @@ const messages: KindsMessages = {
     keep: 'Add', save: 'Save', cancel: 'Cancel', later: 'Later', signedIn: 'Signed in',
     notYet: 'No sign-in seen yet. Press again when you are done', unanswered: 'We could not tell whether you are signed in. Just give it a try',
     remove: 'Remove “{name}”', removeAbout: 'Its sign-in and the conversations kept under it are deleted from this computer. You stay signed in with its maker', waiting: 'Waiting for a program that is reading its conversations to close. This can take around three minutes',
+    undeleted: 'Removed, but its folder is still there', undeletedAbout: 'Its sign-in files may still be in the last folder below. The rest is deleted at the next start, or you can delete that folder yourself',
     removed: 'Removed. The backup is still there', kept: 'The backup from before its sessions were shared was not deleted: it may hold conversations that are nowhere else. It is here now, and yours to delete', keptLater: 'The backup from before its sessions were shared was not deleted: it may hold conversations that are nowhere else. Another program still has some of it open, so all of it will be here after the next start, and its sign-in files are deleted only then',
     removeUsed: '{names} uses it. Without it, that conversation cannot go on and the next task will get stuck | {names} use it. Without it, those conversations cannot go on and their next task will get stuck', between: ', ',
   },
@@ -123,7 +158,9 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'Its account has to be signed in to again', row: 'Account needs sign-in', how: 'Sign in, then come back and carry on' },
+    key: { what: 'Its key does not work', row: 'Key does not work', how: 'Change the key, then come back and carry on' },
     either: { what: 'It needs you to sign in, or it cannot reach the network', row: 'Sign-in or network', how: 'It cannot tell which. Carry on once you are online, and sign in if that does not help' },
+    model: { what: 'It can’t use the model in AI Service', row: 'Can’t use AI Service model', how: 'Choose one it can use in AI Service, then come back and carry on' },
     gone: { what: 'Its account was removed', row: 'Account was removed', how: 'You can summon another one and hand this over' },
     quota: { what: 'Its account has no quota left', row: 'No quota left', how: 'You can wait until the quota is back and carry on, or summon another one and hand this over' },
     which: 'It uses “{account}”', back: 'back {when}', signin: 'Sign in', carry: 'Carry on', another: 'Summon another',

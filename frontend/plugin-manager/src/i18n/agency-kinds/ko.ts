@@ -22,6 +22,12 @@ const messages: KindsMessages = {
     windowHours: '{count}시간', windowDays: '{count}일', noQuota: '이 종류는 남은 양을 알려 주지 않아요', unknown: '확인 안 함', signedIn: '로그인됨', unread: '계정을 읽지 못했어요',
     inHours: '{count}시간 뒤', inDays: '{count}일 뒤',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '{share} 남음', week: '{name}: 이번 주에 {left}만 남았어요', plain: '{name}: 한도가 {left}만 남았어요', out: '{name}: 한도를 다 썼어요', back: '{said}. {when} 다시 채워져요',
+    extra: '{name}: 요금제 한도를 다 써서 지금은 추가 사용량을 쓰고 있어요',
+    unknown: '지금은 얼마나 남았는지 알 수 없어요', full: '{when} 채워짐', stops: '다 쓰면 하던 일이 그 자리에서 멈춰요. 계정이 저절로 바뀌지는 않아요',
+  },
   her: {
     house: '잘 모르겠으면 우리 집 아이로 해요. 뭐든 조금씩 할 줄 알아요',
     account: '{busy} 계정은 {who} 쪽에서 쓰고 있어요. 이번엔 {free} 계정으로 해요', accountPlain: '바쁜 계정이 있어요. 이번엔 비어 있는 걸로 해요', first: '원래',
@@ -57,9 +63,37 @@ const messages: KindsMessages = {
     copy: '로그인 명령 복사', copied: '복사했어요',
     check: '왔는지 보기', checkHow: '와 있으면 바로 이어서 할 수 있어요', look: '다시 보기',
   },
+  fetch: {
+    size: '{download} 내려받고, 설치하면 {installed} 써요. 여기서만 쓰고, 직접 설치한 건 건드리지 않아요',
+    starting: '내려받을 곳에 연결하고 있어요', progress: '{total} 중 {done}', unpacking: '다 내려받아서 설치하고 있어요', cancel: '취소', again: '다시 해 보기',
+    unsupported: '이 컴퓨터에는 설치할 수 없어요. 공식 안내를 확인해 보세요',
+    failed: {
+      network: '내려받을 곳 두 군데 모두 연결되지 않아요. 인터넷이 되면 다시 해 보세요',
+      mismatch: '받은 파일이 공식 파일과 달라서 지웠어요. 다시 해 보세요',
+      disk: '디스크 공간이 {short} 모자라요. 공간을 비우고 다시 해 보세요',
+      busy: '다른 프로그램이 파일을 쓰고 있어요. 백신일 가능성이 커요. 잠시 뒤에 다시 해 보세요',
+      other: '설치하지 못했어요. 다시 해 보세요',
+      desktop: '데스크톱 앱에 있던 걸 쓸 수 없게 됐어요. 따로 설치하면 {download} 내려받고 {installed} 써요',
+    },
+    signin: '그 프로그램에서 로그인해요. 이 컴퓨터에서 로그인한 적이 있으면 안 해도 돼요', own: '또는 공식 안내대로 직접 설치한 쪽을 업데이트해요', here: '들어가면 바로 설치할 수 있어요',
+    by: '설치한 쪽', ours: '여기서', yours: '직접',
+    update: '{version}(으)로 업데이트', remove: '제거', removeTitle: '{name} 제거할까요?',
+    removeAbout: '프로그램을 이 컴퓨터에서 지워요. 필요하면 다시 설치할 수 있어요. 계정과 대화는 남아요',
+    inUse: '사역마가 쓰고 있어서 지금은 제거할 수 없어요', removeBusy: '프로그램이 아직 열려 있어서 제거하지 않았어요. 창을 닫고 다시 해 보세요',
+    signinOr: '전용 프로그램에서 로그인하거나, 로그인 없이 ‘AI 서비스’의 모델을 쓸 수 있어요',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: '데스크톱 앱에 이미 있어요({version})', desktop: '{download}만 더 받으면 돼요. 앱은 건드리지 않아요',
+    desktopOld: '데스크톱 앱에 있는 버전({version})은 너무 오래돼서 쓸 수 없어요',
+    desktopGone: '데스크톱 앱에 있던 걸 쓸 수 없게 됐어요. 따로 설치해야 해요',
+    desktopSignin: '데스크톱 앱의 로그인은 여기서 쓸 수 없어요. 한 번만 따로 로그인해 주세요',
+    byDesktop: '데스크톱 앱', updateAdapter: '업데이트({download})', whole: '따로 설치({download})',
+    removeAdapter: '어댑터 제거', removeAdapterTitle: '{name} 어댑터를 제거할까요?',
+    removeAdapterAbout: '여기서 설치한 작은 부분만 지우고, 데스크톱 앱은 건드리지 않아요. 계정과 대화는 남고, 필요하면 다시 설치할 수 있어요',
+  },
   page: {
     parts: { accounts: '계정', can: '이 아이의 성격', installed: '설치된 곳' },
     add: '계정 추가', ownOnly: '로그인은 컴퓨터 전체에 하나뿐이에요',
+    hostModel: 'AI 서비스의 모델', hostAbout: '로그인 없이 ‘AI 서비스’에 설정한 모델과 키를 써요', hostReady: '쓸 수 있어요',
     ownAccount: '이 컴퓨터의 원래 로그인', noName: '이름 없는 계정', byKey: '키 사용', same: '“{name}” 계정과 같아요', seen: '알겠어요',
     ownSignin: '내 터미널에서 로그인해 주세요',
     resets: '{when} 채워짐', left: '남음',
@@ -78,16 +112,16 @@ const messages: KindsMessages = {
   partners: {
     title: '도움을 청할 상대', about: '{name}: 일하는 중에 선택한 종류를 직접 부를 수 있어요',
     outside: '우리 샌드박스 밖에서 일하고, 그 회사 계정의 한도를 써요',
-    from: '선택하면 다음 일부터 적용돼요', note: '맡은 일', noteHint: '예: 코드 검토', entry: '도움을 청할 상대',
+    from: '선택하면 다음 일부터 적용돼요', note: '맡은 일', noteHint: '예: 코드 검토', noteElsewhere: '이 메모는 다른 창에서 바뀌어서 그쪽 걸 남겼어요', entry: '도움을 청할 상대',
     ours: '함께 온 종류', outsideTitle: '외부 프로그램',
   },
   runtime: {
     first: '새 일을 먼저 맡길 곳', swap: '바꾸기', now: '하고 있는 일은 그대로예요', meanwhile: '아직 못 와요. 새 일은 우리 집 아이가 할게요',
-    outside: '직접 설치하고 직접 로그인한 것을 써요', reads: '파일은 묻지 않고 읽고, 바꾸기 전에만 물어봐요',
+    outside: '직접 로그인한 것을 써요', reads: '파일은 묻지 않고 읽고, 바꾸기 전에만 물어봐요',
     comes: '냥파워에 들어 있어요', version: '버전 {version}', using: '사역마 {count}마리가 쓰는 중', fetched: '필요할 때 내려받아요', how: '공식 안내대로 설치하면 여기에 나타나요', away: '아직 안 온 {count}종',
     limits: {
       none: '제한 없음', hoursNone: '시간 제한 없음', messagesNone: '개수 제한 없음',
-      title: '멈추고 물어볼 때', hours: '{count}시간', messages: '{count}개', from: '외부 프로그램에만, 다음 일부터 적용돼요',
+      title: '멈추고 물어볼 때', hours: '{count}시간', messages: '{count}개', from: '외부 프로그램에만 적용돼요. 지금 하는 일은 그대로이고, 새로 시작하는 일과 멈췄다가 이어서 하는 일부터 새 값으로 세요. 이미 더 허락한 만큼은 그대로 유효해요',
       hoursName: '한 가지 일을 이어서 하는 최대 시간', hoursHint: '시간이 되면 멈추고 계속할지 물어봐요', hoursUnit: '시간',
       messagesName: '한 가지 일에 주고받는 최대 메시지', messagesHint: '얼마나 썼는지 알려 주지 않아서 대신 세어요', messagesUnit: '개',
     },
@@ -103,6 +137,7 @@ const messages: KindsMessages = {
     keep: '추가', save: '저장', cancel: '취소', later: '나중에', signedIn: '로그인했어요',
     notYet: '아직 로그인이 안 보여요. 끝나면 다시 눌러 주세요', unanswered: '로그인됐는지 확인하지 못했어요. 그냥 한번 써 보세요',
     remove: '“{name}” 삭제', removeAbout: '이 컴퓨터에서 그 로그인과 그 계정의 대화가 함께 지워져요. 제공사에서 로그아웃하지는 않아요', waiting: '대화를 읽고 있는 프로그램이 끝나기를 기다리고 있어요. 길면 3분쯤 걸려요',
+    undeleted: '계정은 지웠지만 폴더가 남아 있어요', undeletedAbout: '마지막 폴더에 로그인 파일이 남아 있을 수 있어요. 다음에 시작할 때 마저 지워요. 급하면 그 폴더를 직접 지워도 돼요',
     removed: '지웠어요. 백업은 남아 있어요', kept: '대화를 같이 쓰기 전의 백업은 지우지 않았어요. 다른 곳에 없는 대화가 들어 있을 수 있어요. 지금은 여기에 있고, 필요 없으면 직접 지우면 돼요', keptLater: '대화를 같이 쓰기 전의 백업은 지우지 않았어요. 다른 곳에 없는 대화가 들어 있을 수 있어요. 일부를 다른 프로그램이 쓰고 있어서, 다음에 시작할 때 모두 여기로 옮겨지고, 로그인 파일도 그때 지워져요',
     removeUsed: '{names} 사용 중이에요. 지우면 원래 대화를 이어 갈 수 없고 다음 일이 막혀요', between: ', ',
   },
@@ -123,7 +158,9 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: '계정에 다시 로그인해야 해요', row: '계정 로그인 필요', how: '로그인한 뒤 돌아와서 이어 가면 돼요' },
+    key: { what: '키를 쓸 수 없어요', row: '키를 쓸 수 없음', how: '키를 바꾼 뒤 돌아와서 이어 가면 돼요' },
     either: { what: '로그인이 필요하거나 네트워크에 연결되지 않아요', row: '로그인 또는 네트워크 문제', how: '어느 쪽인지 구분하지 못해요. 연결되면 이어서 하고, 그래도 안 되면 로그인해 주세요' },
+    model: { what: '‘AI 서비스’의 모델을 쓸 수 없어요', row: '‘AI 서비스’ 모델을 쓸 수 없음', how: '‘AI 서비스’에서 쓸 수 있는 모델로 바꾸고 돌아와서 이어서 하세요' },
     gone: { what: '쓰던 계정이 삭제됐어요', row: '계정이 삭제됨', how: '다른 아이를 불러 이 일을 맡길 수 있어요' },
     quota: { what: '계정 사용 한도를 다 썼어요', row: '사용 한도를 다 씀', how: '한도가 돌아올 때까지 기다렸다 이어 가거나, 다른 아이를 불러 이 일을 맡길 수 있어요' },
     which: '“{account}” 사용 중', back: '{when} 돌아와요', signin: '로그인하기', carry: '이어서 하기', another: '다른 아이 부르기',

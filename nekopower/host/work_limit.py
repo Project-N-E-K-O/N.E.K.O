@@ -74,6 +74,9 @@ class WorkLimitStore(UsageLimitStore):
     async def _put(self, value: Any) -> None:
         """Change the limits that are named, None back to the default; the other stays as it is."""
         await self.get()
+        if not self._known:
+            # Written now, it would take the other one away.
+            raise OSError("the limits set before cannot be read this moment")
         async with self._lock:
             now = {name: given for name, given in {**(self._kept or {}), **value}.items() if given is not None}
             await self._keep(now, self._path())

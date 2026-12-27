@@ -57,7 +57,8 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+import sqlite3
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -108,6 +109,7 @@ from nekopower.host.ledger import (
 from nekopower.host.model_capabilities import ModelCapabilityStore
 from nekopower.host.orchestrator import WORKING_PRESET
 from nekopower.host.outbox import OutboxSender, SendReport
+from nekopower.host.page_requests import PageRequests
 from nekopower.host.paths import DEFAULT_PROJECT, HostPaths
 from nekopower import runtime_drivers
 from nekopower.host.delivery import ManagedDelivery
@@ -126,6 +128,7 @@ from nekopower.host.tree_work import PRRepairGuard
 from nekopower.host.usage_limit import UsageLimitStore
 from nekopower.host.work_limit import WorkLimitStore, view as work_limit_view
 from nekopower.host.wakes import SessionWakes
+from nekopower.runtime.reported import after, kept_of
 
 logger = logging.getLogger(__name__)
 _PR_WORKTREE_SHUTDOWN_WAIT_SECONDS = 5.0
@@ -233,6 +236,7 @@ class NekoPowerHost:
             driver.name: driver
             for driver in runtime_drivers.shipped_drivers(
                 dsh, dsh_runtime_factory, dsh_root=self.paths.dsh, accounts_root=self.paths.familiar_accounts,
+                programs_root=self.paths.agents,
             )
         }
         self.runtime_settings = RuntimeSettingsStore(self.paths.runtimes_json)
@@ -337,13 +341,16 @@ class NekoPowerHost:
         self.outside = OutsideSessions(
             self.ledger, self._runtime_drivers, state_dir=self.paths.familiar_accounts, projects=self._project_folders,
             followed=lambda: self._journal_hub.followed if self._journal_hub is not None else frozenset(),
-            working=self._at_work_in,
+            working=self._at_work_in, removed=lambda outside_id: self.journal_search.forget_theirs(outside_id),
         )
         self.task_agents.outside_ready = self.outside.ready
+        # What pages asked for, by the numbers they gave that: for one that never heard back.
+        self.requests = PageRequests(self._request_on_record)
         self.accounts = FamiliarAccounts(
             self.ledger, self._runtime_drivers, rows=self._rows_by_id, instance=self.task_agents.runtime_instance,
-            let_go_of_outside=self.outside.let_go,
+            let_go_of_outside=self.outside.let_go, host_model=self.task_agents.role_models.agent,
         )
+        self.task_agents.default_account_of = self.accounts.default
         self.space.set_workdir_guard(
             self.task_agents.is_workdir_clearing,
             self.task_agents.wait_workdir_clear,
@@ -441,6 +448,7 @@ class NekoPowerHost:
         # The journals of the sessions, and what is pushed of them to a page while one is open
         # (``nekopower.host.journal``): made when first asked for.
         self._journal: Any = None
+        self._journal_search: Any = None
         self._journal_hub: Any = None
         self._journal_hub_lock = asyncio.Lock()
         # The whole of its long texts goes with a commission that becomes another session's: they are
@@ -546,6 +554,8 @@ class NekoPowerHost:
 
         if commission.delivery == "silent":
             return None
+        # What it had reported done by then, and nobody was told (``commissions.reported``).
+        before = after(kept_of(commission.reported), "")["text"]
         llm_text = _texts(HOST_RESTART_FAILED_TEXT, commission.lang or "en")
         shown = TASK_AGENT_FAILED_FALLBACK_EN["hostRestart"]
         ui_notice = {
@@ -554,10 +564,12 @@ class NekoPowerHost:
                     "key": "agent.hudNotice.taskFailed.hostRestart",
                     "fallback": shown,
                 }
-            ]
+            ],
+            **({"prefix_text": before, "joiner": "\n\n"} if before else {}),
         }
         return self.reporter.task_result_report(
             commission,
+            before=before,
             channel=CHANNEL_PLUGIN if commission.route == "plugin" else CHANNEL_TASK_AGENT,
             success=False,
             summary=llm_text,
@@ -825,19 +837,29 @@ class NekoPowerHost:
     # -- what the commission board uses -----------------------------------
 
     async def abort(
-        self, commission_id: str, *, reason: str = "stopped", all_told: bool = False, run: int | None = None
+        self, commission_id: str, *, reason: str = "stopped", all_told: bool = False, run: int | None = None,
+        unless_told_since: tuple[int, Collection[str]] | None = None,
     ) -> Commission | None:
         self._first_use()
-        return await self.brain.abort(commission_id, reason=reason, all_told=all_told, run=run)
+        return await self.brain.abort(commission_id, reason=reason, all_told=all_told, run=run, unless_told_since=unless_told_since)
 
     async def tell(self, commission_id: str, text: str, **seen: Any) -> bool:
         """Pass a sentence of the user's on; ``seen_question`` as ``SteeringMixin.tell`` takes it."""
         self._first_use()
         return await self.brain.tell(commission_id, text, **seen)
 
-    async def run_of(self, commission_id: str) -> int | None:
+    async def take_back(self, commission_id: str, seq: int) -> bool:
+        """Take back a sentence the user said to a commission that its task agent has not heard (``SteeringMixin.take_back``)."""
+        self._first_use()
+        return await self.task_agents.take_back(commission_id, seq)
+
+    async def was_taken_back(self, commission_id: str) -> None:
+        """Put on record that the user took back a commission, which is stopped: of one that never began, its journal shows nothing."""
+        await self.ledger.append_event(commission_id, "taken_back", {"all": True})
+
+    async def run_of(self, commission_id: str, *, first: bool = False) -> int | None:
         """Return which run of a commission is the one under way, or the last (``Ledger.run_of``); None for none on record."""
-        return await self.ledger.run_of(commission_id)
+        return await self.ledger.run_of(commission_id, first=first)
 
     async def give_to_builtin(self, commission_id: str) -> bool:
         """Have the built-in runtime take a commission that is stuck on the one it was asked to run in."""
@@ -850,12 +872,25 @@ class NekoPowerHost:
         text: str,
         *,
         spare_background_jobs: bool = True,
+        **by: Any,
     ) -> bool:
         """Soft-interrupt a working task agent and redirect it in the same hot session."""
         self._first_use()
         return await self.task_agents.redirect(
-            commission_id, text, spare_background_jobs=spare_background_jobs
+            commission_id, text, spare_background_jobs=spare_background_jobs, **by
         )
+
+    async def _request_on_record(self, number: str, *, commission_id: str | None = None) -> dict[str, Any] | None:
+        """What came of a page's request that is on record: of which commission it is, the run that began with it, and whether it was taken."""
+        found = await self.ledger.request_on_record(number, commission_id=commission_id)
+        if found is None:
+            return None
+        # Neither what nobody was told after all, nor work that was over before any task agent was given it (for want of
+        # room, or the host shutting down): it may be asked for again. (What was said to such work is still told, once it
+        # is taken up again.)
+        never_begun = commission_id is None and found["status"] in ENDED_STATUSES and found["started_at"] is None
+        taken = not found["void"] and not never_begun
+        return {"commission_id": found["commission_id"], "run": found["run"], "taken": taken}
 
     async def import_space_guides(
         self,
@@ -1065,6 +1100,15 @@ class NekoPowerHost:
             self._journal = Journal(self.ledger, self.task_agents.journal_texts, self.task_agents.session_dir_of)
         return self._journal
 
+    @property
+    def journal_search(self) -> Any:
+        """Looks for words in what was said in the sessions (``journal.search.JournalSearch``)."""
+        if self._journal_search is None:
+            from nekopower.host.journal.search import JournalSearch
+
+            self._journal_search = JournalSearch(self.ledger, self.paths.journal_search)
+        return self._journal_search
+
     async def journal_hub(self) -> Any:
         """What pushes the changes of the journals to the pages that are open (``journal.stream.Hub``), started.
 
@@ -1079,7 +1123,10 @@ class NekoPowerHost:
                 from nekopower.host.journal.stream import Hub
 
                 self._first_use()
-                hub = Hub(self.ledger, self.journal, lambda ids: listing.rows(self, ids), self._question_of)
+                hub = Hub(
+                    self.ledger, self.journal, lambda ids: listing.rows(self, ids), self._question_of, self.reporter.nobody_sees
+                )
+                self.reporter.seen = hub.seen
                 await hub.start()
                 self._journal_hub = hub
                 self.task_agents.journal_hub = hub
@@ -1111,6 +1158,10 @@ class NekoPowerHost:
         tasks = self.task_agents
         tasks.journal_texts.move(commission_id, lambda: (tasks.session_dir_of(was), tasks.session_dir_of(now)))
 
+    async def _close_journal_search(self) -> None:
+        if self._journal_search is not None:
+            await self._journal_search.close()
+
     async def _close_journal_texts(self) -> None:
         # After the task agents: what their last events keep whole is handed over before this.
         self.task_agents.journal_texts.close()
@@ -1127,6 +1178,66 @@ class NekoPowerHost:
 
         self._first_use()
         return await listing.listing(self, archived=archived, before=before)
+
+    async def search_journals(
+        self, words: str, *, outside: bool = True, session_id: str | None = None, offset: int = 0
+    ) -> dict[str, Any]:
+        """Return the sessions in which ``words`` were said, each with where, and with who works in it.
+
+        See ``JournalSearch.find``. ``who`` is what a page draws it by
+        (``journal.listing.who``); ``theirs`` the row of a session the user
+        has in another program and said nothing in here yet. Without
+        ``outside`` nothing is told of what the user has in other programs.
+        Reads only; no model is asked.
+        """
+        from nekopower.host.journal import listing
+
+        self._first_use()
+        # A task agent another one started, and a copy, are shown for as long as they are on it.
+        board = await self.board(outside=outside)
+        answer = await self.journal_search.find(
+            words, outside=outside, on_board=listing.on_board(board), session=session_id, offset=offset
+        )
+        ids = [each["session"] for each in answer["found"]]
+        who = await listing.who(self, ids, board)
+        theirs = await self.outside.records.those([each for each in ids if each not in who]) if outside else {}
+        found = [
+            {**each, "who": who.get(each["session"]), "theirs": held.to_json() if (held := theirs.get(each["session"])) else None}
+            for each in answer["found"]
+            if each["session"] in who or each["session"] in theirs
+        ]
+        return {**answer, "found": found}
+
+    async def pin_session(self, session_id: str, pinned: bool) -> dict[str, Any] | None:
+        """Put on record that the user wants a task agent at the top of the list, or no more, by the session it works in now.
+
+        None for any other: one that is no lasting task agent's (one another
+        started, or a copy, is in the list only for as long as it is on the
+        board), and one its task agent works in no longer. A page that asks
+        for that one has not heard yet that it was recalled into another, or
+        merged into somebody else, and means neither. Nor is one put at the
+        top that was put away meanwhile: it would be there only once it is
+        recalled, whoever does that.
+
+        One that is there already stays where it stands among the pinned.
+        Returns the row of it (``session``) as the list and the stream have
+        it, read after this was written: a page takes it as any other row,
+        by how new it is. None there for one that is shown nowhere by then.
+        """
+        now = self.ledger._clock()
+
+        def work(conn: sqlite3.Connection) -> bool:
+            agent = conn.execute("SELECT id, pinned_at, dismissed_at FROM agents WHERE session_id = ?", (session_id,)).fetchone()
+            if agent is None or (pinned and agent["dismissed_at"] is not None):
+                return False
+            if (agent["pinned_at"] is not None) != pinned:
+                conn.execute("UPDATE agents SET pinned_at = ? WHERE id = ?", (now if pinned else None, agent["id"]))
+                self.ledger._session_changed(conn, session_id, "pinned_at")
+            return True
+
+        if not await self.ledger.run(work):
+            return None
+        return {"session": (await self._rows_by_id([session_id])).get(session_id)}
 
     async def mark_read(self, session_id: str, cursor: int) -> bool:
         """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record."""
@@ -1146,7 +1257,7 @@ class NekoPowerHost:
         ).fetchone() is not None)
 
     async def commission_in_session(
-        self, session_id: str, text: str, *, character: Callable[[], Awaitable[str | None]] | None = None,
+        self, session_id: str, text: str, *, character: Callable[[], Awaitable[str | None]] | None = None, request: str = "",
     ) -> str:
         """File what the user said in the agency as a commission of one session, and start it. Returns its id.
 
@@ -1165,7 +1276,8 @@ class NekoPowerHost:
 
         One the user began in another program becomes a session of the host's
         own with this (``OutsideSessions.before_work``, with the codes it
-        refuses it with), ``character``'s.
+        refuses it with), ``character``'s. ``request``: the number of the
+        page's request, on record with the commission.
         """
         self._first_use()
         if not self._agency_takes_work():
@@ -1194,7 +1306,7 @@ class NekoPowerHost:
 
         try:
             commission_id = await self.task_agents.commission_in_session(
-                session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work
+                session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work, request=request,
             )
         except ValueError as refused:
             if str(refused) == "not_taking_work" and not self._agency_takes_work():
@@ -1826,6 +1938,44 @@ class NekoPowerHost:
             return [dict(item) for item in archive.artifacts if isinstance(item, dict)]
         return await self.ledger.get_commission_outbox_artifacts(commission_id)
 
+    async def _handed_over_before(self, commission_id: str) -> dict[str, list[dict[str, Any]]]:
+        """Return what a commission handed over with all of its ends, by id, as it was put on record then: the latest first, each place once."""
+
+        def work(conn: Any) -> list[str]:
+            return [
+                made
+                for (made,) in conn.execute(
+                    "SELECT json_extract(payload, '$._made') FROM events WHERE commission_id = ? AND type = 'status' "
+                    "AND json_valid(payload) AND json_extract(payload, '$._made') IS NOT NULL ORDER BY seq DESC",
+                    (commission_id,),
+                )
+            ]
+
+        def by_id(ends: list[str]) -> dict[str, list[dict[str, Any]]]:
+            found: dict[str, dict[tuple[Any, Any], dict[str, Any]]] = {}
+            for made in ends:
+                for at, item in enumerate(json.loads(made)):
+                    if isinstance(item, dict):
+                        found.setdefault(self._artifact_id_for(at, item), {}).setdefault((item.get("path"), item.get("sha256")), item)
+            return {artifact_id: list(places.values()) for artifact_id, places in found.items()}
+
+        # Neither the ledger nor the loop waits while a long history is taken apart.
+        return await asyncio.to_thread(by_id, await self.ledger.run(work))
+
+    async def _artifact_stands(self, entry: dict[str, Any], allowed_roots: list[Path]) -> bool:
+        """Return whether something a commission handed over can still be had from where it was put.
+
+        An image is read for that. A file may be large, and this is asked for
+        time and again: of one, only whether it is there, and as large as it was.
+        """
+        from nekopower.host import handed_files
+        from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES, aread_validated_media_artifact
+
+        if handed_files.is_file_entry(entry):
+            return await asyncio.to_thread(handed_files.file_stands, entry, allowed_roots)
+        loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
+        return loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES
+
     def _commission_artifact_roots_sync(self, commission: Commission, session: Any | None) -> list[Path]:
         """Build explicit approved filesystem roots for reading a commission's media artifacts."""
         roots: list[Path] = []
@@ -1855,12 +2005,35 @@ class NekoPowerHost:
                 logger.debug("commission %s: skipping derived artifact roots due to invalid path segments", commission.id)
         return roots
 
+    async def _commission_artifact_roots(self, commission: Commission) -> list[Path]:
+        """``_commission_artifact_roots_sync``, with where the sessions it was with before put what they hand over."""
+
+        def before(conn: Any) -> list[str]:
+            return [str(was) for (was,) in conn.execute(
+                "SELECT DISTINCT json_extract(payload, '$.from') FROM events WHERE commission_id = ? "
+                "AND type = 'moved_to_session' AND json_valid(payload)", (commission.id,),
+            )]
+
+        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
+        earlier = [await self.ledger.get_session(was) for was in await self.ledger.run(before)]
+
+        def work() -> list[Path]:
+            roots = self._commission_artifact_roots_sync(commission, session)
+            for kept in earlier:
+                # One whose directory cannot be told has none to read from.
+                with contextlib.suppress(OSError, ValueError):
+                    if kept is not None:
+                        roots.append(Path(self.task_agents.session_dir_of(kept)) / "outputs")
+            return roots
+
+        return await asyncio.to_thread(work)
+
     @staticmethod
     def _artifact_id_for(index: int, entry: dict[str, Any]) -> str:
-        """Build a deterministic URL-safe artifact id for one validated artifact entry."""
-        raw_sha = str(entry.get("sha256") or "").strip().lower()
-        suffix = raw_sha[:16] if len(raw_sha) >= 16 and all(ch in "0123456789abcdef" for ch in raw_sha[:16]) else "item"
-        return f"a{index}-{suffix}"
+        """``media_artifacts.artifact_id``."""
+        from nekopower.host.media_artifacts import artifact_id
+
+        return artifact_id(index, entry)
 
     async def commission_detail(self, commission_id: str) -> dict[str, Any] | None:
         """Return full read-only detail for one commission, including archived full_result."""
@@ -1922,6 +2095,15 @@ class NekoPowerHost:
                 "allowed": commission.usage_allowed,
             },
             "ask": page_question(pending_question, commission.lang or "en") if pending_question is not None else None,
+            # What the user said to it and its task agent was not told, of one that is over or stuck: told as that
+            # goes on, or (done) not any more.
+            "untold": [
+                # (An answer in the user's words, and not as the task agent would be told it.)
+                {"text": ((row.more.get("raw") or {}).get("shown") or {}).get("said") or row.text, "said_at": row.created_at}
+                for row in await self.ledger.to_tell_unsaid(commission_id)
+            ],
+            # And, by the rows that show it, what the user said to one under way and its task agent does not have yet.
+            "unheard": await self.ledger.unheard(commission_id),
             "has_plan": has_plan,
             "has_diff": has_diff,
             "landed_files": landed_files,
@@ -2098,10 +2280,10 @@ class NekoPowerHost:
         return {"available": False, "content": "", "truncated": False, "approved_at": None}
 
     async def commission_artifacts(self, commission_id: str) -> dict[str, Any] | None:
-        """Return validated media artifact metadata list for ``commission_id`` with explicit ``allowed_roots``."""
+        """Return what ``commission_id`` handed over last, and whether each of it can still be had, from there or where an end before left it."""
         from urllib.parse import quote
 
-        from nekopower.host.media_artifacts import aread_validated_media_artifact
+        from nekopower.host import handed_files
 
         commission = await self.ledger.get(commission_id)
         if commission is None:
@@ -2110,13 +2292,20 @@ class NekoPowerHost:
         entries = await self._commission_artifact_entries(commission_id, archive)
         if not entries:
             return {"items": []}
-        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
-        allowed_roots = await asyncio.to_thread(self._commission_artifact_roots_sync, commission, session)
+        allowed_roots = await self._commission_artifact_roots(commission)
         items: list[dict[str, Any]] = []
+        before: dict[str, list[dict[str, Any]]] | None = None
         for idx, entry in enumerate(entries):
             artifact_id = self._artifact_id_for(idx, entry)
-            loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
-            exists = loaded is not None
+            exists = await self._artifact_stands(entry, allowed_roots)
+            if not exists:
+                # Asked for once, for all of them.
+                if before is None:
+                    before = await self._handed_over_before(commission_id)
+                for earlier in before.get(artifact_id, []):
+                    if await self._artifact_stands(earlier, allowed_roots):
+                        exists = True
+                        break
             items.append(
                 {
                     "artifact_id": artifact_id,
@@ -2127,41 +2316,110 @@ class NekoPowerHost:
                     "width": int(entry.get("width") or 0) or None,
                     "height": int(entry.get("height") or 0) or None,
                     "exists": exists,
+                    # (Of any other file there is no content to ask for: ``commission_artifact_view``.)
                     "preview_url": (
                         f"/console/commissions/{quote(commission.id, safe='')}"
                         f"/artifacts/{quote(artifact_id, safe='')}/content"
-                    ),
+                    ) if not handed_files.is_file_entry(entry) or entry.get("mime") == handed_files.PDF_MIME else None,
                 }
             )
         return {"items": items}
 
+    async def _artifact_candidates(
+        self, commission_id: str, artifact_id: str
+    ) -> AsyncIterator[tuple[dict[str, Any], list[Path]]]:
+        """Go through what a commission handed over by that id, the latest first, each with the directories it may be read from.
+
+        The journal shows a thing with the end it came with, whatever was
+        handed over since. The same one may have been handed over twice, from
+        two places: whichever is there still will do. The ends before the last
+        are looked up only once whoever goes through them gets there.
+        """
+        commission = await self.ledger.get(commission_id)
+        if commission is None:
+            return
+        archive = await self.ledger.get_commission_archive(commission_id)
+        entries = await self._commission_artifact_entries(commission_id, archive)
+        roots = await self._commission_artifact_roots(commission)
+        # The last of them is on record twice: it is looked at once.
+        seen: set[tuple[Any, Any]] = set()
+        for at, entry in enumerate(entries):
+            if self._artifact_id_for(at, entry) == artifact_id:
+                seen.add((entry.get("path"), entry.get("sha256")))
+                yield entry, roots
+        for entry in (await self._handed_over_before(commission_id)).get(artifact_id, []):
+            if (entry.get("path"), entry.get("sha256")) not in seen:
+                yield entry, roots
+
     async def commission_artifact_content(
         self, commission_id: str, artifact_id: str
     ) -> tuple[bytes, str, str] | None:
-        """Read and re-validate one media artifact's bytes strictly inside explicit ``allowed_roots``."""
+        """Read and re-validate one image or PDF a commission handed over, strictly inside its own directories.
+
+        Of any other file a page has ``commission_artifact_view``, and never the file.
+        """
+        from nekopower.host import handed_files
         from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES, aread_validated_media_artifact
 
-        commission = await self.ledger.get(commission_id)
-        if commission is None:
-            return None
-        archive = await self.ledger.get_commission_archive(commission_id)
-        entries = await self._commission_artifact_entries(commission_id, archive)
-        matched: dict[str, Any] | None = None
-        for idx, entry in enumerate(entries):
-            if self._artifact_id_for(idx, entry) == artifact_id:
-                matched = entry
-                break
-        if matched is None:
-            return None
-        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
-        allowed_roots = await asyncio.to_thread(self._commission_artifact_roots_sync, commission, session)
-        loaded = await aread_validated_media_artifact(matched, allowed_roots=allowed_roots)
-        if loaded is None:
-            return None
-        data, artifact = loaded
-        if artifact.mime not in SUPPORTED_MEDIA_MIMES:
-            return None
-        return data, artifact.mime, artifact.filename
+        async for entry, roots in self._artifact_candidates(commission_id, artifact_id):
+            if handed_files.is_file_entry(entry):
+                if entry.get("mime") != handed_files.PDF_MIME:
+                    continue
+                read = await asyncio.to_thread(handed_files.read_handed_file, entry, allowed_roots=roots)
+                if not isinstance(read, str) and read[1] == "pdf":
+                    return read[0], handed_files.PDF_MIME, str(entry.get("filename") or "")
+                continue
+            loaded = await aread_validated_media_artifact(entry, allowed_roots=roots)
+            if loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES:
+                data, artifact = loaded
+                return data, artifact.mime, artifact.filename
+        return None
+
+    async def commission_artifact_view(self, commission_id: str, artifact_id: str) -> dict[str, Any] | None:
+        """Return what a page shows of a file a commission handed over (``handed_files.view_of``); None for no such file.
+
+        Of one that is not there any more, or is another one by now, ``{"kind":
+        "closed", "why": "gone" | "changed"}``, and ``"broken"`` of one that is
+        there and cannot be read; of several, that one is there still goes
+        before that another is not.
+        """
+        from nekopower.host import handed_files
+        from nekopower.host.media_artifacts import aread_validated_media_artifact
+
+        def look(entry: dict[str, Any], roots: list[Path]) -> dict[str, Any] | str:
+            read = handed_files.read_handed_file(entry, allowed_roots=roots)
+            return read if isinstance(read, str) else handed_files.view_of(str(entry.get("filename") or ""), *read)
+
+        whys: set[str] = set()
+        async for entry, roots in self._artifact_candidates(commission_id, artifact_id):
+            if not handed_files.is_file_entry(entry):
+                # An image is asked for this way where it could not be fetched as one.
+                if await aread_validated_media_artifact(entry, allowed_roots=roots) is not None:
+                    return {"kind": "picture"}
+                whys.add("gone")
+                continue
+            found = await asyncio.to_thread(look, entry, roots)
+            if not isinstance(found, str):
+                return found
+            whys.add(found)
+        why = next((each for each in ("changed", "broken", "gone") if each in whys), None)
+        return {"kind": "closed", "why": why} if why else None
+
+    async def commission_artifact_folder(self, commission_id: str, artifact_id: str) -> Path | None:
+        """Return the directory something a commission handed over lies in, or None where it is not there any more.
+
+        Of several places, the one that what is shown of it comes from; of a
+        file that was changed everywhere, the last one.
+        """
+        from nekopower.host import handed_files
+
+        changed: Path | None = None
+        async for entry, roots in self._artifact_candidates(commission_id, artifact_id):
+            folder, stands = await asyncio.to_thread(handed_files.folder_of, entry, roots)
+            if stands:
+                return folder
+            changed = changed or folder
+        return changed
 
     async def mcp_tools(self) -> dict[str, Any]:
         """Return the MCP tools there are by server, with how each server is set, for a page that shows them.
@@ -2385,13 +2643,29 @@ class NekoPowerHost:
             installation = {**installation, "sign_in": await accounts.own_sign_in(name)}
         return {**(await self._runtime_view(name, await self.default_runtime())), "installation": installation}
 
-    async def install_runtime(self, name: str, on_progress: Any = None) -> dict[str, Any]:
-        await self._runtime_driver(name).install(partial(self.task_agents.stop_runtime, name), on_progress)
+    async def install_runtime(self, name: str, on_progress: Any = None, *, desktop: bool = False) -> dict[str, Any]:
+        await self._runtime_driver(name).install(partial(self.task_agents.stop_runtime, name), on_progress, desktop=desktop)
         return await self.runtime_status(name)
 
     async def uninstall_runtime(self, name: str, *, purge: bool = False) -> dict[str, Any]:
-        await self._runtime_driver(name).uninstall(partial(self.task_agents.stop_runtime, name), purge=purge)
+        async def stop(then: Any = None, *, clear: Any = None) -> bool:
+            async def alone() -> None:
+                # Those the host has up to look at the sessions the user has in it are ended as well.
+                async with self.outside.none_up(name):
+                    await then()
+
+            return await self.task_agents.stop_runtime(name, alone if then is not None else None, clear=clear)
+
+        await self._runtime_driver(name).uninstall(stop, purge=purge)
         return await self.runtime_status(name)
+
+    async def runtime_install_state(self, name: str) -> dict[str, Any] | None:
+        """Return how far the installing of an optional runtime is, for a page that looks again and again; None for one that does not say.
+
+        Nothing is started for it. dsh says so in ``dsh_status``.
+        """
+        state = getattr(self._runtime_driver(name), "install_state", None)
+        return await asyncio.to_thread(state) if state is not None else None
 
     def runtime_refused(self, name: str, error: Exception) -> bool:
         """Whether an error of an installing or a removing is that runtime's own word on why it was not done."""
@@ -2591,6 +2865,7 @@ class NekoPowerHost:
         rules: str = "",
         runtime: str = "",
         account: str = "",
+        account_unasked: bool = False,
         partners: Any = None,
     ) -> dict[str, Any]:
         """Make a task agent for something lasting, as the user asks: a new project and its first session.
@@ -2677,6 +2952,8 @@ class NekoPowerHost:
                 session = await self.ledger.create_session(
                     name=name, lanlan_name=lanlan_name.strip(), project=name, kind="line", **card
                 )
+        if account and not account_unasked:
+            await self.accounts.note_named(runtime, account)
         # The model it is sent to, by its preset, as it is made.
         await self.task_agents.settle_model(session)
         return {"project": project.to_json(), "session_id": session.id}
@@ -2840,6 +3117,8 @@ class NekoPowerHost:
                 duty=duty, duty_by="user" if duty.strip() else None,
                 wanted_runtime=runtime, account=account,
             )
+        if account:
+            await self.accounts.note_named(runtime, account)
         await self.task_agents.settle_model(session)
         return {"session_id": session.id, "seat": session.seat}
 
@@ -3375,9 +3654,12 @@ class NekoPowerHost:
         self._first_use()
         return await self.task_agents.trees_view(project=project, lanlan_name=lanlan_name)
 
-    async def land_worktree(self, tree_id: str, *, landing: Any = None) -> dict[str, Any]:
+    async def land_worktree(self, tree_id: str, *, landing: Any = None, instead_of_pr: bool = False) -> dict[str, Any]:
         """Merge what a git worktree holds into its project's directory (or deliver via ``landing``), as the user asks; see ``TreeWork.land_tree``."""
         self._first_use()
+        if instead_of_pr:
+            # (Where a target is named as well, that is what holds: ``land_tree`` goes by it.)
+            return await self.task_agents.land_tree(tree_id, landing=landing, instead_of_pr=True)
         if landing is None:
             return await self.task_agents.land_tree(tree_id)
         return await self.task_agents.land_tree(tree_id, landing=landing)
@@ -3640,14 +3922,19 @@ class NekoPowerHost:
 
     def places(self) -> list[dict[str, Any]]:
         """Return where the host keeps what, for showing it: ``key`` and ``path``, in the order shown."""
+        from nekopower.acp.account_book import STAYED
+
         root = self.paths.root()
         return [
             {"key": "task_agents", "path": str(root / "task_agents")},
             {"key": "space", "path": str(self.paths.space().root)},
             {"key": "dsh", "path": str(self.paths.dsh())},
+            {"key": "agents", "path": str(self.paths.agents())},
             {"key": "browser_profile", "path": str(root / "browser_profile")},
             {"key": "browser_headless_profile", "path": str(root / "browser_headless_profile")},
             {"key": "worktrees", "path": str(self.paths.worktrees_dir())},
+            # What was put aside for accounts that are removed: the host never removes it, so the user is to find it.
+            {"key": "account_backups", "path": str(self.paths.familiar_accounts() / STAYED)},
         ]
 
     # -- disk space management --------------------------------------------
@@ -3746,9 +4033,9 @@ class NekoPowerHost:
         """Clean tracked left-over worktrees, retry ``discarding`` ones, or remove orphans."""
         return await self.storage.clean_worktrees(ids)
 
-    async def clean_transcripts(self, mode: str = "expired") -> dict[str, Any]:
-        """Clean expired session transcripts (``expired``) or inactive tool output caches (``outputs``)."""
-        return await self.storage.clean_transcripts(mode)
+    async def clean_transcripts(self, mode: str = "expired", seen: Any = None) -> dict[str, Any]:
+        """Clean expired session transcripts (``expired``), inactive tool output caches (``outputs``) or the files handed over that the user was told of (``handed``, ``seen``)."""
+        return await self.storage.clean_transcripts(mode, seen)
 
     async def resolve_storage_open_path(self, kind: str, item_id: str) -> Path:
         """Resolve a storage item id to a directory path that may be opened in the file manager."""
@@ -4027,6 +4314,7 @@ class NekoPowerHost:
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("journal push", self._close_journal_hub),
+            ("journal search", self._close_journal_search),
             ("sessions of other programs", self.outside.close),
             # What is being added to dsh is stopped and undone before dsh itself goes.
             ("plugins of dsh", self._dsh_driver.close_plugins),

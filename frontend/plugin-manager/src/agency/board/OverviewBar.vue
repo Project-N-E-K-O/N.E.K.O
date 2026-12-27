@@ -2,18 +2,23 @@
   <aside class="over" :data-panel="panel ?? undefined" :aria-label="t('board.overview.title')" data-testid="overview" @keydown.esc="back">
     <Transition name="over-swap">
       <div v-if="!panel" key="cards" class="over__layer over__scroll" data-page-scroll>
-        <OverviewCards :row="row" :task="task" :meter="meter" :planned="Boolean(plan)" :fresh="fresh" @panel="open" @go="emit('go', $event)" @usage="emit('usage')" />
+        <OverviewCards :row="row" :task="task" :meter="meter" :planned="Boolean(plan)" :fresh="fresh" @panel="open" @go="emit('go', $event)" @usage="emit('usage')" @view="(at, asFile) => emit('view', { commission, made: task!.made, at, file: asFile })" />
       </div>
-      <section v-else :key="panel" class="over__layer over__panel" :aria-label="t(`board.overview.${panel}`)">
+      <section v-else :key="file ? `file:${viewed!.commission}/${file.id}` : panel" class="over__layer over__panel" :class="{ 'is-file': file }" :aria-label="file ? file.name : t(`board.overview.${panel}`)">
         <header class="over__head">
           <button ref="crumb" type="button" class="over__crumb" data-testid="overview-back" @click="back">{{ t('board.overview.title') }}</button>
           <NekoIcon :icon="iconChevRight" class="over__sep" />
-          <h2>{{ t(`board.overview.${panel}`) }}</h2>
+          <template v-if="file">
+            <h2 class="over__file" @pointerenter="titleWhenCut">{{ file.name }}</h2>
+            <FileFolder :commission="viewed!.commission" :item="file.id" />
+          </template>
+          <h2 v-else>{{ t(`board.overview.${panel}`) }}</h2>
         </header>
-        <div class="over__scroll over__in" data-page-scroll>
+        <FileView v-if="file" :commission="viewed!.commission" :item="file" />
+        <div v-else class="over__scroll over__in" data-page-scroll>
           <TaskPanel v-if="panel === 'task' && task" :task="task" :plan="plan" @show="emit('show', $event)" />
           <ChangesPanel v-else-if="panel === 'changes' && task" :row="row" :commission="commission" :task="task" />
-          <MadeList v-else-if="task" :commission="commission" :made="task.made" />
+          <MadeList v-else-if="viewed || task" :key="viewed?.commission ?? commission" :commission="viewed?.commission ?? commission" :made="viewed?.made ?? task!.made" :at="viewed?.at" @open="(at, asFile) => emit('view', { commission: viewed?.commission ?? commission, made: viewed?.made ?? task!.made, at, file: asFile })" />
         </div>
       </section>
     </Transition>
@@ -25,28 +30,39 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { iconChevRight } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { getCommissionPlan } from '@/api/console'
+import { titleWhenCut } from '@/utils/cutTitle'
 import ChangesPanel from './ChangesPanel.vue'
+import FileFolder from './FileFolder.vue'
+import FileView from './FileView.vue'
 import MadeList from './MadeList.vue'
 import OverviewCards from './OverviewCards.vue'
 import TaskPanel from './TaskPanel.vue'
 import { useReread } from './reread'
 import type { Place, TaskView } from './task'
 import type { SessionMeter } from './types'
+import type { Viewed } from '../here'
 import type { SessionRow } from '../journal/types'
 import { useWords } from '../words'
 
-/** Beside the conversation: what came of the work. One of its parts can take all of the place. */
+/** Beside the conversation: what came of the work. One of its parts can take all of the place. `viewed`: what was opened of what was handed over, in whichever turn. */
 type Panel = 'task' | 'changes' | 'made'
-const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null; fresh: boolean }>()
+const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null; fresh: boolean; viewed?: Viewed | null }>()
 const panel = defineModel<Panel | null>('panel', { default: null })
-const emit = defineEmits<{ go: [session: string]; usage: []; leave: []; show: [place: Place] }>()
+const emit = defineEmits<{ go: [session: string]; usage: []; leave: []; show: [place: Place]; view: [what: Viewed] }>()
 const { t } = useWords()
 const commission = computed(() => props.row.commission?.id ?? '')
+/** The file that was opened, which has the place to itself. */
+const file = computed(() => (panel.value === 'made' && props.viewed?.file ? props.viewed.made.find((each) => each.id === props.viewed!.at) : undefined))
 const crumb = ref<HTMLButtonElement | null>(null)
-async function open(which: Panel) {
-  panel.value = which
+/** The keys go to the part that was opened: from there Esc leads back. */
+async function focus() {
   await nextTick()
   crumb.value?.focus({ preventScroll: true })
+}
+defineExpose({ focus })
+function open(which: Panel) {
+  panel.value = which
+  void focus()
 }
 function back() {
   if (panel.value) panel.value = null
@@ -81,7 +97,12 @@ useReread(
 .over__layer { grid-area: 1 / 1; min-width: 0; min-height: 0; }
 .over__scroll { overflow-y: auto; padding: 4px 20px 20px 4px; }
 .over__panel { display: grid; grid-template-rows: auto minmax(0, 1fr); align-self: start; max-height: calc(100% - 20px); margin: 4px 20px 16px 4px; border-radius: var(--nk-r-card); background: var(--nk-surface-solid); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
+/* A file has all the height there is, and what it is shown in scrolls. */
+.over__panel.is-file { align-self: stretch; }
+.is-file :deep(.fview__pdf) { width: calc(100% - 24px); height: calc(100% - 12px); margin: 0 12px; }
 .over__head { display: flex; align-items: baseline; gap: 8px; padding: 14px 22px 10px; }
+.over__crumb { flex: none; }
+.over__head .over__file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 var(--nk-fs-md)/28px var(--nk-font); letter-spacing: var(--nk-type-row-track); }
 .over__head h2 { margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .over__crumb { height: 28px; margin-inline: -8px; padding: 0 8px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); }
 .over__crumb:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink); }

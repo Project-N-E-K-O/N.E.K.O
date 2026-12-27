@@ -2,6 +2,8 @@
   "runtimes": [
     {
       "name": "codex",
+      "managed": false,
+      "installable": true,
       "display": "Codex",
       "installed": true,
       "default": false,
@@ -31,6 +33,8 @@
     },
     {
       "name": "claude-code",
+      "managed": false,
+      "installable": true,
       "display": "Claude Code",
       "installed": true,
       "default": false,
@@ -68,6 +72,8 @@
     },
     {
       "name": "codebuddy",
+      "managed": false,
+      "installable": false,
       "display": "CodeBuddy",
       "installed": true,
       "default": false,
@@ -105,6 +111,8 @@
     },
     {
       "name": "qwen-code",
+      "managed": false,
+      "installable": false,
       "display": "Qwen Code",
       "installed": false,
       "default": false,
@@ -134,6 +142,8 @@
     },
     {
       "name": "opencode",
+      "managed": false,
+      "installable": true,
       "display": "OpenCode",
       "installed": false,
       "default": false,
@@ -165,11 +175,13 @@
   "installation": {
     "dsh": {"path": "D:\\N.E.K.O\\dsh\\0.0.9", "install_help": null, "sign_in": null},
     "codex": {
+      "install": {"can": true, "version": "0.179.0", "download_bytes": 212536147, "unpacked_bytes": 602394000, "installed": null, "update": false, "doing": null},
       "path": "C:\\Users\\me\\AppData\\Roaming\\npm\\codex-acp.cmd",
       "install_help": "https://github.com/agentclientprotocol/codex-acp",
       "sign_in": {"command": "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\codex-acp\\index.js' 'login'", "then": null}
     },
     "claude-code": {
+      "install": {"can": true, "version": "2.1.355", "download_bytes": 211246527, "unpacked_bytes": 441428000, "installed": null, "update": false, "doing": null},
       "path": "C:\\Users\\me\\AppData\\Roaming\\npm\\claude-agent-acp.cmd",
       "install_help": "https://github.com/agentclientprotocol/claude-agent-acp",
       "sign_in": {"command": "& 'C:\\Users\\me\\.local\\bin\\claude.exe' 'auth' 'login'", "then": null}
@@ -180,7 +192,7 @@
       "sign_in": {"command": "& 'C:\\Users\\me\\AppData\\Roaming\\npm\\codebuddy.cmd'", "then": "/login"}
     },
     "qwen-code": {"path": "C:\\Users\\me\\AppData\\Roaming\\npm\\qwen.cmd", "install_help": "https://github.com/QwenLM/qwen-code", "sign_in": null},
-    "opencode": {"path": null, "install_help": "https://opencode.ai/docs/", "sign_in": null}
+    "opencode": {"install": {"can": true, "version": "2.6.7", "download_bytes": 131326814, "unpacked_bytes": 273401511, "installed": null, "update": false, "doing": null}, "path": null, "install_help": "https://opencode.ai/docs/", "sign_in": null}
   },
   "accounts": {
     "codex": [

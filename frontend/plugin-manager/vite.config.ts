@@ -297,6 +297,10 @@ export default defineConfig({
             // Keep the router's dependency closure stable as optional dialogs
             // change shared chunks, so it stays outside the bootstrap budget.
             { name: 'vue-router', test: /[\\/]node_modules[\\/]vue-router[\\/]/ },
+            // Separate the handoff and its shared dependencies from bootstrap.
+            { name: 'locale-base', test: /[\\/]i18n[\\/]index\.ts$/ },
+            { name: 'el-message', test: /[\\/]element-plus[\\/]es[\\/]components[\\/]message[\\/]/ },
+            { name: 'market-handoff', test: /[\\/](App\.vue|(useMarketHandoff|marketHandoff)\.ts)$/ },
             // The same for the look of the buttons: nearly every page has one, and which of the first
             // two stylesheets it lands in would change with who else shares it.
             { name: 'el-button', test: /[\\/]element-plus[\\/](?:theme-chalk[\\/](?:src[\\/])?el-button\.css|es[\\/]components[\\/]button[\\/]style)/ },
@@ -373,7 +377,7 @@ export default defineConfig({
         secure: false,
       },
       // Market Bridge API endpoints only. Keep the SPA route /market on Vite.
-      '^/market/(status|bridge-token|pair-code|install|installed|token-exchange|download-preferences|download-history/reset|catalog(?:/.*)?|oauth(?:/.*)?|tasks(?:/.*)?|knowledge(?:/.*)?|submissions(?:/.*)?|feedback(?:/(?:mark-read|avatars))?|conversations/plugins/.*)(?:\\?.*)?$': {
+      '^/market/(status|bridge-token|pair-code|install|installed|override-confirmation|takeover-confirmation|token-exchange|download-preferences|download-history/reset|catalog(?:/.*)?|oauth(?:/.*)?|tasks(?:/.*)?|knowledge(?:/.*)?|submissions(?:/.*)?|feedback(?:/(?:mark-read|avatars))?|conversations/plugins/.*)(?:\\?.*)?$': {
         target: BACKEND_TARGET,
         changeOrigin: true,
         secure: false,

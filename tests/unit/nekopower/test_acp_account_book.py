@@ -179,6 +179,21 @@ async def test_the_user_signs_in_in_a_window_and_the_account_is_registered(desk:
     assert (summary["count"], summary["default"], summary["subscription"]) == (2, OWN, "many")
 
 
+async def test_a_window_opens_with_the_program_there_is_once_it_is_on_record_that_somebody_signs_in(desk: Desk) -> None:
+    """One the host installed may be replaced by a newer one after it was looked for first, and removed."""
+    found: list[list[str]] = []
+
+    def find(runtime: str) -> Found:
+        table = desk.root / "accounts.json"
+        found.append([item["state"] for item in json.loads(table.read_text(encoding="utf-8"))["accounts"][KIND]] if table.exists() else [])
+        return Found(command=(f"agent-{len(found)}",), path="agent")
+
+    desk.book = desk.again(find=find)
+    begun = await desk.book.add_subscription(KIND, understood=True)
+    assert desk.windows[0].argv == (f"agent-{len(found)}", "login") and f"agent-{len(found)}" in begun.command
+    assert found[0] == [] and "signing_in" in found[-1]
+
+
 async def test_a_window_that_is_closed_unused_leaves_an_account_to_sign_in_to(desk: Desk) -> None:
     account = await desk.added(NOBODY)
     assert account.state == "needs_login" and desk.book.to_json(account)["can"]["sign_in"]
@@ -466,6 +481,48 @@ async def test_what_was_put_aside_as_its_sessions_came_to_be_shared_is_not_remov
     assert (desk.root / "before-sharing" / third / "projects.before-sharing" / "one.jsonl").exists()
     assert (desk.root / "before-sharing" / second / "projects.before-sharing" / "one.jsonl").read_text(encoding="utf-8") == "nor this\n"
     assert sorted(entry.name for entry in desk.root.iterdir() if entry.is_dir()) == ["before-sharing"]
+
+
+async def test_an_account_is_removed_whatever_its_program_put_how_far_down(desk: Desk) -> None:
+    """Codex keeps a repository of plugins in it: longer than 260 characters, a path is no path to Windows unless it is told so."""
+    account = await desk.book.add_key(KIND, {"key": "k"})
+    await desk.book.environment(KIND, account.id)
+    home = desk.directory(account.id)
+    (home / "auth.json").write_text("{}", encoding="utf-8")
+    far = home / ".tmp"
+    while len(str(far)) < 300:
+        far = far / "a-folder-of-some-plugin"
+    os.makedirs(sharing.fs_path(far))
+    Path(sharing.fs_path(far / "one.md")).write_text("x", encoding="utf-8")
+    removed = await desk.book.remove(KIND, account.id)
+    assert (removed.folders, removed.later, removed.undeleted) == ((), False, "")
+    assert [entry.name for entry in desk.root.iterdir() if entry.is_dir()] == []
+
+
+async def test_what_cannot_be_removed_of_an_account_keeps_nothing_else_of_it_and_is_told(desk: Desk, monkeypatch) -> None:
+    account = await desk.book.add_key(KIND, {"key": "k"})
+    await desk.book.environment(KIND, account.id)
+    home = desk.directory(account.id)
+    (home / ".tmp").mkdir()
+    (home / ".tmp" / "held.bin").write_text("x", encoding="utf-8")
+    (home / "auth.json").write_text("{}", encoding="utf-8")
+    unlink = os.unlink
+
+    def held(path: Any, *args: Any, **more: Any) -> None:
+        if Path(path).name == "held.bin":
+            raise PermissionError("a program has it open")
+        unlink(path, *args, **more)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "unlink", held)
+        removed = await desk.book.remove(KIND, account.id)
+        rest = Path(removed.undeleted)
+        assert rest.parent == desk.root and removed.later is False
+        # What stood after it is gone all the same: the sign-in is among that.
+        assert [str(each.relative_to(rest)) for each in rest.rglob("*") if each.is_file()] == [str(Path(".tmp") / "held.bin")]
+    # It is seen to as the host starts again.
+    await desk.again().accounts(KIND)
+    assert not rest.exists()
 
 
 @pytest.mark.parametrize("file", ["accounts.json", "keys.json"])

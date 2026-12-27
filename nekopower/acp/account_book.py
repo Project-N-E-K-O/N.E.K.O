@@ -60,8 +60,8 @@ from typing import Any
 
 from nekopower.acp import standing as standings
 from nekopower.acp.accounts import (
-    LOGIN_KEY, LOGIN_OWN, LOGIN_SUBSCRIPTION, OWN, AccountRefused, AccountWays, environment_of, key_of, variables_of,
-    ways_of,
+    HOST, LOGIN_HOST, LOGIN_KEY, LOGIN_OWN, LOGIN_SUBSCRIPTION, OWN, AccountRefused, AccountWays, HostModelWay,
+    environment_of, host_directory, host_environment, host_variables, key_of, variables_of, ways_of,
 )
 from nekopower.acp.catalog import KINDS, Found, Kind
 from nekopower.acp.errors import AcpUnavailable
@@ -101,7 +101,7 @@ _GONE = ".gone"
 # And while its account is being removed: put back or given over to be removed, by what becomes of the record.
 _LEAVING = ".leaving"
 # Where what was put aside of its sessions goes then (``sharing.py``), beside the directories of the others. Nobody removes that.
-_STAYED = "before-sharing"
+STAYED = "before-sharing"
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,7 +290,7 @@ def _carry_off(directory: Path) -> Stayed:
     Where it cannot even be looked for, there may be some.
     """
     account = _REGISTERED_ID.match(directory.name)
-    place = directory.parent / _STAYED / (account.group() if account else directory.name)
+    place = directory.parent / STAYED / (account.group() if account else directory.name)
     try:
         moved, left = sharing.carry_off(directory, place)
     except OSError as exc:
@@ -302,26 +302,38 @@ def _carry_off(directory: Path) -> Stayed:
 
 
 def _remove_set_aside(root: Path) -> None:
-    """Remove every directory that was set aside; one that cannot be is tried again next time. Blocking.
+    """Remove every directory that was set aside; what of it cannot be is tried again next time. Blocking.
 
     What a link in it leads to stays: ``rmtree`` removes a link, a junction as well, and does not follow it.
     So does what was put aside of its sessions, or nothing of it is removed.
+    One file that cannot be removed keeps none of the others: the user's sign-in is among them.
     """
+    left: list[str] = []
+
     def clear_read_only(function: Callable[[str], Any], path: str, _info: Any) -> None:
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
-        function(path)
+        try:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            function(path)
+        except FileNotFoundError:
+            # Gone already, which is what was wanted.
+            pass
+        except OSError as exc:
+            left.append(type(exc).__name__)
 
     try:
         found = [entry.path for entry in os.scandir(root) if entry.name.endswith(_GONE)]
     except OSError:
         return
     for path in found:
+        left.clear()
         try:
             if _carry_off(Path(path)).later:
                 continue
-            shutil.rmtree(path, onerror=clear_read_only)
+            shutil.rmtree(sharing.fs_path(path), onerror=clear_read_only)
         except OSError as exc:
-            logger.info("what a removed account left cannot be removed yet (%s)", type(exc).__name__)
+            left.append(type(exc).__name__)
+        if left:
+            logger.warning("%d of what a removed account left cannot be removed yet (%s)", len(left), ", ".join(sorted(set(left))))
 
 
 def _user_environment() -> dict[str, str]:
@@ -531,6 +543,11 @@ class AccountBook:
             raise AccountRefused("accounts_none")
         return ways
 
+    def host_way(self, runtime: str) -> HostModelWay | None:
+        """Return how a kind uses the model the user set up with the host; None where it cannot."""
+        ways = self._ways_of(runtime) if runtime in self._kinds else None
+        return ways.host_model if ways is not None else None
+
     def has_accounts(self, runtime: str) -> bool:
         """Whether a runtime is one that is given accounts at all."""
         return runtime in self._kinds and self._ways_of(runtime) is not None
@@ -550,7 +567,15 @@ class AccountBook:
         return [self._as_it_is_now(account) for account in (await self._read()).of(runtime)]
 
     async def account(self, runtime: str, account_id: str) -> Account:
-        """Return one account; raises ``AccountRefused`` (``no_account``) where the kind has none of that id."""
+        """Return one account; raises ``AccountRefused`` (``no_account``) where the kind has none of that id.
+
+        The one that uses the host's model (``HOST``) is there for every kind
+        that can. It is in no list of the book's: nothing of it is the
+        user's to change, and whether it can be used just now depends on that
+        model, which the host knows (``FamiliarAccounts``).
+        """
+        if account_id == HOST and self._ways(runtime).host_model is not None:
+            return Account(id=HOST, runtime=runtime, login=LOGIN_HOST, state=STATE_OK)
         found = next((account for account in await self.accounts(runtime) if account.id == account_id), None)
         if found is None:
             raise AccountRefused("no_account")
@@ -558,8 +583,10 @@ class AccountBook:
 
     async def default(self, runtime: str) -> str:
         """Return the account that is used where none is named: the one used last."""
-        self._ways(runtime)
-        return (await self._read()).default(runtime)
+        ways, table = self._ways(runtime), await self._read()
+        if ways.host_model is not None and table.last_used.get(runtime) == HOST:
+            return HOST
+        return table.default(runtime)
 
     async def summary(self, runtime: str) -> dict[str, Any] | None:
         """Return what a page is told of a kind's accounts beside its name; None for one that has none."""
@@ -599,7 +626,8 @@ class AccountBook:
 
     def to_json(self, account: Account, used_by: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
         """Return an account as a page gets it."""
-        registered = account.login != LOGIN_OWN
+        # (Neither the sign-in the user had before nor the host's model is the user's to change here.)
+        registered = account.login not in (LOGIN_OWN, LOGIN_HOST)
         settled = account.state != STATE_REFUSED
         free = (account.runtime, account.id) not in self._waiting
         return {
@@ -613,7 +641,7 @@ class AccountBook:
                 "sign_in": registered and settled and free,
                 "delete": registered and free,
                 # An agent given a key says nothing of it before it works with it.
-                "check": settled and free and account.login != LOGIN_KEY,
+                "check": settled and free and account.login not in (LOGIN_KEY, LOGIN_HOST),
             },
         }
 
@@ -692,6 +720,10 @@ class AccountBook:
     # -- signing in --------------------------------------------------------
 
     async def _begin_sign_in(self, account: Account, ways: AccountWays, program: Found) -> SignIn:
+        with contextlib.suppress(AccountRefused):
+            # Looked for once more: the one found before may have been replaced and removed since. From here
+            # on, as it is on record that somebody signs in, none is removed (``AcpKindDriver._tidy``).
+            program = await self._program(account.runtime)
         directory = await asyncio.to_thread(_make_directory, self._root(), account, ways)
         argv = (*program.command, *ways.sign_in)
         environment = {**environment_of(ways, self._environment(), directory), **program.env}
@@ -782,7 +814,7 @@ class AccountBook:
     async def _free(self, runtime: str, account_id: str) -> Account:
         """Return a registered account nothing is done with just now; raises ``AccountRefused`` for any other."""
         account = await self.account(runtime, account_id)
-        if account.login == LOGIN_OWN:
+        if account.login in (LOGIN_OWN, LOGIN_HOST):
             raise AccountRefused("account_own")
         place = (runtime, account_id)
         if place in self._waiting or place in self._asking:
@@ -812,7 +844,7 @@ class AccountBook:
         # (Begun before that, it is in the way of the change: ``_free``.)
         async with self._change_of(runtime, account_id):
             account = await self.account(runtime, account_id)
-            if account.login == LOGIN_KEY or account.state == STATE_REFUSED:
+            if account.login in (LOGIN_KEY, LOGIN_HOST) or account.state == STATE_REFUSED:
                 return account
             if (runtime, account_id) in self._waiting:
                 raise AccountRefused("account_busy")
@@ -959,14 +991,15 @@ class AccountBook:
                 os.rename(source, target)
 
         def clear() -> Stayed:
-            stayed = Stayed()
+            stayed, gone = Stayed(), None
             with contextlib.suppress(OSError):
                 # (Here, where nobody else clears it away: whoever removed it is to be told.)
                 if leaving.exists():
                     stayed = _carry_off(leaving)
-                _set_aside(leaving)
+                gone = _set_aside(leaving)
             _remove_set_aside(leaving.parent)
-            return stayed
+            rest = next((each for each in (gone, leaving) if each is not None and each.exists()), None)
+            return replace(stayed, undeleted=str(rest)) if rest is not None and not stayed.later else stayed
 
         async def see_through() -> Stayed:
             # The account is gone: what cannot be taken away now is as the host starts again (``_read_table``).
@@ -1000,6 +1033,15 @@ class AccountBook:
         if account.login == LOGIN_OWN:
             return environment
         ways, key = self._ways(account.runtime), None
+        if account.login == LOGIN_HOST:
+            directory = host_directory(self._root(), account.runtime)
+
+            def make() -> None:
+                for path in {directory, *map(Path, host_variables(ways, directory).values())}:
+                    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+            await asyncio.to_thread(make)
+            return host_environment(ways, environment, directory)
         if account.login == LOGIN_KEY:
             async with self._lock:
                 key = (await asyncio.to_thread(self._read_keys)).get(account.id)
@@ -1010,6 +1052,8 @@ class AccountBook:
 
     def points_at(self, runtime: str, account_id: str) -> dict[str, str]:
         """Return the variables that say where a registered account's directory is, whatever state the account is in. Makes nothing, and looks at nothing."""
+        if account_id == HOST:
+            return host_variables(self._ways(runtime), host_directory(self._root(), runtime))
         return variables_of(self._ways(runtime), self._root() / account_id)
 
     async def environment(self, runtime: str, account_id: str) -> dict[str, str]:
@@ -1021,6 +1065,8 @@ class AccountBook:
         is tried: the user may have done it since, and its agent says so if not.
         One that is being changed just now is waited for.
         """
+        if account_id == HOST:
+            return await self._environment_for(await self.account(runtime, account_id))
         async with self._change_of(runtime, account_id):
             try:
                 account = await self.account(runtime, account_id)
@@ -1037,6 +1083,8 @@ class AccountBook:
         now = self._clock()
 
         def used(table: _Table) -> _Table:
+            if account_id == HOST:
+                return replace(table, last_used={**table.last_used, runtime: HOST})
             account = next((item for item in table.of(runtime) if item.id == account_id), None)
             if account is None:
                 return table

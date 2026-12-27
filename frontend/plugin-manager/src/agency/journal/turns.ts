@@ -12,7 +12,8 @@ export type StepEntry = ThinkingEntry | ToolEntry | PlanEntry | AskEntry | Notic
 export type CountedKind = ToolKind | 'thinking'
 
 export interface ProcessBlock { kind: 'process'; id: string; steps: StepEntry[] }
-export interface ReplyBlock { kind: 'reply'; id: string; text: string; draft: boolean }
+/** `also`: the entries that go on with it, where it was written down in parts. */
+export interface ReplyBlock { kind: 'reply'; id: string; text: string; draft: boolean; also?: string[] }
 export interface BriefBlock { kind: 'brief'; id: string; entry: BriefEntry }
 /** Whose turn it is to speak again, after somebody said something in the middle. */
 export interface WhoBlock { kind: 'who'; id: string; at: number }
@@ -34,7 +35,7 @@ export interface TurnView {
   /** What it was told before it began. */
   briefs: BriefEntry[]
   pieces: TurnPiece[]
-  /** It cannot reach its service just now, and tries again by itself. */
+  /** A request to its service did not go through, whyever, and it tries again by itself. */
   retrying: boolean
   files: FileChange[]
   artifacts: Artifact[]
@@ -116,7 +117,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   const written = new Map<string, Draft[]>()
   for (const draft of drafts) written.set(draft.id, [...(written.get(draft.id) ?? []), draft])
   for (const entry of entries) {
-    if (entry.type === 'turn' || entry.type === 'retrying') continue
+    if (entry.type === 'turn' || entry.type === 'retrying' || (entry.type === 'brief' && entry.gone)) continue
     if (entry.type === 'brief') {
       if (!began) briefs.push(entry)
       else {
@@ -135,6 +136,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
       // Said in one go, though it was written down in parts.
       if (last?.kind === 'reply') {
         last.text += `\n\n${text}`
+        last.also = [...(last.also ?? []), entry.id]
         last.draft ||= Boolean(more)
       }
       else pieces.push({ kind: 'reply', id: entry.id, text, draft: Boolean(more) })
@@ -220,7 +222,7 @@ function briefFrom(outline: TurnOutline): BriefEntry {
 export interface Counted { kind: CountedKind; count: number }
 /** How many kinds are named before the rest is "and more". */
 const NAMED = 3
-/** Of a file read twice, one file was read; of a command run twice, two were run. */
+/** Of a file read twice, one file was read; of a command run twice, two were run; of a team, all were sent. */
 const BY_SUBJECT = new Set<CountedKind>(['read', 'edit', 'write'])
 
 export function countSteps(steps: readonly StepEntry[]): Counted[] {
@@ -231,12 +233,13 @@ export function countSteps(steps: readonly StepEntry[]): Counted[] {
       : entry.type === 'tool' ? entry.tool_kind
         : entry.type === 'plan' ? 'todo'
           : entry.type === 'ask' ? 'ask' : null
-    if (!kind) continue
+    // A file that could not be changed was not.
+    if (!kind || (entry.type === 'tool' && (kind === 'edit' || kind === 'write') && (entry.state === 'failed' || entry.state === 'denied'))) continue
     if (BY_SUBJECT.has(kind) && entry.type === 'tool') {
       const seen = subjects.get(kind) ?? new Set<string>()
       subjects.set(kind, seen.add(entry.subject || entry.id))
       count.set(kind, seen.size)
-    } else count.set(kind, (count.get(kind) ?? 0) + 1)
+    } else count.set(kind, (count.get(kind) ?? 0) + (kind === 'agent' && entry.type === 'tool' ? Math.max(1, entry.children?.length ?? 0) : 1))
   }
   return [...count].map(([kind, number]) => ({ kind, count: number }))
 }

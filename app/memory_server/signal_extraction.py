@@ -450,13 +450,56 @@ async def _commit_fact_judgments(name, signals, batch_ids, *, handoff=None) -> b
             return False
 
 
+# The model answers before anything is saved, and what was not saved is asked for again. A full
+# disk can stay full for days and must not cost those calls every round, so asking pauses:
+# seconds, doubled each time up to the longest. Nothing but the asking stops. What waits is work
+# still owed, with its place on disk like any other.
+_UNSAVED_PAUSE = 60
+_UNSAVED_LONGEST_PAUSE = 15 * 60
+_monotonic = time.monotonic
+
+
+def _is_paused(state: dict, work: str) -> bool:
+    """``work`` is 'user', 'judge', 'own' (path B) or 'owed' (B's stretch from before). None holds up the others."""
+    return _monotonic() < state.get('pauses', {}).get(work, (0, 0))[1]
+
+
+def _pause(state: dict, work: str) -> None:
+    """``state`` is the one the work began with: the name can belong to another character by now."""
+    now = _monotonic()
+    pause, over = state.setdefault('pauses', {}).get(work, (0, 0))
+    # Failing again within the longest pause after the last one is still the same trouble.
+    pause = min(2 * pause, _UNSAVED_LONGEST_PAUSE) if pause and now - over < _UNSAVED_LONGEST_PAUSE else _UNSAVED_PAUSE
+    state['pauses'][work] = (pause, now + pause)
+
+
+def _could_not_save(error: Exception) -> bool:
+    """Whether what the model answered is lost to storage.
+
+    Not a failure of the model, which has limits of its own, nor a synced version that arrived:
+    the next round sees that before it asks.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from .extraction_handoff import ExtractionDeferred, ExtractionStorageDeferred
+
+    if isinstance(error, (FactExtractionFailed, FactEvidenceUnavailable)):
+        return False
+    if isinstance(error, ExtractionDeferred):
+        return isinstance(error, ExtractionStorageDeferred)
+    # The stores raise a RuntimeError for a file they cannot read or refuse to overwrite, and a
+    # ValueError for text that cannot be encoded.
+    return isinstance(error, (OSError, SQLAlchemyError, RuntimeError, ValueError))
+
+
 async def _judge_pending(name: str) -> None:
     """Judge facts still waiting, without needing a conversation on this device.
 
     A device that does not organize the character extracts facts and leaves
     them unjudged; they reach the organizer in a snapshot and are judged here.
     """
-    if not await asyncio.to_thread(_organizes, name):
+    state = _signal_check_state.get(name, {})
+    if _is_paused(state, 'judge') or not await asyncio.to_thread(_organizes, name):
         return
     try:
         from .extraction_handoff import begin_extraction
@@ -470,7 +513,10 @@ async def _judge_pending(name: str) -> None:
         )
         if not batch_fact_ids:
             return
-        if not await _commit_fact_judgments(name, signals, batch_fact_ids, handoff=handoff):
+        committed = await _commit_fact_judgments(name, signals, batch_fact_ids, handoff=handoff)
+        if not committed:
+            if committed is False:
+                _pause(state, 'judge')
             return
         # The scores and the judged marks leave in one snapshot.
         if handoff is not None:
@@ -480,6 +526,8 @@ async def _judge_pending(name: str) -> None:
         except Exception as e:
             logger.debug(f"[SignalLoop] {name}: auto_promote_stale 失败: {e}")
     except Exception as e:
+        if _could_not_save(e):
+            _pause(state, 'judge')
         logger.debug(f"[SignalLoop] {name}: 独立判分本轮跳过: {e}")
 
 
@@ -535,6 +583,8 @@ async def _restore_unread_window(name: str) -> None:
         # position by now, if the file could not be read at first. The two are kept apart: what
         # was said with strong memory off is not a backlog.
         state['b_owed'] = {'last_b_check_ts': own[0], 'last_a_msg_ts': own[1], 'b_follows_backlog': True}
+        # Taken over once: it can stay on disk after it was read, while the file cannot be written.
+        state['own_kept'] = own
         _keep_awake(state)
     last = state.get('last_check_ts')
     if start is None or last is not None and datetime.fromisoformat(last) <= start:
@@ -876,14 +926,21 @@ async def _run_path_b(name: str, state: dict) -> None:
     state['b_extract_failures'] = {}
 
 
-async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = False) -> None:
-    """Run path B until it is level with ``last_a_msg_ts`` or stops moving (a failure keeps its cursor)."""
+async def _read_path_b_to_the_end(
+    name: str, stretch: dict, owner: dict, *, one_page: bool = False,
+) -> Exception | None:
+    """Run path B until it is level with ``last_a_msg_ts`` or stops moving (a failure keeps its cursor).
+
+    ``owner`` is the character's state. Once another character took over the name, the rest of
+    the stretch was not said to it. Returns the error that stopped the reading, if one did.
+    """
     try:
-        while True:
-            before = state.get('last_b_check_ts')
-            await _run_path_b(name, state)
-            if one_page or not _path_b_is_behind(state) or state.get('last_b_check_ts') in (None, before):
-                return
+        while _signal_check_state.get(name) is owner:
+            before = stretch.get('last_b_check_ts')
+            await _run_path_b(name, stretch)
+            if one_page or not _path_b_is_behind(stretch) or stretch.get('last_b_check_ts') in (None, before):
+                break
+        return None
     except Exception as e:
         # B failures must never affect A, already beyond mark_done;
         # warn only. B retries when b_tick_counter next reaches N;
@@ -892,6 +949,20 @@ async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = Fa
         logger.warning(
             f"[PathB] {name}: AI-aware Stage-1 失败 (skip 本轮，下次 B trigger 重试): {e}"
         )
+        return e
+
+
+async def _read_owed_path_b(name: str, state: dict) -> None:
+    """The stretch left from before. It lies behind A already and needs nothing of A's round."""
+    owed = state.get('b_owed')
+    if owed is None or _is_paused(state, 'owed'):
+        return
+    await _read_path_b_to_the_end(name, owed, state)
+    if _path_b_is_behind(owed):
+        # Whatever stopped it: a try every round would use up the attempts of a page in minutes.
+        _pause(state, 'owed')
+    else:
+        state.pop('b_owed', None)
 
 
 async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: bool) -> None:
@@ -906,10 +977,7 @@ async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: b
     state = _signal_check_state.setdefault(
         name, {'turns_since': 0, 'last_check_ts': None},
     )
-    if state.get('b_owed') is not None:
-        await _read_path_b_to_the_end(name, state['b_owed'])
-        if not _path_b_is_behind(state['b_owed']):
-            state.pop('b_owed', None)
+    await _read_owed_path_b(name, state)
 
     follows = more or state.get('b_follows_backlog', False)
     if not (extracted or follows):
@@ -933,16 +1001,18 @@ async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: b
         state['b_tick_counter'] = state.get('b_tick_counter', 0) + 1
     if not follows and state['b_tick_counter'] < EVIDENCE_AI_AWARE_EVERY_N_A_TICKS:
         return
-    state['b_tick_counter'] = 0
-    await _read_path_b_to_the_end(name, state, one_page=more or not follows)
+    if not _is_paused(state, 'own'):
+        state['b_tick_counter'] = 0
+        error = await _read_path_b_to_the_end(name, state, state, one_page=more or not follows)
+        if error is not None and _could_not_save(error):
+            _pause(state, 'own')
+    if _is_paused(state, 'own'):
+        # It was B's turn and nothing is saved. Owed like a backlog, it is kept on disk and read
+        # after the pause even if the user says nothing more.
+        follows = True
+        if state.get('last_b_check_ts') is None and state.get('last_a_msg_ts') is not None:
+            state['last_b_check_ts'] = state['last_a_msg_ts'] - _path_b_cold_lookback()
     state['b_follows_backlog'] = more or (follows and _path_b_is_behind(state))
-
-
-# Seconds a page waits after its result could not be saved: doubled each time, up to the longest.
-_CATCH_UP_PAUSE = 60
-_CATCH_UP_LONGEST_PAUSE = 15 * 60
-# ``now`` is when the round began; a pause starts when the save failed, after the model call.
-_monotonic = time.monotonic
 
 
 async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
@@ -957,13 +1027,8 @@ async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
     from .extraction_handoff import begin_extraction
 
     start, _own = await extraction_backlog.positions(name)
-    if start is None or not await outbox_infra._cache_index_ready(name):
-        return
     state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
-    page, pause, retry_at = state.get('catch_up_pause') or (None, 0, 0)
-    if page != start:
-        pause = 0
-    elif _monotonic() < retry_at:
+    if start is None or _is_paused(state, 'user') or not await outbox_infra._cache_index_ready(name):
         return
     store = runtime.fact_store
     handoff = await begin_extraction(store, name)
@@ -992,14 +1057,12 @@ async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
                 if handoff is not None:
                     await handoff.schedule()
         await extraction_backlog.read_up_to(name, read_end, more=more, seen=start)
-    except Exception:
-        # The model answered, but the result or the new start could not be saved. A full disk can
-        # stay full for days and must not cost a model call every round. The page is not given up.
-        pause = min(2 * pause, _CATCH_UP_LONGEST_PAUSE) if pause else _CATCH_UP_PAUSE
-        state['catch_up_pause'] = (start, pause, _monotonic() + pause)
+    except Exception as e:
+        # The result or the new start could not be saved. The page is not given up.
+        if _could_not_save(e):
+            _pause(state, 'user')
         raise
     state.pop('catch_up_failures', None)
-    state.pop('catch_up_pause', None)
 
 
 async def _sleep(delay: float) -> None:
@@ -1084,6 +1147,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
         async def _signal_check_one(name: str):
             if not review.is_character_periodic_write_admitted(name):
                 return None
+            state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
             result = await _run_signal_check_with_character_locale(
                 name,
                 _signal_check_one_with_locale,
@@ -1091,6 +1155,9 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
             try:
                 await _store_unread_window(name)
             except Exception as e:
+                if _could_not_save(e) and not _is_paused(state, 'user'):
+                    # The next round starts again from what is on disk, with what was read just now.
+                    _pause(state, 'user')
                 logger.debug(f"[SignalLoop] {name}: 保存未读起点失败，下轮重试: {e}")
             return result
 
@@ -1099,7 +1166,15 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
             mutually independent (per-char event_log lock / files); the outer gather runs
             them in parallel. A failure doesn't block other characters."""
             from .extraction_handoff import ExtractionDeferred, ExtractionOwnerChanged, begin_extraction
-            start_time, processed_turns = None, 0
+            start_time, processed_turns, asked = None, 0, None
+            state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
+
+            def _keep_unsaved_window():
+                # Only its votes failed: read once more without judging, the window gets through.
+                _pause(state, asked)
+                if _signal_check_state.get(name) is state:
+                    _hold_window(name, start_time, processed_turns)
+
             try:
                 if not _signal_check_should_run(name, now):
                     # No conversation here to extract from; facts another device
@@ -1168,12 +1243,19 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     await _judge_pending(name)
                     await _run_path_b_after_a(name, rows, more=more, extracted=False)
                     return
+                if _is_paused(state, 'user'):
+                    # Neither of these waits for this window to be read.
+                    await _judge_pending(name)
+                    await _read_owed_path_b(name, state)
+                    return
 
                 try:
-                    judge = await asyncio.to_thread(_organizes, name)
+                    # Judging takes every fact still waiting, also those whose votes are paused.
+                    judge = not _is_paused(state, 'judge') and await asyncio.to_thread(_organizes, name)
                     if handoff is not None:
                         await handoff.check_current()
                     batch_subjects = {}
+                    asked = 'user'
                     persisted, signals, batch_fact_ids = await store.aextract_facts_and_detect_signals(
                         name, messages,
                         **({'handoff': handoff, 'batch_subjects': batch_subjects} if handoff else {}),
@@ -1218,6 +1300,8 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
 
                 if handoff is not None:
                     await handoff.check_current()
+                if batch_fact_ids:
+                    asked = 'judge'
                 dispatch_ok = await _commit_fact_judgments(name, signals, batch_fact_ids, handoff=handoff)
                 # Share extraction progress even when judging must be retried.
                 if handoff is not None:
@@ -1232,6 +1316,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     await handoff.check_current()
                 elif not dispatch_ok:
                     # Stale identity, partial dispatch or storage failure: keep the window.
+                    _keep_unsaved_window()
                     logger.warning(
                         f"[SignalLoop] {name}: dispatch 有失败，保留 cursor 下轮重试"
                     )
@@ -1246,11 +1331,14 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 _signal_check_mark_done(
                     name, read_end, processed_turns=processed_turns, more=more,
                 )
+                asked = None
 
                 await _run_path_b_after_a(name, rows, more=more, extracted=True)
             except Exception as e:
                 waits = isinstance(e, (ExtractionDeferred, _WindowReadIncomplete))
-                if waits and not isinstance(e, ExtractionOwnerChanged) and start_time is not None:
+                if asked and _could_not_save(e):
+                    _keep_unsaved_window()
+                elif waits and not isinstance(e, ExtractionOwnerChanged) and start_time is not None:
                     # A synced version arrived, before the read or during the model call, and can
                     # wait days for the user's answer. Nothing was kept, so read again from here.
                     _hold_window(name, start_time, processed_turns)

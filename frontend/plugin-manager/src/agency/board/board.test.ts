@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createPinia } from 'pinia'
-import { computed, createApp, defineComponent, h, nextTick, reactive, ref, shallowRef, watchEffect } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, reactive, ref, shallowRef, watchEffect, getCurrentInstance } from 'vue'
+import ElementPlus from 'element-plus'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
@@ -211,6 +212,16 @@ describe('what came of the work, a line each', () => {
     expect(line(mount({ allowance: { commission: used(0.32), daily: daily(0.5, 1, { exceeded: true }) } }), 'usage')).toEqual(['今天 100%', 'warn'])
     unmount!()
     expect(line(mount({ allowance: { commission: used(0.9), daily: daily(0.5, 1, { exceeded: true }) } }), 'usage')).toEqual(['90%', 'warn'])
+  })
+  it('has what is left of its account, and a way to what is counted apart where nothing is known of the plan', () => {
+    const own = (...pools: [id: string, used: number][]) => ({ commission: null, daily: null, own: { id: 'a', name: 'x', quota: { read_at: NOON, pools: pools.map(([id, used_percent]) => ({ id, label: id, state: 'available' as const, meters: [{ id: 'm', label: '', used_percent, window: 'P7D', resets_at: null, status: null }] })) } } })
+    expect(line(mount({ kind: 'codex', allowance: own(['codex', 91]) }), 'usage')).toEqual(['还剩 9%', 'warn'])
+    unmount!()
+    const apart = mount({ kind: 'claude-code', allowance: own(['seven_day_fable', 91]) })
+    expect(apart.querySelector('[data-testid="board-usage"]')).not.toBeNull()
+    expect(apart.textContent).not.toContain('还剩 9%')
+    unmount!()
+    expect(mount({ kind: 'codex', allowance: own() }).querySelector('[data-testid="board-usage"]')).toBeNull()
   })
   it('is a card again once it is opened: her helpers by their faces, and what was added and taken away in all', async () => {
     const files = [{ path: 'a.py', status: 'modified', added: 3, deleted: 1 }, { path: 'b.py', status: 'modified', added: 7, deleted: 2 }] as unknown as TaskView['files']
@@ -495,6 +506,23 @@ describe('what it left in a copy of its own', () => {
     window.dispatchEvent(new Event('focus'))
     await settle()
     expect(canBeKept()).toEqual([['t1', true], ['t2', false]])
+  })
+  it('keeps a copy it is asked about, whatever a reading of them in between says, and lets it go once that is over', async () => {
+    const copy = (state: string) => ({ id: 't1', state, path: '/t1', workdir: '/t1', project_dir: '/p', session_id: 's1', commission_id: null, title: 't1', reason: 'pr_approval', conflicts: [], rounds: 0, checks: 0, pr_asked: true, pr_target: { remote: 'origin', base_branch: 'main', repository: 'x/y' } })
+    const list = (...copies: ReturnType<typeof copy>[]) => ({ worktrees: copies }) as unknown as Awaited<ReturnType<typeof listWorktrees>>
+    vi.mocked(getFamiliarPullRequest).mockReset().mockResolvedValue({ pull_request: null } as Awaited<ReturnType<typeof getFamiliarPullRequest>>)
+    vi.mocked(listWorktrees).mockResolvedValueOnce(list(copy('held'))).mockResolvedValue(list(copy('landing')))
+    const host = show(defineComponent({ setup: () => { getCurrentInstance()!.appContext.app.use(ElementPlus); return () => h(SessionTrees, { row: { id: 's1', project: 'p', tree: 'held' } as unknown as SessionRow }) } }), {})
+    await settle()
+    host.querySelector<HTMLElement>('[data-testid="tree-land-instead"]')!.click()
+    await settle()
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    expect(host.querySelector('[data-tree="t1"]')).not.toBeNull()
+    document.querySelector<HTMLElement>('.el-dialog__footer .is-text')!.click()
+    await settle()
+    await settle()
+    expect(host.querySelector('[data-tree="t1"]')).toBeNull()
   })
   it('leads to the changes, though no file of it is known, and stays there while its pull request is open', async () => {
     const words = AGENCY_WORDS['zh-CN'].board.overview

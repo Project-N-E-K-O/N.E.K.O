@@ -6,6 +6,7 @@
  *
  * Null always means that it is not known, because this kind of familiar does not say. It is never put as 0.
  */
+import type { KindAccount } from '../summon/accounts'
 
 /** How fast something was written, over the whole time a request took: waiting for the first word is part of it. */
 export interface Pace { rate: number; written: number; seconds: number }
@@ -61,12 +62,14 @@ export interface MeterHelper {
   tokens: number | null
   requests: number | null
 }
+/** What is left of the user's account it works with, as its agent said it last. */
+export interface OwnQuota { id: string; name: string; quota: KindAccount['quota'] }
 export interface SessionMeter {
   kind: string
   reports: 'full' | 'context' | 'none'
   context: MeterContext | null
   speed: MeterSpeed | null
-  allowance: { commission: MeterCommission | null; daily: DailyAllowance | null } | null
+  allowance: { commission: MeterCommission | null; own?: OwnQuota | null; daily: DailyAllowance | null } | null
   helpers: MeterHelper[]
 }
 /** What there is in what it remembers. `rules` null: they are counted in with `brief`. */

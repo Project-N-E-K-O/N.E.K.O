@@ -52,6 +52,14 @@ export function useOverview() {
         keep()
       }
     },
+    /** It is wanted, whichever way it stands: something is to be shown in it. */
+    show() {
+      if (!room.value) over.value = true
+      else if (closed.value) {
+        closed.value = false
+        keep()
+      }
+    },
     /** What lay over the conversation goes; what stands beside it stays. */
     leave() { over.value = false },
   }

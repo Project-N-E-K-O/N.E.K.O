@@ -789,6 +789,84 @@
 /* 窗口标题落在晴空那一栏的顶上：白星加蓝灰的字，比原来大一号（美术稿把它放大了 1.2 倍） */
 .nk-set .nk-titlebar__title { color: var(--nk-ink-sky, var(--nk-ink)); font-size: calc(var(--nk-fs-lg) * 1.2); }
 .nk-set .nk-titlebar__title .nk-star { width: 20px; height: 20px; }
+/* 标题栏沿用窗口的两列，搜索框与分区标题左对齐（内容区 14px 加标题 20px）。
+   右边留出拖动和关闭窗口的位置。搜索框和它的下拉列表都要能点。 */
+.nk-set__searchbox {
+  position: relative; z-index: 7; flex: 1; min-width: 0; max-width: 460px;
+  -webkit-app-region: no-drag;
+}
+@media (width > 720px) {
+  .nk-set .nk-titlebar { display: grid; grid-template-columns: subgrid; gap: 0; }
+  .nk-set__searchbox, .nk-set .nk-titlebar__ctl { grid-column: 2; grid-row: 1; }
+  .nk-set__searchbox { margin: 0 86px 0 34px; }
+}
+.nk-set__searchbox .nk-set__search {
+  width: 100%; height: 35px; padding: 0 9px 0 13px; gap: 9px;
+  border-color: color-mix(in srgb, var(--nk-ink-3) 31%, transparent);
+  background: color-mix(in srgb, var(--nk-surface-solid) 78%, transparent);
+}
+.nk-set__searchbox .nk-set__search:focus-within { border-color: var(--nk-primary); }
+.nk-set__search > .nk-icon { width: 16px; height: 16px; flex: none; }
+.nk-set__search > kbd {
+  padding: 0 6px; border: 1px solid var(--nk-line-strong); border-radius: 6px;
+  font: 12px/19px var(--nk-font); color: var(--nk-ink-3); white-space: nowrap;
+}
+.nk-set__search:focus-within > kbd { display: none; }
+.nk-set__results {
+  position: absolute; top: 42px; left: 0; box-sizing: border-box;
+  width: 100%; max-height: min(380px, 100dvh - 112px); padding: 6px;
+  overflow: hidden auto; overscroll-behavior: contain;
+  border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-line-strong);
+  background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2);
+}
+.nk-set__result {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 12px;
+  padding: 10px 12px; cursor: pointer; border-radius: var(--nk-r-row); overflow-wrap: anywhere;
+}
+.nk-set__result[aria-selected="true"], .nk-set__result:hover { background: var(--nk-primary-soft); }
+.nk-set__result-title { color: var(--nk-ink); font: var(--nk-type-row); }
+.nk-set__result-category { color: var(--nk-primary-ink); font: var(--nk-type-hint); }
+.nk-set__result-hint, .nk-set__empty { color: var(--nk-ink-2); font: var(--nk-type-hint); }
+.nk-set__result-hint { grid-column: 1 / -1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.nk-set__empty { padding: 12px; text-align: center; }
+/* 搜索定位：借用行左侧的留白，色带从标题背后淡出，不盖住控件。 */
+.nk-set__match, .nk-set__match-focus { position: relative; isolation: isolate; }
+.nk-set__pane :is(.nk-check, .nk-topic) { --nk-match-left: -1px; }
+.nk-set__card { --nk-match-left: 5px; }
+.nk-set__match::before, :is(.nk-set__match, .nk-set__match-focus)::after {
+  content: ""; position: absolute; pointer-events: none; left: var(--nk-match-left, -12px);
+}
+.nk-set__match::before, .nk-set__match:not(.nk-set__match-focus)::after { animation: nk-set-match 2s ease both; }
+.nk-set__match::before {
+  z-index: -1; inset-block: 4px; right: 0; border-radius: var(--nk-r-row);
+  background: linear-gradient(100deg, color-mix(in srgb, var(--nk-lit-a) 23%, transparent),
+    color-mix(in srgb, var(--nk-lit-b) 13%, transparent) 38%, transparent 78%);
+}
+/* 独占一张卡的设置贴合原来的圆角，分组卡要把 .nk-groupcard 的内边距也算上。 */
+.nk-groupcard > .nk-setrow.nk-set__match:only-child::before { inset: -2px -20px -4px; border-radius: var(--nk-r-card); }
+.nk-set__card.nk-set__match::before { inset: 0; border-radius: inherit; }
+:is(.nk-set__match, .nk-set__match-focus)::after {
+  top: 50%; transform: translateY(-50%); width: 3px; height: 58%; max-height: 34px; border-radius: 99px;
+  background: linear-gradient(var(--nk-lit-a), var(--nk-lit-b));
+}
+@keyframes nk-set-match {
+  0%, 100% { opacity: 0; }
+  10%, 65% { opacity: 1; }
+}
+/* 整行开关、勾选格和档位用定位条指示焦点。Tab 或方向键移开后恢复控件本身的焦点框。 */
+.nk-set__match-focus::after {
+  background: linear-gradient(color-mix(in srgb, var(--nk-primary-ink) 50%, var(--nk-lit-a)),
+    color-mix(in srgb, var(--nk-primary-ink) 50%, var(--nk-lit-b)));
+}
+.nk.nk-set-scrim .nk-setrow[tabindex="-1"]:focus-visible,
+.nk.nk-set-scrim .nk-set__match-focus:focus-visible,
+.nk.nk-set-scrim .nk-check.nk-set__match-focus:has(> input:focus-visible),
+.nk.nk-set-scrim .nk-set__match-focus .nk-track > button:focus-visible,
+.nk.nk-set-scrim .nk-set__match-focus .nk-track > button:focus-visible > span { outline: none; box-shadow: none; }
+.nk.nk-set-scrim .nk-set__card.nk-set__match-focus:focus-visible { box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
+@media (forced-colors: active) {
+  :is(.nk-set__match, .nk-set__match-focus)::after { background: Highlight; }
+}
 .nk-set__nav {
   /* 列宽跟着内容走：最长的那个导航名加上留白，最宽 210px（俄语「Дополнительно」正好放下）。
      不按最宽的语言定死：固定 210px 时，中文两三个字只占选中框的四成，星角离文字一百多像素。
@@ -1090,7 +1168,7 @@
   .nk-set { border-radius: 0; border: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
   .nk-set::before { grid-row: 1 / 3; background: var(--nk-set-nav-veil), var(--nk-refract, none) center / 100% 100% no-repeat, var(--nk-glass-sky, none); box-shadow: none; }
   .nk-set::after { grid-column: 1; grid-row: 3; background: var(--nk-refract, none) center / 100% 100% no-repeat; }
-  .nk-set__nav { grid-row: 2; width: 100%; max-width: none; flex-direction: row; padding: 0 12px 10px; overflow: auto hidden; }
+  .nk-set__nav { grid-row: 2; width: 100%; max-width: none; flex-direction: row; padding: 12px 12px 10px; overflow: auto hidden; }
   .nk-set__pane { grid-column: 1; grid-row: 3; }
   .nk-set__navsep { width: 1px; height: auto; margin: 8px 4px; }
   .nk-set__pane { padding: 0 26px 24px 16px; }   /* 右边同样并进原来那 10px 槽 */
@@ -1098,11 +1176,19 @@
   .nk-set .nk-setrow__ctl input[type="range"].nk-slider { width: 120px; }
 }
 
+/* 标题和长译文放不下时，搜索框在标题栏单独占一行。 */
+@media (max-width: 560px) {
+  .nk-set .nk-titlebar { display: grid; grid-template-columns: 1fr auto; grid-template-rows: 54px auto; gap: 0; height: auto; padding: 0 16px; }
+  .nk-set__searchbox { grid-column: 1 / -1; grid-row: 2; max-width: none; }
+  .nk-set__search > kbd { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nk-orbs-host, [data-neko-voice-session-quick-control-slot], .neko-mic-main-action-row, .mic-option, .speaker-option,
   :is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon),
   .nk-orb, .nk-orb::before, .nk-orb__face, .nk-orb__face::before, .nk-orb__face::after, .nk-orb__icon, .nk-orb__icon *, .nk-orb::after, .nk-orb-mini, .nk-switch-shim > div::after, .nk-switch-shim, .nk-switch-shim > div,
   .nk.nk-set-scrim, .nk-set, .nk-set::after, .nk-set__frame::after, .nk-set .nk-titlebar::after, .nk-set__frame > .nk-ears, .nk-set__section, .nk-set__cards > *, .nk-setreveal,
+  .nk-set__match::before, .nk-set__match::after,
   .nk.nk-quick > *, .nk-quick__head::after, .nk-quick__name .nk-star, .nk-quick__tiles > *, .nk-toggle-row, .nk-topic, .nk-topic .nk-pawmark,
   .nk-orbs-host :is([id^="live2d-popup-"], [id^="vrm-popup-"], [id^="mmd-popup-"], [id^="pngtuber-popup-"])::after, [data-neko-sidepanel]::after,
   [data-neko-voice-session-quick-control-slot] { transition-duration: .01ms !important; animation: none !important; }

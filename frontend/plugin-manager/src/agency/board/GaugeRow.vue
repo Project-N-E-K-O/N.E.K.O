@@ -14,8 +14,8 @@ import { computed } from 'vue'
 import { titleWhenCut } from '@/utils/cutTitle'
 import { toneOf } from './numbers'
 
-const props = withDefaults(defineProps<{ label: string; value: string; beside?: string; share: number; pace?: number | null; said?: string }>(), { beside: '', pace: null, said: '' })
-const tone = computed(() => toneOf(props.share))
+const props = withDefaults(defineProps<{ label: string; value: string; beside?: string; share: number; pace?: number | null; said?: string; /** It is running out, whatever the share is. */ nearly?: boolean }>(), { beside: '', pace: null, said: '', nearly: false })
+const tone = computed(() => (props.nearly && toneOf(props.share) === 'plain' ? 'high' : toneOf(props.share)))
 const style = computed(() => ({
   '--p': `${Math.min(100, props.share * 100)}%`, '--p-inv': String(props.share > 0.005 ? 1 / Math.min(1, props.share) : 200),
   ...(props.pace !== null && { '--pace': `${props.pace * 100}%` }),

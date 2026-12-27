@@ -427,6 +427,7 @@ export default {
     installed: 'インストール済み',
     usingBuiltin: '内蔵版を使用中',
     autoUpgradeBlocked: '自動アップグレード不可',
+    missingInstalledVersion: 'インストール記録にバージョンがないため、自動更新できません。再インストールするには、重要なデータをバックアップし、「インストール済み」でプラグインの詳細を開いてアンインストールしてから、プラグインマーケットで再度インストールしてください。',
     installing: 'インストール中...',
     installSuccess: 'インストールタスクを作成: {name}',
     installFailed: 'インストールに失敗しました',
@@ -557,7 +558,10 @@ export default {
     unsafeProfilePath: '記録されたパッケージ Profile のパスは安全ではありません。',
     packageIdentityMismatch: 'パッケージ ID が対象プラグインと一致しません。',
     confirmationChanged: '確認後にプラグインまたはパッケージが変更されました。新しい計画を確認してください。',
-    confirmationRequired: 'インストール前に現在のアップグレード計画を確認してください。'
+    confirmationRequired: 'インストール前に現在のアップグレード計画を確認してください。',
+    handoff: {
+      queued: '現在の処理が終わると、次のプラグインの確認画面が表示されます。',
+    }
   },
   pluginUpdates: {
     button: '更新を確認',
@@ -569,7 +573,7 @@ export default {
     close: '閉じる',
     dragHint: 'ドラッグで移動',
     allUpToDate: 'すべてのプラグインが最新です',
-    checkIncomplete: '一部のプラグインの最新版を確認できませんでした。詳細は「サーバーログ」をご確認ください。',
+    checkIncomplete: '一部のプラグインの更新を確認できませんでした。インストール記録またはサーバーログを確認してください。',
     update: '更新',
     updating: '更新中…',
     updateAll: 'すべて更新',

@@ -2,6 +2,8 @@ import { ART, ROLE_PARTS, SHADOW_PARTS, artUrl } from './familiarArt'
 import type { ArtPose, Box, Profession } from './familiarArt'
 
 const MIN_EFFECT_WIDTH_PX = 6
+/** The three z of a sleeper are one picture: cut apart (in its 256 px square) so that they can rise one after another. */
+const SLEEP_Z = ['inset(46px 234px 0 0)', 'inset(23px 203px 202px 23px)', 'inset(0 0 219px 53px)']
 
 type Matrix = [number, number, number, number, number, number]
 export interface RigLayer {
@@ -185,13 +187,9 @@ export function familiarRig(
         h = box[3] * factor
       box = [box[0] + (box[2] - w) / 2, box[1] + box[3] - h, w, h]
     }
-    add(
-      `fx/${key}`,
-      affine(ART.assets[`fx/${key}`]!.content, box),
-      'mark',
-      key,
-      pose === 'dragging' && key === 'send-arrow' ? 'lift-arrow' : ''
-    )
+    const at = affine(ART.assets[`fx/${key}`]!.content, box)
+    if (key === 'sleep-z') SLEEP_Z.forEach((clip, i) => add(`fx/${key}`, at, 'mark', key, `z-${i + 1}`, clip))
+    else add(`fx/${key}`, at, 'mark', key, pose === 'dragging' && key === 'send-arrow' ? 'lift-arrow' : '')
   }
   return layers
 }

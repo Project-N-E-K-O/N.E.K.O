@@ -4,7 +4,7 @@
     <div v-if="row" class="summon__cols">
       <KindRoster v-if="step === 'who'" :rows="rows" :model-value="chosen" @update:model-value="choose" @take="take" />
       <FamiliarForm v-else-if="step === 'what'" :model-value="form" class="summon__form" :busy="busy" :presets="presets" @fill="fill" @pick="pick" />
-      <BringIn v-else :key="row.name" :row="row" :looking="looking" class="summon__form" @look="look" />
+      <BringIn v-else :key="`${row.name} ${state === 'signin'}`" :row="row" :looking="looking" class="summon__form" @look="look" />
       <KindStage v-if="step === 'who'" :key="row.name" :row="row" :accounts="accounts" :account="account" :standing="hasSignIns(row) ? standing : 'there'" @again="reread" @update:account="pickAccount" @take="take" @more="router.push({ name: 'AgencyKind', params: { kind: row.name }, query: hand ? { hand: hand.session } : {} })" />
       <section v-else class="summon__one">
         <KindFigure :kind="row.name" :state="state" />
@@ -25,12 +25,12 @@ import './catalog'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { consoleErrorCode, draftFamiliar, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
+import { draftFamiliar, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
 import type { FamiliarTemplate } from '@/api/console'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
-import { startCommission } from '../journal/client'
+import { refused } from '../refused'
 import { kindOf } from '../kinds'
 import { useAgencyStore } from '../store'
 import { strong } from '../strong'
@@ -77,11 +77,14 @@ const picked = ref<string | null>(null)
 const canUse = (id: string | null) => accounts.value.some((each) => each.id === id && usable(each))
 watch(accounts, (now) => {
   if (picked.value) account.value = canUse(picked.value) ? picked.value : null
-  else if (!canUse(account.value)) account.value = bestOf(now, last.value)?.id ?? null
+  // Nobody chose the model set up with us: it was taken as no sign-in could be used, and goes as soon as one can.
+  else if (!canUse(account.value) || (account.value === 'host' && last.value !== 'host')) account.value = bestOf(now, last.value)?.id ?? null
   // Read only once the user was past that: it stands on the page from now on.
   if (step.value === 'what') picked.value ??= account.value
 })
-function pickAccount(id: string) { account.value = picked.value = id }
+/** The user chose it. The model set up with us is also taken by itself: then it is not the one to begin with from now on. */
+const named = ref(false)
+function pickAccount(id: string) { account.value = picked.value = id; named.value = true }
 const using = computed(() => { const one = accounts.value.find((each) => each.id === account.value); return one && accounts.value.length > 1 ? accountName(one, words) : '' })
 const title = computed(() => (step.value === 'who' ? t('kinds.who.title') : step.value === 'what' ? t('kinds.what.title') : t(state.value === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title')))
 const failure = ref<unknown>(null)
@@ -92,7 +95,7 @@ const read = () => listKinds().then((view) => {
   if (step.value !== 'who') take()
 }, (error) => { failure.value = error })
 void read()
-const choose = (name: string) => { if (name !== chosen.value) picked.value = null; chosen.value = name }
+const choose = (name: string) => { if (name !== chosen.value) { picked.value = null; named.value = false } chosen.value = name }
 /** It had to be asked to come first: that was the second step then. */
 const brought = ref(false)
 /** With which sign-in is not settled: they are not read yet, or the one it was to be cannot be worked with now. The host would take the one used last, which nobody chose. */
@@ -175,25 +178,37 @@ async function fill() {
 const DUTY_MOST = 200
 /** What the rest was filled in out of: all of that is in it. */
 let madeOf = ''
+/** For the user to send: under whatever they wrote to it meanwhile. */
+const leave = (session: string, text: string) => { store.drafts[session] = [store.drafts[session], text].filter(Boolean).join('\n') }
+/**
+ * Given it as if the user said it there, and seen through as that is: where no answer came, it stands there as not sent until the host
+ * says what became of it. Refused, or not taken as the host says then, it waits in the input, where it is kept. (It may be on record all
+ * the same, as stopped or failed.)
+ */
+async function give(session: string, text: string) {
+  await store.say(session, text, 'start')
+  const left = store.sent.find((each) => each.session === session && each.state === 'failed')
+  if (!left) return
+  // (Not where the user had it back, or said it once more meanwhile.)
+  const back = () => { if (store.sent.some((each) => each.id === left.id && each.state === 'failed') && !store.sent.some((each) => each.first?.some((at) => at.id === left.id))) store.takeBack(left.id) }
+  if (refused(left.failure)) back()
+  else void store.whenKnown(left.request).then((later) => { if (later?.state === 'not_taken') back() })
+}
 async function make() {
   if (busy.value) return
   if (unsettled.value) return void (step.value = 'who')
   const { about, ...rest } = form
   // What it was said to be for is not lost where nobody had the rest filled in.
-  const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined }
+  const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined, ...(account.value === 'host' && !named.value ? { account_unasked: true } : {}) }
   if (hand) store.handingOver.add(hand.session)
   const made = await during('make', async () => {
     const one = await makeFamiliar(asked)
-    // It is here either way. What it did not get to hear waits in its input: it was refused, or no answer came and it has nothing in hand.
-    // (What was refused may be on record all the same, as stopped or failed.)
-    const text = hand ? about.trim() : ''
-    const heard = !text || await startCommission(one.session_id, text).then(() => true, (error) => (consoleErrorCode(error) ? false : null))
+    // It is here either way.
+    if (hand && about.trim()) await give(one.session_id, about.trim())
     // What found no room in what it is there for, or was said beside that, is not lost either: it waits there as well.
     const rest = hand || about.trim() === madeOf ? '' : about.trim()
-    if (rest && rest !== asked.duty) store.drafts[one.session_id] = rest
+    if (rest && rest !== asked.duty) leave(one.session_id, rest)
     await store.loadSessions()
-    const status = store.rowOf(one.session_id)?.commission?.status
-    if (heard === false || (heard === null && (!status || ['cancelled', 'failed'].includes(status)))) store.drafts[one.session_id] = text
     return one
   }).finally(() => { if (hand) store.handingOver.delete(hand.session) })
   if (!made) return
@@ -214,9 +229,10 @@ function back() {
 const say = computed(() => {
   if (step.value === 'what') return t(hand ? 'kinds.her.handing' : 'kinds.her.what')
   if (step.value === 'bring') return t(state.value === 'signin' ? 'kinds.her.signinHow' : isBroken(state.value) ? saidOfBroken(state.value) : 'kinds.her.bring')
-  const busy = accounts.value.find((each) => each.used_by.length)
+  // Of the sign-ins only: any number may work with the model set up with us at once.
+  const busy = accounts.value.find((each) => each.login !== 'host' && each.used_by.length)
   const free = bestOf(accounts.value, last.value)
-  if (busy && free && !free.used_by.length) {
+  if (busy && free && free.login !== 'host' && !free.used_by.length) {
     // A long name (an address, mostly) does not go into what she says.
     const said = (each: KindAccount) => (each.login === 'own' ? t('kinds.her.first') : accountName(each, words))
     const who = busy.used_by[0]!.name

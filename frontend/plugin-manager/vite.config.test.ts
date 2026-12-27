@@ -22,6 +22,10 @@ describe('Vite Market proxy', () => {
     const patterns = Object.keys(proxy).map((pattern) => new RegExp(pattern))
 
     expect(patterns.some((pattern) => pattern.test('/market/download-preferences?token=t'))).toBe(true)
+    for (const path of ['/market/override-confirmation', '/market/takeover-confirmation']) {
+      expect(patterns.some(pattern => pattern.test(path))).toBe(true)
+      expect(patterns.some(pattern => pattern.test(path + '/other'))).toBe(false)
+    }
     expect(patterns.some((pattern) => pattern.test('/market/download-history/reset?token=t'))).toBe(true)
     expect(patterns.some((pattern) => pattern.test('/market/github-proxy/measure'))).toBe(false)
   })

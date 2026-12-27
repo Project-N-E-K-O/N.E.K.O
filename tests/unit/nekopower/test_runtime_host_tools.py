@@ -117,7 +117,7 @@ async def test_ask_user_question_returns_the_answers_as_compact_json(tmp_path: P
         HostCallbacks(ask_user=_recording(answers, asked)),
         [call("ask_user_question", {"questions": questions}), finish("tool_calls")],
     )
-    assert asked == [("s1", {"questions": questions})]
+    assert asked == [("s1", {"questions": questions, "tool_call_id": "call-1"})]
     assert events.of("tool_end")[0]["text"] == (
         '{"answers":[{"id":"mode","selected":["Fast (Recommended)"]},'
         '{"id":"name","selected":[],"custom":"release-2"},{"id":"skipped","selected":[]}]}'

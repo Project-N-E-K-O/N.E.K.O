@@ -242,11 +242,11 @@ async def test_commission_cleanup_specs_match_init_and_scopes(tmp_path: Path) ->
         cid = comm_row.id
         sid = sess_row.id
         mgr._sessions[cid] = _Session(commission_id=cid, session_id=sid)
+        mgr._pending_compaction_fp[cid] = ("ack", sid, None, ())
         mgr._held_by[sid] = cid
         mgr._session_of[cid] = sid
         mgr._queue.append(cid)
         mgr._starting_workdirs[cid] = ("/tmp/work",)
-        mgr._pending_prefetched[cid] = (1, ["k1"])
         mgr._queued_ready[cid] = lambda: True
         mgr._candidates[cid] = ("p1",)
         mgr._deferred_queued.add(cid)
@@ -259,7 +259,7 @@ async def test_commission_cleanup_specs_match_init_and_scopes(tmp_path: Path) ->
         # preserved across cleanup, and retains queue/round/terminal state for the next attempt.
         assert cid not in mgr._sessions
         assert cid not in mgr._starting_workdirs
-        assert cid not in mgr._pending_prefetched
+        assert cid not in mgr._pending_compaction_fp
         assert sid not in mgr._held_by
         assert cid in mgr._deferred_queued
         assert cid in mgr._queued_ready
@@ -271,9 +271,9 @@ async def test_commission_cleanup_specs_match_init_and_scopes(tmp_path: Path) ->
         # Full _discard clears both slot-ephemeral and round-ephemeral state (including _deferred_queued
         # and _queued_ready), while keeping terminal-only markers intact.
         mgr._queue.remove(cid)
-        mgr._pending_prefetched[cid] = (2, ["k2"])
+        mgr._pending_compaction_fp[cid] = ("ack", sid, None, ())
         mgr._discard(cid)
-        assert cid not in mgr._pending_prefetched
+        assert cid not in mgr._pending_compaction_fp
         assert cid not in mgr._deferred_queued
         assert cid not in mgr._queued_ready
         assert cid not in mgr._candidates

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -51,10 +52,12 @@ class MarketInstallRequest(BaseModel):
     payload_hash: str | None = Field(None, description="可选的 payload hash 二次校验")
     plugin_id: str | None = Field(None, description="Market 侧的插件标识")
     version: str | None = Field(None, description="版本号")
+    # Bind a direct replacement to the installed version shown at confirmation.
+    expected_current_version: str | None = None
     # v2 passes stable/beta channels to clients so lock entries retain complete evidence.
     channel: str | None = Field(
         default=None,
-        description="Market 上 latest_version.channel；None 时按 'stable' 处理",
+        description="Market 上 latest_version.channel；省略时按版本和摘要匹配发布记录",
     )
     published_at: str | None = Field(
         default=None,
@@ -102,6 +105,11 @@ class MarketInstallRequest(BaseModel):
         description="服务端内部传递的已确认 manual ownership/content 指纹",
     )
 
+    @field_validator("version")
+    @classmethod
+    def _normalize_version(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
     @field_validator("package_sha256", mode="before")
     @classmethod
     def _validate_package_sha256(cls, value: object) -> str:
@@ -144,6 +152,8 @@ def _market_release_request_error(payload: MarketInstallRequest) -> str | None:
 
     if not str(payload.plugin_id or "").strip() or not str(payload.version or "").strip():
         return "Market 安装需要市场插件 ID 和版本"
+    if ".." in payload.version or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", payload.version):
+        return "Invalid Market version"
     channel = str(payload.channel or "").strip()
     if channel and channel not in ("stable", "beta"):
         return "Market 安装的发布通道只能是 stable 或 beta"

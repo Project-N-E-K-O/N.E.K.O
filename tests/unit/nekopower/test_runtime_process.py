@@ -1037,6 +1037,39 @@ async def test_a_text_the_runtime_process_cannot_be_sent_is_refused_under_its_nu
     [rejected] = events.of("error")
     assert (rejected["command"], rejected["serial"]) == ("steer", 4)
     assert parse_event(rejected).serial == 4
+    # So is what would be had back of it: nobody is left there to give it back.
+    await runtime.withdraw("s1", 3)
+    assert len(pipe.sent) == written
+    assert [(event["command"], event["serial"]) for event in events.of("error")][1:] == [("withdraw", 3)]
+
+
+async def test_a_text_is_had_back_out_of_the_child_behind_the_very_text(tmp_path: Path, local_only: None) -> None:
+    """The one way there keeps them in order, however close together they are sent; and it is the child's own answer that says so."""
+    events = Recorder()
+    runtime = SubprocessRuntime(events, HostCallbacks(), idle_exit_seconds=1.5)
+
+    def respond(body: dict) -> list[dict]:
+        first = "begin" in _last_user_text(body)
+        return [*([sse_sleep(1.0)] if first else []), sse_text("begun" if first else "gone on"), sse_finish()]
+
+    with FakeOpenAIServer(respond) as server:
+        try:
+            await runtime.start(_spec(tmp_path, "s1", server.base_url))
+            await runtime.prompt("s1", "begin", serial=1)
+            await events.wait_for(lambda e: e["type"] == "taken" and e["session_id"] == "s1", timeout=90)
+            for serial, text in ((2, "make it blue"), (3, "keep the logo")):
+                await runtime.steer("s1", text, serial=serial)
+            await runtime.withdraw("s1", 2)
+            await runtime.withdraw("s1", 1)
+            await runtime.withdraw("nobody", 1)
+            ended = await events.wait_ended("s1", timeout=90)
+            assert [(event["serial"], event["done"]) for event in events.of("withdrawn")] == [(2, True), (1, False)]
+            assert [(event["session_id"], event["command"]) for event in events.of("error")] == [("nobody", "withdraw")]
+            assert ended["inputs"] == 3 and "keep the logo" in str(server.requests[-1]) and "make it blue" not in str(server.requests)
+            for event in events.events:
+                parse_event(event)
+        finally:
+            await runtime.shutdown()
 
 
 # ---------------------------------------------------------------------------

@@ -754,6 +754,7 @@ def judgment(window, monkeypatch):
 
 def _judge_tick(w, monkeypatch, path, *, legacy=False):
     if path == 'pending':
+        monkeypatch.setattr(w.signal, '_signal_check_state', {NAME: {'turns_since': 0, 'last_check_ts': None}})
         return w.signal._judge_pending(NAME)
 
     from datetime import datetime
@@ -843,6 +844,9 @@ async def test_judgment_rechecks_original_window_under_settlement(judgment, monk
         w.runtime.writer.check()
         await w.native.close()
         w.store._facts.clear()
+        # By the time it is asked for again, the pause after the failed save is over.
+        paused = w.signal._signal_check_state.get(NAME, {}).pop('pauses', {})
+        assert ('judge' in paused) == (when_waiting == 'marker')
         await w.signal._judge_pending(NAME)
         assert _judgment_state(w) == (True, 1.5, 1.5, 2)
         assert w.owed.exists()
@@ -969,8 +973,9 @@ async def test_busy_judgment_cannot_skip_a_window_without_a_safe_handoff(judgmen
         # Where the old character's extraction stood went with it.
         assert not state
     else:
-        # Only a deferral pins the start of a cold window; either way nothing counts as read.
-        assert bool(state.get('unread')) == bool(state['last_check_ts']) == (failure == 'registration')
+        # A deferral keeps the start of a cold window, and so do votes that could not be saved;
+        # either way nothing counts as read.
+        assert bool(state.get('unread')) == bool(state['last_check_ts']) == (failure in ('registration', 'after_votes'))
         assert state['turns_since'] == 1
     assert not state.get('b_tick_counter') and not state.get('last_a_msg_ts')
     w.signal.runtime.reflection_engine.aauto_promote_stale.assert_not_awaited()

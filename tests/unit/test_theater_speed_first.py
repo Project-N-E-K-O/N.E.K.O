@@ -11,6 +11,18 @@ from tests.unit.test_theater_numeric_v2_runtime import _binding, _opening
 from tests.unit.test_theater_numeric_v2_unified_pacing import story_for
 
 
+class _BoundCharacterConfig:
+    """Strict-read stand-in: the bound card must be readable before an opening runs."""
+
+    def load_characters(self, require_authoritative: bool = False) -> dict:
+        # Test doubles without a config path keep the loader fallback of
+        # llm_context._strict_character_snapshot, so the card lives here.
+        return {
+            "当前猫娘": "Lan",
+            "猫娘": {"Lan": {"_reserved": {"character_id": _binding()["character_id"]}, "性格": "温和"}},
+        }
+
+
 @pytest.fixture
 def speed_first(monkeypatch):
     from utils import preferences
@@ -66,7 +78,7 @@ async def test_opening_with_author_boundaries_does_not_call_review(speed_first, 
         return {'performance': '（抬眼）你好。', 'suggested_inputs': []}
     monkeypatch.setattr(workflow.NumericV2Actor, 'generate_opening', opening)
     result = await workflow.generate_validated_opening(
-        engine=NumericV2Engine.from_mapping(story), config_manager=object(), session_id='speed-opening',
+        engine=NumericV2Engine.from_mapping(story), config_manager=_BoundCharacterConfig(), session_id='speed-opening',
         catgirl_binding=_binding(), actor_budget_profile='balanced')
     assert result['performance'] == '（抬眼）你好。'
 

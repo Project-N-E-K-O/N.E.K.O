@@ -26,7 +26,11 @@ the shapes the agents of the catalog take (design ``02``, section 12):
   what it answers when asked who is signed in (nobody, without that file),
   ``quota.json`` what is left. Without the variable it knows neither question.
   With ``late`` there, it answers that it does not know who is signed in, and tells it a moment later.
+* ``FAKE_ACP_MODEL_URL``, ``FAKE_ACP_MODEL_TOKEN``, ``FAKE_ACP_MODEL_INTERFACE`` (``chat`` or ``messages``): the model
+  it asks for ``!ask``, and in what.
 * ``FAKE_ACP_STEPS``: the steps (a JSON list, as below) of a prompt that has none.
+* ``FAKE_ACP_TURNS=<file>``: a JSON list of such lists, one for each prompt that has none, taken from
+  the file as they are used; a test may write it anew as it goes. With none left, ``FAKE_ACP_STEPS``.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_FAIL_FIRST=1``: the first prompt without steps it is sent
   (in its home, whatever process) says a word, then fails.
@@ -62,6 +66,7 @@ with ``!`` is a step, carried out in order::
     !mode <id>               it changed its mode by itself
     !usage <used> <size>     how full its context is
     !offline <times>         it cannot reach its service and tries again that often, saying so each time as Codex does
+    !offline-between <times>  the same as OpenCode does: which try comes next, gone again as it makes that one
     !gives-up                it says so of an error it does not try again after
     !sleep <seconds>         wait; a cancel ends it
     !until <file>            wait until that file is there (a minute at most); a cancel ends it
@@ -70,6 +75,9 @@ with ``!`` is a step, carried out in order::
     !write <name> <text>     it writes a file in the directory its session works in, asking first (a call of kind ``edit``)
     !error <json>            it fails with that error: ``{"code", "message", "data"}``
     !quota <json>            it tells what is left of its account's quota, unasked
+    !ask <json>              it asks its model, ``{"times": 1, "words": "hello"}`` at once, and says what that wrote; refused,
+                             it says so and ends its turn, as OpenCode and Claude Code do
+    !ask-later <seconds>     something it left running asks its model that much later, whatever becomes of the turn
     !crash                   the process exits at once
 
 A prompt without steps is answered with ``echo: <the prompt>``.
@@ -285,11 +293,57 @@ def asked(session_id: str, call: dict[str, Any]) -> str:
     return "cancelled"
 
 
-def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str, Any]:
+def next_turn() -> list[str]:
+    """The steps of the next turn a test scripted (``FAKE_ACP_TURNS``); none where it scripted no more."""
+    if not os.environ.get("FAKE_ACP_TURNS"):
+        return []
+    with _record_lock, _alone():
+        script = Path(os.environ["FAKE_ACP_TURNS"])
+        turns = json.loads(script.read_text(encoding="utf-8")) if script.exists() else []
+        if turns:
+            script.write_text(json.dumps(turns[1:]), encoding="utf-8")
+    return turns[0] if turns else []
+
+
+def steps_of(text: str) -> list[str]:
+    steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
+    return steps or next_turn() or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
+
+
+def ask_model(session_id: str, words: str) -> tuple[int, str]:
+    """Ask the model it is pointed at, streamed; returns the status and what was written."""
+    messages = os.environ.get("FAKE_ACP_MODEL_INTERFACE") == "messages"
+    body = {"model": "whatever it calls it", "stream": True, "max_tokens": 1000, "messages": [{"role": "user", "content": words}]}
+    token = os.environ["FAKE_ACP_MODEL_TOKEN"]
+    request = urllib.request.Request(
+        os.environ["FAKE_ACP_MODEL_URL"] + ("/messages" if messages else "/chat/completions"), data=json.dumps(body).encode(),
+        headers={"content-type": "application/json", **(
+            {"x-api-key": token, "anthropic-version": "2023-06-01", "anthropic-beta": "a-feature"} if messages
+            else {"authorization": f"Bearer {token}"}
+        )},
+    )
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=60) as answer:
+            status, raw = answer.status, answer.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read().decode("utf-8")
+    except OSError as exc:
+        status, raw = 0, str(exc)
+    written = raw
+    if status == 200:
+        events = [json.loads(line[5:]) for line in raw.splitlines() if line.startswith("data:") and "[DONE]" not in line]
+        written = "".join(
+            str((event.get("delta") or {}).get("text") or "") if messages
+            else "".join(str((choice.get("delta") or {}).get("content") or "") for choice in event.get("choices") or [])
+            for event in events
+        )
+    record("model-answer", session=session_id, words=words, status=status, written=written)
+    return status, written
+
+
+def run_prompt(session_id: str, session: dict[str, Any], text: str, steps: list[str]) -> dict[str, Any]:
     cancel: threading.Event = session["cancel"]
     cancel.clear()
-    steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
-    steps = steps or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
     refuses, refused = os.environ.get("FAKE_ACP_REFUSES"), HOME / "fake-refused"
     if refuses and refuses in text and not refused.exists():
         refused.touch()
@@ -336,6 +390,25 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
             update(session_id, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": rest}})
         elif verb == "update":
             update(session_id, json.loads(rest))
+        elif verb == "ask":
+            spec = json.loads(rest or "{}")
+            answers: list[tuple[int, str]] = []
+            asking = [
+                threading.Thread(target=lambda: answers.append(ask_model(session_id, spec.get("words", "hello"))), daemon=True)
+                for _ in range(spec.get("times", 1))
+            ]
+            for each in asking:
+                each.start()
+            for each in asking:
+                each.join()
+            away = next((answer for answer in answers if answer[0] != 200), None)
+            reply = f"API Error: {away[0]} {away[1]}" if away else answers[0][1]
+            said.append(reply)
+            update(session_id, {"sessionUpdate": "agent_message_chunk", "messageId": uuid.uuid4().hex, "content": {"type": "text", "text": reply}})
+            if away:
+                break
+        elif verb == "ask-later":
+            threading.Timer(float(rest), ask_model, (session_id, "left running")).start()
         elif verb == "stop":
             stopped = True
             break
@@ -438,6 +511,11 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                 update(session_id, _codex_error(f"Reconnecting... {tried}/{rest}", will_retry=True))
         elif verb == "gives-up":
             update(session_id, _codex_error("exceeded retry limit", will_retry=False))
+        elif verb == "offline-between":
+            for tried in range(1, int(rest) + 1):
+                update(session_id, _opencode_retry(tried))
+                # As it makes that try, and whatever comes of it.
+                update(session_id, _opencode_retry(None))
         elif verb == "sleep":
             cancel.wait(float(rest or "1"))
         elif verb == "until":
@@ -462,6 +540,13 @@ def _codex_error(message: str, *, will_retry: bool) -> dict[str, Any]:
     }}}}
 
 
+def _opencode_retry(attempt: int | None) -> dict[str, Any]:
+    """Which try comes next, or that none is waited for, as OpenCode tells it (2.6.7, 2026-12-25)."""
+    return {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None if attempt is None else {
+        "attempt": attempt, "error": {"type": "provider.transport", "message": "the service cannot be reached"}, "nextRetryAt": "2026-12-25T00:00:00.000Z",
+    }}}
+
+
 def handle(message: dict[str, Any]) -> None:
     method = message["method"]
     params = message.get("params") or {}
@@ -469,6 +554,8 @@ def handle(message: dict[str, Any]) -> None:
     try:
         result = dispatch(method, params)
     except RpcError as exc:
+        if method == "session/prompt":
+            record("prompt-failed", session=params.get("sessionId"))
         data = {} if exc.data is None else {"data": exc.data}
         send({"jsonrpc": "2.0", "id": request_id, "error": {"code": exc.code, "message": exc.message, **data}})
         return
@@ -584,8 +671,10 @@ def dispatch(method: str, params: dict[str, Any]) -> dict[str, Any]:
                 blocks = params.get("prompt") or []
                 text = "".join(block.get("text", "") for block in blocks if block.get("type") == "text")
                 images = [block.get("mimeType") for block in blocks if block.get("type") == "image"]
+                # What it does is settled before it is told of: whoever sees it at this turn may script the next.
+                steps = steps_of(text)
                 record(method, session=session_id, text=text, images=images, mode=session["mode"])
-                return run_prompt(session_id, session, text)
+                return run_prompt(session_id, session, text, steps)
             finally:
                 session["busy"] = False
     raise RpcError(-32601, f"Method not found: {method}")

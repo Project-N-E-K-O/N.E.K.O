@@ -242,6 +242,7 @@ jobs:
           node --test tests/frontend/asr_input_delivery_status.test.cjs
           node --test tests/frontend/audio_message_host.test.cjs
           node --test tests/frontend/audio_message_visit.test.cjs
+          node --test static/react-chat-surface-visibility.test.cjs tests/frontend/idle_chat_terminal_state.test.cjs
           node --test tests/frontend/mic_recovery_route.test.cjs
           node --test tests/frontend/voice_preparing_toast.test.cjs
           node --test tests/frontend/pngtuber_tracked_animation.test.cjs
@@ -376,6 +377,7 @@ jobs:
           tests/frontend/test_cat_playground_yarn_movement.py
           tests/frontend/test_cat_playground_yarn_action.py
           tests/frontend/test_neko_ui_float_scrollbar.py
+          tests/frontend/test_latin_quotes_width.py
           --browser chromium -q -o cache_dir=${{ runner.temp }}/cat-basic-pytest-cache
 
   agent-task-hud-motion-browser:

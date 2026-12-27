@@ -112,6 +112,7 @@ class SessionsMixin:
         row["preset_told"] = ""
         row["model_was"] = ""
         row["space_tainted"] = 0
+        row["begun_anew"] = 0
         row["agent_id"] = None
         row["forked_event_rowid"] = None
         row["model_set"] = ""
@@ -930,7 +931,7 @@ class SessionsMixin:
                 "token": "",
                 "state": "making", "rounds": 0, "checks": 0, "conflicts": (), "reason": "",
                 "created_at": now, "updated_at": now,
-                "pr_remote": "", "pr_base_branch": "", "pr_repository": "", "pr_url": "", "pr_optional": 0,
+                "pr_remote": "", "pr_base_branch": "", "pr_repository": "", "pr_url": "", "pr_optional": 0, "pr_asked": 0,
                 "pr_auto_repair": 0, "pr_last_auto_repair_head": "",
             }
             row.update(values)

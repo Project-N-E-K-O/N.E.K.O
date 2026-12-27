@@ -81,6 +81,8 @@ _ROW_MAX = 2**63 - 1
 _TEXT_LIMIT = 200_000
 # How many questions an answer may name, and how many options of each: far more than one call asks.
 _SELECTED_LIMIT = 64
+# The most numbers of its own a page may name as it takes something back.
+_OWN_LIMIT = 500
 # How long the route that takes an answer waits for the sentence added to it to be passed on. The
 # answer is in by then; a page that waited longer would be told by its server that the request
 # timed out, and take the answer for one whose fate is not known.
@@ -129,6 +131,10 @@ class _LettingGo(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             self._on_end()
+
+
+# How long giving up an installation is waited for: less than the server in front of this one waits for an answer.
+_CANCEL_WAIT_SECONDS = 20.0
 
 
 def _refuse(status: int, code: str, **more: Any) -> HTTPException:
@@ -243,6 +249,12 @@ def _ids_in(told: Any) -> Iterator[str]:
             yield from _ids_in(each)
 
 
+def brings_token(request: Request, expected: str) -> bool:
+    """Whether a request has the token ``expected`` in ``X-CSRF-Token``; never where none is expected."""
+    given = request.headers.get(TOKEN_HEADER) or ""
+    return bool(expected) and secrets.compare_digest(given.encode(), expected.encode())
+
+
 def build_console_router(
     get_host: Callable[[], Awaitable[Any]],
     token: Callable[[], str],
@@ -273,9 +285,7 @@ def build_console_router(
     """
 
     def authorized(request: Request) -> None:
-        given = request.headers.get(TOKEN_HEADER) or ""
-        expected = token() or ""
-        if not expected or not secrets.compare_digest(given.encode(), expected.encode()):
+        if not brings_token(request, token() or ""):
             raise _refuse(403, "forbidden")
 
     def parse_finite_float(raw: Any, field: str) -> float | None:
@@ -304,6 +314,12 @@ def build_console_router(
         """
         asked = [value for name, value in request.path_params.items() if name in ("session_id", "commission_id")]
         if asked and not nearby() and await (await get_host()).outside.records.elsewhere(asked):
+            raise _refuse(501, "remote_backend")
+
+    async def told_of_here(host: Any, ids: list[str | None]) -> None:
+        """``told_there``, of what is not named in the path."""
+        about = [each for each in ids if each]
+        if about and not nearby() and await host.outside.records.elsewhere(about):
             raise _refuse(501, "remote_backend")
 
     async def of_here(host: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -362,22 +378,26 @@ def build_console_router(
     # -- the runtime ------------------------------------------------------
 
     def install_of(name: str) -> dict[str, Any]:
-        """The installing of a runtime: the task at it, and why the last one came to nothing."""
-        return installs.setdefault(name, {"task": None, "error": None})
+        """The installing of a runtime: the task at it, and why the last one came to nothing (``why``: its code, and what goes with that)."""
+        return installs.setdefault(name, {"task": None, "error": None, "why": None})
 
-    async def start_install(host: Any, name: str) -> None:
+    async def start_install(host: Any, name: str, **how: Any) -> None:
         """Start downloading and installing a runtime, unless that is under way. Its status says how far it is."""
         install = install_of(name)
         running = install["task"]
         if running is not None and not running.done():
             return
-        install["error"] = None
+        install["error"] = install["why"] = None
 
         async def work() -> None:
             try:
-                await host.install_runtime(name)
+                await host.install_runtime(name, **how)
             except Exception as exc:  # noqa: BLE001 - shown to the user by the next status
                 install["error"] = str(exc)
+                code, facts = getattr(exc, "code", None), getattr(exc, "facts", None)
+                if isinstance(code, str):
+                    # With how it was to come: the next press may be for the other way, which is to be said then.
+                    install["why"] = {**(facts if isinstance(facts, dict) else {}), "code": code, **{key: True for key, asked in how.items() if asked}}
                 logger.warning("installing %s failed (exc_type=%s)", name, type(exc).__name__)
 
         install["task"] = asyncio.create_task(work())
@@ -386,7 +406,7 @@ def build_console_router(
         """Remove a runtime; refused while it is downloaded, and where it says itself why it is not removed.
 
         The codes of dsh are those its page has words for; any other
-        runtime is refused with its name and what it said.
+        runtime is refused with its name, its own code where it has one, and what it said.
         """
         install = install_of(name)
         running = install["task"]
@@ -397,20 +417,29 @@ def build_console_router(
         except Exception as exc:  # noqa: BLE001 - a runtime's own error, imported nowhere here
             if isinstance(exc, LookupError) or not host.runtime_refused(name, exc):
                 raise
-            code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else "runtime_refused"
+            said = getattr(exc, "code", None)
+            code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else said if isinstance(said, str) else "runtime_refused"
             raise _refuse(409, code, runtime=name, message=str(exc)) from None
-        install["error"] = None
+        install["error"] = install["why"] = None
 
-    def with_install(item: dict[str, Any]) -> dict[str, Any]:
-        """A runtime as the host lists it, with whether it is being installed and why the last try came to nothing."""
+    def under_way() -> set[str]:
+        """The runtimes being installed. Looked at before what there is of them: where one is done in between, a page is
+        told that it is still coming, and asks again; the other way round it would be told of neither."""
+        return {name for name, install in installs.items() if install["task"] is not None and not install["task"].done()}
+
+    def with_install(item: dict[str, Any], coming: set[str]) -> dict[str, Any]:
+        """A runtime as the host lists it, with whether it is being installed (``under_way``) and why the last try came to nothing."""
         install = install_of(item["name"])
-        running = install["task"]
-        installing = running is not None and not running.done()
-        return {**item, "installing": installing, "install_error": None if installing else install["error"]}
+        installing = item["name"] in coming
+        return {
+            **item, "installing": installing,
+            "install_error": None if installing else install["error"], "install_problem": None if installing else install["why"],
+        }
 
     async def runtimes_view(host: Any) -> dict[str, Any]:
+        coming = under_way()
         listed = await host.runtimes()
-        return {"success": True, **listed, "runtimes": [with_install(item) for item in listed["runtimes"]]}
+        return {"success": True, **listed, "runtimes": [with_install(item, coming) for item in listed["runtimes"]]}
 
     @router.get("/runtimes")
     async def list_runtimes() -> dict[str, Any]:
@@ -429,8 +458,9 @@ def build_console_router(
 
     async def optional_runtime(host: Any, name: str) -> dict[str, Any]:
         """An optional runtime with what its installation says of itself; 404 for any other name."""
+        coming = under_way()
         try:
-            return with_install(await host.runtime_status(name))
+            return with_install(await host.runtime_status(name), coming)
         except LookupError:
             raise _refuse(404, "no_runtime") from None
 
@@ -518,20 +548,56 @@ def build_console_router(
         came to be shared. There may be some in them that are nowhere else.
         With ``kept_later`` a program has some of it open still: ``kept`` is
         where all of it is once the host has started again.
+        ``undeleted``: where the rest of its directory is, where not all of
+        that could be removed; its sign-in files may be there still.
         """
         async def remove(accounts: Any, _book: Any) -> dict[str, Any]:
             stayed = await accounts.remove(name, account_id)
-            return {**await accounts.listing(name, outside=nearby()), "kept": list(stayed.folders), "kept_later": stayed.later}
+            return {**await accounts.listing(name, outside=nearby()), "kept": list(stayed.folders), "kept_later": stayed.later, "undeleted": stayed.undeleted or None}
 
         return await with_accounts(name, remove)
 
     @router.post("/runtimes/{name}/install")
-    async def install_runtime(name: str) -> dict[str, Any]:
-        """Start downloading and installing an optional runtime; ``GET /console/runtimes`` says whether it is at it."""
+    async def install_runtime(name: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Start downloading and installing an optional runtime; ``GET /console/runtimes`` says whether it is at it.
+
+        With ``desktop`` only what is missing beside the program the desktop
+        app of its maker has: the page says which of the two it showed the size of.
+        """
         host = await get_host()
         await optional_runtime(host, name)
-        await start_install(host, name)
+        await start_install(host, name, desktop=(payload or {}).get("desktop") is True)
         return await runtimes_view(host)
+
+    @router.get("/runtimes/{name}/install")
+    async def get_install(name: str) -> dict[str, Any]:
+        """Return how far the installing of an optional runtime is, or why the last one came to nothing.
+
+        ``install`` is what there is to install and how far that is
+        (``nekopower.acp.install.AgentPrograms.state``), None for a runtime
+        that says so elsewhere. A page may look every second: no program is
+        asked anything, but for one of a desktop app that was not seen before.
+        """
+        host = await get_host()
+        coming = under_way()
+        try:
+            state = await host.runtime_install_state(name)
+        except LookupError:
+            raise _refuse(404, "no_runtime") from None
+        return {"success": True, **with_install({"name": name, "install": state}, coming)}
+
+    @router.post("/runtimes/{name}/install/cancel")
+    async def cancel_install(name: str) -> dict[str, Any]:
+        """Give up the installing that is under way; answers once what it had fetched is removed. Nothing to give up is no error.
+
+        What it answers is how it stands then: installed, where it was being put in its place already.
+        """
+        if name in under_way():
+            running = install_of(name)["task"]
+            running.cancel()
+            # A large file that is being unpacked is finished first: the answer says then that it is at it still.
+            await asyncio.wait({running}, timeout=_CANCEL_WAIT_SECONDS)
+        return await get_install(name)
 
     @router.post("/runtimes/{name}/uninstall")
     async def uninstall_runtime(name: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -902,12 +968,24 @@ def build_console_router(
 
     @router.post("/storage/transcripts/clean")
     async def clean_storage_transcripts(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Clean expired session transcripts or inactive tool output caches right away."""
-        mode = (payload or {}).get("mode", "expired")
-        if mode not in ("expired", "outputs"):
+        """Clean expired session transcripts, inactive tool output caches, or the files that were handed over, right away.
+
+        Of those files (``handed``) only the ones the page told the user of:
+        ``upto`` and the ``ids`` are what the overview gave with them.
+        """
+        from nekopower.host.handed_paths import HandedSeen
+
+        given = payload or {}
+        mode, seen = given.get("mode", "expired"), None
+        if mode not in ("expired", "outputs", "handed"):
             raise _refuse(400, "bad_mode")
+        if mode == "handed":
+            upto, ids = given.get("upto"), given.get("ids")
+            if type(upto) is not int or upto < 0 or not isinstance(ids, list) or not ids or not all(isinstance(each, str) for each in ids):
+                raise _refuse(400, "bad_ids")
+            seen = HandedSeen(upto, frozenset(ids))
         host = await get_host()
-        result = await host.clean_transcripts(mode)
+        result = await host.clean_transcripts(mode, seen)
         return {"success": True, **result}
 
     @router.post("/storage/open")
@@ -1002,6 +1080,48 @@ def build_console_router(
         if not isinstance(value, str) or len(value) > _TEXT_LIMIT:
             raise _refuse(400, "bad_text", field=name)
         return value
+
+    def number_of(payload: dict[str, Any]) -> str:
+        """The number a page gave its request (``PageRequests``); "" for none."""
+        number = payload.get("request")
+        if number is None:
+            return ""
+        if not isinstance(number, str) or not 8 <= len(number) <= 64:
+            raise _refuse(400, "bad_text", field="request")
+        return number
+
+    async def once(number: str, do: Callable[..., Awaitable[dict[str, Any]]], commission_id: str | None = None) -> dict[str, Any]:
+        """Do what a page asked for, once where it gave that a number, and return the reply. ``do`` is given ``request`` then.
+
+        ``commission_id``: what it is said to; None where it hands work over.
+        """
+        if not number:
+            return await do()
+        from nekopower.host.page_requests import CalledOff
+
+        try:
+            return await (await get_host()).requests.once(number, lambda: do(request=number), commission_id)
+        except CalledOff:
+            # The page was told already that it was not taken.
+            raise _refuse(409, "not_taken") from None
+
+    @router.post("/requests/{number}/settle")
+    async def settle_request(number: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Say what became of a request of which the page never heard back: ``state``.
+
+        ``taken`` with what it was answered with (``commission_id``, ``run``,
+        ``stopped``, ...: after a restart the first two alone);
+        ``not_taken``, and it will not be, should it come yet; or ``going``:
+        to be asked again. ``commission_id``: what was said to that one;
+        without it, work that was handed over.
+        """
+        number = number_of({"request": number})
+        said_to = text_of(payload or {}, "commission_id")
+        host = await get_host()
+        await told_of_here(host, [said_to])
+        said = await host.requests.settle(number, said_to)
+        await told_of_here(host, [said.get("commission_id")])
+        return {"success": True, **said}
 
     @router.get("/space/projects")
     async def list_projects() -> dict[str, Any]:
@@ -1406,6 +1526,43 @@ def build_console_router(
             raise _refuse(404, "no_full_text")
         return {"success": True, **found}
 
+    @router.get("/journal/search")
+    async def search_journals(q: str | None = None, session: str | None = None, offset: int = 0) -> dict[str, Any]:
+        """Return the sessions in which the words ``q`` were said, the one where that was last first, with where in each.
+
+        In what they were given, told and answered, and in what they
+        replied; ``session`` asks for one alone, and for more of its
+        places (``offset`` goes on in these). ``whole`` is false while not all that is on record was
+        looked through yet: asked again, there may be more.
+        """
+        if not isinstance(q, str) or not q.split() or len(q) > _QUERY_LIMIT:
+            raise _refuse(400, "bad_query")
+        if not 0 <= offset <= _ROW_MAX:
+            raise _refuse(400, "bad_number", field="offset")
+        from nekopower.host.journal.search import SearchUnavailable
+
+        host = await get_host()
+        try:
+            found = await host.search_journals(q, outside=nearby(), session_id=session or None, offset=offset)
+        except SearchUnavailable as exc:
+            logger.warning("what was said could not be looked through (reason=%s)", exc)
+            raise _refuse(503, "search_unavailable") from None
+        return {"success": True, **found}
+
+    @router.post("/sessions/{session_id}/pin")
+    async def pin_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Have a session stand at the top of the list of them, or (``pinned`` false) no more.
+
+        Answers with its row in that list as it is by then (``session``).
+        """
+        pinned = (payload or {}).get("pinned")
+        if not isinstance(pinned, bool):
+            raise _refuse(400, "bad_value", field="pinned")
+        taken = await (await get_host()).pin_session(session_id, pinned)
+        if taken is None:
+            raise _refuse(404, "no_familiar")
+        return {"success": True, **taken}
+
     @router.post("/sessions/{session_id}/read")
     async def read_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Put on record how far the user read a session's journal: further than before, or nothing changes."""
@@ -1426,20 +1583,26 @@ def build_console_router(
         while NekoPower or its task agents are off; ``no_room`` where a disk it
         would work on is too full (on record as failed); ``too_long`` for more than
         it is given whole (``AGENCY_COMMISSION_TEXT_MAX_TOKENS``; nothing is filed).
+        ``run`` is the run that begins with this, for a stop that means this
+        one however late the page hears of it.
         """
         text = text_of(payload or {}, "text", required=True)
         if not text.strip():
             raise _refuse(400, "bad_text", field="text")
         host = await get_host()
-        try:
-            commission_id = await host.commission_in_session(session_id, text, character=character)
-        except LookupError:
-            raise _refuse(404, "no_session") from None
-        except ValueError as exc:
-            code = str(exc)
-            known = ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long", "no_character")
-            raise _refuse(409, code if code in known or code.startswith("outside_") else "not_taken") from None
-        return {"success": True, "commission_id": commission_id}
+
+        async def handed(**by: Any) -> dict[str, Any]:
+            try:
+                commission_id = await host.commission_in_session(session_id, text, character=character, **by)
+            except LookupError:
+                raise _refuse(404, "no_session") from None
+            except ValueError as exc:
+                code = str(exc)
+                known = ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long", "no_character")
+                raise _refuse(409, code if code in known or code.startswith("outside_") else "not_taken") from None
+            return {"success": True, "commission_id": commission_id, "run": await host.run_of(commission_id, first=True)}
+
+        return await once(number_of(payload or {}), handed)
 
     # -- the sessions the user has in other programs -----------------------------
     #
@@ -1590,14 +1753,19 @@ def build_console_router(
         return {"success": True, **(await board.requests(days, before=before, limit=limit, kind=kind, session_id=session))}
 
     @router.get("/stream")
-    async def stream(request: Request, session: list[str] = Query(default=[]), after: int | None = None) -> StreamingResponse:
+    async def stream(
+        request: Request, session: list[str] = Query(default=[]), after: int | None = None, visible: bool = False
+    ) -> StreamingResponse:
         """Push what changes in the journals and the sessions, as server-sent events, for as long as the page is there.
 
         ``session`` names the sessions whose entries it is told (any number
         up to ``_STREAM_SESSIONS_MAX``); every connection is told of the rows
         of the sessions and of the questions. Told first what came after
         the number it had last: ``Last-Event-ID`` as the browser sends it on
-        its own, or else ``after``.
+        its own, or else ``after``. ``visible``: its window is on the screen;
+        a page connects anew when that changes. A question of work the user
+        handed over there is theirs to read first then (``Reporter.question``):
+        not on another computer, where nothing can be answered.
         """
         if len(session) > _STREAM_SESSIONS_MAX:
             raise _refuse(400, "too_many_sessions")
@@ -1622,7 +1790,7 @@ def build_console_router(
             theirs = await host.outside.records.those(session)
             session = [each for each in session if each not in theirs]
         await host.outside.looked_at(session)
-        listener = await hub.connect(session, resume)
+        listener = await hub.connect(session, resume, visible=visible and nearby())
 
         async def told() -> Any:
             try:
@@ -1706,7 +1874,7 @@ def build_console_router(
                 character_name or "", fields["name"], preset=fields["preset"] or "general", title=fields["title"],
                 duty=fields["duty"], description=fields["description"], workdir=workdir or None, rules=fields["rules"],
                 runtime=fields["runtime"].strip(), account=fields["account"].strip(),
-                partners=(payload or {}).get("partners"),
+                account_unasked=payload.get("account_unasked") is True, partners=(payload or {}).get("partners"),
             )
         except ValueError as exc:
             from nekopower.host.runtimes import RUNTIME_REFUSALS
@@ -1934,10 +2102,14 @@ def build_console_router(
                 raise _refuse(400, "bad_text", field="question_id")
             seen["seen_question"] = payload["question_id"]
         host = await get_host()
-        if not await host.tell(commission_id, text, **seen):
-            # It is over, or not one a task agent works on: nothing took the sentence.
-            raise _refuse(409, "not_taken")
-        return {"success": True}
+
+        async def told(**by: Any) -> dict[str, Any]:
+            if not await host.tell(commission_id, text, **seen, **by):
+                # It is over, or not one a task agent works on: nothing took the sentence.
+                raise _refuse(409, "not_taken")
+            return {"success": True}
+
+        return await once(number_of(payload), told, commission_id)
 
     @router.post("/commissions/{commission_id}/use-builtin")
     async def give_commission_to_builtin(commission_id: str) -> dict[str, Any]:
@@ -1967,11 +2139,15 @@ def build_console_router(
         if spare is not None and not isinstance(spare, bool):
             raise _refuse(400, "bad_option", field="spare_background_jobs")
         host = await get_host()
-        if not await host.redirect(
-            commission_id, text, spare_background_jobs=True if spare is None else spare
-        ):
-            raise _refuse(409, "not_taken")
-        return {"success": True}
+
+        async def redirected(**by: Any) -> dict[str, Any]:
+            if not await host.redirect(
+                commission_id, text, spare_background_jobs=True if spare is None else spare, **by
+            ):
+                raise _refuse(409, "not_taken")
+            return {"success": True}
+
+        return await once(number_of(body), redirected, commission_id)
 
     @router.post("/commissions/{commission_id}/ask_ephemeral")
     async def ask_ephemeral_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2051,6 +2227,15 @@ def build_console_router(
         on).
         """
         payload = payload or {}
+
+        async def answered(request: str = "") -> dict[str, Any]:
+            # (Known by its number as long as the host runs: what it asked goes with that.)
+            return await take_answer(commission_id, payload)
+
+        return await once(number_of(payload), answered, commission_id)
+
+    async def take_answer(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """``answer_commission``, but for the number of the request."""
         text = text_of(payload, "text") or ""
         note = (text_of(payload, "note") or "").strip()
         then_stop = payload.get("then_stop")
@@ -2227,7 +2412,10 @@ def build_console_router(
             body["governance_unavailable"] = True
         return body
 
-    async def stop_and_say(host: Any, commission_id: str, *, all_told: bool, run: int | None = None) -> dict[str, Any]:
+    async def stop_and_say(
+        host: Any, commission_id: str, *, all_told: bool, run: int | None = None,
+        since: tuple[int, frozenset[str]] | None = None,
+    ) -> dict[str, Any]:
         """Stop a commission's work; say how it stands, and whether it was stopped and what worked on it told to close.
 
         ``stopped`` true: it is down as stopped and closing what worked on it
@@ -2242,17 +2430,23 @@ def build_console_router(
         first): ``stopped`` false, ``code`` ``stop_unclosed``, and stopping
         it once more closes what is left. Where ``run`` is given and is not
         its run any more as the stop is written, nothing is stopped:
-        ``stopped`` false, ``code`` ``not_taken``.
+        ``stopped`` false, ``code`` ``not_taken``. The same with ``since``,
+        what the user knew of it as they took it back (``Ledger.transition``'s
+        ``unless_told_since``), where it was told more than that: ``code``
+        ``told_since``.
         """
-        from nekopower.host.task_brain import NotThisRun
+        from nekopower.host.task_brain import NotThisRun, ToldMoreSince
 
         try:
             # With ``all_told``, also where the plugin server did not take the cancel of a run of it: not stopped, then.
-            stopped = await host.abort(commission_id, reason="stopped", all_told=all_told, run=run)
+            more = {} if since is None else {"unless_told_since": since}
+            stopped = await host.abort(commission_id, reason="stopped", all_told=all_told, run=run, **more)
         except asyncio.CancelledError:
             raise
         except NotThisRun:
             code = "not_taken"
+        except ToldMoreSince:
+            code = "told_since"
         except Exception:  # noqa: BLE001 - told as not stopped; stopped once more, what is left is closed
             logger.warning("stopping a commission did not close all that worked on it", exc_info=True)
             code = "stop_unclosed"
@@ -2283,16 +2477,58 @@ def build_console_router(
         run = (payload or {}).get("run")
         if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
             raise _refuse(400, "bad_number", field="run")
+        return await stop_it(commission_id, run)
+
+    async def stop_it(commission_id: str, run: int | None, since: tuple[int, frozenset[str]] | None = None) -> dict[str, Any]:
+        """``stop_commission``; ``since``: as for ``stop_and_say``."""
         host = await get_host()
         try:
-            said = await stop_and_say(host, commission_id, all_told=run is not None, run=run)
+            said = await stop_and_say(host, commission_id, all_told=run is not None, run=run, since=since)
         except LookupError:
             raise _refuse(404, "no_commission") from None
-        if said.get("code") == "not_taken":
-            raise _refuse(409, "not_taken")
+        if said.get("code") in ("not_taken", "told_since"):
+            raise _refuse(409, said["code"])
         if not said["stopped"] and said.get("code"):
             raise HTTPException(500, {"code": said["code"], "status": said["status"]})
         return {"success": True, **said}
+
+    @router.post("/commissions/{commission_id}/take-back")
+    async def take_back(commission_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+        """Take back what the user said to a task agent, so that they have it to say again.
+
+        With ``entry``, one sentence of theirs that the task agent has not heard
+        yet (the id of its entry in the journal): 409 ``begun`` once it may
+        have it, and ``kept`` where it does not have it and is told it all the
+        same (no moment to take it back, or its runtime said nothing in time).
+        Without, all of the commission: it is stopped,
+        with ``run`` and refused as by ``/stop``; and of one that never began
+        its journal shows nothing any more. The page may come to ask for that
+        later, and with the user having told it more meanwhile, from another
+        window: then it goes on (409 ``told_since``). It says for that what it
+        had as they took it back: ``seen``, the last row of the journal (0 for
+        none), and ``own``, the numbers of what they had said from it by then
+        and it did not have yet. Rows are numbered here: no clock is asked.
+        """
+        payload = payload or {}
+        run, entry, seen, own = (payload.get(name) for name in ("run", "entry", "seen", "own"))
+        if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
+            raise _refuse(400, "bad_number", field="run")
+        if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int) or not 0 <= seen <= _ROW_MAX):
+            raise _refuse(400, "bad_number", field="seen")
+        if own is not None and (not isinstance(own, list) or len(own) > _OWN_LIMIT or not all(isinstance(each, str) for each in own)):
+            raise _refuse(400, "bad_text", field="own")
+        host = await get_host()
+        if entry is not None:
+            whose, _, seq = entry.rpartition(":") if isinstance(entry, str) else ("", "", "")
+            if whose != commission_id or not (seq.isascii() and seq.isdigit() and len(seq) <= 18):
+                raise _refuse(400, "bad_text", field="entry")
+            if not await host.take_back(commission_id, int(seq)):
+                raise _refuse(409, "kept" if int(seq) in await host.ledger.unheard(commission_id) else "begun")
+            return {"success": True}
+        said = await stop_it(commission_id, run, None if seen is None else (seen, frozenset(own or ())))
+        if said["stopped"]:
+            await host.was_taken_back(commission_id)
+        return said
 
     @router.post("/space/projects/archive")
     async def archive_project(payload: dict[str, Any]) -> dict[str, Any]:
@@ -2391,7 +2627,8 @@ def build_console_router(
         """Change some of them and leave the others: ``changes``, each a ``runtime`` and what it ``does``.
 
         ``add`` with a ``note``, ``note`` for another note of one that is
-        there still, or ``remove``.
+        there still, or ``remove``. With ``note``, ``was`` may list the notes
+        it may take the place of: where another stands there by now, that stays.
         """
         host = await get_host()
         try:
@@ -2433,7 +2670,7 @@ def build_console_router(
         return _refuse(
             409, code if code in (
                 "at_work", "busy", "gone", "not_opened", "moved",
-                "pr_confirmation_required", "pr_update_confirmation_required", "pr_repair_unavailable",
+                "pr_confirmation_required", "pr_begun", "pr_update_confirmation_required", "pr_repair_unavailable",
                 "pr_update_closed", "pr_update_merged", "pr_review_feedback_unavailable",
             ) else "worktree_refused",
         )
@@ -2447,12 +2684,19 @@ def build_console_router(
 
     @router.post("/worktrees/{tree_id}/land")
     async def land_worktree(tree_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
-        """Land what a worktree holds: working files by default, or onto a branch / pull request when requested."""
+        """Land what a worktree holds: working files by default, or onto a branch / pull request when requested.
+
+        ``instead_of_pr`` (with working files): merged although its task agent asked for a pull request.
+        """
         landing: Any = None
+        instead_of_pr = False
         if payload:
             strategy = payload.get("strategy", "working_files")
             if strategy in (None, "", "working_files"):
                 landing = None
+                instead_of_pr = payload.get("instead_of_pr", False)
+                if not isinstance(instead_of_pr, bool):
+                    raise _refuse(400, "bad_landing")
             elif strategy == "branch":
                 from nekopower.host.worktrees import BranchCommit
 
@@ -2506,7 +2750,8 @@ def build_console_router(
                 raise _refuse(400, "bad_landing")
         host = await get_host()
         try:
-            landed = await (host.land_worktree(tree_id, landing=landing) if landing is not None else host.land_worktree(tree_id))
+            more = {"landing": landing} if landing is not None else {"instead_of_pr": True} if instead_of_pr else {}
+            landed = await host.land_worktree(tree_id, **more)
         except (LookupError, ValueError) as exc:
             raise tree_refused(exc) from None
         return {"success": True, **landed}
@@ -2923,6 +3168,15 @@ def build_console_router(
             raise _refuse(404, "no_commission")
         return {"success": True, **data}
 
+    def check_artifact_id(artifact_id: str) -> None:
+        if (
+            not artifact_id
+            or artifact_id in (".", "..")
+            or len(artifact_id) > 128
+            or any(not (ch.isascii() and (ch.isalnum() or ch in "._-")) for ch in artifact_id)
+        ):
+            raise _refuse(400, "bad_artifact_id")
+
     @router.get("/commissions/{commission_id}/artifacts")
     async def get_commission_artifacts(commission_id: str) -> dict[str, Any]:
         """Return validated media artifact metadata list for one commission."""
@@ -2934,22 +3188,17 @@ def build_console_router(
 
     @router.get("/commissions/{commission_id}/artifacts/{artifact_id}/content")
     async def get_commission_artifact_content(commission_id: str, artifact_id: str) -> Response:
-        """Stream one validated raster image artifact with strict nosniff headers."""
+        """Stream one validated raster image or PDF artifact with strict nosniff headers."""
+        from nekopower.host.handed_files import PDF_MIME
         from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES
 
-        if (
-            not artifact_id
-            or artifact_id in (".", "..")
-            or len(artifact_id) > 128
-            or any(not (ch.isascii() and (ch.isalnum() or ch in "._-")) for ch in artifact_id)
-        ):
-            raise _refuse(400, "bad_artifact_id")
+        check_artifact_id(artifact_id)
         host = await get_host()
         found = await host.commission_artifact_content(commission_id, artifact_id)
         if found is None:
             raise _refuse(404, "no_artifact")
         data, mime, filename = found
-        if mime not in SUPPORTED_MEDIA_MIMES:
+        if mime not in SUPPORTED_MEDIA_MIMES and mime != PDF_MIME:
             raise _refuse(415, "unsupported_media_type")
         disposition = _format_inline_content_disposition(filename)
         return Response(
@@ -2962,6 +3211,34 @@ def build_console_router(
                 "Content-Disposition": disposition,
             },
         )
+
+    @router.get("/commissions/{commission_id}/artifacts/{artifact_id}/view")
+    async def get_commission_artifact_view(commission_id: str, artifact_id: str) -> dict[str, Any]:
+        """Return what a page shows of a file that was handed over, as data: never the file, nor markup."""
+        check_artifact_id(artifact_id)
+        host = await get_host()
+        view = await host.commission_artifact_view(commission_id, artifact_id)
+        if view is None:
+            raise _refuse(404, "no_artifact")
+        return {"success": True, **view}
+
+    @router.post("/commissions/{commission_id}/artifacts/{artifact_id}/open-folder")
+    async def open_commission_artifact_folder(commission_id: str, artifact_id: str) -> dict[str, Any]:
+        """Show the directory something that was handed over lies in, in the system's file manager."""
+        check_artifact_id(artifact_id)
+        host = await get_host()
+        path = await host.commission_artifact_folder(commission_id, artifact_id)
+        if path is None:
+            raise _refuse(404, "place_missing")
+        opener = open_directory
+        if opener is None:
+            from utils.native_directory import open_directory as opener
+        try:
+            await asyncio.to_thread(opener, path)
+        except Exception as exc:  # noqa: BLE001 - NativeDirectoryError, with its own code
+            logger.warning("showing the directory of a file failed (exc_type=%s)", type(exc).__name__)
+            raise _refuse(500, "open_failed") from None
+        return {"success": True}
 
     # -- the MCP tools, and how each server is set -----------------------------
 

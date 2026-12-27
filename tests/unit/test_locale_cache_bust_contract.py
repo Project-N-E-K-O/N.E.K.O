@@ -65,6 +65,8 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-26-settings-search",
+        "2026-12-20-hopscotch-assist-provider",
         "2026-12-24-neko-wording-partner-merge",
         "2026-12-24-sticker-save-partner-merge",
         "2026-12-24-neko-wording-main-merge",
@@ -995,6 +997,40 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-24-neko-wording-after-partner",
         "2026-12-24-long-term-wipe-neko-wording-merge",
         "2026-12-24-long-term-wipe-home-notice",
+        "2026-12-18-theater-cast-character",
+        "2026-12-18-theater-cast-confirm",
+        "2026-12-18-theater-cast-merge",
+        "2026-12-19-theater-archive-list-copy",
+        "2026-12-19-theater-archive-publish-pending",
+        "2026-12-19-theater-archive-publish-verification",
+        "2026-12-19-theater-cast-icon-merge",
+        "2026-12-19-theater-cast-options-retry",
+        "2026-12-19-theater-cast-outcome-recovery",
+        "2026-12-19-theater-cast-publication-merge",
+        "2026-12-19-theater-cast-verify-retry",
+        "2026-12-19-theater-check-later",
+        "2026-12-19-theater-memory-verify",
+        "2026-12-19-theater-story-list-retry-copy",
+        "2026-12-19-theater-story-retry-status-merge",
+        "2026-12-20-theater-cast-chat-sync-merge",
+        "2026-12-20-theater-cast-head-words-merge",
+        "2026-12-20-theater-cast-my-profile-avatar-live-merge",
+        "2026-12-20-theater-cast-my-profile-avatar-merge",
+        "2026-12-20-theater-cast-task-hud-merge",
+        "2026-12-20-theater-cast-text-workshop-merge",
+        "2026-12-21-theater-cast-card-panel-merge",
+        "2026-12-21-theater-cast-legacy-terms-merge",
+        "2026-12-21-theater-cast-male-persona-merge",
+        "2026-12-21-theater-cast-role-actions-merge",
+        "2026-12-23-theater-cast-model-write-confirmation-merge",
+        "2026-12-22-theater-cast-agency-merge",
+        "2026-12-22-theater-cast-duplex-merge",
+        "2026-12-22-theater-cast-leftover-text-merge",
+        "2026-12-22-theater-cast-model-manager-merge",
+        "2026-12-26-hopscotch-assist-provider",
+        "2026-12-24-acp-theater-cast-merge",
+        "2026-12-25-visit-data-refusal-copy",
+        "2026-12-27-theater-cast-hopscotch-merge",
     }
 )
 
@@ -1007,7 +1043,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "4b16083a625385bf89f1ba26cab314cc8704c0cfeb3bf18e53376328a7f3d58b"
+LOCALE_KEY_SIGNATURE = "ec2d1a0e35eec688df8ab3f458e03f77823ae8bad3fdb1a95d06b63c9ec55137"
 
 
 _BUMP_INSTRUCTIONS = (

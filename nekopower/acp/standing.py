@@ -60,6 +60,8 @@ QUOTA_EXHAUSTED = -32003
 _TEXT_MAX_CHARACTERS = 200
 _POOLS_MAX = 12
 _METERS_MAX = 12
+# What Claude Code and Codex call the plan itself; the page goes by the same (``agency/summon/accounts.ts``).
+_PLAN_POOLS = frozenset({"plan", "codex"})
 _POOL_STATES = frozenset({"available", "exhausted", "unavailable"})
 _METER_STATES = frozenset({"ok", "warning", "exceeded"})
 # How long an agent that does not know yet who is signed in is given to say it after all, in seconds.
@@ -255,8 +257,13 @@ def told_since(had: Mapping[str, Any] | None, pools: list[dict[str, Any]]) -> li
 
 
 def back_at(pools: list[dict[str, Any]] | None) -> float | None:
-    """Return when an account that has nothing left has something again, as what was read of its quota says; None where it does not."""
-    used_up = [meter for pool in pools or () if pool["state"] == "exhausted" for meter in pool["meters"]]
+    """Return when an account that has nothing left has something again, as what was read of its quota says; None where it does not.
+
+    Of the plan itself, where that is used up: what is counted apart for some
+    models may be back later, and keeps nothing waiting then.
+    """
+    gone = [pool for pool in pools or () if pool["state"] == "exhausted"]
+    used_up = [meter for pool in [each for each in gone if each["id"] in _PLAN_POOLS] or gone for meter in pool["meters"]]
     return max((meter["resets_at"] for meter in used_up if meter["status"] == "exceeded" and meter["resets_at"]), default=None)
 
 

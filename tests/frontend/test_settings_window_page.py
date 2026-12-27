@@ -257,6 +257,36 @@ def test_every_section_builds_from_the_shell_snapshot(page: Page) -> None:
 
 
 @pytest.mark.frontend
+def test_settings_search_only_reports_the_selected_section_to_the_shell(page: Page) -> None:
+    errors, _ = _open(page, _snapshot(section="voice"))
+    box = page.locator(".nk-titlebar .nk-set__searchbox")
+    assert box.evaluate("node => getComputedStyle(node).webkitAppRegion") == "no-drag"
+    assert box.locator("kbd").is_visible()
+    field = box.bounding_box()
+    title = _shown(page).locator(".nk-set__title").bounding_box()
+    close = page.locator(".nk-titlebar .nk-winbtn--close").bounding_box()
+    assert abs(field["x"] - title["x"]) < 1
+    assert field["y"] + field["height"] < title["y"]
+    assert field["y"] <= close["y"] < field["y"] + field["height"]
+    assert field["x"] + field["width"] < close["x"]
+    _row(page, "麦克风").locator(".nk-select").click()
+    page.keyboard.press("Control+f")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    assert not box.locator("kbd").is_visible()
+    search.fill("画质")
+    page.wait_for_selector(".nk-select__menu", state="detached")
+    search.dispatch_event("keydown", {"key": "Enter", "isComposing": True})
+    assert _shown(page).get_attribute("data-nk-section") == "voice"
+    assert _shell(page, "invokes") == []
+    search.press("Enter")
+    assert _shown(page).get_attribute("data-nk-section") == "avatar"
+    assert box.locator("kbd").is_visible()
+    assert _shell(page, "invokes") == [["window.setSection", {"section": "avatar"}]]
+    assert not _shell(page, "patches")
+    assert errors == []
+
+
+@pytest.mark.frontend
 def test_changing_a_row_sends_the_matching_apply_patch_and_keeps_the_new_value(page: Page) -> None:
     errors, _ = _open(page)
     row = _row(page, "主动搭话")

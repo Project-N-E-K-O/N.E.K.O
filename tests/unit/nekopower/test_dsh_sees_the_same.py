@@ -39,8 +39,9 @@ pytestmark = [
 ]
 
 FAKE = Path(__file__).with_name("fake_dsh.py")
-# Taken on 7d29011fcb, the commit before dsh's driver was made a subclass of the generic one.
-DIGEST = "78fc41dee3c7f51abdf97761fd16983d36661de29bf73b699a4bfd0e45bce172"
+# As taken on 7d29011fcb, the commit before dsh's driver was made a subclass of the generic one, but for the words of the
+# report's ``artifacts``, which say since that files other than images are handed over too (``nekopower.host.handed_files``).
+DIGEST = "f73b437f20e7bdd3f510b47b291b2683d6a57a6a31202cf8e5455849c8b54c2c"
 
 
 def _callbacks() -> HostCallbacks:

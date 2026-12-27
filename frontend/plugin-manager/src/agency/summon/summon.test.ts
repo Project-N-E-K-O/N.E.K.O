@@ -14,29 +14,35 @@ import sessions from '../fixtures/sessions.json'
 import AccountList from '../kindpage/AccountList.vue'
 import KindPage from '../kindpage/KindPage.vue'
 import PartnerDrawer from '../partners/PartnerDrawer.vue'
-import type { Handing } from '../store'
+import type { Handing, Sent } from '../store'
 import { provideWords } from '../words'
 import { bestOf, metersOf, spentUntil, usable } from './accounts'
 import type { KindAccount } from './accounts'
 import BringIn from './BringIn.vue'
-import { startCommission } from '../journal/client'
-import { askOwn, listAccounts, listKinds, readKind, readPartners, changePartners } from './client'
+import { askOwn, listAccounts, listKinds, readInstall, readKind, readPartners, changePartners } from './client'
 import { canCome, markFor, stateOf, toneOf } from './kindRow'
 import type { KindRow } from './kindRow'
 import SummonScreen from './SummonScreen.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), query: {} as Record<string, string> }))
 const loadSessions = vi.hoisted(() => vi.fn(async () => true))
-const rowOf_ = vi.hoisted(() => vi.fn<(id: string) => { commission: { status: string } | null } | null>(() => null))
-const held = vi.hoisted(() => ({ handing: null as null | Handing, handingOver: new Set<string>(), drafts: {} as Record<string, string> }))
+/** What the host says at last of what no reply came to. */
+const whenKnown = vi.hoisted(() => vi.fn<(request: string) => Promise<{ state: string } | null>>())
+/** What is said to a familiar goes through the store, as it does from its own page; `fails`: why it did not go. */
+const said = vi.hoisted(() => vi.fn<(session: string, text: string, how: string) => Promise<void>>())
+let fails: unknown = null
+const held = vi.hoisted(() => ({ handing: null as null | Handing, handingOver: new Set<string>(), drafts: {} as Record<string, string>, sent: [] as Partial<Sent>[] }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push, replace: router.replace }), useRoute: () => ({ query: router.query }) }))
 vi.mock('../store', async () => {
   const live = (await import('vue')).shallowReactive(held)
-  return { useAgencyStore: () => Object.assign(live, { loadSessions, rowOf: rowOf_ }) }
+  const takeBack = (id: number) => {
+    const [mine] = held.sent.splice(held.sent.findIndex((each) => each.id === id), 1)
+    held.drafts[mine!.session!] = [held.drafts[mine!.session!], mine!.text].filter(Boolean).join('\n')
+  }
+  return { useAgencyStore: () => Object.assign(live, { loadSessions, say: said, takeBack, whenKnown }) }
 })
-vi.mock('../journal/client', () => ({ startCommission: vi.fn(async () => ({ commission_id: 'c' })) }))
 vi.mock('@/utils/openExternal', () => ({ openExternalUrl: vi.fn() }))
-vi.mock('./client', () => ({ askOwn: vi.fn(async () => null), listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), changePartners: vi.fn() }))
+vi.mock('./client', () => ({ readInstall: vi.fn(), startInstall: vi.fn(async () => ({})), askOwn: vi.fn(async () => null), listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), changePartners: vi.fn() }))
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
   draftFamiliar: vi.fn(), getRuntime: vi.fn(), getTemplates: vi.fn(), installDsh: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(), setDefaultRuntime: vi.fn(),
@@ -75,7 +81,10 @@ async function choose(kind: string) { document.querySelector<HTMLElement>(`.tile
 beforeEach(() => {
   vi.clearAllMocks()
   router.query = {}
-  Object.assign(held, { handing: null, handingOver: reactive(new Set()), drafts: {} })
+  Object.assign(held, { handing: null, handingOver: reactive(new Set()), drafts: {}, sent: [] })
+  fails = null
+  whenKnown.mockImplementation(() => new Promise(() => {}))
+  said.mockImplementation(async (session, text) => { if (fails) held.sent.push({ id: 1, request: 'n-1', session, text, state: 'failed', failure: fails }) })
   vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS })
   vi.mocked(readKind).mockImplementation(async (name) => rowOf(name))
   vi.mocked(listAccounts).mockImplementation(async (name) => ({ accounts: ACCOUNTS[name] ?? [], default: 'own' }))
@@ -91,6 +100,11 @@ describe('how a kind stands', () => {
     })
     const broken = (code: string) => stateOf(rowOf('codex', { installed: false, problem: { code, program: 'x', have: null, need: null } }))
     expect(['runtime_version_unknown', 'runtime_node_too_old', 'runtime_not_started', 'runtime_not_installed'].map(broken)).toEqual(['unread', 'node', 'broken', 'away'])
+  })
+  it('is still there while another version of it is fetched', () => {
+    expect(stateOf(rowOf('codex', { installed: true, installing: true }))).toBe('ready')
+    expect(stateOf(rowOf('codebuddy', { installed: true, installing: true }))).toBe('signin')
+    expect(stateOf(rowOf('codex', { installed: false, installing: true }))).toBe('coming')
   })
   it('lets one that did not start the last time be tried again: the host forgets it only once it has', () => {
     const state = stateOf(rowOf('codex', { last_error: 'exit 1' }))
@@ -192,7 +206,31 @@ describe('summoning one', () => {
     await press('summon-fill')
     expect(at('summon-trouble')!.textContent).toBe(i18n.global.t('power.home.drafts.timeout'))
   })
+  /** None of them is one the host fetches: the user installs it as its maker says. */
+  function byTheUser() {
+    vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS.map((row) => ({ ...row, installable: false })) })
+    vi.mocked(readKind).mockResolvedValue(rowOf('opencode', { installable: false }))
+  }
+  it('has one fetched that is not here, and says how it is signed in to once it is', async () => {
+    const install = { can: true, version: '2.6.7', download_bytes: 1, unpacked_bytes: 1, installed: null, update: false, doing: null }
+    vi.mocked(readKind).mockResolvedValue(rowOf('opencode'))
+    vi.mocked(readInstall).mockResolvedValueOnce({ installing: false, install, install_error: null, install_problem: null })
+    show(SummonScreen)
+    await settle()
+    await choose('opencode')
+    await press('summon-take')
+    const there = rowOf('opencode', { installed: true, managed: true, problem: null })
+    vi.mocked(readKind).mockResolvedValue({ ...there, accounts: { ...there.accounts!, signed_in: 'no' }, installation: { ...there.installation!, sign_in: { command: 'opencode auth login', then: null } } })
+    vi.mocked(readInstall).mockResolvedValue({ installing: false, install: { ...install, installed: '2.6.7' }, install_error: null, install_problem: null })
+    await press('bring-fetch')
+    await settle()
+    expect(document.querySelector('[data-step="fetch"]')).toBeNull()
+    expect(document.querySelector('[data-step="install"]')!.textContent).toContain('我们装的')
+    expect(document.querySelector('[data-step="signin"] code')!.textContent).toBe('opencode auth login')
+    expect(at('bring-signin')).not.toBeNull()
+  })
   it('brings one that is not here first, and counts that as a step', async () => {
+    byTheUser()
     show(SummonScreen)
     await settle()
     await choose('opencode')
@@ -202,7 +240,7 @@ describe('summoning one', () => {
     expect(openExternalUrl).toHaveBeenCalledWith('https://opencode.ai/docs/')
     await press('bring-check')
     expect(at('summon-about')).toBeNull()
-    vi.mocked(readKind).mockResolvedValue(rowOf('opencode', { installed: true, problem: null }))
+    vi.mocked(readKind).mockResolvedValue(rowOf('opencode', { installed: true, installable: false, problem: null }))
     await press('bring-check')
     expect(at('summon-about')).not.toBeNull()
     expect(document.querySelector('.nk-chip')!.textContent).toBe('召唤使魔 · 第 3 步')
@@ -214,6 +252,7 @@ describe('summoning one', () => {
     expect(at('summon-about')).not.toBeNull()
     unmount!()
     router.query = { kind: 'opencode', step: 'what' }
+    byTheUser()
     show(SummonScreen)
     await settle()
     expect(at('summon-about')).toBeNull()
@@ -294,6 +333,52 @@ describe('what was read of an account a while ago', () => {
     expect((at('summon-take') as HTMLButtonElement).disabled).toBe(true)
     await vi.advanceTimersByTimeAsync(92_000)
     expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
+  })
+  it.each([['own', 'own'], ['host', 'host']])('gives its place back once a sign-in can be used, where nobody chose the model set up with us (used last: %s)', async (last, then) => {
+    vi.useFakeTimers()
+    const own = { ...spent(Date.now() / 1000 + 90), id: 'own', login: 'own' as const, used_by: [] }
+    const host = { ...own, id: 'host', login: 'host' as const, state: 'ok' as const, code: null, quota: null, model: 'deepseek-v4.1' }
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [own, host], default: last })
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    const chosen = () => document.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.dataset.account
+    expect(chosen()).toBe('host')
+    await vi.advanceTimersByTimeAsync(92_000)
+    expect(chosen()).toBe(then)
+  })
+  it.each([[false, true], [true, undefined]])('says of the model set up with us whether the user took it (chosen: %s)', async (chosen, unasked) => {
+    const own = { ...spent(Date.now() / 1000 + 900), id: 'own', login: 'own' as const, used_by: [] }
+    const host = { ...own, id: 'host', login: 'host' as const, state: 'ok' as const, code: null, quota: null, model: 'deepseek-v4.1' }
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [own, host], default: 'own' })
+    vi.mocked(makeFamiliar).mockClear()
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    if (chosen) document.querySelector<HTMLElement>('[data-account="host"]')!.click()
+    at('summon-take')!.click()
+    await settle()
+    const name = at('summon-name')!
+    const input = (name.matches('input') ? name : name.querySelector('input')) as HTMLInputElement
+    input.value = '新来的'
+    input.dispatchEvent(new Event('input'))
+    await settle()
+    at('summon-make')!.click()
+    await settle()
+    const asked = vi.mocked(makeFamiliar).mock.lastCall![0] as { account?: string; account_unasked?: boolean }
+    expect([asked.account, asked.account_unasked]).toEqual(['host', unasked])
+  })
+  it('keeps the model set up with us where the user chose it, whatever can be used since', async () => {
+    vi.useFakeTimers()
+    const own = { ...spent(Date.now() / 1000 + 90), id: 'own', login: 'own' as const, used_by: [] }
+    const host = { ...own, id: 'host', login: 'host' as const, state: 'ok' as const, code: null, quota: null, model: 'deepseek-v4.1' }
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [own, host], default: 'own' })
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    document.querySelector<HTMLElement>('[data-account="host"]')!.click()
+    await vi.advanceTimersByTimeAsync(92_000)
+    expect(document.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.dataset.account).toBe('host')
   })
   it('is not put in the place of what was read later, when one kind is looked at, another, and the first again', async () => {
     const slow: ((read: { accounts: KindAccount[]; default: string }) => void)[] = []
@@ -513,32 +598,58 @@ describe('summoning another to take something over', () => {
     await press('summon-make')
     // What it is to do once is not what it looks after.
     expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'codex', account: 'acc_work', workdir: 'D:/搬家', duty: '' }))
-    expect(startCommission).toHaveBeenCalledWith('s-new', '把总表按重量排一下')
+    expect(said).toHaveBeenCalledWith('s-new', '把总表按重量排一下', 'start')
     expect(held.handing).toBeNull()
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
   })
-  it('is not left in the input as well where only the answer was lost: it would be done twice', async () => {
+  it('is said there as the user says it: where no answer came, it stands there as not sent until that is known, and not in the input', async () => {
     handing()
-    vi.mocked(startCommission).mockRejectedValueOnce({ message: 'timeout' })
-    rowOf_.mockReturnValueOnce({ commission: { status: 'working' } })
+    fails = { message: 'timeout' }
     show(SummonScreen)
     await settle()
     await filled()
     await press('summon-make')
-    expect(held.drafts).toEqual({})
+    expect([held.drafts, held.sent.map((each) => each.state)]).toEqual([{}, ['failed']])
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
   })
-  it('is in the input where it was refused, or went nowhere, though it is on record', async () => {
-    for (const [refused, status] of [[refusal('switched_off'), 'cancelled'], [refusal('no_room'), 'failed'], [refusal('not_taken'), 'working'], [{ message: 'timeout' }, 'cancelled']] as const) {
+  it('is in the input, where it is kept, once the host says that it did not take it; and is left where that is not so, or it was seen to since', async () => {
+    const back = [{ 's-new': '把总表按重量排一下' }, []]
+    for (const [later, since, stands] of [
+      [{ state: 'not_taken' }, () => {}, back],
+      [{ state: 'taken' }, () => {}, [{}, ['failed']]],
+      [null, () => {}, [{}, ['failed']]],
+      // The user had it back, or it is about to be said with something else.
+      [{ state: 'not_taken' }, () => { held.sent.splice(0) }, [{}, []]],
+      [{ state: 'not_taken' }, () => { held.sent.push({ id: 2, session: 's-new', state: 'going', first: [{ id: 1, under: '' }] }) }, [{}, ['failed', 'going']]],
+    ] as const) {
       handing()
-      held.drafts = {}
-      vi.mocked(startCommission).mockRejectedValueOnce(refused)
-      rowOf_.mockReturnValueOnce({ commission: { status } })
+      Object.assign(held, { drafts: {}, sent: [] })
+      fails = { message: 'timeout' }
+      let tell: (what: { state: string } | null) => void = () => {}
+      whenKnown.mockImplementationOnce(() => new Promise((known) => { tell = known }))
       show(SummonScreen)
       await settle()
       await filled()
       await press('summon-make')
-      expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
+      expect(whenKnown).toHaveBeenLastCalledWith('n-1')
+      // (The page is left by then: they are at the new one.)
+      unmount!()
+      since()
+      tell(later)
+      await settle()
+      expect([held.drafts, held.sent.map((each) => each.state)]).toEqual(stands)
+    }
+  })
+  it('is in the input where it was refused, though it is on record, under what the user wrote there meanwhile', async () => {
+    for (const code of ['switched_off', 'no_room', 'not_taken']) {
+      handing()
+      Object.assign(held, { drafts: { 's-new': '先别动总表' }, sent: [] })
+      fails = refusal(code)
+      show(SummonScreen)
+      await settle()
+      await filled()
+      await press('summon-make')
+      expect([held.drafts, held.sent]).toEqual([{ 's-new': '先别动总表\n把总表按重量排一下' }, []])
       unmount!()
     }
   })
@@ -567,7 +678,7 @@ describe('summoning another to take something over', () => {
   it('leaves alone what another could not go on with since', async () => {
     handing()
     let go: () => void = () => {}
-    vi.mocked(startCommission).mockImplementationOnce(() => new Promise((done) => { go = () => done({ commission_id: 'c' }) }))
+    said.mockImplementationOnce(() => new Promise((done) => { go = done }))
     show(SummonScreen)
     await settle()
     await filled()
@@ -594,7 +705,7 @@ describe('summoning another to take something over', () => {
   it('is under way until it is handed over: pressed again it asks for nobody else', async () => {
     handing()
     let go: () => void = () => {}
-    vi.mocked(startCommission).mockImplementationOnce(() => new Promise((done) => { go = () => done({ commission_id: 'c' }) }))
+    said.mockImplementationOnce(() => new Promise((done) => { go = done }))
     show(SummonScreen)
     await settle()
     await filled()
@@ -636,16 +747,6 @@ describe('summoning another to take something over', () => {
     await choose('builtin')
     expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
   })
-  it('keeps it in the input of the new one where it could not be given', async () => {
-    handing()
-    vi.mocked(startCommission).mockRejectedValueOnce({ response: { status: 502 } })
-    show(SummonScreen)
-    await settle()
-    await filled()
-    await press('summon-make')
-    expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
-    expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
-  })
   it('goes without the folder that was the other’s own', async () => {
     handing()
     vi.mocked(makeFamiliar).mockRejectedValueOnce(refusal('host_directory'))
@@ -665,7 +766,7 @@ describe('summoning another to take something over', () => {
     await filled()
     expect(at('summon-make')!.textContent).toBe('召唤')
     await press('summon-make')
-    expect(startCommission).not.toHaveBeenCalled()
+    expect(said).not.toHaveBeenCalled()
   })
 })
 
@@ -763,14 +864,14 @@ describe('whom a familiar may call in', () => {
     vi.mocked(readPartners).mockImplementation(async () => structuredClone(kept))
     vi.mocked(changePartners).mockImplementation(async (_session, changes) => {
       const list = new Map(kept.partners.map((each) => [each.runtime, each]))
-      for (const { runtime, does, note } of changes) {
+      for (const { runtime, does, note, was } of changes) {
         if (does === 'remove') list.delete(runtime)
-        else if (does === 'add' || list.has(runtime)) list.set(runtime, { runtime, note, display: null, available: true, code: null } as unknown as typeof kept.partners[number])
+        else if (does === 'add' || (list.has(runtime) && (!was || was.includes(list.get(runtime)!.note)))) list.set(runtime, { runtime, note, display: null, available: true, code: null } as unknown as typeof kept.partners[number])
       }
       kept = { ...kept, partners: [...list.values()] }
       return structuredClone(kept)
     })
-    return { elsewhere: (without: string) => { kept = { ...kept, partners: kept.partners.filter((each) => each.runtime !== without) } }, list: () => kept.partners.map((each) => each.runtime) }
+    return { elsewhere: (without: string) => { kept = { ...kept, partners: kept.partners.filter((each) => each.runtime !== without) } }, list: () => kept.partners.map((each) => each.runtime), noteOf: (runtime: string) => kept.partners.find((each) => each.runtime === runtime)?.note, noted: (runtime: string, note: string) => { kept = { ...kept, partners: kept.partners.map((each) => (each.runtime === runtime ? { ...each, note } : each)) } } }
   }
   it('leaves a note alone that is being written while they are read again', async () => {
     hosted()
@@ -800,7 +901,7 @@ describe('whom a familiar may call in', () => {
     field.dispatchEvent(new Event('input', { bubbles: true }))
     field.dispatchEvent(new Event('change', { bubbles: true }))
     await settle()
-    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', does: 'note', note: '审代码' }])
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', does: 'note', note: '审代码', was: ['改前端的活给它'] }])
     expect(host.list()).toEqual(['builtin'])
     expect(ticks()).toEqual(['builtin'])
   })
@@ -824,7 +925,7 @@ describe('whom a familiar may call in', () => {
     go()
     await settle()
     await settle()
-    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'codex', does: 'note', note: '审代码' }])
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'codex', does: 'note', note: '审代码', was: [''] }])
     expect(host.list()).not.toContain('codex')
     expect(ticks()).toEqual(['builtin', 'claude-code'])
   })
@@ -840,7 +941,7 @@ describe('whom a familiar may call in', () => {
     lose()
     await settle()
     await settle()
-    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'codex', does: 'note', note: '审代码' }])
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'codex', does: 'note', note: '审代码', was: [''] }])
     expect(host.list()).toContain('codex')
     expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="codex"] .mates__note input')!.value).toBe('审代码')
     expect(document.querySelector('.mates__trouble')).toBeNull()
@@ -889,6 +990,200 @@ describe('whom a familiar may call in', () => {
     await settle()
     expect(host.list()).toContain('codex')
     expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="codex"] .mates__note input')!.value).toBe('审代码')
+    // The host has it, as is seen by then: nothing is left to be said.
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('leaves a note that was written in another window meanwhile, and says so', async () => {
+    const host = hosted()
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    host.noted('claude-code', '写测试')
+    await note('claude-code', '审代码')
+    await settle()
+    const field = () => document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!.value
+    expect(field()).toBe('写测试')
+    expect(document.querySelector('.mates__trouble')!.textContent).toContain('在别的窗口改过了')
+    // Now that it was seen, it can be written over.
+    await note('claude-code', '审代码')
+    await settle()
+    expect(field()).toBe('审代码')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('says that also where the answer was lost, and it is seen as they are read again', async () => {
+    const host = hosted()
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    host.noted('claude-code', '写测试')
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { await write(session, changes); throw new Error('timeout') })
+    await note('claude-code', '审代码')
+    await settle()
+    expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!.value).toBe('写测试')
+    expect(document.querySelector('.mates__trouble')!.textContent).toContain('在别的窗口改过了')
+  })
+  it('leaves one that was written elsewhere while the user was at theirs, though it came here with something else', async () => {
+    const host = hosted()
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    const field = () => document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!
+    field().value = '审代码'
+    field().dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    host.noted('claude-code', '写测试')
+    await tick('codex')
+    await settle()
+    expect(field().value).toBe('审代码')
+    field().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', does: 'note', note: '审代码', was: ['改前端的活给它'] }])
+    expect(field().value).toBe('写测试')
+    expect(document.querySelector('.mates__trouble')!.textContent).toContain('在别的窗口改过了')
+  })
+  it('is written over the one before it, whether or not that was kept, and says nothing of another window', async () => {
+    // Read again, it is seen that it was not; or it cannot be read, and may have been.
+    for (const [read, kept] of [[true, false], [false, false], [false, true]]) {
+      const host = hosted()
+      let fail: () => void = () => {}
+      const write = vi.mocked(changePartners).getMockImplementation()!
+      vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { if (kept) await write(session, changes); return new Promise((_done, failing) => { fail = () => failing(new Error('timeout')) }) })
+      show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+      await settle()
+      await note('claude-code', '审代码')
+      await note('claude-code', '审代码和文案')
+      if (!read) vi.mocked(readPartners).mockRejectedValueOnce(new Error('timeout'))
+      fail()
+      await settle()
+      await settle()
+      expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!.value).toBe('审代码和文案')
+      expect(host.noteOf('claude-code')).toBe('审代码和文案')
+      expect(document.querySelector('.mates__trouble')?.textContent ?? '').not.toContain('在别的窗口改过了')
+      unmount!()
+    }
+  })
+  it('is kept where the one before it was as well, and nobody could say so', async () => {
+    const host = hosted()
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { await write(session, changes); throw new Error('timeout') })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    vi.mocked(readPartners).mockRejectedValueOnce(new Error('timeout'))
+    await note('claude-code', '审代码')
+    await settle()
+    expect(document.querySelector('.mates__trouble')).not.toBeNull()
+    await note('claude-code', '审代码和文案')
+    await settle()
+    expect(host.noteOf('claude-code')).toBe('审代码和文案')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('is kept in place of that also where nothing was heard of something else in between', async () => {
+    const host = hosted()
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    const unheard = async (session: string, changes: Parameters<typeof changePartners>[1]) => { await write(session, changes); throw new Error('timeout') }
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    vi.mocked(changePartners).mockImplementationOnce(unheard).mockImplementationOnce(unheard)
+    vi.mocked(readPartners).mockRejectedValueOnce(new Error('timeout')).mockRejectedValueOnce(new Error('timeout'))
+    await note('claude-code', '审代码')
+    await settle()
+    await tick('codex')
+    await settle()
+    await note('claude-code', '审代码和文案')
+    await settle()
+    expect(host.noteOf('claude-code')).toBe('审代码和文案')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('is kept where it was begun after that, and something else was kept before it was done', async () => {
+    const host = hosted()
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { await write(session, changes); throw new Error('timeout') })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    vi.mocked(readPartners).mockRejectedValueOnce(new Error('timeout'))
+    await note('claude-code', '审代码')
+    await settle()
+    let go: () => void = () => {}
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { const kept = await write(session, changes); await new Promise<void>((done) => { go = done }); return kept })
+    await tick('codex')
+    const field = () => document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!
+    field().value = '审代码和文案'
+    field().dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    go()
+    await settle()
+    await settle()
+    field().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    expect(host.noteOf('claude-code')).toBe('审代码和文案')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('is kept where it was being written still as it was heard that the one before it was not', async () => {
+    const host = hosted()
+    let fail: () => void = () => {}
+    vi.mocked(changePartners).mockImplementationOnce(() => new Promise((_done, failing) => { fail = () => failing(new Error('timeout')) }))
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await note('claude-code', '审代码')
+    const field = () => document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!
+    field().value = '审代码和文案'
+    field().dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    fail()
+    await settle()
+    await settle()
+    expect(field().value).toBe('审代码和文案')
+    field().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    expect(host.noteOf('claude-code')).toBe('审代码和文案')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('is told from another by what is a space to the host, and by nothing else', async () => {
+    const host = hosted()
+    // It was kept with what is no space to the host; a page takes it for one.
+    host.noted('claude-code', '\uFEFF旧的')
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await note('claude-code', ' 审\u0085代码\u3000\u001f 和文案 ')
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', does: 'note', note: '审 代码 和文案', was: ['\uFEFF旧的'] }])
+    expect(host.noteOf('claude-code')).toBe('审 代码 和文案')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('does not take the place of one from another window either, where nobody could say whether the one before it was kept', async () => {
+    // It waits for that already, or is written after it.
+    for (const waits of [true, false]) {
+      const host = hosted()
+      let fail: () => void = () => {}
+      vi.mocked(changePartners).mockImplementationOnce(() => new Promise((_done, failing) => { fail = () => failing(new Error('timeout')) }))
+      show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+      await settle()
+      await note('claude-code', '审代码')
+      if (waits) await note('claude-code', '审代码和文案')
+      vi.mocked(readPartners).mockRejectedValueOnce(new Error('timeout'))
+      host.noted('claude-code', '写测试')
+      fail()
+      await settle()
+      await settle()
+      if (!waits) await note('claude-code', '审代码和文案')
+      await settle()
+      expect(host.noteOf('claude-code')).toBe('写测试')
+      expect(document.querySelector('.mates__trouble')!.textContent).toContain('在别的窗口改过了')
+      unmount!()
+    }
+  })
+  it('is one change where it was changed twice before it could be sent, in place of what stood there first', async () => {
+    const host = hosted()
+    let go: () => void = () => {}
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { const kept = await write(session, changes); await new Promise<void>((done) => { go = done }); return kept })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await tick('codex')
+    await note('claude-code', '审代码')
+    await note('claude-code', '审代码和文案')
+    go()
+    await settle()
+    await settle()
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', does: 'note', note: '审代码和文案', was: ['改前端的活给它'] }])
+    expect(host.noteOf('claude-code')).toBe('审代码和文案')
   })
   it('is said not to have been kept, also where something was said of it while it was on its way', async () => {
     hosted()

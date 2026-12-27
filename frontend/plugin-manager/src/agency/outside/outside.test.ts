@@ -403,7 +403,7 @@ describe('one that is shown', () => {
   })
   it('is begun again where its own program wrote it anew, whichever answer tells of that', async () => {
     let epoch = 3
-    vi.mocked(getOutline).mockImplementation(async () => ({ epoch, turns: [], between: [] }))
+    vi.mocked(getOutline).mockImplementation(async () => ({ epoch, turns: [], between: [], cursor: 0 }))
     vi.mocked(getJournal).mockImplementation(async () => ({ epoch, entries: [], before: null }))
     vi.mocked(getChanges).mockImplementation(async () => ({ epoch, entries: [], next: null }))
     const store = useAgencyStore()
@@ -473,7 +473,7 @@ describe('what is asked', () => {
   it('waits for what the user says as long as the host may take to read what came before it', async () => {
     const real = await vi.importActual<typeof import('../journal/client')>('../journal/client')
     vi.mocked(request.request).mockResolvedValueOnce({ commission_id: 'c' })
-    await real.startCommission('o-1', 'go on')
+    await real.startCommission('o-1', 'go on', 'n-1')
     expect(vi.mocked(request.request).mock.calls[0]![0].timeout).toBeGreaterThanOrEqual(150_000)
   })
 })

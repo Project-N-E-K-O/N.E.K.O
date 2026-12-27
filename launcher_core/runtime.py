@@ -340,7 +340,8 @@ def _initialize_launcher_context() -> None:
 
     if not INSTANCE_ID:
         INSTANCE_ID = os.environ.get("NEKO_INSTANCE_ID") or uuid.uuid4().hex
-        os.environ.setdefault("NEKO_INSTANCE_ID", INSTANCE_ID)
+        # Assigned, not setdefault: a variable that is set but empty would leave every server with an ID of its own.
+        os.environ["NEKO_INSTANCE_ID"] = INSTANCE_ID
         _sync_runtime_config_globals()
 
     # Bypass system proxies for local services, preventing Clash/Surge interception of localhost.

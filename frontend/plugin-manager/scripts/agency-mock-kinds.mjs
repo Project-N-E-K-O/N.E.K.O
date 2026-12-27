@@ -60,13 +60,44 @@ function changeAccounts(kinds, name, id, does, method, body, refuse) {
   if (method === 'DELETE') {
     kinds.accounts[name] = accounts.filter((each) => each !== account)
     ways.count = kinds.accounts[name].length
-    return [{ success: true, accounts: kinds.accounts[name], default: 'own', kept: kinds.kept ?? [] }]
+    return [{ success: true, accounts: kinds.accounts[name], default: 'own', kept: kinds.kept ?? [], undeleted: kinds.undeleted ?? null }]
   }
   if (method === 'PATCH') account.name = body.name || account.identity?.email || ''
   else if (does === 'login' && account.login !== 'key') return begun(account)
   else if (does === 'login') Object.assign(account, { state: 'unknown', code: null })
   else if (does === 'check' && account.state === 'unknown') Object.assign(account, kinds.answers === false ? {} : { state: 'ok', identity: { email: 'me@example.com', plan: 'Max', organization: null, label: 'Max' }, name: account.name || 'me@example.com' })
   return [{ success: true, account }]
+}
+
+/**
+ * Having the host fetch the program of a kind, or remove it. What is begun stays so until the test says how far it is
+ * (`installation[name].install.doing`), that it is there (`kinds.arrived(name)`), or why it is not (`kinds.failed(name, problem)`).
+ */
+function changeProgram(kinds, name, how, refuse) {
+  const row = kinds.rows.find((each) => each.name === name)
+  if (!row || name === 'builtin') return refuse('no_runtime', 404)
+  const installation = kinds.installation[name]
+  const install = installation?.install ?? null
+  const ends = (which, rest) => { Object.assign(kinds.rows.find((each) => each.name === which), { installing: false, ...rest }); if (kinds.installation[which]?.install) kinds.installation[which].install.doing = null }
+  kinds.failed = (which, problem) => ends(which, { install_error: problem.code, install_problem: problem })
+  kinds.arrived = (which) => {
+    const { install: made } = kinds.installation[which]
+    ends(which, { installed: true, managed: true, version: made.version, problem: null })
+    Object.assign(made, { installed: made.version, update: false })
+    Object.assign(kinds.installation[which], { path: `C:\\Users\\me\\AppData\\Local\\N.E.K.O\\nekopower\\agents\\${which}\\${made.version}`, sign_in: { command: `& '${which}' 'login'`, then: null } })
+  }
+  if (how === 'install' && install?.can) {
+    Object.assign(row, { installing: true, install_error: null, install_problem: null })
+    install.doing ??= { done_bytes: 0, total_bytes: install.download_bytes, unpacking: false }
+  }
+  if (how === 'install/cancel') ends(name, {})
+  if (how === 'uninstall') {
+    if (row.sessions) return refuse('runtime_in_use', 409)
+    Object.assign(row, { installed: false, managed: false, version: null, problem: { code: 'runtime_not_installed', program: name, have: null, need: null } })
+    Object.assign(install, { installed: null, update: false })
+    installation.path = null
+  }
+  return [{ success: true, name, installing: !!row.installing, install, install_error: row.install_error ?? null, install_problem: row.install_problem ?? null }]
 }
 
 /** As the host reckons it from the accounts there are. */
@@ -104,6 +135,8 @@ export function answerKinds(kinds, method, path, body) {
     }
     return [{ success: true, ...kinds.limit }]
   }
+  const [, fetched, how] = /^\/console\/runtimes\/([^/]+)\/(install(?:\/cancel)?|uninstall)$/.exec(path) ?? []
+  if (fetched) return changeProgram(kinds, fetched, method === 'GET' ? '' : how, refuse)
   const [, ofKind, id, does] = /^\/console\/runtimes\/([^/]+)\/accounts(?:\/([^/]+)(?:\/(check|login))?)?$/.exec(path) ?? []
   if (ofKind && method !== 'GET') return changeAccounts(kinds, ofKind, id, does, method, body, refuse)
   const [, name, what] = /^\/console\/runtimes\/([^/]+)(\/accounts)?$/.exec(path) ?? []
@@ -118,10 +151,10 @@ export function answerKinds(kinds, method, path, body) {
   const mates = (kinds.partners[session] ??= { partners: [], always: ['builtin'], may_have: true, why_not: null, applies: 'next_commission' })
   if (method === 'PATCH') {
     if (body.changes.some((each) => each.does !== 'remove' && !kinds.rows.some((row) => row.name === each.runtime))) return refuse('partner_unknown', 400)
-    for (const { runtime, does, note } of body.changes) {
+    for (const { runtime, does, note, was } of body.changes) {
       const there = mates.partners.find((each) => each.runtime === runtime)
       if (does === 'remove') mates.partners = mates.partners.filter((each) => each !== there)
-      else if (there) there.note = note
+      else if (there) there.note = does === 'note' && was && !was.includes(there.note) ? there.note : note
       else if (does === 'add') mates.partners.push({ runtime, note, available: true, code: null })
     }
   }

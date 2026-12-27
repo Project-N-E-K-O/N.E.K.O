@@ -65,7 +65,7 @@ async def _written(host: Any) -> None:
         await asyncio.gather(*host.task_agents._starting)
 
 
-def _board(ledger: Any, **more: Any) -> UsageBoard:
+def _board(ledger: Any, *, left: dict[tuple[str, str], Any] | None = None, **more: Any) -> UsageBoard:
     async def model_of_commission(_cid: str) -> dict[str, Any]:
         return {"model": "m", "base_url": "http://models.test/v1"}
 
@@ -75,8 +75,12 @@ def _board(ledger: Any, **more: Any) -> UsageBoard:
     async def describe_window(_url: Any, _model: Any) -> dict[str, Any]:
         return {"window": 200_000, "compact_at": 170_000}
 
+    async def left_of(runtime: str, account: str) -> Any:
+        return (left or {}).get((runtime, account))
+
     host = SimpleNamespace(
         ledger=ledger,
+        accounts=SimpleNamespace(left=left_of),
         task_agents=SimpleNamespace(model_of_commission=model_of_commission, usage_view=usage_view),
         model_capabilities=SimpleNamespace(describe_window=describe_window),
         **more,
@@ -317,7 +321,8 @@ async def test_the_time_the_user_takes_to_answer_is_not_told_as_time_at_work(led
     assert [(await board.meter(each))["speed"]["doing_seconds"] for each in ("s-a", "s-b")] == [100.0, 5.0]
 
 
-async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path):
+@pytest.mark.parametrize("unheard", [False, True], ids=["heard-all", "with-a-sentence-it-did-not-hear"])
+async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path, unheard):
     began = _at(21, 9, 0)
     clock = SimpleNamespace(now=began)
     first = Ledger(tmp_path / "ledger.db", clock=lambda: clock.now)
@@ -337,6 +342,10 @@ async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path):
         ],
     )
     await first.run(lambda conn: conn.execute("UPDATE sessions SET requests = 1, context_tokens = 1000"))
+    if unheard:
+        clock.now = began + 25
+        assert await first.to_tell_add("a1", "said", "make it blue", noted=("told", {"text": "make it blue"}))
+        assert await first.unheard("a1")
     await first.close()
     # Closed for the night.
     clock.now = began + 36_000
@@ -344,6 +353,8 @@ async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path):
     await again.open()
     try:
         assert (await again.get("a1")).status == "failed"
+        last = await again.run(lambda conn: conn.execute("SELECT type FROM events WHERE commission_id = 'a1' ORDER BY seq DESC LIMIT 2").fetchall())
+        assert [row["type"] for row in last] == ["status", "waits_no_more" if unheard else "text"]
         # Three days on it is told the same, and nothing of the night.
         assert (await _board(again).meter(session.id))["speed"]["doing_seconds"] == 25.0
         # Also once it was taken up again, and waits for a place.
@@ -430,6 +441,22 @@ async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and
     assert await _board(ledger).context_parts("s-c") == {"parts": None, "estimated": False}
     week = await _board(ledger).overview()
     assert week["kinds"] == [] and week["total"]["requests"] == 0 and (await _board(ledger).requests())["requests"] == []
+
+
+async def test_what_is_left_of_the_account_a_session_works_with_is_told_with_it(ledger):
+    await _put(
+        ledger, sessions=[
+            {"id": "s-work", "runtime": "codex", "account": "acc_1"}, {"id": "s-own", "runtime": "codex"},
+            {"id": "s-new", "wanted_runtime": "codex"}, {"id": "s-other", "runtime": "claude-code", "account": "acc_1"},
+        ],
+    )
+    quota = {"read_at": NOW - 60, "pools": [{"id": "p", "label": None, "state": "available", "meters": []}]}
+    work, own = ({"id": each, "name": name, "quota": quota} for each, name in (("acc_1", "work"), ("own", "")))
+    board = _board(ledger, left={("codex", "acc_1"): work, ("codex", "own"): own})
+    told = {each: (await board.meter(each))["allowance"] for each in ("s-work", "s-own", "s-new", "s-other")}
+    assert told["s-work"] == {"commission": None, "own": work, "daily": None}
+    # One begun before accounts were kept works with the user's own sign-in; one that never ran may get any.
+    assert told["s-own"]["own"] == own and told["s-new"] is None and told["s-other"] is None
 
 
 async def test_a_kind_that_has_said_nothing_yet_has_no_numbers_at_all(ledger):

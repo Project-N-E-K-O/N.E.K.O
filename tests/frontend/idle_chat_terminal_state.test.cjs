@@ -323,6 +323,7 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
         clearYuiGuideChatFlushTimer() {},
         clearIcebreakerBridgeFlushTimer() {},
         clearYuiGuideChatSpotlightTracking() {},
+        cancelDesktopGuideChat() {},
     };
     const window = {
         appInterpage: {},

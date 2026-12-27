@@ -3104,11 +3104,12 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
    使魔的头像：一块圆底上一只小猫（static/assets/familiars/hud/ 那套预先合成的小图），右下角可以挂种类的牌子，左上角可以有一个记号。
      <span class="nk-fam nk-fam--sm">
        <span class="nk-fam__plate"><img src="…/general-idle.webp" alt=""></span>
-       <span class="nk-ktag nk-ktag--2">DS</span>                         种类的牌子：两个大写字母，由种类目录登记；内置的不挂
+       <span class="nk-ktag nk-ktag--mark"><img src="…" alt=""></span>    种类的牌子：那一家自己的标志；内置的不挂
+       <span class="nk-ktag nk-ktag--2">DS</span>                         没有标志可用的：两个大写字母，由种类目录登记
        <span class="nk-fam__mark"><svg class="nk-icon nk-icon--bold">…</svg></span>   等你回话；出了错加 nk-fam__mark--bad
      </span>
    牌子的颜色按登记顺序轮分类色 nk-ktag--1 … --5；第六到第十种是同样五个颜色的镂空牌（再加 nk-ktag--hollow）。
-   认一种靠那两个字母，颜色和实心镂空只是帮着分。不用各家自己的颜色和标志。
+   没有标志的那些，认一种靠那两个字母，颜色和实心镂空只是帮着分。
 
    代码块 .nk-code：等宽、不折行、放不下横着滚；里面的高亮认 highlight.js 的类名，颜色是 --nk-code-*。
    改动块 .nk-diff：一行一个 .nk-diff__line（行号、加减号、内容），加 --add、--del。 */
@@ -3188,6 +3189,11 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 }
 .nk-fam > .nk-ktag { position: absolute; right: -7px; bottom: -3px; }
 .nk-fam--sm > .nk-ktag { bottom: -4px; min-width: 18px; height: 12px; font-size: 8.5px; }
+/* 有标志的那些：各家自己的标志放在白底上，不改色、不变形。星辉里也是白底，自带深浅两套的标志用浅底的那一套 */
+.nk-ktag--mark, .nk-fam > .nk-ktag--mark { min-width: 0; width: var(--nk-ktag-size, 20px); height: var(--nk-ktag-size, 20px); padding: 0; border-radius: 30%; background: #fff; color-scheme: light; }
+.nk-ktag--mark > img { display: block; width: var(--nk-ktag-mark, 16px); height: var(--nk-ktag-mark, 16px); object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.nk-fam > .nk-ktag--mark { right: -5px; bottom: -4px; }
+.nk-fam--sm > .nk-ktag--mark { --nk-ktag-size: 16px; --nk-ktag-mark: 13px; }
 /* 晴空玻璃上：牌子外面那一圈是玻璃的颜色，看着像从头像上剪开的 */
 .nk-glass--sky .nk-ktag { --nk-ktag-rim: var(--nk-sky-a); }
 
@@ -3307,11 +3313,30 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
   --nk-font-voice-hand: "Poor Story", "Noto Sans KR", "Malgun Gothic", sans-serif;
   --nk-font-voice-round: "Gowun Dodum", "Noto Sans KR", "Malgun Gothic", sans-serif;
 }
+/* 字母语言里的弯引号（‘ ’ “ ”）单独指定字形。
+   上面这些字体都没装时，字母由 Noto Sans SC、Noto Serif SC 来画，手写体由悠哉字体来画，它们的弯引号都是全角，“maker’s” 会画成 “maker’ s”。
+   Noto SC 里另有一套窄的引号（pwid）：这两个字体名只管这四个字符，取的就是那一套，粗细也跟着字走；没装 Noto SC 的电脑用后面列的西文字体。
+   不要改成在元素上写 font-variant-east-asian：font 简写会把它重置掉，悠哉字体没有 pwid，中文的「，（」也会跟着变窄。 */
+@font-face {
+  font-family: "Neko Latin Quotes";
+  src: local("Noto Sans SC"), local("NotoSansSC-Regular"), local("Source Han Sans SC"), local("SourceHanSansSC-Regular"), local("Segoe UI"), local("Helvetica Neue"), local("Arial"), local("Roboto"), local("Liberation Sans"), local("DejaVu Sans");
+  font-weight: 100 900;
+  font-feature-settings: "pwid";
+  unicode-range: U+2018-2019, U+201C-201D;
+}
+@font-face {
+  font-family: "Neko Latin Quotes Serif";
+  src: local("Noto Serif SC"), local("NotoSerifSC-Regular"), local("Source Han Serif SC"), local("SourceHanSerifSC-Regular"), local("Georgia"), local("Times New Roman"), local("Liberation Serif"), local("DejaVu Serif");
+  font-weight: 100 900;
+  font-feature-settings: "pwid";
+  unicode-range: U+2018-2019, U+201C-201D;
+}
 :lang(en), :lang(ru), :lang(es), :lang(pt) {
   --nk-ls: .22;
   --nk-fw-title: 300;
   --nk-fw-title-strong: 400;
-  --nk-font: "Source Sans 3", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
-  --nk-font-display: "Source Serif 4", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
-  --nk-font-voice-round: "Nunito", "Source Sans 3", "Noto Sans SC", "Segoe UI", sans-serif;   /* 手写体不用换，悠哉字体自带拉丁和西里尔字母 */
+  --nk-font: "Source Sans 3", "Neko Latin Quotes", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
+  --nk-font-display: "Source Serif 4", "Neko Latin Quotes Serif", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
+  --nk-font-voice-hand: "Neko Latin Quotes", "Neko Voice Hand", "Neko Chat Hand", "Yozai", "悠哉字体", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", sans-serif;   /* 悠哉字体自带拉丁和西里尔字母，只有弯引号要换 */
+  --nk-font-voice-round: "Nunito", "Source Sans 3", "Neko Latin Quotes", "Noto Sans SC", "Segoe UI", sans-serif;
 }

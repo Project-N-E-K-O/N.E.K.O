@@ -286,6 +286,26 @@ RUN mkdir -p /root/.config/uv && \
       'url = "https://pypi.tuna.tsinghua.edu.cn/simple/"' \
       > /root/.config/uv/uv.toml
 
+# 5b. Pre-install third-party Python dependencies before copying the full
+# project tree so Docker layer caching reuses .venv across source-only edits
+# (including the arm64 source build of aiotieba). Retried up to 3 times: uv
+# downloads occasionally time out (UV_HTTP_TIMEOUT) on CI runners. Files a
+# failed attempt already downloaded stay in uv's cache, so a retry only fetches
+# the rest.
+COPY --chown=neko:neko pyproject.toml uv.lock /app/
+COPY --chown=neko:neko deps /app/deps
+RUN cd /app && \
+    if [ -n "$HTTP_PROXY" ]; then export http_proxy=$HTTP_PROXY; fi; \
+    if [ -n "$HTTPS_PROXY" ]; then export https_proxy=$HTTPS_PROXY; fi; \
+    for attempt in 1 2 3; do \
+        uv sync --frozen --no-dev --no-install-project && break; \
+        if [ "$attempt" = 3 ]; then echo "ERROR: uv sync failed after 3 attempts" >&2; exit 1; fi; \
+        echo "uv sync failed (attempt $attempt/3), retrying in 15s"; \
+        sleep 15; \
+    done && \
+    unset http_proxy && \
+    unset https_proxy
+
 # 6. Copy N.E.K.O. project from local build context (with correct ownership)
 COPY --chown=neko:neko . /app
 
@@ -359,11 +379,10 @@ RUN cd /app && for model in yui-origin yui-lolita yui-sister; do \
         test -f "static/$model/$model.moc3" || exit 1; \
     done
 
-# 8. Install Python dependencies using uv
-# Retried up to 3 times: uv downloads occasionally time out (UV_HTTP_TIMEOUT)
-# on CI runners (seen on arm64, where aiotieba has no Linux aarch64 wheel and
-# its build dependencies are fetched at build time). Files a failed attempt
-# already downloaded stay in uv's cache, so a retry only fetches the rest.
+# 8. Install the N.E.K.O. project package into the pre-synced .venv.
+# Third-party dependencies were synced in step 5b, so this step only installs
+# the local package (and its console scripts such as neko-plugin). Retried up
+# to 3 times in case fetching the build backend hits a transient timeout.
 RUN cd /app && \
     if [ -n "$HTTP_PROXY" ]; then export http_proxy=$HTTP_PROXY; fi; \
     if [ -n "$HTTPS_PROXY" ]; then export https_proxy=$HTTPS_PROXY; fi; \

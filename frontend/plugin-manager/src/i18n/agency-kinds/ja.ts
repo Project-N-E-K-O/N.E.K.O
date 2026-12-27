@@ -22,6 +22,12 @@ const messages: KindsMessages = {
     windowHours: '{count} 時間', windowDays: '{count} 日', noQuota: 'この種類は残量を知らせません', unknown: '未確認', signedIn: 'ログイン中', unread: 'アカウントを読み込めませんでした',
     inHours: '{count} 時間後', inDays: '{count} 日後',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '残り {share}', week: '{name}は今週あと {left} です', plain: '{name}はあと {left} です', out: '{name}は使い切りました', back: '{said}。{when}に満タンに戻ります',
+    extra: '{name}はプランの分を使い切り、今は追加分を使っています',
+    unknown: '今は残りがわかりません', full: '{when}に戻る', stops: '使い切ると、作業は途中で止まります。アカウントが勝手に切り替わることはありません',
+  },
   her: {
     house: '迷ったら、うちの子がいいよ。何でも少しずつできるから',
     account: '{busy}は{who}が使用中。{free}にしよう', accountPlain: '使用中のがあるよ。今回は、空いてるのにしよう', first: '最初の',
@@ -57,9 +63,37 @@ const messages: KindsMessages = {
     copy: 'コマンドをコピー', copied: 'コピーしました',
     check: '来たか見てみる', checkHow: '来ていれば、次に進めます', look: 'もう一度見る',
   },
+  fetch: {
+    size: '{download} をダウンロードし、インストール後は {installed} 使います。ここだけで使い、自分で入れたものには触りません',
+    starting: 'ダウンロード先に接続しています', progress: '{total} のうち {done}', unpacking: 'ダウンロードが終わり、入れているところです', cancel: 'キャンセル', again: 'もう一度試す',
+    unsupported: 'このパソコンには対応していません。公式の説明を見てください',
+    failed: {
+      network: 'ダウンロード先 2 か所のどちらにもつながりません。ネットにつながったら、もう一度試してください',
+      mismatch: '届いたファイルが公式のものと違ったので、削除しました。もう一度試してください',
+      disk: 'ディスクの空きが {short} 足りません。空きを作って、もう一度試してください',
+      busy: 'ほかのプログラムがファイルを使っています。ウイルス対策ソフトかもしれません。少し待って、もう一度試してください',
+      other: 'インストールできませんでした。もう一度試してください',
+      desktop: 'デスクトップ版のものが使えなくなりました。別に入れると {download} をダウンロードし、{installed} 使います',
+    },
+    signin: '専用のプログラムでログインします。このパソコンでログイン済みなら、必要ありません', own: 'または、公式の説明に沿って自分の方を更新します', here: '開くと、ここから入れられます',
+    by: '入れた人', ours: 'こちらで', yours: '自分で',
+    update: '{version} に更新', remove: 'アンインストール', removeTitle: '{name} をアンインストールしますか？',
+    removeAbout: 'プログラムをこのパソコンから削除します。使うときは、また入れられます。アカウントと会話は残ります',
+    inUse: '使い魔が使っているので、今はアンインストールできません', removeBusy: 'プログラムがまだ開いているので、削除していません。ウィンドウを閉じて、もう一度試してください',
+    signinOr: '専用プログラムでログインするか、ログインせずに「AIサービス」のモデルを使えます',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: 'デスクトップ版にあります（{version}）', desktop: 'あと {download} のダウンロードだけ。デスクトップ版はそのままです',
+    desktopOld: 'デスクトップ版にあるのは {version} で、古くて使えません',
+    desktopGone: 'デスクトップ版のものが使えなくなったので、別に入れる必要があります',
+    desktopSignin: 'デスクトップ版のログインはここでは使えません。一度だけ別にログインしてください',
+    byDesktop: 'デスクトップ版', updateAdapter: '更新（{download}）', whole: '別に入れる（{download}）',
+    removeAdapter: 'アダプターを削除', removeAdapterTitle: '{name} のアダプターを削除しますか？',
+    removeAdapterAbout: 'こちらで入れた小さな部分だけを削除し、デスクトップ版には触りません。アカウントと会話は残ります。使うときは、また入れられます',
+  },
   page: {
     parts: { accounts: 'アカウント', can: 'この子の性格', installed: '入っている場所' },
     add: 'アカウントを追加', ownOnly: 'ログインはパソコン全体でひとつです',
+    hostModel: 'AIサービスのモデル', hostAbout: 'ログイン不要。「AIサービス」で設定したモデルとキーを使います', hostReady: '使えます',
     ownAccount: 'このパソコンの元のログイン', noName: '名前なし', byKey: 'キーを使用', same: '「{name}」と同じアカウントです', seen: 'わかりました',
     ownSignin: '自分のターミナルでログインしてください',
     resets: '{when}に戻る', left: '残り',
@@ -78,16 +112,16 @@ const messages: KindsMessages = {
   partners: {
     title: '手伝いを頼める相手', about: '選んだ種類は、{name}が作業中に自分で呼べます',
     outside: 'この子たちはサンドボックスの外で動き、それぞれのアカウントの枠を使います',
-    from: '選ぶと、次の用事から有効になります', note: '担当', noteHint: '例：コードレビュー', entry: '手伝いを頼める相手',
+    from: '選ぶと、次の用事から有効になります', note: '担当', noteHint: '例：コードレビュー', noteElsewhere: 'このメモは別のウィンドウで変わっていたので、そちらを残しました', entry: '手伝いを頼める相手',
     ours: '付属の子', outsideTitle: '外部のプログラム',
   },
   runtime: {
     first: '新しい仕事を先に任せる子', swap: 'ほかの子にする', now: '進行中の仕事はそのままです', meanwhile: 'まだ来られないから、うちの子に任せるね',
-    outside: '自分で入れて、自分でログインしたものを使います', reads: 'ファイルを読むときはたずねず、変える前にだけたずねます',
+    outside: '自分でログインしたものを使います', reads: 'ファイルを読むときはたずねず、変える前にだけたずねます',
     comes: 'にゃんパワーに付属', version: 'バージョン {version}', using: '使い魔 {count} 匹が使用中', fetched: '必要になったらダウンロードします', how: '公式の説明どおりに入れると、ここに出てきます', away: 'まだ来ていない子 {count} 種類',
     limits: {
       none: '制限なし', hoursNone: '時間の制限なし', messagesNone: '件数の制限なし',
-      title: '止まってたずねるタイミング', hours: '{count} 時間', messages: '{count} 件', from: '外部プログラムだけ。次の用事から変わります',
+      title: '止まってたずねるタイミング', hours: '{count} 時間', messages: '{count} 件', from: '外部プログラムだけ。いま進めている用事はそのままで、新しく始める用事と、止まってから続ける用事に新しい値を使います。すでに追加で許した分はそのまま有効です',
       hoursName: '1 つの用事を続ける最長時間', hoursHint: '時間になったら止まって、続けるかたずねます', hoursUnit: '時間',
       messagesName: '1 つの用事でやり取りする上限', messagesHint: '使った量を知らせてくれないので、代わりに数えます', messagesUnit: '件',
     },
@@ -103,6 +137,7 @@ const messages: KindsMessages = {
     keep: '追加', save: '保存', cancel: 'キャンセル', later: 'あとで', signedIn: 'ログインしました',
     notYet: 'まだログインが確認できません。終わったらもう一度押してください', unanswered: 'ログインできたか確認できませんでした。そのまま使ってみてください',
     remove: '「{name}」を削除', removeAbout: 'このパソコンから、そのログインと、そのアカウントの会話も消えます。提供元からはログアウトしません', waiting: '会話を読んでいるプログラムの終了を待っています。長くて3分ほどかかります',
+    undeleted: 'アカウントは削除しましたが、フォルダーが残っています', undeletedAbout: '最後のフォルダーに、ログインのファイルが残っているかもしれません。次の起動時に続きを削除します。急ぐときは、自分で削除してもかまいません',
     removed: '削除しました。バックアップは残っています', kept: '会話の共有を始める前のバックアップは消していません。ほかにはない会話が入っていることがあります。いまはここにあり、不要なら自分で消せます', keptLater: '会話の共有を始める前のバックアップは消していません。ほかにはない会話が入っていることがあります。一部をほかのプログラムが使っているため、次の起動ですべてここに移り、ログイン用のファイルもそのときに消えます',
     removeUsed: '{names}が使っています。消すと元の会話を続けられず、次の用事で止まります', between: '、',
   },
@@ -123,7 +158,9 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'アカウントの再ログインが必要です', row: '再ログインが必要', how: 'ログインしたら、戻って続けられます' },
+    key: { what: 'キーが使えません', row: 'キーが使えません', how: 'キーを変えたら、戻って続けられます' },
     either: { what: 'ログインが必要か、ネットワークにつながっていません', row: 'ログインか接続の問題', how: 'どちらなのかは見分けられません。つながったら続けて、それでもだめならログインしてください' },
+    model: { what: '「AIサービス」のモデルが使えません', row: '「AIサービス」のモデルが使えない', how: '「AIサービス」で使えるモデルに変えて、戻って続けてください' },
     gone: { what: '使っていたアカウントが削除されました', row: 'アカウントが削除済み', how: '別の子を呼んで、この用事を任せられます' },
     quota: { what: 'アカウントの利用枠を使い切りました', row: '利用枠を使い切り', how: '利用枠が戻るのを待って続けるか、別の子を呼んでこの用事を任せられます' },
     which: '使っているのは「{account}」', back: '{when}に戻ります', signin: 'ログインする', carry: '続ける', another: '別の子を呼ぶ',

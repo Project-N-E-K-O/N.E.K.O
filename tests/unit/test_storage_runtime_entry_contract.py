@@ -594,6 +594,8 @@ def test_the_plain_files_of_nekopower_move_one_by_one():
     )
     # What was committed to the ledger and not yet written into its file is in the write-ahead log.
     assert "ledger.db-wal" in migrated
+    # What is kept to look for words in is made anew: it does not move, and does not keep an old root alive.
+    assert f"nekopower/{paths.journal_search().name}" in REGENERABLE_RUNTIME_ENTRY_NAMES
     # Neither the directory as a whole nor the two directories with links in them.
     assert "nekopower" not in MIGRATED_RUNTIME_ENTRY_NAMES
     assert not {"task_agents", "browser_profile"} & migrated

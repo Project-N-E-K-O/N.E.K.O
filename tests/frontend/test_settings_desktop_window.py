@@ -249,6 +249,177 @@ def test_with_the_shell_the_app_group_is_desktop_then_shortcuts_then_about(page:
 
 
 @pytest.mark.frontend
+def test_settings_search_holding_enter_does_not_toggle_the_target(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    _forget(page)
+    page.get_by_role("combobox", name="搜索全部设置").fill("串门")
+    for _ in range(4):
+        page.keyboard.down("Enter")
+    page.keyboard.up("Enter")
+    _settle(page)
+    assert _row(page, "串门").evaluate("node => node === document.activeElement")
+    assert _patches(page) == []
+    page.keyboard.press("Enter")
+    _settle(page)
+    assert _patches(page) == [["petPreference", {"key": "visitEnabled", "value": True}]]
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_keeps_the_selection_on_refresh_but_resets_it_on_input(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("形态")
+    titles = page.locator(".nk-set__result-title").all_inner_texts()
+    for _ in range(titles.index("离开后形态")):
+        search.press("ArrowDown")
+    selected = page.get_by_role("option", selected=True)
+    assert "离开后形态" in selected.inner_text()
+    _push(page, {"startupDefaultForm": "cat"})
+    assert "启动形态是猫咪时" in selected.inner_text()
+    search.fill("形态 ")
+    assert selected.locator(".nk-set__result-title").inner_text() == titles[0]
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_focuses_the_row_when_its_track_is_inert(page: Page) -> None:
+    errors = _install(page, snapshot={"startupDefaultForm": "cat"})
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("离开后形态")
+    search.press("Enter")
+    row = _row(page, "离开后形态")
+    assert row.locator("[inert] .nk-track").is_visible()
+    assert row.evaluate("node => node === document.activeElement")
+    assert not _patches(page)
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_shortcut_respects_remapped_latin_letters(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    page.locator("body").dispatch_event("keydown", {"ctrlKey": True, "code": "KeyF", "key": "a"})
+    assert not search.evaluate("node => node === document.activeElement")
+    page.locator("body").dispatch_event("keydown", {"ctrlKey": True, "code": "KeyF", "key": "\u0430"})  # Cyrillic
+    assert search.evaluate("node => node === document.activeElement")
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_waits_for_social_before_loading_the_latest_avatar(page: Page) -> None:
+    first = "https://avatar.example.test/first.png"
+    latest = "https://avatar.example.test/latest.png"
+    errors = _install(page, snapshot={"desktopAccount": {"loggedIn": True, "avatarUrl": first}})
+    requested = []
+
+    def serve_avatar(route):
+        requested.append(route.request.url)
+        route.fulfill(content_type="image/png", body=PNG_1X1)
+
+    page.route("https://avatar.example.test/**", serve_avatar)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("画质")
+    _push(page, {"desktopAccount": {"avatarUrl": latest}})
+    search.fill("退出登录")
+    assert page.get_by_role("option", name=re.compile("喵宇宙账号")).is_visible()
+    assert requested == []
+    assert not page.locator(".nk-setrow--account img[src]").count()
+
+    with page.expect_request(latest):
+        search.press("Enter")
+    _go(page, "chat")
+    _go(page, "social")
+    assert _shown(page).locator(".nk-setrow--account img").get_attribute("src") == latest
+    assert requested == [latest]
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_highlights_the_account_row_until_tab_reaches_login(page: Page) -> None:
+    errors = _install(page)
+    page.emulate_media(reduced_motion="reduce")
+    _open(page, "chat")
+    _forget(page)
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("喵宇宙账号")
+    search.press("Enter")
+    row = _row(page, "喵宇宙账号")
+    assert row.evaluate("node => node === document.activeElement && getComputedStyle(node).outlineStyle === 'none'")
+    assert row.evaluate("""node => {
+        const marker = getComputedStyle(node, '::after');
+        return marker.content !== 'none' && marker.pointerEvents === 'none' && marker.animationName === 'none';
+    }""")
+    page.keyboard.press("Tab")
+    assert row.locator(".nk-btn:focus-visible").is_visible()
+    assert not _shown(page).locator(".nk-set__match").count()
+    assert not _patches(page)
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_opens_both_folds_for_a_custom_service_address(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("主服务")
+    search.press("Enter")
+    field = _row(page, "主服务").locator(".nk-field input")
+    assert field.is_visible()
+    assert field.evaluate("node => node === document.activeElement")
+    for title in ("改了要重启", "自定义服务地址"):
+        assert _fold(page, title).get_attribute("data-open") == "true"
+    assert not _patches(page)
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_skips_the_hidden_startup_file_picker(page: Page) -> None:
+    errors = _install(page, snapshot={"startup": {"selection": {"source": "custom"}}})
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("自定义素材")
+    search.press("Enter")
+    row = _row(page, "自定义素材")
+    assert row.is_visible()
+    assert row.evaluate("node => node === document.activeElement")
+    page.keyboard.press("Tab")
+    assert row.get_by_role("button", name="选择文件").evaluate("node => node === document.activeElement")
+    assert not _patches(page)
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_tracks_availability_and_opens_folded_desktop_rows(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    _forget(page)
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("跟踪鼠标")
+    results = page.get_by_role("listbox")
+    assert results.get_by_role("option").count() >= 1
+    _push(page, {"isMobileMode": True, "petPrefs": {"available": False}})
+    assert results.get_by_role("status").is_visible()
+    _push(page, {"isMobileMode": False, "petPrefs": {"available": True}})
+    assert results.get_by_role("option").count() >= 1
+    search.fill("主服务端口")
+    assert not _invokes(page)
+    search.press("Enter")
+    assert _shown(page).get_attribute("data-nk-section") == "desktop"
+    field = _shown(page).locator(".nk-disclosure__body .nk-set__match input")
+    assert field.is_visible()
+    assert field.evaluate("node => node === document.activeElement")
+    assert _invokes(page) == [["remoteAccess.get"]]
+    assert not _patches(page)
+    assert errors == []
+
+
+@pytest.mark.frontend
 def test_the_window_can_be_opened_straight_on_a_section_below_the_divider(page: Page) -> None:
     errors = _install(page)
     for section in ("desktop", "hotkeys", "about"):

@@ -8,6 +8,9 @@ import pytest
 from config.prompts.prompts_nekopower_brain import TASK_BRAIN_COARSE_SCREEN_PROMPT
 from nekopower.host.decision import DecisionRequest, LexicalDecisionModel, Triage
 from nekopower.host.selection import routable_plugins
+# Autouse, but its conftest only reaches tests/unit/nekopower: a first round that takes over a
+# second on a loaded runner would answer "received", with no commission id, to the dispatches here.
+from tests.unit.nekopower.conftest import _generous_dispatch_first_round  # noqa: F401
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host, pick_plugin, wait_status
 from tests.unit.nekopower.plugin_server_fake import FakePluginServer, entry, finish, plugin
 

@@ -228,6 +228,8 @@ def resolve_user_plugin_base() -> str:
 # always returns a valid ID.
 INSTANCE_ID = os.getenv("NEKO_INSTANCE_ID") or uuid.uuid4().hex
 AUTOSTART_CSRF_TOKEN = os.getenv("NEKO_AUTOSTART_CSRF_TOKEN") or INSTANCE_ID
+# False when that token is the random fallback above: no other process can hold the same one then.
+AUTOSTART_CSRF_TOKEN_IS_SHARED = bool(os.getenv("NEKO_AUTOSTART_CSRF_TOKEN") or os.getenv("NEKO_INSTANCE_ID"))
 AUTOSTART_EXPLICIT_ALLOWED_ORIGINS = _read_list_env("AUTOSTART_ALLOWED_ORIGINS")
 AUTOSTART_ALLOWED_ORIGINS = _build_local_allowed_origins(
     MAIN_SERVER_PORT,

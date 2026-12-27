@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from config import AUTOSTART_CSRF_TOKEN
 from config.prompts import prompts_self_settings as pss
 from main_logic.self_settings import (
     ConflictChecker,
@@ -1605,7 +1606,7 @@ async def test_persona_backup_failure_settles_clear_and_warns(isolated_env, monk
 
     app = FastAPI()
     app.include_router(self_settings_router.router)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN})
     # The rollback supersedes the original change's retry, even with the same UID.
     prefix = "/api/self-settings/changes"
     assert client.post(f"{prefix}/{result['change']['change_id']}/retry-backup-cleanup", json={}).status_code == 409
@@ -1784,7 +1785,7 @@ async def test_persona_cleanup_retries_only_original_backups(isolated_env, monke
     url = f"{prefix}/{cid}/retry-backup-cleanup"
     app = FastAPI()
     app.include_router(self_settings_router.router)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN})
 
     def pending():
         change = next(c for c in client.get(prefix).json()["changes"] if c["change_id"] == cid)
@@ -2241,7 +2242,7 @@ async def test_persona_user_profile_read_merge_cas_and_user_rename_with_rest_rou
     # Test REST router endpoints (no trailing slashes, 409 drift, force=True).
     app = FastAPI()
     app.include_router(self_settings_router.router)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN})
 
     res_sub = await service._apply_setting_mutation(
         SETTING_SPECS["subtitleEnabled"],
@@ -2267,6 +2268,28 @@ async def test_persona_user_profile_read_merge_cas_and_user_rename_with_rest_rou
     r_force = client.post(f"/api/self-settings/changes/{cid}/rollback", json={"force": True})
     assert r_force.status_code == 200
     assert r_force.json()["reverted_change"]["status"] == "reverted"
+
+
+def test_a_change_through_the_rest_routes_needs_the_token_of_this_launch(monkeypatch):
+    """A program on this computer reads the ledger without it, and neither rolls back nor cleans up."""
+    asked: list[str] = []
+
+    async def noted(change_id: str, *_args: Any, **_more: Any) -> dict[str, Any]:
+        asked.append(change_id)
+        return {"success": True, "change": {}, "reverted_change": {}}
+
+    monkeypatch.setattr(self_settings_router, "rollback_change", noted)
+    monkeypatch.setattr(self_settings_router, "retry_persona_backup_cleanup", noted)
+    app = FastAPI()
+    app.include_router(self_settings_router.router)
+    client = TestClient(app)
+    for action in ("rollback", "retry-backup-cleanup"):
+        url = f"/api/self-settings/changes/{action}-1/{action}"
+        for headers in ({}, {"X-CSRF-Token": "another"}, {"Origin": "http://testserver"}):
+            refused = client.post(url, json={}, headers=headers)
+            assert refused.status_code == 403 and refused.json()["code"] == "csrf_validation_failed"
+        assert client.post(url, json={}, headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN}).status_code == 200
+    assert asked == ["rollback-1", "retry-backup-cleanup-1"]
 
 
 @pytest.mark.asyncio

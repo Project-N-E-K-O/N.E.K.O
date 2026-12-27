@@ -16,6 +16,10 @@
 
 此外还有第三档“token 必需”（`require_plugin_token_mutation_access`）：所有调用方都必须带有效 `X-CSRF-Token`，无 `Origin` 的本机原生请求也不例外，带 `Origin` 的请求还要通过可信来源校验。该档原先只用于插件权限总开关，#4353 把它扩展到插件重载（`POST /plugin/{id}/reload`、`POST /plugins/reload`）、单项权限决定、插件同意/拒绝/撤销，以及插件项目的新建、登记与“开发中”切换（见文末 2026-12-03 状态）。插件项目这三个接口用 route class `PluginTokenMutationGuardedRoute`，在读取请求体之前校验；其余几处以路由依赖方式接入。其中插件同意（`POST /plugin-consent/plugins/{id}`）、单项权限决定（`PUT /plugin-permissions/plugins/{id}/permissions/{permission}`）与权限总开关（`PUT /plugin-permissions/master-switch`）带 JSON 请求体，是下文“新端点接入”第 2 条规则目前已知的例外：请求体先于 token 校验被解析，无法解析的请求体返回 422 而不是 403。
 
+喵能力控制台的全部改动（`plugin/server/routes/console_proxy.py`，`/console/*` 的 POST/PUT/PATCH/DELETE）自 2026-12-26 起也在这一档：删除、放行权限这类事要由用户在页面上决定，本机请求不带 token 不再放行；`/console/*` 的读取不变。它只挡住“不带 token 直接发”的本机请求：能在本机发请求的程序仍可以先从引导路由取到 token，能执行命令的程序也可以直接改动磁盘上的文件，这一档不是针对本机进程的隔离。
+
+同一天起，控制台以外的三处也要求 token，规则和限制相同：移除插件项目（`DELETE /plugin-projects/{id}`，`token_router`）；主服务撤回一项设置改动和重试清理它留下的备份（`main_routers/self_settings_router.py`，在原有本机、同源和 JSON 检查之后再查 token）；agent 进程的喵能力开关（`POST /agent/command`、`POST /agent/flags`，以及 `POST /admin/control` 里改总开关的动作；其中叫停全部任务的 `end_all` 不要 token，令牌对不上时也停得下来；`app/agent_server/api_runtime.py` 的 `require_launch_token`），由主服务转发时带上。例外：agent 进程启动时 `NEKO_INSTANCE_ID` 和 `NEKO_AUTOSTART_CSRF_TOKEN` 都没设（从源码逐个启动几个服务），它的 token 是自己随机生成的，主服务不可能带对，这几个开关就不查 token（`AUTOSTART_CSRF_TOKEN_IS_SHARED`），只拒绝带 `Origin`、`Referer` 或 `Sec-Fetch-Site` 的请求（网页直接发来的；主服务转发时不带这些），这种启动方式下拦不住本机程序；launcher、桌面版和 Docker 总会设好。控制台没有这个例外。
+
 ## 插件页面兼容（市场插件优先）
 
 **拍板：优先保障市场中已发布的插件继续可用。** 已发布插件的静态页面直接向 `/runs`、`/uploads`、`ui-api`、配置等路由发写请求，且不带 `X-CSRF-Token`。插件页面路由因此默认只校验来源：可信 `Origin` 即放行，跨站页面仍被拒绝；请求若带了 token，则必须正确，空值或错误值一律拒绝；无 `Origin` 的请求仍只允许本机原生调用。
@@ -49,7 +53,7 @@ token 引导允许可信 Origin、可信完整 Referer（忽略页面路径）�
 
 FastAPI 在解析 JSON/multipart 请求体之后才执行路由依赖，因此带请求体的插件服务器变更路由使用 route class 守卫（各路由模块以 `mutation_router` 注册）。`PluginMutationGuardedRoute` 与 `PluginPageMutationGuardedRoute` 都在读取请求体之前校验，差别只在 token 是否必需；被拒绝的上传不会落盘或进入临时文件。档位按调用方选择，不按是否带请求体选择。
 
-工作台项目（外部源码插件）的生命周期与配置写入和其他插件一样，只经过上述共享守卫；新建、登记项目和“开发中”切换走 token 必需档，其余项目写接口走 `PluginMutationGuardedRoute`（`plugin/server/routes/plugin_projects.py`）。
+工作台项目（外部源码插件）的生命周期与配置写入和其他插件一样，只经过上述共享守卫；新建、登记、移除项目和“开发中”切换走 token 必需档，其余项目写接口走 `PluginMutationGuardedRoute`（`plugin/server/routes/plugin_projects.py`）。
 
 这套保护防止跨站网页借用浏览器执行插件操作，不是远程访问登录认证。公网访问的身份认证、网络隔离、防火墙仍属于部署层责任；这些措施不能替代应用的 CSRF 校验。安全修复不得通过禁用官方 NAS/Docker 访问来规避兼容问题。
 
@@ -63,7 +67,7 @@ FastAPI 在解析 JSON/multipart 请求体之后才执行路由依赖，因此�
 
 ## 前端调用模式
 
-前端 `request.ts` 在能取到 token 时为所有 POST/PUT/PATCH/DELETE 请求注入 token，以便公网部署打开严格模式后继续可用；只读 POST 忽略该 header。token 引导失败时，只有必须带 token 的路由（`requiresCsrfToken()`，列出插件生命周期、插件包构建/上传/安装，以及 token 必需档中插件管理器会调用的路由，后端增删这些路由时须同步）不发出原请求；其余写请求最多等待引导 2 秒，取不到就不带 token 照常发出，由服务端判定；引导失败后 30 秒内这类请求直接跳过引导，避免代理未转发或接口挂起时反复拖慢只读操作。若服务端以 token 失败拒绝（严格模式），唯一一次重试会完整等待引导，不受 2 秒上限和冷却期限制。引导失败（含代理未转发导致的 404、403、响应内容无效）以及其后不带 token、被服务端标为 token 失败（`csrf_failure: token`，来源拒绝不算）的请求，统一提示 `messages.csrfBootstrapFailed`，不再沿用原操作的状态码静默处理。仓库内置插件页面同样携带 token，取不到时不带 token 照常发请求。变更请求仅在收到 token 失败标记时刷新一次并重试（multipart 重试复用同一 FormData）；来源拒绝不刷新重试。token 引导使用独立的 API_TIMEOUT（30 秒），失败时保持调用方的静默配置；引导超时使用通用请求超时提示，不套用“插件操作超时”，因为原变更请求尚未发送。生命周期请求自身的超时提示配置保持有效。心跳或长跑任务遇到校验失败必须停止退避，不能每秒无限重试。fire-and-forget 请求仍要构造完整 headers，并处理页面卸载时的失败语义。
+前端 `request.ts` 在能取到 token 时为所有 POST/PUT/PATCH/DELETE 请求注入 token，以便公网部署打开严格模式后继续可用；只读 POST 忽略该 header。token 引导失败时，只有必须带 token 的路由（`requiresCsrfToken()`，列出插件生命周期、插件包构建/上传/安装，以及 token 必需档中插件管理器会调用的路由，后端增删这些路由时须同步；`/console/*` 不在其中，见下）不发出原请求；其余写请求最多等待引导 2 秒，取不到就不带 token 照常发出，由服务端判定；引导失败后 30 秒内这类请求直接跳过引导，避免代理未转发或接口挂起时反复拖慢只读操作。若服务端以 token 失败拒绝（严格模式），唯一一次重试会完整等待引导，不受 2 秒上限和冷却期限制。`/console/*` 的改动走的就是这条路：服务端对页面一直要求 token，取不到时被拒绝并重试一次，不会在没有 token 的情况下生效。引导失败（含代理未转发导致的 404、403、响应内容无效）以及其后不带 token、被服务端标为 token 失败（`csrf_failure: token`，来源拒绝不算）的请求，统一提示 `messages.csrfBootstrapFailed`，不再沿用原操作的状态码静默处理。仓库内置插件页面同样携带 token，取不到时不带 token 照常发请求。变更请求仅在收到 token 失败标记时刷新一次并重试（multipart 重试复用同一 FormData）；来源拒绝不刷新重试。token 引导使用独立的 API_TIMEOUT（30 秒），失败时保持调用方的静默配置；引导超时使用通用请求超时提示，不套用“插件操作超时”，因为原变更请求尚未发送。生命周期请求自身的超时提示配置保持有效。心跳或长跑任务遇到校验失败必须停止退避，不能每秒无限重试。fire-and-forget 请求仍要构造完整 headers，并处理页面卸载时的失败语义。
 
 命令行调试应使用项目环境读取 JSON 并显式传 header，例如先保存响应再用：
 
@@ -91,7 +95,7 @@ uv run python -c "import json,sys; print(json.load(sys.stdin)['autostart_csrf_to
 - **主服务各写接口补守卫（#3981，Refs #3720）**：`/api/beacon/shutdown` 加 `_validate_beacon_shutdown_origin`（`app/main_server/web_app.py`）；`main_routers/agent_router.py` 的 `_AgentMutationRoute`、`characters_router/cards.py` 的 `_CardsMutationGuardedRoute`、`vrm_router.py` 的 `_VrmUploadGuardedRoute`，以及 `POST /api/config/core_api`、你画我猜、游戏运行时与羽毛球排行榜写接口、Live2D 上传，都接入本地 Origin/CSRF 校验（部分要求 JSON）；对应前端调用方随同改为携带 `X-CSRF-Token`。记忆服务（`app/memory_server/routes.py`）的若干写端点与 `/internal/memory/browser/*` 内部端点加 `_refuse_browsers`（带 `Origin`、`Referer` 或 `Sec-Fetch-Site` 即 403），其中带请求体的另要求 JSON（否则 415）。同一 PR 还收紧了若干文件/工坊路径边界和上传校验，不属于本页范围。
 - **插件服务 token 必需档与工具注册凭据（#4353）**：见上文“token 必需”档。主服务 `POST /api/tools/register`、`/unregister`、`/clear`、`/release-host` 加 `require_plugin_server_credential`（`main_routers/tool_router.py`），只接受带 `X-Neko-Tool-Registration-Token` 本次启动凭据（`utils/tool_registration_credential.py`）的插件服务请求，其他调用方返回 403 `tool_registration_forbidden`；`GET /api/tools` 与 `/api/tools/reply-tail/*` 不变。分开手动启动 main_server 与 agent_server 时需配置 `NEKO_TOOL_REGISTRATION_TOKEN_FILE`。
 
-#3968、#4179 是主服务内与 `X-CSRF-Token` 并列的来源/内容类型检查，#4211 只改前端取 token 的时机，#3981 把更多主服务写接口接入现有本地 Origin/CSRF 校验；#4353 把插件服务器上的 token 必需档扩展到上文所列路由，原有两档的合同不变。
+#3968、#4179 是主服务内与 `X-CSRF-Token` 并列的来源/内容类型检查，#4211 只改前端取 token 的时机，#3981 把更多主服务写接口接入现有本地 Origin/CSRF 校验；#4353 把插件服务器上的 token 必需档扩展到上文所列路由，原有两档的合同不变。2026-12-26 起 `/console/*` 的改动由第一档改为 token 必需档。
 
 ## 验证
 
@@ -100,5 +104,5 @@ uv run pytest tests/unit/test_uncovered_endpoints_csrf.py tests/unit/test_activi
 uv run pytest tests/unit/test_config_router_same_origin_guard.py tests/unit/test_issue3581_security_hardening.py -q
 node --test tests/unit/local_mutation_token_recovery.test.js
 uv run pytest tests/unit/test_tool_registration_credential.py -q
-uv run pytest plugin/tests/unit/server/test_plugin_token_only_mutations.py plugin/tests/unit/server/test_plugin_mutation_auth.py plugin/tests/unit/server/test_plugin_cli_route.py plugin/tests/unit/server/test_development_routes.py plugin/tests/unit/server/test_docker_plugin_proxy.py -q
+uv run pytest plugin/tests/unit/server/test_plugin_token_only_mutations.py plugin/tests/unit/server/test_console_proxy.py plugin/tests/unit/server/test_plugin_mutation_auth.py plugin/tests/unit/server/test_plugin_cli_route.py plugin/tests/unit/server/test_development_routes.py plugin/tests/unit/server/test_docker_plugin_proxy.py -q
 ```

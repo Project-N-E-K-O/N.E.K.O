@@ -775,7 +775,7 @@ function CompactChatApp(props: CompactChatAppProps) {
   const draftRef = useRef(visibleDraft);
   // 挂着的按钮占了哪一块（开合、排数、往哪边）：选项跟着它让
   const [compactToolbarFootprint, setCompactToolbarFootprint] = useState('');
-  // 附件、挂着的按钮往哪边长：从无到有的那一刻定，开着的时候不翻
+  // 附件和工具栏共用方向，工具栏展开时随下方空间调整
   const [compactGrowDirection, setCompactGrowDirection] = useState<CompactGrowDirection>('down');
   // 锚线下面还有多少地方（按钮挂着的时候量）
   const [compactRoomBelow, setCompactRoomBelow] = useState(Infinity);

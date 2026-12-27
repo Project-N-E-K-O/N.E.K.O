@@ -14,7 +14,7 @@ import pytest
 from typing import Any
 
 from nekopower.acp import catalog
-from nekopower.acp.catalog import CATALOG, KINDS, Detect, Kind, Requires, Verified, command_for, find, new_enough, version_of
+from nekopower.acp.catalog import CATALOG, KINDS, Detect, Found, Kind, Requires, Verified, command_for, find, new_enough, version_of
 from nekopower.acp.errors import AcpUnavailable
 from nekopower.acp.handshake import HandshakeRefused, negotiate
 from nekopower.acp.provider import AcpKindDriver, capabilities_of
@@ -108,9 +108,12 @@ def test_what_a_kind_can_do_is_known_from_its_record_and_registered_under_its_na
     assert recorded_capabilities("no-such-runtime") is UNKNOWN_CAPABILITIES
 
 
-def test_only_the_kind_that_was_seen_to_say_so_is_told_to_try_again_by_itself() -> None:
-    # Codex on 2026-12-24, on a real computer. Nobody has seen whether the others say so, and how.
-    assert {kind.id: kind.says_retrying for kind in CATALOG if kind.says_retrying} == {"codex": ("codex", "error", "willRetry")}
+def test_only_the_kinds_that_were_seen_to_say_so_are_told_to_try_again_by_themselves() -> None:
+    # Codex on 2026-12-24 and OpenCode on 2026-12-25, on a real computer. Claude Code was seen to say nothing of it;
+    # of the others nobody has seen whether they say so, and how.
+    assert {kind.id: kind.says_retrying for kind in CATALOG if kind.says_retrying} == {
+        "codex": ("codex", "error", "willRetry"), "opencode": ("opencode/retry",),
+    }
 
 
 def test_a_session_kept_by_a_kind_is_known_by_its_note(tmp_path: Path) -> None:
@@ -393,7 +396,7 @@ def test_a_cmd_npm_did_not_write_is_started_through_cmd_exe(tmp_path: Path) -> N
     assert command_for(str(other))[-1] == str(other) and command_for(str(other))[1:4] == ("/d", "/s", "/c")
 
 
-def test_a_registered_kind_is_installed_where_it_is_found_and_installs_nothing(tmp_path: Path) -> None:
+def test_a_registered_kind_is_installed_where_it_is_found_and_by_itself_installs_nothing(tmp_path: Path) -> None:
     _program(tmp_path / "bin", "fake-agent", "fake-agent 1.0.0")
     kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",)), args=("acp",), install_help="https://example.com")
     driver = AcpKindDriver(kind, search=[str(tmp_path / "bin")])
@@ -401,7 +404,8 @@ def test_a_registered_kind_is_installed_where_it_is_found_and_installs_nothing(t
     launch = driver.launch()
     assert launch.argv[-1] == "acp" and launch.version == "fake-agent 1.0.0"
     status = asyncio.run(driver.status())
-    assert status["installed"] is True and status["verified"] == [] and status["installable"] is False
+    assert status["installed"] is True and status["verified"] == []
+    assert status["install"]["can"] is False and status["managed"] is False
     with pytest.raises(AcpUnavailable):
         asyncio.run(driver.install(lambda *args, **kwargs: None))
     with pytest.raises(AcpUnavailable):
@@ -427,6 +431,21 @@ def test_what_was_found_is_kept_a_while_and_looked_for_again_when_asked(tmp_path
     assert calls == ["gone"]
     finder.look(again=True)
     assert calls == ["gone", "gone"]
+
+
+def test_a_look_that_began_before_it_was_forgotten_is_not_kept() -> None:
+    there: list[Found] = []
+
+    def managed() -> Found | None:
+        if there:
+            return there[0]
+        # It comes while the user's own program is still being asked.
+        there.append(Found(command=("ours",), path="ours", managed=True))
+        finder.forget()
+        return None
+
+    finder = catalog.Finder(Kind(id="gone", display="Gone", detect=Detect(names=("nowhere-agent",))), search=[], managed=managed)
+    assert finder.look()[0] is None and finder.look()[0] is there[0]
 
 
 def test_the_bridge_needs_its_address_and_token(tmp_path: Path) -> None:
@@ -556,7 +575,7 @@ async def test_an_agent_is_given_the_hosts_environment_without_its_internal_secr
         await runtime.shutdown()
 
 
-async def test_a_commission_stopped_in_a_runtime_that_counts_no_tokens_is_told_so(tmp_path: Path) -> None:
+async def test_a_commission_stopped_in_a_runtime_that_counts_no_tokens_is_told_so(tmp_path: Path, monkeypatch) -> None:
     from types import SimpleNamespace
 
     from config.prompts import prompts_nekopower_brain as brain
@@ -564,8 +583,17 @@ async def test_a_commission_stopped_in_a_runtime_that_counts_no_tokens_is_told_s
 
     host = make_host(tmp_path, decision_llm=FakeDecisionLLM(), plugins_enabled=lambda: False)
     try:
-        text, shown, notice = await host.task_agents._usage_stopped_notice(SimpleNamespace(runtime="codex", lang="en"))
+        commission = SimpleNamespace(id="c1", session_id=None, runtime="opencode", lang="en", tokens=107)
+        text, shown, notice = await host.task_agents._usage_stopped_notice(commission)
         assert text == brain.WORK_LIMIT_STOPPED_TEXT["en"] and notice["parts"][0]["key"] == "agent.hudNotice.workLimitStopped"
+
+        # In the same one with the model the user set up with the host, whose tokens are counted: of those.
+        async def works_with(_commission: object) -> str:
+            return "host"
+
+        monkeypatch.setattr(host.task_agents, "_account_of", works_with)
+        text, shown, notice = await host.task_agents._usage_stopped_notice(commission)
+        assert notice["parts"][0]["key"] == "agent.hudNotice.usageLimitStopped" and "107" in text
     finally:
         await host.shutdown()
 

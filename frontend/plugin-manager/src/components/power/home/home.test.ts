@@ -141,13 +141,17 @@ describe('the board', () => {
     expect(['s1', 's2', 's5', 's6', 's4'].map(under)).toEqual([false, true, false, false, false])
   })
 
-  it('opens a familiar in the familiar space, in its project', async () => {
-    api.getBoard.mockResolvedValue(board())
+  it('opens the conversation of a familiar in the agency, and of one that carries messages here: the agency does not list those', async () => {
+    api.getBoard.mockResolvedValue(board({ channels: [{ card: card({ id: 'm1', name: 'Post', kind: 'dialogue', preset: 'messenger' }) }] } as never))
     const page = await mount(FamiliarBoard)
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
     ;(page.querySelector('[data-familiar="s2"]') as HTMLElement).click()
-    expect(push).toHaveBeenLastCalledWith({ path: '/familiars/space', query: { project: 'Ledger tool', familiar: 's2' } })
-    ;(page.querySelector('[data-familiar="s4"]') as HTMLElement).click()
-    expect(push).toHaveBeenLastCalledWith({ path: '/familiars/space', query: { project: undefined, familiar: 's4' } })
+    expect(opened).toHaveBeenLastCalledWith(expect.stringMatching(/agency\/s\/s2$/), 'neko_agency', expect.any(String))
+    expect(push).not.toHaveBeenCalled()
+    ;(page.querySelector('[data-familiar="m1"]') as HTMLElement).click()
+    expect(push).toHaveBeenLastCalledWith({ path: '/familiars/space', query: { familiar: 'm1' } })
+    expect(opened).toHaveBeenCalledTimes(1)
+    opened.mockRestore()
   })
 
   it('asks again with what it has, and keeps showing it while nothing changed', async () => {

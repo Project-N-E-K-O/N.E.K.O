@@ -124,6 +124,14 @@ def _put(part: Path, other: Path) -> None:
             os.link(part, other)
 
 
+def fs_path(path: Path | str) -> str:
+    """A path as Windows opens it past 260 characters; as it is elsewhere."""
+    text = os.path.abspath(str(path))
+    if os.name != "nt" or text.startswith("\\\\?\\"):
+        return text
+    return "\\\\?\\UNC\\" + text[2:] if text.startswith("\\\\") else "\\\\?\\" + text
+
+
 def _walk(source: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
     """Go through what is below a folder, links left out. Raises ``OSError`` for one that cannot be read: nothing is passed over unsaid."""
 
@@ -507,7 +515,8 @@ def carry_off(home: Path, place: Path) -> tuple[list[Path], list[Path]]:
     cannot be looked for.
     """
     found: list[Path] = []
-    for here, folders, _files in _walk(home):
+    # (A program may have put something in it far down: Codex keeps a repository of plugins there.)
+    for here, folders, _files in _walk(Path(fs_path(home))):
         aside = [name for name in folders if _STAYS.fullmatch(name)]
         # (What is below one goes with it.)
         folders[:] = [name for name in folders if name not in aside]

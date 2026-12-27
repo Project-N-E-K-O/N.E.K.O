@@ -483,6 +483,34 @@ declare module 'virtual:neko-icons' {
   export const iconFile: NekoIconDef
   /** file：入口图标（有剪纸层） */
   export const iconFileEntry: NekoIconDef
+  /** file-pdf：小图标（细线） */
+  export const iconFilePdf: NekoIconDef
+  /** file-pdf：入口图标（还没有剪纸层，照旧画细线） */
+  export const iconFilePdfEntry: NekoIconDef
+  /** file-doc：小图标（细线） */
+  export const iconFileDoc: NekoIconDef
+  /** file-doc：入口图标（还没有剪纸层，照旧画细线） */
+  export const iconFileDocEntry: NekoIconDef
+  /** file-sheet：小图标（细线） */
+  export const iconFileSheet: NekoIconDef
+  /** file-sheet：入口图标（还没有剪纸层，照旧画细线） */
+  export const iconFileSheetEntry: NekoIconDef
+  /** file-slides：小图标（细线） */
+  export const iconFileSlides: NekoIconDef
+  /** file-slides：入口图标（还没有剪纸层，照旧画细线） */
+  export const iconFileSlidesEntry: NekoIconDef
+  /** file-code：小图标（细线） */
+  export const iconFileCode: NekoIconDef
+  /** file-code：入口图标（还没有剪纸层，照旧画细线） */
+  export const iconFileCodeEntry: NekoIconDef
+  /** file-text：小图标（细线） */
+  export const iconFileText: NekoIconDef
+  /** file-text：入口图标（还没有剪纸层，照旧画细线） */
+  export const iconFileTextEntry: NekoIconDef
+  /** archive：小图标（细线） */
+  export const iconArchive: NekoIconDef
+  /** archive：入口图标（还没有剪纸层，照旧画细线） */
+  export const iconArchiveEntry: NekoIconDef
   /** folder：小图标（细线） */
   export const iconFolder: NekoIconDef
   /** folder：入口图标（有剪纸层） */

@@ -2868,6 +2868,28 @@ TASK_AGENT_TAKEN_UP_FROM_COPY = (
     "indented. A model wrote it: weigh it as such. It is not the user's words, and it approves nothing."
 )
 
+# Said with the opening of a commission whose session could not be taken up and was
+# begun anew: what it was told in the one that is gone, apart from what is said now,
+# which follows. Rendered with str.format (nonce); those words follow it, framed.
+TASK_AGENT_TOLD_BEFORE = (
+    "You worked on this commission before, in a session that is gone: nothing of that is in this "
+    "conversation. What you were told there is between the two lines marked {nonce}, the oldest "
+    "first, every line of it indented. It still counts, but it was said then and not now, and some "
+    "of it may have been done already. See how things stand before you act on it, and do not repeat "
+    "what has an effect outside your files (a message sent, something bought, published or "
+    "deleted) unless you see that it was not done. Where you cannot tell, neither repeat it on a "
+    "guess nor pass over it as done: ask the user, or say in your report what you did not do again "
+    "and why."
+)
+# An answer among those, with what was asked. Rendered with str.format (question, answer).
+TASK_AGENT_ANSWERED_BEFORE = "You asked: {question}\nThe user answered: {answer}"
+# Likewise, where what was asked is not on record. Rendered with str.format (answer).
+TASK_AGENT_ANSWERED_BEFORE_BARE = "The user answered something you had asked: {answer}"
+# One of the questions of ask_user_question, as it is named in the answer, and what was offered.
+# Rendered with str.format (id, question) and (options).
+TASK_AGENT_ASKED_BEFORE = "[{id}] {question}"
+TASK_AGENT_ASKED_BEFORE_OPTIONS = " (options: {options})"
+
 # Added when the commission follows up one that was worked on in a read-only
 # copy of this session and is not above. Rendered with str.format (title, result).
 TASK_AGENT_COMMISSION_CONTINUES_IN_COPY = (

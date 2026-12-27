@@ -42,6 +42,7 @@ async def install(
         )
 
     async with archive.acquire(task, payload, log_ctx, message="正在下载插件包...") as package_path:
+        payload, _ = await archive.recheck(task, payload, package_path)
         archive.set_stage(
             task,
             status="installing",
