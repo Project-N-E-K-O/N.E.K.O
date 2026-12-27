@@ -4984,9 +4984,13 @@ def _assert_memory_layout(page: Page, bar: str) -> None:
         who = page.locator("#memory-role-panel-trigger").bounding_box()
         manage = page.locator("#memory-manage-trigger").bounding_box()
         assert manage["y"] + manage["height"] < who["y"]
-        for tab in page.locator("#memory-view-tabs [role=tab]").all():
+        # The orbit uses a zero-size anchor, so check the actual bounds of all four tabs.
+        tabs = page.locator("#memory-view-tabs [role=tab]")
+        expect(tabs).to_have_count(4)
+        for tab in tabs.all():
             rect = tab.bounding_box()
-            assert who["x"] + who["width"] <= rect["x"] < manage["x"]
+            assert who["x"] + who["width"] <= rect["x"]
+            assert rect["x"] + rect["width"] <= manage["x"]
         assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
         return
     page.wait_for_function(
