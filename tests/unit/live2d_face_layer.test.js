@@ -170,3 +170,144 @@ test('face loader loads nothing on other pages or when switched off, and waits f
     await new Promise(r => setTimeout(r, 20));
     assert.equal(early.added.length, 3);
 });
+
+test('motionSummary reads curve peaks and means across linear, bezier and stepped segments', () => {
+    const m = adapter.motionSummary({ Curves: [
+        { Target: 'Parameter', Id: 'Star', Segments: [0, 0, 0, 0.5, 1, 1, 0.6, 0.5, 0.7, 1, 0.9, 0, 2, 1.2, 0] },
+        { Target: 'PartOpacity', Id: 'Part', Segments: [0, 1, 0, 1, 1] },
+    ] });
+    assert.equal(m.max.Star, 1);
+    assert.equal(m.max.Part, undefined);
+    assert.ok(m.mean.Star > 0 && m.mean.Star < 1);
+});
+
+test('mineAuthor collects which symbols the model author switches on per emotion, and the resting blush', () => {
+    const prof = {
+        sym: { star: { id: 'PStar', on: 1 }, teeth: { id: 'PTeeth', on: 1 }, blush: { id: 'ParamCheek', on: null } },
+        gestures: { coverMouth: { id: 'PCover', on: 1 }, waveR: { id: 'PWaveR', on: 1 } },
+    };
+    const src = { motions: [
+        { group: 'happy', max: { PStar: 1.2, PTeeth: 1.1, PCover: 1.2, ParamCheek: 1.1 }, mean: { ParamCheek: 1.0 } },
+        { group: 'happy', max: { PStar: 1.2, PTeeth: 0.2 }, mean: {} },
+        { group: 'Idle', max: { PCover: 1.2 }, mean: { ParamCheek: 0.9 } },
+        { group: 'neutral', max: { PWaveR: 1.2 }, mean: { ParamCheek: 0.8 } },
+        { group: 'TapBody', max: { PStar: 1 }, mean: {} },
+    ] };
+    const au = adapter.mineAuthor(src, prof);
+    assert.deepEqual(au.groups.happy, [['coverMouth', 'star', 'teeth'], ['star']]);
+    assert.deepEqual(au.groups.idle, [['coverMouth']]);
+    assert.deepEqual(au.groups.neutral, [['waveR']]);
+    assert.equal(au.groups.TapBody, undefined);
+    assert.equal(au.cheek.idle, 0.9);
+    assert.equal(adapter.mineAuthor({ motions: [] }, prof), null);
+});
+
+test('analyzeStatic pairs "…动画" companion params with their symbol and keeps them out of the symbol slots', () => {
+    const src = {
+        params: [
+            { id: 'P73', name: '眩晕眼' }, { id: 'P82', name: '晕晕眼动画' },
+            { id: 'P69', name: '汗' }, { id: 'P83', name: '流汗动画' },
+            { id: 'P70', name: '省略号' }, { id: 'P84', name: '省略号动画' },
+            { id: 'P75', name: '【开关】右-挥手' }, { id: 'P95', name: '右手-摆手动画' },
+            { id: 'P68', name: '星星眼' }, { id: 'P88', name: '外面星星动画1' },
+        ],
+        physics: [{ name: 'star', in: ['ParamEyeLOpen'], out: ['P88'] }],
+        expressions: [],
+    };
+    const prof = adapter.analyzeStatic(src);
+    assert.equal(prof.sym.swirl.id, 'P73');
+    assert.equal(prof.sym.sweat.id, 'P69');
+    assert.equal(prof.sym.ellipsis.id, 'P70');
+    assert.equal(prof.gestures.waveR.id, 'P75');
+    const by = Object.fromEntries(prof.anims.map(a => [a.id, a.for]));
+    assert.deepEqual(by, { P82: 'swirl', P83: 'sweat', P84: 'ellipsis', P95: 'waveR' });   // physics-driven stars are left alone
+});
+
+test('splitSentences ends English sentences on a period followed by space, but not decimals or abbreviations', () => {
+    const r = bridge.splitSentences('It costs 3.5 dollars. Mr. Smith is sad. Next');
+    assert.deepEqual(r.done, ['It costs 3.5 dollars.', 'Mr. Smith is sad.']);
+    assert.equal(r.rest, ' Next');
+});
+
+test('a clicked or combo-clicked avatar gets the performance locks and blink back for a while', () => {
+    const B = bridge._B, face = { enabled: true, setActive(on) { this.enabled = on; } };
+    B.face = face;
+    bridge._yieldToUser(4);
+    assert.equal(face.enabled, false);
+    assert.equal(B.session, null);
+    assert.ok(B.yieldUntil > performance.now() / 1000 + 3);
+    B.face = null; B.yieldUntil = 0;
+});
+
+test('cancelling a reply stops a text-only performance and the pending turn-end start', async () => {
+    const B = bridge._B;
+    let ended = 0;
+    B.face = { state: 'speaking', endSpeech() { ended++; }, setState() {}, speak() { throw new Error('should not start'); } };
+    B.textOnly = performance.now() / 1000 + 20; B.tl.pending = ['还没演完的一句。'];
+    bridge._onSpeechCancel();
+    assert.equal(B.textOnly, null);
+    assert.deepEqual(B.tl.pending, []);
+    assert.equal(ended, 1);
+    B.face.state = 'thinking'; B.tl.pending = ['新的一句。'];
+    bridge._onTurnEnd();
+    bridge._onSpeechCancel();
+    await new Promise(r => setTimeout(r, 1700));      // the 1.5 s text-only fallback must not fire
+    B.face = null; B.tl.pending = [];
+});
+
+test('expressions that also flip a blocked switch (costume / watermark) are never used', () => {
+    const src = {
+        params: [{ id: 'ParamMouthForm', name: '嘴 变形' }, { id: 'PCloth', name: '衣服切换' }],
+        physics: [], expressions: [{ name: 'happy_smile', params: [['ParamMouthForm', 1, 'Add'], ['PCloth', 1, 'Add']] }],
+    };
+    const prof = adapter.analyzeStatic(src);
+    assert.ok(prof.blockedIds.includes('PCloth'));
+    const exps = adapter.classifyExps(src, prof);
+    assert.equal(exps[0].kind, 'costume');
+    assert.equal(exps[0].blocked, true);
+});
+
+test('_addDeg undoes only what the clamped parameter really took', () => {
+    const v = [28];
+    const core = {
+        getParameterValueByIndex: i => v[i],
+        addParameterValueByIndex: (i, d) => { v[i] = Math.min(30, v[i] + d); },
+    };
+    const self = { P: { headX: { i: 0 } }, core, _added: {} };
+    NekoFace.prototype._addDeg.call(self, 'headX', 5);
+    assert.equal(self._added.headX, 2);
+});
+
+test('mineAuthor splits symbols the author switched on one after another into separate combos', () => {
+    const prof = { sym: { halfLid: { id: 'PHalf', on: 1 }, speechless: { id: 'PNo', on: 1 }, blush: { id: 'ParamCheek' } }, gestures: {} };
+    const seq = adapter.motionSummary({ Curves: [
+        { Target: 'Parameter', Id: 'PHalf', Segments: [0, 0, 0, 0.3, 1, 0, 2.0, 1, 0, 2.3, 0, 0, 6, 0] },
+        { Target: 'Parameter', Id: 'PNo', Segments: [0, 0, 0, 2.4, 0, 0, 2.7, 1, 0, 5.0, 1, 0, 5.3, 0] },
+    ] });
+    const both = adapter.motionSummary({ Curves: [
+        { Target: 'Parameter', Id: 'PHalf', Segments: [0, 0, 0, 0.3, 1, 0, 5.0, 1, 0, 5.3, 0] },
+        { Target: 'Parameter', Id: 'PNo', Segments: [0, 0, 0, 0.4, 1, 0, 5.0, 1, 0, 5.3, 0] },
+    ] });
+    const au = adapter.mineAuthor({ motions: [Object.assign({ group: 'angry' }, seq), Object.assign({ group: 'angry' }, both)] }, prof);
+    assert.deepEqual(au.groups.angry, [['halfLid'], ['speechless'], ['halfLid', 'speechless']]);
+});
+
+test('taking over the model stops idle motion, runtime breath and runtime blink, and handing back restores them', () => {
+    const breath = {}, blink = {}, stopped = [];
+    const im = { breath, eyeBlink: blink, motionManager: { groups: { idle: 'Idle' }, stopAllMotions: () => stopped.push(1) } };
+    const self = { opts: {}, model: { internalModel: im, autoFocus: true }, _active: false, _added: {}, P: {}, core: {}, enabled: false };
+    Object.setPrototypeOf(self, NekoFace.prototype);
+    self.setActive(true);
+    assert.equal(self.enabled, true);
+    assert.equal(im.breath, undefined);
+    assert.equal(im.eyeBlink, undefined);
+    assert.equal(im.motionManager.groups.idle, '__no_idle__');
+    assert.equal(self.model.autoFocus, false);
+    assert.equal(stopped.length, 1);
+    self.setActive(false);
+    assert.equal(self.enabled, false);
+    assert.equal(im.breath, breath);
+    assert.equal(im.eyeBlink, blink);
+    assert.equal(im.motionManager.groups.idle, 'Idle');
+    assert.equal(self.model.autoFocus, true);
+});

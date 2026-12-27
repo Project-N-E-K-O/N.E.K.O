@@ -42,6 +42,7 @@
     ['gloom',   'face', /脸黑|臉黑|青ざめ|黑线|pale.?face|gloom/i],
     ['speechless', 'face', /无语|無語|呆れ/i],
     ['sweat',   'face', /汗|sweat/i],
+    ['ellipsis', 'face', /省略号|点点点|^…+$|^\.{3}$|ellipsis/i],
     ['anger',   'face', /^生气$|怒|青筋|anger|angry.?mark|井字/i],
     ['flower',  'face', /花花|^flower/i],
     ['fog',     'face', /^雾$|雾气|mist|fog/i],
@@ -60,6 +61,11 @@
     ['waveL',      /左.?挥手|wave.?l|左手.?挥/i],
     ['doll',       /抱娃娃|抱猫|抱.?玩偶|hug/i],
   ];
+  // 配套动画参数（名字带「动画」）：跟着对应的符号 / 手势动（晕眼转圈、汗滴滑落、省略号一个个冒、挥手摆动、捂嘴的手）
+  //  怎么动由范围决定：≥ 90 → 转圈（度）；有负值 → 来回摆；0..N → 往前推
+  const ANIM_RX = /动画|anim/i;
+  const ANIM_FOR = [['swirl', /晕/], ['sweat', /汗/], ['ellipsis', /省略|…/], ['waveR', /右.*(摆手|挥手)|(摆手|挥手).*右|wave.?r/i],
+    ['waveL', /左.*(摆手|挥手)|(摆手|挥手).*左|wave.?l/i], ['coverMouth', /捂嘴|cover/i], ['star', /星/], ['heart', /心/], ['tear', /泪|涙|tear/i]];
   const PROP_RX = [['game', /游戏机|game/i], ['snack', /鱼干|雪糕|冰淇淋|零食|snack|ice.?cream/i], ['mic', /麦克风|mic/i]];
   // 不碰：成人向、换装 / 发型 / 颜色、水印、常驻开关
   const BLOCK_RX = /发情|色色|nsfw|脱|内衣|胸|乳|裸|水印|watermark|帽子|头饰|发型|髪型|髪色|色変更|明るさ|服色|靴|袜|靴下|丈|長さ|变小|钢板|小胸|^\\$|开关.*(衣|服|帽)|衣服|服装切|costume|outfit|color/i;
@@ -111,7 +117,7 @@
       used.add(id); return true;
     };
     for (const p of P) {
-      const nm = (p.name || '').trim(); if (!nm || /Rotation/i.test(p.id) || /物理|phys|揺れ/i.test(nm)) continue;   // 挂件旋转 / 物理摆动参数不是符号
+      const nm = (p.name || '').trim(); if (!nm || /Rotation/i.test(p.id) || /物理|phys|揺れ/i.test(nm) || ANIM_RX.test(nm)) continue;   // 挂件旋转 / 物理摆动 / 配套动画参数不是符号
       for (const [role, kind, rx] of SYM_RX) if (rx.test(nm)) { take(p.id, role, kind, '名字'); break; }
       for (const [g, rx] of GEST_RX) if (rx.test(nm) && !blocked(p.id) && !gestures[g]) { gestures[g] = { id: p.id, on: onVal[p.id], label: nm }; used.add(p.id); }
       for (const [g, rx] of PROP_RX) if (rx.test(nm) && !blocked(p.id) && !props[g] && !/物理|phys/i.test(nm)) { props[g] = { id: p.id, on: onVal[p.id], label: nm }; used.add(p.id); }
@@ -147,16 +153,23 @@
     }
     // 没有物理、但有「[n]尾巴」旋转参数的
     if (!tails.length) {
-      const segs = P.filter(p => /尾巴|tail|しっぽ/i.test(p.name || '') && /Rotation/i.test(p.id)).map(p => ({ id: p.id, down: 0 }));
+      const segs = P.filter(p => /尾巴|tail|しっぽ/i.test(p.name || '') && !TAIL_NOT_RX.test(p.name || '') && /Rotation/i.test(p.id) && !blocked(p.id)).map(p => ({ id: p.id, down: 0 }));
       if (segs.length) tails.push({ set: 'rotation', segs });
+    }
+    const anims = [];
+    for (const p of P) {
+      const nm = (p.name || '').trim(); if (!nm || !ANIM_RX.test(nm) || physOut.has(p.id) || blocked(p.id) || /Rotation/i.test(p.id)) continue;   // 物理输出的（外面的星星）物理自己会动
+      for (const [k, rx] of ANIM_FOR) if (rx.test(nm) && (sym[k] || gestures[k])) { anims.push({ id: p.id, for: k, label: nm }); break; }
     }
     for (const r in sym) rep.push(`${r} → ${sym[r].id}「${sym[r].label}」${sym[r].on != null ? ' 开=' + sym[r].on : ''}${sym[r].post ? '（物理输出）' : ''}`);
     for (const g in gestures) rep.push(`手势 ${g} → ${gestures[g].id}「${gestures[g].label}」`);
     for (const g in props) rep.push(`道具 ${g} → ${props[g].id}「${props[g].label}」`);
+    for (const a of anims) rep.push(`动画 ${a.for} → ${a.id}「${a.label}」`);
     rep.push(`耳朵 ${ears.length} 个输出（${ears.map(e => e.side).join('')}），尾巴 ${tails.length} 条（${tails.map(t => t.segs.length).join('+')} 节）`);
     const blockedList = P.filter(p => blocked(p.id) && (p.name || '').trim()).map(p => p.name.trim());
+    const blockedIds = P.filter(p => blocked(p.id)).map(p => p.id);
     const names = {}; for (const p of P) if (p.name) names[p.id] = p.name.trim();
-    return { ids, sym, ears, tails, gestures, props, gains: {}, flags: {}, report: rep, blocked: blockedList, names };
+    return { ids, sym, ears, tails, gestures, props, anims, gains: {}, flags: {}, report: rep, blocked: blockedList, blockedIds, names };
   }
 
   // ------------------------------------------------------------ 大表情（exp3）分类：名字 → 内容 → （都不行）截图问主程序的模型
@@ -181,6 +194,7 @@
     for (const [k, G] of Object.entries(prof.gestures)) role[G.id] = ['gesture', k];
     for (const [k, G] of Object.entries(prof.props)) role[G.id] = ['prop', k];
     for (const [k, v] of Object.entries(prof.ids)) role[v[0]] = ['face', k];
+    const blockedSet = new Set(prof.blockedIds || []);
     const out = [], sig = new Map(), pri = e => /^(happy|sad|angry|surprised)_/i.test(e.name || '') ? 0 : /^neutral_/i.test(e.name || '') ? 2 : 1;
     for (const e of (src.expressions || []).slice().sort((a, b) => pri(a) - pri(b))) {
       const nm = String(e.name || ''), raw = nm.replace(/^(neutral)_/i, ''), pre = (nm.match(/^(happy|sad|angry|surprised)_/i) || [])[1];
@@ -190,6 +204,7 @@
       const key = JSON.stringify(P.map(([id, v, b]) => [id, +(+v).toFixed(3), b || 'Add']).sort());
       if (sig.has(key)) { const Y = sig.get(key); if (!Y.label && /^(happy|sad|angry|surprised)_/i.test(nm)) Y.alias = nm; Y.aliases = (Y.aliases || []).concat(nm); continue; }   // 主程序复制出来的同内容表情
       const X = { name: nm, params: e.params, label: null, kind: 'face', known: 0, unknown: 0 }; sig.set(key, X);
+      if (P.some(([id]) => blockedSet.has(id))) { X.kind = 'costume'; X.blocked = true; out.push(X); continue; }   // 连着换装 / 水印 / 常驻开关的整套表情不用
       // 内容
       const sc = {}, add = (k, w) => { sc[k] = (sc[k] || 0) + w; };
       let face = { mouthForm: 0, browY: 0, browA: 0, eyeOpen: 0, eyeSmile: 0, mouthOpen: 0 };
@@ -226,7 +241,7 @@
 
   // 截图问模型：参照脸 + 每次 3 个表情；只问名字和内容都认不出来的；结果跟着档案缓存（一个模型只问一次）
   async function labelExpsByVision(app, model, prof, opts = {}) {
-    const todo = prof.exps.filter(x => !x.label);
+    const todo = prof.exps.filter(x => !x.label && x.kind !== 'costume');
     if (!todo.length) return 0;
     const core = model.internalModel.coreModel, ids = Array.from(core._model.parameters.ids), n = ids.length;
     const def = ids.map((_, i) => core.getParameterDefaultValue(i)), saved = ids.map((_, i) => core.getParameterValueByIndex(i));
@@ -249,12 +264,22 @@
     const rt = PIXI.RenderTexture.create({ width: W, height: H });
     const shot = set => { draw(set, rt); const cv = app.renderer.extract.canvas(rt); const o = document.createElement('canvas'); o.width = W; o.height = H; const g = o.getContext('2d'); g.fillStyle = '#e8e8e8'; g.fillRect(0, 0, W, H); g.drawImage(cv, 0, 0); return o.toDataURL('image/jpeg', .85); };
     const expSet = X => { const set = {}; for (const [id, v, bl] of X.params) { const i = ids.indexOf(id); if (i < 0) continue; set[i] = bl === 'Multiply' ? def[i] * v : bl === 'Overwrite' ? v : def[i] + v; } return set; };
-    let asked = 0;
+    // 先把所有截图拍完、马上恢复模型（宿主界面暂停渲染只停这么一下），再去等网络回复
+    const batches = [];
     try {
       const ref = shot({});
       for (let i = 0; i < todo.length; i += 3) {
         const batch = todo.slice(i, i + 3), images = [{ label: '参照（默认脸）', data_url: ref }];
         batch.forEach((X, j) => images.push({ label: 'E' + (j + 1), data_url: shot(expSet(X)) }));
+        batches.push({ batch, images });
+      }
+    } finally {
+      for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, saved[i]); core.update();
+      model.x = keep.x; model.y = keep.y; model.scale.set(keep.sx, keep.sy); model.anchor.set(keep.ax, keep.ay); model.mask = keep.mask; rt.destroy(true);
+    }
+    const ask = async () => {
+      let asked = 0;
+      for (const { batch, images } of batches) {
         const r = await (await fetch(opts.endpoint || '/api/live2d/label_expressions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images }) })).json();
         asked++;
         if (!r.ok) { prof.report.push('✗ 截图判断失败：' + r.reason); break; }
@@ -269,15 +294,63 @@
         });
         if (opts.shots) opts.shots.push(...images);
       }
-    } finally {
-      for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, saved[i]); core.update();
-      model.x = keep.x; model.y = keep.y; model.scale.set(keep.sx, keep.sy); model.anchor.set(keep.ax, keep.ay); model.mask = keep.mask; rt.destroy(true);
-    }
-    return asked;
+      return asked;
+    };
+    return opts.deferAsk ? ask : ask();
   }
 
-  // ------------------------------------------------------------ 浏览器：从模型读出 src（cdi3 / physics3 / exp3）
-  async function loadSource(model, modelUrl) {
+  // ------------------------------------------------------------ 作者的用法：模型自带的情绪动作里，作者同时打开了哪些符号 / 手势、脸红到多少
+  //  src.motions = [{ group, max: {id: 最大值}, mean: {id: 平均值} }]（loadSource 读出来的摘要）
+  //  → { groups: { happy: [['coverMouth','star','teeth'], ['star'], …], idle: […] }, cheek: { happy: 原始值, … } }
+  const GROUP_RX = [['happy', /happy|joy|smile|开心|高兴|喜/i], ['sad', /sad|cry|难过|悲|哭/i], ['angry', /angry|anger|mad|生气|怒/i],
+    ['surprised', /surpris|shock|惊/i], ['shy', /shy|embarrass|害羞|羞/i], ['idle', /^idle|待机/i], ['neutral', /neutral|normal|平静|普通/i]];
+  function normGroup(g) { for (const [k, rx] of GROUP_RX) if (rx.test(String(g || ''))) return k; return null; }
+  function mineAuthor(src, prof) {
+    const M = src.motions || []; if (!M.length) return null;
+    const keyOf = {};
+    for (const k in prof.sym || {}) if (k !== 'blush') keyOf[prof.sym[k].id] = k;
+    for (const k in prof.gestures || {}) keyOf[prof.gestures[k].id] = k;
+    const onOf = id => { const r = (prof.sym || {})[keyOf[id]] || (prof.gestures || {})[keyOf[id]]; return r && r.on != null && Math.abs(r.on) > 1e-6 ? Math.abs(r.on) : 1; };
+    const cheekId = prof.sym && prof.sym.blush && prof.sym.blush.id;
+    const groups = {}, cheekAll = {};
+    for (const m of M) {
+      const g = normGroup(m.group); if (!g) continue;
+      if (cheekId && m.mean && m.mean[cheekId] != null) (cheekAll[g] = cheekAll[g] || []).push(m.mean[cheekId]);
+      const hits = Object.keys(m.max || {}).filter(id => keyOf[id] && m.max[id] >= .5 * onOf(id));
+      const L = groups[g] = groups[g] || [];
+      if (!hits.length) { L.push([]); continue; }
+      if (!m.on || !hits.every(id => m.on[id])) { L.push([...new Set(hits.map(id => keyOf[id]))].sort()); continue; }
+      // 作者是先后打开的（先半睁眼、再无语）还是同时开着：按时间段分开，每个时刻同时开着的算一个组合
+      const seen = new Set();
+      for (const id of hits) for (const [a] of m.on[id]) {
+        const at = a + .25, combo = [...new Set(hits.filter(j => m.on[j].some(([x, y]) => x <= at && at <= y)).map(j => keyOf[j]))].sort(), k = combo.join('+');
+        if (combo.length && !seen.has(k)) { seen.add(k); L.push(combo); }
+      }
+    }
+    const med = a => { const b = a.slice().sort((x, y) => x - y); return b.length ? b[b.length >> 1] : 0; };
+    const cheek = {}; for (const g in cheekAll) cheek[g] = +med(cheekAll[g]).toFixed(3);
+    return Object.keys(groups).length ? { groups, cheek } : null;
+  }
+  function motionSummary(d) {      // 一个 motion3 → 每条参数曲线的最大值 / 平均值 / 开着的时间段（只看关键点，够用）
+    const max = {}, mean = {}, on = {};
+    for (const c of (d && d.Curves) || []) {
+      if (c.Target !== 'Parameter' || !Array.isArray(c.Segments) || c.Segments.length < 2) continue;
+      const S = c.Segments, tv = [[S[0], S[1]]];
+      for (let i = 2; i < S.length;) { const ty = S[i]; if (ty === 1) { tv.push([S[i + 5], S[i + 6]]); i += 7; } else { tv.push([S[i + 1], S[i + 2]]); i += 3; } }
+      let mx = -Infinity, mn = Infinity, sum = 0; for (const [, x] of tv) { if (x > mx) mx = x; if (x < mn) mn = x; sum += x; }
+      max[c.Id] = +mx.toFixed(3); mean[c.Id] = +(sum / tv.length).toFixed(3);
+      if (mx >= .4 && mn <= mx * .3) {      // 开关样的曲线：记下超过一半的时间段（同时开着的才算一个组合）
+        const th = mx * .5, iv = []; let t0 = null;
+        for (const [t, x] of tv) { if (x >= th && t0 == null) t0 = t; else if (x < th && t0 != null) { iv.push([+t0.toFixed(2), +t.toFixed(2)]); t0 = null; } }
+        if (t0 != null) iv.push([+t0.toFixed(2), +tv[tv.length - 1][0].toFixed(2)]);
+        if (iv.length) on[c.Id] = iv;
+      }
+    }
+    return { max, mean, on };
+  }
+
+  // ------------------------------------------------------------ 浏览器：从模型读出 src（cdi3 / physics3 / exp3 / 情绪动作的摘要）
+  async function loadSource(model, modelUrl, opts = {}) {
     const S = model.internalModel.settings, base = modelUrl.replace(/[^/]*$/, '');
     const fr = (S.json && S.json.FileReferences) || {};
     const get = async f => { if (!f) return null; try { const r = await fetch(base + f.split('/').map(encodeURIComponent).join('/')); return r.ok ? r.json() : null; } catch (_) { return null; } };
@@ -290,7 +363,16 @@
     const physics = ((phys || {}).PhysicsSettings || []).map(s => ({ name: dict.get(s.Id) || s.Id, in: (s.Input || []).map(i => i.Source.Id), out: (s.Output || []).map(o => o.Destination.Id) }));
     const expressions = [];
     for (const e of fr.Expressions || []) { const d = await get(e.File); if (d) expressions.push({ name: e.Name, params: (d.Parameters || []).map(p => [p.Id, p.Value, p.Blend || 'Add']) }); }
-    return { params, physics, expressions, n };
+    const motions = [];
+    if (opts.motions !== false) {
+      const todo = [];
+      for (const g in fr.Motions || {}) if (normGroup(g)) for (const it of fr.Motions[g] || []) if (it && it.File && todo.length < 80) todo.push([g, it.File]);
+      for (let i = 0; i < todo.length; i += 8) {
+        const got = await Promise.all(todo.slice(i, i + 8).map(([, f]) => get(f)));
+        got.forEach((d, j) => { if (d) motions.push(Object.assign({ group: todo[i + j][0] }, motionSummary(d))); });
+      }
+    }
+    return { params, physics, expressions, motions, n };
   }
 
   // ------------------------------------------------------------ 渲染校准：真画出来量
@@ -354,7 +436,8 @@
       for (const role of Object.keys(prof.sym)) {
         const S = prof.sym[role], on = onOf(S.id, S.on), ctx = S.kind === 'mouth' && role !== 'pout' ? MOUTH_CTX : null, full = test(S.id, on, ctx);
         // 只删「几乎完全没变化」的（淡淡的脸红单个像素变化小，按强度总和算）；留着一个看不见的参数没坏处，误删才丢效果
-        if ((!full || full.sum < eyeSum * .03) && S.on == null) { R.push(`✗ ${role}（${S.id}）画不出来，去掉`); delete prof.sym[role]; continue; }
+        if (!full) { R.push(`✗ ${role}（${S.id}）模型里没有这个参数，去掉`); delete prof.sym[role]; continue; }   // 表情文件引用了模型没有的参数
+        if (full.sum < eyeSum * .03 && S.on == null) { R.push(`✗ ${role}（${S.id}）画不出来，去掉`); delete prof.sym[role]; continue; }
         if (full.sum < eyeSum * .15) R.push(`· ${role} 偏淡（${(full.sum / eyeSum).toFixed(2)}×眼）`);
         const d = def[idx(S.id)], half = test(S.id, d + (on - d) * .35, ctx);
         if (full.phys) S.viaPhys = true;
@@ -426,24 +509,31 @@
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型地址缓存）
   async function profile(app, model, modelUrl, opts = {}) {
     const key = 'nekoAdapter:' + modelUrl;
-    if (!opts.fresh) { try { const c = JSON.parse(localStorage.getItem(key) || 'null'); if (c && c.v === 2) return c.prof; } catch (_) {} }
-    const src = await loadSource(model, modelUrl);
+    if (!opts.fresh) { try { const c = JSON.parse(localStorage.getItem(key) || 'null'); if (c && c.v === 3) return c.prof; } catch (_) {} }
+    const src = await loadSource(model, modelUrl, opts);
     const prof = analyzeStatic(src);
+    prof.author = mineAuthor(src, prof);
+    if (prof.author) for (const g in prof.author.groups) {
+      const L = prof.author.groups[g], uniq = [...new Set(L.map(c => c.join('+') || '—'))];
+      prof.report.push(`作者的 ${g}（${L.length} 个动作）：${uniq.slice(0, 8).join('、')}${prof.author.cheek[g] != null ? ' · 脸红 ' + prof.author.cheek[g] : ''}`);
+    }
     // 校准 / 截图会临时挪动模型、改参数：宿主界面上先停掉渲染循环，量完恢复，用户看不到闪动
     const ticker = opts.pauseTicker && app && app.ticker, wasOn = ticker && ticker.started;
     const keepParams = () => { const c = model.internalModel.coreModel, n = c.getParameterCount ? c.getParameterCount() : c._model.parameters.count; const v = []; for (let i = 0; i < n; i++) v.push(c.getParameterValueByIndex(i)); return () => { for (let i = 0; i < n; i++) c.setParameterValueByIndex(i, v[i]); }; };
     const restore = app ? keepParams() : null;
+    let ask = null;
     try {
       if (wasOn) ticker.stop();
       if (app && opts.calibrate !== false) await calibrate(app, model, prof, opts);
       prof.exps = classifyExps(src, prof);
-      if (app && opts.vision !== false) await labelExpsByVision(app, model, prof, opts);
+      if (app && opts.vision !== false) ask = await labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true }));
     } finally {
       if (restore) restore();
       if (wasOn) ticker.start();
     }
-    for (const X of prof.exps) prof.report.push(`表情「${X.name}」→ ${X.label ? X.label.emo + '（' + X.label.src + (X.label.what ? '：' + X.label.what : '') + '）' : '没认出来'}${X.covered ? ' · 已由符号层驱动' : ''}`);
-    try { localStorage.setItem(key, JSON.stringify({ v: 2, prof })); } catch (_) {}
+    if (typeof ask === 'function') { try { await ask(); } catch (e) { prof.report.push('✗ 截图判断出错：' + ((e && e.name) || 'Error')); } }
+    for (const X of prof.exps) prof.report.push(`表情「${X.name}」→ ${X.label ? X.label.emo + '（' + X.label.src + (X.label.what ? '：' + X.label.what : '') + '）' : X.blocked ? '连着被屏蔽的参数，不用' : '没认出来'}${X.covered ? ' · 已由符号层驱动' : ''}`);
+    try { localStorage.setItem(key, JSON.stringify({ v: 3, prof })); } catch (_) {}
     return prof;
   }
 
@@ -455,7 +545,7 @@
     return { ids, profile: prof };
   }
 
-  const API = { classifyExps, labelExpsByVision, analyzeStatic, loadSource, calibrate, profile, toFaceOpts, SYM_RX, BLOCK_RX };
+  const API = { classifyExps, labelExpsByVision, analyzeStatic, mineAuthor, motionSummary, normGroup, loadSource, calibrate, profile, toFaceOpts, SYM_RX, BLOCK_RX };
   if (typeof module !== 'undefined' && module.exports) module.exports = API;
   root.NekoAdapter = API;
 })(typeof window !== 'undefined' ? window : globalThis);

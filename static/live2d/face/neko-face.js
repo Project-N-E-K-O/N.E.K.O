@@ -90,18 +90,25 @@
         mic:    { group: 'hand', on: .5,  off: .4, gate: .5 },
         heartHands: { group: 'hand', on: .3, off: .5, gate: .5 },   // 比心
         coverMouth: { group: 'hand', on: .15, off: .4, gate: .5 },  // 捂嘴笑 / 捂嘴惊
-        waveR:  { group: 'hand', on: .2, off: .4, gate: .5 },       // 打招呼
-        waveL:  { group: 'hand', on: .2, off: .4, gate: .5 },
+        waveR:  { group: 'handR', on: .2, off: .4, gate: .5 },      // 打招呼（左右手各一组：作者会两只手一起挥——慌张地摆手）
+        waveL:  { group: 'handL', on: .2, off: .4, gate: .5 },
         tearful: { group: 'eye', on: 1.6, off: 6 },                 // 泪眼（有的模型泪眼和流泪是两张）
-        squeeze: { group: 'lid', on: .08, off: .35 },               // ＞＜ 眼
-        halfLid: { group: 'lid', on: .5, off: 1.2 },                // 半睁眼（无语 / 怀疑 / 犯困）
-        speechless: { group: 'gloom', on: .3, off: 1.4 },           // 无语线
+        // 换掉整双眼睛的图（＞＜、半睁眼、无语线）：直接切，淡入淡出会和原来的眼睛叠出重影
+        squeeze: { group: 'lid', on: .06, off: .18, gate: .5 },     // ＞＜ 眼
+        halfLid: { group: 'lid', on: .1, off: .22, gate: .5 },      // 半睁眼（无语 / 怀疑 / 犯困）
+        speechless: { group: 'lid', on: .1, off: .22, gate: .5 },   // 无语线（也是换眼睛，和上面两个同时只亮一个）
         sweat:  { group: 'sweat', on: .3, off: 2 },
         sleep:  { group: 'sleep', on: 2, off: 1.5 },
         pout:   { group: 'mouthv', on: .25, off: .6 },              // 嘟嘴（只在不说话的时候）
         teeth:  { group: 'mouthv', on: .1, off: .4 },               // 齿口（大笑 / 吼）
         panic:  { group: 'mouthv', on: .08, off: .5 },              // 慌张嘴
+        ellipsis: { group: 'ellipsis', on: .3, off: .5 },           // 头顶的「……」（想了好一会儿 / 说不出话）
       },
+      think: { ellipsisAfter: 2.2 },          // 想了这么久还没开口：冒「……」
+      // 作者的用法（适配器从模型自带的情绪动作里读出来）：情绪高点按作者的组合出；空闲时偶尔做作者的待机小表情
+      author: { idleEvery: [28, 60], idleHold: [2.2, 3.6], cheekBase: .85 },
+      // 配套动画：转圈（度 / 秒）、来回摆（Hz）、往前推（一轮秒数）、汗滴（滑下 → 停 → 滑落）
+      anim: { spin: 240, osc: 1.8, seq: 1.6, drip: [.3, 1.6, .6, .4] },
       mood: { up: 8, down: 25 },             // 情绪记忆：连着几句难过，眼泪会越积越多
       flush: { on: 1.1, off: 5 },            // 脸红是血管反应：慢慢涌上来，退得更慢
       idle: { after: [35, 60], hold: [12, 25] },   // 很久没人理：拿出游戏机 / 鱼干，有人说话就收起来
@@ -123,6 +130,7 @@
         [/比心|爱你哦|最爱你|么么/, 'heartHands', 1, 2.2, ['affection', 'joy']],
         [/^(你好|嗨|哈喽|回来啦|你回来了|早上好|早安|拜拜|再见|晚安|下次见)/, 'wave', 1, 1.8, ['joy', 'gentle', 'affection', 'excite', 'calm']],
         [/噗|偷笑|嘻嘻/, 'coverMouth', 1, 1.2, ['amuse', 'tease', 'shy']],
+        [/^(……|\.\.\.|呃+|嗯……|那个……)/, 'ellipsis', 1, 1.6, ['hesitant', 'doubt', 'weary', 'shy', 'sulk']],
         [/好困|想睡|困了|zzz/, 'sleep', .7, 2.5, ['sleepy', 'weary']],
         [/唉|好累/, 'fog', .45, 2.6, ['weary', 'sad']],
       ],
@@ -532,7 +540,9 @@
       this.nz = { yd: makeSlow(), hx: makeNoise(), hy: makeNoise(), hz: makeNoise(), b: makeNoise(), m: makeNoise(), lid: makeNoise(), asym: makeNoise() };
       this._lastNow = performance.now();
       this._added = {};
-      if (opts.noIdle !== false) this._stripIdle(model.internalModel);
+      // 宿主拿到表演锁之后才接管（opts.deferActive）；独立页面直接接管
+      this._active = false;
+      if (!opts.deferActive) this.setActive(true); else this.enabled = false;
       this._onBefore = () => this._undoAdds();
       this._onUpdate = () => this._tick();
       this._onFinal = () => {      // 物理算完之后：耳朵、尾巴的姿势和摆动；符号层；嘴微张和口型同步取大的
@@ -546,11 +556,31 @@
       model.internalModel.on('beforeModelUpdate', this._onFinal);
     }
 
-    // 真人没有「待机动作」：关掉运行库的正弦摆动和模型的待机循环；呼吸我们自己推
+    // 接管 / 交还。接管时：真人没有「待机动作」——停掉模型的待机循环和运行库的呼吸摆动（呼吸我们自己推），
+    // 运行库自带的眨眼也停（它在动作更新之后写眼睛，会盖掉表情层的睁闭眼），不自动看鼠标。交还时原样恢复
+    setActive(on) {
+      on = !!on; this.enabled = on;
+      if (on === this._active) return;
+      this._active = on;
+      const im = this.model.internalModel;
+      if (on) { if (this.opts.noIdle !== false) this._stripIdle(im); }
+      else this._restoreIdle(im);
+    }
     _stripIdle(im) {
-      try { if (im.breath) im.breath.setParameters([]); } catch (_) {}
-      try { const mm = im.motionManager; if (mm) { mm.groups.idle = '__no_idle__'; mm.stopAllMotions(); } } catch (_) {}
-      try { if (this.model.autoFocus !== undefined) this.model.autoFocus = false; } catch (_) {}
+      const S = this._stripped = {};
+      try { S.breath = im.breath; im.breath = undefined; } catch (_) {}
+      try { S.eyeBlink = im.eyeBlink; im.eyeBlink = undefined; } catch (_) {}
+      try { const mm = im.motionManager; if (mm && mm.groups) { S.idle = mm.groups.idle; mm.groups.idle = '__no_idle__'; mm.stopAllMotions(); } } catch (_) {}
+      try { if (this.model.autoFocus !== undefined) { S.autoFocus = this.model.autoFocus; this.model.autoFocus = false; } } catch (_) {}
+    }
+    _restoreIdle(im) {
+      const S = this._stripped; if (!S) return;
+      this._stripped = null;
+      try { if (S.breath !== undefined) im.breath = S.breath; } catch (_) {}
+      try { if (S.eyeBlink !== undefined) im.eyeBlink = S.eyeBlink; } catch (_) {}
+      try { const mm = im.motionManager; if (mm && mm.groups && S.idle !== undefined) mm.groups.idle = S.idle; } catch (_) {}
+      try { if (S.autoFocus !== undefined) this.model.autoFocus = S.autoFocus; } catch (_) {}
+      this._undoAdds();
     }
     // 嘴微张（惊讶 / 笑）和口型同步取大的。宿主如果在渲染前最后一刻还会写口型（主程序的口型覆盖），
     // 在它之后再调一次，保证情绪带出来的张嘴不被口型的 0 盖掉
@@ -565,6 +595,7 @@
         const im = this.model.internalModel;
         im.off('afterMotionUpdate', this._onUpdate); im.off('beforeMotionUpdate', this._onBefore); im.off('beforeModelUpdate', this._onFinal);
         this._undoAdds();
+        this.setActive(false);
       } catch (_) {}
     }
     _resolveParams() {
@@ -587,12 +618,23 @@
       this.P = P;
       // 通用适配器：模型自带的大表情（打好情绪标签、而且符号层没有逐个参数驱动的）→ 情绪高峰时整套淡入
       this.bigExps = [];
+      const blockedIds = new Set((pr && pr.blockedIds) || []);
       if (pr && pr.exps) for (const X of pr.exps) {
-        if (!X.label || X.covered || X.kind === 'costume') continue;
+        if (!X.label || X.covered || X.kind === 'costume' || X.params.some(([id]) => blockedIds.has(id))) continue;   // 连着被屏蔽参数（换装 / 水印 / 常驻开关）的整套不用
         const ps = X.params.map(([id, v, b]) => { const r = res(id); return r && { ...r, v: +v, b: b || 'Add' }; }).filter(Boolean);
         if (ps.length) this.bigExps.push({ name: X.name, emo: X.label.emo, deg: X.label.deg || .7, gesture: X.kind === 'gesture', ps });
       }
       this.bigOn = null; this.bigLast = -99;
+      // 配套动画参数：范围决定动法
+      this.anims = [];
+      if (pr && pr.anims) for (const a of pr.anims) {
+        const r = res(a.id); if (!r || (!P['s_' + a.for])) continue;
+        const span = r.max - r.min, mode = a.for === 'sweat' && r.max > 2 ? 'drip' : span >= 90 ? 'spin' : r.min < 0 ? (a.for === 'coverMouth' ? 'pose' : 'osc') : 'seq';
+        this.anims.push(Object.assign(r, { for: a.for, mode, t0: null, ph: Math.random() }));
+      }
+      this._animOut = [];
+      this._coverPose = 1;
+      this._idleMomentAt = null;
     }
     _setN(k, n) {
       const p = this.P[k]; if (!p) return;
@@ -601,7 +643,13 @@
     }
     _set01(k, n) { const p = this.P[k]; if (p) this.core.setParameterValueByIndex(p.i, p.min + clamp(n, 0, 1) * (p.max - p.min)); }
     // 运行库每帧 save/load 参数，直接加会累积：记下加了多少，下一帧动作更新前减回去
-    _addDeg(k, d) { const p = this.P[k]; if (!p || !d) return; this.core.addParameterValueByIndex(p.i, d); this._added[k] = (this._added[k] || 0) + d; }
+    _addDeg(k, d) {      // 记实际加上去的量：到了参数边界会被截断，按请求量减回去会把基础姿态挪走
+      const p = this.P[k]; if (!p || !d) return;
+      const before = this.core.getParameterValueByIndex(p.i);
+      this.core.addParameterValueByIndex(p.i, d);
+      const got = this.core.getParameterValueByIndex(p.i) - before;
+      if (got) this._added[k] = (this._added[k] || 0) + got;
+    }
     _undoAdds() {
       for (const k in this._added) { const p = this.P[k]; if (p && this._added[k]) this.core.addParameterValueByIndex(p.i, -this._added[k]); }
       this._added = {};
@@ -611,21 +659,47 @@
       const cur = this.core.getParameterValueByIndex(p.i);
       this.core.setParameterValueByIndex(p.i, clamp(cur + n * (n >= 0 ? p.max - p.def : p.def - p.min), p.min, p.max));
     }
+    _authorGroup(dom) {
+      return { joy: 'happy', excite: 'happy', amuse: 'happy', affection: 'happy', tease: 'happy', sad: 'sad', weary: 'sad',
+        anger: 'angry', sulk: 'angry', surprise: 'surprised', fear: 'surprised', worry: 'surprised', shy: 'shy' }[dom] || null;
+    }
+    _authorCombo(groups, g) {     // 从作者在这一组里用过的组合挑一个（用得多的更常出）；只要模型里真有的
+      const L = ((groups || {})[g] || []).filter(c => c.length && c.every(k => this.P['s_' + k]));
+      return L.length ? L[Math.floor(Math.random() * L.length)] : null;
+    }
+    _popCombo(combo, at, hold, d) {
+      for (const k of combo) {
+        if (k === 'coverMouth') this._coverPose = d && (d.surprise > .5 || d.fear > .4) && this._valence(d) < .3 ? -1 : 1;   // 吃惊捂嘴 / 偷笑捂嘴
+        this._pop(k, 1, at, hold);
+      }
+    }
     _bigExprCue(d, apex, s) {   // 情绪够深（≥ .65）、离上次 ≥ 12 秒才放；一次一个；手势表情只配对应的情绪
-      if (!this.bigExps.length || this.clock - this.bigLast < CFG.bigExp.gap) return;
+      if (this.clock - this.bigLast < CFG.bigExp.gap) return;
       let dom = null, dv = 0; for (const k of DIMS) if (d[k] > dv) { dv = d[k]; dom = k; }
+      // 模型作者在情绪动作里配好的组合（星星眼 + 齿口 + 捂嘴……）：按作者的用法出
+      const au = this.prof && this.prof.author;
+      if (au && dv >= CFG.bigExp.min) {
+        let g = this._authorGroup(dom); if (g === 'shy' && !(au.groups.shy || []).length) g = 'happy';
+        const combo = g && this._authorCombo(au.groups, g);
+        if (combo) {
+          this._popCombo(combo, apex - .1, CFG.bigExp.hold[0] + (CFG.bigExp.hold[1] - CFG.bigExp.hold[0]) * dv, d);
+          this.bigLast = this.clock; this._log('author:' + g, { combo: combo.join('+'), w: +dv.toFixed(2) });
+          return;
+        }
+      }
+      if (!this.bigExps.length) return;
       const alias = { amuse: ['joy', 'amuse'], joy: ['joy', 'amuse'], affection: ['affection', 'joy'], worry: ['worry', 'fear'], fear: ['fear', 'worry'], weary: ['weary', 'doubt'], doubt: ['doubt', 'weary'], dizzy: ['dizzy'] };
       const want = alias[dom] || [dom];
       const cands = this.bigExps.filter(X => want.includes(X.emo) && dv >= CFG.bigExp.min + (X.deg - .7) * .3);
       if (!cands.length) return;
       const X = cands[Math.floor(Math.random() * cands.length)], B = CFG.bigExp;
       const w = clamp(.55 + (dv - B.min) * 1.3, .55, 1);
-      this.bigOn = { X, at: apex - B.a * .5, a: B.a, h: B.hold[0] + (B.hold[1] - B.hold[0]) * dv, r: B.r, w };
+      this.bigOn = { X, at: this.clock + (apex - this.getTime()) - B.a * .5, a: B.a, h: B.hold[0] + (B.hold[1] - B.hold[0]) * dv, r: B.r, w };   // 用一直往前走的时钟：说完话语音时间归零也能淡出
       this.bigLast = this.clock; this._log('expr:' + X.name, { emo: X.emo, w: +w.toFixed(2) });
     }
     _writeBig() {
       const O = this.bigOn; if (!O) return;
-      const age = this.getTime() - O.at, v = pulse(age, O.a, O.h, O.r) * O.w;
+      const age = this.clock - O.at, v = pulse(age, O.a, O.h, O.r) * O.w;
       if (age > O.a + O.h + O.r) { this.bigOn = null; return; }
       if (v <= 0) return;
       for (const p of O.X.ps) {     // 和 Live2D 表情一样的三种混合，按权重淡入淡出
@@ -635,6 +709,7 @@
       }
     }
     _writeSym() {         // 符号写在物理之后（有的模型符号是物理输出）；只往「开」的方向推，不压掉手动切的表情
+      for (const [p, val] of this._animOut) this.core.setParameterValueByIndex(p.i, clamp(val, p.min, p.max));
       for (const k in this._symOut) {
         const v = this._symOut[k], p = k === '__cheek' ? this.P.cheek : this.P['s_' + k]; if (!p || v < .002) continue;
         const sp = this.prof && (this.prof.sym[k] || this.prof.gestures[k] || this.prof.props[k] || (k === '__cheek' && this.prof.sym.blush));
@@ -701,7 +776,7 @@
     // ---------------------------------------------------------------- 外部接口
     setState(s) {
       if (s === this.state) return;
-      const prev = this.state; this.state = s; this._log('state', { s });
+      const prev = this.state; this.state = s; this.stateAt = this.clock; this._log('state', { s });
       if (s !== 'idle') this.lastUser = this.clock;
       if (s === 'thinking') {
         const side = Math.random() < .5 ? -1 : 1;
@@ -1044,6 +1119,24 @@
       tgt.sleep = this.state === 'idle' ? g(d.sleepy, .75, 1) : 0;
       tgt.doll = g(Math.max(M.sad, M.fear * 1.1), .62, .8);      // 抱娃娃要难过 / 害怕持续一阵（情绪记忆），一句话不会
       if (d.shy > .85 && d.affection < .5) tgt.doll = Math.max(tgt.doll, .6);      // 太害羞：抱着娃娃挡一下
+      // 想了好一会儿还没开口：头顶冒「……」
+      if (this.state === 'thinking' && this.P.s_ellipsis && t - (this.stateAt != null ? this.stateAt : t) > Sy.think.ellipsisAfter) tgt.ellipsis = 1;
+      // 空闲时偶尔做作者的待机小表情（捂嘴偷笑、半睁眼、无语……），有人说话就停
+      const au = this.prof && this.prof.author, AU = Sy.author;
+      if (au && this.state === 'idle' && !this.idleProp) {
+        if (this._idleMomentAt == null) this._idleMomentAt = t + rnd(...AU.idleEvery);
+        if (t > this._idleMomentAt) {
+          this._idleMomentAt = t + rnd(...AU.idleEvery);
+          const g = (au.groups.idle || []).some(c => c.length) ? 'idle' : 'neutral', combo = t - this.lastUser > 8 && this._authorCombo(au.groups, g);
+          if (combo) {
+            const hold = rnd(...AU.idleHold), flat = combo.includes('speechless') || combo.includes('halfLid');
+            this._coverPose = 1;
+            for (const k of combo) this._pop(k, 1, null, hold);
+            this._push({ kind: 'idleMoment', a: .5, h: hold, r: .8, ch: flat ? { mouthForm: -.1, headZ: 2 } : { mouthForm: .3, eyeSmile: .25, headZ: 2.5 } });
+            this._log('authorIdle', { combo: combo.join('+') });
+          }
+        }
+      } else if (this.state !== 'idle') this._idleMomentAt = null;
       // 冒一下的部分
       this.symPop = this.symPop.filter(p => {
         const age = t - p.t0, v = pulse(age, p.a, p.h, p.r) * p.amp;
@@ -1065,6 +1158,7 @@
       // 同组只亮一个：最强的那个上，其余快速退
       const win = {};
       for (const k in D) { const gr = D[k].group; if (!win[gr] || tgt[k] > tgt[win[gr]]) win[gr] = k; }
+      if (win.hand && tgt[win.hand] > .3) win.handR = win.handL = '';      // 双手的手势（比心、抱娃娃……）在的时候不单独挥手
       for (const k in D) {
         const Dk = D[k], want = win[Dk.group] === k ? Math.min(tgt[k], Dk.cap || 1) : 0;
         const tau = want > this.sym[k] ? Dk.on : (win[Dk.group] === k ? Dk.off : .2);
@@ -1083,7 +1177,29 @@
       }
       // 脸红：慢慢涌上来、慢慢退
       this.flush = approach(this.flush, clamp(C.cheek, 0, 1), C.cheek > this.flush ? Sy.flush.on : Sy.flush.off, dt);
-      out.__cheek = Math.max(this.flush, clamp(C.cheek, 0, 1) * .5);
+      // 作者让这张模型平时就带一点脸红（情绪动作里一直开着）：按作者的量留一个底
+      let base = 0;
+      if (au && au.cheek && this.P.cheek) {
+        const sp = this.prof.sym && this.prof.sym.blush, on = sp && sp.on != null ? sp.on : this.P.cheek.max, raw = au.cheek.idle != null ? au.cheek.idle : au.cheek.neutral;
+        if (raw != null && on) base = clamp(raw / on, 0, 1) * AU.cheekBase;
+      }
+      out.__cheek = Math.max(this.flush, clamp(C.cheek, 0, 1) * .5, base);
+      // 配套动画：符号 / 手势开着时让它动起来
+      const A = Sy.anim; this._animOut.length = 0;
+      for (const a of this.anims) {
+        const v = out[a.for] || 0;
+        if (v < .05) { a.t0 = null; continue; }
+        if (a.t0 == null) a.t0 = t;
+        const age = t - a.t0, span = a.max - a.min; let val;
+        if (a.mode === 'spin') val = a.min + (age * A.spin) % span;
+        else if (a.mode === 'osc') val = Math.sin(2 * Math.PI * A.osc * age + a.ph * 6.283) * Math.min(a.max, -a.min) * .9;
+        else if (a.mode === 'pose') val = (this._coverPose > 0 ? a.max : a.min) * clamp(v, 0, 1);
+        else if (a.mode === 'drip') {        // 汗滴：滑到脸颊 → 停一下 → 滑落 → 再来一滴
+          const [d1, h, d2, gap] = A.drip, ph = age % (d1 + h + d2 + gap), mid = a.min + span * .5;
+          val = ph < d1 ? a.min + (mid - a.min) * smooth01(ph / d1) : ph < d1 + h ? mid : ph < d1 + h + d2 ? mid + (a.max - mid) * smooth01((ph - d1 - h) / d2) : a.min;
+        } else val = span <= 2 ? a.min + span * Math.min(1, age / .3) : a.min + span * Math.min(1, (age / A.seq) % 1.15);   // 省略号一个个冒出来
+        this._animOut.push([a, val]);
+      }
     }
     _accent(key, dur, word) {
       const defs = (this.model.internalModel.settings && this.model.internalModel.settings.expressions) || [];

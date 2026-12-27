@@ -20,7 +20,8 @@
 
   const OWNER = 'neko-face';
   const CAPS = ['expression', 'motion', 'lookAt'];
-  const SENT_END = /[。！？!?…~～\n]+["'”’」』）)]*/g;
+  // 中文句末标点；英文句号要后面跟空白，且不是小数 / 常见缩写（3.5、Mr.、e.g.）
+  const SENT_END = /(?:[。！？!?…~～\n]+|(?<!\b(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|vs|etc|e\.g|i\.e|No))(?<![\d.])\.+(?=\s))["'”’」』）)]*/g;
   const RATE0 = 4.3;              // 中文 TTS 约 4~5 字/秒；按实际停顿不断校正
 
   // ------------------------------------------------------------ 文字 → 句子（纯函数，测试用）
@@ -29,7 +30,7 @@
     SENT_END.lastIndex = 0;
     while ((m = SENT_END.exec(buf))) {
       const end = m.index + m[0].length, s = buf.slice(last, end).trim();
-      if (s.replace(/[\s。！？!?…~～"'”’」』（）()]/g, '').length) out.push(s);
+      if (s.replace(/[\s。！？!?…~～."'”’」』（）()]/g, '').length) out.push(s);
       last = end;
     }
     return { done: out, rest: buf.slice(last) };
@@ -90,8 +91,9 @@
   const B = {
     face: null, model: null, url: '', session: null, tl: new Timeline(), buf: '', turnId: null,
     speaking: false, envS: 0, fbuf: null, lastNow: 0, raf: 0, gen: 0, wrapped: null, lockRetry: 0, textOnly: null,
-    lastKey: -9, lastPointer: -9,
+    lastKey: -9, lastPointer: -9, yieldUntil: 0, turnGen: 0,
   };
+  const YIELD_S = 4;      // 用户点 / 连点角色：让出这么久，点击表情和动作照常播
   const now = () => performance.now() / 1000;
   const mgr = () => global.live2dManager || null;
   const coordinator = () => {
@@ -104,9 +106,27 @@
     if (!co || !m || B.session) return !!B.session;
     const ids = typeof m.getAvatarPerformanceAvatarIds === 'function' ? m.getAvatarPerformanceAvatarIds() : ['main-live2d'];
     // 优先级 1：比点击 / 音乐律动这些短表演低，它们来了就让开
-    const s = co.acquire({ owner: OWNER, avatarId: ids[0] || 'main-live2d', capabilities: CAPS, priority: 1, onRelease: () => { if (B.session === s) { B.session = null; if (B.face) B.face.enabled = false; } } });
-    if (s) { B.session = s; if (B.face) B.face.enabled = true; }
+    const s = co.acquire({ owner: OWNER, avatarId: ids[0] || 'main-live2d', capabilities: CAPS, priority: 1, onRelease: () => { if (B.session === s) { B.session = null; deactivate(); } } });
+    if (s) { B.session = s; activate(); }
     return !!s;
+  }
+  // 拿到锁才接管模型（停待机动作、呼吸、运行库眨眼，眨眼改由表情层做）；交出锁就原样还回去
+  function activate() {
+    const m = mgr();
+    if (B.face) B.face.setActive(true);
+    if (m && B.wrapped) m._suspendEyeBlinkOverride = true;
+  }
+  function deactivate() {
+    const m = mgr();
+    if (B.face) B.face.setActive(false);
+    if (m && B.wrapped) m._suspendEyeBlinkOverride = B.wrapped.blink;
+  }
+  // 用户在角色上按下 / 连点：先把锁、眨眼都还给主程序（点击表情、连点表情、点击动作都要过这几把锁），停一会儿再接回
+  function yieldToUser(sec) {
+    if (!B.face) return;
+    B.yieldUntil = now() + (sec || YIELD_S);
+    release();
+    deactivate();
   }
   function release() {
     const co = coordinator();
@@ -116,20 +136,28 @@
 
   function detach() {
     B.gen++;
+    release();
     if (B.face) { try { B.face.destroy(); } catch (_) {} }
     B.face = null; B.model = null;
-    release();
     const m = mgr();
     if (m && B.wrapped && m._applyTemporaryPoseOverride === B.wrapped.fn) m._applyTemporaryPoseOverride = B.wrapped.orig;
     if (m && B.wrapped) { m._suspendEyeBlinkOverride = B.wrapped.blink; }
     B.wrapped = null;
   }
 
-  async function attach(url) {
-    if (disabled() || !global.NekoFace || !global.NekoAdapter) return;
-    const m = mgr(); if (!m || !m.currentModel) return;
-    const model = m.currentModel, gen = ++B.gen;
-    if (B.face && B.model === model) return;
+  function attach(url) {
+    if (disabled() || !global.NekoFace || !global.NekoAdapter) return Promise.resolve();
+    const m = mgr(); if (!m || !m.currentModel) return Promise.resolve();
+    const model = m.currentModel;
+    if (B.face && B.model === model) return Promise.resolve();
+    // 同一个模型的建档还在进行（脚本加载和 live2d-model-ready 可能同时触发）：复用，别让两次校准交错
+    if (B.attaching && B.attaching.model === model) return B.attaching.p;
+    const p = attachNow(m, model, url).finally(() => { if (B.attaching && B.attaching.p === p) B.attaching = null; });
+    B.attaching = { model, p };
+    return p;
+  }
+  async function attachNow(m, model, url) {
+    const gen = ++B.gen;
     if (B.face) detach();
     B.gen = gen;
     let prof = null;
@@ -139,13 +167,13 @@
     if (gen !== B.gen || m.currentModel !== model || model.destroyed) return;
     B.model = model;
     B.face = new global.NekoFace(model, Object.assign({
+      deferActive: true,             // 先不碰模型：拿到表演锁才接管
       getTime: () => B.tl.time(now()),
       // 开了鼠标跟随且鼠标最近 2 秒在动：眼珠让给鼠标；鼠标停着时视线归表情层（移开 / 回看）
       pointerFollow: () => !!m._mouseTrackingEnabled && now() - B.lastPointer < 2,
     }, global.NekoAdapter.toFaceOpts(prof)));
-    // 眨眼由表情层做（频率 / 随视线 / 随停顿）
+    // 眨眼由表情层做（频率 / 随视线 / 随停顿）：拿到锁时再关主程序的眨眼（activate）
     B.wrapped = { blink: m._suspendEyeBlinkOverride, orig: m._applyTemporaryPoseOverride, fn: null };
-    m._suspendEyeBlinkOverride = true;
     // 主程序在渲染前最后一刻写口型；在它之后补表情带出来的嘴微张
     const orig = m._applyTemporaryPoseOverride;
     const fn = function (core) {
@@ -155,7 +183,6 @@
     };
     B.wrapped.fn = fn; m._applyTemporaryPoseOverride = fn;
     acquire();
-    if (B.face) B.face.enabled = !!B.session;
     console.log('[NekoFace] 已接管表情：' + (prof.report || []).length + ' 条档案记录');
   }
 
@@ -164,7 +191,7 @@
     B.raf = global.requestAnimationFrame(frame);
     const t = now(), dt = Math.min(.1, Math.max(0, t - (B.lastNow || t))); B.lastNow = t;
     const F = B.face; if (!F) return;
-    if (!B.session && t - B.lockRetry > 2) { B.lockRetry = t; acquire(); }
+    if (!B.session && t > B.yieldUntil && t - B.lockRetry > 2) { B.lockRetry = t; acquire(); }
     const S = global.appState || {}, an = S.globalAnalyser;
     let f = { env: 0, voiced: false, f0: 0, t };
     if (B.speaking && an && typeof an.getFloatTimeDomainData === 'function') {
@@ -176,7 +203,8 @@
       const voiced = B.envS > .04;
       f = { env: B.envS, voiced, f0: voiced ? pitch(B.fbuf, an.context ? an.context.sampleRate : 48000) : 0, t };
     } else B.envS *= .8;
-    if (B.speaking) { B.tl.step(t, dt, f.voiced); F.onAudio(f); }
+    // 没有分析器（音频节点建不起来时会直连输出）：按估计时长逐句推进，引擎仍收到真实的「没听到声音」
+    if (B.speaking) { B.tl.step(t, dt, an ? f.voiced : true); F.onAudio(f); }
     else if (B.textOnly) {                       // 没有声音（TTS 关着）：按估计时长走完文字
       B.tl.step(t, dt, true);
       if (!B.tl.cur && !B.tl.pending.length || t > B.textOnly) { B.textOnly = null; B.tl.active = false; F.endSpeech(); }
@@ -192,7 +220,7 @@
   function onText(e) {
     const d = (e && e.detail) || {};
     if (d.ttsEnabled === false) return;            // 只显示不朗读的段落不进时间轴
-    if (d.turnId && d.turnId !== B.turnId) { B.turnId = d.turnId; B.buf = ''; }
+    if (d.turnId && d.turnId !== B.turnId) { B.turnId = d.turnId; B.buf = ''; if (!B.speaking) B.tl.pending = []; }   // 新回合：上一回合没播的句子作废
     if (d.isNewMessage && B.buf.trim()) { B.tl.push(B.buf.trim()); B.buf = ''; }
     B.buf += String(d.text || '');
     const r = splitSentences(B.buf); B.buf = r.rest; r.done.forEach(s => B.tl.push(s));
@@ -214,12 +242,18 @@
     B.speaking = false; B.tl.active = false; B.tl.pending = [];
     if (B.face) B.face.endSpeech();
   }
+  function onSpeechCancel() {     // 用户打断：有声的、纯文字的、还没开始的都停
+    const busy = B.speaking || B.textOnly || (B.face && (B.face.state === 'speaking' || B.face.state === 'thinking'));
+    B.turnGen++; B.speaking = false; B.textOnly = null; B.tl.active = false; B.tl.pending = []; B.buf = '';
+    if (B.face && busy) B.face.endSpeech();
+  }
   function onTurnEnd() {
     flushText();
     if (!B.face || B.speaking) return;
     // 一段时间都没出声：TTS 可能关着，按文字估计时长演完
-    const id = B.turnId;
+    const id = B.turnId, gen = B.turnGen;
     setTimeout(() => {
+      if (gen !== B.turnGen) return;
       if (!B.face || B.speaking || B.turnId !== id || !B.tl.pending.length) { if (B.face && !B.speaking && B.face.state === 'thinking') B.face.setState('idle'); return; }
       const n = B.tl.pending.reduce((a, s) => a + visibleLen(s), 0);
       B.textOnly = now() + Math.min(30, n / RATE0 + 1);
@@ -241,7 +275,10 @@
     global.addEventListener('neko-assistant-turn-end', onTurnEnd);
     global.addEventListener('neko-assistant-speech-start', onSpeechStart);
     global.addEventListener('neko-assistant-speech-end', onSpeechEnd);
-    global.addEventListener('neko-assistant-speech-cancel', onSpeechEnd);
+    global.addEventListener('neko-assistant-speech-cancel', onSpeechCancel);
+    // 点 / 连点角色：在主程序的点击处理之前（捕获阶段）让开
+    global.addEventListener('neko:avatar-click-combo-emotion', () => yieldToUser(5), { capture: true });
+    global.addEventListener('pointerdown', e => { const m = mgr(), v = m && m.pixi_app && m.pixi_app.view; if (v && e && e.target === v) yieldToUser(); }, { capture: true, passive: true });
     if (global.document) global.document.addEventListener('input', onInput, true);
     global.addEventListener('pointermove', () => { B.lastPointer = now(); }, { passive: true });
     B.raf = global.requestAnimationFrame(frame);
@@ -253,8 +290,8 @@
     }
   }
 
-  global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, get face() { return B.face; } };
-  if (typeof module !== 'undefined' && module.exports) module.exports = { splitSentences, Timeline, visibleLen };
+  global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, yieldToUser, get face() { return B.face; } };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd };
   else if (global.requestAnimationFrame) {
     if (global.document && global.document.readyState === 'loading') global.document.addEventListener('DOMContentLoaded', install);
     else install();
