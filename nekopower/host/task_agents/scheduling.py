@@ -1708,7 +1708,8 @@ class SchedulingMixin:
                     past=past,
                     documents=documents,
                     copies=copies,
-                    space_updates="" if cleared else space_updates,
+                    # (A session that was begun anew and holds nothing yet has the brief it was begun with: what changed since is news to it.)
+                    space_updates="" if cleared and not is_empty else space_updates,
                     space_prefetch=space_prefetch,
                     related=related,
                     role_note=role_note,

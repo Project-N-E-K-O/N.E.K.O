@@ -689,7 +689,8 @@ in place of the one that had asked (``Word.heard``): with what was offered, wher
 TASK_AGENT_SAID_EARLIER_MAX_TOKENS = 2400
 """How much of what the user said to the commissions one goes on with, those left undone, is said in the
 message that opens it (``said_earlier``): what none of their sessions had, and, to a session that holds
-nothing of them, what those had. The latest of it, whole sentences; the task agent is told where some is left out."""
+nothing of them, what those had. The latest of it, whole sentences; the task agent is told where some is left out.
+What one that nobody began was given goes along beside that, whatever its length: it is what there is to do."""
 
 CARD_TITLE_MAX_TOKENS = 16
 """Cap on the title on a session's card (a short name for what it is to the

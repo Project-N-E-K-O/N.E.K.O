@@ -80,6 +80,8 @@ const stuck = computed(() => {
 const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : notTakenUp(code) || reason)
 const last = computed(() => props.view.briefs[props.view.briefs.length - 1])
 const asked = computed(() => last.value?.text.trim() ?? '')
+/** All it was told before it began, for one that hears of nothing else: what it was given, and what changed that. */
+const handed = computed(() => props.view.briefs.map((each) => each.text.trim()).filter(Boolean).join('\n\n'))
 interface Trouble { kind: string; what: string; why: string; how: string; acts: { id: 'act' | 'signin' | 'another' | 'house'; word: string; main?: boolean }[] }
 /**
  * Its sign-in stands in the way: what of it, and the ways on. All of them are the user's to take, and
@@ -133,13 +135,16 @@ const trouble = computed((): Trouble | null => {
 const ways = computed(() => (props.latest && !props.row.archived ? trouble.value?.acts ?? [] : []))
 /**
  * What the user said, or answered, and it does not have. The last it was told before it began is left out only where a way on below says it once
- * more; and where there is no card, what was said has the way back beside itself.
+ * more; to hand it to another familiar says all of that. Where there is no card, what was said has the way back beside itself. And what nobody
+ * is to be told any more is not among what a way on takes along.
  */
 const unsaid = computed(() => {
   const { briefs, pieces } = props.view
-  const again = ways.value.some((each) => each.id === 'another' || (each.id === 'act' && trouble.value!.kind !== 'stuck'))
+  const again = ways.value.some((each) => each.id === 'act' && trouble.value!.kind !== 'stuck')
+  const all = !again && ways.value.some((each) => each.id === 'another')
+  const goesOn = ways.value.some((each) => each.id === 'act' || each.id === 'house')
   const later = pieces.flatMap((piece): (BriefEntry | AskEntry)[] => (piece.kind === 'brief' ? (trouble.value ? [piece.entry] : []) : piece.kind === 'process' ? piece.steps.filter((step) => step.type === 'ask') : []))
-  return [...(!trouble.value ? [] : again ? briefs.slice(0, -1) : briefs), ...later].filter((entry) => entry.unsaid).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter((text) => text && !store.isSaidSince(props.view.id, text))
+  return [...(!trouble.value || all ? [] : again ? briefs.slice(0, -1) : briefs), ...later].filter((entry) => entry.unsaid && !(goesOn && entry.given_up)).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter((text) => text && !store.isSaidSince(props.view.id, text))
 })
 /**
  * Whether the way on that stands below takes it along: what is given to one of the house goes on as the same thing, and what is tried again
@@ -180,7 +185,7 @@ async function act(what: Trouble['acts'][number]['id']) {
   }
   if (what === 'another') {
     const { kind, stop, account, back } = stopped.value!
-    store.handing = { session: row.id, kind, text: asked.value, workdir: row.workdir ?? '', spent: stop === 'quota' && account ? { id: account.id, at: back, since: stoppedAt.value } : null }
+    store.handing = { session: row.id, kind, text: handed.value, workdir: row.workdir ?? '', spent: stop === 'quota' && account ? { id: account.id, at: back, since: stoppedAt.value } : null }
     return void router.push({ name: 'AgencySummon', query: { kind, hand: row.id } })
   }
   busy.value = true

@@ -901,6 +901,43 @@ async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(wo
     await world.read_anew()
 
 
+@runtimes(BUILTIN, ACP)
+@pytest.mark.parametrize("typed", [False, True], ids=["try-again", "typed"])
+async def test_what_nobody_began_is_taken_along_whatever_its_length(world: World, typed: bool) -> None:
+    from config.nekopower_settings import TASK_AGENT_SAID_EARLIER_MAX_TOKENS
+    from config.prompts.prompts_nekopower_brain import TASK_AGENT_SAID_EARLIER_LEFT_OUT as LEFT_OUT
+
+    long = ("the footer is to be blue " * (TASK_AGENT_SAID_EARLIER_MAX_TOKENS // 5)).strip()
+    _starts_come_to(world, "no-quota", A)
+    first = await hand_over(world, long)
+    await world.status(first, "failed")
+    await world.released()
+    # (It comes to nothing once more: what it carries is told of as what it is then as well.)
+    _starts_come_to(world, "no-quota")
+    await world.status(await hand_over(world, C), "failed")
+    await world.released()
+    _starts_come_to(world, "")
+    _third, told = await goes_on(world, D if typed else "")
+    assert told.count(long) == 1 and told_in([told], *ALL) == ([A, C, D] if typed else [A, C]) and LEFT_OUT not in told
+
+
+@runtimes()
+async def test_a_session_begun_anew_that_was_told_nothing_yet_hears_which_rules_changed(world: World) -> None:
+    first, agents = await undone(world), world.host.task_agents
+    await forgets(world, first)
+    _starts_come_to(world, "no-quota")
+    await world.status(await hand_over(world, C), "failed")
+    await world.released()
+    _starts_come_to(world, "")
+
+    async def news(*_args: Any, **_more: Any) -> tuple[str, None]:
+        return "The rules changed since.", None
+
+    world.monkeypatch.setattr(agents, "_space_updates_notice", news)
+    _third, told = await goes_on(world, D)
+    assert "The rules changed since." in told
+
+
 @runtimes(ACP)
 async def test_what_the_ledger_does_not_have_it_say_stands_for_nothing(world: World) -> None:
     """The one that was given it has been taken up again itself, just now."""

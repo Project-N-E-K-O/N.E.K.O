@@ -77,6 +77,11 @@ class Said:
     def became(self, at: int, *, heard: bool, waits: bool) -> None:
         self.last, self.heard_with, self.waits = at, at if heard else self.heard_with, waits
 
+    @property
+    def was_given(self) -> bool:
+        """Whether it is what a commission was given, and not what was said to it since."""
+        return self.row is None or self.row.more.get("given") is True
+
     def shown(self) -> str:
         """The user's words, for a page: an answer is told the task agent as its runtime reads answers."""
         raw = (self.row.more.get("raw") or {}) if self.row is not None else {}
@@ -95,6 +100,8 @@ class Said:
         row, more = self.row, {}
         if row is not None:
             more = {name: value for name, value in row.more.items() if name in ("raw", "asked")}
+        if self.was_given:
+            more["given"] = True
         return {
             # (To leave what it was at for this: there is nothing it is at any more.)
             "kind": "answer" if self.kind == "answer" else "said", "text": self.text, "created_at": self.created_at,
@@ -262,11 +269,14 @@ def _needs(kind: str, text: str, asked: dict[str, Any]) -> int:
 
 
 def room_beside(opening: Iterable[Word]) -> tuple[int, bool]:
-    """Return how many tokens are left for what the user said earlier beside what of it is among these already; and whether none is."""
+    """Return how many tokens are left for what the user said earlier beside what of it is among these already; and whether none is.
+
+    What a commission was given and nobody began is what there is to do: it goes along whatever its length, and counts for nothing here.
+    """
     from config.nekopower_settings import TASK_AGENT_SAID_EARLIER_MAX_TOKENS
 
     along = [word for word in opening if word.earlier]
-    return TASK_AGENT_SAID_EARLIER_MAX_TOKENS - sum(_needs(word.kind, word.text, word.asked) for word in along), not along
+    return TASK_AGENT_SAID_EARLIER_MAX_TOKENS - sum(_needs(word.kind, word.text, word.asked) for word in along if not word.was_given), not along
 
 
 def within(said: Iterable[Said], room: int, *, cuts: bool = False) -> tuple[list[tuple[Said, str]], bool]:

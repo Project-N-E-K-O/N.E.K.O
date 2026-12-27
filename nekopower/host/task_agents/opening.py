@@ -456,9 +456,12 @@ class OpeningMixin:
 
     @staticmethod
     async def _now_said(earlier: Earlier, opening: Sequence[Word]) -> tuple[list[tuple[Said, str]], bool]:
-        """Return what no session had of what the user said earlier, as much as there is room for beside an opening; and whether some is left out."""
+        """Return what no session had of what the user said earlier: all that commissions were given, and of the rest as much as there is room for beside an opening; and whether some is left out."""
+        said = [each for each in earlier.now if not each.was_given]
         # (Counting tokens takes a while: off the loop.)
-        return await asyncio.to_thread(lambda: within(earlier.now, room_beside(opening)[0])) if earlier.now else ([], False)
+        kept, is_left_out = await asyncio.to_thread(lambda: within(said, room_beside(opening)[0])) if said else ([], False)
+        entries = {each.entry for each, _text in kept}
+        return [(each, each.text) for each in earlier.now if each.was_given or each.entry in entries], is_left_out
 
     async def _carry_along(self, commission: Commission, session: _Session, earlier: Earlier, opening: Sequence[Word]) -> tuple[list[Word], bool]:
         """Have a commission be told what the user said to those it goes on with and no session had; returns that, and whether some was left out.

@@ -317,6 +317,8 @@ class _Builder:
         entry = self._entry("brief", row, id_=id_, **values)
         if entry["id"] in self.unsaid or entry["id"] in self.given_up:
             entry["unsaid"] = True
+        if entry["id"] in self.given_up:
+            entry["given_up"] = True
         if self.turn is None:
             self.waiting.append(entry)
         return entry
@@ -531,8 +533,8 @@ class _Builder:
             # Nor was it heard: nobody is to be told it any more, whatever becomes of the commission.
             self.given_up |= ids
             for entry in filter(None, map(self._shown_as, ids)):
-                if "unsaid" not in entry:
-                    entry["unsaid"] = True
+                if "given_up" not in entry:
+                    entry["unsaid"] = entry["given_up"] = True
                     _bump(entry, row.rowid)
 
     def _shown_as(self, id_: str) -> dict[str, Any] | None:

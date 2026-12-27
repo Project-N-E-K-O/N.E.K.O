@@ -967,6 +967,26 @@ describe('a turn its sign-in stopped', () => {
     expect(told(stopped('account_quota'), gone).words).toContain('它的账号额度用完了')
     expect(told(stopped('account_quota'), { parent_id: 's-boss' }).ways).toEqual(['trouble-act'])
   })
+  it('hands another familiar all it was told before it began, and not only what was said last', () => {
+    const base = { turn: 't', commission: 'c', at: 1, type: 'brief', from: 'user', human: true }
+    const view = { ...stopped('account_gone'), briefs: [{ ...base, id: 'c:1', cursor: 2, text: '写页面', given: true }, { ...base, id: 'c:2', cursor: 3, text: '改成蓝色', earlier: 'then', unsaid: true }] } as unknown as ReturnType<typeof stopped>
+    const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true })
+    // (Nothing is left behind that is to be put back.)
+    expect(get(host, 'turn-unsaid')).toBeNull()
+    get(host, 'trouble-another')!.click()
+    expect(useAgencyStore().handing?.text).toBe('写页面\n\n改成蓝色')
+  })
+  it('does not say that trying again tells it what the user had it leave off for something else', () => {
+    const base = { turn: 't', commission: 'c', at: 1, type: 'brief', from: 'user', human: true }
+    const briefs = (more: object) => ({ ...stopped('account_quota'), briefs: [{ ...base, id: 'c:1', cursor: 2, text: '写页面', unsaid: true, ...more }, { ...base, id: 'c:2', cursor: 3, text: '改成蓝色' }] }) as unknown as ReturnType<typeof stopped>
+    const says = (view: ReturnType<typeof stopped>) => {
+      const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true })
+      const there = get(host, 'turn-unsaid') !== null
+      unmount?.()
+      return there
+    }
+    expect([says(briefs({})), says(briefs({ given_up: true }))]).toEqual([true, false])
+  })
   const carryOn = async (view: ReturnType<typeof stopped>, read: Partial<KindAccount> | null) => {
     if (read) vi.mocked(checkAccount).mockResolvedValue({ account: { id: 'acc_1', state: 'ok', quota: null, used_by: [], ...read } as KindAccount })
     else vi.mocked(checkAccount).mockRejectedValue(new Error('no answer'))
