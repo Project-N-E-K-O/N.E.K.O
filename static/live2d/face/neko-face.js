@@ -216,6 +216,7 @@
   const TEXT = [
     [/哈哈|嘿嘿|嘻嘻|呵呵/, { amuse: .7, joy: .4 }],
     [/哼/, { sulk: .6 }],
+    [/(才不|不想|不要|再也不)(要)?理你|不理你了|(你|人家)又迟到|讨厌你|不跟你(玩|好)了/, { sulk: .75 }],
     [/^(唉|哎)/, { weary: .6, sad: .3 }],
     [/笨蛋|傻瓜|小笨/, { tease: .5, affection: .4 }],
     [/不好意思|害羞|讨厌啦|人家/, { shy: .6 }],
@@ -786,7 +787,16 @@
         const want = alias[dom] || [dom];
         L = (this.bigExps || []).filter(X => want.includes(X.emo) && !X.gesture && X.deg <= .85);    // 余味用不夸张的那几套
       }
-      if (!L || !L.length) return;
+      if (!L || !L.length) {
+        // 没有可挂的整套表情：挂模型作者在这种情绪动作里用的符号组合（嘟嘴 + 无语、星星眼……），不挥手
+        const au = this.prof && this.prof.author;
+        const C = ((au && au.groups[g]) || []).filter(c => c.length && c.every(k => this.P['s_' + k] && !/^wave/.test(k)));
+        if (g === 'neutral' || !C.length) return;
+        const combo = C[Math.floor(Math.random() * C.length)];
+        this._popCombo(combo, null, rnd(B.linger.hold[0], B.linger.hold[1]), LABEL[g] || {});
+        this.bigLast = this.clock; this._log('linger', { label: g, combo: combo.join('+') });
+        return;
+      }
       const X = L[Math.floor(Math.random() * L.length)];
       this._startBig(X, this.getTime() + .35, B.linger.w, rnd(B.linger.hold[0], B.linger.hold[1]));
       this.bigOn.w = B.linger.w; this.bigOn.r = B.linger.r; this.bigOn.at = this.clock + .35 - B.a * .5;
@@ -936,7 +946,15 @@
         else if (kind === 'curious') this._push({ kind: 'pokeCurious', a: .25, h: 1.2, r: .8, t0off: .3, ch: { browY: .35, eyeOpen: .12, headZ: side * 5, earUp: .5 } });
         else this._push({ kind: 'pokeSoft', a: .35, h: 1.4, r: 1, t0off: .3, ch: { eyeSmile: .2, mouthForm: .15, browA: .2, headZ: side * 2 } });   // 心情低落时：只是淡淡一笑
       }
-      this._log('poke', { kind, n: P.length });
+      // 模型自带的符号 / 手势：按作者在情绪动作里的用法挑（被点一下不挥手），没有作者用法就只用单个符号
+      const au = this.prof && this.prof.author, hold = rnd(1.2, 2), S = k => this.P['s_' + k];
+      const pick = (g, keep) => { const L = ((au && au.groups[g]) || []).map(c => c.filter(k => S(k) && keep.includes(k))).filter(c => c.length); return L.length ? L[Math.floor(Math.random() * L.length)] : null; };   // 组合里不合适的那项（挥手、捂嘴）去掉，其余照用
+      let combo = null;
+      if (kind === 'smile' && Math.random() < .55) combo = pick('happy', ['squeeze', 'star', 'teeth', 'coverMouth', 'heartHands']) || (S('squeeze') && Math.random() < .5 ? ['squeeze'] : null);
+      else if (kind === 'shy' && Math.random() < .6) combo = pick('shy', ['squeeze', 'coverMouth']) || (S('coverMouth') ? ['coverMouth'] : S('squeeze') ? ['squeeze'] : null);
+      else if (kind === 'pout') { combo = pick('angry', ['pout', 'speechless', 'halfLid']); if (S('pout') && (!combo || (!combo.includes('pout') && Math.random() < .6))) combo = ['pout'].concat(combo && combo.includes('speechless') ? ['speechless'] : []); }
+      if (combo) { this._popCombo(combo, null, hold, { surprise: 0, fear: 0 }); this.lastPokeCombo = combo.join('+'); }
+      this._log('poke', { kind, n: P.length, combo: combo ? combo.join('+') : '' });
     }
     // 新的一个回合：上一回合的情绪标签不再兜底
     newTurn() { this.hostLabel = null; }

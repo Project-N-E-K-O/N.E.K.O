@@ -849,3 +849,49 @@ test('poke: a startle and a look at you, then a smile / shy / curious beat; the 
     self.clock = 40; self.pulses = []; self.poke();
     assert.ok(!self.pulses.some(p => p.kind === 'pokePout'), 'after a quiet while she is not annoyed any more');
 });
+
+test('poke uses the model\'s own symbols the way its author did, never a wave', () => {
+    const self = Object.setPrototypeOf({ getTime: () => 0, enabled: true, clock: 10, events: [], pulses: [], symPop: [], gaze: {}, blink: {}, stats: { blinks: 0 }, lastDims: null,
+        P: { s_squeeze: {}, s_pout: {}, s_waveR: {}, s_coverMouth: {} },
+        prof: { author: { groups: { happy: [['squeeze', 'waveR'], ['coverMouth', 'squeeze']], angry: [['pout']] } } } }, NekoFace.prototype);
+    const seen = new Set();
+    self._pop = k => seen.add(k);
+    for (let i = 0; i < 60; i++) { self.pokes = []; self.clock += 20; self.poke(); }
+    assert.ok(!seen.has('waveR'), 'no waving when poked');
+    assert.ok(seen.has('squeeze') || seen.has('coverMouth'));
+    self.pokes = [self.clock - 2, self.clock - 1]; self.poke();
+    assert.ok(seen.has('pout'), 'the third poke pouts with the model\'s own pout');
+});
+
+test('symbol-only expressions: content beats a guessed name; unknown ones take the emotion the author used them in', () => {
+    const prof = { sym: { squeeze: { id: 'P66' }, teeth: { id: 'P71' } }, gestures: {}, props: {}, ids: {},
+        author: { groups: { happy: [['teeth'], ['squeeze', 'teeth'], []], angry: [['pout']] } } };
+    const out = adapter.classifyExps({ expressions: [{ name: 'by', params: [['P66', 1, 'Add']] }, { name: 'z1', params: [['P71', 1, 'Add']] }] }, prof);
+    assert.equal(out[0].label.emo, 'amuse');
+    assert.equal(out[1].label.emo, 'joy');
+    assert.equal(out[1].label.src, '作者动作');
+});
+
+test('linger: with nothing bound, the author\'s own combo for that emotion stays a while after speaking (no waves)', () => {
+    const popped = [];
+    const self = Object.setPrototypeOf({ getTime: () => 0, enabled: true, clock: 50, bigLast: 0, bigOn: null, events: [], mapExps: {}, bigExps: [],
+        P: { s_pout: {}, s_speechless: {}, s_waveR: {} }, prof: { author: { groups: { angry: [['pout', 'speechless'], ['waveR']] } } } }, NekoFace.prototype);
+    self._popCombo = c => popped.push(c.join('+'));
+    self._linger('angry');
+    assert.deepEqual(popped, ['pout+speechless']);
+    assert.equal(self.events.at(-1).type, 'linger');
+    popped.length = 0; self.bigLast = 0; self._linger('neutral');
+    assert.deepEqual(popped, []);
+});
+
+test('a symbol\'s own animation parameter does not make its expression unknown', () => {
+    const prof = { sym: { ellipsis: { id: 'P70' } }, gestures: {}, props: {}, ids: {}, anims: [{ id: 'P84', for: 'ellipsis' }] };
+    const [X] = adapter.classifyExps({ expressions: [{ name: 'slh', params: [['P70', 1, 'Add'], ['P84', 9.4, 'Add']] }] }, prof);
+    assert.equal(X.covered, true);
+});
+
+test('"我才不要理你" reads as sulky', () => {
+    assert.ok(NekoFace.analyze({ text: '你又迟到了，我才不要理你呢！' }).dims.sulk >= .5);
+    assert.ok(NekoFace.analyze({ text: '我不想理你了' }).dims.sulk >= .5);
+    assert.equal(NekoFace.analyze({ text: '他不理你也没关系，我陪你。' }).dims.sulk < .5, true);
+});

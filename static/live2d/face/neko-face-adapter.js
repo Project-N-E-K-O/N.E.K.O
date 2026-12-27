@@ -203,6 +203,7 @@
     for (const [k, G] of Object.entries(prof.gestures)) role[G.id] = ['gesture', k];
     for (const [k, G] of Object.entries(prof.props)) role[G.id] = ['prop', k];
     for (const [k, v] of Object.entries(prof.ids)) role[v[0]] = ['face', k];
+    for (const a of prof.anims || []) if (!role[a.id]) role[a.id] = [prof.sym[a.for] ? 'sym' : 'gesture', a.for];   // 符号的配套动画（省略号动画、流汗动画）算这个符号的一部分
     const blockedSet = new Set(prof.blockedIds || []);
     // 参数默认值：档案里有就用；没有就按通道猜（睁眼默认 1，其余 0）
     const defs = {}; for (const q of (src.params || [])) if (q && q.def != null) defs[q.id] = q.def;
@@ -246,6 +247,17 @@
       if (pre && PREFIX[pre.toLowerCase()]) { const pe = PREFIX[pre.toLowerCase()], ok = byName && (REFINE[pe] || []).includes(byName) && byName !== 'gesture'; X.label = { emo: ok ? byName : pe, src: '主程序情绪映射' + (ok ? '+名字' : '') }; }
       else if (byName) X.label = { emo: byName, src: '名字' };
       else if (best && best[1] >= .5 && X.unknown <= X.known) X.label = { emo: best[0], src: '内容' };
+      // 全是认得的符号参数：参数自己的显示名比表情名字靠谱（by 可能是「白眼」也可能是「＞＜」）
+      const symOnly = X.unknown === 0 && P.every(([id]) => role[id] && role[id][0] === 'sym');
+      if (symOnly && best && best[1] >= .5 && X.label && X.label.src === '名字' && X.label.emo !== best[0]) X.label = { emo: best[0], src: '内容' };
+      // 还认不出来：看模型作者在哪种情绪动作里用这些符号最多
+      if (!X.label && symOnly && prof.author) {
+        const ks = P.map(([id]) => role[id][1]), vote = {};
+        for (const g in prof.author.groups) for (const c of prof.author.groups[g]) if (ks.every(k => c.includes(k))) vote[g] = (vote[g] || 0) + 1;
+        const tot = Object.values(vote).reduce((a, b) => a + b, 0), top = Object.entries(vote).sort((a, b) => b[1] - a[1])[0];
+        const G2E = { happy: 'joy', sad: 'sad', angry: 'anger', surprised: 'surprise', shy: 'shy' };
+        if (top && top[1] >= 2 && top[1] / tot >= .6 && G2E[top[0]]) X.label = { emo: G2E[top[0]], src: '作者动作', what: top[0] + ' ' + top[1] + '/' + tot };
+      }
       if (X.label && X.label.emo === 'gesture') X.kind = 'gesture';
       // 已经被符号层逐个参数驱动的（全是认识的符号 / 手势参数）→ 只当参考，不另外播放
       X.covered = X.unknown === 0 && P.every(([id]) => role[id] && role[id][0] !== 'face');
@@ -560,10 +572,10 @@
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型缓存）
   async function profile(app, model, modelUrl, opts = {}) {
     const key = 'nekoAdapter:' + modelUrl, fp = fingerprint(model);
-    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 5, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
+    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 6, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
     if (!opts.fresh) {
       let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
-      if (c && c.v === 5 && c.fp === fp) {
+      if (c && c.v === 6 && c.fp === fp) {
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
         if (c.pendingVision && app && opts.vision !== false && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
           const prof = c.prof;
