@@ -440,7 +440,7 @@
       if (!B.face || !L.length) { if (B.face && !B.speaking && !B.textOnly && B.face.state === 'thinking') B.face.setState('idle'); return; }
       if (B.speaking || B.textOnly) { if (!B.waiting.includes(id)) B.waiting.push(id); return; }   // 正在演别的回合：排队，演完接着演
       startTextOnly(id);
-    }, B.sawSpeech ? 8000 : B.silentRuns ? 1500 : 5000);   // TTS 常要 3~5 秒才出声：出过声就多等，免得先按文字演一遍再跟着声音重演；第一回合先等 5 秒，确认没声音后才缩短
+    }, B.sawSpeech ? 8000 : B.silentRuns ? 1500 : 10000);   // TTS 常要 3~5 秒才出声（刚启动时更慢）：出过声就多等，免得先按文字演一遍再跟着声音重演；第一回合先等 10 秒，确认没声音后才缩短
   }
   function startTextOnly(id) {
     B.silentRuns = (B.silentRuns || 0) + 1;
