@@ -13,7 +13,7 @@ from main_logic.voice_turn.audio_input import ProcessedVoiceFrame, VoiceInputAud
 from main_logic.voice_turn.contracts import SpeechActivityEvent
 from main_logic.voice_turn.contracts import AsrSubmitStatus
 from tests.fake_clock import patch_module_asyncio
-from tests.support.loop_waits import wait_until
+from tests.support.loop_waits import wait_finished, wait_until
 from tests.unit.asr_runtime._scenarios import _start_runtime_with_callback_candidates
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.runtime]
@@ -41,7 +41,7 @@ async def _recover(runtime, *, code="ASR_QWEN_READ_DISCONNECTED", source=Failure
     )
     operation = runtime._asr_recovery
     assert operation is not None
-    await asyncio.wait_for(asyncio.shield(operation.task), guard)
+    await wait_finished(operation.task, guard, poll=0)
     return operation
 
 
@@ -114,7 +114,7 @@ async def test_successful_handshakes_do_not_replenish_two_attempt_budget(monkeyp
         )
         operation = runtime._asr_recovery
         assert operation is not None
-        await asyncio.wait_for(asyncio.gather(operation.task, return_exceptions=True), 2)
+        await wait_until(operation.task.done, 2, poll=0)
         assert runtime._asr_session is None
         assert len(callbacks) == 3
         assert runtime._asr_recovery_budget.attempts_used == 2
@@ -177,7 +177,7 @@ async def test_accepted_final_drains_before_recovery_retires_its_identity(monkey
         await runtime._handle_independent_asr_activity(SpeechActivityEvent.SPEECH_STARTED, epoch)
         await callbacks[0]["on_turn_endpointed"]()
         await callbacks[0]["on_input_transcript"]("accepted sentence")
-        await asyncio.wait_for(entered.wait(), 1)
+        await wait_until(entered.is_set, 1, poll=0)
         await runtime._handle_independent_asr_error(
             epoch, "qwen", status_code="ASR_QWEN_READ_DISCONNECTED",
             failure_source=FailureSource.PROVIDER,
@@ -188,7 +188,7 @@ async def test_accepted_final_drains_before_recovery_retires_its_identity(monkey
         sessions[1].connect.assert_not_awaited()
         assert runtime._asr_session_epoch == epoch
         release.set()
-        await asyncio.wait_for(operation.task, 2)
+        await wait_finished(operation.task, 2, poll=0)
         observers["on_final"].assert_awaited_once()
         assert observers["on_final"].await_args.args[0].text == "accepted sentence"
         observers["on_turn_abandoned"].assert_not_awaited()
@@ -214,7 +214,7 @@ async def test_fresh_recovery_audio_waits_for_connect_then_preserves_order(monke
         )
         operation = runtime._asr_recovery
         assert operation is not None
-        await asyncio.wait_for(entered.wait(), 1)
+        await wait_until(entered.is_set, 1, poll=0)
         detector._feed_result = DetectorFeedResult((SpeechActivityEvent.SPEECH_STARTED,), True)
         first, second = b"\x01\x00" * 512, b"\x02\x00" * 512
         ingress = owner._capture_ingress_token()
@@ -224,7 +224,7 @@ async def test_fresh_recovery_audio_waits_for_connect_then_preserves_order(monke
         sessions[0].stream_audio.assert_not_awaited()
         sessions[1].stream_audio.assert_not_awaited()
         release.set()
-        await asyncio.wait_for(operation.task, 2)
+        await wait_finished(operation.task, 2, poll=0)
         await wait_until(lambda: sessions[1].stream_audio.await_count, 1, poll=0)
         assert b"".join(call.args[0] for call in sessions[1].stream_audio.await_args_list) == first + second
         observers["on_prepare_turn"].assert_awaited_once()
@@ -255,12 +255,12 @@ async def test_real_endpoint_watchdog_and_final_settle_only_one_outcome(monkeypa
             observers["on_turn_abandoned"].assert_not_awaited()
             assert runtime._asr_recovery_budget.attempts_used == 0
         else:
-            await asyncio.wait_for(watchdog, 1)
+            await wait_finished(watchdog, 1, poll=0)
             operation = runtime._asr_recovery
             assert operation is not None
             # The old provider result arrives after the timeout acquired ownership.
             await callbacks[0]["on_input_transcript"]("too late")
-            await asyncio.wait_for(operation.task, 2)
+            await wait_finished(operation.task, 2, poll=0)
             observers["on_final"].assert_not_awaited()
             observers["on_turn_abandoned"].assert_awaited_once_with(prepared)
             assert runtime._asr_session is sessions[1]
@@ -331,7 +331,7 @@ async def test_failed_replacement_connects_have_only_two_total_attempts(monkeypa
         )
         operation = runtime._asr_recovery
         assert operation is not None
-        await asyncio.wait_for(asyncio.gather(operation.task, return_exceptions=True), 2)
+        await wait_until(operation.task.done, 2, poll=0)
         assert len(callbacks) == 3
         sessions[1].connect.assert_awaited_once()
         sessions[2].connect.assert_awaited_once()
@@ -358,7 +358,7 @@ async def test_recovery_buffer_overflow_fails_visibly_without_sending_truncated_
         )
         operation = runtime._asr_recovery
         assert operation is not None
-        await asyncio.wait_for(entered.wait(), 1)
+        await wait_until(entered.is_set, 1, poll=0)
         detector._feed_result = DetectorFeedResult((SpeechActivityEvent.SPEECH_STARTED,), True)
         ingress = owner._capture_ingress_token()
         head = b"\x01\x00" * 16000
@@ -393,7 +393,7 @@ async def test_old_sentence_tail_is_suppressed_until_existing_pause_boundary(mon
         observers["on_prepare_turn"].assert_not_awaited()
         detector.recovery_boundary_ready = True
         await runtime.submit(ProcessedVoiceFrame(b"\x00\x00" * 512, 16000, 0.0, False), ingress_token=ingress)
-        await asyncio.wait_for(operation.task, 2)
+        await wait_finished(operation.task, 2, poll=0)
         detector._feed_result = DetectorFeedResult((SpeechActivityEvent.SPEECH_STARTED,), True)
         fresh = b"\x04\x00" * 512
         await runtime.submit(ProcessedVoiceFrame(fresh, 16000, 1.0, False), ingress_token=ingress)
@@ -451,11 +451,11 @@ async def test_first_fresh_frame_survives_completed_recovery_before_waiter_resum
             operation, ProcessedVoiceFrame(fresh, 16000, 1.0, False),
             owner._capture_ingress_token(),
         ))
-        await asyncio.wait_for(waiter_entered.wait(), 1)
-        await asyncio.wait_for(operation.task, 2)
+        await wait_until(waiter_entered.is_set, 1, poll=0)
+        await wait_finished(operation.task, 2, poll=0)
         assert runtime._asr_recovery is None
         resume_waiter.set()
-        result = await asyncio.wait_for(frame_task, 1)
+        result = await wait_finished(frame_task, 1, poll=0)
         assert result.status is AsrSubmitStatus.ACCEPTED
         await wait_until(lambda: sessions[1].stream_audio.await_count, 1, poll=0)
         assert b"".join(call.args[0] for call in sessions[1].stream_audio.await_args_list) == fresh
@@ -486,14 +486,14 @@ async def test_recovery_deadline_preserves_accepted_delivery_then_blocks_when_id
         await runtime._handle_independent_asr_activity(SpeechActivityEvent.SPEECH_STARTED, epoch)
         await callbacks[0]["on_turn_endpointed"]()
         await callbacks[0]["on_input_transcript"]("accepted before failure")
-        await asyncio.wait_for(entered.wait(), 1)
+        await wait_until(entered.is_set, 1, poll=0)
         await runtime._handle_independent_asr_error(
             epoch, "qwen", status_code="ASR_QWEN_READ_DISCONNECTED",
             failure_source=FailureSource.PROVIDER,
         )
         operation = runtime._asr_recovery
         assert operation is not None
-        await asyncio.wait_for(operation.task, 1)
+        await wait_finished(operation.task, 1, poll=0)
         assert operation.failed
         assert not cancelled.is_set()
         observers["on_failure"].assert_not_awaited()
@@ -578,7 +578,7 @@ async def test_recovery_waits_for_final_pinned_during_lease_release(monkeypatch)
 
         runtime._asr_smart_turn_lease = Lease()
         final_task = asyncio.create_task(callbacks[0]["on_input_transcript"]("accepted sentence"))
-        await asyncio.wait_for(releasing.wait(), 1)
+        await wait_until(releasing.is_set, 1, poll=0)
         await runtime._handle_independent_asr_error(
             epoch, "qwen", status_code="ASR_QWEN_READ_DISCONNECTED",
             failure_source=FailureSource.PROVIDER,
@@ -589,8 +589,8 @@ async def test_recovery_waits_for_final_pinned_during_lease_release(monkeypatch)
         sessions[1].connect.assert_not_awaited()
         observers["on_final"].assert_not_awaited()
         release.set()
-        await asyncio.wait_for(final_task, 1)
-        await asyncio.wait_for(operation.task, 2)
+        await wait_finished(final_task, 1, poll=0)
+        await wait_finished(operation.task, 2, poll=0)
         observers["on_final"].assert_awaited_once()
         observers["on_turn_abandoned"].assert_not_awaited()
         assert runtime._asr_session is sessions[1]
