@@ -399,8 +399,11 @@ class UntoldMixin:
                     "SELECT rowid AS at, seq, payload FROM events WHERE commission_id = ? AND type = 'created' ORDER BY seq LIMIT 1", (row["id"],)
                 ).fetchone()
                 there = conn.execute(
+                    # (A copy has what was there as it was made, and that until it is begun anew itself.)
                     "SELECT 1 FROM events JOIN commissions ON commissions.id = events.commission_id WHERE events.commission_id = ? "
-                    f"AND events.type = 'opened' AND {_OPENED_IN} IN (?, (SELECT forked_from FROM sessions WHERE id = ?)) AND {_OPENED_YET} LIMIT 1",
+                    f"AND events.type = 'opened' AND ({_OPENED_IN} = ? OR {_OPENED_IN} = (SELECT forked_from FROM sessions WHERE id = ? "
+                    "AND begun_anew = 0 AND events.rowid <= COALESCE(forked_event_rowid, events.rowid))) "
+                    f"AND {_OPENED_YET} LIMIT 1",
                     (row["id"], itself["session_id"], itself["session_id"]),
                 ).fetchone()
                 said = conn.execute(

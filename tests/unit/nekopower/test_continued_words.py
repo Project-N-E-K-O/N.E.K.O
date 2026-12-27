@@ -890,6 +890,29 @@ async def test_each_is_known_for_the_same_though_it_was_put_down_anew_in_between
     assert told_in([heard_since(world, before)], B, C) == [C]
 
 
+@runtimes(BUILTIN)
+async def test_a_copy_holds_what_was_there_as_it_was_made_until_it_is_begun_anew_itself(world: World) -> None:
+    ledger, first = world.host.ledger, await undone(world)
+    source = await session_id(world)
+
+    async def had(copy: Any) -> list[str]:
+        from nekopower.host.task_agents.earlier import said_earlier
+
+        made, _ = await ledger.create(
+            lanlan_name="Lan", title=D, dispatch_text=D, user_text=D, source="console", route="task_agent", session_id=copy.id, continues=first,
+        )
+        return [each.text for each in said_earlier(await ledger.said_along(made.id)).before]
+
+    copy = await ledger.create_session(name="Shop site/copy", lanlan_name="Lan", kind="fork", forked_from=source)
+    assert await had(copy) == []
+    await ledger.update_session(copy.id, begun_anew=1)
+    assert await had(copy) == [WORK, A]
+    # Opened there only after the copy was made, it is not in that.
+    early = await ledger.create_session(name="Shop site/early", lanlan_name="Lan", kind="fork", forked_from=source)
+    await ledger.run(lambda conn: conn.execute("UPDATE sessions SET forked_event_rowid = 1 WHERE id = ?", (early.id,)))
+    assert await had(early) == [WORK, A]
+
+
 async def _states(world: World, commission_id: str) -> dict[str, str]:
     def read(conn: Any) -> dict[str, str]:
         return {row["text"]: row["state"] for row in conn.execute("SELECT text, state FROM to_tell WHERE commission_id = ?", (commission_id,))}
