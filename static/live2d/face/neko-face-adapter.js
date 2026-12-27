@@ -194,14 +194,23 @@
 
   // ------------------------------------------------------------ 大表情（exp3）分类：名字 → 内容 → （都不行）截图问主程序的模型
   //  主程序给表情名加的前缀 happy_ / sad_ / angry_ / surprised_ 是用户自己在情绪映射里配的，可信；neutral_ 是「没配」的默认桶，不算标签
+  //  英文按整词认（Crystal 不是 cry，Danger 不是 anger，Clover 不是 love），连写的 happyface / hearteyes 去掉尾巴再认；
+  //  star / heart 只有名字里没别的词才算（Star Earring 是耳环）。中日文和拼音缩写（xxy、sbx、syhs）照旧按片段认
+  const EXP_NOISE = ['exp', 'expression', 'neutral', 'l', 'r', 'left', 'right'];
+  const expWords = t => words(t).map(w => w.replace(/(?:face|eyes?)$/, '')).filter(w => w && !EXP_NOISE.includes(w));
+  const named = (rx, any = '', only = '') => {
+    const A = any.split(' '), O = only.split(' ');
+    return { test: t => { if (rx.test(t)) return true; const W = expWords(t); return W.some(w => A.includes(w)) || (W.length > 0 && W.every(w => O.includes(w))); } };
+  };
   const EXP_NAME = [
-    [/星星眼|xxy|キラ|sparkl|star/i, 'excite'], [/心心|爱心|ハート|heart|love/i, 'affection'],
-    [/哭|泣|涙|泪|cry|tear|sad|悲|难过|かなし/i, 'sad'], [/生气|怒|angry|anger|おこ|ぷんぷん/i, 'anger'],
-    [/嘟嘴|pout|ぷく/i, 'sulk'], [/惊|驚|びっくり|surpris|shock|吃惊/i, 'surprise'], [/害怕|怖|fear|scare|こわ/i, 'fear'],
-    [/脸红|害羞|照れ|blush|shy|赤面/i, 'shy'], [/无语|wuyu|^wy$|呆れ|speechless|ジト/i, 'weary'], [/白眼|^by$|嫌|disgust/i, 'weary'],
-    [/(?<![红紅腮])[晕暈]|眩|yyy|ぐるぐる|dizzy|spiral/i, 'dizzy'], [/半睁|bzy|眠|睡|sleep|ねむ/i, 'sleepy'], [/慌|焦|panic|あせ|汗|sweat/i, 'worry'],
-    [/舌|tongue|べー|略/i, 'tease'], [/笑|开心|嬉|喜|happy|joy|smile|にこ|わら/i, 'joy'], [/＞＜|><|xx/i, 'amuse'],
-    [/比心|bx|捂嘴|swz|挥手|hs$|手势|hand|手$/i, 'gesture'],
+    [named(/星星眼|xxy|キラ/i, 'sparkle sparkles sparkling sparkly', 'star stars starry'), 'excite'], [{ test: starEye }, 'excite'],
+    [named(/心心|爱心|ハート/, 'love loving', 'heart hearts'), 'affection'],
+    [named(/哭|泣|涙|泪|悲|难过|かなし/, 'cry cries crying tear tears tearful teary sad sadness'), 'sad'], [named(/生气|怒|おこ|ぷんぷん/, 'angry anger'), 'anger'],
+    [named(/嘟嘴|ぷく/, 'pout pouting'), 'sulk'], [named(/惊|驚|びっくり|吃惊/, 'surprise surprised surprising shock shocked'), 'surprise'], [named(/害怕|怖|こわ/, 'fear fearful scare scared scary'), 'fear'],
+    [named(/脸红|害羞|照れ|赤面/, 'blush blushing shy'), 'shy'], [named(/无语|wuyu|^wy$|呆れ|ジト/i, 'speechless'), 'weary'], [named(/白眼|^by$|嫌/i, 'disgust disgusted'), 'weary'],
+    [named(/(?<![红紅腮])[晕暈]|眩|yyy|ぐるぐる/i, 'dizzy spiral'), 'dizzy'], [named(/半睁|bzy|眠|睡|ねむ/i, 'sleep sleepy sleeping asleep'), 'sleepy'], [named(/慌|焦|あせ|汗/, 'panic sweat sweating sweatdrop'), 'worry'],
+    [named(/舌|べー|略/, 'tongue'), 'tease'], [named(/笑|开心|嬉|喜|にこ|わら/, 'happy happiness joy joyful smile smiles smiling'), 'joy'], [named(/＞＜|></, 'xx'), 'amuse'],
+    [named(/比心|bx|捂嘴|swz|挥手|(?:^|_)(?:s[yz])?hs$|手势|手$/i, 'hand hands'), 'gesture'],
   ];
   const PREFIX = { happy: 'joy', sad: 'sad', angry: 'anger', surprised: 'surprise' };
   const REFINE = { joy: ['affection', 'tease', 'excite', 'shy', 'amuse', 'gesture'], surprise: ['excite', 'fear', 'tease'], sad: ['fear', 'worry', 'weary', 'gesture'], anger: ['sulk'] };   // 名字只能在前缀的范围里细化
@@ -257,7 +266,7 @@
       if (face.eyeOpen < -.3 && !(face.eyeSmile > .2)) add('doubt', .3);
       const best = Object.entries(sc).sort((a, b) => b[1] - a[1])[0];
       // 名字
-      const byName = (EXP_NAME.find(([rx]) => rx.test(raw)) || [])[1];
+      const byName = hasWord(raw, CLOTHES) ? undefined : (EXP_NAME.find(([rx]) => rx.test(raw)) || [])[1];
       if (pre && PREFIX[pre.toLowerCase()]) { const pe = PREFIX[pre.toLowerCase()], ok = byName && (REFINE[pe] || []).includes(byName) && byName !== 'gesture'; X.label = { emo: ok ? byName : pe, src: '主程序情绪映射' + (ok ? '+名字' : '') }; }
       else if (byName) X.label = { emo: byName, src: '名字' };
       else if (best && best[1] >= .5 && X.unknown <= X.known) X.label = { emo: best[0], src: '内容' };
@@ -603,7 +612,7 @@
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型缓存）
   async function profile(app, model, modelUrl, opts = {}) {
     const key = 'nekoAdapter:' + modelUrl, fp = fingerprint(model);
-    const save = (prof, pending, at = Date.now()) => { try { localStorage.setItem(key, JSON.stringify({ v: 9, fp, prof, pendingVision: !!pending, visionAt: at })); } catch (_) {} };
+    const save = (prof, pending, at = Date.now()) => { try { localStorage.setItem(key, JSON.stringify({ v: 10, fp, prof, pendingVision: !!pending, visionAt: at })); } catch (_) {} };
     // 聊天模型看不了图：每个角色只告诉用户一次，真显示出来才算（记在档案里）。答案到的时候已经切走了，就等这个角色再上场时说
     const tell = prof => { if (prof.noImages && !prof.toldNoImages && typeof opts.onNoImages === 'function') prof.toldNoImages = opts.onNoImages(prof) === true; return !!prof.toldNoImages; };
     // 看图模型一个个答，慢的时候要几分钟：调用方给了 onLabelled 就先存一份「待重试」的、马上交出去用，答完再补标签
@@ -621,7 +630,7 @@
     if (!opts.fresh) {
       const run = asking.get(key); if (run && run.fp === fp) return run.prof;
       let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
-      if (c && c.v === 9 && c.fp === fp) {
+      if (c && c.v === 10 && c.fp === fp) {
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
         if (c.pendingVision && app && opts.vision !== false && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
           const prof = c.prof;

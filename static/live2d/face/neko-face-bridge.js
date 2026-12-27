@@ -149,6 +149,7 @@
     speaking: false, speakTurn: null, envS: 0, fbuf: null, lastNow: 0, loop: null, gen: 0, wrapped: null, lockRetry: 0, textOnly: null,
     lastKey: -9, lastPointer: -9, thinkUntil: 0, yieldUntil: 0, turnGen: 0, queues: new Map(), prevBlink: null, busSub: null,
     replays: new Map(), requeued: new Map(), spokenTurns: new Set(), voicedTurns: new Set(), brStack: [], waiting: [], turnEndAt: new Map(), ttsLags: [], sawSpeech: false, silentRuns: 0, silentFor: 0, own: null, fade: null, lastMotion: null,
+    moods: new Map(), given: null,
   };
   const OWN_LOAD_MAX = 15, OWN_PLAY_MAX = 15, FADE_S = .6;      // 情绪动作：加载 / 播放各自的上限，播完淡回的时长（秒）
   const YIELD_S = 4;      // 用户在角色上按下：至少让出这么久；点击效果更长时按它的时长
@@ -167,8 +168,30 @@
     if (!text) return;
     text = balanceStage(text);
     if (spokenLen(text) > 0) { B.spokenTurns.add(id || '_'); if (B.spokenTurns.size > 8) B.spokenTurns.delete(B.spokenTurns.values().next().value); }
-    if ((B.speaking || B.textOnly) && (id || '_') === (B.speakTurn || '_')) B.tl.push(text);   // 正在演这一回合：直接接到时间轴后面
+    if (performing(id)) B.tl.push(text);   // 正在演这一回合：直接接到时间轴后面
     else queue(id).push(text);
+  }
+  const performing = id => !!(B.speaking || B.textOnly) && (id || '_') === (B.speakTurn || '_');
+
+  // ---- 情绪记在回合名下：说哪个回合就用哪个回合的。结果可能在这一段说完之后、下一段开始之后才到
+  const moodOf = id => B.moods.get(id || '_');
+  function keepMood(id, emotion) { const k = id || '_'; B.moods.delete(k); B.moods.set(k, emotion); if (B.moods.size > 8) B.moods.delete(B.moods.keys().next().value); }
+  // 主程序先调 setEmotion（不带回合号），紧接着在同一步里发这个事件：等它说清是哪个回合，再给脸用
+  function onEmotion(e) {
+    const d = (e && e.detail) || {}; if (!d.turnId || !d.emotion) return;
+    keepMood(d.turnId, d.emotion);
+    if (B.given) B.given.turn = d.turnId;
+    else if (B.face && performing(d.turnId)) B.face.turnMood(d.emotion);      // 正让开着，主程序自己挂表情：这边先记下，接回后从下一句用上
+  }
+  function giveMood(emotion) {
+    const g = B.given = { turn: null };
+    return Promise.resolve().then(() => {
+      if (B.given === g) B.given = null;
+      const cur = B.speaking || B.textOnly ? B.speakTurn : B.turnId;
+      if (g.turn == null) keepMood(cur, emotion);              // 别处直接要的情绪：算在眼下这个回合
+      else if (g.turn !== cur) return;                         // 说的是别的回合：已经记在它名下
+      if (B.face) { try { B.face.hostMood(emotion); } catch (_) {} }
+    });
   }
   function takeQueue(id) { const k = id || '_', L = B.queues.get(k) || []; B.queues.delete(k); return L; }
 
@@ -562,10 +585,10 @@
     if (typeof emo === 'function') {
       const emoFn = function (emotion, options) {
         if (B.session && B.face && B.model === this.currentModel && !(options && options.performanceSession)) {
-          try { B.face.hostMood(emotion); } catch (_) {}
+          const given = giveMood(emotion);
           try { emotionMotion(this, emotion); } catch (_) {}        // 不等它启动
           if (options && typeof options.onApplied === 'function') { try { options.onApplied(true); } catch (_) {} }
-          return Promise.resolve(true);
+          return given.then(() => true);
         }
         return emo.apply(this, arguments);
       };
@@ -678,9 +701,9 @@
   function flushText() { if (B.buf.trim()) pushSentence(B.turnId, B.buf.trim()); B.buf = ''; }
   function onTurnStart(e) {
     const d = (e && e.detail) || {};
-    if (d.turnId && d.turnId !== B.turnId) {      // 只建这一回合的队列，别的回合的句子不动；上一回合的情绪标签不再兜底
+    if (d.turnId && d.turnId !== B.turnId) {      // 只建这一回合的队列，别的回合的句子不动
       flushText(); B.turnId = d.turnId; B.brStack = []; queue(d.turnId);
-      if (B.face && typeof B.face.newTurn === 'function') B.face.newTurn();
+      if (B.face && !B.speaking && !B.textOnly && B.face.turnMood) B.face.turnMood(null);      // 上一段已经说完：它的情绪不再用。还在说的不动
     }
     B.lastKey = -9;                                // 回车之前的打字不算回合开始之后的「倾听」
     if (!B.speaking && !B.textOnly) B.thinkUntil = now() + THINK_MAX;
@@ -713,7 +736,7 @@
     const q = back ? takeQueue(id).slice(nBack) : takeQueue(id);
     B.tl.pending = (back || []).concat(q);
     B.waiting = B.waiting.filter(x => x !== id);
-    B.tl.start(now()); B.face.speak(B.tl.line);
+    B.tl.start(now()); B.face.speak(B.tl.line, moodOf(id));
   }
   function onSpeechEnd(e) {
     if (!B.speaking) return;
@@ -779,7 +802,7 @@
     const k = id || '_';
     if (!B.replays.has(k)) { B.replays.set(k, B.tl.pending.slice()); if (B.replays.size > 4) B.replays.delete(B.replays.keys().next().value); }
     B.textOnly = now() + Math.min(60, B.tl.estimate(B.tl.pending) + 1);
-    B.tl.start(now(), true); B.face.speak(B.tl.line);
+    B.tl.start(now(), true); B.face.speak(B.tl.line, moodOf(id));
   }
   function startWaiting() {
     while (B.waiting.length && B.face && !B.speaking && !B.textOnly) {
@@ -806,6 +829,7 @@
     global.addEventListener('neko-assistant-text-delta', onText);
     global.addEventListener('neko-assistant-turn-start', onTurnStart);
     global.addEventListener('neko-assistant-turn-end', onTurnEnd);
+    global.addEventListener('neko-assistant-emotion-ready', onEmotion);
     global.addEventListener('neko-assistant-speech-start', onSpeechStart);
     global.addEventListener('neko-assistant-speech-end', onSpeechEnd);
     global.addEventListener('neko-assistant-speech-cancel', onSpeechCancel);
@@ -824,7 +848,7 @@
 
   global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, yieldToUser, get face() { return B.face; }, get holding() { return !!B.session; } };
   if (typeof module !== 'undefined' && module.exports) module.exports = { _spokenLen: spokenLen, _pushSentence: pushSentence, _attach: attach, _idleState: idleState, splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd,
-    _onText: onText, _onTurnStart: onTurnStart, _onSpeechStart: onSpeechStart, _onSpeechEnd: onSpeechEnd, _acquire: acquire, _hostBusy: hostBusy, _attachNow: attachNow, _frame: frame,
+    _onText: onText, _onTurnStart: onTurnStart, _onEmotion: onEmotion, _onSpeechStart: onSpeechStart, _onSpeechEnd: onSpeechEnd, _acquire: acquire, _hostBusy: hostBusy, _attachNow: attachNow, _frame: frame,
     _mappedExpressions: mappedExpressions, _tellNoImages: tellNoImages, _ttsWait: ttsWait, _emotionMotion: emotionMotion, _activate: activate };
   else if (global.requestAnimationFrame) {
     if (global.document && global.document.readyState === 'loading') global.document.addEventListener('DOMContentLoaded', install);

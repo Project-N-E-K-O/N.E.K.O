@@ -307,3 +307,50 @@ test('a brow the user saved in the parameter editor stays where they put it whil
     await f.seconds(1);
     assert.ok(f.B.session); assert.ok(Math.abs(brow() - .5) < .2, `resting brow with .5 saved (${brow()})`);
 }));
+
+// ---- which reply an emotion belongs to (the host calls setEmotion without a turn, then says which turn it was, in one go)
+const turn = f => {
+    const ev = (name, turnId, more) => f.bridge['_on' + name]({ detail: { turnId, ...more } });
+    return {
+        start: id => ev('TurnStart', id), text: (id, text) => ev('Text', id, { text }), speak: id => ev('SpeechStart', id), end: id => ev('SpeechEnd', id),
+        mood: async (id, emotion) => { f.m.setEmotion(emotion); ev('Emotion', id, { emotion }); await f.tick(); },
+        dims: () => (f.B.face.plan ? f.B.face.plan.dims : {}),
+        say(id, text) { this.start(id); this.text(id, text); this.speak(id); },
+    };
+};
+const PLAIN = '今天的天气是晴天，气温二十度。';
+
+test('a reply does not start with the emotion of the one before', () => withFace(async f => {
+    const t = turn(f);
+    t.say('A', PLAIN + PLAIN); await f.seconds(.5); await t.mood('A', 'angry'); assert.ok(t.dims().anger > .5);
+    await f.seconds(1); t.end('A'); await f.seconds(3);
+    t.say('B', PLAIN + PLAIN); await f.seconds(.5); assert.ok(t.dims().anger === 0, 'before the result is in');
+    await t.mood('B', 'neutral'); await f.seconds(6); assert.ok(t.dims().anger === 0, 'and after it said calm');
+}));
+
+test('a new reply starting does not take the emotion from the one still being spoken; it brings its own', () => withFace(async f => {
+    const t = turn(f);
+    t.say('A', PLAIN.repeat(6)); await f.seconds(.3); await t.mood('A', 'happy');
+    t.start('B'); t.text('B', PLAIN); await t.mood('B', 'sad');
+    await f.seconds(12); assert.ok(f.B.face.sentIdx > 1 && t.dims().joy > .4 && t.dims().sad === 0, 'A keeps its own');
+    t.end('A'); t.speak('B'); await f.seconds(.5); assert.ok(t.dims().sad > .5 && t.dims().joy === 0, 'B is sad from its first sentence');
+}));
+
+test('a result that comes after the next reply has begun stays with its own reply', () => withFace(async f => {
+    const t = turn(f);
+    t.say('A', PLAIN); await f.seconds(1); t.end('A'); t.start('B'); await t.mood('A', 'angry');
+    t.text('B', PLAIN); t.speak('B'); await f.seconds(.5); assert.ok(t.dims().anger === 0);
+}));
+
+test('a result that comes while the face has stepped aside for a click is used from the next sentence on', () => withFace(async f => {
+    const t = turn(f);
+    t.say('A', PLAIN.repeat(8)); await f.seconds(.5); f.bridge._yieldToUser(); assert.ok(f.B.session === null);
+    await f.seconds(.5); await t.mood('A', 'happy');
+    await f.seconds(9); assert.ok(f.B.session && t.dims().joy > .4, JSON.stringify(t.dims().joy));
+}));
+
+test('a very long reply keeps its emotion to the end', () => withFace(async f => {
+    const t = turn(f);
+    t.say('A', PLAIN.repeat(60)); await f.seconds(.3); await t.mood('A', 'happy'); await f.seconds(110);
+    assert.ok(f.B.speaking && t.dims().joy > .4);
+}));

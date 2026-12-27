@@ -84,8 +84,13 @@ test('what she says is not searched for feelings: only sounds, closing marks and
     for (const t of ['她哼着歌。', '우유와 빵.', 'A lollipop.', 'The umbrella.', '음악을 듣자.']) assert.deepEqual(feelings(t), {}, t);
 });
 
+test('a sound word never is an everyday word of another language', () => {
+    for (const t of ['와, 진짜!', '정말? 와 대박.', '와아. 와!']) assert.equal(NekoFace.analyze({ text: t }).ev[0].kind, 'startle', t);
+    for (const t of ['Eu tenho um gato em casa.', 'Hoje é um dia bonito!', 'Um, dois, três.', '"고양이"와 "강아지"를 봤어.', '숫자 2와 3을 더해.', '(우유)와 빵을 샀어.']) assert.deepEqual(NekoFace.analyze({ text: t }).ev, [], t);
+});
+
 test('the lists hold plain words only', () => {
-    for (const S of NekoFace.SOUNDS) for (const w of [...S.words, ...S.solo]) assert.match(w, /^[\p{L}]+$/u, w);
+    for (const S of NekoFace.SOUNDS) for (const w of [...S.words, ...S.solo, ...S.free]) assert.match(w, /^[\p{L}]+$/u, w);
     for (const [words] of NekoFace.ACTIONS) for (const w of words) assert.match(w, /^[\p{L}]+$/u, w);
 });
 
@@ -93,10 +98,10 @@ test('the host emotion leads for the whole reply and eases a little after the fi
     const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, lastDims: null, audio: {}, cues: [], _cue() {}, _push() {} }, NekoFace.prototype);
     self._symCues = () => {};
     const say = () => { self._startSentence({ text: '好的。', start: 0, end: 1 }); return self.plan.dims.sad; };
-    self.hostLabel = 'sad'; self.hostAt = 5;
+    self.hostLabel = 'sad';
     const run = [say(), say(), say(), say()];
     assert.ok(run[0] > run[1] && run[1] > run[2] && run[2] === run[3] && run[3] > .45, run.join(' '));
-    self.newTurn(); self.hostLabel = 'sad'; self.lastDims = null;
+    self.setState = () => {}; self.speak(null, 'sad');
     assert.equal(say(), run[0], 'the same emotion in the next reply starts at full strength again');
     const d = NekoFace.analyze({ text: '哈哈，好的。', mood: 'angry' }).dims;
     assert.ok(d.anger > .7 && d.amuse > .5);
@@ -676,7 +681,7 @@ test('bound expressions win; the host emotion lingers as a big expression after 
 
 test('a turn whose text-only run is cut by another turn\'s speech is put back and resumed; its late audio still gets the whole text once', async () => {
     const B = bridge._B;
-    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, newTurn() {} };
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, turnMood() {} };
     B.face = face; B.queues.clear(); B.replays.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.waiting = []; B.sawSpeech = false; B.silentRuns = 1;
     bridge._onTurnStart({ detail: { turnId: 'A' } });
     bridge._onText({ detail: { turnId: 'A', text: '甲一。甲二。甲三。' } });
@@ -698,7 +703,7 @@ test('a turn whose text-only run is cut by another turn\'s speech is put back an
 
 test('a turn that ends while another turn is speaking waits and plays after it', async () => {
     const B = bridge._B;
-    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, newTurn() {} };
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, turnMood() {} };
     B.face = face; B.queues.clear(); B.replays.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.waiting = []; B.sawSpeech = false; B.silentRuns = 1;
     bridge._onTurnStart({ detail: { turnId: 'P' } });
     bridge._onText({ detail: { turnId: 'P', text: '先说的。' } });
@@ -714,8 +719,8 @@ test('a turn that ends while another turn is speaking waits and plays after it',
     bridge._onSpeechCancel(); B.face = null;
 });
 
-test('the host emotion joins the sentence being spoken as soon as it is known; a new turn drops it', () => {
-    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, lastDims: null, hostLabel: null, hostAt: 0,
+test('the host emotion joins the sentence being spoken as soon as it is known; the next reply starts without it', () => {
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, lastDims: null, hostLabel: null,
         audio: {}, cues: [], _cue() {}, _push() {} }, NekoFace.prototype);
     self._symCues = () => {};
     self._startSentence({ text: '哈哈，好的。', start: 0, end: 1 });
@@ -724,8 +729,8 @@ test('the host emotion joins the sentence being spoken as soon as it is known; a
     assert.ok(self.plan.dims.anger > .5 && self.plan.dims.amuse > .5, 'half way through the sentence');
     self._startSentence({ text: '我查一下。', start: 1, end: 2 });
     assert.ok(self.plan.dims.anger > .5);
-    self.newTurn();
-    assert.equal(self.hostLabel, null);
+    self.setState = () => {}; self.speak(null);
+    assert.ok(self.hostLabel === null && self.lastDims === null);
 });
 
 test('names: nekomimi / catear / LEar / foxtail / LTail are ears and tails; 头晕 / 眼晕 / 目眩 are dizzy, 红晕 is not', () => {
@@ -775,7 +780,7 @@ test('TTS wait: long before any audio, learned from measured delays after, short
 
 test('a turn with no audio only counts as "TTS is off" after 25 s of silence; any audio clears it', async () => {
     const B = bridge._B;
-    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, newTurn() {} };
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, turnMood() {} };
     B.face = face; B.queues.clear(); B.replays.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.waiting = []; B.sawSpeech = false; B.silentRuns = 0;
     const realST = globalThis.setTimeout, timers = [];
     globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return 0; };
@@ -932,6 +937,16 @@ test('English names count as whole words: a sweater is not sweat, crystal is not
     for (const [name, role] of Object.entries(want)) assert.deepEqual(Object.keys(adapter.analyzeStatic({ params: [{ id: 'X', name }], physics: [], expressions: [] }).sym), [role], name);
 });
 
+test('expression names: English counts as whole words, the usual ways of writing them and the pinyin short forms still work', () => {
+    const emo = name => { const [X] = adapter.classifyExps({ params: [], expressions: [{ name, params: [['Px', 1, 'Add']] }] }, { sym: {}, gestures: {}, props: {}, ids: {} }); return X.label && X.label.emo; };
+    for (const n of ['Crystal', 'Teardrop Earring', 'Danger', 'Danger Sign', 'Clover', 'Star Eyeliner', 'Star Eyelash', 'STAREYELASH', 'Star Earring', 'Heart Necklace', 'Sweater', 'Flower Crown', 'Sparkling Dress', 'Moths', 'Handbag', 'XXL', 'Gloves', 'Started', 'Mistletoe', 'Huge Bow'])
+        assert.equal(emo(n), null, n);
+    const want = { sad: ['cry', 'Crying', 'sad_face', 'SadFace', 'sadface', 'tears', 'sad2', '难过', '哭哭'], anger: ['Angry', 'ANGRY', 'angry_01', 'angryface', '生气'], affection: ['heart', 'HeartEyes', 'hearteyes', 'heart_eye', 'exp_love', 'Love2', '爱心'],
+        excite: ['star', 'Star1', 'StarEyes', 'star_eyes', 'STAREYEL', 'exp_star', 'Sparkle', 'xxy', '星星眼'], joy: ['smile', 'Smile_01', 'smiling', 'happyface', 'eyeSmile', '笑'], shy: ['blush', 'Shy'], surprise: ['surprised', 'Shock'],
+        fear: ['scared'], sleepy: ['sleepy', 'bzy'], worry: ['sweat', 'panic'], tease: ['tongue', '舌头'], weary: ['speechless', 'wy', 'by'], dizzy: ['dizzy', 'yyy'], amuse: ['xx', '><'], gesture: ['sbx', 'swz', 'syhs', 'szhs', 'neutral_syhs', 'hand', 'bx'] };
+    for (const [e, names] of Object.entries(want)) for (const n of names) assert.equal(emo(n), e, n);
+});
+
 test('swapping one motion file for another in the same group rebuilds the profile', () => {
     const model = File => ({ internalModel: { settings: { json: { FileReferences: { Motions: { happy: [{ File }] } } } } } });
     assert.notEqual(adapter.fingerprint(model('a.motion3.json')), adapter.fingerprint(model('b.motion3.json')));
@@ -1005,7 +1020,7 @@ test('the profile is handed over before the vision model answers; its labels are
     const core = { getParameterCount: () => 1, getParameterValueByIndex: () => 0, setParameterValueByIndex() {}, getParameterDefaultValue: () => 0, update() {}, _model: { parameters: { count: 1, ids: ['A'] } } };
     const P2 = () => ({ x: 1, y: 1, set() {} }), json = { FileReferences: {} };
     const model = { x: 0, y: 0, scale: P2(), anchor: P2(), mask: null, internalModel: { width: 10, height: 10, coreModel: core, settings: { json } } };
-    store['nekoAdapter:m'] = JSON.stringify({ v: 9, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
+    store['nekoAdapter:m'] = JSON.stringify({ v: 10, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
     const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,AA' });
     globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
     const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };
@@ -1050,7 +1065,7 @@ test('a chat model that cannot read images is mentioned once per character; a ti
     const P2 = () => ({ x: 1, y: 1, set() {} });
     const model = { x: 0, y: 0, scale: P2(), anchor: P2(), mask: null, internalModel: { width: 10, height: 10, coreModel: core, settings: { json: { FileReferences: {} } } } };
     const prof = { exps: [{ name: 'e1', kind: 'face', label: null, params: [['A', 1, 'Add']] }], report: [], ids: {} };
-    store['nekoAdapter:m'] = JSON.stringify({ v: 9, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
+    store['nekoAdapter:m'] = JSON.stringify({ v: 10, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
     const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,AA' });
     globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
     const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };
@@ -1169,7 +1184,7 @@ test('a measuring step that throws half way still puts the model back and resume
 
 test('typing then Enter: the face thinks until the reply comes (typing before the turn does not count), and gives up thinking after 30 s', () => {
     const B = bridge._B;
-    const face = { state: 'idle', setState(s) { this.state = s; }, newTurn() {}, onAudio() {}, userKey() {} };
+    const face = { state: 'idle', setState(s) { this.state = s; }, turnMood() {}, onAudio() {}, userKey() {} };
     const realNow = performance.now; let t = 5000000; performance.now = () => t;
     try {
         B.face = face; B.speaking = false; B.textOnly = null; B.turnId = null;
@@ -1233,7 +1248,7 @@ test('a host emotion after an earlier speech fades from now, and speech without 
 
 test('review round: bound aliases, host label vs. carried mood, no pout while speaking', () => {
     // a new host label wins over the previous sentence's carried mood
-    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 10, hostLabel: 'anger', hostAt: 9, lastDims: Object.assign(Object.fromEntries(NekoFace.DIMS.map(k => [k, 0])), { shy: .8 }) }, NekoFace.prototype);
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 10, hostLabel: 'anger', lastDims: Object.assign(Object.fromEntries(NekoFace.DIMS.map(k => [k, 0])), { shy: .8 }) }, NekoFace.prototype);
     self._startSentenceDims = null;
     const P0 = NekoFace.analyze({ text: '好的，我查一下。' }, null);
     assert.ok(!NekoFace.DIMS.some(k => P0.dims[k] > .05), 'the sentence has no emotion of its own');
@@ -1272,7 +1287,7 @@ test('bridge review round: binding by full path, own motion vs host motion, touc
     // the same sentence said again later is a new sentence, not a duplicate of the replayed one
     B.replays.clear(); B.requeued.clear(); B.queues.clear();
     B.replays.set('R', ['好。']); B.queues.set('R', ['好。']);
-    B.face = { state: 'idle', setState() {}, speak() {}, endSpeech() {}, newTurn() {} }; B.speaking = false; B.textOnly = null; B.turnId = 'R';
+    B.face = { state: 'idle', setState() {}, speak() {}, endSpeech() {}, turnMood() {} }; B.speaking = false; B.textOnly = null; B.turnId = 'R';
     bridge._onSpeechStart({ detail: { turnId: 'R' } });
     assert.deepEqual(B.tl.taken().concat(B.tl.pending), ['好。', '好。']);
     bridge._onSpeechCancel(); B.face = null;
@@ -1284,7 +1299,7 @@ test('with TTS off, replying before the 25 s are up still adds up: the wait drop
     const turn = (id, text) => { bridge._onTurnStart({ detail: { turnId: id } }); bridge._onText({ detail: { turnId: id, text } }); bridge._onTurnEnd({ detail: { turnId: id } }); };
     const fresh = () => { bridge._onSpeechCancel(); B.sawSpeech = false; B.silentRuns = 0; B.silentFor = 0; B.voicedTurns.clear(); B.spokenTurns.clear(); };
     try {
-        B.face = { state: 'idle', setState(s) { this.state = s; }, speak() {}, endSpeech() {}, newTurn() {} }; B.turnId = null; B.buf = ''; fresh();
+        B.face = { state: 'idle', setState(s) { this.state = s; }, speak() {}, endSpeech() {}, turnMood() {} }; B.turnId = null; B.buf = ''; fresh();
         for (const id of ['Q1', 'Q2']) { turn(id, '今天天气很好。'); ms += 12000; bridge._onSpeechCancel(); }
         assert.equal(bridge._ttsWait(), 20, '24 s so far');
         turn('Q3', '出去走走吧。'); ms += 12000; bridge._onSpeechCancel();
@@ -1306,7 +1321,7 @@ test('with TTS off, replying before the 25 s are up still adds up: the wait drop
 
 test('review round 6: cancel ends thinking, voiced turns are not silence, brackets across sentences', () => {
     const B = bridge._B;
-    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, newTurn() {}, onAudio() {} };
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, turnMood() {}, onAudio() {} };
     const realST = globalThis.setTimeout, timers = [];
     globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return 0; };
     try {
@@ -1343,7 +1358,7 @@ test('a configured touch reaction that takes longer than 15 s to load still keep
 });
 
 test('a sentence without its own emotion carries the previous sentence\'s mood when there is no host label', () => {
-    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, hostLabel: null, hostAt: 0,
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, hostLabel: null,
         lastDims: Object.assign(Object.fromEntries(NekoFace.DIMS.map(k => [k, 0])), { shy: .8 }), audio: {}, cues: [], _cue() {}, _push() {} }, NekoFace.prototype);
     self._symCues = () => {};
     self._startSentence({ text: '好的，我查一下。', start: 0, end: 1 });
@@ -1354,7 +1369,7 @@ test('review round 7: brackets follow the backend stripper (top-of-stack pairing
     const B = bridge._B;
     assert.equal(bridge._spokenLen('（a［b）c］。'), 0, 'a mismatched closer does not end the stage direction');
     assert.ok(bridge._spokenLen('50) 个') > 0, 'an unmatched closer outside brackets is read');
-    const face = { state: 'idle', setState(s) { this.state = s; }, newTurn() {}, endSpeech() {} };
+    const face = { state: 'idle', setState(s) { this.state = s; }, turnMood() {}, endSpeech() {} };
     try {
         B.face = face; B.queues.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.brStack = [];
         bridge._onTurnStart({ detail: { turnId: 'K1' } });
@@ -1376,7 +1391,7 @@ test('review round 7: brackets follow the backend stripper (top-of-stack pairing
 });
 
 test('a new host label beats the previous sentence\'s mood on a sentence with no emotion of its own', () => {
-    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, hostLabel: 'angry', hostAt: 4,
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, hostLabel: 'angry',
         lastDims: Object.assign(Object.fromEntries(NekoFace.DIMS.map(k => [k, 0])), { shy: .8 }), audio: {}, cues: [], _cue() {}, _push() {} }, NekoFace.prototype);
     self._symCues = () => {};
     self._startSentence({ text: '好的，我查一下。', start: 0, end: 1 });

@@ -128,16 +128,17 @@
 
   // 文字只当补充，而且只收「不会被否定」的：笑声、哭声、叹气这类声音词，和句末标点。
   //  「开心」「喜欢你」这类能在前面加「不」的词一律不收 —— 不需要、也不许在这里写否定 / 反问的规则。要加词先想能不能被否定。
-  //  solo：语气词要自己站着才算（「哼」算，「哼着歌」不算；「와」算，「우유와」不算）
+  //  solo：语气词要自己站着才算（「哼」算，「哼着歌」不算）。
+  //  free：只在句首、空格或标点后面才算（「와, 진짜」算；「"고양이"와」「2와」里是「和」）。别的语言里是常用词的不收：um 是葡萄牙语的「一个」
   const SOUNDS = [
     { kind: 'laugh', dims: { amuse: .7, joy: .4 }, words: '哈哈 嘿嘿 嘻嘻 呵呵 ふふ えへへ あはは くすくす ㅋㅋ ㅎㅎ 하하 헤헤', solo: 'haha hehe lol хаха хехе jaja jeje kkk rsrs' },
     { kind: 'cry', dims: { sad: .6 }, words: '呜呜 嗚嗚 ぐすん しくしく ㅠㅠ ㅜㅜ 흑흑' },
     { kind: 'sigh', dims: { weary: .5, sad: .2 }, solo: '唉 哎 はぁ はあ 하아 에휴 sigh ugh эх' },
     { kind: 'huff', dims: { sulk: .6 }, solo: '哼 ふん 흥 hmph' },
-    { kind: 'startle', dims: { surprise: .5 }, solo: '哇 诶 欸 咦 わあ えっ 와 헐 wow whoa ого uau guau' },
+    { kind: 'startle', dims: { surprise: .5 }, solo: '哇 诶 欸 咦 わあ えっ 헐 wow whoa ого uau guau', free: '와' },
     { kind: 'cheer', dims: { joy: .5, excite: .5 }, solo: '耶 好耶 わーい 야호 yay ура' },
-    { kind: 'hesitate', dims: { hesitant: .35 }, solo: '嗯 唔 呃 えっと うーん 음 hmm um эм' },
-  ].map(x => ({ kind: x.kind, dims: x.dims, words: (x.words || '').split(' ').filter(Boolean), solo: (x.solo || '').split(' ').filter(Boolean) }));
+    { kind: 'hesitate', dims: { hesitant: .35 }, solo: '嗯 唔 呃 えっと うーん 음 hmm эм' },
+  ].map(x => ({ kind: x.kind, dims: x.dims, words: (x.words || '').split(' ').filter(Boolean), solo: (x.solo || '').split(' ').filter(Boolean), free: (x.free || '').split(' ').filter(Boolean) }));
   // 括号里的动作描写（模型自己写的「（低头）」「（叹气）」）：只在括号里找
   const ACTIONS = [
     ['低头 低下头 耷拉 垂下 哽咽 抽泣', { sad: .7 }], ['叹气 叹了口气 打哈欠 揉眼睛', { weary: .5 }], ['脸红 红着脸 捂脸', { shy: .75 }],
@@ -269,8 +270,8 @@
   // ================================================================== 读一句话 → 计划
   // 声音词在一串连着的字母 / 汉字里的位置。整串只由这个词的字组成才算站着（哈哈哈、hahaha、嗯嗯）
   const madeOf = (run, w) => run.startsWith(w) && [...run].every(c => w.includes(c));
-  function findSound(S, run) {
-    if (S.solo.some(w => madeOf(run, w))) return [0, run.length];
+  function findSound(S, run, free) {
+    if (S.solo.some(w => madeOf(run, w)) || (free && S.free.some(w => madeOf(run, w)))) return [0, run.length];
     for (const w of S.words) {
       const i = run.indexOf(w); if (i < 0) continue;
       let j = i + w.length; while (j < run.length && w.includes(run[j])) j++;
@@ -282,7 +283,7 @@
   function analyze(s, prevDims, nth = 0) {
     const raw = String(s.text || ''), text = clean(raw), ev = [], own = zeroDims();
     for (const m of text.toLowerCase().matchAll(/\p{L}+/gu)) for (const S of SOUNDS) {
-      const hit = findSound(S, m[0]); if (!hit) continue;
+      const hit = findSound(S, m[0], !m.index || /[\s.!?~,…]/.test(text[m.index - 1])); if (!hit) continue;
       addDims(own, S.dims);
       if (!ev.some(e => e.kind === S.kind)) ev.push({ kind: S.kind, i: m.index + hit[0], n: Math.min(6, hit[1]) });
     }
@@ -679,12 +680,16 @@
       for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
       this.dimTarget = d; this.lastDims = d; this.plan = null; this._log('mood', { label });
     }
+    // 认得的情绪，或者用户给它绑了表情
+    _usable(label) { return !!(LABEL[label] || (this.mapExps || {})[label]); }
+    // 只记下正在说的这一回合是什么情绪，不动脸上：下一句开始用
+    turnMood(label) { label = String(label || '').toLowerCase(); this.hostLabel = this._usable(label) ? label : null; }
     // 主程序自己算出的情绪（任何语言都有）：没读出情绪的句子用它兜底；没在说话时直接作为余味
     hostMood(label) {
       label = String(label || '').toLowerCase();
-      if (/^(neutral|calm|normal)$/.test(label) && !(this.mapExps || {})[label]) { this.hostLabel = null; this._log('hostMood', { label }); return; }   // 平静：清掉之前的兜底情绪；用户给平静绑了表情的照挂
-      if (!LABEL[label] && !(this.mapExps || {})[label]) return;
-      this.hostLabel = label; this.hostAt = this.clock; this._log('hostMood', { label });
+      if (/^(neutral|calm|normal)$/.test(label) && !this._usable(label)) { this.hostLabel = null; this._log('hostMood', { label }); return; }   // 平静：清掉之前的兜底情绪；用户给平静绑了表情的照挂
+      if (!this._usable(label)) return;
+      this.hostLabel = label; this._log('hostMood', { label });
       if (!LABEL[label]) { if (this.state === 'idle') this._linger(label); return; }   // 只有用户绑定的表情，没有对应成分：直接挂表情
       if (this.state === 'speaking' && this.plan) {      // 说到一半才算出来：从这一句起就用上
         const d = Object.assign(zeroDims(), this.plan.dims); addDims(d, LABEL[label], .85);
@@ -731,16 +736,16 @@
       if (combo) { this._popCombo(combo, null, hold, { surprise: 0, fear: 0 }); this.lastPokeCombo = combo.join('+'); }
       this._log('poke', { kind, n: P.length, combo: combo ? combo.join('+') : '' });
     }
-    // 新的一个回合：上一回合的情绪标签不再兜底
-    newTurn() { this.hostLabel = null; this.moodRun = null; }
-    speak(line) {
+    // label：要说的这个回合的情绪（还没算出来就没有）。上一段话的情绪和余味都到此为止，不带进来
+    speak(line, label) {
       this.line = line; this.sentIdx = -1; this.speechEnd = null; this.cues = []; this.plan = null;   // 没有文字的语音不重演上一条回复
+      this.lastDims = null; this.moodRun = null; this.turnMood(label);
       Object.assign(this.audio, { meanEnv: 0, nEnv: 0, f0s: [] });
       this.setState('speaking');
     }
     endSpeech() {
       this.speechEnd = this.clock; this.setState('idle'); this._log('end');
-      if (this.hostLabel && this.clock - (this.hostAt || -99) < 90) this._linger(this.hostLabel);
+      if (this.hostLabel) this._linger(this.hostLabel);
       // 说完之后的那一下：问句 → 看着你等回答；闹别扭 → 扭开头再偷瞄回来；难过 → 眼神落下、呼一口气
       const P = this.plan, d = (P && P.dims) || zeroDims(), txt = P ? clean(P.s.text) : '';
       if (/[？?]\s*$/.test(txt)) {
@@ -824,7 +829,7 @@
     // ---------------------------------------------------------------- 句子 → 计划（含义 + 时间）
     _startSentence(s) {
       // 主程序给这一轮的情绪为主，文字里的声音词和标点补在上面；还没算出来（回复刚开始）时只有后者
-      const mood = s.mood || (this.hostLabel && this.clock - this.hostAt < 90 ? this.hostLabel : null);
+      const mood = s.mood || this.hostLabel || null;
       const R = this.moodRun && this.moodRun.mood === mood ? this.moodRun : (this.moodRun = { mood, n: 0 });
       const P = analyze(Object.assign({}, s, { mood }), this.lastDims, R.n++);
       this.plan = Object.assign(P, { s, apexAt: timeAt(s, P.apexIdx) });
