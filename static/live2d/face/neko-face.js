@@ -311,7 +311,7 @@
     [/(?<![开高有是能会谁]|怎么|哪有|不得|没人|没有人|要(?=不是))[不没](?:太|很|是|有|怎么|那么)*(?:开心|高兴)|不太棒|(?<!厉害)不厉害|(?<!有)[不没]有?成功|(?<!可)不可以的/, ['joy', 'excite']],
     [/(?<![喜爱有是能会谁]|怎么|哪有|谁说我|不得|没人|没有人|要(?=不是))[不没](?:太|很|是|有|怎么|那么|再|会|想|能|敢)*(?:喜欢|爱)你/, ['affection', 'shy']],
     [/(?<!要|想)不(?:要|想)(?:你)?(?:抱抱|亲亲|贴贴)/, ['affection']],
-    [/(?:(?<!\b(?:ca|could|would))n['’]t|(?<!n['’]t\s+|\b(?:how|why)\s+(?:can|could|would|should)\s+\w+\s+)\bnot|\bnever)\s+(?:really\s+|even\s+|actually\s+)?(?:love|adore)\b/i, ['affection', 'shy']], [/n['’]t\s+(?:so\s+|very\s+|really\s+)?(?:happy|glad|great)\b/i, ['joy']],
+    [/(?:(?<!\bcould)n['’]t|n['’]t(?!\s+(?:love|adore)\s+you\s+(?:any\s+)?more\b)|(?<!n['’]t\s+|\b(?:how|why)\s+(?:can|could|would|should)\s+\w+\s+)\bnot|\bnever)\s+(?:really\s+|even\s+|actually\s+)?(?:love|adore)\b/i, ['affection', 'shy']], [/n['’]t\s+(?:so\s+|very\s+|really\s+)?(?:happy|glad|great)\b/i, ['joy']],
     [/好き(?:じゃ|では)(?:ない|なく|なかった|あり)|愛して(?:い)?(?:ない|ません)/, ['affection', 'shy']],
     [/(?:사랑|좋아)하지\s?않|(?<![가-힣])안\s?(?:사랑|좋아)해/, ['joy', 'affection', 'shy']]];
   // 括号里的动作描写（模型回复里常有：（猫耳耷拉下来，声音发颤））→ 当作描述，和语音标签同等可信
