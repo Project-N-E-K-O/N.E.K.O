@@ -30,7 +30,7 @@ import { getWhole, openStream } from './journal/client'
 import { openJournal } from './journal/journal'
 import { measured } from './lengths'
 import { turnView } from './journal/turns'
-import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry, TurnOutline } from './journal/types'
+import type { AskEntry, BriefEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry, TurnOutline } from './journal/types'
 import { useRefusals } from './refusals'
 import { useAgencyStore } from './store'
 import type { KindAccount } from './summon/accounts'
@@ -972,21 +972,44 @@ describe('a turn its sign-in stopped', () => {
     // (And nothing that the user took back.)
     const view = { ...stopped('account_gone'), briefs: [{ ...base, id: 'c:1', cursor: 2, text: '写页面', given: true }, { ...base, id: 'c:2', cursor: 3, text: '改成蓝色', earlier: true, unsaid: true }, { ...base, id: 'c:3', cursor: 4, text: '再加个边框', earlier: true, unsaid: true, given_up: true }] } as unknown as ReturnType<typeof stopped>
     const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true })
-    // (Nothing is left behind that is to be put back.)
-    expect(get(host, 'turn-unsaid')).toBeNull()
+    // (That alone is left behind, to be put back.)
+    expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 1 句它没听到放回输入框')
     get(host, 'trouble-another')!.click()
     expect(useAgencyStore().handing?.text).toBe('写页面\n\n改成蓝色')
   })
-  it('does not say that trying again tells it what the user had it leave off for something else', () => {
+  it('says an answer that was carried along with what was asked, there and as it is tried again, and shows it as it was', async () => {
+    const base = { turn: 't', commission: 'c', at: 1, type: 'brief', from: 'user', human: true }
+    const briefs = [{ ...base, id: 'c:1', cursor: 2, text: '写页面', given: true }, { ...base, id: 'c:2', cursor: 3, text: '要绿的', earlier: true, asked: '用什么颜色？' }] as unknown as BriefEntry[]
+    const codex = { ...row, runtime: 'codex' }
+    const { host } = show(TurnTail, { view: { ...stopped('account_gone'), briefs }, row: codex, latest: true })
+    get(host, 'trouble-another')!.click()
+    expect(useAgencyStore().handing?.text).toBe('写页面\n\n用什么颜色？\n要绿的')
+    unmount?.()
+    const failed = show(TurnTail, { view: { ...stopped(''), end: 'failed', briefs }, row: codex, latest: true })
+    const say = vi.spyOn(useAgencyStore(), 'say').mockResolvedValue()
+    get(failed.host, 'trouble-act')!.click()
+    expect(say).toHaveBeenCalledWith(row.id, '用什么颜色？\n要绿的', 'start', 'c:2')
+    unmount?.()
+    const journal = openJournal('s')
+    for (const entry of [{ ...base, type: 'turn', id: 't', cursor: 1, rev: 1, ended_at: 9, end: 'done' }, ...briefs]) journal.put({ ...entry, rev: 1 } as unknown as JournalEntry)
+    const { host: shown } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: true, fresh: false })
+    expect(shown.querySelector('[data-step="ask"]')!.textContent).toBe('问了你用什么颜色？要绿的')
+    expect(shown.querySelectorAll('[data-testid="brief"]')).toHaveLength(1)
+    journal.close()
+  })
+  it('does not say that trying again tells it what the user had it leave off for something else, and has the way back for that', () => {
     const base = { turn: 't', commission: 'c', at: 1, type: 'brief', from: 'user', human: true }
     const briefs = (more: object) => ({ ...stopped('account_quota'), briefs: [{ ...base, id: 'c:1', cursor: 2, text: '写页面', unsaid: true, ...more }, { ...base, id: 'c:2', cursor: 3, text: '改成蓝色' }] }) as unknown as ReturnType<typeof stopped>
     const says = (view: ReturnType<typeof stopped>) => {
-      const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true })
-      const there = get(host, 'turn-unsaid') !== null
+      const back = vi.fn()
+      const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true, onAgainSaid: back })
+      const lines = ['turn-unsaid', 'turn-lost'].map((id) => get(host, id)?.textContent ?? null)
+      get(host, 'turn-lost-back')?.click()
       unmount?.()
-      return there
+      return [...lines, back.mock.calls]
     }
-    expect([says(briefs({})), says(briefs({ given_up: true }))]).toEqual([true, false])
+    expect(says(briefs({}))).toEqual([expect.stringContaining('还有 1 句它没听到，接着办会一起说'), null, []])
+    expect(says(briefs({ given_up: true }))).toEqual([null, '还有 1 句它没听到放回输入框', [[['写页面']]]])
   })
   const carryOn = async (view: ReturnType<typeof stopped>, read: Partial<KindAccount> | null) => {
     if (read) vi.mocked(checkAccount).mockResolvedValue({ account: { id: 'acc_1', state: 'ok', quota: null, used_by: [], ...read } as KindAccount })

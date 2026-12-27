@@ -519,6 +519,9 @@ class _Builder:
             entry["earlier"] = True
             entry["at"] = float(payload.get("_said_at") or row.ts)
             self.carried[entry["id"]] = 0 if payload["_earlier"] == "first" else 2
+            if payload.get("_asked"):
+                # An answer: what was asked stands with that commission alone.
+                entry["asked"] = str(payload["_asked"])
         if payload.get("_waits") is True:
             self.waits.add(entry["id"])
             entry["unheard"] = True

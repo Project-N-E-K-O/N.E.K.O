@@ -338,6 +338,9 @@ async def test_an_answer_nobody_heard_comes_with_what_was_asked(world: World) ->
     assert told_in([before], *ALL) == [WORK] and told_in([now], *ALL) == [A, D]
     # That it is of outside is seen by what decides which answers of others may go along, though it is told with the work itself.
     assert [part.tainted for part in said[0] if isinstance(part, Word) and D in part.text] == [True]
+    # Nor does a page have to look for it: it stands with the answer there, and with nothing else.
+    entries = (await world.host.journal.page(await session_id(world), before=None, limit=200))["entries"]
+    assert [(entry["text"], entry.get("asked")) for entry in entries if entry["type"] == "brief"] == [(WORK, None), (A, "Which colour?"), (D, None)]
 
 
 @runtimes(ACP)
@@ -442,6 +445,16 @@ def test_what_is_carried_along_stands_before_what_was_said_meanwhile(earlier: st
         briefs = [entry for entry in made.entries if entry["type"] == "brief"]
         assert len({entry["cursor"] for entry in briefs}) == 3
         assert all(entry["rev"] >= 12 for entry in briefs)
+
+
+def test_a_page_has_all_that_was_asked_within_a_limit() -> None:
+    from config.nekopower_settings import TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
+    from nekopower.host.journal.kinds import asked_of
+    from utils.tokenize import count_tokens
+
+    assert asked_of({"questions": [{"id": "a", "question": "Which colour?", "options": [{"label": "Red"}]}, {"question": "Which size?"}]}) == "Which colour?\nWhich size?"
+    assert asked_of({"question": "Which?", "details": "the first, or the last"}) == "Which?\nthe first, or the last" and asked_of(None) == ""
+    assert 0 < count_tokens(asked_of({"question": "which one " * 2000})) <= TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
 
 
 def test_a_question_takes_its_room_with_the_answer() -> None:
