@@ -35,8 +35,8 @@
   // 正则认中文 / 日文和固定写法，英文单词按整词认：Sweater 不是汗，Crystal 不是哭，Mistletoe 不是雾
   const either = (rx, W) => ({ test: t => rx.test(t) || hasWord(t, W) });
   // Star Eye 后面不能再连着别的字母（Star Eyeliner 是化妆），Flower 后面只许跟左右 / 编号（Flower Crown、Flower耳饰 是头饰）；大小写、连写不论。
-  //  名字来自模型文件，长度没有上限：先截短再匹配
-  const short = t => String(t || '').slice(0, 80);
+  //  名字来自模型文件，长度没有上限：长得离谱的直接不认
+  const short = t => { t = String(t || ''); return t.length > 80 ? '' : t; };
   const starEye = t => /star[\s_-]*eyes?(?=(?:l|r|left|right)?(?![a-z]))/i.test(short(t));
   const flowerOnly = t => /^flowers?[\s_\d-]*(?:l|r|left|right)?[\s_\d-]*$/i.test(short(t));
 

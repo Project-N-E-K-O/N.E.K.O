@@ -948,6 +948,14 @@ test('a display name that is not text does not switch the layer off', async () =
     } finally { globalThis.fetch = realFetch; }
 });
 
+test('a nameless parameter takes its role from the one expression that switches only it on', () => {
+    for (const [name, role] of [['neutral_STAREYEL', 'star'], ['neutral_FLOWERL', 'flower']]) {
+        const prof = adapter.analyzeStatic({ params: [{ id: 'P1', name: '' }], physics: [], expressions: [{ name, params: [['P1', 1, 'Add']] }] });
+        assert.deepEqual(Object.keys(prof.sym), [role], name);
+    }
+    assert.deepEqual(Object.keys(adapter.analyzeStatic({ params: [{ id: 'P1', name: 'Flower' + '1'.repeat(74) + '耳饰' }], physics: [], expressions: [] }).sym), []);
+});
+
 test('a hostile parameter name does not stall the page', () => {
     const t = process.hrtime.bigint();
     adapter.analyzeStatic({ params: [{ id: 'X', name: 'Flower' + '1'.repeat(5000) + 'X' }, { id: 'Y', name: 'Star' + '_'.repeat(5000) }, { id: 'Z', name: 'Flower' + '_'.repeat(5000) + 'X' }], physics: [], expressions: [] });
