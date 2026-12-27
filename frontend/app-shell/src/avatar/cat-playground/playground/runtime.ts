@@ -985,8 +985,15 @@ export function _stepNekoIdleCat1PlaygroundPhysics(button?: any, now?: any) {
             const cat = state.bodies.get('cat');
             const head = cat?.grounded && !cat.dragging && _getNekoIdleCat1PlaygroundBodyCollisionRect(cat);
             const ball = _getNekoIdleCat1PlaygroundBodyCollisionRect(body);
-            body.grounded = !!head && !!ball && ball.right > head.left && ball.left < head.right &&
-                Math.abs(ball.bottom - head.top) <= 0.5;
+            const overHead = !!head && !!ball && ball.right > head.left && ball.left < head.right;
+            const gap = overHead ? head.top - ball.bottom : 0;
+            // The walking pose lowers the head. A resting ball follows that
+            // small change without landing again and interrupting the walk.
+            if (overHead && gap > 0.5 && gap <= cat.height * 0.2) {
+                _setNekoIdleCat1PlaygroundBodyPosition(body, body.x, body.y + gap, { force: body.desktop });
+            } else {
+                body.grounded = overHead && Math.abs(gap) <= 0.5;
+            }
         }
         _stepNekoIdleCat1PlaygroundBodyRestRotation(body, dt);
         if (!body.grounded) allGrounded = false;

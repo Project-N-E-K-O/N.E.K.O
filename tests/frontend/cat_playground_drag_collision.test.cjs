@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { runtime } = require('./cat_playground_small_move.test.cjs');
+const { runtime, requestMove, moveResults } = require('./cat_playground_small_move.test.cjs');
 
 const root = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
@@ -234,6 +234,51 @@ function placeYarnAboveCat(r, gap, mass = 0.65) {
   const head = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(r.body).top;
   const yarn = settleYarn(r, 400, head - r.state.bodies.get('yarn').height - gap);
   return Object.assign(yarn, { mass, inverseMass: 1 / mass });
+}
+
+test('a resting ball follows the walking pose until the cat walks out from under it', async () => {
+  const r = runtime();
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/collision-deformation.js',
+    r.context,
+    { repoRoot: root },
+  ).initCollisionDeformation();
+  r.body.collisionDeformationProfile = { strength: 1, renderMode: 'legacy-child' };
+  r.body.collisionDeformationElement = r.button;
+  const yarn = placeYarnAboveCat(r, -1);
+  r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+  await r.runFrames(400);
+  assert.equal(yarn.grounded, true);
+  assert.equal(requestMove(r), true);
+  const plan = r.journey.pairMovePlan;
+  await r.enter();
+  await r.runFrames(plan.durationMs + 1000);
+  assert.equal(moveResults(r)[0]?.result, 'done');
+  assert.ok(Math.abs(r.body.x - 400 - plan.dx) < 1);
+  assert.equal(yarn.y, yarn.floorY);
+  assert.equal(r.state.frame, 0);
+});
+
+for (const [x, width] of [[400, 1200], [0, 1200], [0, 120]]) {
+  test(`a ball with no headroom above a window falls clear at x=${x}, width=${width}`, async () => {
+    const r = runtime();
+    r.window.innerWidth = width;
+    settleCat(r, x);
+    const bounds = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect;
+    const y = r.body.y + 60 - bounds(r.body).top;
+    r.sample({ x: 0, y: y + r.body.height * (1 - r.body.visibleInsetRatios.bottom), width: 950, height: 300 });
+    r.context._setNekoIdleCat1PlaygroundBodyPosition(r.body, x, y);
+    assert.equal(r.window.NekoDesktopWindowGravity.isDesktopSupported(r.body), true);
+    const yarn = settleYarn(r, x, 0);
+    r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+    await r.frame();
+    assertNotOverlapping(r.context, yarn, r.body, 'ceiling clearance');
+    assert.equal(yarn.grounded, false);
+    await r.runFrames(2500);
+    assert.ok(yarn.x >= yarn.wallLeft && yarn.x <= yarn.wallRight);
+    assert.equal(yarn.y, yarn.floorY);
+    assert.equal(r.state.frame, 0);
+  });
 }
 
 for (const mass of [0.65, 5]) {

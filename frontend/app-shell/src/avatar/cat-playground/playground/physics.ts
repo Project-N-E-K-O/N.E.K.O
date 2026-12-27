@@ -624,8 +624,26 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
 
     [first, second].forEach((body?: any) => {
         if (body.dragging || body === support) return;
+        const resolvedY = body.y;
         _clampNekoIdleCat1PlaygroundBodyToBounds(body);
-        if (support && body.vy === 0) {
+        if (support && body.y > resolvedY + 0.5) {
+            // The ceiling blocked vertical separation. Clear the whole head
+            // on the nearest open side, even when the ball spans both edges.
+            const head = support === first ? firstRect : secondRect;
+            const ball = _getNekoIdleCat1PlaygroundBodyCollisionRect(body);
+            if (!ball) return;
+            const left = body.x + head.left - ball.right;
+            const right = body.x + head.right - ball.left;
+            if (left >= body.wallLeft && (right > body.wallRight || body.x - left <= right - body.x)) {
+                body.x = left;
+            } else if (right <= body.wallRight) {
+                body.x = right;
+            } else {
+                // A very narrow work area can leave only the space below.
+                body.y = Math.min(body.floorY, body.y + head.bottom - ball.top);
+            }
+            body.grounded = false;
+        } else if (support && body.vy === 0) {
             body.grounded = true;
             if (Math.abs(body.vx) <= _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_STOP_VELOCITY_PX_PER_SEC) body.vx = 0;
         }
