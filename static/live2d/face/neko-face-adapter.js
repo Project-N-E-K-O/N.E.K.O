@@ -346,7 +346,7 @@
         batch.forEach((X, j) => {
           const vals = J ? Object.values(J).filter(o => o && typeof o === 'object' && o.emotion) : [];
           const v = J && (J['E' + (j + 1)] || J['图 ' + (j + 2)] || J[String(j + 2)] || (vals.length === batch.length ? vals[j] : null));
-          if (v && v.emotion) { const em = String(v.emotion).toLowerCase().trim(); X.label = { emo: NORM[em] || em, deg: +v.intensity || .7, what: String(v.what || '').slice(0, 20), src: '截图' }; if (X.label.emo === 'gesture') X.kind = 'gesture'; if (X.label.emo === 'costume') X.kind = 'costume'; if (X.label.emo === 'neutral' || X.label.deg < .15) X.kind = 'costume'; }   // 看不出变化的不用
+          if (v && v.emotion) { const em = String(v.emotion).toLowerCase().trim(); X.label = { emo: NORM[em] || em, deg: v.intensity == null || v.intensity === '' || !Number.isFinite(+v.intensity) ? .7 : +v.intensity, what: String(v.what || '').slice(0, 20), src: '截图' }; if (X.label.emo === 'gesture') X.kind = 'gesture'; if (X.label.emo === 'costume') X.kind = 'costume'; if (X.label.emo === 'neutral' || X.label.deg < .15) X.kind = 'costume'; }   // 看不出变化的不用
           else prof.report.push('✗ 截图回复里没有 E' + (j + 1));
         });
         if (opts.shots) opts.shots.push(...images);

@@ -387,3 +387,22 @@ test('a request its caller has already withdrawn is refused; one that is taken p
     assert.equal(await f.m.setEmotion('happy', { isCurrent: () => pending }), true); pending = false;
     await f.seconds(1); gate.resolve(); await f.frames(5); assert.equal(f.playing(), 'happy');
 }));
+
+test('the body goes with the reply too: a result for the next one waits until that one is spoken', () => withFace(async f => {
+    f.setRandom(() => 0);
+    const t = turn(f);
+    t.say('A', PLAIN.repeat(6)); await f.seconds(.3); await t.mood('A', 'happy'); await f.frames(5); assert.equal(f.playing(), 'happy');
+    await f.seconds(8); t.start('B'); t.text('B', PLAIN); await t.mood('B', 'sad'); await f.seconds(1);
+    assert.ok(f.playing() === null && f.B.speakTurn === 'A');
+    t.end('A'); t.speak('B'); await f.frames(5); assert.equal(f.playing(), 'sad');
+    await f.seconds(9); t.end('B'); t.start('C'); await t.mood('B', 'angry'); t.speak('C'); await f.frames(5);
+    assert.equal(f.playing(), null, 'a result that comes too late moves nothing');
+}));
+
+test('an emotion asked for from elsewhere while a reply is spoken shows at once and is gone with the next sentence', () => withFace(async f => {
+    const t = turn(f);
+    t.say('A', PLAIN.repeat(6)); await f.seconds(.3); await t.mood('A', 'sad');
+    await f.m.setEmotion('happy'); assert.ok(t.dims().joy > .4);
+    const at = f.B.face.sentIdx; while (f.B.face.sentIdx === at) await f.frame();
+    assert.ok(t.dims().sad > .5 && t.dims().joy === 0);
+}));

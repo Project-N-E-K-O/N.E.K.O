@@ -149,7 +149,7 @@
     speaking: false, speakTurn: null, envS: 0, fbuf: null, lastNow: 0, loop: null, gen: 0, wrapped: null, lockRetry: 0, textOnly: null,
     lastKey: -9, lastPointer: -9, thinkUntil: 0, yieldUntil: 0, turnGen: 0, queues: new Map(), prevBlink: null, busSub: null,
     replays: new Map(), requeued: new Map(), spokenTurns: new Set(), voicedTurns: new Set(), brStack: [], waiting: [], turnEndAt: new Map(), ttsLags: [], sawSpeech: false, silentRuns: 0, silentFor: 0, own: null, fade: null, lastMotion: null,
-    moods: new Map(), given: null, endedTurn: null,
+    moods: new Map(), given: null, endedTurn: null, later: null,
   };
   const OWN_LOAD_MAX = 15, OWN_PLAY_MAX = 15, FADE_S = .6;      // 情绪动作：加载 / 播放各自的上限，播完淡回的时长（秒）
   const YIELD_S = 4;      // 用户在角色上按下：至少让出这么久；点击效果更长时按它的时长
@@ -183,7 +183,7 @@
     if (B.given) B.given.turn = d.turnId;
     else if (B.face && performing(d.turnId)) B.face.turnMood(d.emotion);      // 正让开着，主程序自己挂表情：这边先记下，接回后从下一句用上
   }
-  function giveMood(emotion) {
+  function giveMood(m, emotion) {
     const g = B.given = { turn: null };
     return Promise.resolve().then(() => {
       if (B.given === g) B.given = null;
@@ -191,10 +191,20 @@
       // 只读终端收到的结果没有回合号，也没有后面那个事件。分析在文字收完之后才做，所以它说的是最近收完的那段，不是刚开始的那段
       const last = B.endedTurn || B.turnId;
       if (g.turn == null && last && global.nekoTerminalControl && global.nekoTerminalControl.isReadonly()) keepMood(g.turn = last, emotion);
-      if (g.turn != null) { if (g.turn !== cur) return; }      // 说的是别的回合：已经记在它名下
-      else if (B.face && B.face.knows(emotion) && !B.moods.has(cur || '_')) keepMood(cur, emotion);      // 别处临时要的情绪（小游戏、连点）：不盖掉这个回合自己的
-      if (B.face) { try { B.face.hostMood(emotion); } catch (_) {} }
+      if (g.turn != null && g.turn !== cur) { B.later = { turn: g.turn, emotion }; return; }      // 说的是别的回合：情绪已经记在它名下，动作也等说到它再放
+      // 别处临时要的情绪（小游戏、连点）：眼前这一下照演，但不盖掉这个回合自己的，下一句就回来
+      const own = g.turn == null ? moodOf(cur) : null;
+      try {
+        if (g.turn == null && !own && B.face && B.face.knows(emotion)) keepMood(cur, emotion);
+        if (B.face) { B.face.hostMood(emotion); if (own) B.face.turnMood(own); }
+      } catch (_) {}
+      try { emotionMotion(m, emotion); } catch (_) {}        // 不等它启动
     });
+  }
+  // 开始说这个回合：它的情绪早就到了的话，动作现在放
+  function laterMotion(id) {
+    const L = B.later; if (!L || L.turn !== id) return;
+    B.later = null; try { emotionMotion(mgr(), L.emotion); } catch (_) {}
   }
   function takeQueue(id) { const k = id || '_', L = B.queues.get(k) || []; B.queues.delete(k); return L; }
 
@@ -590,8 +600,7 @@
         if (B.session && B.face && B.model === this.currentModel && !(options && options.performanceSession)) {
           // 递进来时就已经作废的不收，和主程序一样。收下就算办成（马上答复），之后调用方的 isCurrent 会变，不能再拿来判断动作要不要放
           if (options && ((typeof options.isCurrent === 'function' && !options.isCurrent()) || (options.signal && options.signal.aborted))) return Promise.resolve(false);
-          const given = giveMood(emotion);
-          try { emotionMotion(this, emotion); } catch (_) {}        // 不等它启动
+          const given = giveMood(this, emotion);
           if (options && typeof options.onApplied === 'function') { try { options.onApplied(true); } catch (_) {} }
           return given.then(() => true);
         }
@@ -741,7 +750,7 @@
     const q = back ? takeQueue(id).slice(nBack) : takeQueue(id);
     B.tl.pending = (back || []).concat(q);
     B.waiting = B.waiting.filter(x => x !== id);
-    B.tl.start(now()); B.face.speak(B.tl.line, moodOf(id));
+    B.tl.start(now()); B.face.speak(B.tl.line, moodOf(id)); laterMotion(id);
   }
   function onSpeechEnd(e) {
     if (!B.speaking) return;
@@ -808,7 +817,7 @@
     const k = id || '_';
     if (!B.replays.has(k)) { B.replays.set(k, B.tl.pending.slice()); if (B.replays.size > 4) B.replays.delete(B.replays.keys().next().value); }
     B.textOnly = now() + Math.min(60, B.tl.estimate(B.tl.pending) + 1);
-    B.tl.start(now(), true); B.face.speak(B.tl.line, moodOf(id));
+    B.tl.start(now(), true); B.face.speak(B.tl.line, moodOf(id)); laterMotion(id);
   }
   function startWaiting() {
     while (B.waiting.length && B.face && !B.speaking && !B.textOnly) {

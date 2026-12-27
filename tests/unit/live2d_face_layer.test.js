@@ -1055,6 +1055,11 @@ test('a model with very many unknown expressions asks about 24 of them in all, r
         assert.equal(await adapter.labelExpsByVision(app, model, kept), 6);
         assert.deepEqual([calls, kept.exps.filter(x => x.label).length, kept.exps.findIndex(x => !x.label)], [9, 24, 24]);
         assert.equal(await adapter.labelExpsByVision(app, model, kept), 0); assert.equal(calls, 9, 'nothing more is asked');
+        // an intensity of 0 is an answer ("nothing to see"); only a missing or unreadable one gets the default
+        globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, text: '{"E1":{"emotion":"joy","intensity":0},"E2":{"emotion":"joy"},"E3":{"emotion":"joy","intensity":"high"}}' }) });
+        const few = { exps: ['a', 'b', 'c'].map(name => ({ name, kind: 'face', label: null, params: [['A', 1, 'Add']] })), report: [], ids: {} };
+        await adapter.labelExpsByVision(app, model, few);
+        assert.deepEqual(few.exps.map(x => [x.kind, x.label.deg]), [['costume', 0], ['face', .7], ['face', .7]]);
     } finally { globalThis.fetch = realFetch; delete globalThis.PIXI; delete globalThis.document; }
 });
 
