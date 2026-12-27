@@ -43,6 +43,24 @@ async function fixture({ manual = false } = {}) {
     return f;
 }
 
+for (const exact of [true, false]) {
+    test('saved preview mapping ' + (exact ? 'prefers the exact path across groups' : 'keeps legacy case fallback'), async () => {
+        const f = await fixture();
+        try {
+            f.native.definitions.happy = [{ File: 'motions/Wave.motion3.json' }];
+            f.native.definitions.PreviewAll = [{ File: 'other/wave.motion3.json' }];
+            if (exact) f.native.definitions.PreviewAll.push({ File: './motions/wave.motion3.json' });
+            f.native.motionGroups.PreviewAll = [];
+            f.manager.emotionMapping.motions = { happy: ['motions\\wave.motion3.json'] };
+            f.manager._editedMotionGroups = new WeakMap([[f.model, new Set(['happy'])]]);
+            const starts = [];
+            f.native.on('motionStart', (group, index) => starts.push([group, index]));
+            await f.manager.playMotion('happy');
+            assert.deepEqual(starts, exact ? [['PreviewAll', 1]] : [['happy', 0]]);
+        } finally { f.release(); }
+    });
+}
+
 for (const cleared of [false, true]) {
     test('saved preview mapping '+(cleared ? 'clears' : 'redirects')+' a native motion group', async () => {
         const f = await fixture();

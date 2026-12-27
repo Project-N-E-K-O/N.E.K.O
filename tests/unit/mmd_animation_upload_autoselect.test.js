@@ -192,7 +192,7 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         mmdMotionSelection: null,
         isMmdAnimationUploading: false,
         isMmdAnimationPlaying: false,
-        pendingMmdPreviews: new Set(),
+        pendingMmdPreview: null,
         mmdAnimationFileUpload: {
             value: '',
             addEventListener(type, handler) {

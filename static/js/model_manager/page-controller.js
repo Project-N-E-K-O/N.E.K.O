@@ -425,7 +425,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let vrmAnimationPlaybackRequestId = 0;
     let lastVrmAnimationSelection = '_no_motion_';
     let isVrmExpressionPlaying = false; // 跟踪VRM表情播放状态
-    const pendingMmdPreviews = new Set();
+    let pendingMmdPreview = null;
     let isMmdAnimationPlaying = false; // 跟踪MMD手动预览动画播放状态
     let isMmdIdlePlaying = false; // 跟踪MMD待机动画播放状态（与手动预览分离）
     let isMmdAnimationUploading = false; // 防止VMD动画重复上传
@@ -5135,12 +5135,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         return manualMmdOwner;
     }
 
-    // Multiple previews may overlap. Each completion releases only its own guard.
+    // The MMD loader supersedes any earlier preview, including on the same model.
     function beginMmdPreview() {
         const manager = window.mmdManager;
         const model = manager.currentModel;
-        const isCurrent = () => window.mmdManager === manager && manager.currentModel === model;
-        pendingMmdPreviews.add(isCurrent);
+        const isCurrent = () => pendingMmdPreview === isCurrent
+            && window.mmdManager === manager && manager.currentModel === model;
+        pendingMmdPreview = isCurrent;
         return isCurrent;
     }
 
@@ -5673,6 +5674,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 如果选择的是第一个选项（空值），完全重置播放状态
             if (!animPath) {
+                pendingMmdPreview = null;
                 if (window.mmdManager) {
                     window.mmdManager.stopAnimation();
                 }
@@ -5687,6 +5689,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 下一次启动 idle rotation 时可能把 stale currentAnimationUrl 当成仍在播放，
             // 导致跳过首次播放/监听器注册。因此需要同步重置 isMmdIdlePlaying。
             if (animPath === '_no_motion_') {
+                pendingMmdPreview = null;
                 if (window.mmdManager) {
                     window.mmdManager.stopAnimation();
                     isMmdAnimationPlaying = false;
@@ -5706,8 +5709,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 不在此处 stopAnimation — loadAnimation 内部会清理旧动画
                 // 保持旧动画播放直到新动画加载完成，避免 T-pose 闪烁
                 showStatus(t('live2d.mmdAnimation.loading', '正在加载VMD动画...'), 0);
-                await window.mmdManager.loadAnimation(animPath);
-                if (!previewIsCurrent()) return;
+                const clip = await window.mmdManager.loadAnimation(animPath);
+                if (!clip || !previewIsCurrent()) return;
                 if (playMmdAnimationBtn) playMmdAnimationBtn.disabled = false;
                 // 加载成功后自动播放
                 window.mmdManager.playAnimation();
@@ -5720,7 +5723,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 showStatus(t('live2d.mmdAnimation.loadFailed', 'VMD动画加载失败: {{error}}', { error: error.message }), 3000);
                 if (playMmdAnimationBtn) playMmdAnimationBtn.disabled = true;
             } finally {
-                pendingMmdPreviews.delete(previewIsCurrent);
+                if (pendingMmdPreview === previewIsCurrent) pendingMmdPreview = null;
             }
         });
     }
@@ -5750,6 +5753,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             if (isMmdAnimationPlaying) {
+                pendingMmdPreview = null;
                 window.mmdManager.stopAnimation();
                 isMmdAnimationPlaying = false;
                 updateMMDAnimationPlayButtonIcon();
@@ -5762,8 +5766,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 加载用户选中的动画 (idle rotation 可能已替换为 idle clip)
                 const previewIsCurrent = beginMmdPreview();
                 try {
-                    await window.mmdManager.loadAnimation(mmdAnimationSelect.value);
-                    if (!previewIsCurrent()) return;
+                    const clip = await window.mmdManager.loadAnimation(mmdAnimationSelect.value);
+                    if (!clip || !previewIsCurrent()) return;
                     window.mmdManager.playAnimation();
                     isMmdAnimationPlaying = true;
                     updateMMDAnimationPlayButtonIcon();
@@ -5773,7 +5777,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     console.warn('[MMD] 加载手动动画失败:', e);
                     showStatus(t('live2d.mmdAnimation.playFailed', '播放动画失败'), 2000);
                 } finally {
-                    pendingMmdPreviews.delete(previewIsCurrent);
+                    if (pendingMmdPreview === previewIsCurrent) pendingMmdPreview = null;
                 }
             }
         });
@@ -8232,7 +8236,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // Uploading adds an option without interrupting a manual preview
                     // or changing the selected motion while it is still loading.
                     if (refreshed === 'ready' && mmdAnimationSelect && mmdMotionSelection === selectionAtUpload &&
-                        !isMmdAnimationPlaying && !Array.from(pendingMmdPreviews).some(isCurrent => isCurrent())) {
+                        !isMmdAnimationPlaying && !pendingMmdPreview?.()) {
                         const newOption = findUploadedMMDAnimationOption(mmdAnimationSelect.options, result);
                         
                         if (newOption) {

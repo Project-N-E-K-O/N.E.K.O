@@ -1837,13 +1837,17 @@ Live2DManager.prototype._playMotionNow = async function(emotion, options = {}) {
     const normalizeMotionFileKey = (motionFile) => {
         return String(motionFile || '')
             .replace(/\\/g, '/')
-            .replace(/^[./]+/, '')
-            .toLowerCase();
+            .replace(/^(?:\.\/)+/, '');
     };
     const findMotionInRuntimeDefinitions = (groupName, motionFile) => {
         const targetKey = normalizeMotionFileKey(motionFile);
         if (!targetKey) return null;
 
+        // Prefer an exact path in any group over a case-insensitive match
+        // in the original group. Keep the first legacy match as a fallback.
+        const legacyKey = key => key.replace(/^[./]+/, '').toLowerCase();
+        const foldedTarget = legacyKey(targetKey);
+        let fallback = null;
         const motionManager = this.currentModel?.internalModel?.motionManager;
         const definitionSources = [
             motionManager?.definitions,
@@ -1855,8 +1859,10 @@ Live2DManager.prototype._playMotionNow = async function(emotion, options = {}) {
             if (!Array.isArray(group)) return null;
             for (let index = 0; index < group.length; index++) {
                 const file = getMotionFile(group[index]);
-                if (normalizeMotionFileKey(file) === targetKey) {
-                    return { group: name, index, file };
+                const key = normalizeMotionFileKey(file);
+                if (key === targetKey) return { group: name, index, file };
+                if (!fallback && foldedTarget && legacyKey(key) === foldedTarget) {
+                    fallback = { group: name, index, file };
                 }
             }
             return null;
@@ -1875,7 +1881,7 @@ Live2DManager.prototype._playMotionNow = async function(emotion, options = {}) {
             }
         }
 
-        return null;
+        return fallback;
     };
 
     let motions = null;

@@ -2871,7 +2871,7 @@ function mmdMotionFixture(t) {
         isCurrentPreview:()=>true,
         mmdAnimationSelect:document.querySelector('select'), playMmdAnimationBtn:null,
         mmdAnimationSelectBtn:null, updateMMDAnimationDropdown(){}, isMmdIdlePlaying:false,
-        mmdIdleOwner:null, mmdMotionSelection:null, manualMmdOwner:null, isMmdAnimationPlaying:false, pendingMmdPreviews:new Set(),
+        mmdIdleOwner:null, mmdMotionSelection:null, manualMmdOwner:null, isMmdAnimationPlaying:false, pendingMmdPreview:null,
         updateMMDAnimationPlayButtonIcon(){}, updateMMDAnimationSelectButtonText(){}, startIdleRotation(){}, loadMmdSettingsFromServer:async()=>true,
         getMmdSettingsUid:()=>owner.uid, savingModelType:'live3d', effectiveLive3dSubType:'mmd',
         positionPath:'', captureSettingsSnapshot:()=>({live3d:'cat.pmx'}),
@@ -3276,17 +3276,59 @@ for (const switched of [false, true]) {
         vm.runInContext('if (playMmdAnimationBtn) {' +
             section("playMmdAnimationBtn.addEventListener('click'",'// MMD 模型下拉按钮点击'),ctx);
         ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
-        assert.equal(ctx.pendingMmdPreviews.size,1);
+        assert.equal(ctx.pendingMmdPreview(),true);
         ctx.playMmdAnimationBtn.click();
-        assert.equal(ctx.pendingMmdPreviews.size,2);
+        assert.equal(ctx.pendingMmdPreview(),true);
         if (switched) ctx.window.mmdManager.currentModel={};
+        loads[0].reject(new Error('superseded load failed'));
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(ctx.pendingMmdPreview(),!switched);
+        assert.equal(ctx.playMmdAnimationBtn.disabled,false);
+        loads[1].resolve({});
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(ctx.pendingMmdPreview,null);
+        assert.equal(ctx.isMmdAnimationPlaying,!switched);
+    });
+}
+
+for (const buttonFirst of [true, false]) {
+    test('MMD preview ignores a superseded ' + (buttonFirst ? 'play click' : 'selection') + ' when the next load fails', async t => {
+        const {ctx,document,dom}=mmdMotionFixture(t);
+        const loads=[], statuses=[];
+        let plays=0;
+        Object.assign(ctx,{playMmdAnimationBtn:document.createElement('button'),stopIdleRotation(){},
+            console:{warn(){},error(){}}, showStatus:key=>statuses.push(key),t:key=>key});
+        ctx.window.mmdManager={
+            currentModel:{},
+            loadAnimation:()=>new Promise((resolve,reject)=>loads.push({resolve,reject})),
+            playAnimation(){ plays++; }
+        };
+        vm.runInContext('if (playMmdAnimationBtn) {' +
+            section("playMmdAnimationBtn.addEventListener('click'",'// MMD 模型下拉按钮点击'),ctx);
+        const choose=()=>ctx.mmdAnimationSelect.dispatchEvent(new dom.window.Event('change'));
+        if (buttonFirst) ctx.playMmdAnimationBtn.click();
+        else choose();
+        choose();
+        loads[0].resolve(null);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(plays,0);
+        assert.equal(ctx.isMmdAnimationPlaying,false);
+        assert.equal(statuses.includes('live2d.mmdAnimation.playing'),false);
         loads[1].reject(new Error('load failed'));
         await new Promise(resolve=>setImmediate(resolve));
-        assert.equal(ctx.pendingMmdPreviews.size,1);
-        loads[0].resolve();
+        assert.equal(ctx.playMmdAnimationBtn.disabled,true);
+        assert.equal(ctx.isMmdAnimationPlaying,false);
+        assert.equal(ctx.pendingMmdPreview,null);
+
+        // A loader cancellation can also happen without a newer UI request.
+        ctx.playMmdAnimationBtn.disabled=false;
+        if (buttonFirst) ctx.playMmdAnimationBtn.click();
+        else choose();
+        loads[2].resolve(null);
         await new Promise(resolve=>setImmediate(resolve));
-        assert.equal(ctx.pendingMmdPreviews.size,0);
-        assert.equal(ctx.isMmdAnimationPlaying,!switched);
+        assert.equal(plays,0);
+        assert.equal(ctx.isMmdAnimationPlaying,false);
+        assert.equal(ctx.pendingMmdPreview,null);
     });
 }
 
