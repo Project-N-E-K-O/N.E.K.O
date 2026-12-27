@@ -146,8 +146,9 @@
     face: null, model: null, url: '', session: null, tl: new Timeline(), buf: '', turnId: null,
     speaking: false, speakTurn: null, envS: 0, fbuf: null, lastNow: 0, loop: null, gen: 0, wrapped: null, lockRetry: 0, textOnly: null,
     lastKey: -9, lastPointer: -9, thinkUntil: 0, yieldUntil: 0, turnGen: 0, queues: new Map(), prevBlink: null, busSub: null,
-    replays: new Map(), requeued: new Map(), spokenTurns: new Set(), voicedTurns: new Set(), brStack: [], lastResult: null, waiting: [], turnEndAt: new Map(), ttsLags: [], sawSpeech: false, silentRuns: 0, ownMotion: null, lastMotion: null,
+    replays: new Map(), requeued: new Map(), spokenTurns: new Set(), voicedTurns: new Set(), brStack: [], waiting: [], turnEndAt: new Map(), ttsLags: [], sawSpeech: false, silentRuns: 0, silentFor: 0, own: null, fade: null, lastMotion: null,
   };
+  const OWN_LOAD_MAX = 15, OWN_PLAY_MAX = 15, FADE_S = .6;      // 情绪动作：加载 / 播放各自的上限，播完淡回的时长（秒）
   const YIELD_S = 4;      // 用户在角色上按下：至少让出这么久；点击效果更长时按它的时长
   const MIN_CH = [['eyeLOpen', 'eyeROpen'], ['angleX', 'angleY', 'angleZ'], ['browLY', 'browRY', 'browLA', 'browRA', 'mouthForm']];
   const now = () => performance.now() / 1000;
@@ -173,7 +174,7 @@
   function hostBusy() {      // 宿主有更该看的东西：听歌（律动 / 听歌表情只看锁有没有被占，不会来抢）、点击动作还在播
     const m = mgr();
     try { if (!B.speaking && !B.textOnly && typeof global.isMusicAudible === 'function' && global.isMusicAudible() === true) return 'music'; } catch (_) {}
-    try { if (m && typeof m.hasActiveActionMotion === 'function' && m.hasActiveActionMotion() && !ownMotionPlaying(m)) return 'action'; } catch (_) {}
+    try { if (m && typeof m.hasActiveActionMotion === 'function' && m.hasActiveActionMotion() && !ownMotionActive(m)) return 'action'; } catch (_) {}
     if (m && m._currentClickEffectId) return 'click';
     if (B.touchBusy > 0 && now() - B.touchAt < 60) return 'touch';      // 配置的触摸动作还在加载 / 播放：一直让着（60 秒只防 Promise 永远不结束）
     // 新手教程自己摆表情、每帧写参数：整段让开
@@ -181,33 +182,26 @@
     try { if (typeof global.isNekoHomeTutorialInteractionLocked === 'function' && global.isNekoHomeTutorialInteractionLocked()) return 'tutorial'; } catch (_) {}
     return '';
   }
-  // 表情层自己放的情绪动作：在播的时候不算「宿主在播动作」（否则一放就把自己让掉）
-  function ownMotionPlaying(m) {
-    const O = B.ownMotion; if (!O) return false;
-    const st = m && m.currentModel && m.currentModel.internalModel && m.currentModel.internalModel.motionManager && m.currentModel.internalModel.motionManager.state;
-    // 核对当前 / 预约的就是这次放的那个动作（同优先级的宿主动作不算自己的）；还在加载（1.5 秒内、还没进 current）也算
-    const mine = (g, i) => g === O.group && i === O.index;
-    const curOther = !!st && Number(st.currentPriority || 0) > 1 && st.currentGroup !== undefined && !mine(st.currentGroup, st.currentIndex);
-    const resOther = !!st && Number(st.reservePriority || 0) > 1 && st.reservedGroup !== undefined && !mine(st.reservedGroup, st.reservedIndex);
-    if (curOther || resOther) { B.ownMotion = null; return false; }      // 当前在播 / 预约着的是宿主的别的动作
-    const busy = !!st && ((Number(st.currentPriority || 0) > 1 && (st.currentGroup === undefined || mine(st.currentGroup, st.currentIndex)))
-      || (Number(st.reservePriority || 0) > 1 && (st.reservedGroup === undefined || mine(st.reservedGroup, st.reservedIndex)))
-      || ((O.loading || now() - O.at < 1.5) && !(Number(st.currentPriority || 0) > 1)));
-    if (!busy && now() - O.at > 1) { B.ownMotion = null; return false; }
-    // 15 秒还没完（循环动作 SDK 不会自己结束 / 一直在加载）：先把它停掉再放下记录，不能把还在播的留给宿主
-    if (now() - O.at > 15) { O.failed = true; if (!O.loading) stopOwn(m); B.ownMotion = null; return false; }
-    return true;
+  const motionManagerOf = m => { const im = m && m.currentModel && m.currentModel.internalModel; return (im && im.motionManager) || null; };
+  // SDK 正在播 / 预约着的动作里有没有别人的（设置页预览这类直接强行放的，不走主程序的动作槽）
+  function foreignMotion(st, O) {
+    const other = (pri, g, i) => Number(pri || 0) > 1 && !(g === O.group && i === O.index);
+    return other(st.currentPriority, st.currentGroup, st.currentIndex) || other(st.reservePriority, st.reservedGroup, st.reservedIndex);
   }
-  function stopOwn(m) {
-    const mm = m && m.currentModel && m.currentModel.internalModel && m.currentModel.internalModel.motionManager;
-    try { if (mm) mm.stopAllMotions(); } catch (_) {}
+  // 主程序说「有动作在播」，是不是表情层自己放的那个（自己的不算宿主在忙，否则一放就把自己让掉）
+  function ownMotionActive(m) {
+    const O = B.own, mm = motionManagerOf(m);
+    if (!O || O.phase === 'load' || !mm || !mm.state) return false;      // 还在加载文件：没占动作槽，在忙的一定是宿主
+    return !foreignMotion(mm.state, O);
   }
+  // 主程序自己的动作刚播完，还在把参数淡回去：这时拿锁会让它的淡出作废，参数停在半路
+  function hostSettling(m) { const R = m && m._motionResidueFade; return !!(R && R.model === m.currentModel && R.fades && R.fades.size); }
   function acquire() {
     const co = coordinator(), m = mgr();
     if (!co || !m || B.session) return !!B.session;
     const ids = typeof m.getAvatarPerformanceAvatarIds === 'function' ? m.getAvatarPerformanceAvatarIds() : ['main-live2d'];
     // 优先级 1：比点击 / 教程这些短表演低，它们来了就让开
-    const s = co.acquire({ owner: OWNER, avatarId: ids[0] || 'main-live2d', capabilities: CAPS, priority: 1, onRelease: () => { if (B.session === s) { B.session = null; dropDrive(); deactivate(); } } });
+    const s = co.acquire({ owner: OWNER, avatarId: ids[0] || 'main-live2d', capabilities: CAPS, priority: 1, onRelease: (_, reason) => letGo(s, reason !== 'preempted') });
     if (s) { B.session = s; activate(); }
     return !!s;
   }
@@ -235,18 +229,25 @@
     if (!B.face) return;
     const m = mgr(), click = m && +m.CLICK_EFFECT_DURATION > 0 ? m.CLICK_EFFECT_DURATION / 1000 + 1 : 0;
     B.yieldUntil = Math.max(B.yieldUntil, now() + Math.max(sec || YIELD_S, click));
-    if (B.session) { release(); deactivate(); }      // 没持有锁时不碰别人设的眨眼开关
+    release();                                       // 没持有锁时什么都不做，不碰别人设的眨眼开关
   }
   function release() {
-    dropDrive();                                     // 让开了：没播完的动作交给主程序（它的更新不再被锁挡住），旧的收尾作废
-    const co = coordinator();
-    if (co && B.session) { try { co.release(B.session.id, 'neko-face-detach'); } catch (_) {} }
+    const co = coordinator(), s = B.session; if (!s) return;
+    if (co) { try { co.release(s.id, 'neko-face-detach'); } catch (_) {} }
+    letGo(s, true);
+  }
+  // 锁交出去之后的收尾，自己让开和被抢走都走这里，只做一次。顺序不能换：
+  //  先撤掉表情层的叠加、放回它写过的参数，再停自己的动作、把动作碰过的参数交给主程序复位（它按当前值往回淡）
+  function letGo(s, smooth) {
+    if (!s || B.session !== s) return;
     B.session = null;
+    deactivate();
+    handBackMotion(smooth);
   }
 
   function detach() {
     B.gen++;
-    if (B.session) { release(); deactivate(); }
+    release();
     if (B.face) { try { B.face.destroy(); } catch (_) {} }
     B.face = null; B.model = null;
     const m = mgr();
@@ -259,7 +260,6 @@
       if (B.wrapped.pmFn && m.playMotion === B.wrapped.pmFn) m.playMotion = B.wrapped.pm;
     }
     if (B.driveOn) { try { B.driveOn.im.off('beforeMotionUpdate', B.driveOn.fn); } catch (_) {} B.driveOn = null; }
-    dropDrive();
     B.wrapped = null;
     stopLoop();
   }
@@ -288,10 +288,11 @@
     }
     return out;
   }
-  // 情绪动作：主程序原来会按情绪放模型自带的同名动作（身体、手）；接管期间由这里放（脸仍归表情层）
+  // 情绪动作：主程序原来会按情绪放模型自带的同名动作（身体、手）；接管期间由这里放（脸仍归表情层）。
+  //  不放时返回 null；放的话返回 Promise，值是动作实际有没有启动
   function emotionMotion(m, emotion, force) {
     const model = m.currentModel, g = String(emotion || '').toLowerCase();
-    if (!model || typeof model.motion !== 'function' || !g || (!force && /^(neutral|calm|normal)$/.test(g))) return false;
+    if (!model || typeof model.motion !== 'function' || !g || (!force && /^(neutral|calm|normal)$/.test(g))) return null;
     const mm = model.internalModel && model.internalModel.motionManager, defs = (mm && mm.definitions) || {};
     let group = null, index = -1;
     const names = Object.keys(defs), hit = names.find(n => n.toLowerCase() === g);
@@ -306,117 +307,138 @@
         if (k >= 0) { group = all[k].n; index = all[k].i; }
       }
     }
-    if (!group) return false;
+    if (!group) return null;
     // 同一种情绪连着来：二十秒内不重放；换了情绪也不是每次都动（真人不会每句话都比划）
     const t = now(), L = B.lastMotion;
     if (!force) {
-      if (L && ((L.g === g && t - L.at < 20) || t - L.at < 6)) return false;
-      if (Math.random() > .7) return false;
+      if (L && ((L.g === g && t - L.at < 20) || t - L.at < 6)) return null;
+      if (Math.random() > .7) return null;
     }
+    const started = playOwn(m, model, group, index);
+    if (!started) return null;
     B.lastMotion = { g, at: t };
-    const prev = B.ownMotion, own = B.ownMotion = { at: t, group, index, prev, failed: false, loading: true };
-    // 表情层握着 motion 锁时，主程序包装过的动作更新整段跳过：动作由表情层自己逐帧推进（见 driveOwnMotion）
-    const D = B.drive && B.drive.model === model ? B.drive : (B.drive = { model, written: new Set(), ids: new Set(), at: t });
-    const prevOwn = D.own;
-    D.at = t; D.own = own;
-    // 没启动（SDK 拒了 / 加载失败 / 让开了）：沿前驱链退回最近一个没失败的自己的动作，它的归属和收尾记录原样保留
-    const alive = o => { while (o && o.failed) o = o.prev; return o || null; };
-    const fail = () => {
-      own.failed = true; own.loading = false;
-      if (B.ownMotion === own) B.ownMotion = alive(prev);
-      if (B.drive === D && D.own === own) { const back = alive(prevOwn); if (back) D.own = back; else if (!D.started) B.drive = null; }
-      return false;
-    };
-    // 先把动作文件加载好，启动前再核对：还握着锁、这次请求没被作废。否则慢加载完成后可能吃掉宿主新预约的同一个 group/index
-    const sess = B.session;
-    const load = mm && typeof mm.loadMotion === 'function' ? Promise.resolve().then(() => mm.loadMotion(group, index)) : Promise.resolve(true);
-    const result = load.then(mo => {
-      if (mo === undefined || mo === null || own.failed || B.session !== sess || !B.session || B.model !== model && B.model) return fail();
-      own.loading = false; own.at = now();
-      return Promise.resolve(model.motion(group, index, 2)).then(ok => ok === false ? fail() : true, fail);
-    }, fail);
-    B.lastResult = result;
-    // 动作文件里声明的参数（浏览器有缓存）：播完按这份淡回；主程序的包装不在时 SDK 自己推进，也得靠这份知道动了哪些
-    const def = (defs[group] || [])[index], file = def && (def.File || def.file);
-    if (file && typeof fetch === 'function') {
-      let url = null; try { url = new URL(file, new URL(String(model.internalModel.settings.url || ''), global.location ? global.location.href : 'http://x/')).href; } catch (_) {}
-      if (url) Promise.resolve(fetch(url)).then(x => x && x.ok ? x.json() : null).then(json => {
-        if (!json || B.drive !== D) return;
-        for (const c of json.Curves || []) if (c && c.Target === 'Parameter' && c.Id) D.ids.add(c.Id);
-      }).catch(() => {});
-    }
     if (B.face) B.face._log('motion', { group, index });
-    return true;
+    return started;
   }
 
+  // ---- 表情层自己放的情绪动作，同一时刻只有一个：B.own.phase = load（加载文件）→ start（已交给主程序，等 SDK 启动）→ play（在播）。
+  //  启动、预约、取消、「旧请求不能吃掉后来者的预约」都由主程序的 playActionMotion 管，这里不另记一份；
+  //  让开、换请求、超时都只有一个动作：ctl.abort()，走到哪一步都管用
+  function playOwn(m, model, group, index) {
+    const prev = B.own, sess = B.session, mm = motionManagerOf(m);
+    if (!sess || !mm || typeof mm.loadMotion !== 'function' || typeof m.playActionMotion !== 'function') return null;
+    if (prev && prev.phase !== 'load') return null;      // 自己的还在播：和主程序的动作槽一样，不叠新的
+    if (prev) prev.ctl.abort();                          // 前一个文件还没加载完：以新的为准
+    const own = B.own = { model, group, index, phase: 'load', at: now(), ctl: new AbortController(), written: new Set(), hostReset: [] };
+    const current = () => B.own === own && B.session === sess && !own.ctl.signal.aborted;
+    const over = () => { if (B.own === own) B.own = null; return false; };
+    // 先把文件加载好再占动作槽：加载慢时不挡宿主的动作，也不会过了很久才冒出来
+    return Promise.resolve().then(() => mm.loadMotion(group, index)).then(motion => {
+      if (!motion || !current() || now() - own.at > OWN_LOAD_MAX) return false;
+      own.phase = 'start';
+      // motion 锁是表情层自己拿着的：只在提交请求的这一下放行（playActionMotion 在第一个 await 之前查锁）
+      const bypass = m._avatarPerformanceBypassLocks;
+      m._avatarPerformanceBypassLocks = true;
+      try { return m.playActionMotion(group, index, { signal: own.ctl.signal, isCurrent: current }); }
+      finally { m._avatarPerformanceBypassLocks = bypass; }
+    }).then(ok => {
+      if (ok !== true || !current()) return over();
+      own.phase = 'play'; own.at = now();
+      // 动作文件里声明的参数：播完按这份淡回。上一段没淡完的参数，这个动作也要写的就交给它
+      try { for (const id of (m._getLoadedMotionParameterIds(group, index, model) || [])) { const i = paramIndex(model, id); if (i >= 0) own.written.add(i); } } catch (_) {}
+      if (B.fade) B.fade.items = B.fade.items.filter(x => !own.written.has(x[0]));
+      // 主程序在动作结束的那一下会把头身角度这几个参数直接写回复位值（动作没用到也写）
+      try { own.hostReset = [...m._getDefaultMotionParameterIds()].map(id => paramIndex(model, id)).filter(i => i >= 0); } catch (_) {}
+      return true;
+    }).catch(over);
+  }
+  const paramIds = core => (core && core._model && core._model.parameters && core._model.parameters.ids) || [];
+  // 不用 getParameterIndex：Cubism 4 会给不存在的 ID 分配一个虚拟序号
+  const paramIndex = (model, id) => Array.prototype.indexOf.call(paramIds(model.internalModel.coreModel), id);
+
   // 每帧动作更新之前（beforeMotionUpdate）：
-  //  · 自己的动作在播 → 调 SDK 原本的更新推进它，同时记下它写了哪些参数
-  //  · 播完了 → 这些参数在约 0.6 秒里淡回主程序的复位值（表情占着的不动），和主程序自己播完动作的收尾一致；
+  //  · 自己的动作在播 → 调 SDK 原本的更新推进它（主程序包装过的更新在 motion 锁被占时整段跳过），同时记下它写了哪些参数
+  //  · 播完 / 超时 → 这些参数在约 0.6 秒里淡回主程序的复位值（表情占着的不动），和主程序自己播完动作的收尾一致；
   //    不做的话没有待机动作兜底，会停在最后一帧，下个动作带着上一个的「残影」
-  //  · 没握锁（让开了）→ 什么都不做，交给主程序
+  //  · 没握锁（让开了）→ 什么都不做，参数已经交给主程序
   function driveOwnMotion() {
     const m = mgr(), model = m && m.currentModel;
-    const D = B.drive;
     if (!B.session || !model) return;
     const im = model.internalModel, core = im && im.coreModel, mm = im && im.motionManager;
     if (!core || !mm) return;
-    if (D && D.model === model) {
-      const st = mm.state || {}, playing = Number(st.currentPriority || 0) > 0 || Number(st.reservePriority || 0) > 0;
-      if ((playing || now() - D.at < 1.5) && now() - D.at < 40) {
-        // 只在主程序的包装真会跳过这一帧时才自己推进：包装装着（口型覆盖装上后才有）、motion 锁被占、也没有别人有意暂停动作。
-        // 包装不在时 SDK 自己会推进，再推一次动作就走双倍速
-        const upd = typeof m._origMotionManagerUpdate === 'function' && Object.prototype.hasOwnProperty.call(mm, 'update') ? m._origMotionManagerUpdate : null;
-        let skipped = false;
-        try { skipped = !m._temporaryMotionSuspendToken && typeof m.isAvatarPerformanceCapabilityLocked === 'function' && m.isAvatarPerformanceCapabilityLocked('motion'); } catch (_) {}
-        if (upd && skipped) {
-          const set = core.setParameterValueByIndex, had = Object.prototype.hasOwnProperty.call(core, 'setParameterValueByIndex');
-          if (typeof set === 'function') core.setParameterValueByIndex = function (i) { D.written.add(i); return set.apply(this, arguments); };
-          // 和运行库自己调用时一样：时间按秒（Live2DModel.elapsedTime 是毫秒）
-          try { if (upd(core, (model.elapsedTime != null ? model.elapsedTime : performance.now()) / 1000)) D.started = true; } catch (_) {}
-          finally { if (had) core.setParameterValueByIndex = set; else delete core.setParameterValueByIndex; }
-        }
-        return;
+    stepFade(core, model);
+    const O = B.own;
+    if (!O || O.phase !== 'play' || O.model !== model) return;
+    const st = mm.state || {};
+    if (foreignMotion(st, O)) return;                    // 有人强行放了别的动作：hostBusy 会让开，参数那时一起交出去
+    const playing = () => Number(st.currentPriority || 0) > 1;
+    // 先记住这一帧之前的值：结束时从这里开始淡，不跟着主程序的直接写回跳一下
+    const before = playing() ? new Map([...O.written, ...O.hostReset].map(i => [i, core.getParameterValueByIndex(i)])) : null;
+    if (playing() && now() - O.at > OWN_PLAY_MAX) O.ctl.abort();      // 循环动作 SDK 不会自己结束
+    else if (playing()) {
+      // 只在主程序的包装真会跳过这一帧时才自己推进：包装装着（口型覆盖装上后才有）、motion 锁被占、也没有别人有意暂停动作。
+      // 包装不在时 SDK 自己会推进，再推一次动作就走双倍速
+      const upd = typeof m._origMotionManagerUpdate === 'function' && Object.prototype.hasOwnProperty.call(mm, 'update') ? m._origMotionManagerUpdate : null;
+      let skipped = false;
+      try { skipped = !m._temporaryMotionSuspendToken && typeof m.isAvatarPerformanceCapabilityLocked === 'function' && m.isAvatarPerformanceCapabilityLocked('motion'); } catch (_) {}
+      if (upd && skipped) {
+        const set = core.setParameterValueByIndex, had = Object.prototype.hasOwnProperty.call(core, 'setParameterValueByIndex');
+        if (typeof set === 'function') core.setParameterValueByIndex = function (i) { O.written.add(i); return set.apply(this, arguments); };
+        // 和运行库自己调用时一样：时间按秒（Live2DModel.elapsedTime 是毫秒）
+        try { upd(core, (model.elapsedTime != null ? model.elapsedTime : performance.now()) / 1000); } catch (_) {}
+        finally { if (had) core.setParameterValueByIndex = set; else delete core.setParameterValueByIndex; }
       }
-      B.drive = null;
-      const all = new Set(D.written); for (const id of D.ids) { try { const i = core.getParameterIndex(id); if (i >= 0) all.add(i); } catch (_) {} }
-      if (all.size) startFade(m, core, all, model);
     }
-    const F = B.fade;
-    if (F && F.model === model) {
-      const k = Math.min(1, (now() - F.at) / F.dur), last = k >= 1;
-      for (const [i, v0, v1] of F.items) try { core.setParameterValueByIndex(i, last ? v1 : v0 + (v1 - v0) * (k * k * (3 - 2 * k))); } catch (_) {}
-      if (last && B.fade === F) { B.fade = null; if (B.face) B.face._log('motionReset', { n: F.items.length }); }
-    } else if (F && B.fade === F) B.fade = null;
+    if (playing()) return;
+    B.own = null;
+    startFade(m, core, new Set([...O.written, ...O.hostReset]), model, before);
   }
-  function startFade(m, core, written, model) {
+  function stepFade(core, model) {
+    const F = B.fade; if (!F) return;
+    if (F.model !== model) { B.fade = null; return; }
+    const k = Math.min(1, (now() - F.at) / FADE_S), last = k >= 1;
+    for (const [i, v0, v1] of F.items) try { core.setParameterValueByIndex(i, last ? v1 : v0 + (v1 - v0) * (k * k * (3 - 2 * k))); } catch (_) {}
+    if (last) { B.fade = null; if (B.face) B.face._log('motionReset', { n: F.items.length }); }
+  }
+  // 表情层每帧整值覆盖的（眉、眼、嘴、符号……）不用管；头身角度、耳朵、尾巴是在原值上叠加的，原值停在动作最后一帧就会偏，照样要放回
+  function faceOwned() {
+    const own = new Set();
+    if (B.face && B.face.P) for (const k in B.face.P) { const p = B.face.P[k]; if (p && p.i != null && !/^(angle|body|ear:|tail:)/.test(k)) own.add(p.i); }
+    return own;
+  }
+  function startFade(m, core, written, model, before) {
     let prot = new Set(); try { if (typeof m._getActiveExpressionParamIds === 'function') prot = m._getActiveExpressionParamIds() || prot; } catch (_) {}
-    // 表情层每帧整值覆盖的（眉、眼、嘴、符号……）不用管；头身角度、耳朵、尾巴是在原值上叠加的，原值停在动作最后一帧就会偏，照样淡回
-    const face = new Set(); if (B.face && B.face.P) for (const k in B.face.P) { const p = B.face.P[k]; if (p && p.i != null && !/^(angle|body|ear:|tail:)/.test(k)) face.add(p.i); }
-    const ids = core._model && core._model.parameters && core._model.parameters.ids, items = [];
+    const face = faceOwned(), ids = paramIds(core), items = [];
     for (const i of written) {
-      if (face.has(i)) continue;
-      const id = ids ? ids[i] : null;
-      if (id && prot.has(id)) continue;            // 当前表情 / 常驻表情占着
+      if (face.has(i) || prot.has(ids[i])) continue;     // 表情层 / 当前表情 / 常驻表情占着
       let v1; try { v1 = typeof m._resolveParameterResetTarget === 'function' ? m._resolveParameterResetTarget(core, i) : NaN; } catch (_) { v1 = NaN; }
       if (!Number.isFinite(v1)) try { v1 = core.getParameterDefaultValue(i); } catch (_) { continue; }
-      let v0; try { v0 = core.getParameterValueByIndex(i); } catch (_) { continue; }
+      let v0; try { v0 = before && before.has(i) ? before.get(i) : core.getParameterValueByIndex(i); } catch (_) { continue; }
+      core.setParameterValueByIndex(i, v0);
       if (Math.abs(v1 - v0) > 1e-4) items.push([i, v0, v1]);
     }
     // 上一段淡出还没完：没被这次覆盖的参数从当前值接着淡回去，不丢
-    const old = B.fade;
-    if (old && old.model === model) for (const [i, , v1] of old.items) {
-      if (items.some(x => x[0] === i) || written.has(i)) continue;
+    if (B.fade && B.fade.model === model) for (const [i, , v1] of B.fade.items) {
+      if (written.has(i)) continue;
       try { const v = core.getParameterValueByIndex(i); if (Math.abs(v1 - v) > 1e-4) items.push([i, v, v1]); } catch (_) {}
     }
-    B.fade = items.length ? { model, items, at: now(), dur: .6 } : null;
+    B.fade = items.length ? { model, items, at: now() } : null;
   }
-  // 让开时：自己的情绪动作（还在加载 / 预约 / 在播）停掉，别在宿主的表演里冒出来；宿主自己的动作不碰
-  function dropDrive() {
-    const O = B.ownMotion, m = mgr(), mm = m && m.currentModel && m.currentModel.internalModel && m.currentModel.internalModel.motionManager;
-    const st = mm && mm.state, mine = (g, i) => !!O && g === O.group && i === O.index;
-    if (O && st && ((Number(st.currentPriority || 0) > 1 && mine(st.currentGroup, st.currentIndex)) || (Number(st.reservePriority || 0) > 1 && mine(st.reservedGroup, st.reservedIndex)) || (now() - O.at < 1.5 && !(Number(st.currentPriority || 0) > 1)))) { try { mm.stopAllMotions(); } catch (_) {} }
-    for (let o = O; o; o = o.prev) o.failed = true;     // 还在加载的请求作废：加载完也不启动
-    B.ownMotion = null; B.drive = null; B.fade = null;
+  // 锁已经交出去：停掉自己的动作（还在加载 / 启动的作废，不会在宿主的表演里冒出来；宿主的动作不碰），
+  // 它碰过的、和上一段没淡完的参数交给主程序复位。smooth：主程序慢慢淡回；锁是被抢走的就直接放回，
+  // 因为新的持有者一拿到锁，主程序的淡出就作废了
+  function handBackMotion(smooth) {
+    const O = B.own, F = B.fade, m = mgr();
+    B.own = null; B.fade = null;
+    if (O) O.ctl.abort();
+    const model = O && O.phase === 'play' ? O.model : F && F.model;
+    if (!model || !m || m.currentModel !== model || model.destroyed) return;
+    const left = new Set(F ? F.items.map(x => x[0]) : []), face = faceOwned();
+    if (O && O.phase === 'play') for (const i of O.written) if (!face.has(i)) left.add(i);
+    if (!left.size || typeof m._resetRecordedParameterIds !== 'function') return;
+    const ids = paramIds(model.internalModel && model.internalModel.coreModel);
+    try { m._resetRecordedParameterIds(new Set([...left].map(i => ids[i])), { preserveExpression: true, smooth }); } catch (_) {}
+    B.yieldUntil = Math.max(B.yieldUntil, now() + .5);   // 等主程序淡完（0.3 秒）再接回
   }
 
   function attach(url) {
@@ -486,7 +508,7 @@
       const emoFn = function (emotion, options) {
         if (B.session && B.face && B.model === this.currentModel && !(options && options.performanceSession)) {
           try { B.face.hostMood(emotion); } catch (_) {}
-          try { emotionMotion(this, emotion); } catch (_) {}
+          try { emotionMotion(this, emotion); } catch (_) {}        // 不等它启动
           if (options && typeof options.onApplied === 'function') { try { options.onApplied(true); } catch (_) {} }
           return Promise.resolve(true);
         }
@@ -524,7 +546,7 @@
     const pm = m.playMotion;
     if (typeof pm === 'function') {
       const pmFn = function (emotion) {
-        if (B.session && B.face && B.model === this.currentModel) return emotionMotion(this, emotion, true) ? B.lastResult : Promise.resolve(false);   // 返回动作实际有没有启动
+        if (B.session && B.face && B.model === this.currentModel) return emotionMotion(this, emotion, true) || Promise.resolve(false);   // 返回动作实际有没有启动
         return pm.apply(this, arguments);
       };
       B.wrapped.pm = pm; B.wrapped.pmFn = pmFn; m.playMotion = pmFn;
@@ -532,7 +554,7 @@
     // 自己的情绪动作逐帧推进 / 收尾（主程序包装的动作更新在锁被占时整段跳过）
     const im = model.internalModel;
     if (im && typeof im.on === 'function') { B.driveOn = { im, fn: driveOwnMotion }; im.on('beforeMotionUpdate', driveOwnMotion); }
-    if (!hostBusy()) acquire();
+    if (!hostBusy() && !hostSettling(m)) acquire();
     startLoop();
     console.log('[NekoFace] 已接管表情：' + (prof.report || []).length + ' 条档案记录');
   }
@@ -553,8 +575,8 @@
     const t = now(), dt = Math.min(.1, Math.max(0, t - (B.lastNow || t))); B.lastNow = t;
     if (!B.busSub) subscribeTyping();
     const busy = hostBusy();
-    if (busy) { if (B.session) { release(); deactivate(); } }
-    else if (!B.session && t > B.yieldUntil && t - B.lockRetry > 2) { B.lockRetry = t; acquire(); }
+    if (busy) release();
+    else if (!B.session && t > B.yieldUntil && t - B.lockRetry > 2 && !hostSettling(mgr())) { B.lockRetry = t; acquire(); }
     const S = global.appState || {}, an = S.globalAnalyser;
     let f = { env: 0, voiced: false, f0: 0, t };
     if (B.speaking && an && typeof an.getFloatTimeDomainData === 'function') {
@@ -625,7 +647,7 @@
     B.replays.delete(k);
     B.textOnly = null; B.speakTurn = null;
     if (id === B.turnId) flushText();             // 先把还没断句的文字收进这一回合的队列，再切到「在说」
-    B.speaking = true; B.speakTurn = id; B.envS = 0; B.sawSpeech = true; B.silentRuns = 0;
+    B.speaking = true; B.speakTurn = id; B.envS = 0; B.sawSpeech = true; B.silentRuns = 0; B.silentFor = 0;
     B.voicedTurns.add(k); if (B.voicedTurns.size > 8) B.voicedTurns.delete(B.voicedTurns.values().next().value);   // 先出声后结束回合的也记得出过声
     if (B.turnEndAt.has(k)) { B.ttsLags.push(Math.max(0, now() - B.turnEndAt.get(k))); B.turnEndAt.delete(k); if (B.ttsLags.length > 5) B.ttsLags.shift(); }   // 实测语音延迟
     // 被打断时放回队列最前面的那几句已经在整段里了：按条数去掉（不按文字，同一句话后来又说一遍是另一句）
@@ -645,9 +667,20 @@
   }
   function onSpeechCancel() {     // 用户打断：有声的、纯文字的、还没开始的都停
     const busy = B.speaking || B.textOnly || (B.face && (B.face.state === 'speaking' || B.face.state === 'thinking'));
+    // 用户每发一条文字也会走到这里：已经等过的那段不能白等，否则关着 TTS、回得又快的人永远攒不够 25 秒。
+    // 同时在等的几个回合是同一段时间，只算等得最久的那个
+    let waited = 0; for (const [k, at] of B.turnEndAt) { const w = now() - at; if (w < SILENT_S && unheard(k)) waited = Math.max(waited, w); }   // 满 25 秒的定时器算过了
+    countSilence(waited);
     B.turnGen++; B.speaking = false; B.textOnly = null; B.speakTurn = null; B.tl.active = false; B.tl.pending = []; B.buf = ''; B.queues.clear(); B.replays.clear(); B.waiting = [];
     B.turnEndAt.clear(); B.requeued.clear(); B.thinkUntil = 0; B.brStack = [];        // 取消的回合不算「TTS 没出声」，也不再思考
     if (B.face && busy) B.face.endSpeech();
+  }
+  // 「TTS 关着」的证据：回合文字结束后没出声的时间，跨回合累计满 25 秒算一次；出过声就清零（onSpeechStart）
+  const SILENT_S = 25;
+  const unheard = k => B.spokenTurns.has(k) && !B.voicedTurns.has(k);     // 只算本该朗读的回合：只有括号旁白的回复 TTS 本来就不读
+  function countSilence(sec) {
+    B.silentFor += sec;
+    if (B.silentFor >= SILENT_S) { B.silentFor = 0; B.silentRuns = (B.silentRuns || 0) + 1; }
   }
   function onTurnEnd(e) {
     flushText();
@@ -656,9 +689,9 @@
     const id = ((e && e.detail) || {}).turnId || B.turnId, gen = B.turnGen;
     const endAt = now(), ek = id || '_';
     B.turnEndAt.set(ek, endAt); if (B.turnEndAt.size > 6) B.turnEndAt.delete(B.turnEndAt.keys().next().value);
-    // 回合结束 25 秒都没出声，才算「TTS 关着」的证据（只有括号旁白的回复 TTS 本来就不读，不能据此缩短等待）
-    // 只算本该朗读的回合（有括号外的正文）
-    setTimeout(() => { if (gen === B.turnGen && B.turnEndAt.get(ek) === endAt && B.spokenTurns.has(ek) && !B.voicedTurns.has(ek)) B.silentRuns = (B.silentRuns || 0) + 1; }, 25000);
+    setTimeout(() => {
+      if (gen === B.turnGen && B.turnEndAt.get(ek) === endAt && unheard(ek)) countSilence(SILENT_S);
+    }, SILENT_S * 1000);
     setTimeout(() => {
       if (gen !== B.turnGen) return;
       const L = B.queues.get(id || '_') || [];
@@ -670,7 +703,7 @@
   // 回合文字到齐后等多久语音才算「没来」：
   //   还没出过声：TTS 刚启动时很慢（实测十几秒），等 20 秒；
   //   出过声：按最近几次「回合结束 → 出声」实测的延迟，最慢那次 ×1.5 + 1 秒（2~8 秒）；
-  //   确认 TTS 没声音（回合结束 25 秒语音都没来）：1.5 秒
+  //   确认 TTS 没声音（回合结束后累计 25 秒语音都没来）：1.5 秒
   function ttsWait() {
     if (B.silentRuns) return 1.5;
     if (B.sawSpeech) return B.ttsLags.length ? Math.min(8, Math.max(2, Math.max(...B.ttsLags) * 1.5 + 1)) : 8;   // 出过声但还没量到延迟（先出声后结束回合）：保守等 8 秒
@@ -727,7 +760,7 @@
   }
 
   global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, yieldToUser, get face() { return B.face; } };
-  if (typeof module !== 'undefined' && module.exports) module.exports = { _spokenLen: spokenLen, _pushSentence: pushSentence, _ownMotionPlaying: ownMotionPlaying, _dropDrive: dropDrive, _attach: attach, _idleState: idleState, _driveOwnMotion: driveOwnMotion, splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd,
+  if (typeof module !== 'undefined' && module.exports) module.exports = { _spokenLen: spokenLen, _pushSentence: pushSentence, _attach: attach, _idleState: idleState, _driveOwnMotion: driveOwnMotion, splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd,
     _onText: onText, _onTurnStart: onTurnStart, _onSpeechStart: onSpeechStart, _onSpeechEnd: onSpeechEnd, _acquire: acquire, _hostBusy: hostBusy, _attachNow: attachNow, _frame: frame,
     _mappedExpressions: mappedExpressions, _ttsWait: ttsWait, _emotionMotion: emotionMotion, _activate: activate };
   else if (global.requestAnimationFrame) {

@@ -1,0 +1,149 @@
+'use strict';
+
+// The face layer's own emotion motions, on the real SDK and the real host code:
+// whatever interrupts them and whenever, the arms come back and nobody else's motion is hurt.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createFaceFixture, motionData, MOTIONS, ARMS } = require('./fixtures/live2d_face_fixture.cjs');
+
+const ARM = 'ParamArmLA01';
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+async function withFace(run) {
+    const f = await createFaceFixture();
+    f.setRandom(() => .5);
+    try { assert.ok(f.B.session, 'the face holds the avatar'); await run(f); } finally { f.release(); }
+}
+const rested = (f, label) => { for (const id of ARMS) assert.ok(f.offset(id) < .01, `${label}: ${id} is back (off by ${f.offset(id)})`); };
+
+test('a host emotion plays the model\'s own motion at normal speed while the face keeps the avatar, then eases back', () => withFace(async f => {
+    let applied = null;
+    f.setRandom(() => 0);
+    assert.equal(await f.m.setEmotion('happy', { onApplied: v => { applied = v; } }), true);
+    f.setRandom(() => .5);
+    assert.equal(applied, true);
+    await f.seconds(1);
+    assert.equal(f.playing(), 'happy');
+    assert.ok(Math.abs(f.offset(ARM) - 12) < .01, 'the arm follows the motion');
+    assert.equal(f.bridge._hostBusy(), '', 'its own motion does not make the face step aside');
+    await f.seconds(.8);
+    assert.equal(f.playing(), 'happy', 'not at double speed');
+    const head = () => f.core.getParameterValueByIndex(f.core.getParameterIndex('ParamAngleX'));
+    let prevArm = f.offset(ARM), prevHead = head(), over = false;
+    for (let i = 0; i < 40; i++) {
+        await f.frame();
+        assert.ok(Math.abs(f.offset(ARM) - prevArm) < 2, 'the arm eases back, no jump');
+        assert.ok(Math.abs(head() - prevHead) < 2, `nor does the head (${prevHead} -> ${head()})`);
+        prevArm = f.offset(ARM); prevHead = head(); over = over || !f.playing();
+    }
+    assert.ok(over); rested(f, 'finished');
+    assert.ok(f.B.session, 'the face never let go');
+}));
+
+// Rows: how far the motion has got. Columns: who interrupts.
+const PHASES = {
+    async loading(f) { const gate = deferred(), load = f.load; f.load = async g => { if (g === 'happy') await gate.promise; return load(g); }; const p = f.m.playMotion('happy'); await f.frames(3); return { gate, p }; },
+    async playing(f) { const p = f.m.playMotion('happy'); await f.seconds(1); assert.ok(f.offset(ARM) > 11); return { p }; },
+    async 'easing back'(f) { const p = f.m.playMotion('happy'); for (let i = 0; i < 90 && !f.B.fade; i++) await f.frame(); await f.frames(6); assert.ok(f.offset(ARM) > 1 && f.offset(ARM) < 11); return { p }; },
+};
+const INTERRUPTS = {
+    click: f => { f.bridge._yieldToUser(); },
+    music: f => { f.ctx.isMusicAudible = () => true; return () => { f.ctx.isMusicAudible = () => false; }; },
+    tutorial: f => { f.ctx.isInTutorial = true; return () => { f.ctx.isInTutorial = false; }; },
+    'another performance': f => {
+        const s = f.coordinator.acquire({ owner: 'x', avatarId: 'main-live2d', capabilities: ['expression', 'motion', 'lookAt'], priority: 5 });
+        assert.ok(s); return () => f.coordinator.release(s.id);
+    },
+};
+for (const [phase, start] of Object.entries(PHASES)) for (const [who, interrupt] of Object.entries(INTERRUPTS)) {
+    test(`${who} while the motion is ${phase}: the arm comes back and the motion does not resurface`, () => withFace(async f => {
+        const { gate, p } = await start(f);
+        const n = f.starts.length;
+        const end = interrupt(f);
+        await f.frames(2);
+        assert.equal(f.B.session, null, 'the face let go');
+        if (gate) { gate.resolve(); assert.equal(await p, false); }
+        await f.seconds(1.5);
+        assert.equal(f.playing(), null); assert.equal(f.starts.length, n);
+        rested(f, 'interrupted');
+        if (end) end();
+        await f.seconds(8);
+        assert.ok(f.B.session, 'the face is back'); rested(f, 'after');
+    }));
+}
+
+test('an own request let go while the SDK is starting it does not eat the host\'s request for the very same motion', () => withFace(async f => {
+    await f.native.loadMotion('happy', 0);
+    const load = f.native.loadMotion, gate = deferred(), entered = deferred();
+    let calls = 0;
+    f.native.loadMotion = async (...a) => { if (++calls === 2) { entered.resolve(); await gate.promise; } return load.apply(f.native, a); };
+    const own = f.m.playMotion('happy');
+    await entered.promise;                               // inside SDK startMotion, reservation made
+    f.bridge._yieldToUser();
+    const host = f.m.playActionMotion('happy', 0);
+    await f.frames(2);
+    gate.resolve();
+    assert.equal(await own, false); assert.equal(await host, true);
+    assert.deepEqual(f.starts, [{ group: 'happy', held: false }]);
+    await f.seconds(1.5);
+    assert.equal(f.playing(), 'happy', 'the host\'s motion runs on');
+    await f.seconds(8); rested(f, 'after the host motion');
+}));
+
+test('a file that takes 3 s to load still plays; one that takes 16 s is dropped', () => withFace(async f => {
+    for (const [secs, plays] of [[3, true], [16, false]]) {
+        const gate = deferred(); f.load = async g => { await gate.promise; return f.runtime.sdk.Motion.create(MOTIONS[g]); };
+        const group = plays ? 'happy' : 'sad', p = f.m.playMotion(group);
+        await f.seconds(secs); gate.resolve();
+        assert.equal(await p, plays);
+        await f.frames(5);
+        assert.equal(f.playing(), plays ? 'happy' : null);
+        assert.equal(f.offset(plays ? ARM : 'ParamArmRA01') > 7, plays);
+        await f.seconds(3); rested(f, `${secs} s`);
+    }
+    assert.ok(f.B.session);
+}));
+
+test('a newer emotion replaces one that is still loading, and is refused while one is playing', () => withFace(async f => {
+    const gate = deferred(), load = f.load;
+    f.load = async g => { if (g === 'happy') await gate.promise; return load(g); };
+    const first = f.m.playMotion('happy');
+    await f.frames(3);
+    assert.equal(await f.m.playMotion('sad'), true);
+    gate.resolve(); assert.equal(await first, false);
+    await f.seconds(1);
+    assert.equal(await f.m.playMotion('happy'), false, 'one at a time, like the host');
+    assert.equal(f.playing(), 'sad'); assert.ok(f.offset('ParamArmRA01') > 7);
+    await f.seconds(2); rested(f, 'finished');
+    assert.deepEqual(f.starts.map(s => s.group), ['sad']);
+}));
+
+test('a motion that never ends is stopped after 15 s without letting go of the avatar', () => withFace(async f => {
+    f.load = async () => f.runtime.sdk.Motion.create(motionData(60, { [ARM]: 12 }));
+    assert.equal(await f.m.playMotion('happy'), true);
+    await f.seconds(14.8); assert.equal(f.playing(), 'happy');
+    const session = f.B.session;
+    await f.seconds(.3); assert.equal(f.playing(), null);
+    assert.ok(f.offset(ARM) > 1, 'eases back, no jump');
+    await f.seconds(1); rested(f, 'stopped');
+    assert.equal(f.B.session, session);
+}));
+
+test('a motion someone forces in is left alone, and its pose is cleaned up before the face returns', () => withFace(async f => {
+    await f.m.playMotion('happy'); await f.seconds(.5);
+    assert.equal(await f.native.startMotion('Preview', 0, 3), true);
+    await f.frames(2);
+    assert.equal(f.B.session, null);
+    await f.seconds(.8);
+    assert.equal(f.playing(), 'Preview');
+    await f.seconds(6);
+    rested(f, 'after the forced motion'); assert.ok(f.B.session);
+}));
+
+test('the face waits for the host to finish easing its own motion back before taking over again', () => withFace(async f => {
+    f.bridge._yieldToUser(); f.B.yieldUntil = 0; f.B.lockRetry = -99;
+    assert.equal(await f.m.playActionMotion('Tap', 0), true);
+    for (let i = 0; i < 60 && !f.B.session; i++) await f.frame();
+    assert.ok(f.B.session, 'the face is back');
+    rested(f, 'the host\'s motion');
+}));

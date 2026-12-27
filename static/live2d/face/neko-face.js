@@ -466,7 +466,8 @@
     if (stage) for (const [rx, add] of STAGE) if (rx.test(stage)) addDims(sd, add);
     // 按分句读文字：否定只管它自己那一句（「之前不开心，但现在很开心」后半句的开心不被抹掉）
     const textDims = zeroDims(), negAt = {}, posAt = {};
-    String(text || '').split(/[,，;；]|\bbut\b|\bhowever\b|但是?|可是|不过|でも|けど|하지만/i).forEach((c, ci) => {
+    //  中文的转折词留在后半句里（「不过……」要靠它认出犹豫）；「不但」「不过分」不是转折，不切
+    String(text || '').split(/[,，;；]|\bbut\b|\bhowever\b|(?<!不)(?=但)|(?=可是|不过(?!分))|でも|けど|하지만/i).forEach((c, ci) => {
       if (!c.trim()) return;
       const cd = zeroDims();
       for (const [rx, add] of TEXT) if (rx.test(c)) addDims(cd, add);
