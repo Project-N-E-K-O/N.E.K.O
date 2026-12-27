@@ -37,7 +37,8 @@ from ._shared import _file_lock, _merge_day_stats, logger
 from .telemetry import (
     _bucket_proactive_interval, _get_anonymous_device_id, _get_app_version_from_changelog,
     _get_device_hw, _get_legacy_device_id, _get_telemetry_branch,
-    _get_telemetry_locale, _get_telemetry_metadata, _get_telemetry_timezone,
+    _get_telemetry_install_source, _get_telemetry_locale, _get_telemetry_metadata,
+    _get_telemetry_timezone,
 )
 
 _TELEMETRY_SERVER_URL = "http://118.31.122.91:8099"
@@ -819,6 +820,9 @@ class ReportingMixin:
             "locale": telemetry_locale,
             "timezone": telemetry_timezone,
             "distribution": telemetry_distribution,
+            # "launcher" or "". Kept apart from distribution, which a running Steam client
+            # turns into "steam" even for launcher installs.
+            "install_source": _get_telemetry_install_source(),
             # Populate only when Steamworks SDK is ready and Steam64 available; otherwise use
             # empty string. Server preserve-known semantics retain historical values on empties.
             "steam_user_id": telemetry_steam_user_id,

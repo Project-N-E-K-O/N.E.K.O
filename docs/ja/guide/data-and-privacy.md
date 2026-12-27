@@ -72,7 +72,7 @@ Repository README では Telemetry が既定で有効で、次のような運用
 
 - Model と call type
 - Token、request、error count
-- Application version、experiment 情報、Locale、timezone、distribution
+- Application version、experiment 情報、Locale、timezone、distribution、N.E.K.O. ランチャーから起動したかどうか
 - Pseudonymous device identifier。該当する Steam 環境では Steam の numeric ID を含む場合がある
 
 README では、会話の原文、音声、画像、API key、email address、phone number は Telemetry payload に含めないとも説明しています。実装と README は今後も一致している必要があります。
