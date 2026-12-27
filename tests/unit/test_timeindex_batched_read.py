@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import errno
 import gc
 import importlib.util
@@ -56,6 +57,10 @@ def timeindex_module():
     cloudsave.MaintenanceModeError = _MaintenanceModeError
     cloudsave.assert_cloudsave_writable = lambda *_args, **_kwargs: None
     stubs["utils.cloudsave_runtime"] = cloudsave
+
+    asyncio_executor = types.ModuleType("utils.asyncio_executor")
+    asyncio_executor.to_thread_through_cancellation = asyncio.to_thread
+    stubs["utils.asyncio_executor"] = asyncio_executor
 
     config_manager = types.ModuleType("utils.config_manager")
     config_manager.get_config_manager = lambda *_args, **_kwargs: None

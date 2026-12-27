@@ -1426,6 +1426,8 @@ class HttpMemoryBridge:
         self,
         lanlan_name: str,
         *,
+        platform: str,
+        sender_id: str,
         idempotency_key: str,
         memo_text: str,
         language: Optional[str] = None,
@@ -1435,7 +1437,9 @@ class HttpMemoryBridge:
         encoded = self._encode_name(lanlan_name)
         clean_key = str(idempotency_key or "").strip()
         clean_memo = str(memo_text or "").strip()
-        if not encoded or not clean_key.startswith("owner-dm-memo:") or not clean_memo:
+        platform, sender_id = str(platform or "").strip().lower(), str(sender_id or "").strip()
+        if (not encoded or not clean_key.startswith("owner-dm-memo:") or not clean_memo
+                or not platform or not sender_id):
             return {"ok": False, "status": "invalid_request"}
         body: Dict[str, Any] = {
             "input_history": _json.dumps(
@@ -1443,6 +1447,7 @@ class HttpMemoryBridge:
                 ensure_ascii=False,
             ),
             "idempotency_key": clean_key,
+            "owner_dm_account_id": f"{platform}:{sender_id}",
         }
         if language:
             body["language"] = str(language)

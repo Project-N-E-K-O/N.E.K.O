@@ -2801,8 +2801,10 @@ class CompressedRecentHistoryManager:
             admission_generation,
         )
 
-    def _append_keyed_locked(self, file_path, character_name, new_messages, key, expected_generation=None) -> str:
-        """Strict keyed append (one critical section). Returns ``'present'``, ``'retired'`` or ``'written'``.
+    def _append_keyed_locked(
+        self, file_path, character_name, new_messages, key, expected_generation=None, admit=None,
+    ) -> str:
+        """Strict keyed append (one critical section); see :meth:`append_keyed` for the results.
 
         Unlike :meth:`_append_and_persist_locked` nothing is parked in the
         pending batches: an unreadable file or a failed write raises, so the
@@ -2819,7 +2821,11 @@ class CompressedRecentHistoryManager:
             if presence != 'absent':
                 return presence
             merged = _history_with_pending(history, pending, file_path, append_rows=stored) + list(new_messages)
-            recent_file.write_recent_payload_unlocked(file_path, stored.payload(merged))
+            payload = stored.payload(merged)
+            # Asked last: no lock or write preparation is left to wait for.
+            if admit is not None and not admit():
+                return 'refused'
+            recent_file.write_recent_payload_unlocked(file_path, payload)
             # Previously pending batches persisted together with this write.
             self._set_pending_batches(character_name, pending.after_flush(merged), file_path)
             self._cache_history_view(file_path, character_name, merged)
@@ -2862,7 +2868,7 @@ class CompressedRecentHistoryManager:
             self._keyed_state_locked, file_path, character_name, key, admission_generation,
         )
 
-    async def append_keyed(self, new_messages, character_name, key: str) -> str:
+    async def append_keyed(self, new_messages, character_name, key: str, *, admit=None) -> str:
         """Append a keyed batch unless ``key`` already is (or was) in this character's recent file.
 
         Returns ``'present'`` (an entry carries ``key``), ``'retired'`` (an
@@ -2870,6 +2876,12 @@ class CompressedRecentHistoryManager:
         :func:`utils.recent_file.retire_removed_keyed_entries`) or
         ``'written'``. Never compresses. Raises when the file cannot be read
         or written: the caller must not take that as written.
+
+        ``admit`` is a permission check that must still hold when the batch
+        reaches the disk. It runs on the worker thread under the file lock,
+        right before the write, so it must be synchronous, quick and must not
+        touch recent files; when it returns false nothing is written and the
+        result is ``'refused'``.
         """
         recent_file.strip_summary_boundary_metadata(new_messages)
         file_path, admission_generation = self._capture_recent_operation_admission(
@@ -2888,6 +2900,7 @@ class CompressedRecentHistoryManager:
             list(new_messages),
             key,
             admission_generation,
+            admit,
         )
 
     async def update_history(
