@@ -780,7 +780,9 @@ test('TTS wait: long before any audio, learned from measured delays after, short
     const B = bridge._B, keep = { s: B.sawSpeech, r: B.silentRuns, l: B.ttsLags.slice() };
     B.sawSpeech = false; B.silentRuns = 0; assert.equal(bridge._ttsWait(), 20, 'first turn: TTS may be cold-starting');
     B.silentRuns = 1; assert.equal(bridge._ttsWait(), 1.5);
-    B.sawSpeech = true; B.ttsLags = [1, 3]; assert.equal(bridge._ttsWait(), 5.5, 'slowest recent delay x1.5 + 1');
+    B.sawSpeech = true; B.silentRuns = 1; B.ttsLags = [1, 3]; assert.equal(bridge._ttsWait(), 1.5, 'confirmed silence wins over the learned delay');
+    B.silentRuns = 0; B.ttsLags = []; assert.equal(bridge._ttsWait(), 8, 'audio came before turn-end: no delay sample yet, wait long');
+    B.ttsLags = [1, 3]; assert.equal(bridge._ttsWait(), 5.5, 'slowest recent delay x1.5 + 1');
     B.ttsLags = [0.2]; assert.equal(bridge._ttsWait(), 2);
     B.ttsLags = [17]; assert.equal(bridge._ttsWait(), 8);
     B.sawSpeech = keep.s; B.silentRuns = keep.r; B.ttsLags = keep.l;
@@ -799,7 +801,20 @@ test('a turn with no audio only counts as "TTS is off" after 25 s of silence; an
         const t25 = timers.find(x => x.ms === 25000);
         assert.ok(t25, 'a 25 s silence check is armed');
         t25.fn();
-        assert.equal(B.silentRuns, 1);
+        assert.equal(B.silentRuns, 0, 'a stage-direction-only reply is never read aloud: not evidence');
+        bridge._onTurnStart({ detail: { turnId: 'S2' } });
+        bridge._onText({ detail: { turnId: 'S2', text: '应该读出来的。' } });
+        bridge._onTurnEnd({ detail: { turnId: 'S2' } });
+        timers.filter(x => x.ms === 25000).pop().fn();
+        assert.equal(B.silentRuns, 1, 'a reply that should have been spoken got no audio for 25 s');
+        B.silentRuns = 0;
+        bridge._onTurnStart({ detail: { turnId: 'S3' } });
+        bridge._onText({ detail: { turnId: 'S3', text: '被取消的。' } });
+        bridge._onTurnEnd({ detail: { turnId: 'S3' } });
+        bridge._onSpeechCancel();
+        timers.filter(x => x.ms === 25000).pop().fn();
+        assert.equal(B.silentRuns, 0, 'a cancelled turn is not evidence either');
+        B.face = face;
         bridge._onTurnStart({ detail: { turnId: 'T' } });
         bridge._onText({ detail: { turnId: 'T', text: '有声的。' } });
         bridge._onTurnEnd({ detail: { turnId: 'T' } });
@@ -844,10 +859,13 @@ test('poke: a startle and a look at you, then a smile / shy / curious beat; the 
     assert.ok(kinds.includes('startle'));
     assert.ok(kinds.some(k => /^poke(Smile|Shy|Curious)$/.test(k)));
     assert.ok(self.gaze.glanceUntil > 10, 'she looks at you');
-    self.clock = 12; self.poke(); self.clock = 14; self.pulses = []; self.poke();
-    assert.ok(self.pulses.some(p => p.kind === 'pokePout'));
-    self.clock = 40; self.pulses = []; self.poke();
-    assert.ok(!self.pulses.some(p => p.kind === 'pokePout'), 'after a quiet while she is not annoyed any more');
+    const realNow = performance.now; let ms = performance.now(); performance.now = () => ms;
+    try {
+        ms += 2000; self.clock = 12; self.poke(); ms += 2000; self.clock = 14; self.pulses = []; self.poke();
+        assert.ok(self.pulses.some(p => p.kind === 'pokePout'));
+        ms += 30000; self.pulses = []; self.poke();   // real time passed (clock does not move while the page is hidden)
+        assert.ok(!self.pulses.some(p => p.kind === 'pokePout'), 'after a quiet while she is not annoyed any more');
+    } finally { performance.now = realNow; }
 });
 
 test('poke uses the model\'s own symbols the way its author did, never a wave', () => {
@@ -859,7 +877,7 @@ test('poke uses the model\'s own symbols the way its author did, never a wave', 
     for (let i = 0; i < 60; i++) { self.pokes = []; self.clock += 20; self.poke(); }
     assert.ok(!seen.has('waveR'), 'no waving when poked');
     assert.ok(seen.has('squeeze') || seen.has('coverMouth'));
-    self.pokes = [self.clock - 2, self.clock - 1]; self.poke();
+    const nowS = performance.now() / 1000; self.pokes = [nowS - 2, nowS - 1]; self.poke();
     assert.ok(seen.has('pout'), 'the third poke pouts with the model\'s own pout');
 });
 
@@ -896,22 +914,155 @@ test('"我才不要理你" reads as sulky', () => {
     assert.equal(NekoFace.analyze({ text: '他不理你也没关系，我陪你。' }).dims.sulk < .5, true);
 });
 
-test('the face\'s own emotion motion is cleaned up like the host does: its parameters ease back when it ends', async () => {
-    const B = bridge._B, resets = [];
-    const state = { currentPriority: 2 };
-    const model = { internalModel: { settings: { url: 'http://h/m/m.model3.json' }, motionManager: { state } }, motion() {} };
-    const m = { currentModel: model, _resetRecordedParameterIds: (ids, o) => resets.push([[...ids].sort().join(','), o.smooth]) };
-    const realFetch = globalThis.fetch, realST = globalThis.setTimeout, timers = [];
-    globalThis.fetch = async u => ({ ok: true, json: async () => ({ Curves: [{ Target: 'Parameter', Id: 'ArmL' }, { Target: 'Parameter', Id: 'Hair9' }, { Target: 'PartOpacity', Id: 'P' }] }) });
-    globalThis.setTimeout = (fn) => { timers.push(fn); return 0; };
+test('the face\'s own emotion motion really plays while the face holds the motion lock, then its parameters ease back', () => {
+    const B = bridge._B;
+    const vals = [0, 0, 0], ids = ['ArmL', 'Hair9', 'ParamEyeLOpen'];
+    const core = { _model: { parameters: { ids } }, getParameterValueByIndex: i => vals[i], getParameterDefaultValue: () => 0,
+        setParameterValueByIndex(i, v) { vals[i] = v; } };
+    const state = { currentPriority: 0, reservePriority: 0 };
+    let frames = 0;
+    const mm = { state, update() {} };            // own property = the host wrapper is installed
+    const model = { elapsedTime: 0, internalModel: { coreModel: core, motionManager: mm } };
+    const m = globalThis.live2dManager = { currentModel: model, _getActiveExpressionParamIds: () => new Set(), isAvatarPerformanceCapabilityLocked: () => true,
+        _origMotionManagerUpdate(c) { if (state.currentPriority > 0) { frames++; c.setParameterValueByIndex(0, 10); c.setParameterValueByIndex(1, 5); return true; } return false; } };
+    const realNow = performance.now; let t = 1000000; performance.now = () => t;
     try {
-        const own = B.ownMotion = { at: Date.now() / 1000 };
-        bridge._trackMotionResidue(m, model, own, { File: 'happy1.motion3.json' });
-        await new Promise(r => realST(r, 10));
-        timers.shift()();                       // still playing
-        assert.deepEqual(resets, []);
-        state.currentPriority = 0; B.ownMotion = null;   // the host-busy check clears this as soon as the motion stops
-        timers.shift()();
-        assert.deepEqual(resets, [['ArmL,Hair9', true]]);
-    } finally { globalThis.fetch = realFetch; globalThis.setTimeout = realST; B.ownMotion = null; B.motionIds = null; }
+        B.session = { id: 's' }; B.face = { P: { eyeLOpen: { i: 2 }, 'tail:Hair9': { i: 1 } }, _log() {} }; B.fade = null;   // the tail is layered on top: still eased back
+        B.drive = { model, written: new Set(), ids: new Set(), at: t / 1000 };
+        state.currentPriority = 2;
+        for (let k = 0; k < 5; k++) { bridge._driveOwnMotion(); t += 100; }
+        assert.equal(frames, 5, 'the SDK motion update runs every frame even though the host wrapper would skip it');
+        assert.equal(vals[0], 10);
+        state.currentPriority = 0; t += 2000;
+        bridge._driveOwnMotion();                 // motion over: fade starts
+        assert.ok(B.fade && B.fade.items.length === 2, 'arm and hair ease back; the eye channel belongs to the face');
+        t += 300; bridge._driveOwnMotion();
+        assert.ok(vals[0] > 0 && vals[0] < 10, 'halfway, not a jump');
+        t += 400; bridge._driveOwnMotion();
+        assert.equal(vals[0], 0); assert.equal(vals[1], 0); assert.equal(B.fade, null);
+        // after letting go, nothing is driven any more
+        B.drive = { model, written: new Set(), ids: new Set(), at: t / 1000 }; state.currentPriority = 2; B.session = null; frames = 0;
+        bridge._driveOwnMotion();
+        assert.equal(frames, 0);
+        // the host wrapper is not installed (or the lock is free): the SDK advances the motion itself, do not advance it twice
+        B.session = { id: 's' }; delete mm.update; bridge._driveOwnMotion();
+        assert.equal(frames, 0, 'no double speed');
+    } finally { performance.now = realNow; B.session = null; B.face = null; B.drive = null; B.fade = null; delete globalThis.live2dManager; }
+});
+
+test('typing then Enter: the face thinks until the reply comes (typing before the turn does not count), and gives up thinking after 30 s', () => {
+    const B = bridge._B;
+    const face = { state: 'idle', setState(s) { this.state = s; }, newTurn() {}, onAudio() {}, userKey() {} };
+    const realNow = performance.now; let t = 5000000; performance.now = () => t;
+    try {
+        B.face = face; B.speaking = false; B.textOnly = null; B.turnId = null;
+        bridge._typed && bridge._typed();
+        B.lastKey = t / 1000;                       // typed just now
+        t += 500;
+        bridge._onTurnStart({ detail: { turnId: 'K' } });
+        for (let k = 0; k < 10; k++) { t += 100; bridge._idleState(); }
+        assert.equal(face.state, 'thinking');
+        B.lastKey = t / 1000; bridge._idleState();
+        assert.equal(face.state, 'listening', 'typing again after the turn began');
+        t += 3000; bridge._idleState();
+        assert.equal(face.state, 'thinking', 'back to waiting for the reply');
+        t += 31000; bridge._idleState();
+        assert.equal(face.state, 'idle', 'a turn-start without a turn-end does not leave her thinking forever');
+    } finally { performance.now = realNow; B.face = null; B.thinkUntil = 0; }
+});
+
+test('the face does not take over a model the host has not finished setting up (emotion mapping, physics, position)', async () => {
+    const B = bridge._B;
+    let profiled = 0;
+    globalThis.NekoFace = class { destroy() {} setActive() {} };
+    globalThis.NekoAdapter = { profile: async () => { profiled++; return { report: [] }; }, toFaceOpts: () => ({ ids: {} }) };
+    const model = { internalModel: { settings: { url: 'm.model3.json' } } };
+    globalThis.live2dManager = { currentModel: model, _isModelReadyForInteraction: false };
+    try {
+        await bridge._attach('m.model3.json');
+        assert.equal(profiled, 0, 'not ready yet: wait for live2d-model-ready');
+        globalThis.live2dManager._isModelReadyForInteraction = true;
+        await bridge._attach('m.model3.json');
+        assert.equal(profiled, 1);
+    } finally { globalThis.NekoFaceBridge.detach(); globalThis.NekoFace = NekoFace; delete globalThis.NekoAdapter; delete globalThis.live2dManager; B.attaching = null; }
+});
+
+test('stage directions in brackets are not read aloud: they take no time and ride along with the next sentence', () => {
+    assert.equal(bridge._spokenLen('（猫耳耷拉下来，尾巴也垂着，声音发颤）'), 0);
+    assert.equal(bridge._spokenLen('（叹气）我没事。'), bridge._spokenLen('我没事。'));
+    const tl = new bridge.Timeline();
+    ['（猫耳耷拉下来，尾巴也垂着，声音发颤）', '我没事。', '真的没事！'].forEach(x => tl.push(x));
+    tl.start(0);
+    assert.equal(tl.cur.text, '（猫耳耷拉下来，尾巴也垂着，声音发颤）我没事。', 'the description is analysed with the first spoken sentence');
+    assert.ok(tl.cur.est < 2, 'timed by the spoken part only');
+    const r0 = tl.rate;
+    // one second of speech, then a pause: switch on time, and the learned rate is not pushed up by unread text
+    for (let t = 0; t < 1.0; t += .05) tl.step(t, .05, true);
+    for (let t = 1.0; t < 1.3; t += .05) tl.step(t, .05, false);
+    assert.equal(tl.cur.text, '真的没事！');
+    assert.ok(tl.rate <= r0 * 1.2);
+});
+
+test('a host emotion after an earlier speech fades from now, and speech without text does not replay the last reply', () => {
+    const self = Object.setPrototypeOf({ getTime: () => 0, enabled: true, clock: 100, events: [], state: 'idle', mood: {}, mapExps: {}, bigExps: [], bigLast: 0,
+        speechEnd: 40, plan: null, lastDims: null, audio: {}, setState(s) { this.state = s; } }, NekoFace.prototype);
+    self._linger = () => {};
+    self.hostMood('sad');
+    assert.equal(self.speechEnd, 100, 'not 60 s old');
+    self.plan = { dims: { anger: .8 } }; self.cues = [1];
+    self.speak(null);
+    assert.equal(self.plan, null);
+});
+
+test('review round: bound aliases, host label vs. carried mood, negation per clause, comfort is not sulking, no pout while speaking', () => {
+    // negation only covers its own clause
+    assert.ok(NekoFace.analyze({ text: 'I was not happy before, but now I am happy.' }).dims.joy > .3);
+    assert.ok(NekoFace.analyze({ text: '我没有讨厌你。' }).dims.sulk < .5);
+    assert.ok(NekoFace.analyze({ text: '我怎么会讨厌你呢。' }).dims.sulk < .5);
+    assert.ok(NekoFace.analyze({ text: '他不想理你了。' }).dims.sulk < .5);
+    assert.ok(NekoFace.analyze({ text: '我不想理你了！' }).dims.sulk >= .5);
+    // a new host label wins over the previous sentence's carried mood
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 10, hostLabel: 'anger', hostAt: 9, lastDims: Object.assign(Object.fromEntries(NekoFace.DIMS.map(k => [k, 0])), { shy: .8 }) }, NekoFace.prototype);
+    self._startSentenceDims = null;
+    const P0 = NekoFace.analyze({ text: '好的，我查一下。' }, null);
+    assert.ok(!NekoFace.DIMS.some(k => P0.dims[k] > .05), 'the sentence has no emotion of its own');
+});
+
+test('adapter review round: LEar / REar keep their sides; a symbol and its animation count once', () => {
+    const prof = adapter.analyzeStatic({ params: [{ id: 'X0', name: '' }, { id: 'X1', name: '' }, { id: 'ParamEyeLOpen', name: '' }],
+        physics: [{ name: 'LEar', in: ['ParamAngleX'], out: ['X0'] }, { name: 'REar', in: ['ParamAngleX'], out: ['X1'] }], expressions: [], motions: [] });
+    const side = id => (prof.ears.find(e => e.id === id) || {}).side;
+    assert.equal(side('X0'), 'L'); assert.equal(side('X1'), 'R');
+    const p2 = { sym: { sweat: { id: 'S' }, pout: { id: 'P' } }, gestures: {}, props: {}, ids: {}, anims: [{ id: 'SA', for: 'sweat' }] };
+    const [X] = adapter.classifyExps({ expressions: [{ name: 'e1', params: [['S', 1, 'Add'], ['SA', 1, 'Add'], ['P', 1, 'Add']] }] }, p2);
+    assert.equal(X.label.emo, 'sulk');
+});
+
+test('bridge review round: binding by full path, own motion vs host motion, touch loading, tutorial, requeued sentences by count', async () => {
+    const B = bridge._B;
+    // a/common vs b/common
+    const model = { internalModel: { settings: { json: { FileReferences: { Expressions: [{ Name: 'A', File: 'a/common.exp3.json' }, { Name: 'B', File: 'b/common.exp3.json' }] } } } } };
+    assert.deepEqual(bridge._mappedExpressions({ emotionMapping: { expressions: { happy: ['b/common.exp3.json'] } } }, model), { happy: ['B'] });
+    assert.deepEqual(bridge._mappedExpressions({ emotionMapping: { expressions: { happy: ['common.exp3.json'] } } }, model), {}, 'ambiguous file name: not guessed');
+    // a host motion of the same priority is not "ours"
+    const st = { currentPriority: 2, currentGroup: 'Tap', currentIndex: 0, reservePriority: 0 };
+    const m = globalThis.live2dManager = { currentModel: { internalModel: { motionManager: { state: st } } }, hasActiveActionMotion: () => true };
+    const realNow = performance.now; let ms = 9e6; performance.now = () => ms;
+    try {
+        B.ownMotion = { at: ms / 1000 - 3, group: 'happy', index: 1 };
+        assert.equal(bridge._hostBusy(), 'action');
+        st.currentGroup = 'happy'; st.currentIndex = 1; B.ownMotion = { at: ms / 1000 - 3, group: 'happy', index: 1 };
+        assert.equal(bridge._hostBusy(), '');
+        m.hasActiveActionMotion = () => false; B.ownMotion = null;
+        // touch reaction still loading
+        B.touchBusy = 1; B.touchAt = ms / 1000; assert.equal(bridge._hostBusy(), 'touch'); B.touchBusy = 0;
+        globalThis.isInTutorial = true; assert.equal(bridge._hostBusy(), 'tutorial'); delete globalThis.isInTutorial;
+    } finally { performance.now = realNow; delete globalThis.live2dManager; }
+    // the same sentence said again later is a new sentence, not a duplicate of the replayed one
+    B.replays.clear(); B.requeued.clear(); B.queues.clear();
+    B.replays.set('R', ['好。']); B.queues.set('R', ['好。']);
+    B.face = { state: 'idle', setState() {}, speak() {}, endSpeech() {}, newTurn() {} }; B.speaking = false; B.textOnly = null; B.turnId = 'R';
+    bridge._onSpeechStart({ detail: { turnId: 'R' } });
+    assert.deepEqual(B.tl.taken().concat(B.tl.pending), ['好。', '好。']);
+    bridge._onSpeechCancel(); B.face = null;
 });

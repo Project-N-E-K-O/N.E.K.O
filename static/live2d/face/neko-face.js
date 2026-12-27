@@ -216,7 +216,7 @@
   const TEXT = [
     [/哈哈|嘿嘿|嘻嘻|呵呵/, { amuse: .7, joy: .4 }],
     [/哼/, { sulk: .6 }],
-    [/(才不|不想|不要|再也不)(要)?理你|不理你了|(你|人家)又迟到|讨厌你|不跟你(玩|好)了/, { sulk: .75 }],
+    [/(?<![他她它])(才不|不想|不要|再也不)(要)?理你|(?<![他她它])不理你了|(你|人家)又迟到|(?<!没有|没|不|会|哪有)讨厌你|不跟你(玩|好)了/, { sulk: .75 }],
     [/^(唉|哎)/, { weary: .6, sad: .3 }],
     [/笨蛋|傻瓜|小笨/, { tease: .5, affection: .4 }],
     [/不好意思|害羞|讨厌啦|人家/, { shy: .6 }],
@@ -464,8 +464,15 @@
     const sd = zeroDims();
     const stage = ((say + ' ' + String(s.text || '')).match(/[（(][^）)]{2,40}[）)]/g) || []).join(' ');
     if (stage) for (const [rx, add] of STAGE) if (rx.test(stage)) addDims(sd, add);
-    const textDims = zeroDims();
-    for (const [rx, add] of TEXT) if (rx.test(text)) addDims(textDims, add);
+    // 按分句读文字：否定只管它自己那一句（「之前不开心，但现在很开心」后半句的开心不被抹掉）
+    const textDims = zeroDims(), negAt = {}, posAt = {};
+    String(text || '').split(/[,，;；]|\bbut\b|\bhowever\b|但是?|可是|不过|でも|けど|하지만/i).forEach((c, ci) => {
+      if (!c.trim()) return;
+      const cd = zeroDims();
+      for (const [rx, add] of TEXT) if (rx.test(c)) addDims(cd, add);
+      for (const [rx, ks] of TEXT_NOT) if (rx.test(c)) for (const k of ks) { cd[k] = 0; negAt[k] = ci; }
+      for (const k of DIMS) if (cd[k] > 0) { textDims[k] = Math.max(textDims[k], cd[k]); posAt[k] = ci; }
+    });
     // 同一个标签连着用在好几句上（drama3 一段只打一次）：第二句起标签只信一半、再往后更少
     const key = (s.mood || '') + '|' + desc.split(',').slice(0, 2).join(',').replace(/\b(very|a little|slightly|really)\b/g, '').trim();   // 后半截是随机挑的修饰，不算
     if (key === _descRun.key) _descRun.n++; else { _descRun.key = key; _descRun.n = 0; }
@@ -477,7 +484,7 @@
     if (sMax >= .5) wDesc *= .7;                  // 有动作描写就以描写为主
     const d = zeroDims();
     for (const k of DIMS) d[k] = Math.max(dd[k] * wDesc, sd[k], textDims[k]);
-    for (const [rx, ks] of TEXT_NOT) if (rx.test(text)) for (const k of ks) d[k] = 0;
+    for (const k in negAt) if (!(posAt[k] > negAt[k])) d[k] = 0;      // 被否定、后面也没再说回来：标签 / 描写给的这项也去掉
     if (textDims.worry >= .5 || textDims.gentle >= .5) d.anger = Math.min(d.anger, .3);   // 心疼的唠叨不是生气
     const fromDesc = DIMS.some(k => dd[k] > 0);
     // 程度词
@@ -631,7 +638,7 @@
       const ids = new Set();
       for (const k in this.P) { const p = this.P[k]; if (p && p.i != null && !/^(angle|body)/.test(k)) ids.add(p.i); }
       for (const A of (this.anims || [])) if (A && A.i != null) ids.add(A.i);
-      this._pendingReset = [...ids].map(i => [i, this.core.getParameterDefaultValue(i)]);
+      try { this._pendingReset = [...ids].map(i => [i, this.core.getParameterDefaultValue(i)]); } catch (_) { this._pendingReset = null; }   // 换模型时旧模型可能已经销毁
     }
     _restoreIdle(im) {
       const S = this._stripped; if (!S) return;
@@ -691,7 +698,7 @@
       if (pr && pr.exps) for (const g in MX) {
         const names = new Set((MX[g] || []).map(String)), L = [];
         for (const X of pr.exps) {
-          if (!names.has(String(X.name)) || X.kind === 'costume' || X.params.some(([id]) => blockedIds.has(id))) continue;
+          if (![X.name, X.alias, ...(X.aliases || [])].some(n => n != null && names.has(String(n))) || X.kind === 'costume' || X.params.some(([id]) => blockedIds.has(id))) continue;
           const ps = X.params.map(([id, v, b]) => { const r = res(id); return r && { ...r, v: +v, b: b || 'Add' }; }).filter(Boolean);
           if (ps.length) L.push({ name: X.name, emo: g, deg: .8, ps, mapped: true });
         }
@@ -790,10 +797,10 @@
       if (!L || !L.length) {
         // 没有可挂的整套表情：挂模型作者在这种情绪动作里用的符号组合（嘟嘴 + 无语、星星眼……），不挥手
         const au = this.prof && this.prof.author;
-        const C = ((au && au.groups[g]) || []).filter(c => c.length && c.every(k => this.P['s_' + k] && !/^wave/.test(k)));
+        const C = ((au && au.groups[g]) || []).map(c => c.filter(k => this.P['s_' + k] && !/^wave/.test(k))).filter(c => c.length);   // 挥手去掉，其余照用
         if (g === 'neutral' || !C.length) return;
         const combo = C[Math.floor(Math.random() * C.length)];
-        this._popCombo(combo, null, rnd(B.linger.hold[0], B.linger.hold[1]), LABEL[g] || {});
+        this._popCombo(combo, null, rnd(B.linger.hold[0], B.linger.hold[1]), Object.assign(zeroDims(), LABEL[g] || {}));
         this.bigLast = this.clock; this._log('linger', { label: g, combo: combo.join('+') });
         return;
       }
@@ -917,7 +924,7 @@
         this.plan.dims = d; this.lastDims = d;
       } else if (this.state !== 'speaking') {
         const d = zeroDims(); addDims(d, LABEL[label], .7); for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
-        this.lastDims = d; if (this.speechEnd == null) this.speechEnd = this.clock;
+        this.lastDims = d; this.speechEnd = this.clock;      // 新情绪从现在开始淡，不按上次说完的时刻算
         for (const k of DIMS) this.mood[k] = Math.max(this.mood[k] || 0, d[k] * .6);
         if (this.state === 'idle') this._linger(label);       // 在想 / 在听的时候先不挂，等说完再挂
       }
@@ -926,8 +933,9 @@
     // 短时间里接连被点（不算连击的那种间隔）：第三下起有点嗔怪
     poke() {
       if (!this.enabled) return;
-      const now = this.clock, P = this.pokes = (this.pokes || []).filter(t => now - t < 15);
-      P.push(now); this.lastUser = now;
+      const now = this.clock, real = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
+      const P = this.pokes = (this.pokes || []).filter(t => real - t < 15);    // 按真实时间过期（页面藏起来时 clock 不走）
+      P.push(real); this.lastUser = now;
       const side = Math.random() < .5 ? -1 : 1, g = this.gaze;
       this._startle();
       if (Math.random() < .5) this._blink();
@@ -959,7 +967,7 @@
     // 新的一个回合：上一回合的情绪标签不再兜底
     newTurn() { this.hostLabel = null; }
     speak(line) {
-      this.line = line; this.sentIdx = -1; this.speechEnd = null; this.cues = [];
+      this.line = line; this.sentIdx = -1; this.speechEnd = null; this.cues = []; this.plan = null;   // 没有文字的语音不重演上一条回复
       Object.assign(this.audio, { meanEnv: 0, nEnv: 0, f0s: [] });
       this.setState('speaking');
     }
@@ -1051,10 +1059,10 @@
       // 句子本身读不出情绪时，才用主程序最近给的情绪标签（20 秒内）兜底；句子自己有情绪就不掺
       const host = this.hostLabel && this.clock - this.hostAt < 20 && !s.mood ? this.hostLabel : null;
       const run = { key: _descRun.key, n: _descRun.n };
-      let P = analyze(s, this.lastDims);
-      if (host && !DIMS.some(k => P.dims[k] > .05)) {
+      let P = analyze(s, null);                              // 先看句子自己有没有情绪（不带上一句的余味）
+      if (!DIMS.some(k => P.dims[k] > .05)) {
         _descRun.key = run.key; _descRun.n = run.n;          // 第二次分析同一句：别让「同一标签连用」的计数多算一次
-        P = analyze(Object.assign({}, s, { mood: host, weight: .4 }), this.lastDims);
+        P = host ? analyze(Object.assign({}, s, { mood: host, weight: .4 }), this.lastDims) : analyze(s, this.lastDims);
       }
       this.plan = Object.assign(P, { s, apexAt: timeAt(s, P.apexIdx) });
       this.lastDims = P.dims;
@@ -1318,6 +1326,7 @@
         if (v > tgt[p.name]) tgt[p.name] = v;
         return age < p.a + p.h + p.r;
       });
+      if (this.state === 'speaking' && this.audio.voicedFor > 0) tgt.pout = 0;     // 冒出来的（点击、作者组合）也一样：出声时不嘟嘴
       // 生气时说到重音：怒筋鼓一下
       if (this._veinThrob && this.state === 'speaking' && this._stressAt && t - this._stressAt < .25) tgt.anger = Math.min(1, tgt.anger + .3);
       // 很久没人理：拿游戏机 / 鱼干；有人说话、打字、开口就收

@@ -147,7 +147,8 @@
       for (const o of s.out) {
         if (blocked(o) || ears.some(x => x.id === o) || NOT_EAR_OUT_RX.test(name(o))) continue;
         const tag = (s.name || '') + ' ' + name(o) + ' ' + o;
-        let side = LEFT_RX.test(tag) && !RIGHT_RX.test(tag) ? 'L' : RIGHT_RX.test(tag) && !LEFT_RX.test(tag) ? 'R' : 'C';
+        const W = words(tag), isL = LEFT_RX.test(tag) || W.includes('l'), isR = RIGHT_RX.test(tag) || W.includes('r');   // LEar / REar 拆词后也认左右
+        let side = isL && !isR ? 'L' : isR && !isL ? 'R' : 'C';
         if (side === 'C' && /[(（]2[)）]\s*$/.test(s.name || '')) side = 'R';                               // 「耳朵」「耳朵(2)」这种成对的
         else if (side === 'C' && (src.physics || []).some(x => x.name === (s.name || '') + '(2)')) side = 'L';
         ears.push({ id: o, side, set: s.name, label: name(o), up: 0 });   // up 方向由校准填
@@ -221,11 +222,12 @@
       // 内容
       const sc = {}, add = (k, w) => { sc[k] = (sc[k] || 0) + w; };
       let face = { mouthForm: 0, browY: 0, browA: 0, eyeOpen: 0, eyeSmile: 0, mouthOpen: 0 };
+      const scored = new Set();
       for (const [id, v, bl] of P) {
         const r = role[id];
         if (!r) { X.unknown++; continue; }
         X.known++;
-        if (r[0] === 'sym' && SYM_EMO[r[1]]) add(...SYM_EMO[r[1]]);
+        if (r[0] === 'sym' && SYM_EMO[r[1]]) { if (!scored.has(r[1])) { scored.add(r[1]); add(...SYM_EMO[r[1]]); } }   // 符号和它的配套动画只算一次
         else if (r[0] === 'gesture' || r[0] === 'prop') { add('gesture', .5); X.gesture = r[1]; }
         else if (r[0] === 'face') {
           const k = r[1].replace(/^(eye|brow)[LR]/, (m, a) => a);   // eyeLOpen → eyeOpen …
@@ -572,10 +574,10 @@
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型缓存）
   async function profile(app, model, modelUrl, opts = {}) {
     const key = 'nekoAdapter:' + modelUrl, fp = fingerprint(model);
-    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 6, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
+    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 7, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
     if (!opts.fresh) {
       let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
-      if (c && c.v === 6 && c.fp === fp) {
+      if (c && c.v === 7 && c.fp === fp) {
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
         if (c.pendingVision && app && opts.vision !== false && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
           const prof = c.prof;
