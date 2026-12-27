@@ -110,7 +110,8 @@ describe('loaded anew', () => {
     expect(settleRequest).not.toHaveBeenCalled()
   })
   it('once it was given it, and before the list was read: that is not in the input as well, and is not sent once more', async () => {
-    vi.mocked(getSessions).mockImplementationOnce(never)
+    // (Read twice: once as it was said.)
+    vi.mocked(getSessions).mockImplementationOnce(never).mockImplementationOnce(never)
     void begin()
     await settle()
     expect(await load()).toBe(true)
