@@ -665,7 +665,7 @@ class _Machine:
     async def reconcile(self):
         return await lc.reconcile_renames(self.root, *(await self.load()))
 
-    def snapshot(self, moves, *, gone=(), commit=True):
+    def snapshot(self, moves, *, gone=(), commit=True, recorded=True):
         """Import a snapshot renaming ``moves`` (unknown numbers arrive as new characters) and dropping ``gone``."""
         def characters(names):
             return {name: {"_reserved": {"character_uid": self.uid(number)}} for number, name in names.items()}
@@ -673,8 +673,9 @@ class _Machine:
         after = {number: name for number, name in {**self.names, **moves}.items() if number not in gone}
         (self.root / "characters.json").write_text(json.dumps({"猫娘": characters(self.names)}), encoding="utf-8")
         removed, kept_local, renamed = operations._removed_local_characters(self.cm, characters(after))
-        # Every move can be told apart, so the import records each of them
-        assert {entry["uid"] for entry in renamed} == {self.uid(number) for number in moves if number in self.names}
+        # The import records every move, except when characters trade names and nothing can be told apart
+        expected = {self.uid(number) for number in moves if number in self.names} if recorded else set()
+        assert {entry["uid"] for entry in renamed} == expected
         removed_characters_recorder(self.cm)(
             removed, kept_local, renamed, fresh_names=operations._fresh_character_names(self.cm, characters(after)),
             replaced=operations._replaced_local_characters(self.cm, characters(after)))
@@ -907,7 +908,7 @@ async def test_a_name_a_rolled_back_import_recorded_is_not_migrated_from(tmp_pat
     await machine.visit(3, 5)
     machine.snapshot({3: "B", 5: "D"})
 
-    async def failing(cls, config_dir, old, new):
+    async def failing(cls, *_args, **_kw):
         raise OSError("spool locked")
 
     with monkeypatch.context() as patch:
@@ -979,6 +980,92 @@ async def test_a_character_takes_its_entries_from_its_own_old_name_before_a_reti
     assert machine.entries() == {1: ["D"]}
 
 
+async def test_a_failed_delete_does_not_leave_the_characters_entries_behind(tmp_path, monkeypatch):
+    from main_logic.visit.subjects import remove_roster_marker_item
+
+    machine = _Machine(tmp_path, {1: "A", 8: "C"})
+    await machine.visit(1, 8)
+    machine.snapshot({1: "B"})
+
+    async def failing(*_args):
+        raise OSError("roster locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lc, "clear_roster_marker", failing)
+        with pytest.raises(OSError):
+            await machine.reconcile()
+    # 1's entries are under B; it moves on to C and waits for the deleted 8 to be retired there
+    deleted = await machine.delete(8)
+    machine.snapshot({1: "C"})
+    # Deleting 1 records all its names, then fails: only the item of its current name is withdrawn
+    item = await machine.delete(1)
+    machine.names[1] = "C"
+    await remove_roster_marker_item(tmp_path, "pending_retire", item)
+    names, uid_of = await machine.load()
+    assert await lc.settle_retire(tmp_path, deleted, names=names, uid_of=uid_of, retire_persona=None)
+    # Mutation: taking its own withdrawn retirement of B for a deleted character's leaves the entries there for good
+    await machine.rename(1, "H")
+    assert await machine.retire()
+    assert machine.entries() == {1: ["H"]}
+
+
+@pytest.mark.parametrize("onward", ["A", "D"])
+async def test_only_its_own_visits_follow_from_a_name_still_being_retired(tmp_path, onward):
+    from main_logic.visit.spool import VisitSpool
+    from tests.unit.visit_memory_test_helpers import ln, make_visit, vid
+
+    machine = _Machine(tmp_path, {1: "A", 9: "B"})
+    await machine.visit(1, 9)
+    # A transcript of the deleted 9 from before files carried a uid is found by its name alone
+    legacy = tmp_path / "visit_spool" / f"{vid(2)}.jsonl"
+    legacy.parent.mkdir(exist_ok=True)
+    legacy.write_text(json.dumps({"v": 1, "visit_id": vid(2), "own_char": "B"}) + "\n", encoding="utf-8")
+    await machine.delete(9)
+    machine.snapshot({1: "B"})
+    await make_visit(tmp_path, vid(1), [ln(1)], own_char="B", own_char_uid=machine.uid(1))
+    machine.snapshot({1: onward})
+    assert await machine.reconcile() == frozenset()
+    assert (await VisitSpool(tmp_path, vid(1)).read_state())["own_char"] == onward
+    # Mutation: renaming every file under B takes 9's along, where its retirement no longer finds it
+    assert json.loads(legacy.read_text(encoding="utf-8").splitlines()[0])["own_char"] == "B"
+    assert await machine.retire()
+    assert not legacy.exists()
+    assert (await VisitSpool(tmp_path, vid(1)).read_state())["own_char"] == onward
+
+
+async def test_a_removal_that_rolled_back_does_not_leave_live_entries_behind(tmp_path, monkeypatch):
+    machine = _Machine(tmp_path, {1: "A"})
+    await machine.visit(1)
+    machine.snapshot({1: "B"})
+
+    async def failing(*_args):
+        raise OSError("roster locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lc, "clear_roster_marker", failing)
+        with pytest.raises(OSError):
+            await machine.reconcile()
+    assert machine.entries() == {1: ["B"]}
+    # The import that was to drop 1 rolled back: its retirement of B clears nothing any more
+    machine.snapshot({}, gone={1}, commit=False)
+    machine.snapshot({1: "C"})
+    # Reconciled before that retirement is replayed (mutation: taking B's entries for a deleted character's strands them)
+    assert await machine.reconcile() == frozenset()
+    assert await machine.retire()
+    assert machine.entries() == {1: ["C"]}
+
+
+async def test_removing_a_character_never_clears_a_name_a_rolled_back_import_was_to_give_it(tmp_path):
+    machine = _Machine(tmp_path, {1: "A", 3: "B"})
+    await machine.visit(1, 3)
+    machine.snapshot({1: "B"}, gone={3}, commit=False)
+    # 1 never was B: removing it now must leave 3's entries there alone (mutation: retiring every name of its marker loses them)
+    machine.snapshot({3: "A"}, gone={1})
+    assert await machine.retire()
+    assert await machine.reconcile() == frozenset()
+    assert machine.entries() == {3: ["A"]}
+
+
 async def test_entries_made_under_a_name_once_its_retirement_is_done_follow(tmp_path):
     machine = _Machine(tmp_path, {1: "A", 9: "B"})
     await machine.visit(1, 9)
@@ -1002,3 +1089,53 @@ async def test_renaming_a_character_whose_rename_waits_for_a_queued_one_settles_
     await machine.rename(2, "G")
     assert machine.markers() == []
     assert machine.entries() == {1: ["C"], 2: ["G"]}
+
+
+async def _behind_a_rename_stuck_for_good(root):
+    """3's rename E -> C is ambiguous for good, 4 being called C: their snapshot traded names, which is never recorded."""
+    machine = _Machine(root, {1: "A", 2: "Y", 3: "E", 4: "X", 6: "F"})
+    await machine.visit(1, 2, 3, 6)
+    await machine.rename(3, "C", crash=True)
+    machine.snapshot({3: "X", 4: "C"}, recorded=False)
+    return machine
+
+
+@pytest.mark.parametrize("steps", [
+    pytest.param([{1: "E"}, {2: "A"}], id="directly"),
+    pytest.param([{6: "E"}, {1: "F"}, {2: "A"}], id="over-another-rename"),
+])
+async def test_the_holder_of_a_lent_name_can_be_deleted_while_the_lender_waits_for_good(tmp_path, steps):
+    machine = await _behind_a_rename_stuck_for_good(tmp_path)
+    for step in steps:
+        machine.snapshot(step)
+    # 1 left A to 2 but cannot move on until 3 or 4 is deleted: say so (mutation: answering "retry later" names nobody)
+    with pytest.raises(lc.RenamePendingElsewhere) as caught:
+        await machine.rename(2, "Z")
+    assert caught.value.ambiguous == ("X", "C")
+    # Deleting 2 goes ahead (mutation: refusing it leaves no way out) and keeps what 1 has under A
+    await machine.delete(2)
+    assert await machine.retire()
+    assert machine.entries()[1] == ["A"]
+    await machine.delete(4)
+    assert await machine.retire()
+    assert await machine.reconcile() == frozenset()
+    assert machine.markers() == []
+    assert machine.entries()[1] == [machine.names[1]] and machine.entries()[3] == ["X"]
+
+
+async def test_a_name_an_ambiguous_rename_only_reserves_still_says_whom_to_delete(tmp_path):
+    machine = await _behind_a_rename_stuck_for_good(tmp_path)
+    machine.snapshot({3: "G"}, commit=False)
+    assert await lc.name_marker_state(tmp_path, "G") == lc.NAME_RENAMING
+    pending = []
+    await lc.reconcile_renames(tmp_path, *(await machine.load()), pending_markers=pending)
+    # Mutation: leaving G out answers "retry later" for a name that only a deletion frees
+    ((marker, held),) = pending
+    assert "G" in held
+    assert lc.conflicting_characters(marker, held, machine.uid_of()) == ("X", "C")
+    # Whoever really gets that name has nothing to do with the conflict: it is not named, and its own rename settles
+    taken = {**marker, "old": "E", "new": "G", "chained": ["C"], "unowned": ["G"]}
+    assert lc.conflicting_characters(taken, held, {**machine.uid_of(), "G": machine.uid(6)}) == ("X", "C")
+    machine.snapshot({6: "G"})
+    await machine.reconcile()
+    assert machine.entries()[6] == ["G"]
