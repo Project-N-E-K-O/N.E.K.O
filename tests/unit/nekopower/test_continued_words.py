@@ -673,6 +673,73 @@ async def test_one_passed_by_as_the_one_before_it_was_taken_up_again_is_heard_to
     assert told_in([told], "in capitals", "and a border", *ALL) == ["in capitals", "and a border"]
 
 
+@runtimes()
+@pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
+@pytest.mark.parametrize("how", ["its-process-went-away", "the-host-shut-down", "the-host-gone"])
+@pytest.mark.parametrize("typed", [False, True], ids=["try-again", "typed"])
+async def test_what_waited_for_an_answer_that_never_came_is_there_once(world: World, how: str, forgot: bool, typed: bool) -> None:
+    """It had asked the user something, and what they had said before that waited with the host for the answer: all of that is with the next one, but for what they took back."""
+    from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+    agents, ledger = world.host.task_agents, world.host.ledger
+    world.script(held("asks"))
+    first = await hand_over(world, WORK)
+    await world.at_turn(1)
+    await add(world, first, A, C, B)
+    await wait_until(lambda: [len(of.given) for of in agents._sessions.values()] == [4], what="its runtime having it")
+    world.let_go_to()
+    await world.status(first, "waiting_user")
+    await world.at_rest(first)
+    waited = await ledger.unheard(first)
+    assert world.turns() == 1 and len(waited) == 3
+    assert await world.host.take_back(first, waited[1])
+    if how == "its-process-went-away":
+        (session,) = agents._sessions.values()
+        if world.name == BUILTIN:
+            agents._on_runtime_event({"type": "ended", "session_id": session.session_id, "seq": 99, "reason": "error", "error": PROCESS_EXITED_ERROR})
+        else:
+            agents._runtime_of(session)._sessions[session.session_id].process.connection.kill()
+        await world.failed(first)
+    else:
+        await world.went_away(cleanly=how == "the-host-shut-down")
+        await world.open()
+        await world.status(first, "failed")
+    if forgot:
+        await forgets(world, first)
+    again = "" if typed else (await last_brief(world))["text"]
+    second, told = await goes_on(world, D if typed else "")
+    before, now = before_and_now(told)
+    given = D if typed else again
+    assert told_in([now], *ALL) == [text for text in ALL if text == given or text in (A, B)]
+    assert told_in([before], *ALL) == ([WORK] if forgot and given != WORK else [])
+    assert (await world.host.ledger.get(second)).continues == first and await world.host.ledger.unheard(second) == []
+    await world.read_anew()
+
+
+@runtimes()
+async def test_what_waited_for_an_answer_and_the_answer_are_there_once_where_the_host_went_away_as_they_were_sent(world: World) -> None:
+    world.script(held("asks"))
+    first = await hand_over(world, WORK)
+    await world.at_turn(1)
+    await add(world, first, A, B)
+    world.let_go_to()
+    await world.status(first, "waiting_user")
+    await world.at_rest(first)
+    (session,) = world.host.task_agents._sessions.values()
+
+    async def on_its_way(*_args: Any, **_more: Any) -> None:
+        """It never gets there."""
+
+    world.monkeypatch.setattr(world.host.task_agents._runtime_of(session), "prompt", on_its_way)
+    assert await world.host.answer(first, C)
+    await world.went_away(cleanly=False)
+    await world.open()
+    await world.status(first, "failed")
+    _second, told = await goes_on(world, D)
+    assert told_in([told], *ALL) == [A, B, C, D]
+    await world.read_anew()
+
+
 async def _states(world: World, commission_id: str) -> dict[str, str]:
     def read(conn: Any) -> dict[str, str]:
         return {row["text"]: row["state"] for row in conn.execute("SELECT text, state FROM to_tell WHERE commission_id = ?", (commission_id,))}
