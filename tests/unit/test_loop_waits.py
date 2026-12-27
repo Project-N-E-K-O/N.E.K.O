@@ -53,15 +53,13 @@ async def test_waiting_for_a_task_raises_what_the_task_raised():
 
 
 @pytest.mark.asyncio
-async def test_a_task_that_never_ends_still_fails_and_keeps_running():
+async def test_a_task_that_never_ends_fails_the_wait_and_is_cancelled():
     task = asyncio.create_task(asyncio.Event().wait())
-    try:
-        with pytest.raises(AssertionError, match="condition not reached"):
-            await wait_finished(task, timeout=0.05)
-        assert not task.done()
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    with pytest.raises(AssertionError, match="condition not reached"):
+        await wait_finished(task, timeout=0.05)
+    # What is left for a caller's cleanup ends on its own.
+    await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled()
 
 
 @pytest.mark.asyncio

@@ -62,7 +62,11 @@ async def wait_finished(task: asyncio.Future, timeout: float = 5.0, *, poll: flo
 
     ``asyncio.wait_for(task, 2)`` with the stall protection above: its timer and
     the turns the task still needs come due together after a stall, and the
-    timer wins. When time is up the task is left running, not cancelled.
+    timer wins. Like ``wait_for`` it cancels the task when time is up, but does
+    not wait for it to end.
     """
-    await wait_until(task.done, timeout, poll=poll)
+    try:
+        await wait_until(task.done, timeout, poll=poll)
+    finally:
+        task.cancel()  # Does nothing to a task that has ended.
     return task.result()
