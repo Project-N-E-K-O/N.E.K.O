@@ -57,7 +57,7 @@ export interface Draft {
 const isStep = (entry: JournalEntry): boolean =>
   entry.type === 'thinking' || entry.type === 'tool' || entry.type === 'plan' || entry.type === 'ask'
   || (entry.type === 'notice' && entry.level === 'error')
-  // How it stands, said along the way. What it says at the end is among the replies already.
+  // How it stands, said along the way. What it says at the end is among what it said (`turnView`).
   || (entry.type === 'report' && entry.status === 'progress')
 
 /** What was changed in one turn: each file once, with everything that was added and taken away. */
@@ -99,7 +99,18 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   const briefs: BriefEntry[] = []
   const pieces: TurnPiece[] = []
   let began = false
-  let said = false
+  const end = head ? head.end : outline?.end ?? null
+  // What it reported last, where it said nothing itself after that: it is what it said. Not where its last words before it are the
+  // same word for word. (The line of a session and the search go by this too: `reports_as_replies` of the host's `journal/entries.py`.)
+  let reported: ReportEntry | null = null
+  /** Where somebody spoke first after that, and whether the familiar was to be named anew there: it stands before that word. */
+  let before: { at: number; named: boolean } | null = null
+  let said = ''
+  const spoke = (text: string) => {
+    if (!text.trim()) return
+    said = text.trim()
+    reported = null
+  }
   // Somebody spoke in between: what the familiar does next starts with its own name again.
   let interrupted = false
   const speaks = (id: string, at: number) => {
@@ -121,6 +132,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     if (entry.type === 'brief') {
       if (!began) briefs.push(entry)
       else {
+        if (reported) before ??= { at: pieces.length, named: interrupted }
         pieces.push({ kind: 'brief', id: entry.id, entry })
         interrupted = true
       }
@@ -140,11 +152,15 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
         last.draft ||= Boolean(more)
       }
       else pieces.push({ kind: 'reply', id: entry.id, text, draft: Boolean(more) })
-      said ||= Boolean(text.trim())
+      spoke(text)
     } else if (isStep(entry)) {
       step(withDraft(entry as StepEntry, written))
     } else if (entry.type === 'report') {
       reports.push(entry)
+      if (entry.text.trim()) {
+        reported = said === entry.text.trim() ? null : entry
+        before = null
+      }
     } else if (entry.type === 'notice' || entry.type === 'compacted') {
       pieces.push({ kind: 'line', id: entry.id, entry })
     }
@@ -158,18 +174,19 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     if (draft.type === 'reply') {
       speaks(draft.id, draft.at)
       pieces.push({ kind: 'reply', id: draft.id, text, draft: true })
-      said ||= Boolean(text.trim())
+      spoke(text)
     } else if (draft.type === 'thinking') {
       step({ type: 'thinking', id: draft.id, cursor: Number.MAX_SAFE_INTEGER, rev: 0, at: draft.at, turn: id, commission: null, text, full: null, ended_at: null })
     }
   }
-  // One that said nothing itself but reported: the report is what it said.
-  const last = reports[reports.length - 1]
-  if (!said && last?.text.trim()) {
-    speaks(last.id, last.at)
-    pieces.push({ kind: 'reply', id: last.id, text: last.text, draft: false })
+  // Only once it is over, and its run with it: until then it may still say it itself, as the agents of other makers do right after they reported.
+  // (Whether that is so is said by the newer of its entry and its line in the table of contents.)
+  const newer = head && head.rev > (outline?.rev ?? 0) ? head : outline ?? head
+  const answer = end === null || newer?.running ? null : (reported as ReportEntry | null)
+  if (answer) {
+    const { at, named } = before as { at: number; named: boolean } | null ?? { at: pieces.length, named: interrupted }
+    pieces.splice(at, 0, ...(named ? [{ kind: 'who' as const, id: `who:${answer.id}`, at: answer.at }] : []), { kind: 'reply', id: answer.id, text: answer.text, draft: false })
   }
-  const end = head ? head.end : outline?.end ?? null
   return {
     id,
     commission: head?.commission ?? entries[0]?.commission ?? outline?.commission ?? null,

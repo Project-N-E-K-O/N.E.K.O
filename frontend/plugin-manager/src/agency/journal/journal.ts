@@ -202,7 +202,9 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
       const mine = hold(each.turn)
       // What could not be read is tried again.
       mine.failed.value = false
-      if (!mine.outline.value || mine.outline.value.rev < each.rev) mine.outline.value = each
+      const had = mine.outline.value
+      // As new as the one that is here, it tells one thing more: that nobody is at work on it any more, its host having gone away.
+      if (!had || had.rev < each.rev || (had.rev === each.rev && had.running && !each.running)) mine.outline.value = each
     }
     for (const entry of answer.between) place(entry)
     listed = answer.cursor

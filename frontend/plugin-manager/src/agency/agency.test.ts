@@ -829,6 +829,18 @@ describe('why one is stuck', () => {
     unmount?.()
     return said
   }
+  it('is said in the page\'s words where its program stopped, or ours was closed', () => {
+    const ended = (more: Record<string, unknown>) => {
+      const turn = [{ turn: 't', commission: 'c', at: 1, type: 'turn', id: 't', cursor: 1, ended_at: 2, end: 'failed', ...more }]
+      const { host } = show(TurnTail, { view: turnView('t', turn as unknown as JournalEntry[], [], null, true), row, latest: true })
+      const said = get(host, 'turn-trouble')!.querySelector('p')!.textContent
+      unmount?.()
+      return said
+    }
+    expect(ended({ reason: 'the runtime process exited', code: 'process_exited' })).toBe('它的程序中途断掉了')
+    expect(ended({ reason: 'the host process ended before this finished', code: 'host_ended' })).toBe('还没做完，N.E.K.O 就关掉了')
+    expect(ended({ reason: 'no such model' })).toBe('no such model')
+  })
   it('is said in the page\'s words by its code, and as the host wrote it only where there are none', () => {
     expect(why('runtime_not_installed', true)).toBe('它的程序没装，或者被移走了')
     expect(why('runtime_not_installed', false)).toBe('它的程序没装，或者被移走了')
@@ -947,6 +959,12 @@ describe('a turn its sign-in stopped', () => {
     expect(model.ways).toEqual(['trouble-act'])
     // One that is gone cannot go on; and what another sent out is not the user's to give to somebody else.
     expect(told(stopped('account_gone')).ways).toEqual(['trouble-another'])
+    // Taken away since, there is nothing to sign in to where it is stuck on that; of a turn from before it is said what stopped it then.
+    const gone = { account: { id: 'acc_1', name: '', gone: true } }
+    const stuck = told(stopped('account_needs_login'), { ...gone, commission: { ...row.commission!, id: 'c', status: 'blocked', stuck_on_runtime: { wanted: 'codex', reason: 'x', code: 'account_needs_login', account: { id: 'acc_1', name: '公司那个号' } } } })
+    expect(stuck.words).toContain('它的账号已经删了')
+    expect(stuck.ways).toEqual(['trouble-another'])
+    expect(told(stopped('account_quota'), gone).words).toContain('它的账号额度用完了')
     expect(told(stopped('account_quota'), { parent_id: 's-boss' }).ways).toEqual(['trouble-act'])
   })
   const carryOn = async (view: ReturnType<typeof stopped>, read: Partial<KindAccount> | null) => {

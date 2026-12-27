@@ -51,7 +51,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
-from nekopower.host.journal.entries import Facts, Normalized, normalize
+from nekopower.host.journal.entries import Facts, Normalized, normalize, reports_as_replies
 from nekopower.host.journal.reader import facts_of, rows_of
 from nekopower.host.outside_records import OUTSIDE_PREFIX
 
@@ -78,7 +78,7 @@ _SHOWN = 120
 _BEFORE = 14
 
 # Another one where what is in the file, or how it is cut, is another: the file is made anew.
-_VERSION = 1
+_VERSION = 2
 _SCHEMA = (
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
     # The commissions read further than all of them were (``meta.upto``), and how far.
@@ -255,21 +255,16 @@ def _plan(conn: sqlite3.Connection, upto: int, ends: str, theirs: Sequence[str])
 def texts_of(made: Normalized) -> list[_Text]:
     """What was said among the entries of a commission: by the user or whoever gave it, and by the task agent.
 
-    Of a turn in which it said nothing itself, what it reported last is what
-    it said; of any other, what it reported is not shown
-    (``turnView`` of ``frontend/plugin-manager/src/agency/journal/turns.ts``).
+    What it reported is what it said only where it did not say it itself
+    (``reports_as_replies``); any other report is not shown as said.
     """
     found = []
-    spoke = {entry["turn"] for entry in made.entries if entry["type"] == "reply" and entry["text"].strip()}
-    reported = {
-        entry["turn"]: entry["id"] for entry in made.entries
-        if entry["type"] == "report" and entry["status"] != "progress" and entry["turn"] not in spoke
-    }
+    reported = set(reports_as_replies(made.entries).values())
     for entry in made.entries:
         kind = entry["type"]
         if kind == "brief" and entry.get("gone") is not True:
             what, who, text = "brief", str(entry["from"]), entry["text"]
-        elif kind == "reply" or (kind == "report" and reported.get(entry["turn"]) == entry["id"]):
+        elif kind == "reply" or entry["id"] in reported:
             what, who, text = "reply", "", _unmarked(entry["text"])
         elif kind == "ask":
             what, who, text = "answer", "user", str(entry.get("answer") or "")

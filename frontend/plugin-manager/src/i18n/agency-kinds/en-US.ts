@@ -31,7 +31,7 @@ const messages: KindsMessages = {
   her: {
     house: 'Not sure? Take the in-house one. It can do a bit of everything',
     account: '{who} is using {busy}. Take {free} this time', accountPlain: 'One account is busy. Take a free one this time', first: 'the first one',
-    reads: 'It reads files without asking you first',
+    reads: 'It may read files without asking you first',
     away: 'It has never been here. Bring it here first',
     signin: 'It is here, but not signed in yet',
     old: 'Its version is too old. Time for an update',
@@ -117,7 +117,7 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: 'New work goes first to', swap: 'Change', now: 'Work in hand stays where it is', meanwhile: 'It cannot come yet. New work goes to the house one',
-    outside: 'They use your own sign-in', reads: 'They read files without asking, and ask before they change anything',
+    outside: 'They use your own sign-in', reads: 'They ask before changing anything outside their folder or running a command that changes something. They may read files without asking',
     comes: 'Comes with NekoPower', version: 'Version {version}', using: '{count} familiar uses it | {count} familiars use it', fetched: 'Downloaded when it is needed', how: 'Install it as its maker says, and it shows up here', away: '{count} more kind not here yet | {count} more kinds not here yet',
     limits: {
       none: 'No limit', hoursNone: 'No time limit', messagesNone: 'no message limit',

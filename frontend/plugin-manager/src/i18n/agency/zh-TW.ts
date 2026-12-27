@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: '家裡的',
     asks: {
-      every_tool: { short: '每一步都先問', long: '每一步都先問你' },
-      writes_and_commands: { short: '改東西前先問', long: '讀檔案不會先問你' },
+      every_tool: { short: '跑指令前先問', long: '跑指令、動資料夾外的東西先問你' },
+      writes_and_commands: { short: '改外面的東西前先問', long: '資料夾裡的讀寫不一定先問' },
       none: { short: '做什麼都不問', long: '做什麼都不會先問你' },
       untried: { short: '還沒試過', long: '我們還沒試過這一種，它動手前可能不會先問你' },
     },
@@ -166,6 +166,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: '「AI 服務」裡用的是 ChatGPT 訂閱，給不了它',
       host_model_none: '「AI 服務」裡還沒設定模型',
       host_model_unsupported: '它用不了「AI 服務」裡的模型',
+      process_exited: '它的程式中途斷掉了',
+      host_ended: '還沒做完，N.E.K.O 就關掉了',
     },
   },
   notice: {

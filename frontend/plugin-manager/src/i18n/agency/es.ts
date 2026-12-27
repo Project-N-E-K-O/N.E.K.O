@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: 'De casa',
     asks: {
-      every_tool: { short: 'Pregunta siempre', long: 'Te pregunta antes de cada paso' },
-      writes_and_commands: { short: 'Pregunta antes de cambiar', long: 'Lee archivos sin preguntarte' },
+      every_tool: { short: 'Pregunta antes de un comando', long: 'Pregunta: comandos u otra carpeta' },
+      writes_and_commands: { short: 'Pregunta si cambia algo fuera', long: 'En su carpeta puede no preguntar' },
       none: { short: 'No pregunta', long: 'Lo hace todo sin preguntarte' },
       untried: { short: 'Aún sin probar', long: 'Aún no hemos probado este tipo: puede actuar sin preguntarte antes' },
     },
@@ -168,6 +168,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: '«Servicio IA» usa una suscripción de ChatGPT que no puede compartir',
       host_model_none: 'Aún no hay modelo en «Servicio IA»',
       host_model_unsupported: 'No puede usar el modelo de «Servicio IA»',
+      process_exited: 'Su programa se cortó a medias',
+      host_ended: 'N.E.K.O se cerró antes de terminar esto',
     },
   },
   notice: {

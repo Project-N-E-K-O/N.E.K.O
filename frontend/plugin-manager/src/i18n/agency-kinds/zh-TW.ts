@@ -31,7 +31,7 @@ const messages: KindsMessages = {
   her: {
     house: '拿不準就選家裡的，它什麼都會一點',
     account: '{busy}有{who}在用，這次用{free}吧', accountPlain: '有帳號正忙著，這次用閒著的吧', first: '原來那個',
-    reads: '它讀檔案不會先問你哦',
+    reads: '它讀檔案不一定先問你哦',
     away: '它還沒來過，要先請它來',
     signin: '它來了，可還沒登入',
     old: '它的版本太舊了，更新一下吧',
@@ -117,7 +117,7 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: '新工作先交給', swap: '換一種', now: '正在辦的工作不會換', meanwhile: '它還來不了，新工作先給家裡的',
-    outside: '用的是你自己登入的那份', reads: '讀檔案不會先問你，改東西前才問',
+    outside: '用的是你自己登入的那份', reads: '改資料夾外面的東西、跑會改東西的指令前先問你，讀檔案不一定問',
     comes: '隨喵能力內建', version: '版本 {version}', using: '{count} 隻使魔在用', fetched: '用到的時候再下載', how: '照官方的說明裝好，再回來就能看見它', away: '還沒請來的 {count} 種',
     limits: {
       none: '不限', hoursNone: '不限時長', messagesNone: '不限則數',
