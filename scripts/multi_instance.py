@@ -103,6 +103,8 @@ WORKSHOP_CONFIG_NAME = "workshop_config.json"
 WORKSHOP_CONFIG_PATH_FIELDS = (
     "default_workshop_folder", "user_mod_folder", "user_workshop_folder", "steam_workshop_path",
 )
+# Managed per-instance data that a configured Workshop folder must not overlap.
+PRIVATE_DATA_DIRS = ("config", "state", "memory")
 PROCESS_FIELDS = (("owner_pid", "owner_token"), ("pid", "pid_token"), ("shell_pid", "shell_token"))
 GRACEFUL_SHUTDOWN_TIMEOUT = 50.0
 OWNER_MAX_RELAUNCHES = 5
@@ -2082,8 +2084,11 @@ def _workshop_dirs_inside_source(
         if resolved is None:
             continue
         candidate, relative = resolved
-        if relative == Path("."):
-            continue
+        if not relative.parts or os.path.normcase(relative.parts[0]) in PRIVATE_DATA_DIRS:
+            raise SystemExit(
+                f"--copy-assets cannot copy {field_name}={config[field_name]!r}: that folder also "
+                "holds config or memory; move the models to their own folder first"
+            )
         try:
             if not candidate.is_dir():
                 continue
@@ -2096,9 +2101,26 @@ def _workshop_dirs_inside_source(
     return dirs
 
 
+def _load_source_workshop(
+    source: Path,
+) -> tuple[dict[str, Any] | None, list[tuple[Path, Path]]]:
+    """Validate the source Workshop config; return it and the folders to copy."""
+    path = source / "config" / WORKSHOP_CONFIG_NAME
+    if not path.is_file():
+        return None, []
+    try:
+        config = read_json(path)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"source {WORKSHOP_CONFIG_NAME} is unreadable: {path} ({exc})") from exc
+    if not isinstance(config, dict):
+        raise SystemExit(f"source {WORKSHOP_CONFIG_NAME} is not a JSON object: {path}")
+    return config, _workshop_dirs_inside_source(config, source_root=source)
+
+
 def _stage_profile_dir(
     root: Path, name: str, source: Path, chars: dict[str, Any], uid: str | None,
     args: argparse.Namespace, *, build_id: str, subscription_source: Path,
+    workshop: tuple[dict[str, Any] | None, list[tuple[Path, Path]]] = (None, []),
 ) -> Path:
     """Build the new profile tree in a staging directory, outside the lock."""
     staging = root / f".{name}.staging-{os.getpid()}-{build_id}"
@@ -2135,26 +2157,10 @@ def _stage_profile_dir(
 
         if args.copy_assets:
             # Local Workshop models are addressed through workshop_config.json.
-            # Validate it before copying large assets, then copy every configured
-            # directory that lives inside the source data root; never leave the
-            # config pointing at the source profile (or at our staging dir).
-            workshop_config: dict[str, Any] | None = None
-            workshop_dirs: list[tuple[Path, Path]] = []
-            workshop_config_src = source / "config" / WORKSHOP_CONFIG_NAME
-            if workshop_config_src.is_file():
-                try:
-                    workshop_config = read_json(workshop_config_src)
-                except (OSError, ValueError) as exc:
-                    raise SystemExit(
-                        f"source {WORKSHOP_CONFIG_NAME} is unreadable: {workshop_config_src} ({exc})"
-                    ) from exc
-                if not isinstance(workshop_config, dict):
-                    raise SystemExit(
-                        f"source {WORKSHOP_CONFIG_NAME} is not a JSON object: {workshop_config_src}"
-                    )
-                workshop_dirs = _workshop_dirs_inside_source(
-                    workshop_config, source_root=source,
-                )
+            # Copy every configured directory that lives inside the source data
+            # root; never leave the config pointing at the source profile (or at
+            # our staging dir).
+            workshop_config, workshop_dirs = workshop
             copied_asset_sources: list[Path] = []
             for asset_name in ASSET_DIRS:
                 src = source / asset_name
@@ -2214,6 +2220,28 @@ def _stage_profile_dir(
         raise
 
 
+def _refuse_memory_loss(
+    profile: dict[str, Any], prof_dir: Path, args: argparse.Namespace,
+) -> None:
+    """A rebuild starts from empty memory; never drop existing memory silently."""
+    if args.discard_memory:
+        return
+    roots = [prof_dir / "data"]
+    selected = _selected_root_from_profile_policy(profile)
+    if selected is not None and selected not in roots:
+        roots.append(selected)
+    found = [
+        root / "memory" for root in roots
+        if any(path.is_file() for path in (root / "memory").rglob("*"))
+    ]
+    if found:
+        raise SystemExit(
+            f"profile {args.name!r} already has chat memory, and a rebuild starts from empty "
+            f"memory: {', '.join(map(str, found))}; back it up if needed, then pass "
+            "--discard-memory to rebuild anyway"
+        )
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if not NAME_RE.fullmatch(args.name):
@@ -2256,6 +2284,9 @@ def cmd_init(args: argparse.Namespace) -> int:
     if not chars_path.is_file():
         raise SystemExit(f"source data root has no config/characters.json: {source}")
     chars = _pick_role(read_json(chars_path), args.role, args.keep_roles, mutate=True)
+    workshop = _load_source_workshop(source) if args.copy_assets else (None, [])
+    if existing is not None:
+        _refuse_memory_loss(existing, prof_dir, args)
 
     base = args.port_base
     if base is not None:
@@ -2304,7 +2335,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     build_id = uuid.uuid4().hex
     staging = _stage_profile_dir(
         root, args.name, source, chars, uid, args, build_id=build_id,
-        subscription_source=subscription_source,
+        subscription_source=subscription_source, workshop=workshop,
     )
     backup: Path | None = None
     journal_path = _rebuild_journal_path(root, args.name)
@@ -2335,6 +2366,8 @@ def cmd_init(args: argparse.Namespace) -> int:
                     )
                 if current_live:
                     raise SystemExit(f"profile {args.name!r} is running; stop it before rebuilding")
+                # The instance may have written its first memory before it stopped.
+                _refuse_memory_loss(current, prof_dir, args)
 
             if base is not None:
                 conflicts = _port_base_conflicts(base, manifest, ignore=args.name if args.force else None)
@@ -3326,6 +3359,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--electron-config", default=None, help="core_config.txt template for the shell's userData")
     p_init.add_argument("--force", action="store_true",
                         help="rebuild the profile directory (stops it first if running; unregistered directories are never removed)")
+    p_init.add_argument("--discard-memory", action="store_true",
+                        help="with --force: allow the rebuild to drop chat memory the profile already has")
     p_init.set_defaults(func=cmd_init)
 
     p_launch = sub.add_parser("launch", help="launch one profile (or `all`)")

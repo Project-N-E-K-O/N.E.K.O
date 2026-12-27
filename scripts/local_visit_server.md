@@ -268,6 +268,8 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
 - `GET /api/visit/history`：当前账号已绑定 guest 的场次列表（`items[]`，含 `role`/对端名字/短码/起止时间）。
 - `GET /api/visit/details/{visit_id}`：参与者可读；返回 `transport:'livekit'`、`started_at`/`ended_at`/
   `duration_s`、`usage:null`、`lines:[]`、`uploaded:{host,guest}`、`requester_role`（空转录的合法结构）。
+  没有被取消、也没有超时的场次没有明确的结束时刻，`ended_at` 取查询时刻，所以 `duration_s` 只用来核对结构，
+  不代表真实串门时长。
 - `POST /api/visit/reports`：参与者可提交；首发 201 `{report_id}`，同一账号同一场再来 200 `{report_id, duplicate:true}`。
 - `/api/visit/direct/...` 未实现（FastAPI 默认 404）。好友定向邀请（`direct`）不在这个替身的范围内；
   host 请求带 `direct:true` 时会省略 `invite_code`（只给 `invite_expires_at`），但 guest 没有对应的

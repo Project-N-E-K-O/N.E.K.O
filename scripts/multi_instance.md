@@ -21,15 +21,15 @@
 
 `init` 会：
 1. 从 `--from-data` 复制 `config/` 里的 `core_config.json`（含 API Key/模型设置）、`user_preferences.json`、`voice_storage.json`（如存在）和 `characters.json`，并复制订阅配置 `state/subscriptions.json`（订阅计划/档位/API key，如存在）；不传 `--from-data` 时配置默认读日常数据根（Windows `%LOCALAPPDATA%\N.E.K.O`）的 `state/storage_policy.json`：有绝对路径且可用的 `selected_root` 就用它（用户在应用里搬过存储位置）；**只有策略文件不存在或没有 `selected_root` 字段时才退回日常数据根**；策略文件不可读/JSON 无效或顶层不是对象、`selected_root` 为空/非字符串/非绝对路径/目录不存在或无法访问时都直接报错退出（提示修复策略/恢复目录或显式传 `--from-data`，不会悄悄改用旧数据根，也不会在 `--force` 时先停掉旧实例）；**订阅文件跟着锚点目录走，不跟 `selected_root`**：不传 `--from-data` 时优先读日常数据根 `state/storage_policy.json` 里的绝对 `anchor_root`（它由存储策略/环境变量决定，可能不是日常数据根），没有这一字段或不是绝对路径才退回日常数据根；从该锚点的 `state/subscriptions.json` 复制，而不是从 `selected_root/state/` 复制（显式 `--from-data` 时从该来源的 `state/` 复制）。最终采用的来源会打印在 `source :` 行；
-2. 把 `characters.json` 的 `猫娘` **裁剪为只有一个角色** 并设 `当前猫娘`（`--keep-roles` 可关闭裁剪）——每个实例只加载这一个角色，省内存；新角色要加入 profile 请先在大 profile 里配好再 `init --force`（会先校验来源/角色/端口，再停掉在跑的该 profile 并等它退出，再重建目录）；
+2. 把 `characters.json` 的 `猫娘` **裁剪为只有一个角色** 并设 `当前猫娘`（`--keep-roles` 可关闭裁剪）——每个实例只加载这一个角色，省内存；新角色请先在日常数据里配好，再用新名字 `init` 一个 profile；`init --force` 会从头重建已有 profile（先校验来源/角色/端口，再停掉在跑的该 profile 并等它退出，再重建目录），**该 profile 已有聊天记忆时默认拒绝**，备份后加 `--discard-memory` 才会丢弃记忆继续重建；
 3. 拒绝覆盖**未登记在清单里**的同名已有目录（`--force` 也不绕过；请自行移走/删除），并拒绝来源目录位于目标 profile 目录内、或 profile 目录位于来源目录内的路径组合；
 4. 写入 `data/state/storage_policy.json`（`first_run_completed: true`、`anchor_root = selected_root = data`）。**没有它，全新数据根会卡在 `selection_required` 的 limited-mode**（弹出存储位置选择，业务接口 409）；
 5. 按 `49111 + 100n` 选一组空闲端口：`MAIN_SERVER_PORT` / `MEMORY_SERVER_PORT` / `TOOL_SERVER_PORT` / `USER_PLUGIN_SERVER_PORT`；显式 `--port-base` 必须让 `base..base+5` 落在 `1..65535`，且不能与已登记 profile 的端口块重叠（`--force` 重建自身除外）、这四个端口都要空闲；自动选择到 65535 还没有空块会明确报端口耗尽。资源复制先在临时目录完成，写完清单才切换目录；暂存树从第一个 `mkdir` 起为 `0700`，配置复制以 `0600` 创建目标文件后再写入内容（避免 API Key 短暂落到其他本机账号可读的暂存副本），最终 profile 目录保持 `0700`；重建时目录切换/清单提交在清单锁内，并在切换前写 `.rebuild-<name>.json` 日志（含旧目录备份/新目录暂存/新 `build_id`，暂存/备份路径带本次 `build_id`）。进程在切换中途被杀后，下一条命令会自动恢复：只有清单仍属于旧构建才回滚到旧备份并清掉暂存；回滚前若清单里仍有存活/身份未知的进程会中止并保留备份与日志；已提交的清掉备份和暂存；清单已删除或被另一代重建时只清理本次遗留，不会复活旧目录（旧格式日志缺 `old_existed` 且清单已消失时直接中止，不推断回滚）；**日志不可读/格式无效、回滚失败、目录（目标/备份/暂存）清理不完整都会直接报错并阻止这条命令继续**（保留备份和日志，修好文件系统问题后重试）；首次 init 若清单保存失败且未登记的临时安装目录删不掉，同样保留日志供下次恢复重试；`stop` 遇到被已验证存活进程阻断的重建/删除恢复时会先放行本次停止，停止成功后自动重试恢复（身份未知的进程仍拒绝）；成功清理后只在清单锁内、且日志仍属于本次 `build_id` 时才删除日志，避免两个并发 `init --force` 互相删日志；`init` 取得清单锁后会先解析该 profile 尚待恢复的重建/删除日志并重新读取清单，再写自己的日志，避免覆盖旧日志使备份成为孤儿；
 6. 生成 `userdata/core_config.txt`（从日常 Electron `core_config.txt` 复制模板，替换 `customPorts` / `customUrls=null` / `apiBaseUrl`）与 `port_config.json`；
-7. 可选 `--copy-assets` 复制 `live2d/ vrm/ mmd/ pngtuber/ character_cards/ card_faces/ avatar_tools/` 以及本地创意工坊模型 `workshop/`；同时复制 `config/workshop_config.json`（如存在）和配置引用且位于来源数据根内部的目录（例如 `user_mod_folder=<来源>/mods`、`user_workshop_folder`），其中指向来源数据根内部的路径改到新 profile 的最终 `data/`（不是暂存目录），外部路径保持原样；配置无效时在复制资源前报错并清掉暂存目录；内置模型（yui-lolita 等）自带，只有自建/导入的模型资源才需要复制；
+7. 可选 `--copy-assets` 复制 `live2d/ vrm/ mmd/ pngtuber/ character_cards/ card_faces/ avatar_tools/` 以及本地创意工坊模型 `workshop/`；同时复制 `config/workshop_config.json`（如存在）和配置引用且位于来源数据根内部的目录（例如 `user_mod_folder=<来源>/mods`、`user_workshop_folder`），其中指向来源数据根内部的路径改到新 profile 的最终 `data/`（不是暂存目录），外部路径保持原样；配置无效，或配置的目录是来源数据根本身、`config/`、`state/`、`memory/`（会把来源的配置和记忆一起带过去）时，在停止旧实例和复制资源之前就报错；内置模型（yui-lolita 等）自带，只有自建/导入的模型资源才需要复制；
 8. 可选 `--visit-persona "文本"` 为该角色写一个已确认的串门人设（`config/visit_persona/<character_uid>.json`，`edited=true, reviewed=true`）；没有角色 UID（旧配置）、UID 不是 32 位小写十六进制或 `--keep-roles` 时跳过。
 
-注意：**记忆不复制**（每个 profile 的记忆从空白开始）；配置/人设是快照，之后不会自动同步回主 profile。
+注意：**记忆不复制**（每个 profile 的记忆从空白开始，重建也一样，所以 `init --force` 遇到已有记忆会先拒绝）；配置/人设是快照，之后不会自动同步回主 profile。
 
 ## 命令
 

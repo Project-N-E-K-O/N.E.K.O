@@ -856,6 +856,84 @@ def test_init_copy_assets_invalid_workshop_config_leaves_no_staging(
     assert not (root / "profiles.json").exists()
 
 
+@pytest.mark.parametrize("bad_config", ["broken", "list", "data_root", "config", "memory"])
+def test_init_copy_assets_rejects_bad_workshop_config_before_stopping(
+    tmp_path, monkeypatch, bad_config,
+):
+    source = _make_source(tmp_path / "source-data")
+    text = {
+        "broken": "{",
+        "list": "[]",
+        "data_root": json.dumps({"user_mod_folder": str(source)}),
+        "config": json.dumps({"user_mod_folder": str(source / "config")}),
+        "memory": json.dumps({"user_mod_folder": str(source / "memory" / "mods")}),
+    }[bad_config]
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    (source / "config" / "workshop_config.json").write_text(text, encoding="utf-8")
+    before = _read_json(root / "profiles.json")["profiles"]["beta"]["build_id"]
+    monkeypatch.setattr(mi, "_shutdown_profile", lambda *a, **k: pytest.fail("must not stop"))
+    monkeypatch.setattr(mi, "_stage_profile_dir", lambda *a, **k: pytest.fail("must not copy"))
+    with pytest.raises(SystemExit):
+        mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
+                 "--from-data", str(source), "--copy-assets", "--force"])
+    assert _read_json(root / "profiles.json")["profiles"]["beta"]["build_id"] == before
+
+
+@pytest.mark.parametrize("relocated", [False, True])
+def test_init_force_keeps_profile_that_already_has_memory(tmp_path, monkeypatch, relocated):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    data = root / "beta" / "data"
+    memory_root = data
+    if relocated:
+        memory_root = tmp_path / "moved-profile"
+        policy_path = data / "state" / "storage_policy.json"
+        policy = _read_json(policy_path)
+        policy["selected_root"] = str(memory_root)
+        policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    recent = memory_root / "memory" / "BETA" / "recent.json"
+    recent.parent.mkdir(parents=True)
+    recent.write_text('["hello"]', encoding="utf-8")
+    argv = ["--root", str(root), "init", "beta", "--role", "BETA",
+            "--from-data", str(source), "--port-base", "49611", "--force"]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(mi, "_shutdown_profile", lambda *a, **k: pytest.fail("must not stop"))
+        with pytest.raises(SystemExit) as exc:
+            mi.main(argv)
+    assert str(memory_root / "memory") in str(exc.value)
+    assert "--discard-memory" in str(exc.value)
+    assert recent.read_text(encoding="utf-8") == '["hello"]'
+
+    assert mi.main([*argv, "--discard-memory"]) == 0
+    assert not (data / "memory").exists()
+    assert recent.exists() is relocated
+
+
+def test_init_force_rechecks_memory_written_before_the_instance_stopped(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    recent = root / "beta" / "data" / "memory" / "BETA" / "recent.json"
+    stage = mi._stage_profile_dir
+
+    def _stage_then_write(*args, **kwargs):
+        staging = stage(*args, **kwargs)
+        recent.parent.mkdir(parents=True)
+        recent.write_text('["late"]', encoding="utf-8")
+        return staging
+
+    monkeypatch.setattr(mi, "_stage_profile_dir", _stage_then_write)
+    with pytest.raises(SystemExit, match="--discard-memory"):
+        mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
+                 "--from-data", str(source), "--port-base", "49611", "--force"])
+    assert recent.read_text(encoding="utf-8") == '["late"]'
+    assert not list(root.glob(".beta.*"))
+    assert not list(root.glob(".rebuild-*"))
+
+
 def test_init_copies_subscriptions_from_anchor_after_storage_move(tmp_path, monkeypatch):
     anchor = tmp_path / "default-data"
     moved = _make_source(tmp_path / "moved-data")
@@ -2809,7 +2887,7 @@ def test_init_resolves_pending_rebuild_journal_before_writing_its_own(tmp_path):
     args = SimpleNamespace(
         root=str(root), name="beta", role="BETA", from_data=str(source),
         keep_roles=False, copy_assets=False, visit_persona=None,
-        port_base=49611, electron_config=None, force=True,
+        port_base=49611, electron_config=None, force=True, discard_memory=False,
     )
     assert mi.cmd_init(args) == 0
     assert not list(root.glob(".beta.old-*"))
@@ -2834,7 +2912,7 @@ def test_init_resolves_pending_remove_journal_under_lock(tmp_path):
     args = SimpleNamespace(
         root=str(root), name="beta", role="BETA", from_data=str(source),
         keep_roles=False, copy_assets=False, visit_persona=None,
-        port_base=49611, electron_config=None, force=True,
+        port_base=49611, electron_config=None, force=True, discard_memory=False,
     )
     assert mi.cmd_init(args) == 0
     assert not journal.exists()
