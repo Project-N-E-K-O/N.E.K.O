@@ -152,12 +152,22 @@ test('an idle motion the app picked by itself is not a choice: the face stands i
     assert.ok(locked(f, 'motion')); assert.ok(f.B.keepIdle === false);
 }));
 
+test('taking over from a running idle motion eases its pose back instead of freezing it', () => withFace(async f => {
+    f.bridge._yieldToUser(); f.B.yieldUntil = f.ctx.clock / 1000 + 1.5; f.B.lockRetry = -99;
+    await f.chooseIdle(true); await f.seconds(1);
+    assert.ok(f.B.session === null && f.offset(HAND) > .99, 'the host plays it');
+    let prev = f.offset(HAND);
+    for (let i = 0; i < 90; i++) { await f.frame(); assert.ok(prev - f.offset(HAND) < .2, 'no jump'); prev = f.offset(HAND); }
+    assert.ok(f.B.session && f.offset(HAND) < .01);
+}));
+
 test('choosing an idle motion, or clearing it, takes effect while the face is running', () => withFace(async f => {
     assert.ok(locked(f, 'motion'));
     await f.chooseIdle(); await f.seconds(3);
     assert.ok(idling(f) && f.offset(HAND) > .99 && !locked(f, 'motion') && f.B.session);
     f.m._userIdleAnimations = []; await f.seconds(3);
     assert.ok(!idling(f) && locked(f, 'motion') && f.B.session);
+    assert.ok(f.offset(HAND) < .01, `the hand is not left up (${f.offset(HAND)})`);
 }));
 
 test('a file that takes 3 s to load still plays; one that takes 16 s is dropped', () => withFace(async f => {

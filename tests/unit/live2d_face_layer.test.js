@@ -1129,6 +1129,17 @@ test('measuring frees its texture when the model is destroyed half way', async (
     assert.equal(freed, 1);
 });
 
+test('two models measured at the same time each use their own raw update', async () => {
+    const make = () => { const c = { raw: 0, wrapped: 0, getParameterCount: () => 0, update() { this.wrapped++; } }; return { c, model: { internalModel: { coreModel: c } } }; };
+    const a = make(), b = make(); let endA;
+    const A = adapter._held(null, a.model, { pause() {}, resume() {}, rawUpdate() { a.c.raw++; } }, () => new Promise(r => { endA = r; }));
+    const B = adapter._held(null, b.model, { pause() {}, resume() {}, rawUpdate() { b.c.raw++; } }, async () => {
+        adapter._upd(a.c); adapter._upd(b.c); endA(); await A; adapter._upd(b.c);      // the old model finishes first
+    });
+    await B;
+    assert.deepEqual([a.c.raw, a.c.wrapped, b.c.raw, b.c.wrapped], [1, 0, 2, 0]);
+});
+
 test('a measuring step that throws half way still puts the model back and resumes rendering', async () => {
     const P2 = (x, y) => ({ x, y, set(a, b) { this.x = a; this.y = b ?? a; } });
     const model = { x: 10, y: 20, scale: P2(2, 2), anchor: P2(.5, .5), visible: true, mask: 'M', internalModel: { coreModel: { getParameterCount: () => 0 } } };

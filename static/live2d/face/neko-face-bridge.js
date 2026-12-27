@@ -211,13 +211,27 @@
     B.idleTry = t;
     try { Promise.resolve(m._playIdleMotion(mm)).catch(() => {}); } catch (_) {}
   }
+  // 接管会停掉正在播的待机动作：先记下它写着的参数和此刻的值，停掉后从这里淡回复位值，不让手停在半路
+  function idlePose(m) {
+    try {
+      const model = m.currentModel, st = motionManagerOf(m).state, core = model.internalModel.coreModel;
+      if (Number(st.currentPriority || 0) !== 1) return null;
+      const at = [...(m._getLoadedMotionParameterIds(st.currentGroup, st.currentIndex, model) || [])].map(id => paramIndex(model, id)).filter(i => i >= 0);
+      return at.length ? new Map(at.map(i => [i, core.getParameterValueByIndex(i)])) : null;
+    } catch (_) { return null; }
+  }
   function acquire() {
     const co = coordinator(), m = mgr();
     if (!co || !m || B.session) return !!B.session;
     const ids = typeof m.getAvatarPerformanceAvatarIds === 'function' ? m.getAvatarPerformanceAvatarIds() : ['main-live2d'];
     // 优先级 1：比点击 / 教程这些短表演低，它们来了就让开
     const s = co.acquire({ owner: OWNER, avatarId: ids[0] || 'main-live2d', capabilities: (B.keepIdle = idleChosen(m)) ? CAPS_KEEP_IDLE : CAPS, priority: 1, onRelease: (_, reason) => letGo(s, reason !== 'preempted') });
-    if (s) { B.session = s; activate(); }
+    if (s) {
+      B.session = s;
+      const pose = B.keepIdle ? null : idlePose(m);
+      activate();
+      if (pose) startFade(m, m.currentModel.internalModel.coreModel, new Set(pose.keys()), m.currentModel, pose);
+    }
     return !!s;
   }
   // 拿到锁才接管模型（停待机动作、呼吸、运行库眨眼，眨眼改由表情层做）；交出锁就原样还回去

@@ -90,8 +90,9 @@
   const LEFT_RX = /左|\bL\b|_L\b|L\d*$|hidari|left/i, RIGHT_RX = /右|\bR\b|_R\b|R\d*$|migi|right/i;
 
   // 校准 / 截图时用未包装的 update：主界面的 coreModel.update 包装会在更新前写口型、睁眼和常驻表情，盖掉测试值
-  let rawUpdate = null;
-  const upd = core => { if (rawUpdate) rawUpdate.call(core); else core.update(); };
+  //  按模型分开记：换模型时前后两个可能同时在量
+  const rawUpdate = new WeakMap();
+  const upd = core => { const raw = rawUpdate.get(core); if (raw) raw.call(core); else core.update(); };
 
   // ------------------------------------------------------------ 静态识别
   // src = { params:[{id,name}], physics:[{name,in,out}], expressions:[{name, params:[[id,val,blend]]}] }
@@ -579,7 +580,7 @@
     const c = model.internalModel.coreModel, n = c.getParameterCount ? c.getParameterCount() : c._model.parameters.count;
     const v = []; for (let i = 0; i < n; i++) v.push(c.getParameterValueByIndex(i));
     const K = model.scale && model.anchor && { x: model.x, y: model.y, sx: model.scale.x, sy: model.scale.y, ax: model.anchor.x, ay: model.anchor.y, vis: model.visible, mask: model.mask };
-    rawUpdate = typeof opts.rawUpdate === 'function' ? opts.rawUpdate : null;
+    if (typeof opts.rawUpdate === 'function') rawUpdate.set(c, opts.rawUpdate);
     try {
       if (opts.pause) opts.pause(); else if (wasOn) ticker.stop();
       return await fn();
@@ -587,7 +588,7 @@
       // 半路出错也把位置、缩放放回去；中途换了模型、旧的已经释放时这里会抛错，渲染照样要恢复
       try { for (let i = 0; i < n; i++) c.setParameterValueByIndex(i, v[i]); } catch (_) {}
       try { if (K) { model.x = K.x; model.y = K.y; model.scale.set(K.sx, K.sy); model.anchor.set(K.ax, K.ay); model.visible = K.vis; model.mask = K.mask; } } catch (_) {}
-      rawUpdate = null;
+      rawUpdate.delete(c);
       if (opts.resume) opts.resume(); else if (wasOn) ticker.start();
     }
   }
