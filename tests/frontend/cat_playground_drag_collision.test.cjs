@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { runtime } = require('./cat_playground_small_move.test.cjs');
+const { runtime, requestMove, moveResults } = require('./cat_playground_small_move.test.cjs');
 
 const root = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
@@ -177,6 +177,190 @@ test('a dragged ball pressed up under the cat never lifts it off the floor', () 
     assert.ok(yarn.x >= yarn.wallLeft - 0.5 && yarn.x <= yarn.wallRight + 0.5,
       `the ball must stay inside the viewport (x=${yarn.x})`);
   });
+});
+
+for (const [mode, onWindow] of [['dom', false], ['desktop', false], ['desktop', true]]) {
+  test(`${mode} yarn released on the cat settles on the ${onWindow ? 'window' : 'floor'} until the cat walks away`, async () => {
+    const r = runtime();
+    settleCat(r, 400);
+    if (onWindow) {
+      // Admission places the cat inside the window. Here its feet rest on the top border.
+      const rect = { x: 100, y: 500, width: 900, height: 300 };
+      r.sample(rect);
+      const feet = r.body.height * (1 - r.body.visibleInsetRatios.bottom);
+      r.context._setNekoIdleCat1PlaygroundBodyPosition(r.body, 400, rect.y - feet);
+      assert.equal(r.window.NekoDesktopWindowGravity.isDesktopSupported(r.body), true);
+    }
+    Object.assign(r.body, { mass: 2, inverseMass: 0.5 });
+    const shell = r.state.bodies.get('yarn').element;
+    r.state.bodies.delete('yarn');
+    const rect = { left: 700, top: 400, width: 58, height: 58 };
+    assert.equal(r.context._attachNekoIdleCat1PlaygroundYarnBody(r.button,
+      { mode, shell, rect, screenRect: rect }, { refresh: false }), true);
+    const yarn = r.state.bodies.get(mode === 'dom' ? 'yarn' : 'desktop-yarn');
+    if (mode === 'desktop') r.window.nekoIdleCat1Playground.setYarnMass(5);
+    const bounds = body => r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(body);
+    const top = bounds(r.body).top - (bounds(yarn).bottom - yarn.y);
+    grab(r, yarn);
+    movePointer(r, r.body.x + r.body.width / 2 - yarn.width / 2 + 48, top - 5 + 48);
+    await r.runFrames(240);
+    // The final drag substep can briefly press down on the cat before release.
+    if (onWindow) assert.equal(r.window.NekoDesktopWindowGravity.isDesktopSupported(r.body), true);
+    assert.equal(r.context._handleNekoIdleCat1PlaygroundPointerUp(r.button, {
+      type: 'pointerup', pointerId: 7, preventDefault() {},
+    }), true);
+    await r.runFrames(1000);
+    assert.equal(yarn.grounded, true);
+    assert.equal(yarn.vy, 0);
+    assert.equal(r.body.vy, 0);
+    assert.equal(r.body.grounded, true);
+    if (onWindow) assert.equal(r.window.NekoDesktopWindowGravity.isDesktopSupported(r.body), true);
+    assert.ok(Math.abs(bounds(yarn).bottom - bounds(r.body).top) < 1e-6);
+    assert.equal(r.state.phase, 'settled');
+    assert.equal(r.state.frame, 0, 'resting contact stops the physics loop');
+
+    assert.equal(r.context._applyNekoIdleCat1PlaygroundMovePosition(r.container, 650, r.body.y), true);
+    await r.runFrames(120);
+    assert.ok(yarn.y > top && yarn.vy > 0, 'the ball falls when support moves away');
+    await r.runFrames(2000);
+    assert.equal(yarn.y, yarn.floorY);
+    assert.equal(r.state.frame, 0);
+  });
+}
+
+function placeYarnAboveCat(r, gap, mass = 0.65) {
+  settleCat(r, 400);
+  Object.assign(r.body, { mass: 2, inverseMass: 0.5 });
+  const head = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(r.body).top;
+  const yarn = settleYarn(r, 400, head - r.state.bodies.get('yarn').height - gap);
+  return Object.assign(yarn, { mass, inverseMass: 1 / mass });
+}
+
+test('a resting ball follows the walking pose until the cat walks out from under it', async () => {
+  const r = runtime();
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/collision-deformation.js',
+    r.context,
+    { repoRoot: root },
+  ).initCollisionDeformation();
+  r.body.collisionDeformationProfile = { strength: 1, renderMode: 'legacy-child' };
+  r.body.collisionDeformationElement = r.button;
+  const yarn = placeYarnAboveCat(r, -1);
+  r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+  await r.runFrames(400);
+  assert.equal(yarn.grounded, true);
+  assert.equal(requestMove(r), true);
+  const plan = r.journey.pairMovePlan;
+  await r.enter();
+  await r.runFrames(plan.durationMs + 1000);
+  assert.equal(moveResults(r)[0]?.result, 'done');
+  assert.ok(Math.abs(r.body.x - 400 - plan.dx) < 1);
+  assert.equal(yarn.y, yarn.floorY);
+  assert.equal(r.state.frame, 0);
+});
+
+for (const landing of ['before', 'during']) {
+  test(`a ball that lands ${landing} the press rests on a held cat until the cat is dragged away`, async () => {
+    const r = runtime();
+    const yarn = placeYarnAboveCat(r, landing === 'before' ? -1 : 120);
+    if (landing === 'before') {
+      // Interrupt a real walk: its lower pose is what wakes the contact.
+      r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+      await r.runFrames(400);
+      assert.equal(requestMove(r), true);
+      await r.enter();
+      await r.runFrames(500);
+      assert.equal(yarn.grounded, true);
+    }
+    grab(r, r.body);
+    r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+    await r.runFrames(landing === 'before' ? 16 : 1500);
+    const bounds = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect;
+    for (let i = 0; i < 120; i++) {
+      await r.frame();
+      assert.equal(yarn.vy, 0, `held frame ${i}`);
+      assert.equal(yarn.grounded, true, `held frame ${i}`);
+      assert.ok(Math.abs(bounds(yarn).bottom - bounds(r.body).top) <= 0.5, `held frame ${i}`);
+    }
+    assert.equal(r.body.dragging, true, 'the cat was held the whole time');
+    movePointer(r, r.body.x + 48 + 300, r.body.y + 48);
+    await r.runFrames(2000);
+    assert.equal(yarn.y, yarn.floorY, 'a real drag takes the support away');
+  });
+}
+
+for (const [x, width] of [[400, 1200], [0, 1200], [0, 120]]) {
+  test(`a ball with no headroom above a window falls clear at x=${x}, width=${width}`, async () => {
+    const r = runtime();
+    r.window.innerWidth = width;
+    settleCat(r, x);
+    const bounds = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect;
+    const y = r.body.y + 60 - bounds(r.body).top;
+    r.sample({ x: 0, y: y + r.body.height * (1 - r.body.visibleInsetRatios.bottom), width: 950, height: 300 });
+    r.context._setNekoIdleCat1PlaygroundBodyPosition(r.body, x, y);
+    assert.equal(r.window.NekoDesktopWindowGravity.isDesktopSupported(r.body), true);
+    const yarn = settleYarn(r, x, 0);
+    r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+    await r.frame();
+    assertNotOverlapping(r.context, yarn, r.body, 'ceiling clearance');
+    assert.equal(yarn.grounded, false);
+    await r.runFrames(2500);
+    assert.ok(yarn.x >= yarn.wallLeft && yarn.x <= yarn.wallRight);
+    assert.equal(yarn.y, yarn.floorY);
+    assert.equal(r.state.frame, 0);
+  });
+}
+
+for (const mass of [0.65, 5]) {
+  test(`a fast ball of mass ${mass} rebounds from the supported cat before settling`, async () => {
+    const r = runtime();
+    const yarn = placeYarnAboveCat(r, 5, mass);
+    yarn.vy = 900;
+    r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+    await r.runFrames(32);
+    assert.ok(yarn.vy < 0 && !yarn.grounded);
+    assert.equal(r.body.vy, 0);
+    await r.runFrames(1000);
+    assert.equal(yarn.vy, 0);
+    assert.equal(r.state.frame, 0);
+  });
+}
+
+test('gravity alone cannot keep the ball bouncing on the head at 20 fps', async () => {
+  const r = runtime();
+  const yarn = placeYarnAboveCat(r, 1);
+  // A 50 ms step adds 130 px/s. Without a rest threshold this rebounds at
+  // about 42 px/s again every frame, without ever leaving the head.
+  yarn.vy = -42;
+  r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+  for (let i = 0; i < 20; i++) await r.frame(50);
+  assert.equal(yarn.grounded, true);
+  assert.equal(yarn.vy, 0);
+  assert.equal(r.state.frame, 0);
+});
+
+test('a ball thrown up from a slight overlap with the head keeps its upward velocity', async () => {
+  const r = runtime();
+  const yarn = placeYarnAboveCat(r, -3);
+  yarn.vy = -300;
+  r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+  await r.frame(); // First frame after release has zero elapsed time.
+  assert.equal(yarn.vy, -300);
+  assert.equal(yarn.grounded, false);
+  assertNotOverlapping(r.context, r.body, yarn, 'upward release');
+});
+
+test('light yarn slides off the head without bouncing on slow frames', async () => {
+  const r = runtime();
+  const yarn = placeYarnAboveCat(r, -1, 0.2);
+  yarn.vx = 250;
+  r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+  await r.frame();
+  await r.frame(50);
+  assert.ok(yarn.x > 400 && yarn.grounded);
+  assert.equal(yarn.vy, 0);
+  await r.runFrames(400);
+  assert.ok(yarn.vy > 0 && !yarn.grounded);
 });
 
 test('a dragged ball pressing the cat toward a window edge cannot push it through', () => {
