@@ -26,6 +26,9 @@ export function createChatStreamHandlers(services: WebSocketServices) {
             // 回合建立之后再派发，带上确定的回合 ID（没有 turn_id 的回复会在这里生成 local-*）
             var dispatchFaceText = function (turnId: unknown) {
                 if (typeof response.text !== 'string' || !response.text) return;
+                // 串门台词已经在 visit_line_delta 口型链路演过，聊天栏镜像不再进表情时间轴
+                var meta = response.meta !== undefined ? response.meta : response.metadata;
+                if (meta?.kind === 'visit_line' && isVisitAssistantMirrorResponse(response)) return;
                 try {
                     window.dispatchEvent(new CustomEvent('neko-assistant-text-delta', {
                         detail: {

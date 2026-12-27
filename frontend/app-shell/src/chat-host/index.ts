@@ -12,6 +12,7 @@
 
 import type { ChatHostContext } from './context';
 import type { AppShellRegistry } from '@neko/shared-contracts';
+import { initFaceTypingRelay } from './face-typing-relay';
 import {
     createChatSurfaceProtocol,
     initBootstrapSurfaceProtocol,
@@ -76,6 +77,8 @@ export function registerChatHostCoreDomain(registry: AppShellRegistry): void {
         requiresGlobals: CHAT_HOST_CORE_REQUIRED_GLOBALS,
         init: () => {
             initChatHostCoreDomain();
+            // 桌面版聊天窗口：把「正在输入」转给主窗口的表情层（主窗口里自动跳过）
+            initFaceTypingRelay();
         },
     });
 }

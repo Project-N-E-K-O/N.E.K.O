@@ -231,12 +231,21 @@ test('splitSentences ends English sentences on a period followed by space, but n
 
 test('a clicked or combo-clicked avatar gets the performance locks and blink back for a while', () => {
     const B = bridge._B, face = { enabled: true, setActive(on) { this.enabled = on; } };
-    B.face = face;
+    const released = [];
+    globalThis.AvatarPerformance = { getDefaultCoordinator: () => ({ release: id => released.push(id) }) };
+    const m = globalThis.live2dManager = { _suspendEyeBlinkOverride: true, CLICK_EFFECT_DURATION: 5000 };
+    B.face = face; B.session = { id: 's1' }; B.prevBlink = false;
     bridge._yieldToUser(4);
     assert.equal(face.enabled, false);
     assert.equal(B.session, null);
-    assert.ok(B.yieldUntil > performance.now() / 1000 + 3);
-    B.face = null; B.yieldUntil = 0;
+    assert.deepEqual(released, ['s1']);
+    assert.equal(m._suspendEyeBlinkOverride, false, 'the value from before the takeover comes back');
+    assert.ok(B.yieldUntil > performance.now() / 1000 + 5.5, 'waits out the 5 s click effect plus its recovery');
+    // not holding the lock (a tutorial owns the eyes): a click must not touch the blink switch
+    m._suspendEyeBlinkOverride = true; face.enabled = false;
+    bridge._yieldToUser(4);
+    assert.equal(m._suspendEyeBlinkOverride, true);
+    B.face = null; B.yieldUntil = 0; delete globalThis.live2dManager; delete globalThis.AvatarPerformance;
 });
 
 test('cancelling a reply stops a text-only performance and the pending turn-end start', async () => {
@@ -310,4 +319,195 @@ test('taking over the model stops idle motion, runtime breath and runtime blink,
     assert.equal(im.eyeBlink, blink);
     assert.equal(im.motionManager.groups.idle, 'Idle');
     assert.equal(self.model.autoFocus, true);
+});
+
+// ---- review round 2 (wehos / Codex)
+
+test('music playing, a click action or a click effect make the face layer step aside', () => {
+    const B = bridge._B;
+    globalThis.live2dManager = { hasActiveActionMotion: () => false, _currentClickEffectId: null };
+    globalThis.isMusicAudible = () => true;
+    assert.equal(bridge._hostBusy(), 'music');
+    B.speaking = true; assert.equal(bridge._hostBusy(), '', 'while speaking the face keeps the lock');
+    B.speaking = false; globalThis.isMusicAudible = () => false;
+    globalThis.live2dManager.hasActiveActionMotion = () => true;
+    assert.equal(bridge._hostBusy(), 'action');
+    globalThis.live2dManager.hasActiveActionMotion = () => false; globalThis.live2dManager._currentClickEffectId = 'c1';
+    assert.equal(bridge._hostBusy(), 'click');
+    delete globalThis.live2dManager; delete globalThis.isMusicAudible;
+});
+
+test('a model with too few recognised channels is not taken over; a good one routes setEmotion into the face', async () => {
+    const B = bridge._B;
+    const made = [];
+    class FakeFace { constructor() { made.push(this); this.moods = []; } setActive(on) { this.enabled = on; } hostMood(l) { this.moods.push(l); } destroy() {} }
+    globalThis.NekoFace = FakeFace;
+    let ids = {};
+    globalThis.NekoAdapter = { profile: async () => ({ report: [] }), toFaceOpts: () => ({ ids }) };
+    globalThis.AvatarPerformance = { getDefaultCoordinator: () => ({ acquire: () => ({ id: 'sx' }), release() {} }) };
+    const model = {}, orig = async () => 'host';
+    const m = globalThis.live2dManager = { currentModel: model, setEmotion: orig, _applyTemporaryPoseOverride() {} };
+    await bridge._attachNow(m, model, '');
+    assert.equal(B.face, null, 'no eyes / head / brows: leave the model to the host');
+    assert.equal(made.length, 0);
+    ids = { eyeLOpen: ['PARAM_EYE_L_OPEN'], angleX: ['PARAM_ANGLE_X'], mouthForm: ['PARAM_MOUTH_FORM'] };
+    await bridge._attachNow(m, model, '');
+    assert.ok(B.face && B.session);
+    assert.equal(await m.setEmotion('sad'), true);
+    assert.deepEqual(B.face.moods, ['sad'], 'the host emotion (any language) feeds the face instead of hitting the lock');
+    require(path.join(FACE_DIR, 'neko-face-bridge.js'));
+    globalThis.NekoFaceBridge.detach();
+    assert.equal(m.setEmotion, orig, 'detach puts setEmotion back');
+    globalThis.NekoFace = NekoFace;
+    delete globalThis.NekoAdapter; delete globalThis.AvatarPerformance; delete globalThis.live2dManager;
+});
+
+test('legacy PARAM_* names are recognised', () => {
+    const P = ['PARAM_ANGLE_X', 'PARAM_EYE_L_OPEN', 'PARAM_EYE_R_OPEN', 'PARAM_BROW_L_Y', 'PARAM_MOUTH_FORM'].map(id => ({ id, name: '' }));
+    const prof = adapter.analyzeStatic({ params: P, physics: [], expressions: [] });
+    assert.deepEqual(prof.ids.angleX, ['PARAM_ANGLE_X']);
+    assert.deepEqual(prof.ids.eyeLOpen, ['PARAM_EYE_L_OPEN']);
+    assert.deepEqual(prof.ids.browLY, ['PARAM_BROW_L_Y']);
+    assert.deepEqual(prof.ids.mouthForm, ['PARAM_MOUTH_FORM']);
+});
+
+test('names: 红晕 is a blush, Heart pendant is not an ear, twintail is not a tail, CatEar is an ear', () => {
+    const prof = adapter.analyzeStatic({
+        params: [{ id: 'P1', name: '红晕' }, { id: 'PA', name: 'a' }, { id: 'PB', name: 'b' }, { id: 'PC', name: 'c' }, { id: 'PD', name: 'd' }],
+        physics: [
+            { name: 'Heart pendant', in: ['ParamAngleX'], out: ['PA'] },
+            { name: 'twintail L', in: ['ParamAngleX'], out: ['PB'] },
+            { name: 'CatEar L', in: ['ParamAngleX'], out: ['PC'] },
+        ],
+        expressions: [],
+    });
+    assert.equal(prof.sym.swirl, undefined);
+    assert.equal(prof.sym.blush && prof.sym.blush.id, 'P1');
+    const earOut = prof.ears.map(e => e.id), tailOut = prof.tails.flatMap(t => t.segs.map(x => x.id));
+    assert.ok(!earOut.includes('PA'));
+    assert.ok(!tailOut.includes('PB'));
+    assert.ok(earOut.includes('PC'));
+});
+
+test('a Multiply 0.5 on the eyes is a half-closed eye, not a widened one', () => {
+    const src = {
+        params: [{ id: 'ParamEyeLOpen', name: '', def: 1 }, { id: 'ParamEyeROpen', name: '', def: 1 }, { id: 'ParamBrowLY', name: '', def: 0 }, { id: 'ParamBrowRY', name: '', def: 0 }],
+        physics: [], expressions: [{ name: 'exp_07', params: [['ParamEyeLOpen', .5, 'Multiply'], ['ParamEyeROpen', .5, 'Multiply'], ['ParamBrowLY', .5, 'Add'], ['ParamBrowRY', .5, 'Add']] }],
+    };
+    const prof = adapter.analyzeStatic(src);
+    const [X] = adapter.classifyExps(src, prof);
+    assert.notEqual(X.label && X.label.emo, 'surprise');
+});
+
+test('mineAuthor keeps a symbol the author switched on for less than 250 ms', () => {
+    const prof = { sym: { star: { id: 'PStar', on: 1 } }, gestures: {} };
+    const curve = { Target: 'Parameter', Id: 'PStar', Segments: [0, 0, 0, 0.1, 1, 0, 0.2, 0] };
+    const sum = adapter.motionSummary({ Curves: [curve] });
+    const au = adapter.mineAuthor({ motions: [Object.assign({ group: 'happy' }, sum)] }, prof);
+    assert.ok(au.groups.happy.some(c => c.includes('star')));
+});
+
+test('English sentence ends: after an integer, before a closing quote; decimals stay whole', () => {
+    assert.deepEqual(bridge.splitSentences('I bought 2. Next ').done, ['I bought 2.']);
+    assert.deepEqual(bridge.splitSentences('He said "Hello." Next ').done, ['He said "Hello."']);
+    assert.deepEqual(bridge.splitSentences('He said Hello. Next ').done, ['He said Hello.']);
+    assert.deepEqual(bridge.splitSentences('3.5 apples are left').done, []);
+});
+
+test('English / Japanese / Korean text carries emotion; alphabetic text is timed by words', () => {
+    for (const t of ["I'm so sad you have to leave.", 'とても悲しいです。', '정말 슬퍼요.']) {
+        assert.ok(NekoFace.analyze({ text: t }, null).dims.sad >= .5, t);
+    }
+    const n = bridge.visibleLen('Sure, I can help you with that today.');
+    assert.ok(n / 4.3 < 3.5, 'about 2-3 s like English TTS, not 6-7 s');
+});
+
+test('text-only mode reaches every sentence within its budget and leaves the speech rate alone', () => {
+    const tl = new bridge.Timeline();
+    for (let i = 0; i < 6; i++) tl.push('这是第' + i + '句话这是第句话这是。');
+    const budget = tl.estimate(tl.pending) + 1, rate0 = tl.rate;
+    tl.start(0, true);
+    for (let t = 0; t < budget; t += 1 / 30) tl.step(t, 1 / 30, false);
+    assert.equal(tl.line.sentences.length, 6);
+    assert.equal(tl.rate, rate0);
+});
+
+test('two turns keep their own sentences; a late TTS start gets the already-shown sentences back', async () => {
+    const B = bridge._B;
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; } };
+    B.face = face; B.queues.clear(); B.turnId = null; B.speaking = false; B.textOnly = null;
+    bridge._onTurnStart({ detail: { turnId: 'A' } });
+    bridge._onText({ detail: { turnId: 'A', text: '第一回合第一句。第一回合第二句。' } });
+    bridge._onSpeechStart({ detail: { turnId: 'A' } });
+    bridge._onTurnStart({ detail: { turnId: 'B' } });
+    bridge._onText({ detail: { turnId: 'B', text: '第二回合的话。' } });
+    assert.deepEqual(B.tl.pending, ['第一回合第二句。'], 'B starting does not wipe what A still has to say');
+    bridge._onSpeechEnd({ detail: { turnId: 'A' } });
+    assert.deepEqual(B.queues.get('B'), ['第二回合的话。'], 'A ending does not wipe B');
+    bridge._onSpeechStart({ detail: { turnId: 'B' } });
+    assert.equal(B.tl.line.sentences[0].text, '第二回合的话。');
+    bridge._onSpeechEnd({ detail: { turnId: 'B' } });
+    // one-sentence reply whose audio arrives 2 s after the text
+    bridge._onTurnStart({ detail: { turnId: 'C' } });
+    bridge._onText({ detail: { turnId: 'C', text: '只有一句。' } });
+    bridge._onTurnEnd({ detail: { turnId: 'C' } });
+    await new Promise(r => setTimeout(r, 1600));
+    assert.ok(B.textOnly, 'no audio yet: the text-only fallback runs');
+    bridge._onSpeechStart({ detail: { turnId: 'C' } });
+    assert.equal(B.tl.line.sentences.length, 1);
+    assert.equal(B.tl.line.sentences[0].text, '只有一句。', 'the real speech still gets its sentence');
+    bridge._onSpeechCancel();
+    B.face = null;
+});
+
+test('the frame loop uses the host frame pacing and stops without a face', () => {
+    const B = bridge._B;
+    let paced = 0;
+    globalThis.nekoFramePacing = { requestPacedFrame: () => { paced++; return () => {}; } };
+    B.face = null; B.loop = null;
+    bridge._frame();
+    assert.equal(paced, 0);
+    assert.equal(B.loop, null);
+    delete globalThis.nekoFramePacing;
+});
+
+test('calibration draws through the raw update, not the host wrapper that rewrites eyes and mouth', async () => {
+    const vals = [0];
+    const core = {
+        getParameterCount: () => 1, getParameterValueByIndex: i => vals[i], setParameterValueByIndex: (i, v) => { vals[i] = v; },
+        update() { vals[0] = 1; },                       // host wrapper: forces the eye open
+    };
+    const raw = function () {};                          // the original update leaves parameters alone
+    const model = { internalModel: { coreModel: core } };
+    let seen = null;
+    await adapter._held(null, model, { rawUpdate: raw }, async () => { core.setParameterValueByIndex(0, 0); adapter._upd(core); seen = vals[0]; });
+    assert.equal(seen, 0);
+    adapter._upd(core);
+    assert.equal(vals[0], 1, 'outside calibration the normal update is used again');
+});
+
+test('a failed vision request is marked for retry; the cache key follows the expression list', async () => {
+    assert.equal(await adapter._askVision(async () => false, { report: [] }), false);
+    assert.equal(await adapter._askVision(async () => 2, { report: [] }), true);
+    const mk = ex => ({ internalModel: { settings: { json: { FileReferences: { Expressions: ex, Motions: {} } } } } });
+    assert.notEqual(adapter.fingerprint(mk([{ Name: 'a', File: 'a.exp3.json' }])), adapter.fingerprint(mk([{ Name: 'b', File: 'b.exp3.json' }])));
+});
+
+test('handing back resets what the face wrote, and idle moments stop when someone talks', () => {
+    const vals = { 0: -.61, 1: .3 };
+    const core = { getParameterDefaultValue: () => 0, setParameterValueByIndex: (i, v) => { vals[i] = v; } };
+    const self = Object.setPrototypeOf({ core, P: { browLY: { i: 0 }, angleX: { i: 1 } }, anims: [] }, NekoFace.prototype);
+    self._resetWritten();
+    assert.deepEqual(self._pendingReset, [[0, 0]], 'brows go back to default; head angles are additive and already undone');
+    const f2 = Object.setPrototypeOf({ getTime: () => 0, clock: 10, state: 'idle', events: [], stateAt: 0, lastUser: 0, base: {}, gaze: {}, typing: {},
+        symPop: [{ name: 'halfLid', idle: true, t0: 9, a: .2, h: 3, r: .2 }], pulses: [{ kind: 'idleMoment', idle: true, t0: 9, a: .5, h: 3, r: .8 }] }, NekoFace.prototype);
+    f2._maybeGazeBlink = () => {};
+    f2.setState('listening');
+    assert.ok(f2.symPop[0].h < 1 && f2.pulses[0].h < 1, 'the idle half-lid starts fading now');
+});
+
+test('the host emotion fills sentences the text says nothing about', () => {
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, plan: { dims: Object.fromEntries(NekoFace.DIMS.map(k => [k, 0])) } }, NekoFace.prototype);
+    self.hostMood('sad');
+    assert.ok(self.plan.dims.sad > .3);
 });

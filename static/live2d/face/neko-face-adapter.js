@@ -12,14 +12,15 @@
 
   // ------------------------------------------------------------ 标准参数（官方命名，大多数模型都有）
   const STD = {
-    angleX: ['ParamAngleX'], angleY: ['ParamAngleY'], angleZ: ['ParamAngleZ'],
-    eyeLOpen: ['ParamEyeLOpen'], eyeROpen: ['ParamEyeROpen'], eyeLSmile: ['ParamEyeLSmile'], eyeRSmile: ['ParamEyeRSmile'],
-    eyeBallX: ['ParamEyeBallX'], eyeBallY: ['ParamEyeBallY'],
-    browLY: ['ParamBrowLY'], browRY: ['ParamBrowRY'], browLA: ['ParamBrowLAngle'], browRA: ['ParamBrowRAngle'],
-    browLF: ['ParamBrowLForm'], browRF: ['ParamBrowRForm'],
-    mouthForm: ['ParamMouthForm'], mouthOpen: ['ParamMouthOpenY'],
-    bodyX: ['ParamBodyAngleX'], bodyY: ['ParamBodyAngleY'], bodyZ: ['ParamBodyAngleZ'], breath: ['ParamBreath'],
-    cheek: ['ParamCheek'],
+    // 每个通道：官方命名在前，旧版 Cubism 2 转来的 PARAM_* 命名在后
+    angleX: ['ParamAngleX', 'PARAM_ANGLE_X'], angleY: ['ParamAngleY', 'PARAM_ANGLE_Y'], angleZ: ['ParamAngleZ', 'PARAM_ANGLE_Z'],
+    eyeLOpen: ['ParamEyeLOpen', 'PARAM_EYE_L_OPEN'], eyeROpen: ['ParamEyeROpen', 'PARAM_EYE_R_OPEN'], eyeLSmile: ['ParamEyeLSmile', 'PARAM_EYE_L_SMILE'], eyeRSmile: ['ParamEyeRSmile', 'PARAM_EYE_R_SMILE'],
+    eyeBallX: ['ParamEyeBallX', 'PARAM_EYE_BALL_X'], eyeBallY: ['ParamEyeBallY', 'PARAM_EYE_BALL_Y'],
+    browLY: ['ParamBrowLY', 'PARAM_BROW_L_Y'], browRY: ['ParamBrowRY', 'PARAM_BROW_R_Y'], browLA: ['ParamBrowLAngle', 'PARAM_BROW_L_ANGLE'], browRA: ['ParamBrowRAngle', 'PARAM_BROW_R_ANGLE'],
+    browLF: ['ParamBrowLForm', 'PARAM_BROW_L_FORM'], browRF: ['ParamBrowRForm', 'PARAM_BROW_R_FORM'],
+    mouthForm: ['ParamMouthForm', 'PARAM_MOUTH_FORM'], mouthOpen: ['ParamMouthOpenY', 'PARAM_MOUTH_OPEN_Y'],
+    bodyX: ['ParamBodyAngleX', 'PARAM_BODY_ANGLE_X'], bodyY: ['ParamBodyAngleY', 'PARAM_BODY_ANGLE_Y'], bodyZ: ['ParamBodyAngleZ', 'PARAM_BODY_ANGLE_Z'], breath: ['ParamBreath', 'PARAM_BREATH'],
+    cheek: ['ParamCheek', 'PARAM_CHEEK'],
   };
   // 标准位找不到时按显示名找（白毛宝宝：ParamAngleX 叫「面捕x」，真正的头是「角度X」）
   const STD_BY_NAME = {
@@ -34,7 +35,7 @@
     ['tear',    'eye',  /流泪|眼泪|^泪$|^涙$|涙(?!目)|哭哭|^cry|tears?\b/i],
     ['heart',   'eye',  /心心眼|爱心眼|愛心眼|ハート|heart.?eye|^爱心$|^heart$/i],
     ['star',    'eye',  /星星眼|キラ|亮晶晶|sparkl|star.?eye|^星星$/i],
-    ['swirl',   'eye',  /眩晕|^晕$|晕\d*$|ぐるぐる|spiral|dizzy|蚊香/i],
+    ['swirl',   'eye',  /眩晕|^晕\d*$|晕晕|晕眼|ぐるぐる|spiral|dizzy|蚊香/i],       // 「红晕」是脸红，不是晕眼
     ['money',   'eye',  /打米|钱眼|money|\$/i],
     ['squeeze', 'lid',  /[＞>]\s*[＜<]|xx眼|＞＜/],
     ['halfLid', 'lid',  /半睁眼|半睁|ジト目|jito|half.?lid/i],
@@ -70,10 +71,17 @@
   // 不碰：成人向、换装 / 发型 / 颜色、水印、常驻开关
   const BLOCK_RX = /发情|色色|nsfw|脱|内衣|胸|乳|裸|水印|watermark|帽子|头饰|发型|髪型|髪色|色変更|明るさ|服色|靴|袜|靴下|丈|長さ|变小|钢板|小胸|^\\$|开关.*(衣|服|帽)|衣服|服装切|costume|outfit|color/i;
 
-  const EAR_SET_RX = /耳|ear|mimi|みみ|猫儿/i, EAR_NOT_RX = /耳饰|耳飾|耳環|耳环|耳坠|耳墜|ピアス|earring|耳机|イヤホン|headphone/i;
-  const TAIL_SET_RX = /尾|tail|sippo|しっぽ|シッポ/i, TAIL_NOT_RX = /马尾|馬尾|ポニー|ponytail|髪|发|髮|蝴蝶结|リボン|ribbon/i;
+  // 英文按单词认（驼峰也拆开）：CatEar、Ear_L 算；Heart、Tear、Beard 里的 ear 不算；双马尾不是尾巴
+  const words = s => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  const hasWord = (s, W) => words(s).some(w => W.includes(w));
+  const EAR_SET_RX = { test: s => /耳|みみ|猫儿/.test(s) || hasWord(s, ['ear', 'ears', 'mimi']) }, EAR_NOT_RX = /耳饰|耳飾|耳環|耳环|耳坠|耳墜|ピアス|earring|耳机|イヤホン|headphone/i;
+  const TAIL_SET_RX = { test: s => /尾|しっぽ|シッポ/.test(s) || hasWord(s, ['tail', 'tails', 'sippo']) }, TAIL_NOT_RX = /马尾|馬尾|ポニー|ponytail|twin.?tail|pig.?tail|ツインテ|双马尾|雙馬尾|髪|发|髮|蝴蝶结|リボン|ribbon/i;
   const NOT_EAR_OUT_RX = /眼|目|eye|瞳|眉|口|嘴|mouth/i;
   const LEFT_RX = /左|\bL\b|_L\b|L\d*$|hidari|left/i, RIGHT_RX = /右|\bR\b|_R\b|R\d*$|migi|right/i;
+
+  // 校准 / 截图时用未包装的 update：主界面的 coreModel.update 包装会在更新前写口型、睁眼和常驻表情，盖掉测试值
+  let rawUpdate = null;
+  const upd = core => { if (rawUpdate) rawUpdate.call(core); else core.update(); };
 
   // ------------------------------------------------------------ 静态识别
   // src = { params:[{id,name}], physics:[{name,in,out}], expressions:[{name, params:[[id,val,blend]]}] }
@@ -153,7 +161,7 @@
     }
     // 没有物理、但有「[n]尾巴」旋转参数的
     if (!tails.length) {
-      const segs = P.filter(p => /尾巴|tail|しっぽ/i.test(p.name || '') && !TAIL_NOT_RX.test(p.name || '') && /Rotation/i.test(p.id) && !blocked(p.id)).map(p => ({ id: p.id, down: 0 }));
+      const segs = P.filter(p => TAIL_SET_RX.test(p.name || '') && !TAIL_NOT_RX.test(p.name || '') && /Rotation/i.test(p.id) && !blocked(p.id)).map(p => ({ id: p.id, down: 0 }));
       if (segs.length) tails.push({ set: 'rotation', segs });
     }
     const anims = [];
@@ -179,7 +187,7 @@
     [/哭|泣|涙|泪|cry|tear|sad|悲|难过|かなし/i, 'sad'], [/生气|怒|angry|anger|おこ|ぷんぷん/i, 'anger'],
     [/嘟嘴|pout|ぷく/i, 'sulk'], [/惊|驚|びっくり|surpris|shock|吃惊/i, 'surprise'], [/害怕|怖|fear|scare|こわ/i, 'fear'],
     [/脸红|害羞|照れ|blush|shy|赤面/i, 'shy'], [/无语|wuyu|^wy$|呆れ|speechless|ジト/i, 'weary'], [/白眼|^by$|嫌|disgust/i, 'weary'],
-    [/晕|眩|yyy|ぐるぐる|dizzy|spiral/i, 'dizzy'], [/半睁|bzy|眠|睡|sleep|ねむ/i, 'sleepy'], [/慌|焦|panic|あせ|汗|sweat/i, 'worry'],
+    [/眩晕|^晕|晕晕|晕眼|yyy|ぐるぐる|dizzy|spiral/i, 'dizzy'], [/半睁|bzy|眠|睡|sleep|ねむ/i, 'sleepy'], [/慌|焦|panic|あせ|汗|sweat/i, 'worry'],
     [/舌|tongue|べー|略/i, 'tease'], [/笑|开心|嬉|喜|happy|joy|smile|にこ|わら/i, 'joy'], [/＞＜|><|xx/i, 'amuse'],
     [/比心|bx|捂嘴|swz|挥手|hs$|手势|hand|手$/i, 'gesture'],
   ];
@@ -195,6 +203,9 @@
     for (const [k, G] of Object.entries(prof.props)) role[G.id] = ['prop', k];
     for (const [k, v] of Object.entries(prof.ids)) role[v[0]] = ['face', k];
     const blockedSet = new Set(prof.blockedIds || []);
+    // 参数默认值：档案里有就用；没有就按通道猜（睁眼默认 1，其余 0）
+    const defs = {}; for (const q of (src.params || [])) if (q && q.def != null) defs[q.id] = q.def;
+    const defOf = (id, key) => defs[id] != null ? defs[id] : key === 'eyeOpen' ? 1 : 0;
     const out = [], sig = new Map(), pri = e => /^(happy|sad|angry|surprised)_/i.test(e.name || '') ? 0 : /^neutral_/i.test(e.name || '') ? 2 : 1;
     for (const e of (src.expressions || []).slice().sort((a, b) => pri(a) - pri(b))) {
       const nm = String(e.name || ''), raw = nm.replace(/^(neutral)_/i, ''), pre = (nm.match(/^(happy|sad|angry|surprised)_/i) || [])[1];
@@ -208,7 +219,7 @@
       // 内容
       const sc = {}, add = (k, w) => { sc[k] = (sc[k] || 0) + w; };
       let face = { mouthForm: 0, browY: 0, browA: 0, eyeOpen: 0, eyeSmile: 0, mouthOpen: 0 };
-      for (const [id, v] of P) {
+      for (const [id, v, bl] of P) {
         const r = role[id];
         if (!r) { X.unknown++; continue; }
         X.known++;
@@ -217,7 +228,10 @@
         else if (r[0] === 'face') {
           const k = r[1].replace(/^(eye|brow)[LR]/, (m, a) => a);   // eyeLOpen → eyeOpen …
           const map = { eyeOpen: 'eyeOpen', eyeSmile: 'eyeSmile', browY: 'browY', browLA: 'browA', browRA: 'browA', browA: 'browA', mouthForm: 'mouthForm', mouthOpen: 'mouthOpen' };
-          const key = map[k] || map[r[1]]; if (key) face[key] += v / 2;
+          const key = map[k] || map[r[1]];
+          // 换算成相对默认值的实际变化：Multiply 0.5 是「闭一半」，不是 +0.5
+          const def = defOf(id, key), b = bl || 'Add', dv = b === 'Multiply' ? def * (v - 1) : b === 'Overwrite' ? v - def : v;
+          if (key) face[key] += dv / 2;
         }
       }
       if (face.mouthForm > .3 || face.eyeSmile > .3) add('joy', .6);
@@ -251,7 +265,7 @@
     const bigRT = PIXI.RenderTexture.create({ width: 512, height: 820 });
     model.mask = null; model.anchor.set(.5, 0);
     const s0 = Math.min(512 / model.internalModel.width, 820 / model.internalModel.height); model.scale.set(s0); model.x = 256; model.y = 0;
-    const draw = (set, rt) => { for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, def[i]); for (const k in set) core.setParameterValueByIndex(+k, set[k]); core.update(); app.renderer.render(model, { renderTexture: rt, clear: true }); };
+    const draw = (set, rt) => { for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, def[i]); for (const k in set) core.setParameterValueByIndex(+k, set[k]); upd(core); app.renderer.render(model, { renderTexture: rt, clear: true }); };
     draw({}, bigRT); const a = app.renderer.extract.pixels(bigRT);
     const ie = ids.indexOf((prof.ids.eyeLOpen || ['ParamEyeLOpen'])[0]), ie2 = ids.indexOf((prof.ids.eyeROpen || ['ParamEyeROpen'])[0]);
     const cl = {}; if (ie >= 0) cl[ie] = 0; if (ie2 >= 0) cl[ie2] = 0; draw(cl, bigRT); const b = app.renderer.extract.pixels(bigRT);
@@ -274,15 +288,17 @@
         batches.push({ batch, images });
       }
     } finally {
-      for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, saved[i]); core.update();
+      for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, saved[i]); upd(core);
       model.x = keep.x; model.y = keep.y; model.scale.set(keep.sx, keep.sy); model.anchor.set(keep.ax, keep.ay); model.mask = keep.mask; rt.destroy(true);
     }
-    const ask = async () => {
+    const ask = async () => {      // 有没问成的（接口不在 / 没配看图模型 / 超时）返回 false，档案记下「待重试」
       let asked = 0;
       for (const { batch, images } of batches) {
-        const r = await (await fetch(opts.endpoint || '/api/live2d/label_expressions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images }) })).json();
+        let r = null;
+        try { const res = await fetch(opts.endpoint || '/api/live2d/label_expressions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images }) }); r = res.ok ? await res.json() : { ok: false, reason: 'HTTP ' + res.status }; }
+        catch (e) { r = { ok: false, reason: (e && e.name) || 'Error' }; }
         asked++;
-        if (!r.ok) { prof.report.push('✗ 截图判断失败：' + r.reason); break; }
+        if (!r || !r.ok) { prof.report.push('✗ 截图判断失败：' + (r && r.reason)); return false; }
         let J = null; try { J = JSON.parse((String(r.text).match(/\{[\s\S]*\}/) || ['{}'])[0]); } catch (_) {}
         if (!J || !Object.keys(J).length) prof.report.push('✗ 截图回复解析不了：' + String(r.text).slice(0, 160));
         const NORM = { worried: 'worry', happy: 'joy', happiness: 'joy', angry: 'anger', sadness: 'sad', surprised: 'surprise', scared: 'fear', afraid: 'fear', shocked: 'surprise', embarrassed: 'shy', tired: 'weary', sleepy: 'sleepy', playful: 'tease', love: 'affection', excited: 'excite', confused: 'doubt' };
@@ -322,8 +338,8 @@
       if (!m.on || !hits.every(id => m.on[id])) { L.push([...new Set(hits.map(id => keyOf[id]))].sort()); continue; }
       // 作者是先后打开的（先半睁眼、再无语）还是同时开着：按时间段分开，每个时刻同时开着的算一个组合
       const seen = new Set();
-      for (const id of hits) for (const [a] of m.on[id]) {
-        const at = a + .25, combo = [...new Set(hits.filter(j => m.on[j].some(([x, y]) => x <= at && at <= y)).map(j => keyOf[j]))].sort(), k = combo.join('+');
+      for (const id of hits) for (const [a, b] of m.on[id]) {
+        const at = a + Math.min(.25, Math.max(0, (b - a) / 2)), combo = [...new Set(hits.filter(j => m.on[j].some(([x, y]) => x <= at && at <= y)).map(j => keyOf[j]))].sort(), k = combo.join('+');
         if (combo.length && !seen.has(k)) { seen.add(k); L.push(combo); }
       }
     }
@@ -358,7 +374,11 @@
     const core = model.internalModel.coreModel, n = core.getParameterCount ? core.getParameterCount() : core._model.parameters.count;
     const coreIds = core._model ? Array.from(core._model.parameters.ids) : [];
     const names = new Map(((cdi || {}).Parameters || []).map(p => [p.Id, p.Name]));
-    const params = (coreIds.length ? coreIds : [...names.keys()]).map(id => ({ id, name: names.get(id) || '' }));
+    const params = (coreIds.length ? coreIds : [...names.keys()]).map((id, i) => {
+      const q = { id, name: names.get(id) || '' };
+      if (coreIds.length) try { q.def = core.getParameterDefaultValue(i); } catch (_) {}
+      return q;
+    });
     const dict = new Map((((phys || {}).Meta || {}).PhysicsDictionary || []).map(d => [d.Id, d.Name]));
     const physics = ((phys || {}).PhysicsSettings || []).map(s => ({ name: dict.get(s.Id) || s.Id, in: (s.Input || []).map(i => i.Source.Id), out: (s.Output || []).map(o => o.Destination.Id) }));
     const expressions = [];
@@ -398,7 +418,7 @@
         try { if (phys.reset) phys.reset(); } catch (_) {}
         for (let s = 0; s < 24; s++) { for (const k in set) core.setParameterValueByIndex(+k, set[k]); try { phys.evaluate(core, 1 / 30); } catch (_) { break; } }
       }
-      core.update(); app.renderer.render(model, { renderTexture: rt, clear: true });
+      upd(core); app.renderer.render(model, { renderTexture: rt, clear: true });
       return app.renderer.extract.pixels(rt);
     };
     for (let k = 0; k < 4; k++) snap({});               // 预热：第一次画的时候贴图可能还没传上去
@@ -499,7 +519,7 @@
       R.push(`校准：噪声 ${noise.toFixed(4)}，面积 ${area}；眉 ×${prof.gains.brow || 1}，嘴 ×${prof.gains.mouth || 1}，睁眼笑${prof.flags.smileOpen ? '看得见' : '看不见（只在闭眼时用）'}，耳朵 ${prof.ears.length} 个有效，尾巴 ${prof.tails.length} 条`);
     } finally {
       for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, saved[i]);
-      core.update();
+      upd(core);
       model.x = keep.x; model.y = keep.y; model.scale.set(keep.sx, keep.sy); model.anchor.set(keep.ax, keep.ay); model.visible = keep.vis; model.mask = keep.mask;
       rt.destroy(true);
     }
@@ -507,9 +527,52 @@
   }
 
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型地址缓存）
+  // 缓存键：模型地址 + 表情 / 动作列表的指纹（换了表情文件或情绪映射就重建）
+  function fingerprint(model) {
+    const S = model.internalModel.settings, fr = (S && S.json && S.json.FileReferences) || {};
+    const parts = [JSON.stringify((fr.Expressions || []).map(e => [e.Name, e.File])), JSON.stringify(Object.keys(fr.Motions || {}).map(g => [g, (fr.Motions[g] || []).length])), fr.Physics || '', fr.DisplayInfo || ''];
+    let h = 2166136261; const str = parts.join('|');
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return h.toString(36);
+  }
+  const VISION_RETRY_MS = 6 * 3600 * 1000;
+  // 校准 / 截图会临时挪动模型、改参数：宿主界面上先停掉渲染（rAF 的 ticker 和定时器驱动都停），量完恢复，用户看不到闪动
+  async function held(app, model, opts, fn) {
+    const ticker = opts.pauseTicker && app && app.ticker, wasOn = !opts.pause && ticker && ticker.started;
+    const c = model.internalModel.coreModel, n = c.getParameterCount ? c.getParameterCount() : c._model.parameters.count;
+    const v = []; for (let i = 0; i < n; i++) v.push(c.getParameterValueByIndex(i));
+    rawUpdate = typeof opts.rawUpdate === 'function' ? opts.rawUpdate : null;
+    try {
+      if (opts.pause) opts.pause(); else if (wasOn) ticker.stop();
+      return await fn();
+    } finally {
+      for (let i = 0; i < n; i++) c.setParameterValueByIndex(i, v[i]);
+      rawUpdate = null;
+      if (opts.resume) opts.resume(); else if (wasOn) ticker.start();
+    }
+  }
+  async function askVision(ask, prof) {
+    if (typeof ask !== 'function') return true;
+    try { return (await ask()) !== false; } catch (e) { prof.report.push('✗ 截图判断出错：' + ((e && e.name) || 'Error')); return false; }
+  }
+
+  // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型缓存）
   async function profile(app, model, modelUrl, opts = {}) {
-    const key = 'nekoAdapter:' + modelUrl;
-    if (!opts.fresh) { try { const c = JSON.parse(localStorage.getItem(key) || 'null'); if (c && c.v === 3) return c.prof; } catch (_) {} }
+    const key = 'nekoAdapter:' + modelUrl, fp = fingerprint(model);
+    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 4, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
+    if (!opts.fresh) {
+      let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
+      if (c && c.v === 4 && c.fp === fp) {
+        // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
+        if (c.pendingVision && app && opts.vision !== false && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
+          const prof = c.prof;
+          const ask = await held(app, model, opts, () => labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true })));
+          save(prof, !(await askVision(ask, prof)));
+          return prof;
+        }
+        return c.prof;
+      }
+    }
     const src = await loadSource(model, modelUrl, opts);
     const prof = analyzeStatic(src);
     prof.author = mineAuthor(src, prof);
@@ -517,23 +580,16 @@
       const L = prof.author.groups[g], uniq = [...new Set(L.map(c => c.join('+') || '—'))];
       prof.report.push(`作者的 ${g}（${L.length} 个动作）：${uniq.slice(0, 8).join('、')}${prof.author.cheek[g] != null ? ' · 脸红 ' + prof.author.cheek[g] : ''}`);
     }
-    // 校准 / 截图会临时挪动模型、改参数：宿主界面上先停掉渲染循环，量完恢复，用户看不到闪动
-    const ticker = opts.pauseTicker && app && app.ticker, wasOn = ticker && ticker.started;
-    const keepParams = () => { const c = model.internalModel.coreModel, n = c.getParameterCount ? c.getParameterCount() : c._model.parameters.count; const v = []; for (let i = 0; i < n; i++) v.push(c.getParameterValueByIndex(i)); return () => { for (let i = 0; i < n; i++) c.setParameterValueByIndex(i, v[i]); }; };
-    const restore = app ? keepParams() : null;
     let ask = null;
-    try {
-      if (wasOn) ticker.stop();
+    const run = async () => {
       if (app && opts.calibrate !== false) await calibrate(app, model, prof, opts);
       prof.exps = classifyExps(src, prof);
       if (app && opts.vision !== false) ask = await labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true }));
-    } finally {
-      if (restore) restore();
-      if (wasOn) ticker.start();
-    }
-    if (typeof ask === 'function') { try { await ask(); } catch (e) { prof.report.push('✗ 截图判断出错：' + ((e && e.name) || 'Error')); } }
+    };
+    if (app) await held(app, model, opts, run); else await run();
+    const ok = await askVision(ask, prof);
     for (const X of prof.exps) prof.report.push(`表情「${X.name}」→ ${X.label ? X.label.emo + '（' + X.label.src + (X.label.what ? '：' + X.label.what : '') + '）' : X.blocked ? '连着被屏蔽的参数，不用' : '没认出来'}${X.covered ? ' · 已由符号层驱动' : ''}`);
-    try { localStorage.setItem(key, JSON.stringify({ v: 3, prof })); } catch (_) {}
+    save(prof, !ok);
     return prof;
   }
 
@@ -545,7 +601,7 @@
     return { ids, profile: prof };
   }
 
-  const API = { classifyExps, labelExpsByVision, analyzeStatic, mineAuthor, motionSummary, normGroup, loadSource, calibrate, profile, toFaceOpts, SYM_RX, BLOCK_RX };
+  const API = { classifyExps, labelExpsByVision, analyzeStatic, mineAuthor, motionSummary, normGroup, loadSource, calibrate, profile, toFaceOpts, fingerprint, SYM_RX, BLOCK_RX, _held: held, _upd: upd, _askVision: askVision };
   if (typeof module !== 'undefined' && module.exports) module.exports = API;
   root.NekoAdapter = API;
 })(typeof window !== 'undefined' ? window : globalThis);

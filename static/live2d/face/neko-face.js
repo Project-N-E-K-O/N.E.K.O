@@ -256,9 +256,52 @@
     [/凑过来|过来[吧点]|贴贴/, { affection: .6, tease: .3 }],
     [/你都得|给我(听|看|记)|必须/, { tease: .4, sulk: .2 }],
     [/记住了|以后也只能|只能是我/, { affection: .45, tease: .3 }],
+    // English
+    [/\b(ha){2,}\b|\bhehe\b|\blol\b|\blmao\b/i, { amuse: .7, joy: .4 }],
+    [/\b(so |really |very )?(happy|glad|great|awesome|wonderful|yay|amazing)\b/i, { joy: .6 }],
+    [/\b(sad|upset|heartbroken|miss you|lonely|cry(ing)?|tears)\b/i, { sad: .65 }],
+    [/\b(sorry|apologi[sz]e)\b/i, { sad: .4, shy: .3 }],
+    [/\b(angry|mad|furious|annoying|annoyed|shut up|hate)\b/i, { anger: .6 }],
+    [/\b(scared|afraid|terrified|frightened|creepy)\b/i, { fear: .65, worry: .3 }],
+    [/\b(worried|worry|careful|be safe|take care)\b/i, { worry: .55, gentle: .3 }],
+    [/\b(wow|whoa|what\?!|no way|really\?|seriously\?)\b/i, { surprise: .55 }],
+    [/\b(love you|adore|hugs?|kiss(es)?)\b/i, { affection: .7, shy: .25 }],
+    [/\b(embarrass(ed|ing)|blush(ing)?|shy)\b/i, { shy: .65 }],
+    [/\b(sleepy|tired|exhausted|good ?night|yawn)\b/i, { sleepy: .5, weary: .3 }],
+    [/\b(don'?t worry|it'?s okay|it'?s ok|i'?m here|it'?s alright)\b/i, { gentle: .6, affection: .3 }],
+    [/\b(hmm+|well\.\.\.|um+|uh+)\b/i, { hesitant: .4 }],
+    [/\b(boring|whatever|fine\.)/i, { weary: .45 }],
+    [/\b(why|how come|i wonder|curious)\b/i, { curious: .4 }],
+    // 日本語
+    [/(笑|ふふ|えへへ|あはは|くすくす|ww+$)/, { amuse: .6, joy: .4 }],
+    [/(嬉しい|うれしい|楽しい|たのしい|やった|最高|よかった)/, { joy: .6 }],
+    [/(悲しい|かなしい|寂しい|さびしい|泣き|涙|つらい|辛い)/, { sad: .65 }],
+    [/(ごめん|すみません|申し訳)/, { sad: .4, shy: .3 }],
+    [/(怒|むかつく|うるさい|ムカ|許さない)/, { anger: .6 }],
+    [/(怖い|こわい|恐い|やばい)/, { fear: .6, worry: .3 }],
+    [/(心配|大丈夫[？?]|気をつけて)/, { worry: .55, gentle: .3 }],
+    [/(えっ|えぇ|まさか|本当[？?]|ほんと[？?]|すごい)/, { surprise: .55 }],
+    [/(好き|大好き|愛して)/, { affection: .7, shy: .25 }],
+    [/(恥ずかしい|はずかしい|照れ)/, { shy: .65 }],
+    [/(眠い|ねむい|おやすみ|疲れ)/, { sleepy: .5, weary: .3 }],
+    [/(大丈夫だよ|安心して|そばにいる)/, { gentle: .6, affection: .3 }],
+    // 한국어
+    [/(ㅋㅋ+|ㅎㅎ+|하하|헤헤)/, { amuse: .7, joy: .4 }],
+    [/(기뻐|기쁘|행복|좋아|신나|최고)/, { joy: .6 }],
+    [/(슬퍼|슬프|외로|울고|눈물|속상)/, { sad: .65 }],
+    [/(미안|죄송)/, { sad: .4, shy: .3 }],
+    [/(화나|짜증|열받|싫어)/, { anger: .6 }],
+    [/(무서|겁나)/, { fear: .6, worry: .3 }],
+    [/(걱정|조심해)/, { worry: .55, gentle: .3 }],
+    [/(와+|헐|진짜[？?]|정말[？?]|대박)/, { surprise: .55 }],
+    [/(사랑해|좋아해)/, { affection: .7, shy: .25 }],
+    [/(부끄러|창피)/, { shy: .65 }],
+    [/(졸려|피곤|잘 자)/, { sleepy: .5, weary: .3 }],
+    [/(괜찮아|걱정 마|내가 있잖아)/, { gentle: .6, affection: .3 }],
   ];
   // 文字明确说了反话的：把对应成分去掉（「哭了我可不管」不是难过）
-  const TEXT_NOT = [[/哭了我可不管|哭了别找我|才不会哭|哭什么哭/, ['sad']], [/不(生气|气)了|没生气/, ['anger']], [/不怕|别怕/, ['fear']]];
+  const TEXT_NOT = [[/哭了我可不管|哭了别找我|才不会哭|哭什么哭/, ['sad']], [/不(生气|气)了|没生气/, ['anger']], [/不怕|别怕/, ['fear']],
+    [/\bnot (sad|upset)\b|\bdon'?t (be sad|cry)\b/i, ['sad']], [/\bnot (angry|mad)\b/i, ['anger']], [/\bdon'?t be (scared|afraid)\b|\bnot (scared|afraid)\b/i, ['fear']]];
   // 括号里的动作描写（模型回复里常有：（猫耳耷拉下来，声音发颤））→ 当作描述，和语音标签同等可信
   const STAGE = [
     [/耷拉|垂下|低下头|低头|声音发颤|哽咽|红了眼|眼眶|抽泣|吸鼻子/, { sad: .7 }],
@@ -544,7 +587,10 @@
       this._active = false;
       if (!opts.deferActive) this.setActive(true); else this.enabled = false;
       this._onBefore = () => this._undoAdds();
-      this._onUpdate = () => this._tick();
+      this._onUpdate = () => {
+        if (this._pendingReset) { const R = this._pendingReset; this._pendingReset = null; for (const [i, v] of R) this.core.setParameterValueByIndex(i, v); }
+        this._tick();
+      };
       this._onFinal = () => {      // 物理算完之后：耳朵、尾巴的姿势和摆动；符号层；嘴微张和口型同步取大的
         if (this.enabled && this._post) this._writePost();
         if (this.enabled && this._symOut) this._writeSym();
@@ -573,8 +619,18 @@
       try { const mm = im.motionManager; if (mm && mm.groups) { S.idle = mm.groups.idle; mm.groups.idle = '__no_idle__'; mm.stopAllMotions(); } } catch (_) {}
       try { if (this.model.autoFocus !== undefined) { S.autoFocus = this.model.autoFocus; this.model.autoFocus = false; } } catch (_) {}
     }
+    // 交还时把表情层用绝对值写过的参数（眉、眼、笑眼、嘴角、眼珠、呼吸、符号、腮红……）放回默认值。
+    //  运行库在动作更新之后保存参数并每帧恢复，不放回的话角色会停在最后一刻的表情上。
+    //  下一帧的 afterMotionUpdate 里写（那时写的值会被保存），写完就不再碰
+    _resetWritten() {
+      const ids = new Set();
+      for (const k in this.P) { const p = this.P[k]; if (p && p.i != null && !/^(angle|body)/.test(k)) ids.add(p.i); }
+      for (const A of (this.anims || [])) if (A && A.i != null) ids.add(A.i);
+      this._pendingReset = [...ids].map(i => [i, this.core.getParameterDefaultValue(i)]);
+    }
     _restoreIdle(im) {
       const S = this._stripped; if (!S) return;
+      this._resetWritten();
       this._stripped = null;
       try { if (S.breath !== undefined) im.breath = S.breath; } catch (_) {}
       try { if (S.eyeBlink !== undefined) im.eyeBlink = S.eyeBlink; } catch (_) {}
@@ -777,6 +833,7 @@
     setState(s) {
       if (s === this.state) return;
       const prev = this.state; this.state = s; this.stateAt = this.clock; this._log('state', { s });
+      if (prev === 'idle') this._endIdleMoments();
       if (s !== 'idle') this.lastUser = this.clock;
       if (s === 'thinking') {
         const side = Math.random() < .5 ? -1 : 1;
@@ -798,6 +855,19 @@
       const d = zeroDims(); addDims(d, LABEL[label] || {}, clamp(0.55 + 0.3 * weight, 0.4, 1.15));
       for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
       this.dimTarget = d; this.lastDims = d; this.plan = null; this._log('mood', { label });
+    }
+    // 主程序自己算出的情绪（任何语言都有）：没读出情绪的句子用它兜底；没在说话时直接作为余味
+    hostMood(label) {
+      label = String(label || '').toLowerCase(); if (!LABEL[label]) return;
+      this.hostLabel = label; this.hostAt = this.clock; this._log('hostMood', { label });
+      if (this.state === 'speaking' && this.plan && !DIMS.some(k => this.plan.dims[k] > .05)) {
+        const d = zeroDims(); addDims(d, LABEL[label], .7); for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
+        this.plan.dims = d; this.lastDims = d;
+      } else if (this.state !== 'speaking') {
+        const d = zeroDims(); addDims(d, LABEL[label], .7); for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
+        this.lastDims = d; if (this.speechEnd == null) this.speechEnd = this.clock;
+        for (const k of DIMS) this.mood[k] = Math.max(this.mood[k] || 0, d[k] * .6);
+      }
     }
     speak(line) {
       this.line = line; this.sentIdx = -1; this.speechEnd = null; this.cues = [];
@@ -888,7 +958,9 @@
 
     // ---------------------------------------------------------------- 句子 → 计划（含义 + 时间）
     _startSentence(s) {
-      const P = analyze(s, this.lastDims);
+      // 句子本身读不出情绪时，用主程序最近给的情绪标签（20 秒内）兜底
+      const host = this.hostLabel && this.clock - this.hostAt < 20 ? this.hostLabel : null;
+      const P = analyze(host && !s.mood ? Object.assign({}, s, { mood: host, weight: .4 }) : s, this.lastDims);
       this.plan = Object.assign(P, { s, apexAt: timeAt(s, P.apexIdx) });
       this.lastDims = P.dims;
       this.audio.firstInSent = true;
@@ -1060,6 +1132,12 @@
       const go = () => { this.symPop.push({ name, amp: clamp(amp, 0, 1), t0: this.clock, a: a != null ? a : D.on * 1.5, h: hold, r: r != null ? r : D.off }); this._log('sym', { name, amp: +amp.toFixed(2) }); };
       if (at == null) go(); else this._cue(at, go);
     }
+    // 离开空闲：还在演的待机小表情（半睁眼、捂嘴……）从现在开始收，不叠到对话上
+    _endIdleMoments() {
+      const now = this.clock;
+      for (const L of [this.symPop, this.pulses]) for (const p of L) if (p.idle) { const age = now - p.t0; if (age < p.a + p.h) { p.h = Math.max(0, age - p.a); if (age < p.a) { p.a = Math.max(.01, age); p.h = 0; } } }
+      this._idleMomentAt = null;
+    }
     _valence(d) {
       d = d || this.dim;
       return (d.joy + d.excite + d.amuse * .7 + d.affection * .7 + d.curious * .4) - (d.fear + d.anger + d.sad + d.sulk * .7 + d.worry * .7 + d.weary * .5);
@@ -1131,8 +1209,10 @@
           if (combo) {
             const hold = rnd(...AU.idleHold), flat = combo.includes('speechless') || combo.includes('halfLid');
             this._coverPose = 1;
+            const n0 = this.symPop.length;
             for (const k of combo) this._pop(k, 1, null, hold);
-            this._push({ kind: 'idleMoment', a: .5, h: hold, r: .8, ch: flat ? { mouthForm: -.1, headZ: 2 } : { mouthForm: .3, eyeSmile: .25, headZ: 2.5 } });
+            for (let i = n0; i < this.symPop.length; i++) this.symPop[i].idle = true;       // 待机来的：有人说话就收
+            this._push({ kind: 'idleMoment', idle: true, a: .5, h: hold, r: .8, ch: flat ? { mouthForm: -.1, headZ: 2 } : { mouthForm: .3, eyeSmile: .25, headZ: 2.5 } });
             this._log('authorIdle', { combo: combo.join('+') });
           }
         }
@@ -1315,14 +1395,15 @@
       open = open * (1 - sq) ; smile = Math.max(smile, sq);
       open = clamp(open, 0, 1.45) * lid;
       const sa = this.nz.asym(t) * 0.06;            // 左右眼笑意不完全一样
-      ['eyeLOpen', 'eyeROpen'].forEach(k => { const p = this.P[k]; if (p) this.core.setParameterValueByIndex(p.i, clamp(p.def * open, p.min, p.max)); });
+      // 在「闭眼端」和默认（睁眼）之间插值：大多数模型闭眼是最小值，也有反过来（默认 0、闭眼 1）的
+      ['eyeLOpen', 'eyeROpen'].forEach(k => { const p = this.P[k]; if (!p) return; const shut = (p.def - p.min) >= (p.max - p.def) ? p.min : p.max; this.core.setParameterValueByIndex(p.i, clamp(shut + (p.def - shut) * open, p.min, p.max)); });
       this._set01('eyeLSmile', smile * (1 + sa)); this._set01('eyeRSmile', smile * (1 - sa));
       const mfv = (C.mouthForm + this.nz.m(t) * N.mouth) * mg;
       this._setN('mouthForm', mfv);
       if (this.P.mouthUp && this.P.mouthDown) { this._set01('mouthUp', Math.max(0, mfv)); this._set01('mouthDown', Math.max(0, -mfv)); }   // 嘴角上扬 / 下垂分成两个参数的模型
       this._mouthBias = clamp(C.mouthOpen, 0, 0.6);
       if (this.opts.pointerFollow && this.opts.pointerFollow()) {     // 宿主开了鼠标跟随：眼珠让给它，只叠一点我们的视线
-        for (const [k, v] of [['eyeBallX', g.x], ['eyeBallY', g.y]]) { const p = this.P[k]; if (p) this.core.setParameterValueByIndex(p.i, clamp(this.core.getParameterValueByIndex(p.i) + v * .3 * (p.max - p.min) / 2, p.min, p.max)); }
+        for (const [k, v] of [['eyeBallX', g.x], ['eyeBallY', g.y]]) { const p = this.P[k]; if (p) this._addDeg(k, v * .3 * (p.max - p.min) / 2); }   // 记下加的量，下一帧先减回去，不会越叠越多
       } else { this._setN('eyeBallX', g.x); this._setN('eyeBallY', g.y); }
       this._symTick(t, dt, C, lid, sq);
       const H = this.hm, en = clamp(1 + C.energy, 0.35, 1.8);
