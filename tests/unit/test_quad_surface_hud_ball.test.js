@@ -775,6 +775,49 @@ test('AgentHUD.openPowerWindow supports plugin page deep link via redirect URL a
     });
 });
 
+test('AgentHUD.openPowerWindow has a window of its own for the agency, beside the one of the console', () => {
+    const { win, openedCalls, windowListeners } = loadHudAndAsk();
+    const tell = (source, type) => {
+        for (const fn of windowListeners.get('message') || []) fn({ source, origin: 'http://127.0.0.1:48916', data: { type } });
+    };
+    const sent = (each) => JSON.parse(JSON.stringify(each.posted.map(({ msg }) => msg.ref)));
+    const asked = ({ url }) => {
+        const { pathname, searchParams } = new URL(url);
+        return [pathname, ...[...searchParams.keys()].filter((key) => key !== 'yui_opener_origin').map((key) => `${key}=${searchParams.get(key)}`)];
+    };
+
+    const agency = win.AgentHUD.openPowerWindow({ page: 'agency', familiar: ' s1 ' });
+    assert.equal(openedCalls[0].name, 'neko_agency');
+    assert.deepEqual(asked(openedCalls[0]), ['/api/agent/user_plugin/dashboard', 'page=agency', 'familiar=s1']);
+    const consoleWindow = win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c1', tab: 'overview' });
+    assert.equal(openedCalls[1].name, 'neko_plugin_dashboard');
+
+    // Each is told where to go once it is there itself; the other's word does not count for it.
+    tell(consoleWindow, 'neko:power_dashboard_ready');
+    assert.deepEqual(sent(agency), []);
+    tell(agency, 'neko:power_dashboard_ready');
+    assert.deepEqual(sent(agency), [{ page: 'agency', familiar: 's1' }]);
+    assert.deepEqual(sent(consoleWindow), [{ page: 'commission', commission: 'c1', tab: 'overview' }]);
+
+    // Another familiar: it goes there by itself, without being loaded anew. What was typed there stays.
+    win.AgentHUD.openPowerWindow({ page: 'agency', familiar: 's2' });
+    assert.deepEqual(sent(agency).at(-1), { page: 'agency', familiar: 's2' });
+    assert.equal(openedCalls.length, 2);
+
+    // Nobody named: it only comes to the front, and stays at what it shows. The shell goes by `page` standing alone.
+    win.AgentHUD.openPowerWindow({ page: 'agency' });
+    assert.equal(sent(agency).length, 2);
+    assert.deepEqual([openedCalls[2].name, openedCalls[2].options.navigateOnReuse], ['neko_agency', false]);
+    assert.deepEqual(asked(openedCalls[2]), ['/api/agent/user_plugin/dashboard', 'page=agency']);
+
+    // The console is loaded anew: nothing is lost of the other.
+    tell(consoleWindow, 'neko:power_dashboard_unloading');
+    win._openedWindows.neko_agency = agency;
+    win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c2', tab: 'overview' });
+    assert.equal(openedCalls.length, 4);
+    assert.equal(consoleWindow.posted.length, 1);
+});
+
 test('HUD rows show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', async () => {
     const { win } = loadHudAndAsk();
     const openedRefs = [];
@@ -819,8 +862,17 @@ test('HUD rows show doing / outcome_brief, sticky terminal tasks persist until d
     assert.equal(parent.status, 'running');
     assert.equal(parent.doing, '运行 pytest · test_auth.py');
     assert.equal(parent.detail, true);
+    // The row leads to what was said with the familiar that works on it, in the agency.
     win.AgentHUD._hudViewOptions().onOpenDetail(parent);
-    assert.equal(openedRefs.at(-1).commission, 'c_parent');
+    assert.deepEqual(JSON.parse(JSON.stringify(openedRefs.at(-1))), { page: 'agency', familiar: 's1' });
+    // Nobody works on it yet, or a plugin does: there is no conversation, and the console has its page.
+    for (const [id, more] of [['c_filed', { type: 'task' }], ['c_plugin', { type: 'user_plugin' }]]) {
+        const ref = { page: 'commission', commission: id, tab: 'overview' };
+        win._agentTaskMap.set(id, { id, status: 'running', params: {}, commission_ref: ref, ...more });
+        win.AgentHUD._hudViewOptions().onOpenDetail({ id });
+        assert.deepEqual(JSON.parse(JSON.stringify(openedRefs.at(-1))), ref);
+        win._agentTaskMap.delete(id);
+    }
 
     // Sub-question deep link binds child commission c_child_01, NEVER outer c_parent!
     assert.equal(parent.subs.length, 1);

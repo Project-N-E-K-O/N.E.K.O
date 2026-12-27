@@ -107,6 +107,11 @@ describe('powerDeepLink', () => {
     expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '_privacy' })).toEqual({ path: '/plugins' })
   })
 
+  it('goes to what was said with a familiar in the agency, and nowhere where nobody is named', () => {
+    expect(resolvePowerDeepLinkLocation({ page: 'agency', familiar: 's-1.a_b' })).toEqual({ path: '/agency/s/s-1.a_b' })
+    for (const familiar of [undefined, '', '..', '../etc', 'a/b']) expect(resolvePowerDeepLinkLocation({ page: 'agency', familiar })).toBeNull()
+  })
+
   it('announces readiness to opener and navigates only on verified opener + origin messages', () => {
     const postMessage = vi.fn()
     const fakeOpener = { closed: false, postMessage } as unknown as Window

@@ -4,7 +4,7 @@ export type CommissionDetailTab = 'overview' | 'trace' | 'diff' | 'plan' | 'arti
 export type FamiliarSpaceTab = 'familiars' | 'activity' | 'rules' | 'notes' | 'reviews' | 'preferences'
 
 export interface PowerDetailRef {
-  page: 'commission' | 'familiar' | 'plugin'
+  page: 'commission' | 'familiar' | 'agency' | 'plugin'
   commission?: string
   familiar?: string
   plugin?: string
@@ -137,6 +137,12 @@ export function resolvePowerDeepLinkLocation(rawRef: unknown): RouteLocationRaw 
     if (familiar) query.familiar = familiar
     if (tab) query.tab = tab
     return { path: '/familiars/space', query }
+  }
+
+  // Its own window, and what was said with one familiar there. With nobody named it stays at what it shows.
+  if (ref.page === 'agency') {
+    const familiar = sanitizeSafeId(ref.familiar)
+    return familiar ? { path: `/agency/s/${encodeURIComponent(familiar)}` } : null
   }
 
   if (ref.page === 'plugin') {

@@ -3054,6 +3054,8 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 :root .nk-quietlink:hover { color: var(--nk-hover-ink, var(--nk-primary-ink)); border-bottom-color: var(--nk-primary); }
 :root .nk-quietlink:active { opacity: .7; }
 :root .nk-quietlink:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; border-radius: var(--nk-r-mark); }
+/* 放不下的字临时成了停靠点（data-nk-hover-tab，neko-ui.js 加的记号）：聚焦的框跟着带一点圆角。自己有圆角的用自己的 */
+:where([data-nk-hover-stop]:focus-visible) { border-radius: var(--nk-r-mark); }
 :lang(en) .nk-quietlink, :lang(ru) .nk-quietlink, :lang(es) .nk-quietlink, :lang(pt) .nk-quietlink { letter-spacing: calc(var(--nk-ls, 1) * .08em); }
 /* 小号：和页面标题、一颗按钮排在同一条上的入口（控制台里「打开事务所」）。字和按钮一样大，用主色，不和标题抢。 */
 :root .nk-quietlink--sm { gap: 6px; padding: 5px 0 4px; color: var(--nk-primary-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .06em); }

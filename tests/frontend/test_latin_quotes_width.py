@@ -23,6 +23,7 @@ YOZAI_URL = "/static/react/neko-chat/assets/Yozai-Medium.ttf"
 LIBRARY = "static/css/neko-ui.css"
 CHAT = "frontend/react-neko-chat/src/styles/tokens-and-base.css"
 DOCS = "docs/.vitepress/theme/custom.css"
+CURTAIN = "static/theater/curtain/curtain.js"
 
 LIBRARY_FONTS = ["--nk-font", "--nk-font-display", "--nk-font-voice-hand", "--nk-font-voice-round"]
 CHAT_FONTS = ["--neko-ui-font", "--neko-chat-content-font"]
@@ -31,7 +32,7 @@ CHINESE_MARKS = "\uff0c\uff08\u3002"
 
 STAND_INS = "".join(
     f'@font-face {{ font-family: "{name}"; src: url("{YOZAI_URL}"); font-weight: 100 900; }}'
-    for name in ("Noto Sans SC", "Noto Serif SC", "PingFang SC", "Neko Voice Hand")
+    for name in ("Noto Sans SC", "Noto Serif SC", "PingFang SC", "Microsoft YaHei", "Neko Voice Hand")
 )
 
 # How much wider "nn" gets with the character between the two letters, in em. The font shorthand is on purpose:
@@ -55,6 +56,23 @@ MEASURE = """async ([fonts, chars]) => {
 }"""
 
 
+def _serve(page: Page, html: str) -> None:
+    types = {".css": "text/css", ".js": "text/javascript", ".ttf": "font/ttf"}
+
+    def serve(route) -> None:
+        path = route.request.url.removeprefix(ORIGIN).split("?")[0]
+        file = YOZAI if path == YOZAI_URL else ROOT / path.lstrip("/")
+        if path == "/":
+            route.fulfill(status=200, content_type="text/html", body=html)
+        elif file.is_file():
+            route.fulfill(status=200, content_type=types.get(file.suffix, "application/octet-stream"), body=file.read_bytes())
+        else:
+            route.fulfill(status=404, body="")
+
+    page.route(f"{ORIGIN}/**", serve)
+    page.goto(f"{ORIGIN}/")
+
+
 def _measure(page: Page, lang: str, sheets: list[str], fonts: list[str], chars: str, attributes: str = "") -> dict:
     links = "".join(f'<link rel="stylesheet" href="/{sheet}">' for sheet in sheets)
     body = f'<div class="VPHome" lang="{lang}"></div>' if DOCS in sheets else ""
@@ -63,18 +81,7 @@ def _measure(page: Page, lang: str, sheets: list[str], fonts: list[str], chars: 
         f"<style>{STAND_INS}</style></head><body>{body}</body></html>"
     )
 
-    def serve(route) -> None:
-        path = route.request.url.removeprefix(ORIGIN).split("?")[0]
-        file = YOZAI if path == YOZAI_URL else ROOT / path.lstrip("/")
-        if path == "/":
-            route.fulfill(status=200, content_type="text/html", body=html)
-        elif file.is_file():
-            route.fulfill(status=200, content_type="text/css" if file.suffix == ".css" else "font/ttf", body=file.read_bytes())
-        else:
-            route.fulfill(status=404, body="")
-
-    page.route(f"{ORIGIN}/**", serve)
-    page.goto(f"{ORIGIN}/")
+    _serve(page, html)
     return page.evaluate(MEASURE, [fonts, chars])
 
 
@@ -114,3 +121,38 @@ def test_the_docs_copy_of_the_quote_faces_is_the_same_as_the_library() -> None:
 def test_the_chinese_interface_keeps_full_width_quotes(page: Page) -> None:
     widths = _measure(page, "zh-CN", [LIBRARY, CHAT], LIBRARY_FONTS + ["--neko-chat-content-font"], QUOTES)
     assert {font: marks for font, marks in widths.items() if min(marks.values()) < 0.95} == {}
+
+
+# The curtain writes its own style sheet, and what is said on it is drawn on its buttons: measured on one.
+CURTAIN_MEASURE = """async (chars) => {
+  const say = (detail) => window.dispatchEvent(new CustomEvent('neko:theater-stage', { detail: { sessionId: 's', ...detail } }));
+  say({ kind: 'snapshot', scene: {} });
+  say({ kind: 'choices', options: ['nn'] });
+  const button = document.querySelector('#neko-gal-choices .ngc-choice');
+  const height = (text) => { button.textContent = text; return button.getBoundingClientRect().height; };
+  const heights = [height('nn'), height('n\u2019n')];
+  button.style.cssText = 'font-size: 100px; letter-spacing: 0; position: absolute; padding: 0; white-space: pre; animation: none';
+  const width = (text) => { button.textContent = text; return button.getBoundingClientRect().width; };
+  const measure = () => Object.fromEntries([...chars].map((char) => [char, (width(`n${char}n`) - width('nn')) / 100]));
+  measure();
+  await document.fonts.ready;
+  return { widths: measure(), heights };
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("lang", ["en", "ru", "es", "pt", "zh-CN"])
+def test_the_theater_curtain_has_the_same_quotes(page: Page, lang: str) -> None:
+    html = (
+        f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><link rel="stylesheet" href="/{LIBRARY}">'
+        f'<style>{STAND_INS}</style></head><body><div id="live2d-container"></div><script src="/{CURTAIN}"></script></body></html>'
+    )
+    _serve(page, html)
+    measured = page.evaluate(CURTAIN_MEASURE, QUOTES + CHINESE_MARKS)
+    widths, (plain, quoted) = measured["widths"], measured["heights"]
+    assert quoted == plain
+    assert min(widths[mark] for mark in CHINESE_MARKS) >= 0.95
+    if lang == "zh-CN":
+        assert min(widths[quote] for quote in QUOTES) >= 0.95
+    else:
+        assert max(widths[quote] for quote in QUOTES) <= 0.6
