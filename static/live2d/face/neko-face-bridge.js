@@ -54,7 +54,7 @@
   //  栈外不配对的闭括号照常读，栈里不配对的丢掉；括号段整个不读（括号种类和它的 _PAIRS 一致）
   const BR_PAIRS = { '(': ')', '（': '）', '[': ']', '［': '］', '【': '】', '〈': '〉', '〔': '〕', '「': '」', '『': '』' };
   const BR_CLOSE = new Set(Object.values(BR_PAIRS));
-  const ST_IN = '\uE000', ST_OUT = '\uE001';       // 私用区字符：标出跨句的旁白段（情绪分析前去掉）
+  const ST_IN = '\uE000', ST_OUT = '\uE001', QUOTE_IN = '\uE002';       // 私用区字符：标出跨句的旁白段（情绪分析前去掉）；引号里的话不读，但也不是动作描写，单独一种开头
   function scanSpoken(text, stack) {
     let out = '';
     for (const c of String(text || '')) {
@@ -64,15 +64,15 @@
     }
     return out;
   }
-  const stripStage = s => scanSpoken(String(s || '').replace(/\uE000[^\uE001]*\uE001/g, ''), []);
+  const stripStage = s => scanSpoken(String(s || '').replace(/[\uE000\uE002][^\uE001]*\uE001/g, ''), []);
   const spokenLen = s => visibleLen(stripStage(s));
   // 括号跨句：「（低头。叹气。）你好。」切成三句时，前两句各缺一半括号。按流记下括号栈（同后端），
   // 把每句里落在括号里的那段用私用区字符包起来，每句单独看也知道哪段是旁白；原文字照样交给情绪分析
   function balanceStage(text) {
-    const st = B.brStack || (B.brStack = []);
-    let out = st.length ? ST_IN : '';
+    const st = B.brStack || (B.brStack = []), open = () => (/[」』]/.test(st[0]) ? QUOTE_IN : ST_IN);      // 看最外层是哪种括号
+    let out = st.length ? open() : '';
     for (const c of String(text)) {
-      if (BR_PAIRS[c]) { if (!st.length) out += ST_IN; st.push(BR_PAIRS[c]); out += c; }
+      if (BR_PAIRS[c]) { st.push(BR_PAIRS[c]); if (st.length === 1) out += open(); out += c; }
       else if (BR_CLOSE.has(c) && st.length) { out += c; if (st[st.length - 1] === c) { st.pop(); if (!st.length) out += ST_OUT; } }
       else out += c;
     }
@@ -176,6 +176,8 @@
     try { if (!B.speaking && !B.textOnly && typeof global.isMusicAudible === 'function' && global.isMusicAudible() === true) return 'music'; } catch (_) {}
     try { if (m && typeof m.hasActiveActionMotion === 'function' && m.hasActiveActionMotion() && !ownMotionActive(m)) return 'action'; } catch (_) {}
     if (m && m._currentClickEffectId) return 'click';
+    // 剧场自己摆姿势和表情，不拿表演锁（和听歌律动同一个判断）
+    try { if (global.nekoGalStage && typeof global.nekoGalStage.state === 'function' && (global.nekoGalStage.state() || {}).began) return 'theater'; } catch (_) {}
     if (B.touchBusy > 0 && now() - B.touchAt < 60) return 'touch';      // 配置的触摸动作还在加载 / 播放：一直让着（60 秒只防 Promise 永远不结束）
     // 新手教程自己摆表情、每帧写参数：整段让开
     if (global.nekoYuiGuideFaceForwardLock === true || global.isInTutorial === true) return 'tutorial';
@@ -492,6 +494,7 @@
       getTime: () => B.tl.time(now()),
       // 开了鼠标跟随且鼠标最近 2 秒在动：眼珠让给鼠标；鼠标停着时视线归表情层（移开 / 回看）
       pointerFollow: () => !!m._mouseTrackingEnabled && now() - B.lastPointer < 2,
+      neutral: i => m._resolveParameterResetTarget(model.internalModel.coreModel, i),
     }, opts));
     B.wrapped = { orig: m._applyTemporaryPoseOverride, fn: null, emo: m.setEmotion, emoFn: null };
     // 主程序在渲染前最后一刻写口型；在它之后补表情带出来的嘴微张

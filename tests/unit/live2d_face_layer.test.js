@@ -884,6 +884,81 @@ test('a symbol\'s own animation parameter does not make its expression unknown',
     assert.equal(X.covered, true);
 });
 
+test('stage directions that run over several sentences still set the mood; quoted speech is not a stage direction', () => {
+    const B = bridge._B;
+    const cut = text => { B.queues.clear(); B.brStack = []; B.buf = ''; B.turnId = null; bridge._onTurnStart({ detail: { turnId: 'SD' } }); bridge._onText({ detail: { turnId: 'SD', text } }); return B.queues.get('SD'); };
+    const d = t => NekoFace.analyze({ text: t }).dims;
+    const L = cut('（低头。叹气。）你好。');
+    assert.ok(d(L[0]).sad > 0, '低头'); assert.ok(d(L[1]).weary > 0, '叹气');
+    const Q = cut('「低头。叹气。」你好。');
+    assert.equal(d(Q[0]).sad, 0); assert.equal(d(Q[1]).weary, 0);
+    assert.equal(bridge._spokenLen(Q[0]) + bridge._spokenLen(Q[1]), 0, 'quotes are not read aloud either, same as the backend');
+    B.queues.clear(); B.turnId = null;
+});
+
+test('denied joy and love are not shown, questions and double negatives still are', () => {
+    const d = (t, prev) => NekoFace.analyze({ text: t }, prev).dims;
+    for (const t of ['我不开心。', '我不太高兴', '我没有很开心，真的', '这次没成功', '不可以的', "I'm not happy", "This isn't great", '널 좋아하지 않아', '안 좋아해'])
+        assert.equal(d(t).joy, 0, t);
+    for (const t of ['我不喜欢你。', '我才不会喜欢你呢', '不再爱你了', '我没那么喜欢你', '好きじゃない', '愛してない', "I don't love you", 'I never really love you', '널 사랑하지 않아', '不要抱抱'])
+        assert.equal(d(t).affection, 0, t);
+    for (const t of ['我很开心', '你开不开心', '怎么会不开心呢', '不是不开心啦', '太好了成功了', '好厉害', '有没有很开心', '是不是很开心']) assert.ok(d(t).joy > .3, t);
+    for (const t of ['我喜欢你', '你喜不喜欢你自己', '怎么会不喜欢你', '不是不喜欢你', '我不会不喜欢你的', '要不要抱抱', '你是不是喜欢你同桌', '大好き', 'I love you']) assert.ok(d(t).affection > .3, t);
+    assert.equal(d('我不开心。', { ...d('我很开心'), joy: .8 }).joy, 0, 'nor carried over from the sentence before');
+});
+
+test('neutral is what the user saved in the parameter editor, read every time; without one it is the model default', () => {
+    const vals = [0, 0, 0], P = { brow: { i: 0, min: -1, max: 1, def: 0 }, smile: { i: 1, min: 0, max: 1, def: 0 }, other: { i: 2, min: -1, max: 1, def: .2 } };
+    const saved = { 0: .5, 1: .3 };
+    const f = Object.setPrototypeOf({ P, opts: { neutral: i => saved[i] }, core: { setParameterValueByIndex(i, v) { vals[i] = v; } } }, NekoFace.prototype);
+    f._setN('brow', 0); f._set01('smile', 0); f._setN('other', 0);
+    assert.deepEqual(vals, [.5, .3, .2]);
+    f._setN('brow', 1); f._set01('smile', 1); assert.deepEqual(vals.slice(0, 2), [1, 1], 'the full range is still reachable');
+    f._setN('brow', -1); assert.equal(vals[0], -1);
+    saved[0] = -.25; f._setN('brow', 0); assert.equal(vals[0], -.25, 'edited while running');
+});
+
+test('an expression the user bound to an emotion is used even if it flips a costume switch', () => {
+    const src = { params: [{ id: 'ParamMouthForm', name: '嘴 变形' }, { id: 'PCloth', name: '衣服切换' }], physics: [],
+        expressions: [{ name: 'hat', params: [['PCloth', 1, 'Add']] }] };
+    const prof = adapter.analyzeStatic(src); prof.exps = adapter.classifyExps(src, prof);
+    assert.equal(prof.exps[0].blocked, true);
+    const ids = ['ParamMouthForm', 'PCloth'];
+    const core = { getParameterIndex: id => ids.indexOf(id), getParameterMinimumValue: () => 0, getParameterMaximumValue: () => 1, getParameterDefaultValue: () => 0 };
+    const f = Object.setPrototypeOf({ core, opts: { profile: prof, mapExps: { happy: ['hat'] } } }, NekoFace.prototype);
+    f._resolveParams();
+    assert.deepEqual(f.mapExps.happy.map(x => x.name), ['hat']);
+    assert.equal(f.bigExps.length, 0, 'but never picked on its own');
+});
+
+test('one broken expression file is skipped; a server hiccup keeps the profile out of the cache and the vision model unasked', async () => {
+    const model = { internalModel: { settings: { json: { FileReferences: { Expressions: [{ Name: 'ok', File: 'ok.exp3.json' }, { Name: 'bad', File: 'bad.exp3.json' }] } } },
+        coreModel: { getParameterCount: () => 0, _model: { parameters: { count: 0, ids: [] } } } } };
+    const realFetch = globalThis.fetch;
+    const files = { 'ok.exp3.json': { ok: true, json: async () => ({ Parameters: [{ Id: 'A', Value: 1 }] }) }, 'bad.exp3.json': { ok: true, json: async () => { throw new SyntaxError('x'); } } };
+    globalThis.fetch = async u => files[u.split('/').pop()];
+    try {
+        let src = await adapter.loadSource(model, 'm/x.model3.json');
+        assert.deepEqual(src.expressions.map(e => e.name), ['ok']); assert.equal(src.partial, false);
+        files['bad.exp3.json'] = { ok: false, status: 404 };
+        assert.equal((await adapter.loadSource(model, 'm/x.model3.json')).partial, false, 'a missing file stays missing');
+        files['bad.exp3.json'] = { ok: false, status: 503 };
+        assert.equal((await adapter.loadSource(model, 'm/x.model3.json')).partial, true);
+        const store = {}; globalThis.localStorage = { getItem: k => store[k] ?? null, setItem(k, v) { store[k] = v; } };
+        await adapter.profile(null, model, 'm/x.model3.json'); assert.deepEqual(Object.keys(store), []);
+        files['bad.exp3.json'] = { ok: false, status: 404 };
+        await adapter.profile(null, model, 'm/x.model3.json'); assert.equal(Object.keys(store).length, 1);
+    } finally { globalThis.fetch = realFetch; delete globalThis.localStorage; }
+});
+
+test('a measuring step that throws half way still puts the model back and resumes rendering', async () => {
+    const P2 = (x, y) => ({ x, y, set(a, b) { this.x = a; this.y = b ?? a; } });
+    const model = { x: 10, y: 20, scale: P2(2, 2), anchor: P2(.5, .5), visible: true, mask: 'M', internalModel: { coreModel: { getParameterCount: () => 0 } } };
+    let resumed = 0;
+    await assert.rejects(adapter._held(null, model, { pause() {}, resume() { resumed++; } }, async () => { model.scale.set(9); model.x = 0; model.mask = null; throw new Error('x'); }));
+    assert.deepEqual([model.x, model.y, model.scale.x, model.mask, resumed], [10, 20, 2, 'M', 1]);
+});
+
 test('turning words stay with their clause; 不但 and 不过分 are not turning words', () => {
     const d = t => NekoFace.analyze({ text: t }).dims;
     assert.ok(d('我想去，不过……有点怕').hesitant > .3);

@@ -384,7 +384,14 @@
   async function loadSource(model, modelUrl, opts = {}) {
     const S = model.internalModel.settings, base = modelUrl.replace(/[^/]*$/, '');
     const fr = (S.json && S.json.FileReferences) || {};
-    const get = async f => { if (!f) return null; try { const r = await fetch(base + f.split('/').map(encodeURIComponent).join('/')); return r.ok ? r.json() : null; } catch (_) { return null; } };
+    // 文件缺了 / 内容坏了：这一个不用，其余照常。连不上或服务端出错是暂时的：标 partial，这次的档案不进缓存
+    let partial = false;
+    const get = async f => {
+      if (!f) return null;
+      let r; try { r = await fetch(base + f.split('/').map(encodeURIComponent).join('/')); } catch (_) { partial = true; return null; }
+      if (!r.ok) { if (r.status >= 500) partial = true; return null; }
+      try { return await r.json(); } catch (_) { return null; }
+    };
     const cdi = await get(fr.DisplayInfo), phys = await get(fr.Physics);
     const core = model.internalModel.coreModel, n = core.getParameterCount ? core.getParameterCount() : core._model.parameters.count;
     const coreIds = core._model ? Array.from(core._model.parameters.ids) : [];
@@ -407,7 +414,7 @@
         got.forEach((d, j) => { if (d) motions.push(Object.assign({ group: todo[i + j][0] }, motionSummary(d))); });
       }
     }
-    return { params, physics, expressions, motions, n };
+    return { params, physics, expressions, motions, n, partial };
   }
 
   // ------------------------------------------------------------ 渲染校准：真画出来量
@@ -556,12 +563,15 @@
     const ticker = opts.pauseTicker && app && app.ticker, wasOn = !opts.pause && ticker && ticker.started;
     const c = model.internalModel.coreModel, n = c.getParameterCount ? c.getParameterCount() : c._model.parameters.count;
     const v = []; for (let i = 0; i < n; i++) v.push(c.getParameterValueByIndex(i));
+    const K = model.scale && model.anchor && { x: model.x, y: model.y, sx: model.scale.x, sy: model.scale.y, ax: model.anchor.x, ay: model.anchor.y, vis: model.visible, mask: model.mask };
     rawUpdate = typeof opts.rawUpdate === 'function' ? opts.rawUpdate : null;
     try {
       if (opts.pause) opts.pause(); else if (wasOn) ticker.stop();
       return await fn();
     } finally {
-      for (let i = 0; i < n; i++) c.setParameterValueByIndex(i, v[i]);
+      // 半路出错也把位置、缩放放回去；中途换了模型、旧的已经释放时这里会抛错，渲染照样要恢复
+      try { for (let i = 0; i < n; i++) c.setParameterValueByIndex(i, v[i]); } catch (_) {}
+      try { if (K) { model.x = K.x; model.y = K.y; model.scale.set(K.sx, K.sy); model.anchor.set(K.ax, K.ay); model.visible = K.vis; model.mask = K.mask; } } catch (_) {}
       rawUpdate = null;
       if (opts.resume) opts.resume(); else if (wasOn) ticker.start();
     }
@@ -599,12 +609,12 @@
     const run = async () => {
       if (app && opts.calibrate !== false) await calibrate(app, model, prof, opts);
       prof.exps = classifyExps(src, prof);
-      if (app && opts.vision !== false) ask = await labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true }));
+      if (app && opts.vision !== false && !src.partial) ask = await labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true }));   // 档案不会留下来，就不去问看图模型
     };
     if (app) await held(app, model, opts, run); else await run();
     const ok = await askVision(ask, prof);
     for (const X of prof.exps) prof.report.push(`表情「${X.name}」→ ${X.label ? X.label.emo + '（' + X.label.src + (X.label.what ? '：' + X.label.what : '') + '）' : X.blocked ? '连着被屏蔽的参数，不用' : '没认出来'}${X.covered ? ' · 已由符号层驱动' : ''}`);
-    save(prof, !ok);
+    if (!src.partial) save(prof, !ok);
     return prof;
   }
 

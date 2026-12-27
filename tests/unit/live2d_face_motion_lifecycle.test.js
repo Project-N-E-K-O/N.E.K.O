@@ -49,6 +49,7 @@ const PHASES = {
 const INTERRUPTS = {
     click: f => { f.bridge._yieldToUser(); },
     music: f => { f.ctx.isMusicAudible = () => true; return () => { f.ctx.isMusicAudible = () => false; }; },
+    'the theater': f => { f.ctx.nekoGalStage = { state: () => ({ began: true }) }; return () => { f.ctx.nekoGalStage = { state: () => ({ began: false }) }; }; },
     tutorial: f => { f.ctx.isInTutorial = true; return () => { f.ctx.isInTutorial = false; }; },
     'another performance': f => {
         const s = f.coordinator.acquire({ owner: 'x', avatarId: 'main-live2d', capabilities: ['expression', 'motion', 'lookAt'], priority: 5 });
@@ -146,4 +147,12 @@ test('the face waits for the host to finish easing its own motion back before ta
     for (let i = 0; i < 60 && !f.B.session; i++) await f.frame();
     assert.ok(f.B.session, 'the face is back');
     rested(f, 'the host\'s motion');
+}));
+
+test('a brow the user saved in the parameter editor stays where they put it while the face is in charge', () => withFace(async f => {
+    const brow = () => f.core.getParameterValueByIndex(f.core.getParameterIndex('ParamBrowLY'));
+    await f.seconds(1); assert.ok(Math.abs(brow()) < .2, `resting brow without a saved value (${brow()})`);
+    f.apply({ ParamBrowLY: .5 }); f.m.installMouthOverride();
+    await f.seconds(1);
+    assert.ok(f.B.session); assert.ok(Math.abs(brow() - .5) < .2, `resting brow with .5 saved (${brow()})`);
 }));

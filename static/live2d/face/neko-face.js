@@ -305,7 +305,14 @@
     [/\bnot (sad|upset)\b|\bdon'?t (be sad|cry)\b/i, ['sad']], [/\bnot (angry|mad)\b/i, ['anger']], [/\bdon'?t be (scared|afraid)\b|\bnot (scared|afraid)\b/i, ['fear']],
     [/\bnot (?:so |very |really |too )?(happy|glad|great|amazing)\b/i, ['joy']], [/\b(don'?t|do not|no need to|nothing to) worry\b/i, ['worry']],
     [/怒らない|怒ってない|怒ってません|怒らないで/, ['anger']], [/心配しないで|心配ない|心配いらない/, ['worry']],
-    [/걱정\s?마|걱정하지\s?마|걱정\s?없/, ['worry']], [/화나지\s?않|화\s?안\s?나/, ['anger']], [/안\s?좋아|좋지\s?않/, ['joy']]];
+    [/걱정\s?마|걱정하지\s?마|걱정\s?없/, ['worry']], [/화나지\s?않|화\s?안\s?나/, ['anger']], [/안\s?좋아|좋지\s?않/, ['joy']],
+    // 开心 / 喜欢的否定。「开不开心」「是不是喜欢你」是问句，「怎么会不喜欢你」「不是不喜欢你」是反话，都不算否定
+    [/(?<![开高有是能会]|怎么|哪有)[不没](?:太|很|是|有|怎么|那么)*(?:开心|高兴)|不太棒|(?<!厉害)不厉害|(?<!有)[不没]有?成功|(?<!可)不可以的/, ['joy', 'excite']],
+    [/(?<![喜爱有是能会]|怎么|哪有|谁说|谁说我)[不没](?:太|很|是|有|怎么|那么|再|会|想|能|敢)*(?:喜欢|爱)你/, ['affection', 'shy']],
+    [/(?<!要|想)不(?:要|想)(?:你)?(?:抱抱|亲亲|贴贴)/, ['affection']],
+    [/(?:n['’]t|\bnot|\bnever)\s+(?:really\s+|even\s+|actually\s+)?(?:love|adore)\b/i, ['affection', 'shy']], [/n['’]t\s+(?:so\s+|very\s+|really\s+)?(?:happy|glad|great)\b/i, ['joy']],
+    [/好き(?:じゃ|では)(?:ない|なく|なかった|あり)|愛して(?:い)?(?:ない|ません)/, ['affection', 'shy']],
+    [/(?:사랑|좋아)하지\s?않|안\s?(?:사랑|좋아)해/, ['joy', 'affection', 'shy']]];
   // 括号里的动作描写（模型回复里常有：（猫耳耷拉下来，声音发颤））→ 当作描述，和语音标签同等可信
   const STAGE = [
     [/耷拉|垂下|低下头|低头|声音发颤|哽咽|红了眼|眼眶|抽泣|吸鼻子/, { sad: .7 }],
@@ -443,7 +450,7 @@
   const addDims = (d, src, k = 1) => { for (const n in src) d[n] = Math.max(d[n] || 0, src[n] * k); };
 
   // 字在句子里的时间：标点、省略号占的时间比字长
-  const clean = t => String(t || '').replace(/<[^>]+>/g, '').replace(/[\uE000\uE001]/g, '');   // 私用区的旁白标记（桥接按括号栈加的）不进分析
+  const clean = t => String(t || '').replace(/<[^>]+>/g, '').replace(/[\uE000-\uE002]/g, '');   // 私用区的括号标记（桥接按括号栈加的）不进分析
   function timeAt(s, idx) {
     const t = clean(s.text), w = ch => (/[，,、]/.test(ch) ? 2.2 : /[。！？!?；]/.test(ch) ? 2.8 : ch === '…' ? 2 : 1);
     let tot = 0, before = 0;
@@ -462,7 +469,8 @@
     const lab = LABEL[s.mood];
     if (lab) addDims(dd, lab, clamp(0.55 + 0.3 * (s.weight || 0), 0.4, 1.1));
     const sd = zeroDims();
-    const stage = ((say + ' ' + String(s.text || '')).match(/[（(][^）)]{2,40}[）)]/g) || []).join(' ');
+    // 动作描写：一句里成对的括号，或者桥接标出来的旁白段（括号跨了好几句，每句单独看不成对）
+    const stage = ((say + ' ' + String(s.text || '')).match(/\uE000[^\uE001]*\uE001|[（(][^）)]{2,40}[）)]/g) || []).join(' ');
     if (stage) for (const [rx, add] of STAGE) if (rx.test(stage)) addDims(sd, add);
     // 按分句读文字：否定只管它自己那一句（「之前不开心，但现在很开心」后半句的开心不被抹掉）
     const textDims = zeroDims(), negAt = {}, posAt = {};
@@ -485,7 +493,8 @@
     if (sMax >= .5) wDesc *= .7;                  // 有动作描写就以描写为主
     const d = zeroDims();
     for (const k of DIMS) d[k] = Math.max(dd[k] * wDesc, sd[k], textDims[k]);
-    for (const k in negAt) if (!(posAt[k] > negAt[k])) d[k] = 0;      // 被否定、后面也没再说回来：标签 / 描写给的这项也去掉
+    const denied = k => k in negAt && !(posAt[k] > negAt[k]);         // 被否定、后面也没再说回来
+    for (const k in negAt) if (denied(k)) d[k] = 0;                    // 标签 / 描写给的这项也去掉
     if (textDims.worry >= .5 || textDims.gentle >= .5) d.anger = Math.min(d.anger, .3);   // 心疼的唠叨不是生气
     const fromDesc = DIMS.some(k => dd[k] > 0);
     // 程度词
@@ -498,7 +507,7 @@
     if (d.tease > .5 && (d.doubt > .3 || d.weary > .25)) { d.amuse *= .6; d.joy *= .5; }
     // 什么都没读出来：接上一句的余味
     const empty = !DIMS.some(k => d[k] > 0.05);
-    if (empty && prevDims) for (const k of DIMS) d[k] = prevDims[k] * 0.6;
+    if (empty && prevDims) for (const k of DIMS) d[k] = denied(k) ? 0 : prevDims[k] * 0.6;
     // 被压住的情绪
     let leak = null;
     for (const [test, what] of MASK) if (test(d)) { leak = what; break; }
@@ -639,7 +648,7 @@
       const ids = new Set();
       for (const k in this.P) { const p = this.P[k]; if (p && p.i != null && !/^(angle|body)/.test(k)) ids.add(p.i); }
       for (const A of (this.anims || [])) if (A && A.i != null) ids.add(A.i);
-      try { this._pendingReset = [...ids].map(i => [i, this.core.getParameterDefaultValue(i)]); } catch (_) { this._pendingReset = null; }   // 换模型时旧模型可能已经销毁
+      try { this._pendingReset = [...ids].map(i => [i, this._neutral({ i, min: -Infinity, max: Infinity, def: this.core.getParameterDefaultValue(i) })]); } catch (_) { this._pendingReset = null; }   // 换模型时旧模型可能已经销毁
     }
     _restoreIdle(im) {
       const S = this._stripped; if (!S) return;
@@ -693,13 +702,14 @@
         const ps = X.params.map(([id, v, b]) => { const r = res(id); return r && { ...r, v: +v, b: b || 'Add' }; }).filter(Boolean);
         if (ps.length) this.bigExps.push({ name: X.name, emo: X.label.emo, deg: X.label.deg || .7, gesture: X.kind === 'gesture', ps });
       }
-      // 用户在模型管理里给情绪绑定的表情（{ happy: [表情名…] }）：认得出参数的都收下，不管我们自己有没有给它打上标签
+      // 用户在模型管理里给情绪绑定的表情（{ happy: [表情名…] }）：认得出参数的都收下，不管我们自己有没有给它打上标签，
+      // 碰到换装、帽子这类开关的也收：是用户自己选的，主程序原来也照放
       this.mapExps = {};
       const MX = this.opts.mapExps || {};
       if (pr && pr.exps) for (const g in MX) {
         const names = new Set((MX[g] || []).map(String)), L = [];
         for (const X of pr.exps) {
-          if (![X.name, X.alias, ...(X.aliases || [])].some(n => n != null && names.has(String(n))) || X.kind === 'costume' || X.params.some(([id]) => blockedIds.has(id))) continue;
+          if (![X.name, X.alias, ...(X.aliases || [])].some(n => n != null && names.has(String(n)))) continue;
           const ps = X.params.map(([id, v, b]) => { const r = res(id); return r && { ...r, v: +v, b: b || 'Add' }; }).filter(Boolean);
           if (ps.length) L.push({ name: X.name, emo: g, deg: .8, ps, mapped: true });
         }
@@ -717,12 +727,22 @@
       this._coverPose = 1;
       this._idleMomentAt = null;
     }
+    // 中性值：用户在参数编辑器里存过的值（宿主经 opts.neutral 给，随时可能改），没存过就是模型默认值
+    _neutral(p) {
+      let v; try { v = this.opts.neutral ? this.opts.neutral(p.i) : undefined; } catch (_) {}
+      return Number.isFinite(v) ? clamp(v, p.min, p.max) : p.def;
+    }
     _setN(k, n) {
       const p = this.P[k]; if (!p) return;
       n = clamp(n * (SIGN[k] || 1), -1, 1);
-      this.core.setParameterValueByIndex(p.i, n >= 0 ? p.def + n * (p.max - p.def) : p.def + n * (p.def - p.min));
+      const d = this._neutral(p);
+      this.core.setParameterValueByIndex(p.i, n >= 0 ? d + n * (p.max - d) : d + n * (d - p.min));
     }
-    _set01(k, n) { const p = this.P[k]; if (p) this.core.setParameterValueByIndex(p.i, p.min + clamp(n, 0, 1) * (p.max - p.min)); }
+    _set01(k, n) {
+      const p = this.P[k]; if (!p) return;
+      const d = this._neutral(p), lo = Math.abs(d - p.def) > 1e-4 ? d : p.min;     // 用户存过值：从那个值往上推
+      this.core.setParameterValueByIndex(p.i, lo + clamp(n, 0, 1) * (p.max - lo));
+    }
     // 运行库每帧 save/load 参数，直接加会累积：记下加了多少，下一帧动作更新前减回去
     _addDeg(k, d) {      // 记实际加上去的量：到了参数边界会被截断，按请求量减回去会把基础姿态挪走
       const p = this.P[k]; if (!p || !d) return;
@@ -869,7 +889,7 @@
         t.segs.forEach((sg, i) => {
           const p = this.P['tail:' + sg.id]; if (!p) return;
           // 有的模型尾巴物理很灵，点头 / 蹦一下就甩成一圈：物理的结果先往静止拉一半，再加我们的
-          const c0 = this.core.getParameterValueByIndex(p.i); this.core.setParameterValueByIndex(p.i, p.def + (c0 - p.def) * (CFG.tail.physDamp));
+          const c0 = this.core.getParameterValueByIndex(p.i), d0 = this._neutral(p); this.core.setParameterValueByIndex(p.i, d0 + (c0 - d0) * (CFG.tail.physDamp));
           const f = n > 1 ? i / (n - 1) : 1, lash = C.tailLash * (f > .5 ? 1.2 : .3);
           const w = Math.sin(ph - i * Tc.phase * 9 / Math.max(3, n)) * (amp * (0.35 + 0.65 * f) + lash * .5);
           this._addPostP(p, clamp(((sg.down ? down * sg.down * (0.5 + 0.5 * f) : 0) + w) * tg, -1, 1));
