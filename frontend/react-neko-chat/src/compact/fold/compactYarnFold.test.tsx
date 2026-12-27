@@ -223,6 +223,39 @@ describe('compact yarn fold', () => {
     expect(props.onGalgameOptionSelect).toHaveBeenCalledWith(options[2]);
   });
 
+  it('waits for desktop layout when reduced motion finishes the unfold synchronously', () => {
+    reduceMotion();
+    vi.stubGlobal('__nekoDesktopCompactLayout', { windowBounds: { x: 0, y: 0, width: 500, height: 160 } });
+    const props = { galgameModeEnabled: true, galgameOptions: [{ label: 'A', text: 'Option A' }] };
+    const view = render(<App chatSurfaceMode="minimized" {...props} />);
+    view.rerender(<App chatSurfaceMode="compact" {...props} />);
+    const layer = document.querySelector<HTMLElement>('.compact-chat-choice-anchor')!;
+    expect(shell(view.container)).not.toHaveAttribute('data-compact-yarn-phase');
+    expect(layer).toHaveAttribute('inert');
+    act(() => { window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change')); });
+    expect(layer).not.toHaveAttribute('inert');
+  });
+
+  it('ignores a desktop layout that still clips the unfolded choices', async () => {
+    const windowBounds = { x: 0, y: 0, width: 500, height: 160 };
+    vi.stubGlobal('__nekoDesktopCompactLayout', { windowBounds });
+    const props = { galgameModeEnabled: true, galgameOptions: [{ label: 'A', text: 'Option A' }] };
+    const view = render(<App chatSurfaceMode="minimized" {...props} />);
+    view.rerender(<App chatSurfaceMode="compact" {...props} />);
+    await advance(FOLD_MS * 1.2);
+    const layer = document.querySelector<HTMLElement>('.compact-chat-choice-anchor')!;
+    vi.spyOn(layer, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 126, 420, 90));
+    const resize = (height: number) => act(() => {
+      window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change', {
+        detail: { windowBounds: { ...windowBounds, height } },
+      }));
+    });
+    resize(160);
+    expect(layer).toHaveAttribute('inert');
+    resize(240);
+    expect(layer).not.toHaveAttribute('inert');
+  });
+
   it('reveals choices that arrive mid-unfold even if the desktop layout event is lost', async () => {
     vi.stubGlobal('__nekoDesktopCompactLayout', { windowBounds: { x: 0, y: 0, width: 500, height: 400 } });
     const view = render(<App chatSurfaceMode="minimized" galgameModeEnabled />);
@@ -235,7 +268,12 @@ describe('compact yarn fold', () => {
     act(() => { window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change')); });
     await advance(FOLD_MS * 0.6);
     expect(layer).toHaveAttribute('inert');
-    await advance(500);
+    // 上方仍被旧窗口裁掉时，过期通知也不能重启 500 ms 的兜底计时。
+    vi.spyOn(layer, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -25, 420, 90));
+    await advance(200);
+    act(() => { window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change')); });
+    expect(layer).toHaveAttribute('inert');
+    await advance(300);
     expect(layer).not.toHaveAttribute('inert');
     expect(layer.querySelector('button')).toBeEnabled();
   });

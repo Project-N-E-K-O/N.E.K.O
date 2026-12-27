@@ -7,6 +7,16 @@ import { isDesktopCompactSurfaceLayoutActive, type DesktopCompactChoicePlacement
 const COMPACT_CHOICE_PLACEMENT_HYSTERESIS = 24;
 const DESKTOP_CHOICE_LAYOUT_FALLBACK_MS = 500;
 
+function getDesktopCompactLayout(event?: Event) {
+  const eventDetail = event instanceof CustomEvent ? event.detail : null;
+  if (eventDetail && typeof eventDetail === 'object') {
+    return eventDetail as DesktopCompactChoicePlacementLayout;
+  }
+  return (window as typeof window & {
+    __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
+  }).__nekoDesktopCompactLayout;
+}
+
 type CompactChoicePlacementOptions = {
   galgameOptions: GalgameOption[];
   galgameOptionsLoading: boolean;
@@ -35,7 +45,7 @@ export function useCompactChoicePlacement({
   const compactChoiceLayerRef = useRef<HTMLDivElement | null>(null);
   const compactVisitLayerRef = useRef<HTMLDivElement | null>(null);
   const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
-  const [compactChoiceLayoutPending, setCompactChoiceLayoutPending] = useState(false);
+  const [compactChoiceLayoutPending, setCompactChoiceLayoutPending] = useState(!isCompactSurface);
   const refreshCompactStackPlacement = useCompactStackPlacement({
     enabled: isCompactSurface,
     shellRef: compactInputShellRef,
@@ -44,24 +54,36 @@ export function useCompactChoicePlacement({
 
   // 收放期间桌面窗口沿用收起前的大小。布局等待跟随聊天条，选项清空再到达也不打断或重启等待。
   useLayoutEffect(() => {
+    if (!isCompactSurface) {
+      // 减弱动态效果时，恢复的第一帧里放线就已结束。提前挂起，避免漏掉同步的 idle 事件。
+      setCompactChoiceLayoutPending(true);
+      return;
+    }
     const shell = compactInputShellRef.current;
-    if (!isCompactSurface || !shell) return;
+    if (!shell) return;
 
     let fallback: number | undefined;
     const cancelWait = () => {
       window.clearTimeout(fallback);
-      window.removeEventListener('neko:desktop-compact-layout-change', reveal);
+      window.removeEventListener('neko:desktop-compact-layout-change', onLayout);
     };
     function reveal() {
       cancelWait();
       setCompactChoiceLayoutPending(false);
+    }
+    function onLayout(event: Event) {
+      // 宿主可能先回传一次旧窗口的尺寸。选项仍越界时继续等，保留原来的超时上限。
+      const height = Number(getDesktopCompactLayout(event)?.windowBounds?.height);
+      const rect = compactChoiceLayerRef.current?.getBoundingClientRect();
+      if (rect && rect.height > 0 && Number.isFinite(height) && (rect.top < 0 || rect.bottom > height)) return;
+      reveal();
     }
     const syncFold = () => {
       cancelWait();
       if (shell.hasAttribute('data-compact-yarn-phase')) {
         setCompactChoiceLayoutPending(true);
       } else if (!shell.hasAttribute('data-compact-yarn-rolling') && isDesktopCompactSurfaceLayoutActive()) {
-        window.addEventListener('neko:desktop-compact-layout-change', reveal);
+        window.addEventListener('neko:desktop-compact-layout-change', onLayout);
         // 宿主未回传布局时也不能让选项一直藏着。
         fallback = window.setTimeout(reveal, DESKTOP_CHOICE_LAYOUT_FALLBACK_MS);
       } else {
@@ -69,8 +91,7 @@ export function useCompactChoicePlacement({
         setCompactChoiceLayoutPending(false);
       }
     };
-    // 从毛线球恢复时，开始放线的事件已经发过了。
-    setCompactChoiceLayoutPending(shell.hasAttribute('data-compact-yarn-phase'));
+    syncFold();
     window.addEventListener('neko:compact-yarn-fold-state', syncFold);
     return () => {
       cancelWait();
@@ -88,16 +109,6 @@ export function useCompactChoicePlacement({
 
     const gap = 16;
     let frameId: number | null = null;
-
-    const getDesktopCompactLayout = (event?: Event) => {
-      const eventDetail = event instanceof CustomEvent ? event.detail : null;
-      if (eventDetail && typeof eventDetail === 'object') {
-        return eventDetail as DesktopCompactChoicePlacementLayout;
-      }
-      return (window as typeof window & {
-        __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
-      }).__nekoDesktopCompactLayout;
-    };
 
     const getDesktopLayoutSurfaceRect = (layout?: DesktopCompactChoicePlacementLayout | null) => {
       const surface = layout?.surface;
