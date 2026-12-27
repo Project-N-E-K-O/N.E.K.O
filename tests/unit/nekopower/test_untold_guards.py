@@ -962,6 +962,75 @@ async def test_what_a_task_agent_hands_back_while_it_asks_brings_nothing_the_use
 
 
 @runtimes(BUILTIN, DSH, ACP)
+async def test_one_that_asks_goes_no_further_until_that_is_on_record_however_long_it_takes(world: World) -> None:
+    from nekopower.host.task_agents import TaskAgentManager
+
+    ledger, go_on, reached = world.host.ledger, asyncio.Event(), asyncio.Event()
+    moves = ledger.transition
+
+    async def slowly(of: str, status: str, **values: Any) -> Any:
+        if status == "waiting_user":
+            reached.set()
+            await go_on.wait()
+        return await moves(of, status, **values)
+
+    # (What else waits for the host to have caught up gives that up after a moment.)
+    world.monkeypatch.setattr(TaskAgentManager._caught_up, "__defaults__", (0.01,))
+    world.monkeypatch.setattr(ledger, "transition", slowly)
+    world.script(held("asks"))
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    await add(world, commission_id, A)
+    world.let_go_to()
+    await wait_until(reached.is_set, timeout=30, what="its question being put on record")
+    await asyncio.sleep(0.3)
+    assert world.turns() == 1
+    go_on.set()
+    await world.status(commission_id, "waiting_user")
+    await world.at_rest(commission_id)
+    assert world.turns() == 1 and await world.host.answer(commission_id, C)
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A, C)
+
+
+@runtimes(BUILTIN, DSH, ACP)
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "session-closed"])
+async def test_a_time_that_came_before_it_asked_is_told_once_the_user_answered(world: World, closed: bool) -> None:
+    """It waited behind what the task agent was at, and is pending again: handed over anew, and once."""
+    ledger, agents = world.host.ledger, world.host.task_agents
+    world.monkeypatch.setattr("config.nekopower_settings.WAKE_HELD_RETRY_SECONDS", 0.05)
+    world.script(held("asks"))
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    wake, _refusal = await ledger.wake_add(
+        session_id=(await ledger.get(commission_id)).session_id, commission_id=commission_id, note=FOUND, due_at=ledger._clock(),
+        pending_max=5, daily_max=5,
+    )
+    (session,) = agents._sessions.values()
+    await wait_until(lambda: any(given.wakes for given in session.given), timeout=30, what="its runtime having it")
+    world.let_go_to(held())
+    await world.status(commission_id, "waiting_user")
+    await world.at_rest(commission_id)
+    if closed:
+        await agents._runtime_of(session).close(session.session_id)
+        await world.released()
+    assert [each.id for each in await ledger.wakes_pending(commission_id=commission_id)] == [wake.id]
+    # (Long enough for it to be looked at again a few times.)
+    await asyncio.sleep(0.3)
+    assert (world.turns(), (await ledger.get(commission_id)).status) == (1, "waiting_user")
+    assert await world.host.answer(commission_id, C)
+    await world.at_turn(2)
+
+    async def handed_over() -> bool:
+        return not await ledger.wakes_pending(commission_id=commission_id)
+
+    await wait_until(handed_over, timeout=30, what="it being handed over")
+    world.let_go()
+    await world.status(commission_id, "done")
+    as_said(world.heard(), C, FOUND)
+
+
+@runtimes(BUILTIN, DSH, ACP)
 async def test_what_a_task_agent_handed_back_before_it_asked_is_left_with_it(world: World) -> None:
     """It hears that next, without it being sent once more, and may find that it needs no answer; not what the user said."""
     given = world.given()

@@ -290,15 +290,13 @@ class SteeringMixin:
         that it is done would take the question back with nobody having
         answered. Given back (``_on_withdrawn``), it waits with the host, can
         be had back by the user, and is said with the answer
-        (``_deliver_answer``). None of it is with the agent by then: whoever
-        reported waits until this is through (``_cb_report``).
+        (``_deliver_answer``); what wake requests brought is handed over once
+        that is given (``_hand_to``). None of it is with the agent by then:
+        whoever reported waits until this is through (``_cb_report``).
         """
         withdraw = getattr(self._runtime_of(session), "withdraw", None)
         for given in tuple(session.given) if withdraw is not None else ():
-            if not (
-                given.open and len(given.words) == 1 and given.is_only(given.words[0])
-                and given.words[0].kind not in HEARD_BEFORE_THE_ANSWER
-            ):
+            if not given.waits_for_the_answer:
                 continue
             try:
                 await withdraw(session.session_id, given.serial)
@@ -310,7 +308,8 @@ class SteeringMixin:
 
         Put on record here, before anything else it says is acted on: the
         end of the run comes after it, and finds nothing left to be said.
-        Where no user waits to have it back, it is with the host again.
+        Where no user waits to have it back, it is with the host again,
+        and what wake requests brought is pending again.
         """
         whether = session.withdrawing.pop(serial, None)
         given = withdrawn(session, serial) if done else None
@@ -333,6 +332,9 @@ class SteeringMixin:
                     whether.set_result(taken)
                 else:
                     whether.set_exception(failed)
+        if given is not None and given.wakes and not self._closed:
+            # (Shutting down, they stay on record as on their way, which the next process puts right.)
+            await self._put_back(given.wakes)
 
     def _up_no_more(self, commission_id: str) -> None:
         """Take a commission that was taken up again out of the queue: it stands as it did before."""
