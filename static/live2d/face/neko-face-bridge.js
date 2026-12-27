@@ -244,9 +244,35 @@
     if (L && ((L.g === g && t - L.at < 20) || t - L.at < 6)) return;
     if (Math.random() > .7) return;
     B.lastMotion = { g, at: t };
-    B.ownMotion = { at: t };
-    try { const r = model.motion(group, index, 2); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch (_) { B.ownMotion = null; }
+    const own = B.ownMotion = { at: t };
+    try { const r = model.motion(group, index, 2); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch (_) { B.ownMotion = null; return; }
     if (B.face) B.face._log('motion', { group, index });
+    trackMotionResidue(m, model, own, (defs[group] || [])[index]);
+  }
+
+  // 动作文件可能动任意部件（手臂、饰品摆角、开关）。主程序自己播的动作结束时会把这些参数平滑拉回；
+  // 表情层接管时没有待机动作兜底，自己播的也要这样收尾，否则停在最后一帧，下个动作带着「残影」
+  function trackMotionResidue(m, model, own, def) {
+    const prev = B.motionIds; B.motionIds = null; B.motionTok = own;     // B.ownMotion 动作一停就被清掉，这里另记一个
+    const file = def && (def.File || def.file); if (!file || typeof m._resetRecordedParameterIds !== 'function') return;
+    const reset = ids => { if (ids && ids.size && m.currentModel === model) try { m._resetRecordedParameterIds(ids, { preserveExpression: true, smooth: true }); } catch (_) {} };
+    let url; try { url = new URL(file, new URL(String(model.internalModel.settings.url || ''), global.location ? global.location.href : 'http://x/')).href; } catch (_) { return; }
+    Promise.resolve(fetch(url)).then(r => r && r.ok ? r.json() : null).then(json => {
+      if (!json || B.motionTok !== own) return;
+      const ids = typeof m._extractMotionParameterIds === 'function' ? m._extractMotionParameterIds(json)
+        : new Set(((json.Curves) || []).filter(c => c && c.Target === 'Parameter' && c.Id).map(c => c.Id));
+      if (prev) reset(new Set([...prev].filter(id => !ids.has(id))));      // 上一个自己的动作还没收尾：它独有的参数先拉回
+      B.motionIds = ids;
+      const tick = () => {
+        if (B.motionTok !== own || m.currentModel !== model) return;
+        const st = model.internalModel && model.internalModel.motionManager && model.internalModel.motionManager.state;
+        if (st && st.currentPriority > 0 && now() - own.at < 40) { setTimeout(tick, 200); return; }
+        if (B.motionIds === ids) B.motionIds = null;
+        reset(ids);
+        if (B.face) B.face._log('motionReset', { n: ids.size, after: +(now() - own.at).toFixed(1) });
+      };
+      setTimeout(tick, 400);
+    }).catch(() => {});
   }
 
   function attach(url) {
@@ -520,7 +546,7 @@
   }
 
   global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, yieldToUser, get face() { return B.face; } };
-  if (typeof module !== 'undefined' && module.exports) module.exports = { splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd,
+  if (typeof module !== 'undefined' && module.exports) module.exports = { _trackMotionResidue: trackMotionResidue, splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd,
     _onText: onText, _onTurnStart: onTurnStart, _onSpeechStart: onSpeechStart, _onSpeechEnd: onSpeechEnd, _acquire: acquire, _hostBusy: hostBusy, _attachNow: attachNow, _frame: frame,
     _mappedExpressions: mappedExpressions, _ttsWait: ttsWait, _emotionMotion: emotionMotion, _activate: activate };
   else if (global.requestAnimationFrame) {

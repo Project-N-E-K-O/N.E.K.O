@@ -895,3 +895,23 @@ test('"我才不要理你" reads as sulky', () => {
     assert.ok(NekoFace.analyze({ text: '我不想理你了' }).dims.sulk >= .5);
     assert.equal(NekoFace.analyze({ text: '他不理你也没关系，我陪你。' }).dims.sulk < .5, true);
 });
+
+test('the face\'s own emotion motion is cleaned up like the host does: its parameters ease back when it ends', async () => {
+    const B = bridge._B, resets = [];
+    const state = { currentPriority: 2 };
+    const model = { internalModel: { settings: { url: 'http://h/m/m.model3.json' }, motionManager: { state } }, motion() {} };
+    const m = { currentModel: model, _resetRecordedParameterIds: (ids, o) => resets.push([[...ids].sort().join(','), o.smooth]) };
+    const realFetch = globalThis.fetch, realST = globalThis.setTimeout, timers = [];
+    globalThis.fetch = async u => ({ ok: true, json: async () => ({ Curves: [{ Target: 'Parameter', Id: 'ArmL' }, { Target: 'Parameter', Id: 'Hair9' }, { Target: 'PartOpacity', Id: 'P' }] }) });
+    globalThis.setTimeout = (fn) => { timers.push(fn); return 0; };
+    try {
+        const own = B.ownMotion = { at: Date.now() / 1000 };
+        bridge._trackMotionResidue(m, model, own, { File: 'happy1.motion3.json' });
+        await new Promise(r => realST(r, 10));
+        timers.shift()();                       // still playing
+        assert.deepEqual(resets, []);
+        state.currentPriority = 0; B.ownMotion = null;   // the host-busy check clears this as soon as the motion stops
+        timers.shift()();
+        assert.deepEqual(resets, [['ArmL,Hair9', true]]);
+    } finally { globalThis.fetch = realFetch; globalThis.setTimeout = realST; B.ownMotion = null; B.motionIds = null; }
+});
