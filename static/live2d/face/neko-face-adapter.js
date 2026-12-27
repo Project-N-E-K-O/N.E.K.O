@@ -629,12 +629,13 @@
       done.then(() => { if (asking.get(key) === run) asking.delete(key); opts.onLabelled(prof); }).catch(() => {});
       return null;
     };
+    const mayAsk = prof => app && opts.vision !== false && (typeof opts.usable !== 'function' || opts.usable(prof));
     if (!opts.fresh) {
       const run = asking.get(key); if (run && run.fp === fp) return run.prof;
       let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
       if (c && c.v === 12 && c.fp === fp) {
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
-        if (c.pendingVision && app && opts.vision !== false && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
+        if (c.pendingVision && mayAsk(c.prof) && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
           const prof = c.prof;
           const ask = await held(app, model, opts, () => labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true })));
           await label(prof, ask);
@@ -655,7 +656,7 @@
     const run = async () => {
       if (app && opts.calibrate !== false) await calibrate(app, model, prof, opts);
       prof.exps = classifyExps(src, prof);
-      if (app && opts.vision !== false && !src.partial) ask = await labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true }));   // 档案不会留下来，就不去问看图模型
+      if (mayAsk(prof) && !src.partial) ask = await labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true }));   // 档案不会留下来，就不去问看图模型
     };
     if (app) await held(app, model, opts, run); else await run();
     for (const X of prof.exps) prof.report.push(`表情「${X.name}」→ ${X.label ? X.label.emo + '（' + X.label.src + (X.label.what ? '：' + X.label.what : '') + '）' : X.blocked ? '连着被屏蔽的参数，不用' : '没认出来'}${X.covered ? ' · 已由符号层驱动' : ''}`);

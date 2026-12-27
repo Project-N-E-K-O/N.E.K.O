@@ -319,6 +319,9 @@
   function detach() {
     B.gen++;
     release();
+    // 纯文字演出只有脸上看得见：脸没了就到此为止，不留到下一个模型。声音之后才来的话，B.replays 里还有整段
+    if (B.textOnly) { B.textOnly = null; B.speakTurn = null; B.tl.active = false; B.tl.pending = []; }
+    B.waiting = [];
     if (B.face) { try { B.face.destroy(); } catch (_) {} }
     B.face = null; B.model = null;
     const m = mgr();
@@ -364,7 +367,7 @@
   }
   // 情绪动作：主程序原来会按情绪放模型自带的同名动作（身体、手）；接管期间由这里放（脸仍归表情层）。
   //  不放时返回 null；放的话返回 Promise，值是动作实际有没有启动
-  //  turn：这个动作是哪个回合的（别处直接要的没有）；文件加载完时已经轮到别的回合就不放了
+  //  turn：这个动作是哪个回合的（别处直接要的没有）；真正启动之前已经轮到别的回合就不放了
   function emotionMotion(m, emotion, force, turn) {
     const model = m.currentModel, g = String(emotion || '').toLowerCase();
     if (!model || typeof model.motion !== 'function' || !g) return null;
@@ -395,8 +398,7 @@
     }
     const started = playOwn(m, model, group, index, turn);
     if (!started) return null;
-    const mark = B.lastMotion = { g, at: t };
-    started.then(ok => { if (!ok && B.lastMotion === mark) B.lastMotion = L; });      // 没真放出来（被取消、文件坏了）的不算比划过
+    started.then(ok => { if (ok) B.lastMotion = { g, at: now() }; });      // 真放出来才算比划过；被取消、文件坏了的不算
     if (B.face) B.face._log('motion', { group, index });
     return started;
   }
@@ -410,7 +412,9 @@
     if (prev && prev.phase !== 'load') return null;      // 自己的还在播：和主程序的动作槽一样，不叠新的
     if (prev) prev.ctl.abort();                          // 前一个文件还没加载完：以新的为准
     const own = B.own = { model, group, index, phase: 'load', at: now(), ctl: new AbortController(), written: new Set(), hostReset: [] };
-    const current = () => B.own === own && B.session === sess && m.currentModel === model && !own.ctl.signal.aborted;
+    // 启动之前（等文件、等带声音的动作开始出声）还要看是不是仍轮到这个回合；已经在播的不因为换了回合而中断
+    const current = () => B.own === own && B.session === sess && m.currentModel === model && !own.ctl.signal.aborted
+      && (turn == null || own.phase === 'play' || nowTurn() === turn);
     const over = () => { if (B.own === own) B.own = null; return false; };
     // 运行库加载文件没有超时：到点或被取消就立刻答复调用方，晚到的文件只留在运行库的缓存里
     const cancelled = new Promise(resolve => own.ctl.signal.addEventListener('abort', () => resolve(null), { once: true }));
@@ -418,7 +422,7 @@
     // 先把文件加载好再占动作槽：加载慢时不挡宿主的动作，也不会过了很久才冒出来
     return Promise.race([Promise.resolve().then(() => mm.loadMotion(group, index)), cancelled]).then(motion => {
       clearTimeout(late);
-      if (!motion || !current() || (turn != null && nowTurn() !== turn) || now() - own.at > OWN_LOAD_MAX) return false;      // 电脑睡眠、页面卡住时定时器会晚到，按实际时间再核对一次
+      if (!motion || !current() || now() - own.at > OWN_LOAD_MAX) return false;      // 电脑睡眠、页面卡住时定时器会晚到，按实际时间再核对一次
       own.phase = 'start';
       // motion 锁是表情层自己拿着的：只在提交请求的这一下放行（playActionMotion 在第一个 await 之前查锁）。
       //  用户选了待机动作时没拿这把锁：不放行，别人拿着就和主程序自己的动作一样被挡下
@@ -427,7 +431,7 @@
       try { return m.playActionMotion(group, index, { signal: own.ctl.signal, isCurrent: current }); }
       finally { m._avatarPerformanceBypassLocks = bypass; }
     }).then(ok => {
-      if (ok !== true || !current()) return over();
+      if (ok !== true || !current()) { own.ctl.abort(); return over(); }
       own.phase = 'play'; own.at = now(); if (!B.keepIdle) ownerPlaying(model);
       // 动作文件里声明的参数：播完按这份淡回。上一段没淡完的参数，这个动作也要写的就交给它
       try { for (const id of (m._getLoadedMotionParameterIds(group, index, model) || [])) { const i = paramIndex(model, id); if (i >= 0) own.written.add(i); } } catch (_) {}
@@ -559,6 +563,8 @@
       },
     };
   }
+  // 认出的通道太少（例如老命名的模型没认出来）：不接管，主程序原来的待机、眨眼、表情照常
+  const lacking = prof => { const ids = global.NekoAdapter.toFaceOpts(prof).ids; return MIN_CH.filter(g => !g.some(k => ids[k])); };
   async function attachNow(m, model, url) {
     const gen = ++B.gen;
     if (B.face) detach();
@@ -568,6 +574,7 @@
       const hp = hostPause(m, model);
       prof = await global.NekoAdapter.profile(m.pixi_app || null, model, String(url || ''), {
         pauseTicker: true, pause: hp.pause, resume: hp.resume,
+        usable: p => !lacking(p).length,      // 不会接管的模型不截图、不去问看图模型
         // 看图模型答得慢：先按已经认出来的启用，答完再把标签补上
         onLabelled: done => { if (B.face && B.face.prof === done && typeof B.face.refreshExps === 'function') B.face.refreshExps(); },
         // 只在这个角色还在场时说（文案说的是「这个角色」）
@@ -577,8 +584,7 @@
     } catch (e) { console.warn('[NekoFace] 建档失败，表情层不启用：', e); return; }
     if (gen !== B.gen || m.currentModel !== model || model.destroyed) return;
     const opts = global.NekoAdapter.toFaceOpts(prof);
-    // 认出的通道太少（例如老命名的模型没认出来）：不接管，主程序原来的待机、眨眼、表情照常
-    const miss = MIN_CH.filter(g => !g.some(k => opts.ids[k]));
+    const miss = lacking(prof);
     if (miss.length) { console.log('[NekoFace] 这个模型认出的通道不够（缺 ' + miss.map(g => g[0]).join(' / ') + '），表情层不接管'); return; }
     B.model = model;
     opts.mapExps = mappedExpressions(m, model);
@@ -762,13 +768,13 @@
     B.waiting = B.waiting.filter(x => x !== id);
     B.tl.start(now()); if (B.face) B.face.speak(B.tl.line, moodOf(id));
   }
-  // 脸接上的时候已经在说了：按估计的语速跳过念完的句子，从眼前这句接着演
+  // 脸接上的时候她已经在说了：按估计的语速跳过念完的句子，从眼前这句的眼前这个字接着演
   function joinSpeech() {
-    if (!B.speaking && !B.textOnly) return;
+    if (!B.speaking) return;
     const T = B.tl, rest = (T.cur ? [T.cur.text] : []).concat(T.pending);
     let gone = T.time(now()) - (T.cur ? T.cur.start : 0);
     while (rest.length > 1 && gone > T.estimate(rest.slice(0, 1))) gone -= T.estimate([rest.shift()]);
-    T.pending = rest; T.start(now(), !!B.textOnly); B.face.speak(T.line, moodOf(B.speakTurn));
+    T.pending = rest; T.start(now() - Math.max(0, Math.min(gone, T.estimate(rest.slice(0, 1))))); B.face.speak(T.line, moodOf(B.speakTurn));
   }
   function onSpeechEnd(e) {
     if (!B.speaking) return;

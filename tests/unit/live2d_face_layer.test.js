@@ -1026,6 +1026,7 @@ test('the profile is handed over before the vision model answers; its labels are
     const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };
     let answer; globalThis.fetch = () => new Promise(r => { answer = () => r({ ok: true, json: async () => ({ ok: true, text: '{"E1":{"emotion":"shy","intensity":0.8}}' }) }); });
     try {
+        await adapter.profile(app, model, 'm', { onLabelled() {}, usable: () => false }); assert.equal(answer, undefined, 'a model the face will not take over is not photographed');
         let labelled = null;
         const got = await adapter.profile(app, model, 'm', { onLabelled: p => { labelled = p; } });
         assert.equal(labelled, null); assert.equal(got.exps[0].label, null);

@@ -467,8 +467,38 @@ test('a face that comes while she is speaking joins in; what was said before is 
     t.say('A', TEXT.join('')); t.done('A'); await f.seconds(4); assert.ok(f.B.face === null);
     await f.bridge._attachNow(f.m, f.model, ''); await f.frames(3); await t.mood('A', 'sad'); await f.frames(3);
     assert.ok(f.B.face.state === 'speaking' && t.dims().sad > .5); assert.equal(f.B.tl.cur.text, TEXT[1]);
+    const into = f.B.tl.time(f.ctx.clock / 1000) - f.B.tl.cur.start; assert.ok(into > .5 && into < f.B.tl.cur.est + .5, `some way into it, not at its first word (${into})`);
     await f.seconds(6); t.end('A');
     f.ctx.NekoFaceBridge.detach(); t.say('B', PLAIN); t.done('B'); await f.seconds(3); t.end('B');      // said to its end without a face
     await f.bridge._attachNow(f.m, f.model, '');
     for (let i = 0; i < 60; i++) { await f.seconds(.5); assert.ok(!f.B.textOnly); }
+}));
+
+test('a motion that waits for its sound is not played either once the next reply has begun', () => withFace(async f => {
+    f.setRandom(() => 0);
+    const t = turn(f), gate = deferred(), SM = f.ctx.PIXI.live2d.SoundManager, real = {};
+    for (const k of ['add', 'addContext', 'addAnalyzer', 'dispose', 'play']) { real[k] = SM[k]; SM[k] = () => ({}); }
+    f.native.definitions.happy[0].Sound = 'happy.wav'; f.native.settings.resolveURL = file => file;
+    let waits = 0; SM.play = () => { waits++; return gate.promise; };
+    t.say('A', PLAIN); await f.seconds(.3); await t.mood('A', 'happy'); await f.frames(3); assert.equal(f.B.own.phase, 'start');
+    t.end('A'); t.say('B', PLAIN); await f.frames(3); gate.resolve(); await f.frames(5);
+    assert.equal(waits, 1); assert.ok(f.playing() === null && f.B.own === null && f.B.session); rested(f, 'nothing of it stays');
+    Object.assign(SM, real);
+}));
+
+test('motions that were called off do not count as shown', () => withFace(async f => {
+    f.setRandom(() => 0);
+    const gate = deferred(), load = f.load; f.load = async g => { await gate.promise; return load(g); };
+    f.m.playMotion('happy'); f.m.playMotion('sad'); await f.frames(2); f.bridge._yieldToUser(); gate.resolve(); await f.seconds(7);
+    assert.ok(f.B.session); await f.m.setEmotion('happy'); await f.frames(5); assert.equal(f.playing(), 'happy');
+}));
+
+test('a reply shown without sound ends with its face; if its sound comes after all, it starts at the beginning', () => withFace(async f => {
+    const t = turn(f), TEXT = ['第一句话在这里说完。', '第二句话在这里说完。', '第三句话在这里说完。'];
+    const silent = async id => { f.B.sawSpeech = true; f.B.ttsLags = [0]; t.start(id); t.text(id, TEXT.join('')); t.done(id); await f.seconds(5); assert.ok(f.B.textOnly && f.B.tl.line.sentences.length > 1, id); };
+    await silent('A'); f.ctx.NekoFaceBridge.detach(); await f.bridge._attachNow(f.m, f.model, ''); await f.frames(3);
+    assert.ok(!f.B.textOnly); t.speak('A'); assert.deepEqual([f.B.tl.cur.text, ...f.B.tl.pending], TEXT); await f.seconds(9); t.end('A');
+    await silent('B'); await t.mood('B', 'happy'); f.ctx.NekoFaceBridge.detach(); t.say('C', PLAIN); t.end('C'); f.ctx.clock += 120000;
+    await f.bridge._attachNow(f.m, f.model, ''); await f.seconds(3); assert.ok(f.B.face.dim.joy < .05, 'two minutes later');
+    t.say('D', PLAIN); await f.seconds(3); t.end('D'); for (let i = 0; i < 40; i++) { await f.seconds(.5); assert.ok(!f.B.textOnly); }
 }));
