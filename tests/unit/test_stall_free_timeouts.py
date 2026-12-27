@@ -172,6 +172,13 @@ async def test_a_limit_is_up_at_the_same_moment_as_in_the_standard_library(clock
 
 
 @every_limit
+async def test_work_that_comes_after_the_limit_does_not_slip_in_when_a_round_wakes_up_late(clock, limited):
+    clock.late = 0.07  # The second round is due at 0.27 and wakes up at 0.34: past the limit, under the cap.
+    with pytest.raises(TimeoutError):
+        await limited(asyncio.sleep(0.33, "too late"), 0.3)
+
+
+@every_limit
 async def test_a_wait_over_in_its_first_round_leaves_no_timer(timers, limited):
     asked = timers()
     assert await limited(turns(), 60) == "done"

@@ -81,7 +81,7 @@ class _ChargedTimer:
             else:
                 # One plain timer, so that a loop blocked in every round still runs into its limit.
                 self._handle = self._loop.call_later(ROUND_S, self._run)
-        elif self._handle.when() < self._deadline:
+        elif self._handle.when() < self._deadline and now < self._deadline:
             self._start_round(now)
         else:
             self._run()
