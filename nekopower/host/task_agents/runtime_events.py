@@ -1279,14 +1279,20 @@ class RuntimeEventsMixin:
         """
         if not session.opening_sent or session.hears_later or session.stands is None or session.stands.status != "cancelled":
             return
-        # (They are in the index no more, and void on record: that they are said nowhere else is what this comes to.)
         words = [word for word in what_became_of(session, event).taken if word.id is not None]
-        self._settles.update((word.id, ("taken", "", session.session_id)) for word in words)
-        await self._write_settled()
-        for word in words:
-            # Only now: read again for the stop, the index may have had them from the ledger until this was written.
-            self._untold.nowhere_else(word)
-        await self._note_opened_or_later(session)
+
+        async def had() -> None:
+            # First that it had begun: should the host go away before the rest, that is said once more at worst, and not lost.
+            await self._note_opened(session)
+            # (They are in the index no more, and void on record: that they are said nowhere else is what this comes to.)
+            self._settles.update((word.id, ("taken", "", session.session_id)) for word in words)
+            await self._write_settled()
+            for word in words:
+                # Only now: read again for the stop, the index may have had them from the ledger until this was written.
+                self._untold.nowhere_else(word)
+
+        # (No later event of the session comes by to note it.)
+        await self._put_down_at_last(session.commission_id, "had though stopped", had)
 
     async def _note_started_as(self, session: _Session) -> None:
         """Put on record which preset a session's task agent was started under, where a start has that to say.

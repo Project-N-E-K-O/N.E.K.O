@@ -914,13 +914,10 @@ async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(wo
     await world.read_anew()
 
 
-@runtimes(BUILTIN)
-@pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
-async def test_what_went_out_is_with_its_session_too_where_that_is_heard_of_only_after_the_stop(world: World, forgot: bool) -> None:
-    """The model is asked before what it is asked is in the transcript, and only then the session says that it has it."""
+async def _stopped_before_that_is_heard_of(world: World, text: str) -> str:
+    """Hand over one that is stopped with its model at work and before its session says that it has what it was given: that is said once it is in the transcript."""
     from nekopower.runtime.session import SessionRecorder
 
-    first = await undone(world)
     agents, turns, appends = world.host.task_agents, world.turns(), SessionRecorder._append
 
     def is_stopped() -> bool:
@@ -932,12 +929,20 @@ async def test_what_went_out_is_with_its_session_too_where_that_is_heard_of_only
 
     world.monkeypatch.setattr(SessionRecorder, "_append", once_stopped)
     world.script(held())
-    second = await hand_over(world, D)
+    commission_id = await hand_over(world, text)
     await world.at_turn(turns + 1)
-    assert agents._sessions[second].taken == 0
-    await world.host.abort(second)
+    assert agents._sessions[commission_id].taken == 0
+    await world.host.abort(commission_id)
     await world.released()
     world.monkeypatch.setattr(SessionRecorder, "_append", appends)
+    return commission_id
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
+async def test_what_went_out_is_with_its_session_too_where_that_is_heard_of_only_after_the_stop(world: World, forgot: bool) -> None:
+    first = await undone(world)
+    second = await _stopped_before_that_is_heard_of(world, D)
     assert await world.host.ledger.to_tell_waiting(first) == []
     await world.read_anew()
     if forgot:
@@ -947,6 +952,46 @@ async def test_what_went_out_is_with_its_session_too_where_that_is_heard_of_only
     assert (await world.host.ledger.get(third)).continues == second
     assert told_in([before], *ALL) == ([WORK, A, B, D] if forgot else []) and told_in([now], *ALL) == [C]
     assert told_in(world.heard(), B) == [B]
+
+
+@runtimes(BUILTIN)
+async def test_what_went_out_with_one_stopped_before_that_was_heard_of_was_said_before_in_a_copy(world: World) -> None:
+    first, source, ledger = await undone(world), await session_id(world), world.host.ledger
+    copy = (await world.host.fork_session(source)).id
+    await _stopped_before_that_is_heard_of(world, D)
+    world.script()
+    made, _ = await ledger.create(
+        lanlan_name="Lan", title=C, dispatch_text=C, user_text=C, source="console", route="task_agent", session_id=copy, continues=first, delivery="silent",
+    )
+    await world.host.task_agents.submit(made)
+    await world.status(made.id, "done")
+    before, now = before_and_now(re.sub(r'(earlier commission,? )".*?"', r"\1", world.heard(copy)[-1]))
+    assert (told_in([before], *ALL), told_in([now], *ALL)) == ([B], [C])
+
+
+@runtimes(BUILTIN)
+async def test_what_went_out_waits_until_it_is_on_record_that_the_stopped_one_had_begun(world: World) -> None:
+    """Were it called off before that, and the host gone in between, nobody would say it, nor that it was said."""
+    world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_MAX_SECONDS", 0.02)
+    first, ledger = await undone(world), world.host.ledger
+    appends, waited = ledger.append_event, []
+
+    async def not_at_once(of: str, kind: str, *args: Any, **values: Any) -> Any:
+        if kind == "opened":
+            waited.append([row.text for row in await ledger.to_tell_waiting(first)])
+            if len(waited) < 3:
+                raise OSError("the disk is full")
+        return await appends(of, kind, *args, **values)
+
+    world.monkeypatch.setattr(ledger, "append_event", not_at_once)
+    second = await _stopped_before_that_is_heard_of(world, D)
+    await wait_until_opened(world, second)
+    assert waited == [[B]] * 3
+    await wait_until(lambda: not world.host.task_agents._rows_owed, what="what is owed being written")
+    assert await ledger.to_tell_waiting(first) == []
+    _third, told = await goes_on(world, C)
+    assert told_in([told], *ALL) == [C]
 
 
 @runtimes(DSH, ACP)
