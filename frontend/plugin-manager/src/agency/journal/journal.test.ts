@@ -225,6 +225,36 @@ describe('an open journal', () => {
   })
   afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
 
+  it('says what was reported once its run is over, or its host went away and nothing more comes of it', async () => {
+    const base = { turn: 't4', commission: 'c4', at: 4 }
+    const going = [
+      { ...turnEntries(4)[0]!, rev: 44, running: true }, turnEntries(4)[1]!,
+      { ...base, type: 'report', id: 'said', cursor: 43, rev: 43, status: 'done', text: '好了', artifacts: [] },
+    ] as JournalEntry[]
+    const contents = (running: boolean) => ({ turns: [{ ...outline(4, 40, 43), rev: 44, ...(running ? { running } : {}) }], between: [], cursor: 44 })
+    const open = async () => {
+      vi.mocked(getOutline).mockResolvedValue(contents(true))
+      vi.mocked(getJournal).mockResolvedValue({ entries: structuredClone(going), before: null })
+      vi.mocked(getChanges).mockResolvedValue({ entries: [], next: null })
+      const journal = openJournal('s')
+      await journal.load()
+      return { journal, said: () => journal.turns.value[0]!.view.value.pieces.map((piece) => piece.kind) }
+    }
+    const one = await open()
+    expect(one.said()).toEqual([])
+    // Its run ends: its row is newer than the table of contents, which still has it at work.
+    one.journal.put({ ...going[0]!, rev: 45, running: undefined } as JournalEntry)
+    expect(one.said()).toEqual(['reply'])
+    // The host was started anew meanwhile: nothing newer is on record, and the table of contents, read once more, has it at work no more.
+    const other = await open()
+    vi.mocked(getOutline).mockResolvedValue(contents(false))
+    await other.journal.load()
+    expect(other.said()).toEqual(['reply'])
+    // Read before that and here after it, one that has it at work changes nothing.
+    vi.mocked(getOutline).mockResolvedValue(contents(true))
+    await other.journal.load()
+    expect(other.said()).toEqual(['reply'])
+  })
   it('has every turn at once, the older ones as their line in the table of contents', async () => {
     const journal = openJournal('s')
     await journal.load()

@@ -180,7 +180,9 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     }
   }
   // Only once it is over, and its run with it: until then it may still say it itself, as the agents of other makers do right after they reported.
-  const answer = end === null || (head ?? outline)?.running ? null : (reported as ReportEntry | null)
+  // (Whether that is so is said by the newer of its entry and its line in the table of contents.)
+  const newer = head && head.rev > (outline?.rev ?? 0) ? head : outline ?? head
+  const answer = end === null || newer?.running ? null : (reported as ReportEntry | null)
   if (answer) {
     const { at, named } = before as { at: number; named: boolean } | null ?? { at: pieces.length, named: interrupted }
     pieces.splice(at, 0, ...(named ? [{ kind: 'who' as const, id: `who:${answer.id}`, at: answer.at }] : []), { kind: 'reply', id: answer.id, text: answer.text, draft: false })
