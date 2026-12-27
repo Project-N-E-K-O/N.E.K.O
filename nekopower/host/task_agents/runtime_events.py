@@ -811,10 +811,6 @@ class RuntimeEventsMixin:
                 if repair is not None:
                     await self._record_pr_repair_delivery(repair)
             await self._on_taken(session, event)
-            if taken_num is not None and session.handing_over is None:
-                # With the first of them it has the message that opens its commission: stopped before anything
-                # else shows that, it has it all the same.
-                await self._note_opened_or_later(session)
             if taken_num is not None:
                 await self._note_space_delivered(session, number=taken_num)
             return

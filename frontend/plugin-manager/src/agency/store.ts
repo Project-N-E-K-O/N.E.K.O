@@ -430,7 +430,7 @@ export const useAgencyStore = defineStore('agency', () => {
         // By its words, where what is on record has no number. Not what no reply came to: it may be the same said from elsewhere, which
         // would be stopped for this where this is in the input again. The host says what became of it.
         if (mine.state === 'back' || mine.state === 'failed') continue
-        found = said.find((brief) => !brief.request && same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
+        found = said.find((brief) => !brief.request && !brief.earlier && same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
       }
       if (found && mine.state === 'back') {
         // On record, and not heard: whether it will be, once that is gone on with, only the host can say, and what the user has in the

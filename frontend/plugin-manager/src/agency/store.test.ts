@@ -455,6 +455,18 @@ describe('what the user said', () => {
     expect(startCommission).toHaveBeenCalledWith('a', '排一下', expect.any(String))
     expect(shown()).toEqual([])
   })
+  it('is not taken for what is carried along from an earlier one in the same words', async () => {
+    vi.mocked(startCommission).mockResolvedValueOnce({ commission_id: 'c1' })
+    await store.say('a', '排一下', 'start')
+    const at = store.journal!.last.value
+    store.journal!.put({ ...brief(at + 1, '排一下'), earlier: true })
+    await store.say('a', '再说一句', 'tell')
+    expect(store.sent.map((each) => each.text)).toContain('排一下')
+    store.journal!.put(brief(at + 2, '排一下'))
+    vi.mocked(tellCommission).mockResolvedValueOnce({ success: true })
+    await store.say('a', '还有一句', 'tell')
+    expect(store.sent.map((each) => each.text)).not.toContain('排一下')
+  })
   it('is not taken for something said earlier in the same words, nor two for one', async () => {
     pushed.open()
     vi.mocked(startCommission).mockResolvedValueOnce({ commission_id: 'c8' }).mockResolvedValueOnce({ commission_id: 'c9' })

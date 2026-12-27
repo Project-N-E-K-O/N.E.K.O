@@ -95,8 +95,8 @@ class Word:
     # Of what the user said to a commission this one goes on with (``earlier.py``): whether that was before what this one
     # was given ("first") or after it ("then"). "" for all that is said to this one itself.
     earlier: str = ""
-    # And the rows that wait with it there: once a session has it, from here or there, it is said nowhere else.
-    repeats: tuple[int, ...] = ()
+    # And where it was said first, by that entry of the journal.
+    carried_of: str = ""
     # The session it is with: sent to it, or being opened with it. And whether that one turned it away,
     # or failed over it.
     given_to: Any = None
@@ -115,7 +115,7 @@ class Word:
             from_dialogue=bool(row.more.get("from_dialogue")), noted=row.event_seq is not None, event_seq=row.event_seq,
             raw=row.more.get("raw") or {}, asked=row.more.get("asked") or {}, again_of=row.again_of, heard=row.more.get("heard") is True,
             refused=row.refused, question_id=row.question_id or "", earlier=str(row.more.get("earlier") or ""),
-            repeats=tuple(row.more.get("rows") or ()),
+            carried_of=str(row.more.get("of") or ""),
         )
 
     @property
@@ -127,6 +127,11 @@ class Word:
     def spoken_now(self) -> bool:
         """Whether telling it is the user speaking: not where it only says again, to a session begun anew, what they said before."""
         return self.by_the_user and not self.heard
+
+    @property
+    def first_said(self) -> str:
+        """Where it was said first, which all that say the same for a commission and those that go on with it have in common; "" where nothing shows it."""
+        return self.carried_of or (f"{self.commission_id}:{self.event_seq}" if self.event_seq is not None else "")
 
     def answers(self, question_id: str | None) -> bool:
         """Whether it is the answer to this question; one to an earlier question, which its session did not get, is no answer to the next."""
@@ -210,11 +215,9 @@ class Untold:
         self.drop([word for words in list(self._words.values()) for word in words if word.id in rows])
 
     def nowhere_else(self, word: Word) -> None:
-        """Take out what says the same thing with other commissions (``Word.repeats``), before or since: a session has it, or the user took it back."""
-        self.drop([
-            other for words in list(self._words.values()) for other in words
-            if other is not word and (other.id in word.repeats or (word.id is not None and word.id in other.repeats))
-        ])
+        """Take out what says the same thing with other commissions (``Word.first_said``), before or since: a session has it, or the user took it back."""
+        first = word.first_said
+        self.drop([other for words in list(self._words.values()) for other in words if first and other is not word and other.first_said == first])
 
     def stand_anew(self, commission_id: str, rows: Iterable[ToTell]) -> list[Word]:
         """Have what is to be said to a commission stand as it was put down anew (``Ledger.to_tell_move`` with nothing said first); returns what a session had already, and is said again.

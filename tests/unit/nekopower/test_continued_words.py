@@ -608,7 +608,8 @@ async def test_what_the_user_stopped_once_it_had_begun_is_called_off_with_it(wor
     world.script(held())
     second = await hand_over(world, D)
     await world.at_turn(turns + 1)
-    await wait_until_opened(world, second)
+    if world.name != BUILTIN:
+        await wait_until_opened(world, second)
     await world.host.abort(second)
     await world.released()
     _third, told = await goes_on(world, C)
@@ -850,9 +851,11 @@ async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(wo
     world.script(held())
     second = await hand_over(world, D)
     await world.at_turn(turns + 1)
-    await wait_until_opened(world, second)
+    if world.name != BUILTIN:
+        await wait_until_opened(world, second)
     await world.host.abort(second)
     await world.released()
+    await wait_until_opened(world, second)
     assert await world.host.ledger.to_tell_waiting(first) == []
     if forgot:
         await forgets(world, first)
@@ -862,6 +865,29 @@ async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(wo
     assert told_in([before], *ALL) == ([WORK, A, B, D] if forgot else []) and told_in([now], *ALL) == [C]
     assert ("worked on above in this conversation" in told) != forgot
     await world.read_anew()
+
+
+@runtimes(ACP)
+async def test_each_is_known_for_the_same_though_it_was_put_down_anew_in_between(world: World) -> None:
+    """The one before it goes on in a session begun anew: all it had waits once more, by rows of their own (``to_tell_move``)."""
+    first = await undone(world)
+    _starts_come_to(world, "no-quota")
+    second = await hand_over(world, C)
+    await world.status(second, "failed")
+    await world.released()
+    _starts_come_to(world, "")
+    await forgets(world, first)
+    before = len(world.heard())
+    world.script("acts")
+    assert await world.host.tell(first, D)
+    await world.failed(first)
+    assert told_in([heard_since(world, before)], *ALL) == [WORK, A, B, D]
+    assert await world.host.ledger.to_tell_waiting(second) == []
+    assert world.host.task_agents._untold.of(second) == ()
+    # (What that one was given nobody else has.)
+    before = len(world.heard())
+    await world.goes_on(second, "and a border")
+    assert told_in([heard_since(world, before)], B, C) == [C]
 
 
 async def _states(world: World, commission_id: str) -> dict[str, str]:

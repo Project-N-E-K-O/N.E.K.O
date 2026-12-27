@@ -96,7 +96,7 @@ class Said:
         return {
             # (To leave what it was at for this: there is nothing it is at any more.)
             "kind": "answer" if self.kind == "answer" else "said", "text": self.text, "created_at": self.created_at,
-            "more": {**more, "of": self.entry, "earlier": "first" if self.is_before else "then", "rows": list(self.waiting)},
+            "more": {**more, "of": self.entry, "earlier": "first" if self.is_before else "then"},
             **({"tainted": row.tainted, "question_id": row.question_id, "again_of": row.id} if row is not None else {}),
         }
 

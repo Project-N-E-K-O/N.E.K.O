@@ -470,7 +470,7 @@ class OpeningMixin:
         kept, is_left_out = await asyncio.to_thread(lambda: within(earlier.now, room_beside(opening)[0]))
         if not await self._write_settled():
             raise RuntimeError("what became of what was said to it could not be put on record")
-        rows = await self._ledger.to_tell_carry(commission.id, [(each.shown(), each.carried()) for each, _text in kept])
+        rows = await self._ledger.to_tell_carry(commission.id, [(each.waiting, each.shown(), each.carried()) for each, _text in kept])
         words = [self._untold.add(Word.of(row)) for row in rows]
         for word in words:
             word.give_to(session)

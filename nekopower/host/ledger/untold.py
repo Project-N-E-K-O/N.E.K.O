@@ -439,13 +439,13 @@ class UntoldMixin:
 
         return await self.run(work)
 
-    async def to_tell_carry(self, commission_id: str, said: Iterable[tuple[str, dict[str, Any]]]) -> list[ToTell]:
+    async def to_tell_carry(self, commission_id: str, said: Iterable[tuple[Sequence[int], str, dict[str, Any]]]) -> list[ToTell]:
         """Have a commission be told what the user said to those it goes on with and none of their sessions had; returns the rows written.
 
-        Each of ``said`` is the words a page shows, and the columns of the row
-        it gets here: ``more`` has the rows that wait with it there (``rows``;
-        none for what such a commission was given and nobody took). Those wait
-        on until a task agent has it, from this one or there (``_said_nowhere_else``):
+        Each of ``said`` is the rows that wait with it there (none for what
+        such a commission was given and nobody took), the words a page shows,
+        and the columns of the row it gets here, whose ``more`` says where it
+        was said first (``of``: that entry of the journal). Those rows wait on until a task agent has it, from this one or there (``_said_nowhere_else``):
         come to nothing before that, this one leaves everything as it was.
 
         Left out is what waits there no longer: it was said, or taken back, or
@@ -458,7 +458,7 @@ class UntoldMixin:
             stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
             if stands is None or stands["status"] in FINAL_STATUSES:
                 return []
-            rows = [row for _shown, values in said for row in values["more"]["rows"]]
+            rows = [row for waiting, _shown, _values in said for row in waiting]
             wait = {
                 int(row["id"]) for row in conn.execute(
                     "SELECT to_tell.id FROM to_tell JOIN commissions ON commissions.id = to_tell.commission_id "
@@ -468,8 +468,8 @@ class UntoldMixin:
                 )
             }
             written: list[ToTell] = []
-            for shown, values in said:
-                if values["more"]["rows"] and not wait.intersection(values["more"]["rows"]):
+            for waiting, shown, values in said:
+                if waiting and not wait.intersection(waiting):
                     continue
                 seq = self._event(conn, commission_id, "told", {
                     # (It is no sign that a session is at work: none has it yet.)
@@ -482,18 +482,22 @@ class UntoldMixin:
         return await self.run(work)
 
     def _said_nowhere_else(self, conn: sqlite3.Connection, row_id: int, reason: str = SAID_WITH_THE_NEXT_REASON) -> None:
-        """What a row says is with a task agent, or was taken back: where it waits with other commissions as well (``to_tell_carry``), before or since, it is said no more, should those be taken up again."""
-        row = conn.execute("SELECT more FROM to_tell WHERE id = ?", (row_id,)).fetchone()
-        rows = list(_load(row["more"]).get("rows") or ()) if row is not None else []
+        """What a row says is with a task agent, or was taken back: where it waits with other commissions as well (``to_tell_carry``), before or since, it is said no more, should those be taken up again.
+
+        Known by where it was said first, which every row that says it keeps, however often it is written anew (``to_tell_move``).
+        """
+        row = conn.execute("SELECT commission_id, event_seq, more FROM to_tell WHERE id = ?", (row_id,)).fetchone()
+        if row is None:
+            return
+        first = str(_load(row["more"]).get("of") or "") or f"{row['commission_id']}:{row['event_seq']}"
         for was in conn.execute(
-            f"SELECT id, commission_id, event_seq FROM to_tell WHERE state = 'waiting' AND id != ? AND (id IN ({', '.join('?' for _ in rows)}) "
-            "OR CASE WHEN json_valid(more) THEN EXISTS (SELECT 1 FROM json_each(more, '$.rows') WHERE value = ?) END)",
-            (row_id, *rows, row_id),
+            "SELECT id, commission_id, event_seq FROM to_tell WHERE state = 'waiting' AND id != ? AND event_seq IS NOT NULL "
+            "AND (commission_id || ':' || event_seq = ? OR CASE WHEN json_valid(more) THEN json_extract(more, '$.of') END = ?)",
+            (row_id, first, first),
         ).fetchall():
             self._settle_to_tell(conn, "id = ?", (was["id"],), state="void", reason=reason, now=self._clock())
-            if was["event_seq"] is not None:
-                # (Shown there as what that one did not hear, whatever becomes of it.)
-                self._event(conn, was["commission_id"], "waits_no_more", {"of": [int(was["event_seq"])], "void": True})
+            # (Shown there as what that one did not hear, whatever becomes of it.)
+            self._event(conn, was["commission_id"], "waits_no_more", {"of": [int(was["event_seq"])], "void": True})
 
     def _carried_no_further(self, conn: sqlite3.Connection, commission_id: str) -> None:
         """A commission is over: what was said to an earlier one, and waits with this one as well, is over with it. Where it never began, that is as it was there."""

@@ -2885,7 +2885,11 @@ class SchedulingMixin:
             if left and commission.status == "done":
                 # Its session turned it away as often as it is sent it (``SENT_AT_MOST``).
                 logger.warning("commission %s is done; %d thing(s) said to it did not get through", commission.id, len(left))
-            if live is not None and live.sent and not live.opening_sent:
+            if live is not None and commission.status == "cancelled" and live.opening_sent and live.taken:
+                # Stopped before it put out anything: its session said that it has the message that opened it, and
+                # nothing went wrong there. What comes after goes on with this one.
+                self._spawn(self._note_opened_or_later(live))
+            if live is not None and live.sent and (live.taken or not live.opening_sent):
                 # (It had begun: what was said to an earlier one before is over with it.)
                 for word in self._untold.of(commission.id):
                     self._untold.nowhere_else(word)
