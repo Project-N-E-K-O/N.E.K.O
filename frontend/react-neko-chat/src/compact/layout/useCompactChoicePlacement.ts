@@ -1,10 +1,21 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { chooseCompactChoicePlacement } from './compactSurfaceLayout';
 import { useCompactStackPlacement } from './useCompactStackPlacement';
 import type { ChatWindowSchemaProps, GalgameOption } from '../../message-schema';
-import type { DesktopCompactChoicePlacementLayout } from './desktop-layout';
+import { isDesktopCompactSurfaceLayoutActive, type DesktopCompactChoicePlacementLayout } from './desktop-layout';
 
 const COMPACT_CHOICE_PLACEMENT_HYSTERESIS = 24;
+const DESKTOP_CHOICE_LAYOUT_FALLBACK_MS = 500;
+
+function getDesktopCompactLayout(event?: Event) {
+  const eventDetail = event instanceof CustomEvent ? event.detail : null;
+  if (eventDetail && typeof eventDetail === 'object') {
+    return eventDetail as DesktopCompactChoicePlacementLayout;
+  }
+  return (window as typeof window & {
+    __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
+  }).__nekoDesktopCompactLayout;
+}
 
 type CompactChoicePlacementOptions = {
   galgameOptions: GalgameOption[];
@@ -34,11 +45,67 @@ export function useCompactChoicePlacement({
   const compactChoiceLayerRef = useRef<HTMLDivElement | null>(null);
   const compactVisitLayerRef = useRef<HTMLDivElement | null>(null);
   const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
+  const [compactChoiceLayoutPending, setCompactChoiceLayoutPending] = useState(!isCompactSurface);
+  const [layoutCheck, setLayoutCheck] = useState<{ height: number; reveal: () => void } | null>(null);
   const refreshCompactStackPlacement = useCompactStackPlacement({
     enabled: isCompactSurface,
     shellRef: compactInputShellRef,
     frameRef: compactFrameRef,
   });
+
+  // 收放期间桌面窗口沿用收起前的大小。布局等待跟随聊天条，选项清空再到达也不打断或重启等待。
+  useLayoutEffect(() => {
+    if (!isCompactSurface) {
+      // 减弱动态效果时，恢复的第一帧里放线就已结束。提前挂起，避免漏掉同步的 idle 事件。
+      setCompactChoiceLayoutPending(true);
+      return;
+    }
+    const shell = compactInputShellRef.current;
+    if (!shell) return;
+
+    let fallback: number | undefined;
+    const cancelWait = () => {
+      window.clearTimeout(fallback);
+      window.removeEventListener('neko:desktop-compact-layout-change', onLayout);
+      setLayoutCheck(null);
+    };
+    function reveal() {
+      cancelWait();
+      setCompactChoiceLayoutPending(false);
+    }
+    function onLayout(event: Event) {
+      const height = Number(getDesktopCompactLayout(event)?.windowBounds?.height);
+      setLayoutCheck({ height, reveal });
+    }
+    const syncFold = () => {
+      cancelWait();
+      if (shell.hasAttribute('data-compact-yarn-phase')) {
+        setCompactChoiceLayoutPending(true);
+      } else if (!shell.hasAttribute('data-compact-yarn-rolling') && isDesktopCompactSurfaceLayoutActive()) {
+        window.addEventListener('neko:desktop-compact-layout-change', onLayout);
+        // 宿主未回传布局时也不能让选项一直藏着。
+        fallback = window.setTimeout(reveal, DESKTOP_CHOICE_LAYOUT_FALLBACK_MS);
+      } else {
+        // 宿主拒绝接手时，静止的小球仍有 rolling 样式。由 compactCollapsing 隐藏选项，复位时随内容一起恢复。
+        setCompactChoiceLayoutPending(false);
+      }
+    };
+    syncFold();
+    window.addEventListener('neko:compact-yarn-fold-state', syncFold);
+    return () => {
+      cancelWait();
+      window.removeEventListener('neko:compact-yarn-fold-state', syncFold);
+    };
+  }, [isCompactSurface, compactInputShellRef]);
+
+  // 同一次通知也可能让选项换边。等 React 把新方位写进 DOM 后再量，越界时沿用原来的超时上限。
+  useLayoutEffect(() => {
+    if (!layoutCheck || !isCompactSurface) return;
+    const { height, reveal } = layoutCheck;
+    const rect = compactChoiceLayerRef.current?.getBoundingClientRect();
+    if (rect && rect.height > 0 && Number.isFinite(height) && (rect.top < 0 || rect.bottom > height)) return;
+    reveal();
+  }, [layoutCheck, isCompactSurface]);
 
   useEffect(() => {
     if (!isCompactSurface) return;
@@ -50,16 +117,6 @@ export function useCompactChoicePlacement({
 
     const gap = 16;
     let frameId: number | null = null;
-
-    const getDesktopCompactLayout = (event?: Event) => {
-      const eventDetail = event instanceof CustomEvent ? event.detail : null;
-      if (eventDetail && typeof eventDetail === 'object') {
-        return eventDetail as DesktopCompactChoicePlacementLayout;
-      }
-      return (window as typeof window & {
-        __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
-      }).__nekoDesktopCompactLayout;
-    };
 
     const getDesktopLayoutSurfaceRect = (layout?: DesktopCompactChoicePlacementLayout | null) => {
       const surface = layout?.surface;
@@ -80,12 +137,12 @@ export function useCompactChoicePlacement({
       return { left, top, width, height };
     };
 
-    const getDesktopPlacementSpace = (surfaceRect: { top: number; height: number }) => {
-      const layout = (window as typeof window & {
-        __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
-      }).__nekoDesktopCompactLayout;
-      const windowBounds = layout?.windowBounds;
-      const workArea = layout?.workArea;
+    const getDesktopPlacementSpace = (
+      surfaceRect: { top: number; height: number },
+      layout?: DesktopCompactChoicePlacementLayout | null,
+    ) => {
+      const windowBounds = layout?.windowBounds ?? getDesktopCompactLayout()?.windowBounds;
+      const workArea = layout?.workArea ?? getDesktopCompactLayout()?.workArea;
       const windowY = Number(windowBounds?.y);
       const workAreaY = Number(workArea?.y);
       const workAreaHeight = Number(workArea?.height);
@@ -161,7 +218,7 @@ export function useCompactChoicePlacement({
       const layerRect = nextLayerNode.getBoundingClientRect();
       const layerHeight = Math.max(layerRect.height, nextLayerNode.scrollHeight);
       const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-      const desktopSpace = getDesktopPlacementSpace(surfaceRect);
+      const desktopSpace = getDesktopPlacementSpace(surfaceRect, desktopLayout);
       const availableBelow = desktopSpace?.availableBelow ?? Math.max(0, viewportHeight - surfaceRect.bottom);
       const availableAbove = desktopSpace?.availableAbove ?? Math.max(0, surfaceRect.top);
       const visitLayerNode = compactVisitLayerRef.current;
@@ -238,12 +295,21 @@ export function useCompactChoicePlacement({
     };
     const handleDesktopCompactLayoutChange = (event: Event) => {
       const layout = getDesktopCompactLayout(event);
+      if (layerNode.hasAttribute('inert')) {
+        // 等待展开时，方位和窗口边界要在同一次渲染中生效。取消旧帧，防止它再写回上一次布局。
+        if (frameId !== null) window.cancelAnimationFrame(frameId);
+        frameId = null;
+        scheduledDesktopLayoutOverride = undefined;
+        updatePlacement(layout);
+        return;
+      }
       syncChoiceLayerSurfaceVars(layout);
       schedulePlacementUpdateWithDesktopLayout(layout);
     };
     window.addEventListener('resize', schedulePlacementUpdate);
     window.addEventListener('neko:compact-surface-layout-change', handleCompactSurfaceLayoutChange);
-    window.addEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);
+    // 选项可能在放线结束后才到。捕获阶段先更新定位变量，让 onLayout 总能按本次通知的坐标检查越界。
+    window.addEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange, true);
     visualViewport?.addEventListener('resize', schedulePlacementUpdate);
     visualViewport?.addEventListener('scroll', schedulePlacementUpdate);
 
@@ -273,7 +339,7 @@ export function useCompactChoicePlacement({
       }
       window.removeEventListener('resize', schedulePlacementUpdate);
       window.removeEventListener('neko:compact-surface-layout-change', handleCompactSurfaceLayoutChange);
-      window.removeEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);
+      window.removeEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange, true);
       visualViewport?.removeEventListener('resize', schedulePlacementUpdate);
       visualViewport?.removeEventListener('scroll', schedulePlacementUpdate);
       observer?.disconnect();
@@ -322,6 +388,7 @@ export function useCompactChoicePlacement({
     compactChoiceLayerRef,
     compactVisitLayerRef,
     compactChoiceLayerPlacement,
+    compactChoiceLayoutPending,
     refreshCompactStackPlacement,
   };
 }
