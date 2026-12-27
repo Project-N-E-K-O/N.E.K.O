@@ -947,17 +947,47 @@ async def test_entries_made_under_a_name_the_character_came_back_from_follow(tmp
     assert machine.entries() == {1: ["C" if onward else "A"]}
 
 
-async def test_coming_back_from_a_name_still_being_retired_brings_nothing_along(tmp_path):
+@pytest.mark.parametrize("moves", [
+    pytest.param([{1: "B"}, {1: "A"}], id="back"),
+    pytest.param([{1: "B"}, {1: "D"}, {1: "A"}], id="back-from-a-later-name"),
+    pytest.param([{1: "B"}, {1: "D"}], id="onward"),
+    pytest.param([{1: "B"}, {1: "C", 2: "A"}], id="trading-names"),
+])
+async def test_entries_of_a_deleted_character_never_follow_one_that_passed_through_its_name(tmp_path, moves):
+    machine = _Machine(tmp_path, {1: "A", 2: "C", 9: "B"})
+    await machine.visit(1, 2, 9)
+    await machine.delete(9)
+    for move in moves:
+        machine.snapshot(move)
+    # B still holds what the deleted 9 left, waiting for its retirement (mutation: moving every name of 1 gives it to 1)
+    assert await machine.reconcile() == frozenset()
+    assert machine.entries() == {1: [machine.names[1]], 2: [machine.names[2]], 9: ["B"]}
+    assert await machine.retire()
+    assert machine.entries() == {1: [machine.names[1]], 2: [machine.names[2]]}
+
+
+async def test_a_character_takes_its_entries_from_its_own_old_name_before_a_retirement_clears_it(tmp_path):
+    from main_logic.visit.subjects import add_roster_marker_item
+
+    machine = _Machine(tmp_path, {1: "A"})
+    await machine.visit(1)
+    await machine.rename(1, "D", crash=True)
+    # A character that had A in the meantime was deleted: 1's own entries are there since before it (mutation: leaving them loses them)
+    await add_roster_marker_item(tmp_path, "pending_retire", lc.retire_item("A", machine.uid(4)))
+    assert await machine.reconcile() == frozenset()
+    assert await machine.retire()
+    assert machine.entries() == {1: ["D"]}
+
+
+async def test_entries_made_under_a_name_once_its_retirement_is_done_follow(tmp_path):
     machine = _Machine(tmp_path, {1: "A", 9: "B"})
     await machine.visit(1, 9)
     await machine.delete(9)
     machine.snapshot({1: "B"})
-    assert await machine.reconcile()
-    machine.snapshot({1: "A"})
-    # What B holds is the deleted character's, left to its retirement (mutation: moving it back gives it to 1)
-    assert await machine.reconcile() == frozenset()
-    assert machine.entries() == {1: ["A"], 9: ["B"]}
     assert await machine.retire()
+    await machine.visit(1)
+    machine.snapshot({1: "A"})
+    assert await machine.reconcile() == frozenset()
     assert machine.entries() == {1: ["A"]}
 
 

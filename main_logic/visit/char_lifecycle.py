@@ -311,6 +311,7 @@ async def reconcile_rename(
     plan = _plan_rename(marker, names, uid_of, undo_moves=undo_moves)
     held, target = plan.held, plan.target
     migrated = marker.get("migrated") is True
+    left_over: frozenset[str] = frozenset()
     if target is not None:
         try:
             retiring, queued = await read_roster_markers(config_dir, PENDING_RETIRE, PENDING_RENAME_QUEUE)
@@ -319,19 +320,21 @@ async def reconcile_rename(
             return ALL_NAMES
         # Retirement entries with roster_done no longer touch that name; remaining uid-based steps
         # cannot affect incoming entries, so must not keep renames waiting indefinitely
-        if isinstance(retiring, list) and any(
-                (_item_fields(item) or ("", None))[0] == target and item.get("roster_done") is not True
-                for item in retiring):
+        if _still_retiring(retiring, {target}):
             # Target still has unretired residue from a deleted character; migrating now lets later name-based retirement delete these entries too.
             # Retain markers until retirement completes; startup recovery finishes retirements before reconciliation
             logger.warning("visit recovery: pending_rename %r -> %r waits for the retirement of %r", old, new, target)
             # Target may be a third name outside held; report it too so name-occupancy checks recognize retirement waits rather than ambiguity
             return frozenset(held) | {target}
+        # A name it only passed through may still have the roster entries of the deleted character called that before:
+        # they are left to that retirement, not brought along
+        left_over = frozenset(name for name in held if name != old and _still_retiring(retiring, {name}))
         blocked, in_circle = _renames_in_the_way(plan, uid, _queued_renames(queued), names, uid_of)
         if blocked:
             # Moving in now would merge both characters' entries for good; the other rename moves its own out first
             logger.info("visit recovery: pending_rename %r -> %r waits for another rename to leave %r", old, new, target)
-            if in_circle and uid is not None and not await _set_aside(config_dir, roster, marker, plan, uid):
+            if in_circle and uid is not None and not await _set_aside(
+                    config_dir, roster, marker, plan, uid, left_over):
                 return ALL_NAMES
             return WaitsForRename({*held, target})
     if (plan.forward or plan.moved) and not migrated and (marker.get("source") == CLOUDSAVE_SOURCE or len(held) > 2):
@@ -346,7 +349,8 @@ async def reconcile_rename(
         # Migrate entries under every marked name, including chained intermediates, to its current name
         for name in held:
             if name != target:
-                await roster.rename_char(name, target)
+                if name not in left_over:
+                    await roster.rename_char(name, target)
                 await VisitSpool.rename_own_char(config_dir, name, target)
     elif plan.backward and not plan.undo:
         # Transaction finalizes itself: migration occurs only after commit, leaving rollback untouched. Do not reverse migration,
@@ -357,7 +361,8 @@ async def reconcile_rename(
         for name in held:
             if name != old:
                 await VisitSpool.rename_own_char(config_dir, name, old)
-                await roster.rename_char(name, old)
+                if name not in left_over:
+                    await roster.rename_char(name, old)
     elif plan.deleted:
         # Neither name exists: character deleted, with roster/sessions handled by deletion retirement by uid.
         # Nothing remains to reconcile, and retaining markers only permanently blocks clearing/per-session recovery
@@ -369,7 +374,10 @@ async def reconcile_rename(
     return frozenset() if await clear_roster_marker(config_dir, PENDING_RENAME, marker) else ALL_NAMES
 
 
-async def _set_aside(config_dir: Path, roster: PeerRoster, marker: Mapping[str, Any], plan: _RenamePlan, uid: str) -> bool:
+async def _set_aside(
+    config_dir: Path, roster: PeerRoster, marker: Mapping[str, Any], plan: _RenamePlan, uid: str,
+    left_over: frozenset[str],
+) -> bool:
     """Move the entries of the rename in the slot out of a circle of names; False when the marker changed meanwhile.
 
     They wait under a name no character can have (it contains ``/``), which
@@ -384,7 +392,8 @@ async def _set_aside(config_dir: Path, roster: PeerRoster, marker: Mapping[str, 
         return False
     for name in plan.leaves:
         if name != aside:
-            await roster.rename_char(name, aside)
+            if name not in left_over:
+                await roster.rename_char(name, aside)
             await VisitSpool.rename_own_char(config_dir, name, aside)
     return await replace_roster_marker(
         config_dir, PENDING_RENAME, started, {"old": aside, "new": plan.target, "uid": uid})
@@ -1157,8 +1166,7 @@ def record_renamed_characters_sync(config_dir: str | Path, renamed: Iterable[Map
             continue
         if not _has_visit_files_sync(config_dir, uid):
             continue
-        slot, queued, retiring = read_roster_markers_sync(
-            config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE, PENDING_RETIRE)
+        slot, queued = read_roster_markers_sync(config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE)
         pending = [(PENDING_RENAME, slot), *((PENDING_RENAME_QUEUE, item) for item in _queued_renames(queued))]
         lent = _handed_over_by_another((item for _key, item in pending), old, uid)
         # Chained renaming: old name immediately passes to another local character whose rename is queued later; reconciliation must not count that as reuse
@@ -1181,7 +1189,7 @@ def record_renamed_characters_sync(config_dir: str | Path, renamed: Iterable[Map
             elif new not in chained and new not in (existing.get("old"), existing.get("new")):
                 value["chained"] = [*chained, new]
                 unowned |= {new}
-            elif not _still_retiring(retiring, {old}):
+            else:
                 # Back to an earlier name from one it really had: that import committed, and the entries made there since follow
                 value["migrated"] = True
             # Carry handed_over into existing markers too, when chained rename passes the old name to the next local character
