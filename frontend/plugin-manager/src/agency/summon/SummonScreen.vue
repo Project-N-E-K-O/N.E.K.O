@@ -198,14 +198,14 @@ async function make() {
   // Whoever left meanwhile is not fetched back; it is in the list on the left.
   if (made && !gone) void router.push({ name: 'AgencySession', params: { session: made } })
 }
-/** Given over while this page stood open for the same, by one that was left before that was over, or as the host said late that one was made: there is nothing left to give. */
+/** Given over: by this page (`make` goes on there), by one that was left before that was over, or as the host said late that one was made. There is nothing left to give. */
 watch(() => store.handing, (now) => {
-  const made = hand && now !== hand && busy.value !== 'make' ? store.handingOver.get(hand.session)?.made : null
+  const made = hand && now !== hand ? store.handingOver.get(hand.session)?.made : null
   if (!made) return
   // It was given that as it was when that was pressed (`handOver`): what they made of it since is for them to send.
   const since = form.about.trim()
   if (since && since !== hand!.text) leave(made, since)
-  void router.replace({ name: 'AgencySession', params: { session: made } })
+  if (busy.value !== 'make') void router.replace({ name: 'AgencySession', params: { session: made } })
 }, { flush: 'sync' })
 function back() {
   trouble.value = ''
