@@ -248,8 +248,10 @@ class _Builder:
         self.unsaid: set[str] = set()
         # Those of them nobody is to be told any more, whatever becomes of the commission.
         self.given_up: set[str] = set()
-        # What the user said before what the commission was given, to one it goes on with that did not hear it (``said_along``).
-        self.before: set[str] = set()
+        # What the user said to one it goes on with, which that did not hear (``to_tell_carry``): put down as this one is
+        # started, it was said before all that was said to this one, and where a turn begins it stands there; before what the
+        # commission was given (0) or after it (2).
+        self.carried: dict[str, int] = {}
         # What the user said and is still to be heard, by the ledger: shown so (``unheard``) while somebody is about to hear it.
         self.waits: set[str] = set()
         # The question an answer is shown with, by what the answer's own entry would be called.
@@ -333,20 +335,22 @@ class _Builder:
         waiting, self.waiting = self.waiting, []
         redirects, self.redirects = self.redirects, []
         # It begins with what the commission was given, where it was not told that yet, and then with
-        # what was said to it since, in the order it was said (and before that, with what was said before it). All of it as of this row: a page that
+        # what was said to it since, in the order it was said. All of it as of this row: a page that
         # looks on is told of it at once and in this order.
         said = [
             *waiting,
             *(self._brief(each, "user", True, str(each.payload.get("text") or ""), **_asked_by(each.payload)) for each in redirects),
         ]
-        begins = sorted(said, key=lambda entry: (entry["id"] not in self.before, entry["cursor"]))
         if not self.briefed:
-            given = self._given(row)
-            given["cursor"] = turn["cursor"]
-            begins.insert(sum(entry["id"] in self.before for entry in begins), given)
-        for rank, entry in enumerate(begins):
+            said.append(self._given(row))
+
+        def place(entry: dict[str, Any]) -> int:
+            return 1 if entry.get("given") else self.carried.get(entry["id"], 3)
+
+        for rank, entry in enumerate(sorted(said, key=lambda entry: (place(entry), entry["cursor"]))):
             entry["turn"] = turn_id
-            entry["cursor"] = max(entry["cursor"], turn["cursor"])
+            # (Its first words may be of later rows than what was said to it while it waited: they stand where the turn does.)
+            entry["cursor"] = max(entry["cursor"], turn["cursor"]) if place(entry) == 3 else turn["cursor"]
             _bump(entry, row.rowid)
             self.ranks[entry["id"]] = rank
         return turn
@@ -476,8 +480,8 @@ class _Builder:
         human = payload.get("human") is not False
         # ``unheard``: the task agent has none of it yet, and may never have, should the user take it back.
         entry = self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""), **_asked_by(payload))
-        if payload.get("_before") is True:
-            self.before.add(entry["id"])
+        if payload.get("_earlier"):
+            self.carried[entry["id"]] = 0 if payload["_earlier"] == "first" else 2
         if payload.get("_waits") is True:
             self.waits.add(entry["id"])
             entry["unheard"] = True

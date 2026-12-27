@@ -27,7 +27,7 @@ from typing import Any
 
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
-from .earlier import Earlier, said_earlier, within
+from .earlier import Earlier, room_beside, said_earlier, within
 from .types import logger, said_together, _REPLY_LANGUAGES, _Session, _SessionAction, _VOICE_ASR_TOLERANCE_NOTE
 from .untold import Word
 
@@ -463,18 +463,10 @@ class OpeningMixin:
         (``TASK_AGENT_SAID_EARLIER_MAX_TOKENS``) stays where it was said, and is shown there as not heard.
         Raises as ``_moved_to`` does.
         """
-        from config.nekopower_settings import TASK_AGENT_SAID_EARLIER_MAX_TOKENS
-        from utils.tokenize import count_tokens
-
         if not earlier.now and not earlier.over:
             return [], False
-        along = [word.text for word in opening if word.earlier]
-
-        def choose() -> Any:
-            room = TASK_AGENT_SAID_EARLIER_MAX_TOKENS - sum(map(count_tokens, along))
-            return within(earlier.now, room)
-
-        kept, is_left_out = await asyncio.to_thread(choose)
+        # (Counting tokens takes a while: off the loop.)
+        kept, is_left_out = await asyncio.to_thread(lambda: within(earlier.now, room_beside(opening)[0]))
         if not await self._write_settled():
             raise RuntimeError("what became of what was said to it could not be put on record")
         rows, over = await self._ledger.to_tell_carry(
@@ -493,16 +485,12 @@ class OpeningMixin:
 
         In what the words carried along (``_carry_along``) leave of the same room.
         """
-        from config.nekopower_settings import TASK_AGENT_SAID_EARLIER_MAX_TOKENS
-        from utils.tokenize import count_tokens
-
         if not earlier.before:
             return [], False
-        along = [word.text for word in opening if word.earlier]
 
         def choose() -> tuple[list[Word], bool]:
-            room = TASK_AGENT_SAID_EARLIER_MAX_TOKENS - sum(map(count_tokens, along))
-            kept, is_left_out = within(earlier.before, room, cuts=not along)
+            room, is_all_there_is = room_beside(opening)
+            kept, is_left_out = within(earlier.before, room, cuts=is_all_there_is)
             words = [each.again() for each, _text in kept]
             for word, (_each, text) in zip(words, kept):
                 word.text = text

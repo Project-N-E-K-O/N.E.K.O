@@ -171,21 +171,36 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
     return found
 
 
+def _needs(kind: str, text: str, asked: dict[str, Any]) -> int:
+    """Return how many tokens one of these comes to as it is said: an answer is said with what was asked."""
+    from utils.tokenize import count_tokens
+    from .types import asked_in_words
+
+    question = asked_in_words(asked) if kind == "answer" else ""
+    return count_tokens(text) + (count_tokens(question) if question else 0)
+
+
+def room_beside(opening: Iterable[Word]) -> tuple[int, bool]:
+    """Return how many tokens are left for what the user said earlier beside what of it is among these already; and whether none is."""
+    from config.nekopower_settings import TASK_AGENT_SAID_EARLIER_MAX_TOKENS
+
+    along = [word for word in opening if word.earlier]
+    return TASK_AGENT_SAID_EARLIER_MAX_TOKENS - sum(_needs(word.kind, word.text, word.asked) for word in along), not along
+
+
 def within(said: Iterable[Said], room: int, *, cuts: bool = False) -> tuple[list[tuple[Said, str]], bool]:
     """Return the latest of these that fit in ``room`` tokens, in their order, each with its text; and whether some is left out.
 
     Whole ones: of what nobody heard, half a sentence would pass for all of
     it. With ``cuts``, where even the last does not fit, as much of that as
-    does (it was heard once, whole). An answer is counted with what was asked.
+    does (it was heard once, whole).
     """
-    from utils.tokenize import count_tokens, truncate_to_tokens
-    from .types import asked_in_words
+    from utils.tokenize import truncate_to_tokens
 
     kept: list[tuple[Said, str]] = []
     said = list(said)
     for each in reversed(said):
-        asked = asked_in_words(each.row.more.get("asked") or {}) if each.kind == "answer" and each.row is not None else ""
-        needs = count_tokens(each.text) + (count_tokens(asked) if asked else 0)
+        needs = _needs(each.kind, each.text, (each.row.more.get("asked") or {}) if each.row is not None else {})
         if needs > room:
             cut = truncate_to_tokens(each.text, room) if cuts and not kept else ""
             return [*([(each, cut)] if cut else []), *reversed(kept)], True

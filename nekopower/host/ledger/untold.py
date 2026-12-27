@@ -432,7 +432,7 @@ class UntoldMixin:
                 seq = self._event(conn, commission_id, "told", {
                     # (It is no sign that a session is at work: none has it yet.)
                     "text": shown, "queued": True, **({"_waits": True} if values["kind"] == "said" else {}),
-                    **({"_before": True} if values["more"].get("earlier") == "first" else {}),
+                    "_earlier": values["more"]["earlier"],
                 })
                 written.append(self._to_tell(conn, commission_id, event_seq=seq, **values))
             for row in wait:

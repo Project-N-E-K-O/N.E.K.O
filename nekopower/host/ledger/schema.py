@@ -157,7 +157,7 @@ JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
 # rows are of what the user said and it was not told, and what was handed over with it; of an answer:
 # the question it is to; of what the user said: that it is still to be heard). Left out by ``Ledger.events`` likewise.
 JOURNAL_ONLY_PAYLOAD_KEYS: frozenset[str] = frozenset(
-    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold", "_question", "_made", "_waits", "_again", "_before"}
+    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold", "_question", "_made", "_waits", "_again", "_earlier"}
 )
 # What the rows of a session itself are put under, in place of a commission (``events.commission_id``):
 # that it changed (``session_changed``), a summary of it made while no commission was under way, and

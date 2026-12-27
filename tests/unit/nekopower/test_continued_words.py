@@ -376,6 +376,38 @@ async def test_a_note_of_another_session_does_not_speak_for_the_user(world: Worl
     assert (found.now, found.over) == ([], []) and [each.text for each in found.before] == [WORK, A]
 
 
+@runtimes(ACP)
+@pytest.mark.parametrize("typed", [False, True], ids=["try-again", "typed"])
+async def test_what_was_said_while_it_waited_for_a_place_comes_last_on_the_page_as_it_does_for_the_agent(world: World, typed: bool) -> None:
+    """What is carried along is put down once it starts: later than what was said while it waited, and said before that."""
+    await undone(world)
+    brief = await last_brief(world)
+    said = {"text": D} if typed else {"text": brief["text"], "again": brief["id"]}
+    before = len(world.heard())
+    world.full()
+    second = await hand_over(world, **said)
+    await add(world, second, C)
+    world.script()
+    world.room()
+    await world.status(second, "done")
+    expected = [B, D, C] if typed else [brief["text"], *([B] if brief["text"] != B else []), C]
+    assert told_in([heard_since(world, before)], *ALL) == expected
+    assert (await last_brief(world))["text"] == C
+    entries = (await world.host.journal.page(await session_id(world), before=None, limit=200))["entries"]
+    assert [entry["text"] for entry in entries if entry["commission"] == second and entry["type"] == "brief"] == expected
+
+
+def test_a_question_takes_its_room_with_the_answer() -> None:
+    from config.nekopower_settings import TASK_AGENT_ASKED_BEFORE_MAX_TOKENS, TASK_AGENT_SAID_EARLIER_MAX_TOKENS
+    from nekopower.host.task_agents.earlier import room_beside
+    from nekopower.host.task_agents.untold import Word
+
+    answer = Word("c", "answer", "yes", (1, 0), asked={"question": "which of them " * 1000}, earlier="first")
+    room, alone = room_beside([answer, Word("c", "said", "all else is its own " * 1000, (2, 0))])
+    assert not alone and room <= TASK_AGENT_SAID_EARLIER_MAX_TOKENS - TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
+    assert room_beside([]) == (TASK_AGENT_SAID_EARLIER_MAX_TOKENS, True)
+
+
 def _along(*told: dict[str, Any]) -> list[Any]:
     """Commissions as the ledger has them, the last being the one that goes on with the others; of each what was said to it, and what became of that."""
     from types import SimpleNamespace
