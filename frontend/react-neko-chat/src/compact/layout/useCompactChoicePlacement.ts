@@ -292,7 +292,8 @@ export function useCompactChoicePlacement({
     };
     window.addEventListener('resize', schedulePlacementUpdate);
     window.addEventListener('neko:compact-surface-layout-change', handleCompactSurfaceLayoutChange);
-    window.addEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);
+    // 选项可能在放线结束后才到。捕获阶段先更新定位变量，让 onLayout 总能按本次通知的坐标检查越界。
+    window.addEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange, true);
     visualViewport?.addEventListener('resize', schedulePlacementUpdate);
     visualViewport?.addEventListener('scroll', schedulePlacementUpdate);
 
@@ -322,7 +323,7 @@ export function useCompactChoicePlacement({
       }
       window.removeEventListener('resize', schedulePlacementUpdate);
       window.removeEventListener('neko:compact-surface-layout-change', handleCompactSurfaceLayoutChange);
-      window.removeEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);
+      window.removeEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange, true);
       visualViewport?.removeEventListener('resize', schedulePlacementUpdate);
       visualViewport?.removeEventListener('scroll', schedulePlacementUpdate);
       observer?.disconnect();

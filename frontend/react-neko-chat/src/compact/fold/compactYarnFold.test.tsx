@@ -256,6 +256,31 @@ describe('compact yarn fold', () => {
     expect(layer).not.toHaveAttribute('inert');
   });
 
+  it.each([
+    { oldTop: 30, newTop: 140, clipped: false },
+    { oldTop: 140, newTop: 30, clipped: true },
+  ])('checks late choices against the new desktop position ($oldTop → $newTop)', async ({ oldTop, newTop, clipped }) => {
+    const layout = (top: number) => ({
+      windowBounds: { x: 0, y: 0, width: 500, height: 240 },
+      surface: { left: 20, top, width: 430, height: 54 },
+      compactChoicePlacement: 'above',
+    });
+    vi.stubGlobal('__nekoDesktopCompactLayout', layout(oldTop));
+    const view = render(<App chatSurfaceMode="minimized" galgameModeEnabled />);
+    view.rerender(<App chatSurfaceMode="compact" galgameModeEnabled />);
+    await advance(FOLD_MS * 1.2);
+    // 放线结束后才收到选项。模拟选项层跟随聊天条上沿的 CSS 定位。
+    view.rerender(<App chatSurfaceMode="compact" galgameModeEnabled galgameOptions={[{ label: 'A', text: 'Option A' }]} />);
+    const layer = document.querySelector<HTMLElement>('.compact-chat-choice-anchor')!;
+    const surfaceTop = () => parseFloat(layer.style.getPropertyValue('--compact-choice-surface-top'));
+    vi.spyOn(layer, 'getBoundingClientRect').mockImplementation(() => new DOMRect(30, surfaceTop() - 102, 420, 90));
+    expect(surfaceTop()).toBe(oldTop);
+    expect(layer).toHaveAttribute('inert');
+    act(() => { window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change', { detail: layout(newTop) })); });
+    expect(surfaceTop()).toBe(newTop);
+    expect(layer.hasAttribute('inert')).toBe(clipped);
+  });
+
   it('reveals choices that arrive mid-unfold even if the desktop layout event is lost', async () => {
     vi.stubGlobal('__nekoDesktopCompactLayout', { windowBounds: { x: 0, y: 0, width: 500, height: 400 } });
     const view = render(<App chatSurfaceMode="minimized" galgameModeEnabled />);
