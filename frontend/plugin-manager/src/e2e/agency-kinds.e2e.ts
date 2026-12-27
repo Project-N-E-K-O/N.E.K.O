@@ -238,8 +238,8 @@ test('in the list those asleep and at work move a little and nobody else; the la
   const large = page.locator('.figure__rig .sprite[data-state="sleeping"]')
   await expect(large).toBeVisible()
   const running = () => large.evaluate((el) => el.getAnimations({ subtree: true }).filter((each) => each.playState === 'running').length)
-  // Its body, its bubble and three z.
-  expect(await running()).toBe(5)
+  // Its body and three Zs.
+  expect(await running()).toBe(4)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect.poll(running).toBe(0)
   await page.goto(`${origin}/ui/agency`)
