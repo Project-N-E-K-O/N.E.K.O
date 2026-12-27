@@ -2512,6 +2512,10 @@ class RuntimeEventsMixin:
             self._give_back_woken(commission_id)
             await self._release(commission_id)
         elif command == "prompt":
+            if turned_away is None and _number(event.get("serial")) is not None:
+                # Nothing this session was sent: its runtime had closed the one before as the user's answer was on its
+                # way there, and this one is opened with that.
+                return
             # Refused, so it is not in the transcript: what the user said
             # with it waits, as when the start itself fails.
             # Counted back above: none taken means the work did not start.

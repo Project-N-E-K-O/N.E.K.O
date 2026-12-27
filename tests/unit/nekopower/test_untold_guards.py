@@ -928,6 +928,27 @@ async def test_what_it_had_not_heard_as_it_asked_goes_with_the_answer_where_its_
 
 
 @runtimes(BUILTIN, DSH, ACP)
+async def test_an_answer_that_was_on_its_way_to_a_session_that_closed_is_not_held_against_the_next(world: World) -> None:
+    """The runtime closed the session, being idle for long, and turned the answer away: heard of only once the next session is there."""
+    commission_id = await _asks_with_that_unheard(world, A)
+    agents = world.host.task_agents
+    (session,) = agents._sessions.values()
+    await agents._runtime_of(session).close(session.session_id)
+    await world.released()
+    world.script(held())
+    assert await world.host.answer(commission_id, C)
+    await world.at_turn(2)
+    agents._on_runtime_event({
+        "type": "error", "session_id": session.session_id, "seq": 0, "command": "prompt", "message": "unknown session", "serial": 3,
+    })
+    await agents.settle()
+    assert (await world.host.ledger.get(commission_id)).status == "working"
+    world.let_go()
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A, C)
+
+
+@runtimes(BUILTIN, DSH, ACP)
 async def test_what_a_task_agent_hands_back_while_it_asks_brings_nothing_the_user_said(world: World) -> None:
     """It gets a turn by that, as it always did; what the user said waits for their answer all the same."""
     commission_id = await _asks_with_that_unheard(world, A)
