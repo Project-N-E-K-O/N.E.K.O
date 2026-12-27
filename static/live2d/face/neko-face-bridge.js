@@ -32,6 +32,7 @@
     while ((m = SENT_END.exec(buf))) {
       const end = m.index + m[0].length, s = buf.slice(last, end).trim();
       if (s.replace(/[\s。！？!?…~～."'”’」』（）()]/g, '').length) out.push(s);
+      else if (/[()（）\[\]［］【】〈〉〔〕「」『』]/.test(s)) { if (out.length) out[out.length - 1] += s; else out.push(s); }   // 只剩括号的碎片也要过括号栈（分块到达的「）」）
       last = end;
     }
     return { done: out, rest: buf.slice(last) };
@@ -49,22 +50,34 @@
     return han + kana * .6 + hangul * .8 + words * 1.5 + nums * 1.5 + other * .4;
   };
 
-  // 真正读出来的长度：后端 TtsBracketStripper 会把括号段整个去掉不读（括号种类和它的 _PAIRS 一致）
-  const BRACKETS = /\([^()]*\)|（[^（）]*）|\[[^\[\]]*\]|［[^［］]*］|【[^【】]*】|〈[^〈〉]*〉|〔[^〔〕]*〕|「[^「」]*」|『[^『』]*』/g;
-  const stripStage = s => { let x = String(s || ''), y; while ((y = x.replace(BRACKETS, '')) !== x) x = y; return x; };   // 嵌套的一层层去掉
-  const spokenLen = s => visibleLen(stripStage(s));
-  // 括号跨句：「（低头。叹气。）你好。」切成三句时，前两句各缺一半括号。按流记下没闭合的括号，补到句子两头，
-  // 这样每句单独看也知道哪段是旁白（原文字照样交给情绪分析）
-  const BR_OPEN = '(（[［【〈〔「『', BR_CLOSE = ')）]］】〉〕」』';
-  function balanceStage(text) {
-    const st = B.brStack || (B.brStack = []), pre = st.join('');
-    for (const ch of String(text)) {
-      const o = BR_OPEN.indexOf(ch); if (o >= 0) { st.push(ch); continue; }
-      const c = BR_CLOSE.indexOf(ch); if (c >= 0) { const at = st.lastIndexOf(BR_OPEN[c]); if (at >= 0) st.splice(at); }
+  // 真正读出来的长度：和后端 TtsBracketStripper 同一套规则——逐字扫描，闭括号只和栈顶配对才出栈；
+  //  栈外不配对的闭括号照常读，栈里不配对的丢掉；括号段整个不读（括号种类和它的 _PAIRS 一致）
+  const BR_PAIRS = { '(': ')', '（': '）', '[': ']', '［': '］', '【': '】', '〈': '〉', '〔': '〕', '「': '」', '『': '』' };
+  const BR_CLOSE = new Set(Object.values(BR_PAIRS));
+  const ST_IN = '\uE000', ST_OUT = '\uE001';       // 私用区字符：标出跨句的旁白段（情绪分析前去掉）
+  function scanSpoken(text, stack) {
+    let out = '';
+    for (const c of String(text || '')) {
+      if (BR_PAIRS[c]) stack.push(BR_PAIRS[c]);
+      else if (BR_CLOSE.has(c)) { if (stack.length && stack[stack.length - 1] === c) stack.pop(); else if (!stack.length) out += c; }
+      else if (!stack.length) out += c;
     }
-    if (st.length > 8) st.splice(0, st.length - 8);
-    const post = st.slice().reverse().map(ch => BR_CLOSE[BR_OPEN.indexOf(ch)]).join('');
-    return pre + text + post;
+    return out;
+  }
+  const stripStage = s => scanSpoken(String(s || '').replace(/\uE000[^\uE001]*\uE001/g, ''), []);
+  const spokenLen = s => visibleLen(stripStage(s));
+  // 括号跨句：「（低头。叹气。）你好。」切成三句时，前两句各缺一半括号。按流记下括号栈（同后端），
+  // 把每句里落在括号里的那段用私用区字符包起来，每句单独看也知道哪段是旁白；原文字照样交给情绪分析
+  function balanceStage(text) {
+    const st = B.brStack || (B.brStack = []);
+    let out = st.length ? ST_IN : '';
+    for (const c of String(text)) {
+      if (BR_PAIRS[c]) { if (!st.length) out += ST_IN; st.push(BR_PAIRS[c]); out += c; }
+      else if (BR_CLOSE.has(c) && st.length) { out += c; if (st[st.length - 1] === c) { st.pop(); if (!st.length) out += ST_OUT; } }
+      else out += c;
+    }
+    if (st.length > 16) st.splice(0, st.length - 16);
+    return st.length ? out + ST_OUT : out;
   }
 
   // ------------------------------------------------------------ 句子时间轴：句间停顿 + 估计时长
@@ -179,10 +192,10 @@
     if (curOther || resOther) { B.ownMotion = null; return false; }      // 当前在播 / 预约着的是宿主的别的动作
     const busy = !!st && ((Number(st.currentPriority || 0) > 1 && (st.currentGroup === undefined || mine(st.currentGroup, st.currentIndex)))
       || (Number(st.reservePriority || 0) > 1 && (st.reservedGroup === undefined || mine(st.reservedGroup, st.reservedIndex)))
-      || (now() - O.at < 1.5 && !(Number(st.currentPriority || 0) > 1)));
+      || ((O.loading || now() - O.at < 1.5) && !(Number(st.currentPriority || 0) > 1)));
     if (!busy && now() - O.at > 1) { B.ownMotion = null; return false; }
     // 15 秒还没完（循环动作 SDK 不会自己结束 / 一直在加载）：先把它停掉再放下记录，不能把还在播的留给宿主
-    if (now() - O.at > 15) { stopOwn(m); B.ownMotion = null; return false; }
+    if (now() - O.at > 15) { O.failed = true; if (!O.loading) stopOwn(m); B.ownMotion = null; return false; }
     return true;
   }
   function stopOwn(m) {
@@ -214,7 +227,7 @@
   }
   function deactivate() {
     const m = mgr();
-    if (B.face) B.face.setActive(false);
+    try { if (B.face) B.face.setActive(false); } catch (_) {}   // 换模型时旧模型可能已经销毁（参数表没了），交还不能因此中断
     if (m && B.prevBlink != null) { m._suspendEyeBlinkOverride = B.prevBlink; B.prevBlink = null; }
   }
   // 用户在角色上按下 / 连点：把锁、眨眼还给主程序（点击表情、连点表情、点击动作都要过这几把锁），停一会儿再接回
@@ -301,20 +314,27 @@
       if (Math.random() > .7) return false;
     }
     B.lastMotion = { g, at: t };
-    const prev = B.ownMotion, own = B.ownMotion = { at: t, group, index };
+    const prev = B.ownMotion, own = B.ownMotion = { at: t, group, index, prev, failed: false, loading: true };
     // 表情层握着 motion 锁时，主程序包装过的动作更新整段跳过：动作由表情层自己逐帧推进（见 driveOwnMotion）
     const D = B.drive && B.drive.model === model ? B.drive : (B.drive = { model, written: new Set(), ids: new Set(), at: t });
-    D.at = t; D.own = own;
     const prevOwn = D.own;
-    let r;
-    try { r = model.motion(group, index, 2); } catch (_) { B.ownMotion = prev || null; D.own = prevOwn; return false; }
-    // 没启动（SDK 拒了同一个动作 / 优先级不够）：前一个自己的动作（还在播的话）的归属和收尾记录原样保留
-    const result = Promise.resolve(r).then(ok => {
-      if (ok !== false) return true;
-      if (B.ownMotion === own) B.ownMotion = prev || null;
-      if (B.drive === D && D.own === own) { if (prevOwn) D.own = prevOwn; else if (!D.started) B.drive = null; }
+    D.at = t; D.own = own;
+    // 没启动（SDK 拒了 / 加载失败 / 让开了）：沿前驱链退回最近一个没失败的自己的动作，它的归属和收尾记录原样保留
+    const alive = o => { while (o && o.failed) o = o.prev; return o || null; };
+    const fail = () => {
+      own.failed = true; own.loading = false;
+      if (B.ownMotion === own) B.ownMotion = alive(prev);
+      if (B.drive === D && D.own === own) { const back = alive(prevOwn); if (back) D.own = back; else if (!D.started) B.drive = null; }
       return false;
-    }, () => false);
+    };
+    // 先把动作文件加载好，启动前再核对：还握着锁、这次请求没被作废。否则慢加载完成后可能吃掉宿主新预约的同一个 group/index
+    const sess = B.session;
+    const load = mm && typeof mm.loadMotion === 'function' ? Promise.resolve().then(() => mm.loadMotion(group, index)) : Promise.resolve(true);
+    const result = load.then(mo => {
+      if (mo === undefined || mo === null || own.failed || B.session !== sess || !B.session || B.model !== model && B.model) return fail();
+      own.loading = false; own.at = now();
+      return Promise.resolve(model.motion(group, index, 2)).then(ok => ok === false ? fail() : true, fail);
+    }, fail);
     B.lastResult = result;
     // 动作文件里声明的参数（浏览器有缓存）：播完按这份淡回；主程序的包装不在时 SDK 自己推进，也得靠这份知道动了哪些
     const def = (defs[group] || [])[index], file = def && (def.File || def.file);
@@ -395,6 +415,7 @@
     const O = B.ownMotion, m = mgr(), mm = m && m.currentModel && m.currentModel.internalModel && m.currentModel.internalModel.motionManager;
     const st = mm && mm.state, mine = (g, i) => !!O && g === O.group && i === O.index;
     if (O && st && ((Number(st.currentPriority || 0) > 1 && mine(st.currentGroup, st.currentIndex)) || (Number(st.reservePriority || 0) > 1 && mine(st.reservedGroup, st.reservedIndex)) || (now() - O.at < 1.5 && !(Number(st.currentPriority || 0) > 1)))) { try { mm.stopAllMotions(); } catch (_) {} }
+    for (let o = O; o; o = o.prev) o.failed = true;     // 还在加载的请求作废：加载完也不启动
     B.ownMotion = null; B.drive = null; B.fade = null;
   }
 
@@ -578,7 +599,7 @@
   function onTurnStart(e) {
     const d = (e && e.detail) || {};
     if (d.turnId && d.turnId !== B.turnId) {      // 只建这一回合的队列，别的回合的句子不动；上一回合的情绪标签不再兜底
-      flushText(); B.turnId = d.turnId; queue(d.turnId);
+      flushText(); B.turnId = d.turnId; B.brStack = []; queue(d.turnId);
       if (B.face && typeof B.face.newTurn === 'function') B.face.newTurn();
     }
     B.lastKey = -9;                                // 回车之前的打字不算回合开始之后的「倾听」
@@ -625,7 +646,7 @@
   function onSpeechCancel() {     // 用户打断：有声的、纯文字的、还没开始的都停
     const busy = B.speaking || B.textOnly || (B.face && (B.face.state === 'speaking' || B.face.state === 'thinking'));
     B.turnGen++; B.speaking = false; B.textOnly = null; B.speakTurn = null; B.tl.active = false; B.tl.pending = []; B.buf = ''; B.queues.clear(); B.replays.clear(); B.waiting = [];
-    B.turnEndAt.clear(); B.requeued.clear(); B.thinkUntil = 0;        // 取消的回合不算「TTS 没出声」，也不再思考
+    B.turnEndAt.clear(); B.requeued.clear(); B.thinkUntil = 0; B.brStack = [];        // 取消的回合不算「TTS 没出声」，也不再思考
     if (B.face && busy) B.face.endSpeech();
   }
   function onTurnEnd(e) {

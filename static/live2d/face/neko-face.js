@@ -443,7 +443,7 @@
   const addDims = (d, src, k = 1) => { for (const n in src) d[n] = Math.max(d[n] || 0, src[n] * k); };
 
   // 字在句子里的时间：标点、省略号占的时间比字长
-  const clean = t => String(t || '').replace(/<[^>]+>/g, '');
+  const clean = t => String(t || '').replace(/<[^>]+>/g, '').replace(/[\uE000\uE001]/g, '');   // 私用区的旁白标记（桥接按括号栈加的）不进分析
   function timeAt(s, idx) {
     const t = clean(s.text), w = ch => (/[，,、]/.test(ch) ? 2.2 : /[。！？!?；]/.test(ch) ? 2.8 : ch === '…' ? 2 : 1);
     let tot = 0, before = 0;

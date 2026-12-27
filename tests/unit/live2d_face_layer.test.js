@@ -1116,12 +1116,32 @@ test('review round 6: own motion bookkeeping (refused second motion, host reserv
         B.session = { id: 's' }; B.face = null; B.drive = null; B.fade = null; B.ownMotion = null;
         // A plays; B is refused by the SDK: A keeps its ownership and its cleanup record
         assert.ok(bridge._emotionMotion(m, 'happy', true));
+        assert.equal(await B.lastResult, true);
         const A = B.ownMotion; st.currentPriority = 2; st.currentGroup = A.group; st.currentIndex = A.index;
         B.drive.written.add(0);
         nextOk = false; ms += 2000;
         assert.ok(bridge._emotionMotion(m, 'happy', true));
         assert.equal(await B.lastResult, false, 'playMotion() gets the real result');
-        assert.equal(B.ownMotion, A); assert.ok(B.drive && B.drive.written.has(0));
+        assert.equal(B.ownMotion, A); assert.equal(B.drive.own, A, 'the drive goes back to A too'); assert.ok(B.drive && B.drive.written.has(0));
+        // B and C both refused, B settles first: C must not fall back to the failed B
+        const gates = []; model.motion = () => new Promise(res => gates.push(res));
+        bridge._emotionMotion(m, 'happy', true); const pB = B.lastResult;
+        bridge._emotionMotion(m, 'happy', true); const pC = B.lastResult;
+        await new Promise(r => setImmediate(r));
+        gates[0](false); await pB; gates[1](false); await pC;
+        assert.equal(B.ownMotion, A, 'skips the failed B'); assert.equal(B.drive.own, A);
+        // a rejected start also falls back
+        model.motion = () => Promise.reject(new Error('x'));
+        bridge._emotionMotion(m, 'happy', true);
+        assert.equal(await B.lastResult, false); assert.equal(B.ownMotion, A);
+        // letting go while ours is still loading: it is never started (it would eat a new host reservation of the same group / index)
+        let started = 0, release; model.motion = () => { started++; return Promise.resolve(true); };
+        mm.loadMotion = () => new Promise(r => { release = r; });
+        bridge._emotionMotion(m, 'happy', true); const pL = B.lastResult;
+        await new Promise(r => setImmediate(r));
+        bridge._dropDrive(); release({});
+        assert.equal(await pL, false); assert.equal(started, 0);
+        delete mm.loadMotion; B.ownMotion = A; B.drive = { model, written: new Set([0]), ids: new Set(), at: ms / 1000, own: A };
         assert.equal(bridge._hostBusy(), '', 'A is still ours');
         // a host reservation for another motion while ours is loading is not ours
         st.currentPriority = 0; st.reservePriority = 2; st.reservedGroup = 'Tap'; st.reservedIndex = 0; B.ownMotion = { at: ms / 1000, group: 'happy', index: 0 };
@@ -1150,4 +1170,38 @@ test('a sentence without its own emotion carries the previous sentence\'s mood w
     self._symCues = () => {};
     self._startSentence({ text: '好的，我查一下。', start: 0, end: 1 });
     assert.ok(self.plan.dims.shy > .2, 'the shy mood lingers into a neutral sentence');
+});
+
+test('review round 7: brackets follow the backend stripper (top-of-stack pairing, chunked closers, reset on a new turn)', () => {
+    const B = bridge._B;
+    assert.equal(bridge._spokenLen('（a［b）c］。'), 0, 'a mismatched closer does not end the stage direction');
+    assert.ok(bridge._spokenLen('50) 个') > 0, 'an unmatched closer outside brackets is read');
+    const face = { state: 'idle', setState(s) { this.state = s; }, newTurn() {}, endSpeech() {} };
+    try {
+        B.face = face; B.queues.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.brStack = [];
+        bridge._onTurnStart({ detail: { turnId: 'K1' } });
+        bridge._onText({ detail: { turnId: 'K1', text: '（低头。' } });
+        bridge._onText({ detail: { turnId: 'K1', text: '）\n你好。' } });
+        const L = B.queues.get('K1');
+        assert.equal(bridge._spokenLen(L.join('')), bridge._spokenLen('你好。'), 'the closer that came alone still ends the stage direction');
+        assert.ok(bridge._spokenLen(L[L.length - 1]) > 0);
+        // a turn that ends inside a bracket does not swallow the next turn
+        bridge._onText({ detail: { turnId: 'K1', text: '（转身。' } });
+        bridge._onTurnStart({ detail: { turnId: 'K2' } });
+        bridge._onText({ detail: { turnId: 'K2', text: '你好。我们出去吧。' } });
+        assert.ok(B.queues.get('K2').every(x => bridge._spokenLen(x) > 0));
+        bridge._onText({ detail: { turnId: 'K2', text: '（叹气。' } }); bridge._onSpeechCancel();
+        assert.deepEqual(B.brStack, []);
+    } finally { B.face = null; B.queues.clear(); B.brStack = []; }
+    // the private-use marks never reach the emotion reading
+    assert.ok(NekoFace.analyze({ text: '\uE000（叹气）\uE001唉，算了。' }).dims.weary > .3);
+});
+
+test('a new host label beats the previous sentence\'s mood on a sentence with no emotion of its own', () => {
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, hostLabel: 'angry', hostAt: 4,
+        lastDims: Object.assign(Object.fromEntries(NekoFace.DIMS.map(k => [k, 0])), { shy: .8 }), audio: {}, cues: [], _cue() {}, _push() {} }, NekoFace.prototype);
+    self._symCues = () => {};
+    self._startSentence({ text: '好的，我查一下。', start: 0, end: 1 });
+    assert.ok(self.plan.dims.anger > .3);
+    assert.ok(self.plan.dims.anger > self.plan.dims.shy, 'the host label leads');
 });
