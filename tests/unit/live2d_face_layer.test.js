@@ -1020,7 +1020,7 @@ test('the profile is handed over before the vision model answers; its labels are
     const core = { getParameterCount: () => 1, getParameterValueByIndex: () => 0, setParameterValueByIndex() {}, getParameterDefaultValue: () => 0, update() {}, _model: { parameters: { count: 1, ids: ['A'] } } };
     const P2 = () => ({ x: 1, y: 1, set() {} }), json = { FileReferences: {} };
     const model = { x: 0, y: 0, scale: P2(), anchor: P2(), mask: null, internalModel: { width: 10, height: 10, coreModel: core, settings: { json } } };
-    store['nekoAdapter:m'] = JSON.stringify({ v: 11, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
+    store['nekoAdapter:m'] = JSON.stringify({ v: 12, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
     const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,AA' });
     globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
     const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };
@@ -1060,6 +1060,10 @@ test('a model with very many unknown expressions asks about 24 of them in all, r
         const few = { exps: ['a', 'b', 'c'].map(name => ({ name, kind: 'face', label: null, params: [['A', 1, 'Add']] })), report: [], ids: {} };
         await adapter.labelExpsByVision(app, model, few);
         assert.deepEqual(few.exps.map(x => [x.kind, x.label.deg]), [['costume', 0], ['face', .7], ['face', .7]]);
+        globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, text: '{"E1":{"emotion":"joy","intensity":" "},"E2":{"emotion":"joy","intensity":false},"E3":{"emotion":"joy","intensity":"0.4"}}' }) });
+        for (const x of few.exps) { x.label = null; x.kind = 'face'; }
+        await adapter.labelExpsByVision(app, model, few);
+        assert.deepEqual(few.exps.map(x => [x.kind, x.label.deg]), [['face', .7], ['face', .7], ['face', .4]]);
     } finally { globalThis.fetch = realFetch; delete globalThis.PIXI; delete globalThis.document; }
 });
 
@@ -1070,7 +1074,7 @@ test('a chat model that cannot read images is mentioned once per character; a ti
     const P2 = () => ({ x: 1, y: 1, set() {} });
     const model = { x: 0, y: 0, scale: P2(), anchor: P2(), mask: null, internalModel: { width: 10, height: 10, coreModel: core, settings: { json: { FileReferences: {} } } } };
     const prof = { exps: [{ name: 'e1', kind: 'face', label: null, params: [['A', 1, 'Add']] }], report: [], ids: {} };
-    store['nekoAdapter:m'] = JSON.stringify({ v: 11, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
+    store['nekoAdapter:m'] = JSON.stringify({ v: 12, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
     const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,AA' });
     globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
     const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };

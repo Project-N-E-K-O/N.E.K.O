@@ -149,7 +149,7 @@
     speaking: false, speakTurn: null, envS: 0, fbuf: null, lastNow: 0, loop: null, gen: 0, wrapped: null, lockRetry: 0, textOnly: null,
     lastKey: -9, lastPointer: -9, thinkUntil: 0, yieldUntil: 0, turnGen: 0, queues: new Map(), prevBlink: null, busSub: null,
     replays: new Map(), requeued: new Map(), spokenTurns: new Set(), voicedTurns: new Set(), brStack: [], waiting: [], turnEndAt: new Map(), ttsLags: [], sawSpeech: false, silentRuns: 0, silentFor: 0, own: null, fade: null, lastMotion: null,
-    moods: new Map(), given: null, endedTurn: null, later: null,
+    moods: new Map(), given: null, endedTurn: null, owed: new Set(),
   };
   const OWN_LOAD_MAX = 15, OWN_PLAY_MAX = 15, FADE_S = .6;      // 情绪动作：加载 / 播放各自的上限，播完淡回的时长（秒）
   const YIELD_S = 4;      // 用户在角色上按下：至少让出这么久；点击效果更长时按它的时长
@@ -175,7 +175,7 @@
 
   // ---- 情绪记在回合名下：说哪个回合就用哪个回合的。结果可能在这一段说完之后、下一段开始之后才到
   const moodOf = id => B.moods.get(id || '_');
-  function keepMood(id, emotion) { const k = id || '_'; B.moods.delete(k); B.moods.set(k, emotion); if (B.moods.size > 8) B.moods.delete(B.moods.keys().next().value); }
+  function keepMood(id, emotion) { const k = id || '_'; B.moods.delete(k); B.moods.set(k, emotion); if (B.moods.size > 8) { const old = B.moods.keys().next().value; B.moods.delete(old); B.owed.delete(old); } }
   // 主程序先调 setEmotion（不带回合号），紧接着在同一步里发这个事件：等它说清是哪个回合，再给脸用
   function onEmotion(e) {
     const d = (e && e.detail) || {}; if (!d.turnId || !d.emotion) return;
@@ -183,6 +183,9 @@
     if (B.given) B.given.turn = d.turnId;
     else if (B.face && performing(d.turnId)) B.face.turnMood(d.emotion);      // 正让开着，主程序自己挂表情：这边先记下，接回后从下一句用上
   }
+  // 结果到了，只看它那一段说到哪了：正在说 → 脸和动作现在就用；还没说到 → 动作等它开口（B.owed），脸用 speak() 带的；
+  //  已经说完 → 最近的那段补一下余味和动作，更早的不动
+  const unsaid = id => !performing(id) && (B.queues.get(id || '_') || []).length > 0;
   function giveMood(m, emotion) {
     const g = B.given = { turn: null };
     return Promise.resolve().then(() => {
@@ -191,20 +194,22 @@
       // 只读终端收到的结果没有回合号，也没有后面那个事件。分析在文字收完之后才做，所以它说的是最近收完的那段，不是刚开始的那段
       const last = B.endedTurn || B.turnId;
       if (g.turn == null && last && global.nekoTerminalControl && global.nekoTerminalControl.isReadonly()) keepMood(g.turn = last, emotion);
-      if (g.turn != null && g.turn !== cur) { B.later = { turn: g.turn, emotion }; return; }      // 说的是别的回合：情绪已经记在它名下，动作也等说到它再放
+      const wait = g.turn != null && unsaid(g.turn);
+      if (wait) B.owed.add(g.turn);
+      if (g.turn != null && g.turn !== cur) return;
       // 别处临时要的情绪（小游戏、连点）：眼前这一下照演，但不盖掉这个回合自己的，下一句就回来
       const own = g.turn == null ? moodOf(cur) : null;
       try {
         if (g.turn == null && !own && B.face && B.face.knows(emotion)) keepMood(cur, emotion);
-        if (B.face) { B.face.hostMood(emotion); if (own) B.face.turnMood(own); }
+        if (B.face) B.face.hostMood(emotion, !!own);
       } catch (_) {}
-      try { emotionMotion(m, emotion); } catch (_) {}        // 不等它启动
+      if (!wait) { try { emotionMotion(m, emotion); } catch (_) {} }        // 不等它启动
     });
   }
-  // 开始说这个回合：它的情绪早就到了的话，动作现在放
-  function laterMotion(id) {
-    const L = B.later; if (!L || L.turn !== id) return;
-    B.later = null; try { emotionMotion(mgr(), L.emotion); } catch (_) {}
+  // 每帧看一眼：正在说的这个回合还欠着动作（情绪早就到了）就现在放。不在开口那一下放：排着队的可能刚开口就被别段的声音打断
+  function laterMotion() {
+    const id = B.speakTurn; if (!B.session || !performing(id)) return;
+    if (B.owed.delete(id || '_')) { try { emotionMotion(mgr(), moodOf(id)); } catch (_) {} }
   }
   function takeQueue(id) { const k = id || '_', L = B.queues.get(k) || []; B.queues.delete(k); return L; }
 
@@ -412,14 +417,15 @@
       clearTimeout(late);
       if (!motion || !current() || now() - own.at > OWN_LOAD_MAX) return false;      // 电脑睡眠、页面卡住时定时器会晚到，按实际时间再核对一次
       own.phase = 'start';
-      // motion 锁是表情层自己拿着的：只在提交请求的这一下放行（playActionMotion 在第一个 await 之前查锁）
+      // motion 锁是表情层自己拿着的：只在提交请求的这一下放行（playActionMotion 在第一个 await 之前查锁）。
+      //  用户选了待机动作时没拿这把锁：不放行，别人拿着就和主程序自己的动作一样被挡下
       const bypass = m._avatarPerformanceBypassLocks;
-      m._avatarPerformanceBypassLocks = true;
+      if (!B.keepIdle) m._avatarPerformanceBypassLocks = true;
       try { return m.playActionMotion(group, index, { signal: own.ctl.signal, isCurrent: current }); }
       finally { m._avatarPerformanceBypassLocks = bypass; }
     }).then(ok => {
       if (ok !== true || !current()) return over();
-      own.phase = 'play'; own.at = now(); ownerPlaying(model);
+      own.phase = 'play'; own.at = now(); if (!B.keepIdle) ownerPlaying(model);
       // 动作文件里声明的参数：播完按这份淡回。上一段没淡完的参数，这个动作也要写的就交给它
       try { for (const id of (m._getLoadedMotionParameterIds(group, index, model) || [])) { const i = paramIndex(model, id); if (i >= 0) own.written.add(i); } } catch (_) {}
       if (B.fade) B.fade.items = B.fade.items.filter(x => !own.written.has(x[0]));
@@ -671,7 +677,7 @@
     // 用户刚选了 / 刚清掉待机动作：换一种拿法（自己的动作和淡回做完再换）
     else if (B.session && !B.own && !B.fade && idleChosen(mgr()) !== B.keepIdle) { release(); acquire(); }
     else if (!B.session && t > B.yieldUntil && t - B.lockRetry > 2 && !hostSettling(mgr())) { B.lockRetry = t; acquire(); }
-    keepIdleGoing();
+    keepIdleGoing(); laterMotion();
     const S = global.appState || {}, an = S.globalAnalyser;
     let f = { env: 0, voiced: false, f0: 0, t };
     if (B.speaking && an && typeof an.getFloatTimeDomainData === 'function') {
@@ -750,7 +756,7 @@
     const q = back ? takeQueue(id).slice(nBack) : takeQueue(id);
     B.tl.pending = (back || []).concat(q);
     B.waiting = B.waiting.filter(x => x !== id);
-    B.tl.start(now()); B.face.speak(B.tl.line, moodOf(id)); laterMotion(id);
+    B.tl.start(now()); B.face.speak(B.tl.line, moodOf(id));
   }
   function onSpeechEnd(e) {
     if (!B.speaking) return;
@@ -766,7 +772,7 @@
     // 同时在等的几个回合是同一段时间，只算等得最久的那个
     let waited = 0; for (const [k, at] of B.turnEndAt) { const w = now() - at; if (w < SILENT_S && unheard(k)) waited = Math.max(waited, w); }   // 满 25 秒的定时器算过了
     countSilence(waited);
-    B.turnGen++; B.speaking = false; B.textOnly = null; B.speakTurn = null; B.tl.active = false; B.tl.pending = []; B.buf = ''; B.queues.clear(); B.replays.clear(); B.waiting = [];
+    B.turnGen++; B.speaking = false; B.textOnly = null; B.speakTurn = null; B.tl.active = false; B.tl.pending = []; B.buf = ''; B.queues.clear(); B.replays.clear(); B.waiting = []; B.owed.clear();
     B.turnEndAt.clear(); B.requeued.clear(); B.thinkUntil = 0; B.brStack = [];        // 取消的回合不算「TTS 没出声」，也不再思考
     if (B.face && busy) B.face.endSpeech();
   }
@@ -817,7 +823,7 @@
     const k = id || '_';
     if (!B.replays.has(k)) { B.replays.set(k, B.tl.pending.slice()); if (B.replays.size > 4) B.replays.delete(B.replays.keys().next().value); }
     B.textOnly = now() + Math.min(60, B.tl.estimate(B.tl.pending) + 1);
-    B.tl.start(now(), true); B.face.speak(B.tl.line, moodOf(id)); laterMotion(id);
+    B.tl.start(now(), true); B.face.speak(B.tl.line, moodOf(id));
   }
   function startWaiting() {
     while (B.waiting.length && B.face && !B.speaking && !B.textOnly) {

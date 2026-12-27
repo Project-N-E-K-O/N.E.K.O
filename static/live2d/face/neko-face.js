@@ -682,25 +682,34 @@
     }
     // 认得的情绪，或者用户给它绑了表情
     knows(label) { label = String(label || '').toLowerCase(); return !!(LABEL[label] || (this.mapExps || {})[label]); }
-    // 只记下正在说的这一回合是什么情绪，不动脸上：下一句开始用
-    turnMood(label) { label = String(label || '').toLowerCase(); this.hostLabel = this.knows(label) ? label : null; }
+    // 只记下正在说的这一回合是什么情绪，眼前这句不动，下一句开始用
+    turnMood(label) {
+      label = String(label || '').toLowerCase(); this.hostLabel = this.knows(label) ? label : null;
+      if (this.state === 'speaking' && !this.plan) this._restFace();
+    }
     // 主程序自己算出的情绪（任何语言都有）：没读出情绪的句子用它兜底；没在说话时直接作为余味
-    hostMood(label) {
+    //  once：别处临时要的，只演眼前这一下，这个回合自己的情绪不变
+    hostMood(label, once) {
       label = String(label || '').toLowerCase();
-      if (/^(neutral|calm|normal)$/.test(label) && !this.knows(label)) { this.hostLabel = null; this._log('hostMood', { label }); return; }   // 平静：清掉之前的兜底情绪；用户给平静绑了表情的照挂
-      if (!this.knows(label)) return;
-      this.hostLabel = label; this._log('hostMood', { label });
+      const known = this.knows(label);
+      if (!known && !/^(neutral|calm|normal)$/.test(label)) return;
+      if (!once) this.hostLabel = known ? label : null;       // 平静：清掉之前的兜底情绪；用户给平静绑了表情的照挂
+      this._log('hostMood', { label });
+      if (this.state === 'speaking' && !this.plan) { if (!once) this._restFace(); return; }
+      if (!known) return;
       if (!LABEL[label]) { if (this.state === 'idle') this._linger(label); return; }   // 只有用户绑定的表情，没有对应成分：直接挂表情
-      if (this.state === 'speaking' && this.plan) {      // 说到一半才算出来：从这一句起就用上
+      if (this.state === 'speaking') {      // 说到一半才算出来：从这一句起就用上
         const d = Object.assign(zeroDims(), this.plan.dims); addDims(d, LABEL[label], .85);
-        this.plan.dims = d; this.lastDims = d;
-      } else if (this.state !== 'speaking') {
+        this.plan.dims = d; if (!once) this.lastDims = d;
+      } else {
         const d = zeroDims(); addDims(d, LABEL[label], .7); for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
         this.lastDims = d; this.speechEnd = this.clock;      // 新情绪从现在开始淡，不按上次说完的时刻算
         for (const k of DIMS) this.mood[k] = Math.max(this.mood[k] || 0, d[k] * .6);
         if (this.state === 'idle') this._linger(label);       // 在想 / 在听的时候先不挂，等说完再挂
       }
     }
+    // 在说话、但没有句子可演（第一句还没到、没有文字的语音、语音断了又续上）：脸上就是这个回合自己的情绪，不知道就是平静
+    _restFace() { this.dimTarget = zeroDims(); if (LABEL[this.hostLabel]) addDims(this.dimTarget, LABEL[this.hostLabel], .7); }
     // 被用户点了一下（没配触摸反应的普通单击）：先轻轻一愣、看向你，再按情况笑一下 / 害羞 / 歪头好奇；
     // 短时间里接连被点（不算连击的那种间隔）：第三下起有点嗔怪
     poke() {
@@ -739,7 +748,7 @@
     // label：要说的这个回合的情绪（还没算出来就没有）。上一段话的情绪和余味都到此为止，不带进来
     speak(line, label) {
       this.line = line; this.sentIdx = -1; this.speechEnd = null; this.cues = []; this.plan = null;   // 没有文字的语音不重演上一条回复
-      this.lastDims = null; this.dimTarget = zeroDims(); this.moodRun = null; this.turnMood(label);
+      this.lastDims = null; this.moodRun = null; this.turnMood(label); this._restFace();
       Object.assign(this.audio, { meanEnv: 0, nEnv: 0, f0s: [] });
       this.setState('speaking');
     }

@@ -406,3 +406,49 @@ test('an emotion asked for from elsewhere while a reply is spoken shows at once 
     const at = f.B.face.sentIdx; while (f.B.face.sentIdx === at) await f.frame();
     assert.ok(t.dims().sad > .5 && t.dims().joy === 0);
 }));
+
+test('an emotion from elsewhere is gone with the next sentence of a calm reply too', () => withFace(async f => {
+    const t = turn(f);
+    t.say('A', PLAIN.repeat(6)); await f.seconds(.3); await t.mood('A', 'neutral');
+    await f.m.setEmotion('happy'); assert.ok(t.dims().joy > .4);
+    const at = f.B.face.sentIdx; while (f.B.face.sentIdx === at) await f.frame();
+    assert.equal(t.dims().joy, 0);
+}));
+
+test('speech that stalls and goes on keeps the mood of its reply; a result that comes only then is used as well', () => withFace(async f => {
+    const t = turn(f), sad = () => f.B.face.dim.sad;
+    t.say('A', PLAIN.repeat(4)); t.done('A'); await f.seconds(.3); await t.mood('A', 'sad'); await f.seconds(3);
+    t.end('A'); await f.seconds(1); t.speak('A'); await f.seconds(6);
+    assert.ok(f.B.face.plan === null && sad() > .4, String(sad()));
+    t.end('A'); await f.seconds(20);
+    t.say('B', PLAIN); t.done('B'); await f.seconds(1); t.end('B'); await f.seconds(1); t.speak('B'); await f.seconds(3); assert.ok(sad() < .1);
+    await t.mood('B', 'sad'); await f.seconds(3); assert.ok(sad() > .4);
+}));
+
+test('the same when the result comes while the face has stepped aside', () => withFace(async f => {
+    const t = turn(f);
+    t.say('A', PLAIN); t.done('A'); await f.seconds(1); f.bridge._yieldToUser(); t.end('A'); await f.seconds(1); t.speak('A');
+    await t.mood('A', 'sad'); assert.ok(f.B.session === null);
+    await f.seconds(8); assert.ok(f.B.session && f.B.face.plan === null && f.B.face.dim.sad > .4, String(f.B.face.dim.sad));
+}));
+
+test('replies waiting to be spoken each keep their motion until it is their turn', () => withFace(async f => {
+    f.setRandom(() => 0);
+    const t = turn(f), order = [['A', 'happy'], ['B', 'sad'], ['C', 'angry']];
+    for (const [id, e] of order) { t.start(id); t.text(id, PLAIN); t.done(id); await t.mood(id, e); }
+    await f.frames(5); assert.equal(f.playing(), null, 'nobody is speaking yet');
+    f.bridge._yieldToUser();      // stepped aside just as A begins: it comes with the face
+    for (const [id, e] of order) {
+        t.speak(id); await f.frames(5); if (id === 'A') { assert.equal(f.playing(), null); await f.seconds(5); }
+        assert.equal(f.playing(), e, id); await f.seconds(7);
+        if (id === 'B') { f.B.waiting = ['C']; t.end('B'); assert.equal(f.B.speakTurn, 'C'); t.start('D'); t.speak('D'); await f.frames(5); assert.equal(f.playing(), null, 'C was cut off as it began'); t.end('D'); f.B.waiting = []; }
+        else t.end(id);
+    }
+}));
+
+test('with a chosen idle motion the face holds no motion lock, and so keeps out while someone else does', () => withFace(async f => {
+    await f.seconds(1); assert.ok(f.B.keepIdle);
+    const other = f.coordinator.acquire({ owner: 'x', avatarId: 'main-live2d', capabilities: ['motion'], priority: 5 });
+    assert.equal(await f.m.playMotion('happy'), false); await f.frames(3); assert.ok(f.playing() !== 'happy');
+    f.coordinator.release(other.id); const p = f.m.playMotion('happy'); await f.frames(3); assert.equal(await p, true); assert.equal(f.playing(), 'happy');
+}, { idle: true }));

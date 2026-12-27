@@ -292,6 +292,8 @@
   // 截图问模型：参照脸 + 每次 3 个表情；只问名字和内容都认不出来的；结果跟着档案缓存（一个模型只问一次）
   //  一个模型总共最多问这么多个（8 次），再多的记下「不问」，重试时也不补上来：表情特别多的模型不会停很久、也不会一直问下去
   const VISION_MAX_EXPS = 24;
+  // 0 是「看不出变化」，不是没给；没给、不是数字的用 .7
+  const strength = v => ((typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(+v) ? +v : .7);
   async function labelExpsByVision(app, model, prof, opts = {}) {
     const open = prof.exps.filter(x => !x.label && x.kind !== 'costume' && !x.unasked), todo = open.slice(0, VISION_MAX_EXPS);
     if (open.length > todo.length) { for (const X of open.slice(VISION_MAX_EXPS)) X.unasked = true; prof.report.push(`认不出的表情有 ${open.length} 个，只截图问前 ${VISION_MAX_EXPS} 个`); }
@@ -346,7 +348,7 @@
         batch.forEach((X, j) => {
           const vals = J ? Object.values(J).filter(o => o && typeof o === 'object' && o.emotion) : [];
           const v = J && (J['E' + (j + 1)] || J['图 ' + (j + 2)] || J[String(j + 2)] || (vals.length === batch.length ? vals[j] : null));
-          if (v && v.emotion) { const em = String(v.emotion).toLowerCase().trim(); X.label = { emo: NORM[em] || em, deg: v.intensity == null || v.intensity === '' || !Number.isFinite(+v.intensity) ? .7 : +v.intensity, what: String(v.what || '').slice(0, 20), src: '截图' }; if (X.label.emo === 'gesture') X.kind = 'gesture'; if (X.label.emo === 'costume') X.kind = 'costume'; if (X.label.emo === 'neutral' || X.label.deg < .15) X.kind = 'costume'; }   // 看不出变化的不用
+          if (v && v.emotion) { const em = String(v.emotion).toLowerCase().trim(); X.label = { emo: NORM[em] || em, deg: strength(v.intensity), what: String(v.what || '').slice(0, 20), src: '截图' }; if (X.label.emo === 'gesture') X.kind = 'gesture'; if (X.label.emo === 'costume') X.kind = 'costume'; if (X.label.emo === 'neutral' || X.label.deg < .15) X.kind = 'costume'; }   // 看不出变化的不用
           else prof.report.push('✗ 截图回复里没有 E' + (j + 1));
         });
         if (opts.shots) opts.shots.push(...images);
@@ -612,7 +614,7 @@
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型缓存）
   async function profile(app, model, modelUrl, opts = {}) {
     const key = 'nekoAdapter:' + modelUrl, fp = fingerprint(model);
-    const save = (prof, pending, at = Date.now()) => { try { localStorage.setItem(key, JSON.stringify({ v: 11, fp, prof, pendingVision: !!pending, visionAt: at })); } catch (_) {} };
+    const save = (prof, pending, at = Date.now()) => { try { localStorage.setItem(key, JSON.stringify({ v: 12, fp, prof, pendingVision: !!pending, visionAt: at })); } catch (_) {} };
     // 聊天模型看不了图：每个角色只告诉用户一次，真显示出来才算（记在档案里）。答案到的时候已经切走了，就等这个角色再上场时说
     const tell = prof => { if (prof.noImages && !prof.toldNoImages && typeof opts.onNoImages === 'function') prof.toldNoImages = opts.onNoImages(prof) === true; return !!prof.toldNoImages; };
     // 看图模型一个个答，慢的时候要几分钟：调用方给了 onLabelled 就先存一份「待重试」的、马上交出去用，答完再补标签
@@ -630,7 +632,7 @@
     if (!opts.fresh) {
       const run = asking.get(key); if (run && run.fp === fp) return run.prof;
       let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
-      if (c && c.v === 11 && c.fp === fp) {
+      if (c && c.v === 12 && c.fp === fp) {
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
         if (c.pendingVision && app && opts.vision !== false && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
           const prof = c.prof;
