@@ -994,6 +994,30 @@ async def test_what_went_out_waits_until_it_is_on_record_that_the_stopped_one_ha
     assert told_in([told], *ALL) == [C]
 
 
+@runtimes(BUILTIN)
+async def test_that_the_stopped_one_had_begun_is_on_record_too_where_the_host_shuts_down_as_it_is_written(world: World) -> None:
+    first, ledger = await undone(world), world.host.ledger
+    appends, writing = ledger.append_event, asyncio.Event()
+
+    async def cut_off(of: str, kind: str, *args: Any, **values: Any) -> Any:
+        if kind == "opened" and not writing.is_set():
+            writing.set()
+            await asyncio.Event().wait()
+        return await appends(of, kind, *args, **values)
+
+    world.monkeypatch.setattr(ledger, "append_event", cut_off)
+    stopped = asyncio.ensure_future(_stopped_before_that_is_heard_of(world, D))
+    await asyncio.wait_for(writing.wait(), 30)
+    await world.went_away(cleanly=True)
+    await stopped
+    await world.open()
+    third, told = await goes_on(world, C)
+    second = (await world.host.ledger.get(third)).continues
+    assert second != first and any(event.type == "opened" for event in await world.host.ledger.events(second))
+    assert await world.host.ledger.to_tell_waiting(first) == []
+    assert told_in([told], *ALL) == [C]
+
+
 @runtimes(DSH, ACP)
 async def test_what_an_agent_may_never_have_come_to_as_it_was_stopped_is_said_after_all(world: World) -> None:
     """An agent of another maker answers a turn it was stopped in, also where it had not begun it: that is no sign that it has what it was given."""
@@ -1308,6 +1332,33 @@ async def test_a_copy_and_the_session_it_was_made_of_each_get_all_of_it(world: W
         await goes_on_in(place, text)
         before, now = before_and_now(re.sub(r'(earlier commission,? )".*?"', r"\1", world.heard(place)[-1]))
         assert (told_in([before], *ALL), told_in([now], *ALL)) == (before_that, said), (place == copy, text)
+
+
+@runtimes(BUILTIN)
+async def test_what_the_one_was_told_as_the_other_was_about_to_be_was_said_before_in_that(world: World) -> None:
+    """The copy finds it waiting, and by the time it is to say it the session it was made of has it."""
+    first, source, ledger = await undone(world), await session_id(world), world.host.ledger
+    copy = (await world.host.fork_session(source)).id
+    carries, seconds = ledger.to_tell_carry, []
+
+    async def meanwhile(commission_id: str, said: Any) -> Any:
+        said = list(said)
+        if (await ledger.get(commission_id)).session_id == copy:
+            seconds.append(await hand_over(world, D))
+            await world.status(seconds[0], "done")
+        return await carries(commission_id, said)
+
+    world.monkeypatch.setattr(ledger, "to_tell_carry", meanwhile)
+    world.script()
+    made, _ = await ledger.create(
+        lanlan_name="Lan", title=C, dispatch_text=C, user_text=C, source="console", route="task_agent", session_id=copy, continues=first, delivery="silent",
+    )
+    await world.host.task_agents.submit(made)
+    await world.status(made.id, "done")
+    assert (await ledger.get(*seconds)).continues == first
+    assert B in told_in(world.heard(source)[-1:], *ALL)
+    before, now = before_and_now(re.sub(r'(earlier commission,? )".*?"', r"\1", world.heard(copy)[-1]))
+    assert (told_in([before], *ALL), told_in([now], *ALL)) == ([B], [C])
 
 
 @runtimes(BUILTIN)

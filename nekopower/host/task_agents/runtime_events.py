@@ -1219,10 +1219,8 @@ class RuntimeEventsMixin:
                 **({"begun_anew": session.begun_anew} if session.begun_anew else {}),
                 **({"partners": list(session.partners_told)} if session.partners_told else {}),
             })
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # Not on record: noted with the next event of the session.
+        except BaseException:
+            # Not on record: noted with the next event of the session, or as the host shuts down (``_put_down_at_last``).
             session.opening_sent = True
             raise
         self._note_said_once_more(session)
