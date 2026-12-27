@@ -2559,25 +2559,35 @@ class SchedulingMixin:
             # the audit parent of everything the recipient does afterwards.
             yield render
 
-    async def _send_word(self, session: _Session, word: Word, *, command: str = "steer") -> bool:
+    async def _send_word(self, session: _Session, word: Word, *, command: str = "steer", along: Iterable[Word] = ()) -> bool:
         """Send a session one thing that is to be said to it; False where that changed meanwhile and it waits yet.
 
         Nothing is awaited between whoever looked whether it can be said
         there and its being sent; but for the answer of another session,
         whose handing over is authorized first, and looked at again then.
+        ``along`` is what the user said besides that goes in the same message,
+        each in its place.
         """
-        runtime, refused = self._runtime_of(session), word.back
-        word.give_to(session)
+        runtime, words = self._runtime_of(session), sorted((word, *along), key=lambda each: each.order)
+        refused = [each for each in words if each.kind == "redirect" and each.back]
+        for each in words:
+            each.give_to(session)
         if word.kind != "asked":
-            await self._send(
-                runtime, session, command, said_together([word]), words=(word,), wakes=word.wakes, human=word.spoken_now,
-                tainted=word.tainted,
-            )
-            if word.kind == "redirect" and refused:
+            try:
+                await self._send(
+                    runtime, session, command, said_together(words), words=words, wakes=word.wakes,
+                    human=any(each.spoken_now for each in words), tainted=any(each.tainted for each in words),
+                )
+            except BaseException:
+                for each in refused:
+                    # (As it was: known as that by whoever says it again.)
+                    each.back = True
+                raise
+            for each in refused:
                 # Refused as that, it is said as more of its work: what the pages show it was told, which its
                 # being refused took from there.
                 try:
-                    await self._ledger.append_event(session.commission_id, "told", {"text": word.text})
+                    await self._ledger.append_event(session.commission_id, "told", {"text": each.text})
                 except Exception:  # noqa: BLE001 - it is for the pages; it is said all the same
                     logger.warning("noting that a refused redirect was said again failed", exc_info=True)
             return True

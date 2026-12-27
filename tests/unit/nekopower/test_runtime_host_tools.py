@@ -242,6 +242,27 @@ async def test_a_session_that_starts_no_task_agents_has_nothing_that_looks_after
     assert end["is_error"] is True and "send_message is not available right now" in end["text"]
 
 
+@pytest.mark.parametrize("status", ["waiting", "ready", "blocked", "progress"])
+async def test_the_host_answers_a_question_once_it_was_told_of_it_and_may_turn_any_other_report_down_first(tmp_path: Path, status: str) -> None:
+    """One that asks goes no further until its question stands: the host has the event by the time it is called."""
+    of: list = []
+    known: list = []
+
+    async def reported(_session_id: str, _payload: dict) -> None:
+        known.append([event["status"] for event in of[0].of("report")])
+
+    llm = ScriptedLLM([[call("report", {"status": status, "summary": "Which one?"}), finish("tool_calls")], [say("done"), finish()]])
+    session, events = await open_session(make_spec(tmp_path), llm, HostCallbacks(report=reported))
+    of.append(events)
+    try:
+        session.prompt("go")
+        await events.wait_ended()
+        assert known == [[status] if status == "waiting" else []]
+        assert [event["status"] for event in events.of("report")] == [status]
+    finally:
+        await session.close()
+
+
 async def test_a_leader_opened_without_subagent_still_looks_after_its_team(tmp_path: Path) -> None:
     log: list = []
     host = HostCallbacks(**{name: _recording({}, log) for name in HOST_CALLS})

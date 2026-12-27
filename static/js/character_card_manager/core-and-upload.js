@@ -1,5 +1,28 @@
 // Part responsibility: shared field normalization, page controls, form validation, and workshop upload setup.
 
+// Shared API error copy for character mutations: stable error_code/message_key
+// maps to a locale key with message_params interpolation; the server's English
+// message/error is the fallback when translations are unavailable.
+const CHARACTER_API_ERROR_I18N_KEYS = Object.freeze({
+    VISIT_DATA_BUSY: 'character.visitDataBusy',
+    VISIT_DATA_AMBIGUOUS: 'character.visitDataAmbiguous',
+});
+
+function characterApiErrorMessage(payload, fallback = '') {
+    if (!payload || typeof payload !== 'object') return fallback;
+    const params = (payload.message_params && typeof payload.message_params === 'object')
+        ? payload.message_params : {};
+    const key = payload.message_key
+        || (payload.error_code ? CHARACTER_API_ERROR_I18N_KEYS[payload.error_code] : '');
+    if (key && typeof window !== 'undefined' && typeof window.t === 'function') {
+        const translated = window.t(key, params);
+        if (translated && translated !== key) return translated;
+    }
+    if (typeof payload.message === 'string' && payload.message) return payload.message;
+    if (typeof payload.error === 'string' && payload.error) return payload.error;
+    return fallback;
+}
+
 // 角色保留字段配置（优先从后端集中配置加载；失败时使用前端兜底）
 // 共用工具由 reserved_fields_utils.js 提供（ReservedFieldsUtils）
 let characterReservedFieldsConfig = ReservedFieldsUtils.emptyConfig();

@@ -1029,6 +1029,8 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-22-theater-cast-model-manager-merge",
         "2026-12-26-hopscotch-assist-provider",
         "2026-12-24-acp-theater-cast-merge",
+        "2026-12-25-visit-data-refusal-copy",
+        "2026-12-27-theater-cast-hopscotch-merge",
     }
 )
 
@@ -1041,7 +1043,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "e37ed686da39da9468f95128f34f7e3031f6476cc94783253484cb8ae088f106"
+LOCALE_KEY_SIGNATURE = "ec2d1a0e35eec688df8ab3f458e03f77823ae8bad3fdb1a95d06b63c9ec55137"
 
 
 _BUMP_INSTRUCTIONS = (

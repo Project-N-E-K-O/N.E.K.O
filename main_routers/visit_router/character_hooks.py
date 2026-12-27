@@ -124,11 +124,11 @@ async def name_blocked(config_manager: Any, name: str) -> bool:
     return await name_block_reason(config_manager, name) is not None
 
 
-async def name_block_reason(config_manager: Any, name: str) -> tuple[str, frozenset[str]] | None:
+async def name_block_reason(config_manager: Any, name: str) -> tuple[str, tuple[str, ...]] | None:
     """Why ``name`` may not be taken yet, ``None`` when it may.
 
-    ``(NAME_BUSY, frozenset())`` or ``(NAME_AMBIGUOUS, {old, new})`` with the
-    two names of the rename that can never be reconciled.
+    ``(NAME_BUSY, ())`` or ``(NAME_AMBIGUOUS, (renamed, other))`` with the two
+    characters the rename that can never be reconciled is stuck between.
 
     Taken while a deleted character of that name is still being retired, or
     while it is the old or new name of an unreconciled rename (a new
@@ -150,7 +150,7 @@ async def name_block_reason(config_manager: Any, name: str) -> tuple[str, frozen
             await char_lifecycle.replay_retires(config_dir, names_loader(config_manager), retire_persona=retire_persona)
         except Exception as exc:  # noqa: BLE001 - Retry failure means still retiring: 409 / skip this card, never 500.
             logger.warning("visit retire: retry before reusing name %r failed: %r", name, exc)
-            return NAME_BUSY, frozenset()
+            return NAME_BUSY, ()
         state = await char_lifecycle.name_marker_state(config_dir, name)
         if state == char_lifecycle.NAME_RETIRING and await char_lifecycle.is_name_renaming(config_dir, name):
             # Retirement incomplete and name also belongs to a pending rename: still block, but reconcile the rename first.
@@ -169,8 +169,8 @@ async def name_block_reason(config_manager: Any, name: str) -> tuple[str, frozen
             logger.warning("visit retire: retry before reconciling the rename holding %r failed: %r", name, exc)
         try:
             names, uid_of = await names_loader(config_manager)()
-            groups: list[frozenset[str]] = []
-            unsettled = await char_lifecycle.reconcile_renames(config_dir, names, uid_of, pending_groups=groups)
+            pending: list[tuple[Any, frozenset[str]]] = []
+            unsettled = await char_lifecycle.reconcile_renames(config_dir, names, uid_of, pending_markers=pending)
         except Exception as exc:  # noqa: BLE001 - Incomplete reconciliation blocks this name; leave marker for startup reconciliation.
             logger.warning("visit rename: pending_rename not reconciled before reusing %r: %r", name, exc)
         else:
@@ -178,12 +178,12 @@ async def name_block_reason(config_manager: Any, name: str) -> tuple[str, frozen
             # the preceding ambiguous rename is the blocker, not the name itself; answer "retry later".
             # Keep markers when rename waits for another name's retirement: its turn has not come, so do not ask users to delete characters.
             # Inspect only the transaction involving this name: other independent pending renames and retirements are unrelated.
-            held = next((group for group in groups if name in group), None) if isinstance(unsettled, frozenset) else None
-            if held is not None and not await char_lifecycle.names_retiring(config_dir, held):
+            marker, held = next((item for item in pending if name in item[1]), (None, None))
+            if isinstance(unsettled, frozenset) and held is not None and not await char_lifecycle.names_retiring(config_dir, held):
                 # Permanent ambiguity (another character occupies the other name): retries cannot resolve it; one character must be deleted.
                 logger.warning("visit rename: ambiguous pending_rename holds %r", name)
-                return NAME_AMBIGUOUS, held
+                return NAME_AMBIGUOUS, char_lifecycle.conflicting_characters(marker, held, uid_of)
         state = await char_lifecycle.name_marker_state(config_dir, name)
     if state in (char_lifecycle.NAME_RETIRING, char_lifecycle.NAME_RENAMING):
-        return NAME_BUSY, frozenset()
+        return NAME_BUSY, ()
     return None

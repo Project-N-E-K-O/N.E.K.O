@@ -290,8 +290,14 @@ def build_host_tools(
                 # What the session says it takes from now on: for the host,
                 # which keeps the session's card. No part of the report itself.
                 told["duty"] = str(args["duty"]).strip()
+            said = payload if knew is None else {**payload, "given": knew}
+            if status == "waiting":
+                # Said first: the host answers once the question stands, and has taken back by then what the session did
+                # not come to. That waits for the answer, and nothing sets it to work before.
+                ctx.emit_report(said)
             reply = await ask_host("report", told, call)
-            ctx.emit_report(payload if knew is None else {**payload, "given": knew})
+            if status != "waiting":
+                ctx.emit_report(said)
             terminal = status in TERMINAL_REPORT_STATUSES
             text = f"report delivered ({status}).{_host_note(reply)}"
             return text_result(text, terminate=True if terminal else None)

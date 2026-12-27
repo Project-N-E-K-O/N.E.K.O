@@ -36,9 +36,11 @@ from tests.unit.nekopower.test_untold_guards import (  # noqa: F401 - the fixtur
     BLUE,
     C,
     FIXED,
+    FOUND,
     _rows,
     add,
     as_said,
+    hands_back,
     runtimes,
     world,
 )
@@ -401,6 +403,33 @@ async def test_what_brings_something_besides_is_not_asked_back(world: World) -> 
 
 
 @runtimes(BUILTIN)
+@pytest.mark.parametrize("times", [0, 1, 2])
+async def test_a_redirect_that_was_turned_away_is_shown_as_told_once_it_is_said_however_often_that_failed(world: World, times: int) -> None:
+    """A page lost it as it was refused: it is shown again as more that was said, also where its runtime was not to be reached at first."""
+    agents, failed = world.host.task_agents, []
+    commission_id = await busy(world)
+    refused = world.refuses_next("redirect")
+    runtime = agents._runtime_of(session(world))
+    steers = runtime.steer
+
+    async def not_at_first(*args: Any, **more: Any) -> None:
+        if len(failed) < times:
+            failed.append(1)
+            raise OSError("the pipe is full")
+        await steers(*args, **more)
+
+    world.monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    world.monkeypatch.setattr(runtime, "steer", not_at_first)
+    assert await agents.redirect(commission_id, C)
+    await wait_until(refused, what="that being turned away")
+    world.let_go()
+    await world.status(commission_id, "done")
+    as_said(world.heard(), C)
+    assert len(failed) == times
+    assert [event.payload["text"] for event in await world.host.ledger.events(commission_id) if event.type == "told"] == [C]
+
+
+@runtimes(BUILTIN)
 async def test_what_came_before_a_redirect_that_was_turned_away_is_heard_and_not_to_be_had_back(world: World) -> None:
     """Whether it goes with that nobody could tell as the user said it: it is not shown again as not heard. What they said after it is."""
     commission_id = await busy(world, A)
@@ -503,6 +532,86 @@ async def test_what_is_said_to_one_at_rest_with_no_session_can_be_had_back_until
     await world.child_is_done(commission_id)
     await world.status(commission_id, "done")
     assert told_in(world.heard(), A, B) == [B]
+
+
+async def _asks(world: World, asks: str, *said: str) -> str:
+    """One that stands at a question, and had not heard this as it asked."""
+    commission_id = await busy(world, *said, turn=held(asks))
+    world.let_go_to()
+    await world.status(commission_id, "waiting_user")
+    if asks == "asks":
+        await world.at_rest(commission_id)
+    return commission_id
+
+
+@runtimes(BUILTIN, DSH, ACP)
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "session-closed"])
+async def test_what_waits_for_the_users_answer_is_shown_as_not_heard_and_can_be_had_back(world: World, closed: bool) -> None:
+    """For as long as they did not answer, whether or not its session is there yet; and none of it once they did."""
+    commission_id = await _asks(world, "asks", A, B)
+    if closed:
+        await world.host.task_agents._runtime_of(session(world)).close(session(world).session_id)
+        await world.released()
+    assert await shown(world, commission_id) == [A, B]
+    assert await take_back(world, commission_id, A) and not await take_back_again(world, commission_id, A)
+    assert await shown(world, commission_id) == [B]
+    assert (world.turns(), (await world.host.ledger.get(commission_id)).status) == (1, "waiting_user")
+    assert await world.host.answer(commission_id, C)
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A, B, C) == [B, C]
+    assert (await states(world, commission_id))[A] == TAKEN_BACK and await world.host.ledger.unheard(commission_id) == []
+
+
+@runtimes(BUILTIN)
+async def test_what_waits_behind_a_tool_that_asked_can_be_had_back_once_its_session_was_closed(world: World) -> None:
+    commission_id = await _asks(world, "asks_with_a_tool", A)
+    agents, of = world.host.task_agents, session(world)
+    await agents._unload_idle_waiter(commission_id, of, of.question_id)
+    await world.released()
+    assert await shown(world, commission_id) == [A] and await take_back(world, commission_id, A)
+    assert await world.host.answer(commission_id, C)
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A) == []
+
+
+@runtimes(BUILTIN, DSH, ACP)
+@pytest.mark.parametrize("comes", ["later", "as-its-run-ends"])
+async def test_what_waits_for_the_users_answer_can_be_had_back_while_it_looks_at_what_was_handed_back(world: World, comes: str) -> None:
+    """Also where the end of the run it asked in is held for that turn: what waits for the answer has no part in it."""
+    agents, given = world.host.task_agents, []
+    handles = agents._handle
+
+    async def as_it_ends(event: dict[str, Any]) -> None:
+        if event.get("type") == "ended" and not given:
+            given.append(1)
+            await hands_back(world, commission_id, FOUND)
+        await handles(event)
+
+    commission_id = await busy(world, A, turn=held("asks"))
+    if comes == "as-its-run-ends":
+        world.monkeypatch.setattr(agents, "_handle", as_it_ends)
+    world.let_go_to(held())
+    await world.status(commission_id, "waiting_user")
+    await world.at_rest(commission_id)
+    if comes == "later":
+        await hands_back(world, commission_id, FOUND)
+    await world.at_turn(2)
+    await agents.settle()
+    assert (session(world).held_end is not None) is (comes == "as-its-run-ends")
+    assert await take_back(world, commission_id, A)
+    world.let_go()
+    await wait_until(lambda: session(world).run_ended, what="that turn being over")
+    assert await world.host.answer(commission_id, C)
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A, FOUND, C) == [FOUND, C]
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_is_taken_back_as_the_user_answers_is_heard_or_not_as_they_are_told(world: World) -> None:
+    commission_id = await _asks(world, "asks", A, B)
+    (answered, back) = await asyncio.gather(world.host.answer(commission_id, C), take_back_again(world, commission_id, A))
+    await world.status(commission_id, "done")
+    assert answered and told_in(world.heard(), A, B, C) == ([B, C] if back else [A, B, C])
 
 
 @runtimes()

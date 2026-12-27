@@ -2060,9 +2060,11 @@ class BillingUsageMixin:
         from nekopower.host.task_brain import _texts
 
         commission_id = session.commission_id
+        # (What the user said before it asked them something says nothing of how to go on: it waits for their answer.)
+        asks = session.awaiting_prompt
 
         def told_more() -> bool:
-            return isinstance(inputs, int) and session.sent > inputs or self._more_to_say(session)
+            return isinstance(inputs, int) and session.sent > inputs or self._more_to_say(session, before_the_answer=asks)
 
         commission = await self._ledger.get(commission_id)
         active = commission is not None and commission.status in ("working", "waiting_user")
