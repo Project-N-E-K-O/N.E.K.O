@@ -459,7 +459,7 @@ class OpeningMixin:
 
         It is on record as said to this one from then on (``Ledger.to_tell_carry``), and waits,
         is taken, or is said once more like all the rest of what is said to it, should its
-        start come to nothing. What does not fit in the message that opens it
+        start come to nothing. What does not fit, whole, in the message that opens it
         (``TASK_AGENT_SAID_EARLIER_MAX_TOKENS``) stays where it was said, and is shown there as not heard.
         Raises as ``_moved_to`` does.
         """
@@ -472,14 +472,14 @@ class OpeningMixin:
 
         def choose() -> Any:
             room = TASK_AGENT_SAID_EARLIER_MAX_TOKENS - sum(map(count_tokens, along))
-            return within(earlier.now, room, alone=not along)
+            return within(earlier.now, room)
 
         kept, is_left_out = await asyncio.to_thread(choose)
         if not await self._write_settled():
             raise RuntimeError("what became of what was said to it could not be put on record")
         rows, over = await self._ledger.to_tell_carry(
             commission.id,
-            [(each.waiting, each.shown() if text == each.text else text, each.carried(text)) for each, text in kept],
+            [(each.waiting, each.shown(), each.carried()) for each, _text in kept],
             earlier.over,
         )
         self._untold.settle(over)
@@ -502,7 +502,7 @@ class OpeningMixin:
 
         def choose() -> tuple[list[Word], bool]:
             room = TASK_AGENT_SAID_EARLIER_MAX_TOKENS - sum(map(count_tokens, along))
-            kept, is_left_out = within(earlier.before, room, alone=not along)
+            kept, is_left_out = within(earlier.before, room, cuts=not along)
             words = [each.again() for each, _text in kept]
             for word, (_each, text) in zip(words, kept):
                 word.text = text

@@ -77,14 +77,14 @@ class Said:
             return word
         return Word(self.entry.rpartition(":")[0], self.kind, self.text, (0, 0), heard=True)
 
-    def carried(self, text: str) -> dict[str, Any]:
+    def carried(self) -> dict[str, Any]:
         """Return the columns of the row by which another commission is told it (``Ledger.to_tell_carry``)."""
         row, more = self.row, {}
         if row is not None:
             more = {name: value for name, value in row.more.items() if name in ("raw", "asked")}
         return {
             # (To leave what it was at for this: there is nothing it is at any more.)
-            "kind": "answer" if self.kind == "answer" else "said", "text": text, "created_at": self.created_at,
+            "kind": "answer" if self.kind == "answer" else "said", "text": self.text, "created_at": self.created_at,
             "more": {**more, "of": self.entry, "earlier": "first" if self.is_before else "then"},
             **({"tainted": row.tainted, "question_id": row.question_id, "again_of": row.id} if row is not None else {}),
         }
@@ -171,12 +171,12 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
     return found
 
 
-def within(said: Iterable[Said], room: int, *, alone: bool) -> tuple[list[tuple[Said, str]], bool]:
+def within(said: Iterable[Said], room: int, *, cuts: bool = False) -> tuple[list[tuple[Said, str]], bool]:
     """Return the latest of these that fit in ``room`` tokens, in their order, each with its text; and whether some is left out.
 
-    Whole ones; but where ``alone`` (nothing else is said along with them)
-    even the last does not fit, as much of that as does. An answer is
-    counted with what was asked.
+    Whole ones: of what nobody heard, half a sentence would pass for all of
+    it. With ``cuts``, where even the last does not fit, as much of that as
+    does (it was heard once, whole). An answer is counted with what was asked.
     """
     from utils.tokenize import count_tokens, truncate_to_tokens
     from .types import asked_in_words
@@ -187,7 +187,7 @@ def within(said: Iterable[Said], room: int, *, alone: bool) -> tuple[list[tuple[
         asked = asked_in_words(each.row.more.get("asked") or {}) if each.kind == "answer" and each.row is not None else ""
         needs = count_tokens(each.text) + (count_tokens(asked) if asked else 0)
         if needs > room:
-            cut = truncate_to_tokens(each.text, room) if alone and not kept and room > 0 else ""
+            cut = truncate_to_tokens(each.text, room) if cuts and not kept else ""
             return [*([(each, cut)] if cut else []), *reversed(kept)], True
         kept.append((each, each.text))
         room -= needs

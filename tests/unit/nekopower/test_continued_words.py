@@ -203,6 +203,28 @@ async def test_what_was_said_to_the_first_is_there_though_the_second_did_not_get
     assert told_in([told], *ALL) == [] and (await world.host.ledger.get(fourth)).continues == third
 
 
+@runtimes(BUILTIN, ACP)
+async def test_what_was_said_to_one_that_never_began_is_there_though_the_one_before_it_got_done(world: World) -> None:
+    world.script()
+    first = await hand_over(world, C)
+    await world.status(first, "done")
+    await world.released()
+    agents = world.host.task_agents
+    pays = agents._pay_first_request
+
+    async def nothing_left(session: Any) -> bool:
+        await add(world, session.commission_id, A, B)
+        return False
+
+    world.monkeypatch.setattr(agents, "_pay_first_request", nothing_left)
+    second, _told = await goes_on(world, WORK, ends="failed")
+    world.monkeypatch.setattr(agents, "_pay_first_request", pays)
+    # (Its session never had it: "try again" goes on with the one that got done, of which nothing is said again.)
+    third, told = await goes_on(world)
+    assert [(await world.host.ledger.get(each)).continues for each in (second, third)] == [first, first]
+    assert told_in([told], *ALL) == [WORK, A, B]
+
+
 @runtimes(ACP)
 @pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
 async def test_what_changed_it_comes_after_what_is_said_once_more(world: World, forgot: bool) -> None:
@@ -327,6 +349,17 @@ async def test_what_is_too_long_for_it_is_left_out_from_the_oldest_and_stays_not
     assert LEFT_OUT in told and "two the footer" in told and "one the footer" not in told
     assert [row.text[:3] for row in await world.host.ledger.to_tell_waiting(fourth)] == ["one"]
     assert (await world.host.ledger.get(fifth)).status == "done"
+    # One that is too long all by itself is not said by half: it waits where it was said, whole.
+    world.script(held("acts"))
+    sixth = await hand_over(world, C)
+    await world.at_turn(world.turns())
+    whole = f"{long}{long}and not the logo"
+    await add(world, sixth, whole)
+    world.let_go()
+    await world.failed(sixth)
+    _seventh, told = await goes_on(world, D)
+    assert LEFT_OUT in told and "the footer is to be blue" not in told
+    assert [row.text for row in await world.host.ledger.to_tell_waiting(sixth)] == [whole]
 
 
 @runtimes(BUILTIN)

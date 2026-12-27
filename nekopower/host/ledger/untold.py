@@ -342,8 +342,8 @@ class UntoldMixin:
         """Return what the user said to the commissions one goes on with, back to one that got done, the first filed first, and then to itself; empty where it goes on with none.
 
         By ``continues``. With those that were filed to go on with the same
-        one and came to nothing before a session took them (their start
-        failed): what comes after goes on with the one the session is at
+        one, also where that got done, and came to nothing before a session
+        took them (their start failed): what comes after goes on with the one the session is at
         (``opened_last``), and what was said to them is as little heard.
         Which was filed first is told by their rows, not by a clock.
         """
@@ -355,15 +355,17 @@ class UntoldMixin:
             before = itself["continues"] if itself is not None else None
             while before and before != commission_id and before not in went:
                 row = conn.execute(one, (before,)).fetchone()
-                if row is None or row["status"] == "done":
+                if row is None:
                     break
-                went[before] = row
                 for beside in conn.execute(
                     "SELECT rowid AS number, * FROM commissions WHERE session_id = ? AND continues = ? AND status IN ('failed', 'blocked') "
                     "AND rowid < ? AND NOT EXISTS (SELECT 1 FROM events WHERE events.commission_id = commissions.id AND events.type = 'opened')",
                     (itself["session_id"], before, itself["number"]),
                 ):
                     went.setdefault(beside["id"], beside)
+                if row["status"] == "done":
+                    break
+                went[before] = row
                 before = row["continues"]
             if not went:
                 return []
