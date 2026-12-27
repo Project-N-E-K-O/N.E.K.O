@@ -1595,17 +1595,26 @@ async def test_renaming_a_character_whose_own_name_is_in_a_permanently_ambiguous
     assert _peers(config_dir)["pending_rename"] == marker
 
 
-async def test_renaming_a_character_whose_marker_uses_a_third_name_reports_the_marker_pair(env):
+@pytest.mark.parametrize("deleted", ["Old", "Other"])
+async def test_renaming_a_character_whose_marker_uses_a_third_name_reports_two_deletable_characters(env, deleted):
     cm, _path, config_dir = env
     await _seed(cm, config_dir)
-    # This character's uid moved to Current while its unreconciled rename says Gone -> Other, and Other is occupied.
-    marker = {"old": "Gone", "new": "Other", "uid": _uid(cm, "Current")}
+    # This character's uid moved to Old while its unreconciled rename says Gone -> Other, and Other is occupied.
+    marker = {"old": "Gone", "new": "Other", "uid": _uid(cm, "Old")}
     await set_roster_marker(config_dir, "pending_rename", marker)
-    status, body = await _rename(cm, "Current", "Fresh")
+    status, body = await _rename(cm, "Old", "Fresh")
     assert status == 409
-    _assert_ambiguous_refusal(body, "Other", "Gone")
-    assert "Current" in cm.load_characters()["猫娘"]
+    # Gone no longer exists, so the hint must name Old instead
+    _assert_ambiguous_refusal(body, "Old", "Other")
+    assert "Old" in cm.load_characters()["猫娘"]
     assert _peers(config_dir)["pending_rename"] == marker
+    # Following the hint works whichever of the two is deleted
+    status, body = await _delete(cm, deleted)
+    assert status == 200 and body["success"] is True
+    status, body = await _rename(cm, "Old" if deleted == "Other" else "Other", "Fresh")
+    assert status == 200 and body["success"] is True
+    data = _peers(config_dir)
+    assert "pending_rename" not in data and not data.get("pending_rename_queue")
 
 
 async def test_renaming_into_a_name_in_a_permanently_ambiguous_marker_reports_both_names(env):
