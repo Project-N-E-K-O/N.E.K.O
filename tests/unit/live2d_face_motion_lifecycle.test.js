@@ -312,7 +312,7 @@ test('a brow the user saved in the parameter editor stays where they put it whil
 const turn = f => {
     const ev = (name, turnId, more) => f.bridge['_on' + name]({ detail: { turnId, ...more } });
     return {
-        start: id => ev('TurnStart', id), text: (id, text) => ev('Text', id, { text }), speak: id => ev('SpeechStart', id), end: id => ev('SpeechEnd', id),
+        start: id => ev('TurnStart', id), text: (id, text) => ev('Text', id, { text }), done: id => ev('TurnEnd', id), speak: id => ev('SpeechStart', id), end: id => ev('SpeechEnd', id),
         mood: async (id, emotion) => { f.m.setEmotion(emotion); ev('Emotion', id, { emotion }); await f.tick(); },
         dims: () => (f.B.face.plan ? f.B.face.plan.dims : {}),
         say(id, text) { this.start(id); this.text(id, text); this.speak(id); },
@@ -362,10 +362,11 @@ test('an emotion asked for from elsewhere does not replace the one the reply alr
     t.speak('A'); await f.seconds(.5); assert.ok(t.dims().sad > .5 && t.dims().joy === 0);
 }));
 
-test('on a read-only terminal, where results come without a turn, they belong to the latest reply', () => withFace(async f => {
+test('on a read-only terminal, where results come without a turn, they belong to the reply whose text was finished last', () => withFace(async f => {
     const t = turn(f); f.ctx.nekoTerminalControl = { isReadonly: () => true };
-    t.say('A', PLAIN.repeat(4)); await f.seconds(.3); await f.m.setEmotion('happy');
-    t.start('B'); t.text('B', PLAIN); await f.m.setEmotion('sad');
+    t.say('A', PLAIN.repeat(4)); t.done('A'); await f.seconds(.3);
+    t.start('B'); t.text('B', PLAIN); await f.m.setEmotion('happy');      // A's result, while B's text is still coming in
+    assert.ok(t.dims().joy > .4); t.done('B'); await f.m.setEmotion('sad');
     await f.seconds(6); assert.ok(t.dims().joy > .4 && t.dims().sad === 0, 'A keeps its own');
     t.end('A'); t.speak('B'); await f.seconds(.5); assert.ok(t.dims().sad > .5 && t.dims().joy === 0, 'B has its own');
 }));
