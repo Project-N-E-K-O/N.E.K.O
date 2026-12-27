@@ -3228,6 +3228,30 @@ test('MMD idle refresh cannot restore deleted files from a slower model request'
     assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd']});
 });
 
+test('MMD catalog keeps the latest choice during refresh and reports only a missing selection', async t => {
+    const {ctx,dom}=mmdMotionFixture(t);
+    const removed=[];
+    const refresh=()=>ctx.loadMMDAnimations({refreshIdle:true,onSelectionRemoved:url=>removed.push(url)});
+    let finish;
+    ctx.RequestHelper.fetchJson=()=>new Promise(resolve=>{finish=resolve;});
+    const select=ctx.mmdAnimationSelect;
+    select.add(new dom.window.Option('New','new.vmd'));
+    const pending=refresh();
+    select.value='new.vmd';
+    select.dispatchEvent(new dom.window.Event('change'));
+    const selection=ctx.mmdMotionSelection;
+    finish({success:true,animations:['old.vmd','new.vmd']});
+    assert.equal(await pending,'ready');
+    assert.equal(select.value,'new.vmd');
+    assert.equal(ctx.mmdMotionSelection,selection);
+    assert.deepEqual(removed,[]);
+    const retry=refresh();
+    finish({success:true,animations:['old.vmd']});
+    assert.equal(await retry,'ready');
+    assert.equal(select.value,'');
+    assert.deepEqual(removed,['new.vmd']);
+});
+
 test('MMD catalog failure cannot be cleared by an older idle request', async t => {
     const {ctx,document}=mmdMotionFixture(t);
     let finish;

@@ -13,12 +13,10 @@
         const t = deps.t || ((_key, fallback) => fallback);
         const focusController = deps.focusController;
         const getMmdModelSelect = deps.getMmdModelSelect || (() => null);
-        const getMmdAnimationSelect = deps.getMmdAnimationSelect || (() => null);
         const getPlayMmdAnimationBtn = deps.getPlayMmdAnimationBtn || (() => null);
         const getDeleteMmdAnimationBtn = deps.getDeleteMmdAnimationBtn || (() => null);
         const loadMMDModels = deps.loadMMDModels || (async () => {});
         const loadMMDAnimations = deps.loadMMDAnimations || (async () => {});
-        const updateMMDAnimationSelectButtonText = deps.updateMMDAnimationSelectButtonText || (() => {});
         const updateMMDAnimationPlayButtonIcon = deps.updateMMDAnimationPlayButtonIcon || (() => {});
         const resetMmdPlaybackState = deps.resetMmdPlaybackState || (() => {});
 
@@ -353,10 +351,6 @@
                 setLocalizedText(confirmDeleteMMDAnimationBtn, 'live2d.mmdAnimation.deleting', '删除中...');
             }
 
-            // 保存当前选择的动画URL，用于删除后恢复或重置
-            const mmdAnimationSelect = getMmdAnimationSelect();
-            const playMmdAnimationBtn = getPlayMmdAnimationBtn();
-            const previousAnimUrl = mmdAnimationSelect ? mmdAnimationSelect.value : '';
             let wasCurrentAnimDeleted = false;
 
             let successCount = 0;
@@ -395,25 +389,17 @@
             selectedDeleteMMDAnimations.clear();
             updateConfirmDeleteMMDAnimationButton();
             await loadMMDUserAnimations();
-            const refreshed = await loadMMDAnimations();
-
-            // Only a successful, current catalog can establish that a motion is missing.
-            if (refreshed === 'ready' && mmdAnimationSelect && previousAnimUrl) {
-                const optionExists = Array.from(mmdAnimationSelect.options).some(opt => opt.value === previousAnimUrl);
-                if (optionExists) {
-                    // 动画仍然存在，恢复选择
-                    mmdAnimationSelect.value = previousAnimUrl;
-                    updateMMDAnimationSelectButtonText();
-                } else {
-                    // 动画已被删除，确保播放状态完全重置
+            await loadMMDAnimations({
+                onSelectionRemoved() {
                     if (!wasCurrentAnimDeleted && win.mmdManager) {
                         win.mmdManager.stopAnimation();
                     }
                     resetMmdPlaybackState();
                     updateMMDAnimationPlayButtonIcon();
-                    if (playMmdAnimationBtn) playMmdAnimationBtn.disabled = true;
+                    const playButton = getPlayMmdAnimationBtn();
+                    if (playButton) playButton.disabled = true;
                 }
-            }
+            });
 
             let msg = '';
             if (successCount > 0) {

@@ -186,9 +186,10 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         manualMmdOwner: {name:'B', uid:'original', revision:1},
         getSelectedIdleAnimations: () => [],
         loadMmdIdleAnimationOptions: async ({catalog}) => {
-            assert.equal(catalog, listAfter);
+            assert.equal(catalog, await listAfter);
             return true;
         },
+        mmdMotionSelection: null,
         isMmdAnimationUploading: false,
         isMmdAnimationPlaying: false,
         mmdAnimationFileUpload: {
@@ -214,11 +215,60 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         buttonTextUpdates,
         notices,
         playButton: sandbox.playMmdAnimationBtn,
+        get playing() { return sandbox.isMmdAnimationPlaying; },
+        set playing(value) { sandbox.isMmdAnimationPlaying = value; },
+        choose(value) {
+            select.value = value;
+            sandbox.mmdMotionSelection = {value};
+        },
         get uploadOwner() { return sandbox.mmdMotionSelection?.owner; },
         loadInitialList: () => sandbox.helpers.loadMMDAnimations(),
         upload: filename => changeHandler({ target: { files: [{ name: filename }] } }),
     };
 }
+
+for (const playing of [true, false]) {
+    test('VMD upload preserves a playback '+(playing ? 'start' : 'stop')+' during refresh', async () => {
+        const previous = listEntry('/user_mmd/animation', 'previous.vmd');
+        const uploaded = listEntry('/user_mmd/animation', 'new.vmd');
+        let finish;
+        const page = loadVmdUploadHandler({
+            listBefore: { success: true, animations: [previous] },
+            listAfter: new Promise(resolve => { finish = resolve; }),
+            uploadResponse: uploadResult('new.vmd'),
+        });
+        await page.loadInitialList();
+        page.select.value = previous.url;
+        page.playing = !playing;
+        const upload = page.upload('new.vmd');
+        await new Promise(resolve => setImmediate(resolve));
+        page.playing = playing;
+        finish({ success: true, animations: [previous, uploaded] });
+        await upload;
+        assert.equal(page.playing, playing);
+        assert.match(page.notices.at(-1), /上传成功/);
+    });
+}
+
+test('VMD upload does not replace a newer manual selection', async () => {
+    const manual = listEntry('/user_mmd/animation', 'manual.vmd');
+    const uploaded = listEntry('/user_mmd/animation', 'new.vmd');
+    let finish;
+    const page = loadVmdUploadHandler({
+        listBefore: { success: true, animations: [manual] },
+        listAfter: new Promise(resolve => { finish = resolve; }),
+        uploadResponse: uploadResult('new.vmd'),
+    });
+    await page.loadInitialList();
+    const upload = page.upload('new.vmd');
+    await new Promise(resolve => setImmediate(resolve));
+    page.choose(manual.url);
+    finish({ success: true, animations: [manual, uploaded] });
+    await upload;
+    assert.equal(page.select.value, manual.url);
+    assert.equal(page.buttonTextUpdates.at(-1), manual.url);
+    assert.equal(page.uploadOwner, undefined);
+});
 
 test('superseded VMD upload refresh still reports success without changing selection', async () => {
     let finish;

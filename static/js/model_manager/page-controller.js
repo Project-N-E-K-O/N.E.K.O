@@ -510,12 +510,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         t: (...args) => t(...args),
         focusController: deleteModalFocus,
         getMmdModelSelect: () => mmdModelSelect,
-        getMmdAnimationSelect: () => mmdAnimationSelect,
         getPlayMmdAnimationBtn: () => playMmdAnimationBtn,
         getDeleteMmdAnimationBtn: () => deleteMmdAnimationBtn,
         loadMMDModels: () => loadMMDModels(),
-        loadMMDAnimations: () => loadMMDAnimations({refreshIdle:true}),
-        updateMMDAnimationSelectButtonText: () => updateMMDAnimationSelectButtonText(),
+        loadMMDAnimations: ({onSelectionRemoved}) => loadMMDAnimations({refreshIdle:true, onSelectionRemoved}),
         updateMMDAnimationPlayButtonIcon: () => updateMMDAnimationPlayButtonIcon(),
         resetMmdPlaybackState: () => {
             isMmdAnimationPlaying = false;
@@ -5136,7 +5134,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return manualMmdOwner;
     }
 
-    async function loadMMDAnimations({refreshIdle = false, isSuperseded} = {}) {
+    async function loadMMDAnimations({refreshIdle = false, isSuperseded, onSelectionRemoved} = {}) {
         // Upload, delete and mode initialization can finish out of order.
         const request = {};
         loadMMDAnimations.latest = request;
@@ -5158,6 +5156,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             if (!mmdAnimationSelect) return 'failed';
 
+            // Read after the last await. Closing the delete dialog allows a new
+            // choice while either the write or the catalog request is pending.
+            const selected = refreshIdle ? mmdAnimationSelect.value : '';
             mmdAnimationSelect.innerHTML = `<option value="">${t('live2d.mmdAnimation.selectAnimation', '选择VMD动画')}</option>`;
             const noMotionOption = document.createElement('option');
             noMotionOption.value = '_no_motion_';
@@ -5176,10 +5177,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                     mmdAnimationSelect.appendChild(option);
                 });
             }
+            if (selected && Array.from(mmdAnimationSelect.options).some(option => option.value === selected)) {
+                mmdAnimationSelect.value = selected;
+            }
             mmdAnimationSelect.disabled = false;
             if (mmdAnimationSelectBtn) mmdAnimationSelectBtn.disabled = false;
             updateMMDAnimationDropdown();
             updateMMDAnimationSelectButtonText();
+            if (selected && !mmdAnimationSelect.value) onSelectionRemoved?.(selected);
             return 'ready';
         } catch (error) {
             if (stale()) return 'stale';
@@ -8188,6 +8193,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             const uploadOwner = captureMmdEditOwner();
+            const selectionAtUpload = mmdMotionSelection;
             isMmdAnimationUploading = true;
             if (uploadMmdAnimationBtn) uploadMmdAnimationBtn.disabled = true;
             showStatus(t('live2d.mmdAnimation.uploading', '正在上传VMD动画...'), 0);
@@ -8201,15 +8207,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 });
                 const result = await response.json();
                 if (result.success) {
-                    // 保存当前选择状态
-                    const savedAnimUrl = mmdAnimationSelect ? mmdAnimationSelect.value : '';
-                    const savedIsPlaying = isMmdAnimationPlaying;
-                    
                     const refreshed = await loadMMDAnimations({refreshIdle:true});
 
-                    // A superseded refresh must still report the completed upload.
-                    if (refreshed === 'ready' && mmdAnimationSelect) {
-                        // 优先选择新上传的动画，否则恢复之前的选择
+                    // A later manual choice wins. Playback stays owned by the play/stop handlers.
+                    if (refreshed === 'ready' && mmdAnimationSelect && mmdMotionSelection === selectionAtUpload) {
                         const newOption = findUploadedMMDAnimationOption(mmdAnimationSelect.options, result);
                         
                         if (newOption) {
@@ -8222,18 +8223,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                             if (playMmdAnimationBtn && window.mmdManager && window.mmdManager.currentModel) {
                                 playMmdAnimationBtn.disabled = false;
                             }
-                        } else if (savedAnimUrl) {
-                            const optionExists = Array.from(mmdAnimationSelect.options).some(opt => opt.value === savedAnimUrl);
-                            if (optionExists) {
-                                mmdAnimationSelect.value = savedAnimUrl;
-                            }
+                            updateMMDAnimationSelectButtonText();
                         }
-                        updateMMDAnimationSelectButtonText();
                     }
-                    
-                    // 恢复播放状态
-                    if (refreshed === 'ready') isMmdAnimationPlaying = savedIsPlaying;
-                    
+
                     showStatus(t('live2d.mmdAnimation.uploadSuccess', 'VMD动画 {{name}} 上传成功', { name: result.filename || file.name }), 2000);
                 } else {
                     const uploadError = legacyModelUploadError(result);

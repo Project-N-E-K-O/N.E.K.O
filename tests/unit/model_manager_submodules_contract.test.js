@@ -472,17 +472,19 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
         t: (_k, fallback, params = {}) => fallback.replace(/\{\{(\w+)\}\}/g, (_, k) => String(params[k] ?? '')),
         focusController: focusCtrl,
         getMmdModelSelect: () => mmdModelSelect,
-        getMmdAnimationSelect: () => mmdAnimationSelect,
         getPlayMmdAnimationBtn: () => playMmdAnimationBtn,
         getDeleteMmdAnimationBtn: () => deleteMmdAnimationBtn,
         loadMMDModels: async () => { modelListReloaded += 1; },
-        loadMMDAnimations: async () => {
+        loadMMDAnimations: async ({ onSelectionRemoved }) => {
             animListReloaded += 1;
             if (refreshStatus === 'stale') {
                 mmdAnimationSelect.value = '/user_vmd/new.vmd';
                 mmdAnimationSelect.options = [{value:'/user_vmd/dance.vmd'}, {value:mmdAnimationSelect.value}];
-            } else {
+            } else if (refreshStatus === 'ready' && mmdAnimationSelect.value === '/user_vmd/dance.vmd') {
+                const removed = mmdAnimationSelect.value;
+                mmdAnimationSelect.value = '';
                 mmdAnimationSelect.options = [];
+                onSelectionRemoved(removed);
             }
             return refreshStatus;
         },
@@ -539,7 +541,27 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     assert.equal(playMmdAnimationBtn.disabled, false);
     assert.equal(statusCalls.at(-1).tone, 'ok');
 
+    // The user closes the dialog and chooses a different motion during DELETE.
     const fetchJson = requestHelper.fetchJson;
+    refreshStatus = 'ready';
+    let finishDelete;
+    requestHelper.fetchJson = (url, opts) => opts?.method === 'DELETE'
+        ? new Promise(resolve => { finishDelete = resolve; }) : fetchJson(url, opts);
+    const delayedCheckbox = mmdUserAnimList.children[0].children[0];
+    delayedCheckbox.checked = true;
+    delayedCheckbox.dispatchEvent({ type: 'change' });
+    const deleting = modals.deleteSelectedMMDAnimations();
+    await new Promise(resolve => setImmediate(resolve));
+    modals.hideDeleteMMDAnimationModal();
+    mmdAnimationSelect.value = '/user_vmd/new.vmd';
+    win.mmdManager.currentAnimationUrl = mmdAnimationSelect.value;
+    finishDelete({success:true});
+    await deleting;
+    assert.equal(mmdAnimationSelect.value, '/user_vmd/new.vmd');
+    assert.equal(stoppedCount, 1);
+    assert.equal(resetPlaybackCount, resetsBeforeFailure);
+    assert.equal(playMmdAnimationBtn.disabled, false);
+
     requestHelper.fetchJson = async (url, opts) => {
         if (opts?.method === 'DELETE') throw Object.assign(new Error('lost reply'), { writeUnconfirmed: true });
         return fetchJson(url, opts);
@@ -562,7 +584,7 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     assert.equal(resetPlaybackCount, resets);
     assert.equal(focusCleanup, deleteMmdAnimModal);
     assert.equal(modelListReloaded, 2);
-    assert.equal(animListReloaded, 3);
+    assert.equal(animListReloaded, 4);
     for (const status of statusCalls.slice(-2)) {
         assert.equal(status.tone, 'warning');
         assert.match(status.msg, /1.*未确认/);
