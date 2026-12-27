@@ -402,10 +402,11 @@
     for (const [i, v0, v1] of F.items) try { core.setParameterValueByIndex(i, last ? v1 : v0 + (v1 - v0) * (k * k * (3 - 2 * k))); } catch (_) {}
     if (last) { B.fade = null; if (B.face) B.face._log('motionReset', { n: F.items.length }); }
   }
-  // 表情层每帧整值覆盖的（眉、眼、嘴、符号……）不用管；头身角度、耳朵、尾巴是在原值上叠加的，原值停在动作最后一帧就会偏，照样要放回
+  // 表情层每帧整值覆盖的（眉、眼、嘴角）不用管。头身角度、耳朵、尾巴是在原值上叠加的，符号和腮红只往「开」的方向推：
+  //  原值停在动作最后一帧就会偏着 / 一直亮着，照样要放回
   function faceOwned() {
     const own = new Set();
-    if (B.face && B.face.P) for (const k in B.face.P) { const p = B.face.P[k]; if (p && p.i != null && !/^(angle|body|ear:|tail:)/.test(k)) own.add(p.i); }
+    if (B.face && B.face.P) for (const k in B.face.P) { const p = B.face.P[k]; if (p && p.i != null && !/^(angle|body|ear:|tail:|s_|cheek$)/.test(k)) own.add(p.i); }
     return own;
   }
   function startFade(m, core, written, model, before) {

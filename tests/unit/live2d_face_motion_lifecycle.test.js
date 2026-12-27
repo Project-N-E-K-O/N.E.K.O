@@ -107,6 +107,14 @@ test('the face says when it holds the avatar (the music sway goes by it)', () =>
     f.bridge._yieldToUser(); assert.equal(f.ctx.NekoFaceBridge.holding, false);
 }));
 
+test('a blush the motion switched on goes off again when it ends', () => withFace(async f => {
+    assert.ok(f.B.face.P.cheek, 'the face drives this one too, but only ever upwards');
+    assert.equal(await f.m.playMotion('surprised'), true); await f.seconds(.5);
+    assert.ok(f.offset('ParamCheek') > .9);
+    await f.seconds(2.5);
+    assert.ok(f.offset('ParamCheek') < .05, `left at ${f.offset('ParamCheek')}`);
+}));
+
 test('a file that takes 3 s to load still plays; one that takes 16 s is dropped', () => withFace(async f => {
     for (const [secs, plays] of [[3, true], [16, false]]) {
         const gate = deferred(); f.load = async g => { await gate.promise; return f.runtime.sdk.Motion.create(MOTIONS[g]); };

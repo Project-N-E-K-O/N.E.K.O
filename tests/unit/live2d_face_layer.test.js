@@ -927,6 +927,12 @@ test('English names count as whole words: a sweater is not sweat, crystal is not
     for (const [name, role] of Object.entries(want)) assert.deepEqual(Object.keys(adapter.analyzeStatic({ params: [{ id: 'X', name }], physics: [], expressions: [] }).sym), [role], name);
 });
 
+test('swapping one motion file for another in the same group rebuilds the profile', () => {
+    const model = File => ({ internalModel: { settings: { json: { FileReferences: { Motions: { happy: [{ File }] } } } } } });
+    assert.notEqual(adapter.fingerprint(model('a.motion3.json')), adapter.fingerprint(model('b.motion3.json')));
+    assert.equal(adapter.fingerprint(model('a.motion3.json')), adapter.fingerprint(model('a.motion3.json')));
+});
+
 test('a hostile parameter name does not stall the page', () => {
     const t = process.hrtime.bigint();
     adapter.analyzeStatic({ params: [{ id: 'X', name: 'Flower' + '1'.repeat(5000) + 'X' }, { id: 'Y', name: 'Star' + '_'.repeat(5000) }, { id: 'Z', name: 'Flower' + '_'.repeat(5000) + 'X' }], physics: [], expressions: [] });

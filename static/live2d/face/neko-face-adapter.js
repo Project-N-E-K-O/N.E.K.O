@@ -565,7 +565,7 @@
   // 缓存键：模型地址 + 表情 / 动作列表的指纹（换了表情文件或情绪映射就重建）
   function fingerprint(model) {
     const S = model.internalModel.settings, fr = (S && S.json && S.json.FileReferences) || {};
-    const parts = [JSON.stringify((fr.Expressions || []).map(e => [e.Name, e.File])), JSON.stringify(Object.keys(fr.Motions || {}).map(g => [g, (fr.Motions[g] || []).length])), fr.Physics || '', fr.DisplayInfo || ''];
+    const parts = [JSON.stringify((fr.Expressions || []).map(e => [e.Name, e.File])), JSON.stringify(Object.keys(fr.Motions || {}).map(g => [g, (fr.Motions[g] || []).map(m => (m && m.File) || '')])), fr.Physics || '', fr.DisplayInfo || ''];
     let h = 2166136261; const str = parts.join('|');
     for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
     return h.toString(36);

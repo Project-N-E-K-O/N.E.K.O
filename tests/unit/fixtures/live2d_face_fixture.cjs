@@ -16,6 +16,7 @@ const motionData = (duration, curves, loop = false) => ({
 const MOTIONS = {
     happy: motionData(2, { ParamArmLA01: 12, ParamAngleX: 9 }),
     sad: motionData(2, { ParamArmRA01: 8 }),
+    surprised: motionData(1, { ParamCheek: 1 }),
     angry: motionData(1, { ParamArmLA01: -9 }, true),
     Tap: motionData(1, { ParamArmLA01: 5, ParamArmRA01: -6 }),
     Preview: motionData(1, { ParamArmRA01: 7 }),
