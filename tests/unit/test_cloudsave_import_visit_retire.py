@@ -1021,6 +1021,7 @@ async def test_only_its_own_visits_follow_from_a_name_still_being_retired(tmp_pa
     legacy = tmp_path / "visit_spool" / f"{vid(2)}.jsonl"
     legacy.parent.mkdir(exist_ok=True)
     legacy.write_text(json.dumps({"v": 1, "visit_id": vid(2), "own_char": "B"}) + "\n", encoding="utf-8")
+    await make_visit(tmp_path, vid(3), [ln(1)], own_char="B", own_char_uid=machine.uid(9))
     await machine.delete(9)
     if half_retired:
         async def failing(cls, *_args, **_kw):
@@ -1040,8 +1041,9 @@ async def test_only_its_own_visits_follow_from_a_name_still_being_retired(tmp_pa
     assert (await VisitSpool(tmp_path, vid(1)).read_state())["own_char"] == onward
     # Mutation: renaming every file under B takes 9's along, where its retirement no longer finds it
     assert json.loads(legacy.read_text(encoding="utf-8").splitlines()[0])["own_char"] == "B"
+    assert (await VisitSpool(tmp_path, vid(3)).read_state())["own_char"] == "B"
     assert await machine.retire()
-    assert not legacy.exists()
+    assert not legacy.exists() and await VisitSpool(tmp_path, vid(3)).read_state() is None
     assert (await VisitSpool(tmp_path, vid(1)).read_state())["own_char"] == onward
 
 
