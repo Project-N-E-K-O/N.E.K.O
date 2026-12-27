@@ -2501,11 +2501,17 @@
     let hoverScrollStops = [];
     let hoverScrollNamed = 0;
 
+    // Tab 现在走不走得到这个东西。藏着的按钮（visibility: hidden）、inert 里的、整组禁用的，都还在版面上，却走不到；只是透明的走得到
+    function hoverScrollReachable(stop) {
+        if (stop.tabIndex < 0 || stop.matches(':disabled') || stop.closest('[inert]') || !stop.getClientRects().length) return false;
+        return getComputedStyle(stop).visibility === 'visible';
+    }
+
     // 聚焦到它那一行里别的东西（同一行的按钮）时，它是不是跟着滚
     function hoverScrollCarried(el) {
         const host = hoverScrollHost(el) || el;
         return [host].concat(Array.from(host.querySelectorAll(HOVER_SCROLL_STOP))).some((stop) => {
-            if (stop.tabIndex < 0 || stop.disabled || !stop.getClientRects().length) return false;
+            if (!hoverScrollReachable(stop)) return false;
             const own = hoverScrollHost(stop);
             return !!own && hoverScrollFind(own).includes(el);
         });

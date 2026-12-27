@@ -1360,6 +1360,12 @@ def test_text_cut_off_in_a_marked_block_is_reached_with_the_tab_key_only_while_i
                     <button id="pressed" style="width:120px;height:140px"><span id="inside" style="${cut}display:block">${long}</span></button>
                     <ul style="margin:0;padding:0;list-style:none"><li style="display:flex"><span id="beside" style="${cut}min-width:0">${long}</span><button id="act">Do</button></li></ul>
                     <p id="hidden" style="${cut}opacity:0">${long}</p>
+                    <ul id="alone" hidden style="margin:0;padding:0;list-style:none">
+                        <li style="display:flex"><span id="by-hidden" style="${cut}min-width:0">${long}</span><button style="visibility:hidden">Do</button></li>
+                        <li style="display:flex"><span id="by-inert" style="${cut}min-width:0">${long}</span><span inert><button>Do</button></span></li>
+                        <li style="display:flex"><span id="by-disabled" style="${cut}min-width:0">${long}</span><fieldset disabled><button>Do</button></fieldset></li>
+                        <li style="display:flex"><span id="by-faint" style="${cut}min-width:0">${long}</span><button id="faint" style="opacity:0">Do</button></li>
+                    </ul>
                     <p aria-hidden="true" id="unsaid" style="${cut}">${long}</p>
                 </div>
                 <p id="unmarked" style="${cut}width:160px">${long}</p>
@@ -1405,6 +1411,10 @@ def test_text_cut_off_in_a_marked_block_is_reached_with_the_tab_key_only_while_i
     page.focus("#first")
     page.evaluate("() => { document.getElementById('block').style.width = '160px'; }")
     assert walk() == ["said", "pressed", "act", "last"]
+    # A button beside it that cannot be gone to just now does not scroll it either. One that is only not to be seen can.
+    page.focus("#first")
+    page.evaluate("() => { document.getElementById('alone').hidden = false; }")
+    assert walk() == ["said", "pressed", "act", "by-hidden", "by-inert", "by-disabled", "faint", "last"]
 
 
 @pytest.mark.frontend
