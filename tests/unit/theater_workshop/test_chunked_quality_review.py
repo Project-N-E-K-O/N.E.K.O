@@ -164,7 +164,7 @@ def test_declared_dependency_cannot_be_guessed_or_silently_omitted(source_id, co
 
 @pytest.mark.parametrize("case", ["old", "missing_task", "duplicate_task", "missing_edge", "duplicate_edge", "missing_literary", "missing_block", "wrong_block_edge"])
 def test_incomplete_chunk_coverage_never_authorizes_cached_repair(case):
-    from .test_contract_report_freshness import _fixture
+    from .test_quality_fact_contract import _fixture
     story, authoring, assessor, report = _fixture()
     if case == "old":
         report.pop("fact_check", None)

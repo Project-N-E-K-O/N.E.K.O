@@ -1,8 +1,9 @@
 <template>
   <!-- One object of a batch shown side by side (an installed plugin, a plugin of the market).
        The whole card opens it: its name is the link, stretched over the card, so the controls
-       in its foot stay real buttons of their own. -->
-  <article class="nk-card console-card" :class="{ 'console-card--busy': busy }" @contextmenu="emit('contextmenu', $event)">
+       in its foot stay real buttons of their own. Pointing anywhere on it scrolls what is cut off
+       by an ellipsis in it (data-nk-hover-row, neko-ui.js). -->
+  <article class="nk-card console-card" :class="{ 'console-card--busy': busy }" data-nk-hover-row @contextmenu="emit('contextmenu', $event)">
     <div v-if="$slots.corner" class="console-card__corner" aria-hidden="true"><slot name="corner" /></div>
     <h3 class="console-card__name" :class="{ 'console-card__name--latin': LATIN.test(title) }" :title="title">
       <router-link v-if="to" :to="to" class="console-card__open" :aria-label="openLabel" data-card-open>{{ title }}</router-link>

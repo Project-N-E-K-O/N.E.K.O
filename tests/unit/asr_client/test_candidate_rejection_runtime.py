@@ -22,6 +22,7 @@ from main_logic.asr_client.speaker_shadow.contracts import (
 )
 from main_logic.voice_turn.contracts import VoiceTurnToken
 from tests.fake_clock import patch_module_asyncio
+from tests.support.loop_waits import wait_until
 
 
 class _RejectionLease:
@@ -301,11 +302,7 @@ async def test_cleanup_failure_keeps_drop_and_watchdog_releases_suppression(
         activation_generation="profile-generation",
     )
 
-    async def wait_until_released() -> None:
-        while runtime._asr_candidate_rejection is not None:
-            await asyncio.sleep(0)
-
-    await asyncio.wait_for(wait_until_released(), 1.0)
+    await wait_until(lambda: runtime._asr_candidate_rejection is None, 1.0, poll=0)
 
     assert outcome is CandidateRejectionOutcome.APPLIED_CLEANUP_DEGRADED
     assert detector.lease is not None and detector.lease.commit_calls == 1
@@ -346,11 +343,7 @@ async def test_rejection_watchdog_retries_verifier_reinstall(monkeypatch) -> Non
         activation_generation="profile-generation",
     )
 
-    async def wait_until_released() -> None:
-        while runtime._asr_candidate_rejection is not None:
-            await asyncio.sleep(0)
-
-    await asyncio.wait_for(wait_until_released(), 1.0)
+    await wait_until(lambda: runtime._asr_candidate_rejection is None, 1.0, poll=0)
     assert outcome is CandidateRejectionOutcome.APPLIED_CLEANUP_DEGRADED
     assert detector.replace_speaker_verifier.await_args_list == [
         call(None),
@@ -407,16 +400,12 @@ async def test_rejection_watchdog_bounds_stuck_recovery_and_resumes_asr(
         activation_generation="profile-generation",
     )
 
-    async def wait_until_released() -> None:
-        while runtime._asr_candidate_rejection is not None:
-            await asyncio.sleep(0)
-
     # Every verifier swap below never returns, so the suppression is released
     # only if each watchdog step gives up at its own 20 ms limit: an unbounded
     # step hangs into this guard. The guard leaves a stalled runner seconds of
     # slack but stays under the 3 s that the three steps would take on the
     # shipped 1 s step limit, so a step that ignored the patched limit fails.
-    await asyncio.wait_for(wait_until_released(), 2.5)
+    await wait_until(lambda: runtime._asr_candidate_rejection is None, 2.5, poll=0)
     # The detach and every reinstall attempt were tried, and each timed out.
     assert detector.replace_speaker_verifier.await_count == (
         1 + runtime_module._CANDIDATE_REJECTION_REINSTALL_ATTEMPTS
@@ -460,11 +449,7 @@ async def test_late_rejection_cleanup_does_not_reset_recovered_detector(
     )
     await asyncio.wait_for(close_started.wait(), 1.0)
 
-    async def wait_until_recovered() -> None:
-        while runtime._asr_candidate_rejection is not None:
-            await asyncio.sleep(0)
-
-    await asyncio.wait_for(wait_until_recovered(), 1.0)
+    await wait_until(lambda: runtime._asr_candidate_rejection is None, 1.0, poll=0)
     close_release.set()
     outcome = await asyncio.wait_for(rejection_task, 1.0)
 

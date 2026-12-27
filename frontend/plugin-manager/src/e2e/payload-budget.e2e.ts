@@ -116,9 +116,15 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // rules and the entry icon's two layers, cut-paper and line, which the
   // sidebar's entry icons need on the first screen). The icon motion section
   // of neko-ui.css (~10.7 KB) waits for the first pointer move or key press
-  // (src/main.ts) and stays off the first screen.
+  // (src/main.ts) and stays off the first screen. The stylesheet budget is
+  // raised to 142_000 (+2.0 KB) after #5154 (140_079 CSS measured on main): the
+  // shared Element Plus skins, the sidebar and the home page's familiar cards
+  // gained rules that fit long translated labels. The script budget was passed
+  // by a little after #4882 and #5244 (1_006_846 measured on main) and stays as
+  // it is: the words of the storage card's lists and dialogs (~12 KB in the two
+  // packs) come with the settings' pages now, 997_146 measured in #5251.
   expect(scriptBytes).toBeLessThan(1_005_000)
-  expect(stylesheetBytes).toBeLessThan(140_000)
+  expect(stylesheetBytes).toBeLessThan(142_000)
 })
 
 test('leaves the icon motion styles out until the pointer really moves', async ({ page }) => {

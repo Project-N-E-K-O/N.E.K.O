@@ -171,6 +171,10 @@ class StreamingMixin:
         setup_depth = int(getattr(self, "_reply_setup_depth", 0) or 0)
         if setup_depth > (1 if in_own_setup else 0):
             return True
+        return self._is_tts_generating()
+
+    def _is_tts_generating(self) -> bool:
+        """True while TTS still owes audio for the current speech id."""
         tts_thread = getattr(self, "tts_thread", None)
         current_sid = getattr(self, "current_speech_id", None)
         pending_tts_chunks = getattr(self, "tts_pending_chunks", None) or ()
@@ -185,7 +189,7 @@ class StreamingMixin:
             getattr(self, "_tts_replay_speech_id", None) == current_sid
             or has_pending_tts_for_sid
         )
-        if (
+        return bool(
             bool(getattr(self, "use_tts", False))
             and bool(getattr(self, "_tts_completion_supported", True))
             and bool(getattr(self, "_tts_audio_output_supported", True))
@@ -194,9 +198,7 @@ class StreamingMixin:
             and current_sid
             and tts_active_for_sid
             and getattr(self, "_tts_audio_done_speech_id", None) != current_sid
-        ):
-            return True
-        return False
+        )
 
     def _clear_pending_stickers(self) -> None:
         """Drop any queued non-interrupting stickers on session end or reset."""

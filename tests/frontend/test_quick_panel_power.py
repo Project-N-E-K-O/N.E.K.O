@@ -205,6 +205,23 @@ def test_the_star_is_in_line_with_the_switches_under_it(page: Page, enabled: boo
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("theme, animation", [("light", "nk-twinkle"), ("dark", "nk-starburst")])
+def test_power_on_lights_only_the_star(page: Page, theme: str, animation: str) -> None:
+    _mount(page, Agent(enabled=False), theme=theme)
+    _open(page)
+    page.emulate_media(reduced_motion="no-preference")
+    # Read the first frame before the temporary flash class is removed.
+    effect = page.locator(".nk-starswitch").evaluate(
+        """button => {
+            button.click();
+            const style = getComputedStyle(button.querySelector('.nk-starswitch__star'));
+            return [style.animationName, style.backgroundImage, style.boxShadow];
+        }"""
+    )
+    assert effect == [animation, "none", "none"]
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("language", LANGUAGES)
 def test_every_word_fits_its_row(page: Page, language: str) -> None:
     agent = Agent()

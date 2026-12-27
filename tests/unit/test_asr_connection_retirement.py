@@ -11,6 +11,8 @@ from main_logic.asr_client._infra import AsrSessionConfig, _RealtimeAsrSessionIm
 from main_logic.asr_client.workers import qwen, step, openai
 from main_logic.asr_client.connection_cleanup import connection_registry
 
+from tests.support.loop_waits import wait_until
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -63,13 +65,9 @@ async def test_isolated_session_releases_socket(
         try:
             await session.connect()
             await session.stream_audio(b"\x01\x00" * 16000, sample_rate_hz=16000)
-            async with asyncio.timeout(2):
-                while session.transport_written_audio_bytes == 0:
-                    await asyncio.sleep(0.001)
+            await wait_until(lambda: session.transport_written_audio_bytes != 0, 2)
             trigger.set()
-            async with asyncio.timeout(2):
-                while not session._response_task.done():
-                    await asyncio.sleep(0.001)
+            await wait_until(session._response_task.done, 2)
             await session.close()
             try:
                 await asyncio.wait_for(peer_closed.wait(), 0.2)

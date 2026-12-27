@@ -25,6 +25,7 @@ from config.prompts.prompts_persona_v2 import (
     infer_synced_persona_prompt_version,
     normalize_prompt_version,
     preset_supports_v1_fallback,
+    previous_release_wording,
 )
 from utils.legacy_persona_presets import (
     get_persona_prompt_guidance as get_legacy_persona_prompt_guidance,
@@ -758,7 +759,10 @@ def persona_override_for_gender(override: dict, gender: str) -> dict:
         female, male = (
             get_persona_prompt_guidance(preset_id, lang, version, wording) for wording in ("female", "male")
         ) if lang else ("", "")
-        if guidance in (female, male):
+        shipped_texts = {female, male}
+        if version == PROMPT_VERSION_V2:
+            shipped_texts.add(previous_release_wording(female))
+        if guidance in shipped_texts:
             result["prompt_guidance"] = male if gender == "male" else female
     return result
 

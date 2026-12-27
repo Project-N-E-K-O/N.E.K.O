@@ -104,7 +104,7 @@ async def test_a_familiar_made_for_a_runtime_runs_there_and_the_others_do_not(ho
 @pytest.mark.parametrize(
     ("runtime", "installed", "fields", "code"),
     [
-        ("codex", True, (), "runtime_unknown"),
+        ("nowhere", True, (), "runtime_unknown"),
         (RUNTIME_DSH, False, (), "runtime_not_installed"),
         # dsh counts no requests, and starts its processes by one model for all.
         (RUNTIME_DSH, True, ("max_requests: 5",), "runtime_uncounted"),
@@ -149,12 +149,12 @@ async def test_a_commission_whose_runtime_does_not_come_up_is_stuck_and_the_user
     host = _host(hosts, tmp_path, llm, installation)
     made = await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
     if stage == "gone":
-        installation.is_installed, reason = False, "dsh is not installed"
+        installation.is_installed, reason, code = False, "dsh is not installed", "runtime_not_installed"
     elif stage == "not ready":
-        reason = "dsh did not load the permission guard"
+        reason, code = "dsh did not load the permission guard", "runtime_not_started"
         host.fake.behaviour["not_ready"] = DshUnavailable(reason)
     else:
-        reason = "dsh refused the session: no such directory"
+        reason, code = "dsh refused the session: no such directory", "runtime_not_started"
         host.fake.behaviour["refuses"] = reason
 
     commission_id = await _dispatch(host, "fix the header of the shop site")
@@ -164,8 +164,9 @@ async def test_a_commission_whose_runtime_does_not_come_up_is_stuck_and_the_user
     # Not a word went to a model, and nothing took its place.
     assert llm.requests == [] and await _fallbacks(host, commission_id) == []
     assert "dsh" in stuck.status_reason and reason in stuck.status_reason
-    assert await _events(host, commission_id, "runtime_unavailable") == [{"wanted": RUNTIME_DSH, "reason": reason}]
-    assert (await host.commission_detail(commission_id))["stuck_on_runtime"] == {"wanted": RUNTIME_DSH, "reason": reason}
+    # With why, by a code the page has words for (journal-contract 3.6).
+    assert await _events(host, commission_id, "runtime_unavailable") == [{"wanted": RUNTIME_DSH, "reason": reason, "code": code}]
+    assert (await host.commission_detail(commission_id))["stuck_on_runtime"] == {"wanted": RUNTIME_DSH, "reason": reason, "code": code}
     # She is told that it is stuck and on what.
     (told,) = await outbox(host, "task_result")
     assert told.payload["status"] == "blocked" and reason in told.payload["summary"]
@@ -442,7 +443,7 @@ async def test_a_preset_may_name_the_runtime_and_whoever_makes_the_familiar_has_
 
 @pytest.mark.parametrize(("runtime", "why"), [
     # Not there at all: that is what is wrong, and not what a runtime nobody knows might not do.
-    ("codex", "codex is not installed"),
+    ("nowhere", "nowhere is not installed"),
     (RUNTIME_DSH, "does not count model requests"),
 ])
 async def test_a_preset_that_names_a_runtime_which_cannot_hold_to_it_leaves_its_commission_stuck_with_the_reason(
@@ -525,6 +526,35 @@ async def test_a_task_agent_is_started_in_dsh_by_its_name_from_the_built_in_runt
     await wait_until(lambda: "they pass" in json.dumps(lead.requests), what="the result coming back")
 
 
+async def test_what_is_said_to_a_task_agent_that_did_not_start_in_the_runtime_named_takes_it_up(hosts, tmp_path, monkeypatch):
+    """That it failed could not be written then, and the user said more to it since."""
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_MAX_SECONDS", 0.02)
+    lead, release = _waiting_llm()
+    host = _host(hosts, tmp_path, lead, Installation())
+    commission_id = await _working(host)
+    agents, moves, full = host.task_agents, host.ledger.transition, [True]
+
+    async def moving(of: str, status: str, **values: Any) -> Any:
+        if status == "failed" and full:
+            raise OSError("the disk is full")
+        return await moves(of, status, **values)
+
+    monkeypatch.setattr(host.ledger, "transition", moving)
+    host.fake.behaviour["not_ready"] = DshUnavailable("dsh did not come up")
+    with pytest.raises(RuntimeError, match="dsh did not come up"):
+        await agents._cb_subagent_start(commission_id, {"description": "look", "prompt": "Look at them.", "runtime": RUNTIME_DSH})
+    host.fake.behaviour.clear()
+    (child,) = await host.ledger.select(parent_id=commission_id)
+    assert child.status == "queued" and agents._rows_owed
+    assert await host.tell(child.id, "try once more")
+    full.clear()
+    # On record as failed first, and taken up again with that: they are not made to say it once more.
+    await wait_until(lambda: child.id in agents._sessions and agents._sessions[child.id].sent, what="its being taken up again")
+    assert not agents._rows_owed and [event["to"] for event in await _events(host, child.id, "status")][:2] == ["failed", "working"]
+    release.set()
+
+
 async def test_a_task_agent_that_cannot_be_started_in_the_runtime_named_is_refused_by_the_tool(hosts, tmp_path):
     lead, release = _waiting_llm()
     installation = Installation()
@@ -539,7 +569,7 @@ async def test_a_task_agent_that_cannot_be_started_in_the_runtime_named_is_refus
         )
 
     for asked, why in (
-        ({"runtime": "codex"}, "no runtime of that name"),
+        ({"runtime": "nowhere"}, "no runtime of that name"),
         ({"runtime": RUNTIME_DSH, "fork": True}, "name no runtime with it"),
         ({"runtime": RUNTIME_DSH, "preset": "tester"}, "does not count model requests"),
     ):
@@ -594,7 +624,7 @@ async def test_the_console_makes_a_familiar_for_a_runtime_and_gives_a_stuck_comm
         transport=httpx.ASGITransport(app=app), base_url="http://agent.test", headers={TOKEN_HEADER: "token"},
     ) as client:
         form = {"lanlan_name": "Lan", "name": "Shop site"}
-        refused = await client.post("/console/familiars", json={**form, "runtime": "codex"})
+        refused = await client.post("/console/familiars", json={**form, "runtime": "nowhere"})
         assert refused.status_code == 400 and refused.json()["detail"]["code"] == "runtime_unknown"
         assert (await client.post("/console/familiars", json={**form, "runtime": 3})).status_code == 400
         assert (await client.post("/console/familiars", json={**form, "runtime": RUNTIME_DSH})).status_code == 200
@@ -603,7 +633,7 @@ async def test_the_console_makes_a_familiar_for_a_runtime_and_gives_a_stuck_comm
         await wait_status(host, commission_id, "blocked")
         await _at_rest(host)
         detail = (await client.get(f"/console/commissions/{commission_id}")).json()
-        assert detail["stuck_on_runtime"] == {"wanted": RUNTIME_DSH, "reason": "dsh is not installed"}
+        assert detail["stuck_on_runtime"] == {"wanted": RUNTIME_DSH, "reason": "dsh is not installed", "code": "runtime_not_installed"}
 
         assert (await client.post("/console/commissions/nobody/use-builtin")).status_code == 404
         assert (await client.post(f"/console/commissions/{commission_id}/use-builtin")).json() == {"success": True}

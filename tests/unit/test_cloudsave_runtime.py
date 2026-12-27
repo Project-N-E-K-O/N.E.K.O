@@ -6276,3 +6276,81 @@ def test_cloud_apply_fence_boot2_does_not_reimport_legacy_root_after_user_delete
     assert boot2["legacy_import"]["migrated"] is False
     chars_after = json.loads(cm.get_config_path("characters.json").read_text(encoding="utf-8"))
     assert chars_after["猫娘"] == {}
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_cloudsave_docs_contract.py
+# ---------------------------------------------------------------------------
+
+# Contract tests verifying Cloud Save docs match `MANAGED_MEMORY_FILENAMES` (`R-C14-003`, `R1111-P3-01`).
+
+
+import re
+
+
+from utils.cloudsave_runtime._shared import MANAGED_MEMORY_FILENAMES
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CLOUDSAVE_DOCS = (
+    REPO_ROOT / "docs/api/rest/cloudsave.md",
+    REPO_ROOT / "docs/zh-CN/api/rest/cloudsave.md",
+    REPO_ROOT / "docs/ja/api/rest/cloudsave.md",
+)
+_ALLOWLIST_BLOCK_RE = re.compile(r"```text\s*\n(.*?)\n```", re.DOTALL)
+
+
+def _extract_allowlisted_filenames(doc_path: Path) -> list[str]:
+    text = doc_path.read_text(encoding="utf-8")
+    match = _ALLOWLIST_BLOCK_RE.search(text)
+    assert match is not None, f"Missing ```text allowlist block in {doc_path}"
+    return [line.strip() for line in match.group(1).splitlines() if line.strip()]
+
+
+@pytest.mark.parametrize("doc_path", CLOUDSAVE_DOCS, ids=lambda p: str(p.relative_to(REPO_ROOT)))
+def test_cloudsave_docs_allowlist_matches_managed_memory_filenames(doc_path: Path):
+    """Assert every mirrored Cloud Save doc lists all allowlisted files in exact order."""
+    documented = _extract_allowlisted_filenames(doc_path)
+    expected = list(MANAGED_MEMORY_FILENAMES)
+    assert len(expected) >= 17
+    assert documented == expected
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_legacy_companion_preferences.py
+# ---------------------------------------------------------------------------
+
+# Conversation settings completeness predates optional companion preferences.
+
+
+from utils.cloudsave_runtime import bindings
+from utils.conversation_settings_constants import (
+    ALLOWED_CONVERSATION_SETTINGS,
+    CONVERSATION_SETTINGS_RESET_KEY,
+)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("extra", [
+    {},
+    {"companionHobbies": False},
+    {"companionFocus": True},
+    {"companionHobbies": False, "companionFocus": True},
+])
+def test_restore_distinguishes_missing_legacy_keys_from_optional_companion_keys(monkeypatch, partial, extra):
+    monkeypatch.setattr(bindings, "_load_user_preferences_entries", lambda manager, *, strict: [])
+    legacy = ALLOWED_CONVERSATION_SETTINGS - {"companionHobbies", "companionFocus"}
+    settings = {key: False for key in legacy}
+    if partial:
+        del settings["focusModeEnabled"]
+    settings.update(extra)
+
+    payload = bindings._build_runtime_preferences_payload(None, settings)
+    restored = next(entry for entry in payload if entry["model_path"] == bindings.GLOBAL_CONVERSATION_KEY)
+
+    if partial:
+        assert restored[CONVERSATION_SETTINGS_RESET_KEY] is True
+    else:
+        assert CONVERSATION_SETTINGS_RESET_KEY not in restored
+    assert {key: restored[key] for key in ALLOWED_CONVERSATION_SETTINGS if key in restored} == settings

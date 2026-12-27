@@ -21,6 +21,8 @@ from main_logic.voice_input.activation import (
     VoiceActivationController,
 )
 
+from tests.support.loop_waits import wait_until
+
 
 def _generation() -> ActivationGeneration:
     return ActivationGeneration("session", 1, 1, 1, 1, "core_chat")
@@ -167,9 +169,7 @@ async def test_not_sent_retries_once_without_waiting_for_new_input() -> None:
     await runtime.prepare()
     for sequence in range(15):
         await runtime.feed(_frame(sequence), voice_activity=True)
-    async with asyncio.timeout(1.0):
-        while runtime.state is not ActivationState.ACTIVE:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: runtime.state is ActivationState.ACTIVE, 1.0)
 
     assert runtime.state is ActivationState.ACTIVE
     assert delivered == list(range(15))
@@ -195,9 +195,7 @@ async def test_repeated_not_sent_fails_closed_after_one_automatic_retry() -> Non
     await runtime.prepare()
     for sequence in range(15):
         await runtime.feed(_frame(sequence), voice_activity=True)
-    async with asyncio.timeout(1.0):
-        while runtime.state is not ActivationState.UNAVAILABLE:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: runtime.state is ActivationState.UNAVAILABLE, 1.0)
 
     assert runtime.state is ActivationState.UNAVAILABLE
     assert runtime.pending_output_bytes == 0

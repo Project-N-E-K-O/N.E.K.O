@@ -52,7 +52,8 @@ function createFakeElement(tag = 'div', props = {}) {
         hidden: Boolean(props.hidden),
         isConnected: true,
         textContent: props.textContent || '',
-        innerHTML: '',
+        get innerHTML() { return this._innerHTML || ''; },
+        set innerHTML(value) { this._innerHTML = String(value); this.children.length = 0; },
         title: '',
         src: '',
         tabIndex: 0,
@@ -75,6 +76,10 @@ function createFakeElement(tag = 'div', props = {}) {
         },
         setAttribute(k, v) { attrs[k] = String(v); },
         getAttribute(k) { return Object.hasOwn(attrs, k) ? attrs[k] : null; },
+        removeAttribute(k) { delete attrs[k]; },
+        append(...nodes) {
+            nodes.forEach((n) => { if (typeof n === 'string') this.textContent += n; else this.appendChild(n); });
+        },
         getClientRects() { return this.hidden ? [] : [{ width: 10, height: 10 }]; },
         appendChild(child) {
             child.parentElement = this;
@@ -190,11 +195,15 @@ function loadSubmodulesInVm() {
             }
         },
     });
+    const loadListeners = {};
+    win.addEventListener = (type, handler) => { loadListeners[type] = handler; };
     for (const mod of SUBMODULES) {
         const filePath = path.join(MODEL_MANAGER_DIR, mod.file);
         const code = fs.readFileSync(filePath, 'utf8');
         vm.runInContext(code, context, { filename: mod.file });
     }
+    delete win.addEventListener;
+    win.loadListeners = loadListeners;
     return win;
 }
 
@@ -312,6 +321,70 @@ test('delete-modal-focus restores trigger focus, yields to .modal-overlay, and t
     focusCtrl.closeDeleteModalFocus(modal, triggerBtn, true);
     assert.equal(doc.activeElement, triggerBtn);
     unbind();
+});
+
+function loadRequestHelper(fetch) {
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'path-request-fullscreen.js'), 'utf8');
+    return vm.runInNewContext(source + '\nRequestHelper', {
+        AbortController, setTimeout, clearTimeout, fetch, console: { warn() {}, error() {} },
+        modelManagerText: (_key, fallback) => fallback,
+    });
+}
+
+for (const method of ['GET', 'PUT', 'DELETE']) {
+    test(`model manager ${method} distinguishes a lost reply from an explicit rejection`, async () => {
+        const helper = loadRequestHelper(async path => {
+            if (path === 'offline') throw Object.freeze(new TypeError('connection lost'));
+            if (path === 'incomplete') return Response.json({});
+            return new Response(path === 'invalid' ? '{' : '{"success":false,"error":"denied"}', {
+                status: path === 'rejected' ? 409 : 200,
+                headers: { 'Content-Type': path === 'html' ? 'text/html' : 'application/json' },
+            });
+        });
+        for (const path of ['offline', 'invalid', 'html', 'rejected']) {
+            await assert.rejects(helper.fetchJson(path, { method }), error => {
+                assert.equal(Boolean(error.writeUnconfirmed), method !== 'GET' && path !== 'rejected', path);
+                if (path === 'rejected') assert.equal(error.message, 'denied');
+                return true;
+            });
+        }
+        assert.equal((await helper.fetchJson('declined', { method })).success, false);
+        if (method !== 'GET') await assert.rejects(helper.fetchJson('incomplete', { method }), { writeUnconfirmed: true });
+    });
+}
+
+test('lost delete replies refresh the affected selectors without retrying or reporting failure', async () => {
+    const source = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
+    const deleted = [], refreshed = [], alerts = [];
+    const selected = new Set(['live2d:old', 'vrm:old.vrm', 'mmd:old.pmx', 'pngtuber:old']);
+    const context = {
+        selectedDeleteModels: selected, deleteModelModalGeneration: 1, currentModelInfo: null,
+        currentModelType: 'live2d', modelSelect: {}, vrmModelSelect: null, mmdModelSelect: null,
+        getBoundPNGTuberDeleteKeys: () => ({}), isBoundPNGTuberDeleteKey: () => false,
+        t: (key, _, params) => key + (params?.count ?? ''), showConfirm: async () => true,
+        confirmDeleteBtn: {}, updateConfirmDeleteButton() {}, setModelManagerLocalizedText() {},
+        console: { error() {} }, showAlert: async message => alerts.push(message),
+        RequestHelper: loadRequestHelper(async (url, { method }) => {
+            if (method === 'DELETE') {
+                deleted.push(url);
+                return new Response('{', { headers: { 'Content-Type': 'application/json' } });
+            }
+            refreshed.push(url);
+            return Response.json([]);
+        }),
+        loadUserModels: async () => refreshed.push('modal'),
+        loadLive3DModels: async () => refreshed.push('vrm'),
+        loadMMDModels: async () => refreshed.push('mmd'),
+        window: { dispatchEvent: event => refreshed.push(event.type) },
+        CustomEvent: class { constructor(type) { this.type = type; } },
+    };
+    vm.runInNewContext(source.slice(source.indexOf('    async function deleteSelectedModels()'),
+        source.indexOf('    if (deleteModelBtn)')), context);
+    await context.deleteSelectedModels();
+    assert.equal(deleted.length, 4);
+    assert.equal(new Set(deleted).size, 4);
+    assert.deepEqual(refreshed, ['modal', '/api/live2d/models', 'vrm', 'mmd', 'pngtuber-optional-refresh']);
+    assert.deepEqual(alerts, ['live2d.deleteUnconfirmed4']);
 });
 
 test('mmd-delete-modals protects bound MMD model, deletes selected user models, and stops deleted VMD animation', async () => {
@@ -443,6 +516,292 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     assert.equal(playMmdAnimationBtn.disabled, true);
     assert.equal(animListReloaded, 1);
     assert.ok(statusCalls.length >= 2);
+
+    const fetchJson = requestHelper.fetchJson;
+    requestHelper.fetchJson = async (url, opts) => {
+        if (opts?.method === 'DELETE') throw Object.assign(new Error('lost reply'), { writeUnconfirmed: true });
+        return fetchJson(url, opts);
+    };
+    for (const checkbox of [mmdUserModelList.children[1].children[0], mmdUserAnimList.children[0].children[0]]) {
+        checkbox.checked = true;
+        checkbox.dispatchEvent({ type: 'change' });
+    }
+    await modals.deleteSelectedMMDModels();
+    await modals.deleteSelectedMMDAnimations();
+    assert.equal(modelListReloaded, 2);
+    assert.equal(animListReloaded, 2);
+    for (const status of statusCalls.slice(-2)) {
+        assert.equal(status.tone, 'warning');
+        assert.match(status.msg, /1.*未确认/);
+    }
+});
+
+test('mmd delete modal takes every visible string from the locale pack and leaves keys for later language changes', async () => {
+    const win = loadSubmodulesInVm();
+    const locale = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'static/locales/ru.json'), 'utf8'));
+    const translate = (key, params = {}) => String(key.split('.').reduce((node, part) => node?.[part], locale) ?? key)
+        .replace(/\{\{(\w+)\}\}/g, (_, name) => String(params[name] ?? ''));
+    const han = /[\u4e00-\u9fff]/;
+    const list = createFakeElement('div', { id: 'mmd-user-model-list' });
+    const confirmBtn = createFakeElement('button', { id: 'confirm-delete-mmd-btn' });
+    const doc = createFakeDocument({ 'mmd-user-model-list': list, 'confirm-delete-mmd-btn': confirmBtn });
+    const user = (name) => ({ name, filename: `${name}.pmx`, url: `/user_mmd/${name}.pmx`, location: 'user', size: 2048 });
+    let models = [user('active'), user('first'), user('second')];
+    const confirms = [];
+    const statuses = [];
+    const modals = win.createModelManagerMmdDeleteModals({
+        document: doc,
+        window: win,
+        requestHelper: {
+            async fetchJson(url, opts = {}) {
+                if (url === '/api/model/mmd/models') {
+                    if (!models) throw new Error('offline');
+                    return { success: true, models };
+                }
+                return { success: JSON.parse(opts.body).url !== '/user_mmd/second.pmx' };
+            },
+        },
+        showConfirm: async (message, title) => {
+            confirms.push(message, title);
+            return true;
+        },
+        showStatus: (message) => statuses.push(message),
+        t: (key, fallback, params) => translate(key, params),
+        getMmdModelSelect: () => createFakeElement('select', { value: '/user_mmd/active.pmx' }),
+    });
+
+    const loading = modals.loadMMDUserModels();
+    assert.equal(list.children[0].getAttribute('data-i18n'), 'common.loading');
+    assert.equal(list.children[0].textContent, locale.common.loading);
+    await loading;
+
+    const [checkbox, , label] = list.children[0].children;
+    assert.equal(checkbox.title, locale.live2d.cannotDeleteBoundModel);
+    assert.equal(checkbox.getAttribute('data-i18n-title'), 'live2d.cannotDeleteBoundModel');
+    assert.equal(label.children[0].textContent, locale.live2d.modelInUse);
+    assert.equal(label.children[0].getAttribute('data-i18n'), 'live2d.modelInUse');
+
+    for (const row of list.children.slice(1)) {
+        row.children[0].checked = true;
+        row.children[0].dispatchEvent({ type: 'change' });
+    }
+    assert.equal(confirmBtn.textContent, translate('live2d.mmdModel.deleteSelectedCount', { count: 2 }));
+    // updatePageTexts rewrites data-i18n nodes on a language change; without the params the count would be lost.
+    assert.equal(confirmBtn.getAttribute('data-i18n'), 'live2d.mmdModel.deleteSelectedCount');
+    assert.equal(confirmBtn.getAttribute('data-i18n-params'), '{"count":2}');
+
+    await modals.deleteSelectedMMDModels();
+    assert.equal(confirmBtn.getAttribute('data-i18n'), 'live2d.mmdModel.deleteSelected');
+    assert.equal(confirmBtn.getAttribute('data-i18n-params'), null);
+    assert.equal(confirms.length, 2);
+    assert.deepEqual(statuses, [translate('live2d.mmdModel.deletePartialSuccess', { count: 1, failed: 1 })]);
+
+    models = [];
+    await modals.loadMMDUserModels();
+    assert.equal(list.children[0].textContent, locale.live2d.mmdModel.noUserModels);
+    models = null;
+    await modals.loadMMDUserModels();
+    assert.equal(list.children[0].textContent, locale.common.loadFailed);
+
+    for (const text of [...confirms, ...statuses]) assert.doesNotMatch(text, han);
+});
+
+// updatePageTexts in static/i18n-i18next.js: rewrite every node that carries data-i18n.
+function retranslate(element, translate) {
+    const key = element.getAttribute('data-i18n');
+    if (key) element.textContent = translate(key, JSON.parse(element.getAttribute('data-i18n-params') || '{}'));
+    element.children.forEach((child) => retranslate(child, translate));
+}
+
+function localeTranslator(language) {
+    const locale = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, `static/locales/${language}.json`), 'utf8'));
+    return (key, params = {}) => String(key.split('.').reduce((node, part) => node?.[part], locale) ?? key)
+        .replace(/\{\{(\w+)\}\}/g, (_, name) => String(params[name] ?? ''));
+}
+
+function loadPageBridgeText(win, extra = {}) {
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'page-bridge.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('function modelManagerText(');
+    const end = source.indexOf('const MODEL_MANAGER_SETTINGS_WAITING_EVENT', start);
+    assert.ok(start > 0 && end > start);
+    const context = vm.createContext({ window: win, console, ...extra });
+    vm.runInContext(source.slice(start, end), context, { filename: 'page-bridge.js' });
+    return context;
+}
+
+test('status bar text follows a language change and never returns to the initial template text', () => {
+    const win = loadSubmodulesInVm();
+    win.setTimeout = setTimeout;
+    win.clearTimeout = clearTimeout;
+    win.t = localeTranslator('ru');
+    const text = createFakeElement('span');
+    text.setAttribute('data-i18n', 'live2d.initializing');
+    const status = createFakeElement('div');
+    status.appendChild(createFakeElement('span', { classes: ['nk-status-dot'] }));
+    const doc = createFakeDocument({ status, 'status-text': text });
+    win.document = doc;
+    const bridge = loadPageBridgeText(win, { document: doc });
+    const controls = win.createModelManagerStatusNotifications({
+        window: win, document: doc, t: bridge.modelManagerText, getCurrentModelInfo: () => null,
+    });
+    const switchTo = (language) => {
+        win.t = localeTranslator(language);
+        retranslate(text, win.t);
+        win.loadListeners.localechange();
+    };
+
+    controls.showStatus(bridge.modelManagerText('live2d.modelUploaded', '', { name: 'Tama' }), 0);
+    assert.equal(text.textContent, localeTranslator('ru')('live2d.modelUploaded', { name: 'Tama' }));
+    switchTo('es');
+    assert.equal(text.textContent, localeTranslator('es')('live2d.modelUploaded', { name: 'Tama' }));
+    assert.equal(text.title, text.textContent);
+
+    // The page bridge writes the same element from outside the factory.
+    bridge.setModelManagerStatusText(bridge.modelManagerText('modelManager.requestTimedOut', ''));
+    switchTo('pt');
+    assert.equal(text.textContent, localeTranslator('pt')('modelManager.requestTimedOut'));
+
+    // The save flow keeps its result while it translates other text, then shows it.
+    const saved = bridge.modelManagerText('live2d.modelSettingsSaved', '', { name: 'Tama' });
+    bridge.modelManagerText('live2d.partialSaveWarning', '');
+    bridge.modelManagerText('live2d.positionSaveFailedSuffix', '');
+    controls.showStatus(saved, 0);
+    switchTo('ko');
+    assert.equal(text.textContent, localeTranslator('ko')('live2d.modelSettingsSaved', { name: 'Tama' }));
+    assert.notEqual(text.textContent, saved);
+    assert.equal(text.title, text.textContent);
+
+    // Parameters can hold file names and raw errors, so the retranslation must not read them as HTML.
+    controls.showStatus(bridge.modelManagerText('live2d.modelUploaded', '', { name: '<img src=x>' }), 0);
+    assert.notEqual(text.getAttribute('data-i18n-plain'), null);
+
+    // Text assembled by the caller has no key: it stays as written.
+    controls.showStatus('Tama.pmx', 0);
+    switchTo('ja');
+    assert.equal(text.textContent, 'Tama.pmx');
+    assert.equal(text.title, 'Tama.pmx');
+    assert.equal(text.getAttribute('data-i18n-params'), null);
+});
+
+test('a fatal startup error is shown even when the status and translation scripts did not load', () => {
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'page-controller.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('  } catch (_fatalError) {');
+    const end = source.indexOf('\n  }\n});', start);
+    assert.ok(start > 0 && end > start);
+    const run = (win) => {
+        const text = createFakeElement('span', { textContent: 'initializing' });
+        text.setAttribute('data-i18n', 'live2d.initializing');
+        const status = createFakeElement('div');
+        const doc = createFakeDocument({ status, 'status-text': text });
+        const context = vm.createContext({ window: win, document: doc, console: { error() {} } });
+        vm.runInContext(`try { throw new Error('boom'); \n${source.slice(start, end)}\n}`, context);
+        assert.equal(status.dataset.tone, 'error');
+        assert.equal(text.title, text.textContent);
+        return text;
+    };
+
+    const bare = run({});
+    assert.match(bare.textContent, /boom/);
+    assert.equal(bare.getAttribute('data-i18n'), null);
+
+    const win = loadSubmodulesInVm();
+    win.t = localeTranslator('ru');
+    win.modelManagerText = loadPageBridgeText(win).modelManagerText;
+    const localized = run(win);
+    assert.equal(localized.textContent, win.t('modelManager.initFailedStatus', { error: 'boom' }));
+    assert.equal(localized.getAttribute('data-i18n'), 'modelManager.initFailedStatus');
+
+    // Startup stopped before the page created its status controls; the tooltip still has to follow.
+    win.t = localeTranslator('es');
+    win.document = createFakeDocument({ 'status-text': localized });
+    retranslate(localized, win.t);
+    win.loadListeners.localechange();
+    assert.equal(localized.title, win.t('modelManager.initFailedStatus', { error: 'boom' }));
+});
+
+test('model file errors are shown from their code, and as sent when the code is unknown', () => {
+    const win = { t: localeTranslator('en') };
+    const bridge = loadPageBridgeText(win);
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'path-request-fullscreen.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('const describeModelFileError = ');
+    const end = source.indexOf('\n};\n', start);
+    assert.ok(start > 0 && end > start);
+    const describe = vm.runInContext(`${source.slice(start, end)}\n}; describeModelFileError`, bridge);
+
+    const sent = { error: '文件过大，最大允许 500MB', error_code: 'model_file_too_large', error_params: { max_mb: 500 } };
+    assert.equal(describe(sent), win.t('modelManager.fileError.too_large', { max_mb: 500 }));
+    assert.match(describe(sent), /500/);
+    assert.equal(describe({ error: 'raw', error_code: 'model_file_from_a_newer_server' }), 'raw');
+    assert.equal(describe({ error: 'raw', error_code: 'workshop_busy' }), 'raw');
+    assert.equal(describe({ error: 'raw' }), 'raw');
+    assert.equal(describe(undefined), '');
+});
+
+test('mmd animation delete modal leaves keys behind so an open dialog follows a language change', async () => {
+    const win = loadSubmodulesInVm();
+    const translate = localeTranslator('ru');
+    const list = createFakeElement('div', { id: 'mmd-user-animation-list' });
+    const confirmBtn = createFakeElement('button', { id: 'confirm-delete-mmd-animation-btn' });
+    const doc = createFakeDocument({ 'mmd-user-animation-list': list, 'confirm-delete-mmd-animation-btn': confirmBtn });
+    let animations = [{ name: 'wave', filename: 'wave.vmd', url: '/user_mmd/animation/wave.vmd', location: 'user', size: 10 }];
+    const modals = win.createModelManagerMmdDeleteModals({
+        document: doc,
+        window: win,
+        requestHelper: {
+            async fetchJson() {
+                if (!animations) throw new Error('offline');
+                return { success: true, animations };
+            },
+        },
+        showConfirm: async () => true,
+        showStatus() {},
+        t: (key, fallback, params) => translate(key, params),
+    });
+    const spanish = localeTranslator('es');
+    const loading = modals.loadMMDUserAnimations();
+    retranslate(list, spanish);
+    assert.equal(list.children[0].textContent, spanish('common.loading'));
+    await loading;
+    const checkbox = list.children[0].children[0];
+    checkbox.checked = true;
+    checkbox.dispatchEvent({ type: 'change' });
+    assert.equal(confirmBtn.textContent, translate('live2d.mmdAnimation.deleteSelectedCount', { count: 1 }));
+    retranslate(confirmBtn, spanish);
+    assert.equal(confirmBtn.textContent, spanish('live2d.mmdAnimation.deleteSelectedCount', { count: 1 }));
+
+    animations = [];
+    await modals.loadMMDUserAnimations();
+    retranslate(list, spanish);
+    assert.equal(list.children[0].textContent, spanish('live2d.mmdAnimation.noUserAnimations'));
+    animations = null;
+    await modals.loadMMDUserAnimations();
+    retranslate(list, spanish);
+    assert.equal(list.children[0].textContent, spanish('common.loadFailed'));
+});
+
+test('upload progress keeps its locale key until the next message replaces it', () => {
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'page-controller.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('    const setUploadStatusMessage = (');
+    const end = source.indexOf('\n    };\n', start);
+    assert.ok(start > 0 && end > start);
+    const uploadStatus = createFakeElement('div');
+    uploadStatus.replaceChildren = () => { uploadStatus.children.length = 0; };
+    const setMessage = vm.runInNewContext(`${source.slice(start, end)}\n    }; setUploadStatusMessage`, {
+        uploadStatus, window: {}, document: createFakeDocument(),
+    });
+
+    setMessage('正在上传模型...', null, 'live2d.uploadingModel');
+    assert.equal(uploadStatus.children[0].getAttribute('data-i18n'), 'live2d.uploadingModel');
+    setMessage('✗ locked', 'x-circle');
+    assert.equal(uploadStatus.children.length, 1);
+    assert.equal(uploadStatus.children[0].textContent, 'locked');
+    assert.equal(uploadStatus.children[0].getAttribute('data-i18n'), null);
+
+    // 四条「进行中」提示都带键，没有哪条还在直接写文字
+    for (const key of ['live2d.uploadingModel', 'live2d.pngtuberUploading', 'live2d.uploadingVRMModel', 'live2d.vrmUpload.detectingOrientation']) {
+        assert.ok(source.includes(`null, '${key}');`), key);
+    }
+    assert.doesNotMatch(source, /uploadStatus\.textContent = t\(/);
 });
 
 test('vrm-expression-controls populates expressions and toggles play/stop state with live getters', () => {

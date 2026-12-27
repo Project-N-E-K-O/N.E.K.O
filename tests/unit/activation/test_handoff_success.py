@@ -4,12 +4,9 @@ import pytest
 from main_logic.voice_input.activation import ActivationState
 from main_logic.voice_turn.contracts import AsrSubmitResult, AsrSubmitStatus
 
-from tests.support.activation_handoff_fakes import (
-    _until,
-)
-
-from tests.unit.activation._scenarios import (
+from tests.support.activation_harness import (
     _harness,
+    _until,
 )
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.runtime]

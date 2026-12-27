@@ -200,8 +200,8 @@ def test_cloudsave_manager_only_shows_modified_model_guidance_for_workshop_origi
 def test_cloudsave_workshop_meta_labels_use_compact_copy_in_all_supported_locales():
     expected = {
         "en.json": {
-            "cloudsave.meta.localWorkshopStatus": "Local current status",
-            "cloudsave.meta.cloudWorkshopStatus": "Cloud current status",
+            "cloudsave.meta.localWorkshopStatus": "Current status",
+            "cloudsave.meta.cloudWorkshopStatus": "Current status",
         },
         "zh-CN.json": {
             "cloudsave.meta.localWorkshopStatus": "本地当前状态",
@@ -212,16 +212,16 @@ def test_cloudsave_workshop_meta_labels_use_compact_copy_in_all_supported_locale
             "cloudsave.meta.cloudWorkshopStatus": "雲端目前狀態",
         },
         "ja.json": {
-            "cloudsave.meta.localWorkshopStatus": "ローカル現在の状態",
-            "cloudsave.meta.cloudWorkshopStatus": "クラウド現在の状態",
+            "cloudsave.meta.localWorkshopStatus": "現在の状態",
+            "cloudsave.meta.cloudWorkshopStatus": "現在の状態",
         },
         "ko.json": {
-            "cloudsave.meta.localWorkshopStatus": "로컬 현재 상태",
-            "cloudsave.meta.cloudWorkshopStatus": "클라우드 현재 상태",
+            "cloudsave.meta.localWorkshopStatus": "현재 상태",
+            "cloudsave.meta.cloudWorkshopStatus": "현재 상태",
         },
         "ru.json": {
-            "cloudsave.meta.localWorkshopStatus": "Текущее локальное состояние",
-            "cloudsave.meta.cloudWorkshopStatus": "Текущее облачное состояние",
+            "cloudsave.meta.localWorkshopStatus": "Текущее состояние",
+            "cloudsave.meta.cloudWorkshopStatus": "Текущее состояние",
         },
     }
 

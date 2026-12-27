@@ -84,6 +84,7 @@ def test_update_page_texts_keeps_child_elements(node_path):
           'memory.save': 'Save',
           'plain.key': 'Plain',
           'with.data.text': 'Shown',
+          'with.outside.text': '<img src=x>.vmd already exists',
         };
         const i18next = {
           isInitialized: true,
@@ -111,7 +112,11 @@ def test_update_page_texts_keeps_child_elements(node_path):
         const wrapped = new ElementNode('button', { 'data-i18n': 'memory.save' }, [
           new TextNode('\n  '), new ElementNode('span', {}, [new TextNode('保存')]), new TextNode('\n'),
         ]);
-        const nodes = [agreement, plain, empty, withDataText, wrapped];
+        // A file name or raw error in the parameters is text, even when it looks like a tag.
+        const outside = new ElementNode('span', { 'data-i18n': 'with.outside.text', 'data-i18n-plain': '' }, [
+          new TextNode('old'),
+        ]);
+        const nodes = [agreement, plain, empty, withDataText, wrapped, outside];
         const document = {
           title: '',
           querySelectorAll: selector => (selector === '[data-i18n]' ? nodes : []),
@@ -139,6 +144,8 @@ def test_update_page_texts_keeps_child_elements(node_path):
         assert.equal(withDataText.textContent, 'Shown');
         assert.equal(withDataText.getAttribute('data-text'), 'Shown');
         assert.equal(wrapped.textContent, 'Save');
+        assert.equal(outside.textContent, '<img src=x>.vmd already exists');
+        assert.equal(outside.children.length, 0);
 
         // Switching language again keeps the link and does not duplicate text.
         translations['steam.workshopAgreementText'] = '「アップロード」をクリックすると同意したものとみなされます：';

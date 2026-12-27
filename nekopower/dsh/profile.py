@@ -60,6 +60,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from nekopower.acp.errors import AcpUnavailable
+
 from nekopower import TASK_CONTROL_TOOLS
 
 PROFILE = "acp"
@@ -506,7 +508,7 @@ function installDeviceView(ctx, url) {
 """
 
 
-class DshUnavailable(RuntimeError):
+class DshUnavailable(AcpUnavailable):
     """dsh cannot be used on this computer, or for this session; the text says why."""
 
 
@@ -954,4 +956,4 @@ def start_directory(home: Path) -> Path:
         except OSError:
             continue
         return candidate
-    raise DshUnavailable("dsh has to be started from a directory on drive C:, and none could be made")
+    raise DshUnavailable("DSH has to be started from a directory on drive C:, and none could be made")

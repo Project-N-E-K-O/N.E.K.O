@@ -36,6 +36,7 @@ from pathlib import Path
 import pytest
 
 from tests.atomic_read import read_text_tolerating_replace
+from tests.support.loop_waits import WaitBudget
 
 from main_routers.workshop_router.voice_manifest import (
     WORKSHOP_MANAGED_REFERENCE_AUDIO_KEY,
@@ -141,9 +142,9 @@ async def test_cancelling_the_upload_cannot_leave_a_half_replaced_pair(tmp_path)
     # Watch manifest completion, not audio: manifest is swap's final step,
     # and may remain unwritten after audio appears. Watching the wrong artifact caused intermittent CI failure
     # (observed run 30570157903), the same class of issue as PR #2596.
-    deadline = loop.time() + 5.0
+    budget = WaitBudget(5.0)
     swapped = None
-    while loop.time() < deadline:
+    while not budget.spent():
         try:
             candidate = _manifest(tmp_path)
         except (FileNotFoundError, PermissionError, json.JSONDecodeError):

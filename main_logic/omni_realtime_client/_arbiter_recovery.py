@@ -79,6 +79,7 @@ class _ArbiterRecoveryMixin:
         self._dispatch_wakeup.set()
         self._server_response_active = False
         self._server_vad_response_pending = False
+        self._handoff_item_pending = False
         self._server_response_ids.clear()
         self._idless_server_response_at = None
         self._retired_created_deadline = None
@@ -103,6 +104,7 @@ class _ArbiterRecoveryMixin:
             self._detach_response_owner(owner)
         else:
             self._response_owner = None
+        self._settle_unowned_cancels()
         self._idle.set()
         self._fail_queued(exc)
 
@@ -148,10 +150,12 @@ class _ArbiterRecoveryMixin:
         self._adoptable_announcement = None
         self._adoptable_terminal_status = None
         self._server_vad_response_pending = False
+        self._handoff_item_pending = False
         self._unmatched_voice_origins = 0
         self._cancel_server_vad_pending_timer()
         self._cancel_stale_release_timer()
         self._server_response_active = False
+        self._settle_unowned_cancels()
         self._idle.set()
         if retired_worker is None:
             self._ensure_worker()
@@ -285,7 +289,10 @@ class _ArbiterRecoveryMixin:
                     self._trace_escalation(reason, observed, "skipped_stale")
                 return
             if (
-                observed.terminal is not None
+                # A reply can end while its cancellation write is still
+                # blocked. Later tickets would reuse the stalled transport.
+                not transport_write_failed
+                and observed.terminal is not None
                 and observed.terminal.done()
                 and not observed.terminal.cancelled()
                 # Completed WITH A RESULT. notify_error finishes this same
@@ -387,10 +394,11 @@ class _ArbiterRecoveryMixin:
             # response.created come back": a request whose create is on the
             # wire is exactly the one that can still surprise us.
             return "the abandoned response has no id to attribute later events by"
-        if self._server_vad_response_pending:
-            # Same shape without an owner: announced by speech_stopped, no id
-            # until its response.created arrives.
-            return "an announced server-VAD response has no id yet"
+        if self._server_announcement_pending:
+            # A known ID can only account for one of the two racing replies.
+            if self._server_vad_response_pending:
+                return "an announced server-VAD response has no id yet"
+            return "a pending tool response has no id yet"
         if self._idless_server_response_live() or (
             self._server_response_active
             and self._response_owner is None
@@ -612,12 +620,13 @@ class _ArbiterRecoveryMixin:
         owner = self._response_owner
         _arbiter_facade.logger.warning(
             "response arbiter failing closed: %s "
-            "(current=%s owner=%s queue_depth=%d server_vad_pending=%s)",
+            "(current=%s owner=%s queue_depth=%d server_vad_pending=%s handoff_item_pending=%s)",
             reason,
             current.source if current is not None else None,
             owner.source if owner is not None else None,
             self._queue.qsize(),
             self._server_vad_response_pending,
+            self._handoff_item_pending,
         )
         self._mark_connection_lost(reason, fail_current_tickets=False)
         if self._abort_transport is None:

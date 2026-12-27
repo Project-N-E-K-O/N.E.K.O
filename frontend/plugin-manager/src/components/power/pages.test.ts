@@ -161,6 +161,9 @@ describe('what a familiar asks the user', () => {
       { name: 'preset', label: words.ask.facts.preset, value: words.home.presets.worker },
     ])
     // One that will work in a copy of its own is said to.
+    // A limit is asked about in hours or messages; the host says the number alone.
+    expect(askFacts({ category: 'work_time_limit', detail: { used: '4', more: '4' } }, t, te).map(fact => fact.value)).toEqual(['4 h', '4 h'])
+    expect(askFacts({ category: 'work_message_limit', detail: { used: '60', more: '60' } }, t, te)[0].value).toBe('60 messages')
     const inTree = askFacts({ category: 'open_session', detail: { tool: 'hand_over', preset: 'worker', tree: true } }, t, te)
     expect(inTree.find(fact => fact.name === 'tree')).toEqual({ name: 'tree', label: words.ask.facts.tree, value: words.ask.treeNote })
     expect(askFacts({ detail: { tree: false } }, t, te)).toEqual([])

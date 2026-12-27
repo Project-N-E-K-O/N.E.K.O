@@ -458,10 +458,13 @@
 }
 
 .avatar-tool-interaction-node-summary span {
+  overflow: hidden;
   min-width: 58px;
   color: var(--nk-ink-3);
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .avatar-tool-interaction-node-summary strong {

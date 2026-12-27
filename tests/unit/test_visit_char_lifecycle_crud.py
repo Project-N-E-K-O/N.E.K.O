@@ -961,16 +961,17 @@ async def test_cancellation_during_settlement_is_propagated(env, monkeypatch, op
     assert "pending_rename" not in data and "pending_retire" not in data
 
 
-async def test_rename_refused_while_an_earlier_rename_cannot_be_reconciled(env):
-    cm, path, config_dir = env
+async def test_rename_of_an_unrelated_character_parks_an_unreconcilable_earlier_marker(env):
+    cm, _path, config_dir = env
     await _seed(cm, config_dir)
-    # Both names from the prior rename exist without uid, so direction is ambiguous; directly overwriting the old marker must fail
+    # Both names from the prior rename exist without uid, so the direction is ambiguous for good; an unrelated
+    # Current -> Renamed must still succeed and retain the stale marker in the queue for its own recovery.
     stale = {"old": "Old", "new": "Other"}
     await set_roster_marker(config_dir, "pending_rename", stale)
-    before = path.read_bytes()
     status, body = await _rename(cm, "Current", "Renamed")
-    assert status == 409 and body["error_code"] == "VISIT_DATA_BUSY"
-    assert path.read_bytes() == before and _peers(config_dir)["pending_rename"] == stale
+    assert status == 200 and body["success"] is True
+    assert "Renamed" in cm.load_characters()["猫娘"]
+    assert _peers(config_dir)["pending_rename_queue"] == [stale]
 
 
 async def test_rename_into_a_name_still_being_retired_is_refused(env, monkeypatch):
@@ -1376,9 +1377,9 @@ async def test_a_name_queued_behind_an_ambiguous_rename_is_busy_not_ambiguous(en
     await _queue_behind(config_dir, ambiguous)
     unlock()
     # Old is blocked by someone else's ambiguity: respond 'retry later', not advice to delete Other/New; ignoring names must fail
-    assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, frozenset())
+    assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, ())
     assert await character_hooks.name_block_reason(cm, "Other") == (
-        character_hooks.NAME_AMBIGUOUS, frozenset({"Other", "New"}))
+        character_hooks.NAME_AMBIGUOUS, ("Current", "Other"))
 
 
 async def test_a_rename_queued_behind_an_unrelated_ambiguous_rename_still_settles(env, monkeypatch):
@@ -1396,7 +1397,7 @@ async def test_a_rename_queued_behind_an_unrelated_ambiguous_rename_still_settle
     data = _peers(config_dir)
     assert data["pending_rename"] == ambiguous and "pending_rename_queue" not in data
     assert await character_hooks.name_block_reason(cm, "Other") == (
-        character_hooks.NAME_AMBIGUOUS, frozenset({"Other", "Current"}))
+        character_hooks.NAME_AMBIGUOUS, ("Current", "Other"))
 
 
 async def test_deleting_a_character_whose_rename_is_stuck_in_the_queue_retires_its_other_name(env, monkeypatch):
@@ -1427,7 +1428,7 @@ async def test_reconciling_on_demand_refuses_a_fallback_character_config(env, mo
     Path(path).write_text("{broken", encoding="utf-8")
     try:
         # Mutation: reconciling fallback configuration and allowing progress without a strict read must fail
-        assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, frozenset())
+        assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, ())
         assert _peers(config_dir)["pending_rename"] == marker
         assert (await VisitSpool(config_dir, vid(1)).read_state())["own_char"] == "Old"
     finally:
@@ -1445,7 +1446,7 @@ async def test_reconciling_on_demand_refuses_a_missing_runtime_character_config(
     try:
         # Markers prove this machine previously had characters; missing runtime files do not mean fresh installation, and fallback seed characters cannot reconcile state
         # Mutation: allowing absent runtime files must fail
-        assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, frozenset())
+        assert await character_hooks.name_block_reason(cm, "Old") == (character_hooks.NAME_BUSY, ())
         assert _peers(config_dir)["pending_rename"] == marker
     finally:
         runtime_path.write_text(original, encoding="utf-8")
@@ -1481,7 +1482,7 @@ async def test_a_rename_waiting_for_a_retirement_is_busy_not_ambiguous(env, monk
     monkeypatch.setattr(lc, "replay_retires", still_failing)
     # Rename awaits target-name retirement completion, retaining markers like permanent ambiguity; it is merely waiting its turn, so respond 'retry later',
     # not advice to delete a character (ignoring retirement must fail); attempt retirement completion before deciding (omitting that attempt must fail)
-    assert await character_hooks.name_block_reason(cm, "Gone") == (character_hooks.NAME_BUSY, frozenset())
+    assert await character_hooks.name_block_reason(cm, "Gone") == (character_hooks.NAME_BUSY, ())
     assert replays
 
 
@@ -1516,9 +1517,9 @@ async def test_an_ambiguous_rename_reports_only_its_own_names(env, monkeypatch):
     await add_roster_marker_item(config_dir, "pending_rename_queue", second)
     # Report only the entry involving this name, never advise deleting unrelated characters in the other entry; reporting all pending names must fail
     assert await character_hooks.name_block_reason(cm, "Old") == (
-        character_hooks.NAME_AMBIGUOUS, frozenset({"Extra", "Old"}))
+        character_hooks.NAME_AMBIGUOUS, ("Old", "Extra"))
     assert await character_hooks.name_block_reason(cm, "Current") == (
-        character_hooks.NAME_AMBIGUOUS, frozenset({"Other", "Current"}))
+        character_hooks.NAME_AMBIGUOUS, ("Current", "Other"))
 
 
 async def test_an_ambiguous_rename_is_reported_while_its_name_also_has_a_roster_done_retirement(env, monkeypatch):
@@ -1535,4 +1536,172 @@ async def test_an_ambiguous_rename_is_reported_while_its_name_also_has_a_roster_
     monkeypatch.setattr(lc, "settle_retire", stuck)
     # Still block the name, but permanent ambiguity requires 'delete one first', not endless 'retry later'; stopping after the retirement check must fail
     assert await character_hooks.name_block_reason(cm, "Current") == (
-        character_hooks.NAME_AMBIGUOUS, frozenset({"Other", "Current"}))
+        character_hooks.NAME_AMBIGUOUS, ("Current", "Other"))
+
+# ── Permanent rename ambiguity is reported as such by character endpoints ────────────────────────────────
+
+def _assert_ambiguous_refusal(body, first, second):
+    assert body["success"] is False and body["error_code"] == "VISIT_DATA_AMBIGUOUS"
+    assert body["message_key"] == "character.visitDataAmbiguous"
+    assert body["message_params"] == {"first": first, "second": second}
+    assert body["message"] == body["error"]
+    assert all(ord(ch) < 128 for ch in body["message"])
+
+
+async def _ambiguous_free_name(env):
+    cm, _path, config_dir = env
+    await _seed(cm, config_dir)
+    # The uid's character is Current while the other rename name belongs to Other, so the rename can never settle;
+    # Gone is not configured, so creating a character named Gone meets the ambiguity; the refusal must name
+    # Current and Other, the two that can be deleted, not Gone.
+    marker = {"old": "Gone", "new": "Other", "uid": _uid(cm, "Current")}
+    await set_roster_marker(config_dir, "pending_rename", marker)
+    return cm, config_dir, marker
+
+
+async def test_adding_a_name_in_a_permanently_ambiguous_marker_reports_both_names(env):
+    cm, config_dir, marker = await _ambiguous_free_name(env)
+    status, body = await _add(cm, "Gone")
+    assert status == 409
+    _assert_ambiguous_refusal(body, "Current", "Other")
+    assert "Gone" not in cm.load_characters()["猫娘"]
+    assert _peers(config_dir)["pending_rename"] == marker
+
+
+async def test_busy_visit_refusal_carries_the_shared_message_key(env, monkeypatch):
+    cm, _path, config_dir = env
+    await add_roster_marker_item(config_dir, "pending_retire", lc.retire_item("Gone", "e" * 32))
+
+    async def locked(_uid):
+        raise OSError("persona locked")
+
+    monkeypatch.setattr(character_hooks, "retire_persona", locked)
+    status, body = await _add(cm, "Gone")
+    assert status == 409 and body["error_code"] == "VISIT_DATA_BUSY"
+    assert body["message_key"] == "character.visitDataBusy"
+    assert body["message_params"] == {}
+    assert body["message"] == body["error"]
+    assert all(ord(ch) < 128 for ch in body["message"])
+
+
+async def test_renaming_a_character_whose_own_name_is_in_a_permanently_ambiguous_marker_reports_both_names(env):
+    cm, _path, config_dir = env
+    await _seed(cm, config_dir)
+    marker = {"old": "Other", "new": "Current", "uid": _uid(cm, "Current")}
+    await set_roster_marker(config_dir, "pending_rename", marker)
+    status, body = await _rename(cm, "Current", "Fresh")
+    assert status == 409
+    _assert_ambiguous_refusal(body, "Current", "Other")
+    assert "Current" in cm.load_characters()["猫娘"]
+    assert _peers(config_dir)["pending_rename"] == marker
+
+
+@pytest.mark.parametrize("deleted", ["Old", "Other"])
+async def test_renaming_a_character_whose_marker_uses_a_third_name_reports_two_deletable_characters(env, deleted):
+    cm, _path, config_dir = env
+    await _seed(cm, config_dir)
+    # This character's uid moved to Old while its unreconciled rename says Gone -> Other, and Other is occupied.
+    marker = {"old": "Gone", "new": "Other", "uid": _uid(cm, "Old")}
+    await set_roster_marker(config_dir, "pending_rename", marker)
+    status, body = await _rename(cm, "Old", "Fresh")
+    assert status == 409
+    # Gone no longer exists, so the hint must name Old instead
+    _assert_ambiguous_refusal(body, "Old", "Other")
+    assert "Old" in cm.load_characters()["猫娘"]
+    assert _peers(config_dir)["pending_rename"] == marker
+    # Following the hint works whichever of the two is deleted
+    status, body = await _delete(cm, deleted)
+    assert status == 200 and body["success"] is True
+    status, body = await _rename(cm, "Old" if deleted == "Other" else "Other", "Fresh")
+    assert status == 200 and body["success"] is True
+    data = _peers(config_dir)
+    assert "pending_rename" not in data and not data.get("pending_rename_queue")
+
+
+async def test_renaming_the_holder_of_a_handed_over_name_names_the_two_characters_in_conflict(env):
+    cm, _path, config_dir = env
+    await _seed(cm, config_dir)
+    # Current was called Old, was renamed to Other and is stuck there; Old now belongs to the character being renamed.
+    marker = {"old": "Old", "new": "Other", "uid": _uid(cm, "Current"), "handed_over": ["Old"], "chained": ["Current"]}
+    await set_roster_marker(config_dir, "pending_rename", marker)
+    status, body = await _rename(cm, "Old", "Fresh")
+    assert status == 409
+    # Naming Old would have the user delete a character for nothing: the marker would stay ambiguous
+    _assert_ambiguous_refusal(body, "Current", "Other")
+    assert _peers(config_dir)["pending_rename"] == marker
+
+
+async def test_renaming_into_a_name_in_a_permanently_ambiguous_marker_reports_both_names(env):
+    cm, _config_dir, marker = await _ambiguous_free_name(env)
+    status, body = await _rename(cm, "Old", "Gone")
+    assert status == 409
+    _assert_ambiguous_refusal(body, "Current", "Other")
+    assert "Old" in cm.load_characters()["猫娘"]
+    assert _peers(_config_dir)["pending_rename"] == marker
+
+
+async def test_card_save_of_a_new_character_in_a_permanently_ambiguous_marker_reports_both_names(env):
+    cm, _path, _config_dir = env
+    _init_router_state(cm)
+    await _ambiguous_free_name(env)
+    status, body = await _save_card(cm, "Gone")
+    assert status == 409
+    _assert_ambiguous_refusal(body, "Current", "Other")
+    assert "Gone" not in cm.load_characters()["猫娘"]
+
+
+async def _import_card(cm, name):
+    from unittest.mock import MagicMock
+
+    from main_routers.characters_router import cards
+    from tests.unit.test_character_uid import _XOR_KEY, _FakeUpload
+
+    raw = json.dumps({"档案名": name, "昵称": name}, ensure_ascii=False).encode("utf-8")
+    payload = bytes(raw[i] ^ _XOR_KEY[i % len(_XOR_KEY)] for i in range(len(raw)))
+    with patch.object(cards, "get_config_manager", lambda: cm), \
+         patch.object(cards, "get_initialize_character_data", return_value=None), \
+         patch.object(cards, "_mark_new_character_greeting_pending_safe", new=AsyncMock(return_value=(True, None))), \
+         patch.object(cards, "_write_card_meta", new=MagicMock()):
+        return _result(await cards.import_character_card(zip_file=_FakeUpload("card.nekocfg", payload), card_image=None))
+
+
+async def test_card_import_of_a_name_in_a_permanently_ambiguous_marker_reports_both_names(env):
+    cm, _config_dir, _marker = await _ambiguous_free_name(env)
+    status, body = await _import_card(cm, "Gone")
+    assert status == 409
+    _assert_ambiguous_refusal(body, "Current", "Other")
+    assert "Gone" not in cm.load_characters()["猫娘"]
+
+
+async def test_workshop_sync_skips_a_permanently_ambiguous_name_and_logs_once(env, tmp_path, caplog, monkeypatch):
+    from tests.unit.test_character_memory_regression import reload_module
+
+    cm, _path, _config_dir = env
+    await _ambiguous_free_name(env)
+
+    async def counted(config_manager, name, *_args, **_kwargs):
+        calls.append(name)
+        return await real_block_reason(config_manager, name)
+
+    calls: list[str] = []
+    real_block_reason = character_hooks.name_block_reason
+    monkeypatch.setattr(character_hooks, "name_block_reason", counted)
+    _init_router_state(cm)
+    sync_cards = reload_module("main_routers.workshop_router.sync_cards")
+    items = []
+    for item_id in ("111111", "222222"):
+        folder = tmp_path / f"workshop_{item_id}"
+        folder.mkdir()
+        (folder / "card.chara.json").write_text(
+            json.dumps({"档案名": "Gone", "昵称": "Gone"}, ensure_ascii=False), encoding="utf-8")
+        items.append({"publishedFileId": item_id, "installedFolder": str(folder)})
+    with caplog.at_level("WARNING"), \
+         patch.object(sync_cards, "get_subscribed_workshop_items", AsyncMock(return_value={"success": True, "items": items})), \
+         patch("main_routers.characters_router.notify_memory_server_reload", AsyncMock(return_value=True)):
+        result = await sync_cards.sync_workshop_character_cards()
+    assert result["added"] == 0 and result["skipped"] == 2
+    assert "Gone" not in cm.load_characters()["猫娘"]
+    assert calls == ["Gone"]
+    messages = [record.getMessage() for record in caplog.records if "同名角色间有无法自动整理的改名" in record.getMessage()]
+    assert len(messages) == 1
+    assert "Current, Other" in messages[0] and "Gone" in messages[0] and "删除其中一个角色" in messages[0]

@@ -508,9 +508,11 @@ def test_header_link_hidden_without_bridge_and_network_errors_are_localized():
     assert "if (canOpenCommunity()) header.appendChild(focusKey(communityLink, 'open-community'))" in source
     # 只有服务端给出的原因原样显示；网络异常用本地化的“连不上”文案。
     assert "serverError.fromServer = true" in source
-    assert "error && error.fromServer && error.message" in source
-    # 网络异常时回退到本地化的 communityUnavailable，而不是浏览器原文。
+    # 存的是原因代码、显示时才译：失败常早于语言包到位，存译好的字符串会一直停在中文。
+    # 网络异常算作 community_unavailable，不带浏览器原文。
     assignment = source[source.index("state.loadError = error && error.fromServer"):]
     assignment = assignment[:assignment.index(";")]
-    assert "tr('visit.socialHub.communityUnavailable'" in assignment
-    assert "error.message || " not in assignment
+    assert assignment.endswith("? error.detail || '' : 'community_unavailable'")
+    assert "error.message" not in assignment
+    assert "hint = detailText({ detail: state.loadError }" in source
+    assert "body.detail === 'community_unavailable') return tr('visit.socialHub.communityUnavailable'" in source

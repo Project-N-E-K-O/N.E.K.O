@@ -1013,16 +1013,18 @@ body.cookies-login-page.neko-page-minimized .console-main {
   display: block;
 }
 
-/* 平台名放不下就折成两行（一行的高度本来就够两行字），不省略 */
+/* 平台名只占一行，放不下就省略，鼠标移到这一行上滚动着看全（样式库的悬停滚动） */
 .status-name {
   min-width: 0;
   color: var(--nk-ink);
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
-  overflow-wrap: break-word;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* 日文的「QQミュージック」中间没有能断的地方，加上字距刚好差几个像素：不加字距，一行放下 */
+/* 日文的「QQミュージック」加上字距刚好差几个像素：不加字距，一行放下 */
 :lang(ja) .status-name {
   letter-spacing: 0;
 }

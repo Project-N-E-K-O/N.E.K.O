@@ -19,6 +19,7 @@ from main_logic.topic.pipeline import (
 from main_logic.topic.signals import TopicSignalStore
 from tests.atomic_read import read_text_tolerating_replace, read_text_when_readable
 from tests.fake_clock import patch_module_clock
+from tests.support.loop_waits import WaitBudget
 
 
 @pytest.fixture(autouse=True)
@@ -735,12 +736,12 @@ async def test_topic_pool_preserves_post_candidate_signals_after_delivery():
     # In-memory signal removal is intermediate only: _discard_delivered_signals_async removes synchronously
     # then awaits flush, so wait for trigger task itself to finish, avoiding returning while in flight
     # and pytest teardown cancelling it.
-    deadline = time.monotonic() + 5.0
+    budget = WaitBudget(5.0)
     while (
         not delivered
         or "旧话题" in pool._signal_store.format_global_signals("妮可", lang="zh-CN")
         or pool._trigger_tasks.get("妮可")
-    ) and time.monotonic() < deadline:
+    ) and not budget.spent():
         await asyncio.sleep(0.01)
 
     signals = pool._signal_store.format_global_signals("妮可", lang="zh-CN")
@@ -824,8 +825,8 @@ async def test_topic_pool_release_predicate_ignores_new_turns_during_delivery():
     await pool.process_now("妮可")
     # Both release checks occur inside trigger; fixed sleeps can mean zero wait on Windows;
     # wait for both records before asserting (60s retry delay prevents a third).
-    deadline = time.monotonic() + 5.0
-    while len(release_checks) < 2 and time.monotonic() < deadline:
+    budget = WaitBudget(5.0)
+    while len(release_checks) < 2 and not budget.spent():
         await asyncio.sleep(0.01)
 
     assert release_checks == [True, True]
@@ -1106,8 +1107,8 @@ async def test_topic_pool_clears_durable_signals_after_successful_delivery(tmp_p
     # deadline. Windows busy-loop sleep(0.01) can return immediately, finishing 20 iterations below 1ms;
     # nominal 200ms wait was none (CI run 30479947756 failure).
     # Empty _trigger_tasks still precedes actual disk cleanup by one write; inspect real artifacts only.
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
+    budget = WaitBudget(5.0)
+    while not budget.spent():
         if not pool._trigger_tasks.get("妮可") and not _persisted_turns():
             break
         await asyncio.sleep(0.01)
@@ -2152,10 +2153,10 @@ async def test_topic_pool_does_not_trigger_second_topic_immediately_after_first(
     # to_thread persistence and clearing current pending material. A second process_now then
     # returns early for existing material, never analyzing topic two,
     # so deferred_delays wait times out. Await trigger task completion itself.
-    deadline = time.monotonic() + 5.0
+    budget = WaitBudget(5.0)
     while (
         not delivered or pool._trigger_tasks.get("妮可")
-    ) and time.monotonic() < deadline:
+    ) and not budget.spent():
         await asyncio.sleep(0.01)
     assert delivered == ["凯迪拉克预算压力"]
 
@@ -2173,8 +2174,8 @@ async def test_topic_pool_does_not_trigger_second_topic_immediately_after_first(
 
     pool.note_user_message("妮可", "第二轮又聊出另一个深话题，依然有明确场景、具体选择、近期困扰和可以继续展开的细节", lang="zh-CN")
     await pool.process_now("妮可")
-    deadline = time.monotonic() + 5.0
-    while not deferred_delays and time.monotonic() < deadline:
+    budget = WaitBudget(5.0)
+    while not deferred_delays and not budget.spent():
         await asyncio.sleep(0.01)
     assert deferred_delays, "第二个话题的 trigger 没有被 min trigger gap 改期"
     # Rescheduling alone insufficient: mistakenly shortened min gap still briefly reschedules, vacuously passing.
@@ -2185,8 +2186,8 @@ async def test_topic_pool_does_not_trigger_second_topic_immediately_after_first(
     assert deferred_delays[0] > 0.15, f"min trigger gap 没有生效: {deferred_delays}"
     assert delivered == ["凯迪拉克预算压力"]
 
-    deadline = time.monotonic() + 5.0
-    while len(delivered) < 2 and time.monotonic() < deadline:
+    budget = WaitBudget(5.0)
+    while len(delivered) < 2 and not budget.spent():
         await asyncio.sleep(0.01)
     assert delivered == ["凯迪拉克预算压力", "海边旅行计划"]
 

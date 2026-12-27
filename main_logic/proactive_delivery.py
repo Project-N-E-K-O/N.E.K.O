@@ -564,6 +564,13 @@ class ProactiveDeliveryManager:
         deferred cue) should honor this for pacing parity."""
         return self._min_gap_s
 
+    @property
+    def gap_remaining_s(self) -> float:
+        """Seconds until ``min_gap_s`` has passed since she last finished, 0 if it has."""
+        if self._last_play_end_ts <= 0.0:
+            return 0.0
+        return max(0.0, self._min_gap_s - (self._now() - self._last_play_end_ts))
+
     def _now(self) -> float:
         return time.monotonic()
 
@@ -892,8 +899,8 @@ class ProactiveDeliveryManager:
             # Timed out without playback — release the slot and continue.
             logger.debug("[proactive%s] inflight timed out; releasing slot", self._suffix())
             self._inflight = False
-        gap_remaining = self._min_gap_s - (now - self._last_play_end_ts)
-        if self._last_play_end_ts > 0.0 and gap_remaining > 0:
+        gap_remaining = self.gap_remaining_s
+        if gap_remaining > 0:
             self._schedule_pump(gap_remaining)
             return
         # Core-gate parity: the playback gate above can't see a response that's

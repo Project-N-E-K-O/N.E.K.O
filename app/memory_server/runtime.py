@@ -506,12 +506,8 @@ async def reload_memory_components(
     atomically.
 
     Note: during reload, async tasks already started by the old cursor_store may
-    concurrently read/write the same cursors.json as the new instance. The whole
-    architecture assumes a single writer per character; reload is an admin operation
-    (character creation) and won't conflict at high frequency with the background
-    rebuttal_loop; atomic_write_json guarantees each write is atomic, and in the
-    extreme last-writer-wins case at most one cursor advance is lost — the next tick
-    recovers it.
+    still read/write the same cursors.json as the new instance. Both lock per file
+    and cache nothing, so neither writes back what the other changed.
     """
     global recent_history_manager, settings_manager, time_manager, fact_store, persona_manager, reflection_engine, cursor_store, outbox, event_log, reconciler, fact_dedup_resolver, pinned_fact_store, experience_store, user_profile_store
     requested_resume_names = set(resume_derived_task_names or ())

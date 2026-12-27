@@ -509,7 +509,7 @@ async function generateDefaultCardFaceFromModelManager(characterName, state = {}
                     abortError.name = 'AbortError';
                     throw abortError;
                 }
-                throw new Error('默认卡面上传超时，请稍后重试');
+                throw new Error(modelManagerText('cardExport.defaultCardFaceUploadTimeout', '默认卡面上传超时，请稍后重试'));
             }
             throw error;
         } finally {

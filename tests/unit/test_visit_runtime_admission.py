@@ -1940,20 +1940,33 @@ async def test_a_seal_outliving_the_exit_flow_is_handed_to_stop_all(tmp_path, mo
 
 async def test_stop_all_waits_for_a_seal_write_started_during_shutdown(tmp_path, monkeypatch):
     import threading
+    import time
 
+    # Raised for the same reason as in the outbox cleanup test below: with the
+    # shipped 0.5 s cap the disk write has to fit into what a stalled runner
+    # leaves of stop_all's final wait.
+    monkeypatch.setattr(rtm, "_SHUTDOWN_TASK_WAIT_S", 2.0)
+    monkeypatch.setattr(rtm, "VISIT_SHUTDOWN_BUDGET_S", 10.0)
     host, guest, wire, clock, wall = await bring_up(tmp_path, monkeypatch)
     rt = host.rt
     release = threading.Event()
     real_seal = rt.journal._seal_sync
+    keep_background = rt._keep_background
+
+    def handed_over(task):
+        keep_background(task)
+        if task is rt._sealing:
+            release.set()                                 # The visit's own wait for its seal has run out.
 
     def slow_seal(doc):
-        threading.Timer(0.7, release.set).start()         # Disk write exceeds this visit's shutdown wait.
-        release.wait(10)
+        release.wait(30)                                  # Outlast this visit's own wait, however long that takes.
+        time.sleep(0.2)                                   # Still writing when stop_all gets to its final wait.
         real_seal(doc)
 
+    rt._keep_background = handed_over
     rt.journal._seal_sync = slow_seal
     try:
-        await asyncio.wait_for(rtm.stop_all("shutdown"), 10)   # This seal starts only during shutdown.
+        await asyncio.wait_for(rtm.stop_all("shutdown"), 30)   # This seal starts only during shutdown.
         write = rt.journal.seal_write
         assert write is not None and write.done() and not write.cancelled()   # stop_all's final wait catches its completion.
         assert rt.journal.sealed_path.exists()            # .upload.json really persisted.

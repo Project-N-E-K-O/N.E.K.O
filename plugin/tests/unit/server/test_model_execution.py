@@ -10,6 +10,7 @@ from plugin.server.domain.model_config import ModelSlot
 from plugin.server.model_gateway.errors import ModelGatewayError
 from plugin.server.model_gateway.execution import ModelExecutor, ResolvedModelCall
 from plugin.server.model_gateway.request import prepare_chat_request
+from tests.support import loop_waits
 
 
 pytestmark = pytest.mark.plugin_unit
@@ -103,9 +104,7 @@ async def stalled(*_args):
 
 
 async def wait_until(predicate):
-    async with asyncio.timeout(1):
-        while not predicate():
-            await asyncio.sleep(0)
+    await loop_waits.wait_until(predicate, 1, poll=0)
 
 
 async def test_success_has_one_request_and_one_upstream_attempt():

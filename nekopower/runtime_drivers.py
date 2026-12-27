@@ -23,7 +23,8 @@ being installed, for a session on record that ran in it.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -42,6 +43,11 @@ AsksBefore = Literal["every_tool", "writes_and_commands", "none"]
 # Who sends its model requests: the host's own model layer, the runtime by way
 # of the host's local forwarder, or the runtime on an account of its own.
 ModelRoute = Literal["host", "forwarded", "own"]
+
+# The account of a session that uses the model the user set up with the host, whichever runtime it is in: the host
+# sends its model requests on (``nekopower/acp/accounts.py``). Of any other account, and of none, what the runtime
+# itself does is what holds.
+HOST_ACCOUNT = "host"
 
 EventSink = Callable[[dict[str, Any]], None]
 RuntimeFactory = Callable[[EventSink, Any], Any]
@@ -97,12 +103,16 @@ class RuntimeCapabilities:
     host_compacts: bool = True
     # A prompt may bring pictures.
     images: bool = True
+    # Its sessions are handed the host's gateway (plugins, MCP services, the devices) and told of it.
+    gateway: bool = True
     # A session can be gone on with once the process that had it is gone.
     resume: bool = True
     usage: UsageReport = "full"
     # For whoever shows the runtime. The host does not rely on it.
     asks_before: AsksBefore = "every_tool"
     model_route: ModelRoute = "host"
+    # It was seen at work in the host on a real computer. Of one that was not, ``asks_before`` is what its papers say.
+    tried: bool = True
 
     def to_json(self) -> dict[str, bool | str]:
         """Return what a page shows and goes by: every flag and code, without the hooks of the host."""
@@ -137,11 +147,68 @@ UNKNOWN_CAPABILITIES = RuntimeCapabilities(
     steer_mid_turn=False,
     host_compacts=False,
     images=False,
+    gateway=False,
     resume=False,
     usage="none",
     asks_before="none",
     model_route="own",
 )
+
+
+class AccountRefused(ValueError):
+    """What was asked of an account cannot be done; ``code`` says why, for the page to word it."""
+
+    def __init__(self, code: str, **more: Any) -> None:
+        self.code = code
+        self.more = more
+        super().__init__(code)
+
+
+@dataclass(frozen=True, slots=True)
+class Stayed:
+    """What was put aside of the sessions of an account that was removed: there may be some in it that are nowhere else, so it stays."""
+
+    # The folders it is in now; with ``later`` the one all of it is in once the host has started again.
+    folders: tuple[str, ...] = ()
+    later: bool = False
+    # Where the rest of its directory is, its sign-in files perhaps among it, where not all of that could be removed: it is
+    # tried again as the host starts. (With ``later`` nothing of it was removed, and this is not said.)
+    undeleted: str = ""
+
+
+class RuntimeAccounts(Protocol):
+    """The accounts the user registered for the runtimes that are given some (``nekopower/acp/account_book.py``).
+
+    What raises, raises ``AccountRefused``. An account is known by its id;
+    what else there is of it is for a page (``to_json``).
+    """
+
+    def bind(
+        self, *, working: Callable[[str, str], Awaitable[list[dict[str, Any]]]],
+        let_go: Callable[[str, str], Awaitable[bool]],
+    ) -> None: ...
+    def to_json(self, account: Any, used_by: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]: ...
+    async def accounts(self, runtime: str) -> list[Any]: ...
+    async def account(self, runtime: str, account_id: str) -> Any: ...
+    async def default(self, runtime: str) -> str: ...
+    async def summary(self, runtime: str) -> dict[str, Any] | None: ...
+    async def own_sign_in(self, runtime: str) -> dict[str, Any] | None: ...
+    async def add_subscription(self, runtime: str, *, name: str = "", understood: bool = False) -> Any: ...
+    async def add_key(self, runtime: str, given: Mapping[str, Any], *, name: str = "") -> Any: ...
+    async def sign_in(self, runtime: str, account_id: str) -> Any: ...
+    async def change_key(self, runtime: str, account_id: str, given: Mapping[str, Any]) -> Any: ...
+    async def check(self, runtime: str, account_id: str) -> Any: ...
+    def host_way(self, runtime: str) -> Any: ...
+    def points_at(self, runtime: str, account_id: str) -> dict[str, str]: ...
+    def held(self, runtime: str, account_id: str) -> AbstractAsyncContextManager[None]: ...
+    async def rename(self, runtime: str, account_id: str, name: str) -> Any: ...
+    async def remove(self, runtime: str, account_id: str) -> Stayed: ...
+    async def close(self) -> None: ...
+
+
+def accounts_of(driver: Any) -> RuntimeAccounts | None:
+    """Return where the accounts of a runtime are, or None for one that is given none (it uses the host's models, say)."""
+    return getattr(driver, "accounts", None)
 
 
 class RuntimeDriverSPI(Protocol):
@@ -186,7 +253,10 @@ class ManagedRuntimeDriver(InstalledRuntimeDriver, Protocol):
 
     def forget_session(self, session_dir: Path) -> bool: ...
     async def status(self) -> dict[str, Any]: ...
-    async def install(self, stop: StopRuntime, on_progress: Any = None) -> None: ...
+    async def install(self, stop: StopRuntime, on_progress: Any = None, *, desktop: bool = False) -> None:
+        """``desktop``: only what is missing beside the program the desktop app of its maker has, for one that has such."""
+        ...
+
     async def uninstall(self, stop: StopRuntime, *, purge: bool = False) -> None: ...
 
 
@@ -228,14 +298,48 @@ _SHIPPED_CAPABILITIES: dict[str, Callable[[], RuntimeCapabilities]] = {
 }
 
 
+def _catalog_capabilities() -> dict[str, Callable[[], RuntimeCapabilities]]:
+    """What the kinds of the catalog of agents driven over ACP can do, by name (``nekopower/acp/catalog.py``)."""
+    from nekopower.acp.provider import shipped_capabilities
+
+    return shipped_capabilities()
+
+
 def recorded_capabilities(name: str | None) -> RuntimeCapabilities:
     """Look up what the runtime of a session on record can do, without constructing a host or opening files.
 
     No name is the built-in runtime's, which has every session that was not
     opened anywhere yet. One nobody knows gets nothing (``UNKNOWN_CAPABILITIES``).
     """
-    shipped = _SHIPPED_CAPABILITIES.get(name or RUNTIME_BUILTIN)
+    shipped = _SHIPPED_CAPABILITIES.get(name or RUNTIME_BUILTIN) or _catalog_capabilities().get(name or "")
     return shipped() if shipped is not None else UNKNOWN_CAPABILITIES
+
+
+@dataclass(frozen=True, slots=True)
+class Spending:
+    """Who sends the model requests of a session, and with that who pays for them, and what is told of the tokens they use."""
+
+    route: ModelRoute
+    usage: UsageReport
+
+    @property
+    def counted(self) -> bool:
+        """Whether every request is told with what it used: such work is limited by that, and any other by time and messages."""
+        return self.usage == "full"
+
+
+def spending_of(runtime: str | None, account: str | None, capabilities: RuntimeCapabilities | None = None) -> Spending:
+    """Return who pays for a session, and what is told of its usage. The one place that decides either.
+
+    By what is on the session's own row, its runtime and its account, and by
+    nothing that may be set otherwise since: a session keeps the account it
+    was begun with. ``capabilities``: those of a runtime that is registered,
+    where whoever asks has them; by default those on record for its name.
+    """
+    if account == HOST_ACCOUNT:
+        return Spending(route="forwarded", usage="full")
+    can = capabilities if capabilities is not None else recorded_capabilities(runtime)
+    return Spending(route=can.model_route, usage=can.usage)
 
 
 def legacy_transcript_reason(directory: Path) -> TranscriptReason | None:
@@ -261,9 +365,23 @@ def dsh_driver(
 
 def shipped_drivers(
     dsh: Any = None, dsh_factory: InstalledRuntimeFactory | None = None, *, dsh_root: Any = None,
+    accounts_root: Any = None, programs_root: Any = None,
 ) -> tuple[ManagedRuntimeDriver, ...]:
-    """Return the optional runtimes this build knows, in the order they are listed; none is started or looked for."""
-    return (dsh_driver(dsh, dsh_factory, root=dsh_root),)
+    """Return the optional runtimes this build knows, in the order they are listed; none is started or looked for.
+
+    dsh, then every kind of the catalog of agents driven over ACP
+    (``nekopower/acp/catalog.py``), each of which is used where the user installed it.
+    ``accounts_root`` is where the accounts registered for those are kept (a
+    directory, or what returns it); without it they have the user's own sign-in only.
+    ``programs_root`` is where the host installs those it can, as the user asks for one;
+    without it, it installs none.
+    """
+    from nekopower.acp.provider import catalog_drivers
+
+    return (
+        dsh_driver(dsh, dsh_factory, root=dsh_root),
+        *catalog_drivers(accounts_root=accounts_root, programs_root=programs_root),
+    )
 
 
 def default_dsh_runtime_factory(on_event: EventSink, host: Any, installation: Any) -> Any:

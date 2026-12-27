@@ -275,9 +275,9 @@ async def test_a_task_agent_started_without_a_preset_is_a_worker_and_is_opened_a
     own = brain.TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + brain.TASK_AGENT_CHILD_FRAME
     assert own + "\n\n" + builtin_templates()["worker"].body + "\n\nWorking directory: " in _system(team.child)
     assert presets.PRESET_ROSTER_INTRO not in _system(team.child)
-    # What it started is on record as before: no preset was named.
+    # What it started is on record as before (and the call that started it): no preset was named.
     started = [event.payload for event in await host.ledger.events(receipt.commission_id) if event.type == "subagent_started"]
-    assert started == [{"name": "agent-1", "commission_id": sub.id}]
+    assert started == [{"name": "agent-1", "commission_id": sub.id, "tool_call_id": "call-1"}]
 
 
 async def test_a_copy_has_a_preset_of_its_own_and_is_opened_as_the_session_it_was_copied_from(hosts, tmp_path):
@@ -340,7 +340,7 @@ async def test_a_scout_cannot_write_run_commands_or_call_capabilities(hosts, tmp
     # It is told its role, after the frame every task agent of another has.
     assert brain.TASK_AGENT_CHILD_FRAME + "\n\n" + builtin_templates()["scout"].body in _system(team.child)
     started = [event.payload for event in await host.ledger.events(receipt.commission_id) if event.type == "subagent_started"]
-    assert started == [{"name": "agent-1", "commission_id": sub.id, "preset": "scout"}]
+    assert started == [{"name": "agent-1", "commission_id": sub.id, "preset": "scout", "tool_call_id": "call-1"}]
 
 
 async def test_an_inspector_runs_commands_writes_no_files_and_is_told_the_rules_and_no_notes_of_the_space(hosts, tmp_path):
@@ -914,7 +914,7 @@ async def test_every_session_has_the_preset_of_its_kind_unless_one_is_named(tmp_
             kind: await ledger.create_session(
                 lanlan_name="Lan", name=kind, kind=kind, project="p" if kind in ("project", "line") else None
             )
-            for kind in ("project", "line", "single", "child", "fork", "dialogue")
+            for kind in ("project", "line", "single", "child", "fork", "dialogue", "outside")
         }
 
         # The leader of a project is its lead; a member that nobody named a preset for works, like a session of its own.
@@ -925,6 +925,7 @@ async def test_every_session_has_the_preset_of_its_kind_unless_one_is_named(tmp_
             "child": "worker",
             "fork": "shadow",
             "dialogue": "messenger",
+            "outside": "general",
         }
         # The one a project has is found again, with the preset it was made with.
         found, created = await ledger.project_session("Lan", "p")
@@ -987,7 +988,7 @@ async def test_the_sessions_of_a_ledger_made_before_presets_are_given_theirs_by_
         await second.close()
     conn = sqlite3.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 26
     finally:
         conn.close()
     # Opened again nothing is left to do, and a preset that was named since stays.

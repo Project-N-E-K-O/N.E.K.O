@@ -22,11 +22,15 @@
       <el-button v-if="canGitDeliver" size="small" :type="tree.pr_target ? 'primary' : undefined" :plain="Boolean(tree.pr_target)" :disabled="busy !== ''" data-testid="tree-land-pr" @click="openDeliver(updatesPr ? 'update_pr' : 'pr')">
         {{ t(updatesPr ? 'power.trees.updatePr' : tree.pr_target ? 'power.trees.createDraftPr' : 'power.trees.deliverPr') }}
       </el-button>
-      <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
-      <el-button
-        v-if="tree.state !== 'kept'" size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
-      >{{ t('power.trees.keep') }}</el-button>
-      <el-button class="btn-discard" type="danger" size="small" :disabled="busy !== ''" data-testid="tree-discard" @click="discarding = true">{{ t('power.trees.discard') }}</el-button>
+      <el-button v-if="tree.pr_asked && !skipped" size="small" :disabled="busy !== ''" data-testid="tree-land-instead" @click="instead = true">{{ t('power.trees.land') }}</el-button>
+      <!-- Where there is not room for all in one line these go to the next together: none is left there by itself. -->
+      <span class="buttons__rest">
+        <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
+        <el-button
+          v-if="tree.state !== 'kept'" size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
+        >{{ t('power.trees.keep') }}</el-button>
+        <el-button class="btn-discard" type="danger" size="small" :disabled="busy !== ''" data-testid="tree-discard" @click="discarding = true">{{ t('power.trees.discard') }}</el-button>
+      </span>
     </div>
     <div v-else-if="tree.state === 'pr_open'" class="buttons">
       <el-button
@@ -82,6 +86,15 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="instead" :title="t('power.trees.landInsteadTitle')" width="460px" append-to-body>
+      <p class="dialog-target">{{ title || tree.id }}</p>
+      <p class="muted">{{ t('power.trees.landInsteadText', { path: writtenTo }) }}</p>
+      <template #footer>
+        <el-button text @click="instead = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="busy === 'land'" data-testid="tree-land-instead-confirm" @click="landInstead">{{ t('power.trees.landInsteadConfirm') }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="discarding" :title="t('power.trees.discardTitle')" width="460px" append-to-body>
       <p class="dialog-target">{{ title || tree.id }}</p>
       <p class="muted path">{{ t('power.trees.discardText', { path: tree.workdir || tree.path }) }}</p>
@@ -121,6 +134,13 @@ const prLink = computed(() => {
 })
 const error = ref('')
 const discarding = ref(false)
+/** Asked whether to merge what its familiar wanted a pull request of. */
+const instead = ref(false)
+/**
+ * Something is asked about it, or was asked of the host and is not answered yet, also where the dialog was put away
+ * meanwhile. How the host has it stand changes on the way: whoever lists this keeps it until that is over, or what came of it is lost.
+ */
+const inHand = computed(() => delivering.value || instead.value || discarding.value || busy.value !== '')
 const delivering = ref(false)
 const deliverMode = ref<'branch' | 'pr' | 'update_pr'>('branch')
 const deliverTitle = computed(() => ({
@@ -169,16 +189,17 @@ const treeToneClass = computed(() => [
 ])
 
 watch(() => props.tree.id, (nextId, prevId) => {
-  if (prevId && prevId !== nextId && (delivering.value || busy.value === 'deliver')) {
+  if (prevId && prevId !== nextId && inHand.value) {
     emit('delivering', prevId, false)
   }
   note.value = ''
   prUrl.value = ''
   error.value = ''
   discarding.value = false
+  instead.value = false
   delivering.value = false
 })
-watch(() => delivering.value || busy.value === 'deliver', active => {
+watch(inHand, active => {
   emit('delivering', props.tree.id, active)
 })
 
@@ -247,7 +268,21 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
   return code
 }
 
+/** Where merging it writes: all of the repository, also where the project is a directory within that. */
+const writtenTo = computed(() => {
+  const { path, workdir, project_dir: project } = props.tree
+  const plain = (text: string) => text.replace(/\\/g, '/').toLowerCase()
+  const inside = workdir.slice(path.length)
+  if (!inside || !plain(workdir).startsWith(`${plain(path)}/`) || !plain(project).endsWith(plain(inside))) return project
+  const whole = project.slice(0, -inside.length)
+  // The root of a drive, or of everything, is none without its separator.
+  return /^([a-z]:)?$/i.test(whole) ? whole + project.charAt(whole.length) : whole
+})
 const land = () => act('land', async tree => landed(await landWorktree(tree.id), tree.state))
+async function landInstead() {
+  await act('land', async tree => landed(await landWorktree(tree.id, { strategy: 'working_files', instead_of_pr: true }), tree.state))
+  instead.value = false
+}
 const keep = () => act('keep', async tree => { await keepWorktree(tree.id); return t('power.trees.keptNote') })
 const open = () => act('open', async tree => { await openWorktree(tree.id); return '' })
 const repair = () => act('repair', async tree => { await repairWorktreePr(tree.id); return t('power.trees.repairPrStarted') })
@@ -372,6 +407,12 @@ async function discard() {
   align-items: center;
   gap: var(--nk-s-2);
   margin-top: var(--nk-s-3);
+}
+
+.buttons__rest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
 }
 
 .buttons .el-button + .el-button {

@@ -61,6 +61,10 @@ These documents preserve design intent and implementation context. They are grou
 - [Neko visiting: Servers contract](./visit-servers-contract) — Chinese-only. Current contract for the closed-source Servers endpoints; generated from §4.7 of the design record and pinned to it by a unit test.
 - [Neko visiting: field tests T1–T15](./visit-field-tests) — Chinese-only. Result table and `chrome://webrtc-internals` acceptance fields for the design record's field-test list.
 
+## Multi-instance and local visits
+
+- [Multi-instance and local visit developer tools](./multi-instance-local-visit) — Chinese-only implemented tool record. `scripts/multi_instance.py` runs one isolated profile per role (independent data root, runtime lock, Electron userData and ports; the official Steam shell attaches to the git backend through `customPorts`), and `scripts/local_visit_server.py` plus a local `livekit-server --dev` lets two isolated instances on one machine visit each other without the community Servers. TTS audio relay stays off by default so one shared speaker plays every line once. Not a shipped feature; the production visit contract is unchanged.
+
 ## N.E.K.O 小剧场与剧本工坊
 
 - [小剧场体验目标与设计约束](./neko-theater-optimization-plan)：当前产品目标、职责与事实权限、运行交付与工坊发布边界、验证方法及维护责任。

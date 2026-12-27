@@ -35,6 +35,14 @@ class StartOperation:
     # A slot or a saved preference can require independent ASR even on old clients.
     native_audio_only: bool | None = None
     voice_target_ready: asyncio.Event = field(default_factory=asyncio.Event)
+    # What settings said when this start began. Memory work can delay the
+    # client itself for seconds, while another window already needs an answer.
+    duplex_expected: bool = False
+    duplex_lookup: asyncio.Task | None = None
+
+    @property
+    def uses_duplex(self) -> bool:
+        return self.duplex_expected if self.native_audio_only is None else self.native_audio_only
 
     def select_voice_target(self, client):
         self.native_audio_only = getattr(client, "_is_gemini_duplex", False) is True
@@ -65,6 +73,39 @@ class SessionIdentity:
             and self.generation == getattr(manager, "_session_generation", None)
             and self.connection_generation == getattr(self.session, "_connection_generation", None)
         )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SessionOwner:
+    """The session some deferred work belongs to, even one its start has yet to install.
+
+    A start connects the model and the speech worker side by side, so work that
+    begins during it can precede ``manager.session``. That start installing its
+    own connection is not a replacement; that start being revoked or superseded is.
+    """
+
+    session: object | None
+    start: StartOperation | None
+
+    @classmethod
+    def capture(cls, manager) -> SessionOwner:
+        session = getattr(manager, "session", None)
+        start = getattr(manager, "_start_operation", None) if session is None else None
+        if start is not None and (not start.valid or start.finished.is_set()):
+            start = None  # Speech without a session outlives the last start.
+        return cls(session, start)
+
+    def is_current(self, manager) -> bool:
+        start = self.start
+        if start is not None and (not start.valid or manager._start_operation is not start):
+            return False
+        session = getattr(manager, "session", None)
+        if session is self.session:
+            return True
+        if start is None:
+            return False
+        record = manager._connection_record(session)
+        return record is not None and not record.retired and record.operation is start
 
 
 @dataclass(frozen=True, slots=True)

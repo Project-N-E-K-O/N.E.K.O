@@ -44,8 +44,11 @@ from tests.unit.nekopower.host_fakes import (
     make_host,
     scripted_runtime,
     scripts_by_commission,
+    to_be_said,
+    untold,
     wait_status,
     wait_until,
+    was_sent,
 )
 
 pytestmark = pytest.mark.unit
@@ -2390,10 +2393,9 @@ async def test_what_is_said_between_a_leader_letting_go_and_the_member_being_que
     assert (await host.ledger.get(receipt.commission_id)).status == "working"
     # Nothing else takes it up meanwhile: it would start where it was, in the leader's session. What a
     # wake brings waits; anything else is kept, and goes to the member with what the user said.
-    from nekopower.host.task_agents import _Handed
-
-    assert await host.task_agents._wake_working(receipt.commission_id, _Handed("a note", []), reason="woken") is False
-    assert await host.task_agents._wake_working(receipt.commission_id, "what the scout found", reason="woken") is True
+    assert await host.task_agents._woken(receipt.commission_id, "a note", [7]) is False
+    await to_be_said(host, receipt.commission_id, "what the scout found", kind="child")
+    assert await host.task_agents._say(receipt.commission_id) is True
     assert receipt.commission_id not in host.task_agents._queue
     assert await host.tell(receipt.commission_id, "and the footer too")
     go_on.set()
@@ -2402,7 +2404,7 @@ async def test_what_is_said_between_a_leader_letting_go_and_the_member_being_que
     told = "\n".join(_user_messages(member_llm.requests[0]))
     assert "and the footer too" in told and "what the scout found" in told and "a note" not in told
     assert "and the footer too" not in json.dumps(leader_llm.requests)
-    assert host.task_agents._said_while_handed == {}
+    assert untold(host, receipt.commission_id) == []
 
 
 async def test_what_a_leader_had_not_taken_as_it_hands_its_commission_over_waits_for_it_again(hosts, tmp_path):
@@ -2429,9 +2431,10 @@ async def test_what_a_leader_had_not_taken_as_it_hands_its_commission_over_waits
     )
     assert message is not None and refusal == "", refusal
     [wake] = await host.ledger.wakes_pending(session_id=leader.id)
-    # Handed to the leader's session with a text it has not been seen to take.
+    # Handed to the leader's session with a text it has not been seen to take: one after its opening, which it takes,
+    # and may say so only now (once that is in its record).
     await host.ledger.wakes_fire([wake.id], into=receipt.commission_id)
-    session.handed = {session.sent + 1: [wake.id]}
+    was_sent(session, session.sent + 1, handed={session.sent + 1: [wake.id]})
     assert await host.ledger.wakes_pending(session_id=leader.id) == []
 
     release.set()
@@ -2633,23 +2636,22 @@ async def test_what_is_said_as_a_commission_is_handed_over_and_written_down_afte
     await _allow_members(host)
     receipt = await _dispatch(host, "fix the header of the shop site")
     await wait_until(lambda: len(leader_llm.requests) == 1, what="the leader being at work")
-    append = host.ledger.append_event
+    put_down = host.ledger.to_tell_add
     writing, go_on = asyncio.Event(), asyncio.Event()
 
-    async def slowly(commission_id: str, kind: str, payload: dict[str, Any]) -> Any:
-        if kind == "told" and not writing.is_set():
+    async def slowly(commission_id: str, kind: str, text: str, **more: Any) -> Any:
+        if kind == "said" and not writing.is_set():
             writing.set()
             await go_on.wait()
-        return await append(commission_id, kind, payload)
+        return await put_down(commission_id, kind, text, **more)
 
-    monkeypatch.setattr(host.ledger, "append_event", slowly)
+    monkeypatch.setattr(host.ledger, "to_tell_add", slowly)
 
     # Said while the leader is at work, before it hands the commission over; written down only after it has.
     telling = asyncio.ensure_future(host.tell(receipt.commission_id, "and make the logo smaller"))
     await asyncio.wait_for(writing.wait(), 10)
     at_first.set()
     await wait_until(lambda: len(member_llm.requests) == 1, what="the member being at work on it")
-    assert receipt.commission_id not in host.task_agents._said_while_handed
     go_on.set()
     assert await telling is True
     at_work.set()
@@ -2692,8 +2694,7 @@ async def test_what_is_said_while_it_is_put_on_record_as_handed_over_reaches_the
     release.set()
     await asyncio.wait_for(writing.wait(), 10)
 
-    # Queued for the member, the record not written yet: nothing is kept aside any more, and it is said to it there.
-    assert receipt.commission_id not in host.task_agents._said_while_handed
+    # Queued for the member, the record not written yet: it is said to it there.
     assert await host.tell(receipt.commission_id, "and the footer too")
     go_on.set()
     working.set()
@@ -2705,7 +2706,7 @@ async def test_what_is_said_while_it_is_put_on_record_as_handed_over_reaches_the
 
 
 async def test_a_commission_stopped_as_its_leader_lets_go_is_not_put_on_record_as_handed_over(
-    hosts, tmp_path, monkeypatch, caplog
+    hosts, tmp_path, monkeypatch
 ):
     host, receipt, _session, _leader_llm, member_llm, release = await _handing_over(hosts, tmp_path)
     leader = await host.ledger.lead_session("Lan", "Shop site")
@@ -2724,19 +2725,21 @@ async def test_a_commission_stopped_as_its_leader_lets_go_is_not_put_on_record_a
     await asyncio.wait_for(reached.wait(), 10)
     # Stopped between the leader letting go of it and its being queued for the member.
     await host.ledger.transition(receipt.commission_id, "cancelled", reason="stopped by the user")
-    with caplog.at_level("WARNING"):
-        go_on.set()
-        await wait_until(lambda: receipt.commission_id not in host.task_agents._said_while_handed, what="the hand-over ending")
-        await host.task_agents.settle()
+    go_on.set()
+    await wait_until(lambda: receipt.commission_id not in host.task_agents._handing_to, what="the hand-over ending")
+    await host.task_agents.settle()
 
     stopped = await host.ledger.get(receipt.commission_id)
     # It stays the leader's, no member is started for it, and nothing says it was handed over.
     assert (stopped.status, stopped.session_id, stopped.handed_by) == ("cancelled", leader.id, None)
     assert await _events(host, receipt.commission_id, "handed_over") == [] and member_llm.requests == []
-    # What was said to it meanwhile is on record with it, and that it was not passed on is logged, without the words.
+    # What was said to it meanwhile is on record with it, and that nobody is told it any more.
     assert await _events(host, receipt.commission_id, "told") == [{"text": "and make the logo smaller", "queued": True}]
-    logged = [record.getMessage() for record in caplog.records if "was not handed over" in record.getMessage()]
-    assert len(logged) == 1 and "1 thing(s) said or handed to it" in logged[0] and "logo" not in logged[0]
+    settled = await host.ledger.run(
+        lambda conn: [tuple(row) for row in conn.execute("SELECT kind, state, reason FROM to_tell ORDER BY id")]
+    )
+    assert [row for row in settled if row[0] == "said"] == [("said", "void", "its commission is over")]
+    assert {state for _kind, state, _reason in settled} == {"void"} and untold(host, receipt.commission_id) == []
 
 
 async def test_two_calls_to_hand_one_commission_over_at_once_hand_it_over_once(hosts, tmp_path, monkeypatch):
@@ -3074,7 +3077,7 @@ async def test_a_commission_that_went_while_its_member_was_looked_for_is_not_mar
     with pytest.raises(RuntimeError, match="not at work any more"):
         await host.task_agents._cb_hand_over(leader.id, {"to": member.name, "description": "d", "brief": "b"})
 
-    assert live.handing_over is None and receipt.commission_id not in host.task_agents._said_while_handed
+    assert live.handing_over is None and untold(host, receipt.commission_id) == []
     assert host.task_agents._handing_claims == set()
     live.closing = False
     host.brain.drop_pending_dispatches()

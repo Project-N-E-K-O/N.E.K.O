@@ -71,19 +71,23 @@ def test_near_tail_retraction_remains_visible():
     assert count_tokens(result) <= 500
 
 
-@pytest.mark.parametrize("setting", [None, "0"])
-def test_disabled_summary_and_review_use_original_window(monkeypatch, setting):
+@pytest.mark.parametrize("setting", [None, "0", "1"])
+def test_summary_and_review_follow_runtime_switch(monkeypatch, setting):
     if setting is None:
         monkeypatch.delenv("NEKO_ROLE_RUNTIME")
     else:
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", setting)
-    raw = _long("他提到“雨”。我没有答应。")
+    quote = "他提到“雨”。我没有答应。"
+    raw = _long(quote)
     msg = HumanMessage(raw)
-    before = truncate_head_tail_tokens(raw, 250, 250)
     reader = object.__new__(CompressedRecentHistoryManager)
-    assert reader._render_message_content(msg) == before
-    assert _render_review_message_content(msg) == (before, True)
-    assert reader._summary_prompt_locale_text([msg]) == before
+    view = reader._render_message_content(msg)
+    if setting == "0":
+        assert view == truncate_head_tail_tokens(raw, 250, 250)
+    else:
+        assert quote in view and view.count(OMISSION) == 2
+    assert _render_review_message_content(msg) == (view, True)
+    assert reader._summary_prompt_locale_text([msg]) == view
 
 
 @pytest.mark.asyncio
@@ -157,10 +161,10 @@ async def test_archived_turn_to_fact_prompt_keeps_correction_in_one_part_only(tm
     monkeypatch.setattr("memory.facts.get_global_language_full", lambda: "zh-CN")
     assert await store.aextract_facts_and_detect_signals("小天", messages, judge=False) == ([], [], [])
     assert len(prompts) == 1 and "[SOURCE 1]" in prompts[0]
-    assert (quote in prompts[0]) == (setting == "1" and parts_kind == "plain")
+    assert (quote in prompts[0]) == (setting in (None, "1") and parts_kind == "plain")
     assert messages[0].content == raw
     assert original == untouched
-    assert ("memory_multipart" in messages[0].additional_kwargs) == (setting == "1" and parts_kind != "plain")
+    assert ("memory_multipart" in messages[0].additional_kwargs) == (setting in (None, "1") and parts_kind != "plain")
 
 
 def test_fair_share_reselects_from_the_original():

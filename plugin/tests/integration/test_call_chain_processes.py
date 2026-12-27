@@ -22,6 +22,8 @@ from plugin.server.application.plugins import call_audit, capability_gate, dispa
 from plugin.server.messaging.handlers import memory as memory_handlers
 from plugin.server.messaging.request_router import PluginRouter
 
+from tests.support.loop_waits import wait_until
+
 pytestmark = pytest.mark.plugin_integration
 
 MEMORY = capability_gate.MEMORY_READ
@@ -150,9 +152,7 @@ async def test_self_not_approved_and_allowed_aggregation(world):
 async def test_message_push_is_judged_and_reaches_the_plane_unchanged(world):
     world.grants["chain_a"] = {PUSH}
     assert (await world.run("chain_b", "call", {"target": "chain_a:push"}))["value"] is True
-    async with asyncio.timeout(3):
-        while not world.forwarded:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: world.forwarded, 3)
     assert "_rpc_parent_request_id" not in world.forwarded[0]
     (decision,) = world.entries(kind="decision")
     assert (decision["operation"], decision["reason"]) == ("MESSAGE_PUSH", "caller_chain")
@@ -174,9 +174,7 @@ async def test_push_routed_after_the_result_keeps_its_chain(world, monkeypatch):
     assert (await world.run("chain_b", "call", {"target": "chain_a:push"}))["value"] is True
     assert len(capability_gate.registry) == 0 and world.forwarded == []
     release.set()
-    async with asyncio.timeout(3):
-        while not world.forwarded:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: world.forwarded, 3)
     assert "_rpc_parent_request_id" not in world.forwarded[0]
     (decision,) = world.entries(kind="decision")
     assert decision["chain"] == ["chain_b", "chain_a"] and decision["reason"] == "caller_chain"
@@ -194,9 +192,7 @@ async def test_unattributed_and_possible_laundering(world):
 async def test_forged_parent_and_ctx_neither_borrow_nor_drag_in(world):
     world.grants.update({"chain_a": {MEMORY}, "chain_b": {MEMORY}})
     held = asyncio.create_task(world.run("chain_a", "hold"))
-    async with asyncio.timeout(3):
-        while len(capability_gate.registry) == 0:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: len(capability_gate.registry) != 0, 3)
     (a_record,) = capability_gate.registry._records.values()
     try:
         view = await world.run("chain_c", "forge", {"parent": a_record.call_id, "target": "chain_b:chain"})
@@ -216,9 +212,7 @@ async def test_audit_holds_no_arguments_results_bodies_or_error_text(world):
     assert read == {"ok": True, "value": "SENTINEL-RESULT"}
     pushed = await world.run("chain_b", "call", {"target": "chain_a:push", "params": {"secret": "SENTINEL-PUSH"}})
     assert pushed == {"ok": True, "value": True}
-    async with asyncio.timeout(3):
-        while not world.forwarded:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: world.forwarded, 3)
     await world.run("chain_b", "call", {"target": "chain_a:fail"})
     assert world.entries(kind="forward", target="chain_a", result="PLUGIN_EXECUTION_FAILED")
     assert call_audit.close() is True  # the writer has exited: the file is complete
@@ -239,9 +233,7 @@ async def test_switch_on_still_registers_judges_and_records(monkeypatch, tmp_pat
         reply = await world.run("chain_b", "call", {"target": "chain_a:read_memory"})
         assert reply == {"ok": True, "value": "SENTINEL-RESULT"}
         await world.run("chain_b", "call", {"target": "chain_a:push"})
-        async with asyncio.timeout(3):
-            while not world.forwarded:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: world.forwarded, 3)
         assert "_rpc_parent_request_id" not in world.forwarded[0]
         decisions = {d["operation"]: d for d in world.entries(kind="decision")}
         assert set(decisions) == {"MEMORY_QUERY", "MESSAGE_PUSH"}

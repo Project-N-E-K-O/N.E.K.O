@@ -464,7 +464,7 @@ class _Answers:
         self.result = result
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> GatewayResult:
+    async def call(self, name: str, arguments: dict[str, Any], call_id: str = "") -> GatewayResult:
         self.calls.append((name, dict(arguments)))
         if isinstance(self.result, BaseException):
             raise self.result

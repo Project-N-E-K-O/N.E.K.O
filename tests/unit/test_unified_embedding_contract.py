@@ -23,6 +23,8 @@ from memory import embeddings
 from memory._embeddings import spec as spec_module
 from memory._embeddings.resources import _change_stamp
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.unit_fast
 
 
@@ -140,11 +142,11 @@ def test_resource_cache_rejects_equal_length_overwrite_with_restored_mtime(tmp_p
     # The change stamp comes from a coarse kernel clock; back-to-back writes
     # can share one tick, so retry until it observably moves.
     before = _change_stamp(path, stamp)
-    deadline = time.monotonic() + 2
+    budget = WaitBudget(2)
     while True:
         path.write_bytes(b"other synthetic resource")
         os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-        if _change_stamp(path, path.stat()) != before or time.monotonic() > deadline:
+        if _change_stamp(path, path.stat()) != before or budget.spent():
             break
         time.sleep(0.01)
     assert shared.spec()["weights_sha256"]["model"] != first["weights_sha256"]["model"]

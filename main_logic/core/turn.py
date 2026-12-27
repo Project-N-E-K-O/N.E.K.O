@@ -1197,6 +1197,9 @@ class TurnMixin:
             # She called a tool that acts in this turn; its result was the
             # one judgement of the turn, so nothing checks her words afterwards.
             turn_end_msg['acted_through_tools'] = True
+        held = getattr(self, "_live_plugin_unchecked_serial", None)
+        if held is not None and held == turn_end_msg['user_turn_serial']:
+            turn_end_msg['check_held'] = True
         self.sync_message_queue.put(turn_end_msg)
         if reply_turn is not None:
             reply_turn.turn_ended = True

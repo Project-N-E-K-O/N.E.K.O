@@ -66,6 +66,7 @@ from nekopower.runtime.loop.session import CustomEntry, JsonlSessionStorage, Mes
 from nekopower.runtime.loop.session.jsonl import entries_from_json_lines
 from nekopower.runtime.loop.session.tree import path_to_entry
 from nekopower.runtime.snapshot import SYSTEM_FILE, read_snapshot, write_snapshot
+from nekopower.runtime.transcript_io import TRANSCRIPT_PARTIAL_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -339,7 +340,7 @@ def fork_record(
     # conversation that ends in the middle of something. Written under
     # another name first, and given its own once the snapshot is there
     # as well: what is left of a copy that failed is never a record.
-    partial = target_path.with_name(target_path.name + ".partial")
+    partial = target_path.with_name(TRANSCRIPT_PARTIAL_FILE)
     partial.unlink(missing_ok=True)
     _drive(JsonlSessionStorage(partial).append_batch([*path, *synthetic_results, marker]))
     snapshot = read_snapshot(source_dir)

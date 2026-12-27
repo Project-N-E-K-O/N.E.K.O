@@ -3,6 +3,7 @@ import {
   PREVIEW_ORIGIN,
   appearanceTest,
   installMarketCatalogFixture,
+  isolateAppearanceApis,
 } from './plugin-manager-test-helpers'
 
 /**
@@ -207,6 +208,23 @@ appearanceTest('nothing to look at: no dot, no line', async ({ page }) => {
   await expect(page.getByTestId('installed-attention')).toHaveCount(0)
 })
 
+appearanceTest('an unknown Market install version never reads as up to date', async ({ page }) => {
+  await installedFixture(page)
+  const record = plugin('table', 'Snap table', {
+    install_source: { source: 'market', source_detail: { plugin_market_id: '42', version: '', channel: 'stable' } },
+  })
+  await page.route((url) => url.pathname === '/plugins', route =>
+    route.fulfill({ json: { plugins: [record], message: '' } })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(card(page, 'table')).toBeVisible()
+  await page.getByTestId('plugin-list-more-actions').click()
+  await visibleMenu(page).locator('[data-action="checkUpdates"]').click()
+  const drawer = page.getByTestId('plugin-update-drawer')
+  await expect(drawer).toContainText('Some plugins could not be checked')
+  await expect(drawer).not.toContainText('All plugins are up to date')
+})
+
 appearanceTest('the head’s "more" keeps checking for updates, importing and packaging reachable', async ({ page }) => {
   await installedFixture(page)
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -266,6 +284,345 @@ appearanceTest('old links to the plugins land where their things are now', async
   await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
   await expect(currentTab(page)).toHaveText('Market')
   await expect(page.locator('.market-panel')).toBeVisible()
+})
+
+async function desktopHandoffs(page: Page, stallFirstPreferences = false) {
+  const { plugins } = await installedFixture(page, { latest: '1.0.0' })
+  const items = await installMarketCatalogFixture(page, 3)
+  const lookups: number[] = []
+  const installs: string[] = []
+  const running = new Set<number>()
+  const failed = new Set<number>()
+  await page.route('**/market/installed*', route => route.fulfill({ json: {
+    installed: items.filter(item => plugins.some(entry => entry.id === item.slug)).map(item => ({
+      plugin_id: item.slug, market_installed: true, effective_source: 'market', effective_version: '1.0.0',
+      latest_install_source: { plugin_market_id: String(item.id), channel: 'stable', version: '1.0.0' },
+    })),
+  } }))
+  for (const item of items) {
+    const endpoint = `**/market/catalog/api/v1/plugins/${item.id}`
+    await page.route(endpoint, route => {
+      lookups.push(item.id)
+      return route.fulfill({ json: item })
+    })
+    await page.route(`${endpoint}/versions?*`, route => route.fulfill({ json: [
+      item.latest_version, { ...item.latest_version, id: item.id * 10 + 1, version: '0.9.0' },
+    ] }))
+    await page.route(`**/market/tasks/task-${item.id}`, route => {
+      const status = running.has(item.id) ? 'downloading' : failed.has(item.id) ? 'failed' : 'completed'
+      if (status === 'completed' && !plugins.some(entry => entry.id === item.slug)) {
+        plugins.push(plugin(item.slug, item.name, { install_source: { source: 'market' } }))
+      }
+      return route.fulfill({ json: {
+        task_id: `task-${item.id}`, status, stage: status === 'downloading' ? 'download' : status,
+        progress: status === 'completed' ? 1 : 0.4,
+        result: status === 'completed' ? { install: { plugin_id: item.slug } } : null,
+      } })
+    })
+  }
+  await page.route('**/market/download-preferences', route => route.fulfill({ json: DOWNLOAD_PREFERENCES }))
+  if (stallFirstPreferences) {
+    // Leave the first GET unanswered until the client aborts it.
+    await page.route('**/market/download-preferences', () => {}, { times: 1 })
+  }
+  await page.route('**/market/install', route => {
+    const { plugin_id, version } = route.request().postDataJSON()
+    installs.push(`${plugin_id}@${version}`)
+    return route.fulfill({ json: { task_id: `task-${plugin_id}` } })
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(page.getByTestId('installed-search')).toBeVisible()
+  const open = async (...targets: Array<[number, string?]>) => {
+    const results = await page.evaluate(requests => Promise.all(requests.map(detail => {
+      const event = new CustomEvent('neko:market-handoff', { detail }) as CustomEvent & {
+        navigationAccepted?: Promise<boolean>
+      }
+      window.dispatchEvent(event)
+      return event.navigationAccepted
+    })), targets.map(([pluginId, version = '1.0.0']) => ({ pluginId, version })))
+    expect(results).toEqual(targets.map(() => true))
+    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins`)
+  }
+  const confirm = page.getByRole('button', { name: 'Install to N.E.K.O.' })
+  const expectPrompt = async (name: string, version = '1.0.0') => {
+    await expect(page.locator('.market-handoff-dialog__name')).toHaveText(name)
+    await expect(page.locator('.market-handoff-dialog__versions')).toContainText(version)
+    await expect(confirm).toBeEnabled()
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+  }
+  return { open, confirm, expectPrompt, installs, lookups, running, failed }
+}
+
+appearanceTest('stalled download preferences release the next link without starting the first install', async ({ page }) => {
+  const { open, confirm, expectPrompt, installs } = await desktopHandoffs(page, true)
+  await open([101], [102, '0.9.0'])
+  await expectPrompt('Quick translate')
+  await confirm.click()
+  await expect(page.getByText(/Could not save download settings/)).toBeVisible({ timeout: 12000 })
+  await expectPrompt('Tea timer', '0.9.0')
+  expect(installs).toEqual([])
+  await confirm.click()
+  await expect(card(page, 'tea_timer')).toBeVisible({ timeout: 10000 })
+  expect(installs).toEqual(['102@0.9.0'])
+})
+
+appearanceTest('an invalid version cannot open the latest release or block the next link', async ({ page }) => {
+  const { open, expectPrompt, lookups, installs } = await desktopHandoffs(page)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins?marketPluginId=101&marketVersion=1..0`)
+  await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(page.getByTestId('installed-search')).toBeVisible()
+  await open([102, '0.9.0'])
+  await expectPrompt('Tea timer', '0.9.0')
+  expect(lookups).toEqual([102])
+  expect(installs).toEqual([])
+})
+
+for (const interrupted of ['submission', 'tracking']) {
+  appearanceTest(`lost ${interrupted} does not report failure, resubmit or block the next link`, async ({ page }) => {
+    const { open, expectPrompt, confirm, installs } = await desktopHandoffs(page)
+    if (interrupted === 'submission') {
+      await page.route('**/market/install', route => {
+        const data = route.request().postDataJSON()
+        installs.push(`${data.plugin_id}@${data.version}`)
+        return route.abort('failed')
+      }, { times: 1 })
+    } else {
+      await page.route('**/market/tasks/task-101', route => route.fulfill({ status: 503 }))
+    }
+    await open([101], [102, '0.9.0'])
+    await expectPrompt('Quick translate')
+    await confirm.click()
+    await expect(page.getByText(/Quick translate may still be running/)).toBeVisible({ timeout: 12000 })
+    await expect(page.getByText(/Install failed/)).toHaveCount(0)
+    await expectPrompt('Tea timer', '0.9.0')
+    expect(installs).toEqual(['101@1.0.0'])
+    await confirm.click()
+    await expect(card(page, 'tea_timer')).toBeVisible({ timeout: 10000 })
+    expect(installs).toEqual(['101@1.0.0', '102@0.9.0'])
+  })
+}
+
+appearanceTest('an upgrade overtaken by another window needs fresh downgrade consent', async ({ page, context }) => {
+  const other = await context.newPage()
+  const unexpected = await isolateAppearanceApis(other)
+  let installed = '1.0.0'
+  const applied: string[] = []
+  const attempts: Array<[string, string, string]> = []
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const openWindow = async (win: Page, target: string) => {
+    await installedFixture(win, { latest: '1.0.0' })
+    const item = (await installMarketCatalogFixture(win, 1))[0]!
+    const latest = { ...item.latest_version, version: '3.0.0' }
+    const endpoint = `**/market/catalog/api/v1/plugins/${item.id}`
+    await win.route(endpoint, route => route.fulfill({ json: { ...item, latest_version: latest } }))
+    await win.route(`${endpoint}/versions?*`, route => route.fulfill({ json: [latest, { ...latest, version: '2.0.0' }] }))
+    await win.route('**/market/installed*', route => route.fulfill({ json: { installed: [{
+      plugin_id: item.slug, effective_version: installed, effective_source: 'market',
+      latest_install_source: { plugin_market_id: String(item.id), version: installed, channel: 'stable' },
+    }] } }))
+    await win.route('**/market/download-preferences', route => route.fulfill({ json: DOWNLOAD_PREFERENCES }))
+    await win.route('**/market/install', async route => {
+      const { mode, version, expected_current_version: expected } = route.request().postDataJSON()
+      attempts.push([mode, expected, version])
+      if (win === page) await delayed
+      if (expected !== installed) {
+        return route.fulfill({ status: 409, json: { detail: { code: 'plugin_upgrade_plan_changed' } } })
+      }
+      installed = version
+      applied.push(version)
+      return route.fulfill({ json: { task_id: 'accepted' } })
+    })
+    await win.route('**/market/tasks/accepted', route => route.fulfill({ json: {
+      task_id: 'accepted', status: 'completed', stage: 'completed', progress: 1,
+      result: { install: { plugin_id: item.slug } },
+    } }))
+    await win.goto(`${PREVIEW_ORIGIN}/ui/plugins?marketPluginId=${item.id}&marketVersion=${target}`)
+    await win.getByRole('button', { name: 'Confirm Upgrade' }).click()
+  }
+  try {
+    await openWindow(page, '2.0.0')
+    await expect.poll(() => attempts.length).toBe(1)
+    await openWindow(other, '3.0.0')
+    await expect.poll(() => applied).toEqual(['3.0.0'])
+    await expect(other.getByRole('dialog')).toHaveCount(0)
+    release()
+    const downgrade = page.getByRole('button', { name: 'Confirm Downgrade' })
+    await expect(downgrade).toBeEnabled()
+    await expect(page.locator('.market-handoff-dialog__versions')).toContainText('3.0.0')
+    await expect(page.locator('.market-handoff-dialog__versions')).toContainText('2.0.0')
+    expect(applied).toEqual(['3.0.0'])
+    expect(attempts).toEqual([['upgrade', '1.0.0', '2.0.0'], ['upgrade', '1.0.0', '3.0.0']])
+    await downgrade.click()
+    await expect.poll(() => applied).toEqual(['3.0.0', '2.0.0'])
+    expect(attempts[2]).toEqual(['reinstall', '3.0.0', '2.0.0'])
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(unexpected).toEqual([])
+  } finally {
+    release()
+    await other.close()
+  }
+})
+
+appearanceTest('desktop links arriving during a slow first load survive in order, with one prompt per version', async ({ page }) => {
+  const { open, expectPrompt, installs, lookups } = await desktopHandoffs(page)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/MarketHandoffDialog-*.js', async route => {
+    await gate
+    await route.continue()
+  })
+  try {
+    await open([101])
+    await expect(page.getByTestId('deferred-panel-loading')).toBeVisible()
+    await open([102])
+    await open([101])
+    await open([102])
+    await open([101, '0.9.0'])
+    expect(lookups).toEqual([])
+  } finally {
+    release()
+  }
+  await expectPrompt('Quick translate')
+  await page.keyboard.press('Escape')
+  await expectPrompt('Tea timer')
+  await page.keyboard.press('Escape')
+  await expectPrompt('Quick translate', '0.9.0')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(lookups).toEqual([101, 102, 101])
+  expect(installs).toEqual([])
+})
+
+appearanceTest('three desktop installs require three confirmations even with links during progress and confirmation', async ({ page }) => {
+  const { open, confirm, expectPrompt, installs, lookups, running } = await desktopHandoffs(page)
+  running.add(101)
+  await open([101])
+  await expectPrompt('Quick translate')
+  await confirm.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('40%')
+  await page.getByRole('button', { name: 'Install silently' }).click()
+  await expect(dialog).toBeHidden()
+  await open([102])
+  await open([101])
+  await expect(dialog).toContainText('40%')
+  expect(lookups).toEqual([101])
+  running.clear()
+  await expectPrompt('Tea timer')
+  await open([103])
+  await open([102])
+  await open([103])
+  await expectPrompt('Tea timer')
+  expect(lookups).toEqual([101, 102])
+  expect(installs).toEqual(['101@1.0.0'])
+  await confirm.click()
+  await expectPrompt('Board games')
+  expect(installs).toEqual(['101@1.0.0', '102@1.0.0'])
+  await confirm.click()
+  await expect(card(page, 'board_games')).toBeVisible({ timeout: 10000 })
+  await expect(dialog).toHaveCount(0)
+  for (const id of ['quick_translate', 'tea_timer', 'board_games']) await expect(card(page, id)).toBeVisible()
+  expect(installs).toEqual(['101@1.0.0', '102@1.0.0', '103@1.0.0'])
+  expect(lookups).toEqual([101, 102, 103])
+})
+
+appearanceTest('a burst of desktop links preserves a failure until acknowledged and skips only the cancelled request', async ({ page }) => {
+  const { open, expectPrompt, confirm, installs, failed, lookups } = await desktopHandoffs(page)
+  failed.add(101)
+  await open([101], [101], [102], [103])
+  await expectPrompt('Quick translate')
+  await confirm.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Install failed')
+  await expect(dialog).toContainText('Quick translate')
+  expect(lookups).toEqual([101])
+  await dialog.locator('.el-dialog__footer').getByRole('button', { name: 'Close' }).click()
+  await expectPrompt('Tea timer')
+  await page.keyboard.press('Escape')
+  await expectPrompt('Board games')
+  await confirm.click()
+  await expect(card(page, 'board_games')).toBeVisible({ timeout: 10000 })
+  expect(installs).toEqual(['101@1.0.0', '103@1.0.0'])
+  expect(lookups).toEqual([101, 102, 103])
+})
+
+appearanceTest('closing a slow handoff loader drops that lookup and allows a later link', async ({ page }) => {
+  await installedFixture(page)
+  const [first, second] = await installMarketCatalogFixture(page, 2)
+  const lookups: number[] = []
+  for (const item of [first!, second!]) {
+    const endpoint = `**/market/catalog/api/v1/plugins/${item.id}`
+    await page.route(endpoint, route => {
+      lookups.push(item.id)
+      return route.fulfill({ json: item })
+    })
+    await page.route(`${endpoint}/versions?*`, route => route.fulfill({ json: [item.latest_version] }))
+  }
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/MarketHandoffDialog-*.js', async route => {
+    await gate
+    await route.continue()
+  })
+  try {
+    await page.goto(`${PREVIEW_ORIGIN}/ui/plugins?marketPluginId=${first!.id}`, { waitUntil: 'domcontentloaded' })
+    const loader = page.locator('.consent-loader-host > .deferred-panel')
+    await expect(loader).toBeInViewport()
+    await loader.getByRole('button', { name: 'Close' }).click()
+    await expect(loader).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await page.evaluate(pluginId => {
+    window.dispatchEvent(new CustomEvent('neko:market-handoff', { detail: { pluginId } }))
+  }, String(second!.id))
+  await expect(page.locator('.market-handoff-dialog__name')).toHaveText(second!.name)
+  expect(lookups).toEqual([second!.id])
+})
+
+appearanceTest('a desktop handoff asks first, then shows the new card on the Installed tab', async ({ page }) => {
+  const { plugins } = await installedFixture(page, { latest: '1.0.0' })
+  const item = (await installMarketCatalogFixture(page, 1))[0]!
+  const release = item.latest_version
+  await page.route('**/market/installed*', route => route.fulfill({ json: { installed: [] } }))
+  const endpoint = `**/market/catalog/api/v1/plugins/${item.id}`
+  await page.route(endpoint, route => route.fulfill({ json: item }))
+  await page.route(`${endpoint}/versions?*`, route => route.fulfill({ json: [release] }))
+  await page.route('**/market/download-preferences', route => route.fulfill({ json: DOWNLOAD_PREFERENCES }))
+  const installs: Array<Record<string, unknown>> = []
+  await page.route('**/market/install', route => {
+    installs.push(route.request().postDataJSON())
+    plugins.push(plugin(item.slug, item.name, { install_source: { source: 'market' } }))
+    return route.fulfill({ json: { task_id: 'handoff' } })
+  })
+  await page.route('**/market/tasks/handoff', route => route.fulfill({ json: {
+    task_id: 'handoff', status: 'completed', stage: 'completed', progress: 1,
+    result: { install: { plugin_id: item.slug } },
+  } }))
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins?marketPluginId=${item.id}&marketVersion=${release.version}`)
+  const confirm = page.getByRole('button', { name: 'Install to N.E.K.O.' })
+  await expect(confirm).toBeVisible()
+  await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await page.keyboard.press('Escape')
+  await expect(confirm).toBeHidden()
+  const accepted = await page.evaluate(detail => new Promise<boolean>(resolve => {
+    const reply = 'neko:market-handoff-result:' + crypto.randomUUID()
+    window.addEventListener(reply, event => resolve((event as CustomEvent).detail === true), { once: true })
+    const unhandled = window.dispatchEvent(new CustomEvent('neko:market-handoff-request', {
+      detail: JSON.stringify({ ...detail, reply }), cancelable: true,
+    }))
+    if (unhandled) resolve(false)
+  }), {
+    pluginId: String(item.id), version: release.version,
+  })
+  expect(accepted).toBe(true)
+  await expect(confirm).toBeVisible()
+  expect(installs).toHaveLength(0)
+  await confirm.click()
+  await expect(card(page, item.slug)).toBeVisible({ timeout: 10000 })
+  expect(installs).toHaveLength(1)
+  expect(installs[0]).toMatchObject({ plugin_id: String(item.id), version: release.version, mode: 'install' })
 })
 
 appearanceTest('the market: pages, the head, a card opening its drawer, and an install shown on its card across a reload', async ({ page }) => {

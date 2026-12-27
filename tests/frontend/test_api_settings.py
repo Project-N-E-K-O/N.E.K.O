@@ -3057,3 +3057,85 @@ def test_legacy_vision_notice_appears_when_custom_models_are_turned_on(mock_page
     }""")
     expect(mock_page.locator("#legacyVisionNotice")).to_be_visible()
     expect(mock_page.locator("#legacyVisionNoticeText")).to_contain_text("llava")
+
+
+def _establish_free_baseline(page: Page):
+    result = page.evaluate(
+        """async () => {
+            const cfg = await (await fetch('/api/config/page_config', { cache: 'no-store' })).json();
+            const r = await fetch('/api/config/core_api', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': cfg.autostart_csrf_token || '',
+                },
+                body: JSON.stringify({
+                    coreApiKey: 'free-access', coreApi: 'free',
+                    assistApi: 'free', enableCustomApi: false,
+                }),
+            });
+            return await r.json();
+        }"""
+    )
+    assert result.get("success"), f"Failed to establish free baseline: {result}"
+
+
+def _open_free_advanced_settings(page: Page, server: str):
+    page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    page.goto(f"{server}/api_key")
+    expect(page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    _establish_free_baseline(page)
+    page.reload()
+    expect(page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    _open_screen(page, "advanced")
+    page.wait_for_selector("#coreApiSelect option[value='free']", state="attached", timeout=10000)
+    expect(page.locator("#coreApiSelect")).to_have_value("free", timeout=5000)
+
+
+@pytest.mark.frontend
+def test_pure_free_toggle_preserves_free(mock_page: Page, running_server: str):
+    """Enabling then disabling custom API in a free setup leaves coreApi/assistApi as free."""
+    _open_free_advanced_settings(mock_page, running_server)
+    mock_page.evaluate(
+        """() => {
+            const cb = document.getElementById('enableCustomApi');
+            cb.checked = true; cb.dispatchEvent(new Event('change', {bubbles: true}));
+            cb.checked = false; cb.dispatchEvent(new Event('change', {bubbles: true}));
+        }"""
+    )
+    payload = mock_page.evaluate(
+        """async () => {
+            window.__captured = null;
+            window.saveApiKey = async (p) => { window.__captured = JSON.parse(JSON.stringify(p)); };
+            const div = document.getElementById('current-api-key');
+            if (div) div.dataset.hasKey = 'false';
+            await save_button_down({ preventDefault() {} });
+            return window.__captured;
+        }"""
+    )
+    assert payload is not None, "Normal free-tier toggle must not be blocked"
+    assert payload["coreApi"] == "free", f"core drifted: {payload['coreApi']!r}"
+    assert payload["assistApi"] == "free", f"assist drifted: {payload['assistApi']!r}"
+
+
+@pytest.mark.frontend
+def test_empty_dropdown_save_is_blocked(mock_page: Page, running_server: str):
+    """Saving with custom API enabled while provider dropdowns are empty must be blocked."""
+    _open_free_advanced_settings(mock_page, running_server)
+    blocked = mock_page.evaluate(
+        """async () => {
+            const core = document.getElementById('coreApiSelect');
+            const assist = document.getElementById('assistApiSelect');
+            core.innerHTML = ''; assist.innerHTML = '';
+            core.value = ''; assist.value = '';
+            const cb = document.getElementById('enableCustomApi');
+            cb.checked = true; cb.dispatchEvent(new Event('change', {bubbles: true}));
+            window.__captured = null;
+            window.saveApiKey = async (p) => { window.__captured = JSON.parse(JSON.stringify(p)); };
+            const div = document.getElementById('current-api-key');
+            if (div) div.dataset.hasKey = 'false';
+            await save_button_down({ preventDefault() {} });
+            return window.__captured === null;
+        }"""
+    )
+    assert blocked is True, "Empty coreApi with custom API enabled must be blocked on save"

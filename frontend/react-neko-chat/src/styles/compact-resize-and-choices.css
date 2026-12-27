@@ -172,6 +172,12 @@
   pointer-events: none;
 }
 
+/* 从毛线球展开时条是刚挂上来的：把手直接藏着，不从「看得见」淡下去，
+   不然条还没放出来，上沿先闪一下这根把手（和 compact-yarn-fold.css 里字、把手的处理一样）。 */
+.app-shell:has(.compact-chat-surface-shell[data-compact-yarn-from-ball]) .compact-history-visibility-handle.is-collapsing {
+  transition: none;
+}
+
 /* 上方的东西（历史把手不算）要让开上沿那行小字：它只在打字、她又正在说时出现 */
 @media (prefers-reduced-motion: reduce) {
   .compact-history-visibility-handle,
@@ -269,17 +275,10 @@ body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-g
   font: 500 var(--nk-fs-sm)/1 var(--nk-font-num);
 }
 
+/* 一条只占一行，放不下末尾省略；鼠标移上去或键盘聚焦时滚动着看全（composer-option-marquee） */
 body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option-text {
   padding-top: 1px;
   line-height: 22px;
-  white-space: normal;
-  overflow: visible;
-}
-
-body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option-text-inner {
-  white-space: normal;
-  animation: none;
-  transform: none;
 }
 
 body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option.is-placeholder {

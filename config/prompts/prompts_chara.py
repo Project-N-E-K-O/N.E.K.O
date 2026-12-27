@@ -31,6 +31,7 @@ from config.prompts.prompts_persona_v2 import (
     PROMPT_VERSION_V1,
     build_default_base_prompt_v2,
     normalize_prompt_version,
+    previous_release_wording,
 )
 
 # ============================================================================
@@ -278,6 +279,12 @@ _V2_NORMALIZED_TO_LANG = {
     for lang, parts in _L10N.items()
     for gender in ("female", "male")
 }
+_V2_NORMALIZED_TO_LANG.update({
+    _normalize_default_prompt_text(
+        previous_release_wording(build_default_base_prompt_v2(lang, l10n_parts=parts))
+    ): lang
+    for lang, parts in _L10N.items()
+})
 _ALL_DEFAULTS_STRIPPED = set(_V1_NORMALIZED_TO_LANG) | set(_V2_NORMALIZED_TO_LANG)
 
 # Backward compatibility: character_prompt holds the Chinese default for static constants such as DEFAULT_CHARACTER_TEMPLATE

@@ -3354,6 +3354,60 @@ async def test_startup_cleanup_leaves_a_recovery_blocked_story_untouched(tmp_pat
     assert [intent["story_id"] for intent in queued] == ["other_story"]
 
 
+def test_pending_retention_replay_skips_recovery_blocked_story(tmp_path, monkeypatch):
+    """A healthy story's archive cleanup must not replay retention pruning for a recovery-blocked story."""
+
+    blocked_story = "story_blocked_retention"
+    character_id = "character_blocked_retention"
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {
+        str(tmp_path.resolve()): frozenset({blocked_story}),
+    })
+    store = numeric_v2_archive.NumericV2ArchiveStore(tmp_path)
+    blocked_paths = []
+    for index in range(numeric_v2_archive.PUBLIC_ARCHIVES_PER_STORY_CHARACTER + 1):
+        session_id = f"session_blocked_retention_{index}"
+        path = store._public_archive_path(session_id)
+        store._write(path, {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": blocked_story,
+            "session_id": session_id,
+            "character_id": character_id,
+            "catgirl_name": "小葵",
+            "revision": index,
+            "updated_at": f"2026-12-19T00:0{index}:00+00:00",
+            "pinned": False,
+        })
+        blocked_paths.append(path)
+    store._mark_retention_pending(
+        story_id=blocked_story,
+        character_id=character_id,
+        legacy_catgirl_name="小葵",
+    )
+    marker = store._retention_pending_path(
+        story_id=blocked_story,
+        character_id=character_id,
+        legacy_catgirl_name="小葵",
+    )
+
+    # 另一剧本归档收尾会重放全局 retention 待办；被恢复隔离的剧本必须全部保留。
+    store._prune_public_archives_with_retry(
+        story_id="story_healthy_retention",
+        character_id="character_healthy_retention",
+    )
+    assert all(path.is_file() for path in blocked_paths), "恢复隔离中的剧本档案不得被其他剧本的重放删除"
+    assert marker.is_file(), "恢复隔离中的 retention 待办不得被其他剧本的重放清除"
+
+    # 隔离解除后，下一次重放恢复按未收藏保留上限清理并移除待办标记。
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    store._prune_public_archives_with_retry(
+        story_id="story_healthy_retention",
+        character_id="character_healthy_retention",
+    )
+    remaining = [path for path in blocked_paths if path.is_file()]
+    assert remaining == blocked_paths[1:]
+    assert not marker.exists()
+
+
 def test_story_delete_restore_continues_after_a_failed_step(tmp_path):
     transaction_dir = tmp_path / "tx"
     (transaction_dir / "sessions").mkdir(parents=True)
@@ -3441,3 +3495,84 @@ async def test_pruned_scene_events_replay_identically(tmp_path, monkeypatch):
     assert await NumericV2Runtime(engine, tmp_path).restore_session("loop-replay") == current
     forked = await runtime.fork_session_for_test("loop-replay", session_id="loop-fork", through_revision=5)
     assert forked.session.story_state == current.session.story_state
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_theater_numeric_v2_intent_evidence.py
+# ---------------------------------------------------------------------------
+
+# An expressed intention is present evidence of willingness, not of its future result.
+
+
+
+
+@pytest.mark.parametrize("description,quote,accepted", [
+    ("当事人明确表示愿意参与志愿服务。", "我打算和大家一起参加志愿服务。", True),
+    ("当事人表达合作意愿。", "我打算和你合作，一起面对后果。", True),
+    ("当事人明确表达出行意向。", "我打算和大家一道出行。", True),
+    ("当事人明确表示愿意参与志愿服务。", "我打算明天再表达参与意愿。", False),
+    ("当事人表达合作意愿。", "我还没表示愿意合作。", False),
+    ("当事人表达合作意愿。", "我准备去和大家商量合作。", False),
+    ("双方已经合作完成了修复。", "我打算和你合作修复。", False),
+    ("当事人已经抵达目的地。", "我打算和大家一道出行。", False),
+    ("当事人表示愿意归还物品，且实际完成归还。", "我打算归还物品。", False),
+    ("当事人表示愿意参与志愿服务。", "我尚未决定要不要参加。", False),
+])
+def test_intention_evidence_does_not_turn_future_actions_into_completed_results(description, quote, accepted):
+    key = "scene:start:result"
+    contract = {"facts": {key: {"value_type": "bool", "visibility": "public", "description": description}}}
+    candidate = {"op": "set", "key": key, "value": True, "visibility": "public", "confidence": "confirmed",
+        "subject": "当事人", "action": "陈述", "object": "当前状态", "result": description,
+        "evidence": [{"source": "player_input", "quote": quote}]}
+    if not accepted:
+        with pytest.raises(NumericV2RuntimeError, match="evidence_not_completed"):
+            validate_fact_candidates([candidate], fact_contract=contract, evidence_sources={"player_input": quote})
+        return
+    operations, _ = validate_fact_candidates([candidate], fact_contract=contract, evidence_sources={"player_input": quote})
+    assert operations[0]["value"] is True
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_theater_numeric_v2_departure_runtime.py
+# ---------------------------------------------------------------------------
+
+# Departure metadata reflects the same hard gates used in Runtime settlement.
+
+
+
+def test_automatic_departure_exposes_the_first_unmet_gate_without_persisting_it():
+    from tests.unit.test_theater_numeric_v2_unified_pacing import story_for
+
+    story = story_for("检修间")
+    source = story["nodes"][0]
+    route = source["route_gates"][1]
+    contract = route["transition_contract"]
+    contract.pop("fallback_offer")
+    contract.pop("accept_input")
+    contract["advance_on_completion"] = True
+    source["story_beat"]["fixed_narrations"] = [{
+        "id": "record", "text": "检修记录已封存。",
+        "trigger": {"type": "condition", "condition": "完成检修。"},
+        "after": [], "required_before_exit": True,
+    }]
+    engine = NumericV2Engine.from_mapping(story)
+    session = engine.create_session(session_id="departure_gates", catgirl_binding=_binding(),
+                                    opening_performance=_opening())
+    turn = TurnRequestV2("inspect", 0, "一起检查设备吧。")
+
+    pending = engine.resolve_turn(session, turn, ())
+    assert pending.route is None
+    assert pending.blocked_departure_route["id"] == route["id"]
+    assert pending.departure_blocker == "completion_pending"
+    assert "departure_blocker" not in pending.ledger_event
+
+    facts = ({"op": "set", "key": "scene:start:done", "value": True, "visibility": "public"},)
+    pending = engine.resolve_turn(session, turn, (), fact_operations=facts)
+    assert pending.route is None
+    assert pending.blocked_departure_route["id"] == route["id"]
+    assert pending.departure_blocker == "required_narration_pending"
+
+    advanced = engine.resolve_turn(session, turn, (), fact_operations=facts, condition_narrations_enabled=False)
+    assert advanced.route["id"] == route["id"]
+    assert advanced.blocked_departure_route is None
+    assert advanced.departure_blocker is None

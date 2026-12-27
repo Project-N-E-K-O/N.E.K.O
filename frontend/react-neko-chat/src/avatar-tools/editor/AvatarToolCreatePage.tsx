@@ -921,7 +921,7 @@ export default function AvatarToolCreatePage({
           onClick={() => setActivePane('content')}
           onKeyDown={event => handlePaneTabKeyDown(event, 'content')}
         >
-          {i18n('chat.avatarToolWorkspaceSettingsTitle', 'Tool settings')}
+          <span className="avatar-tool-create-pane-tab-label">{i18n('chat.avatarToolWorkspaceSettingsTitle', 'Tool settings')}</span>
         </button>
         <button
           id={avatarToolEditorPaneTabId('interaction')}
@@ -934,8 +934,10 @@ export default function AvatarToolCreatePage({
           onClick={() => setActivePane('interaction')}
           onKeyDown={event => handlePaneTabKeyDown(event, 'interaction')}
         >
-          {i18n('chat.avatarToolInteractionSettings', 'Interaction settings')}
-          {interactionState.items.length > 0 ? <span>{interactionState.items.length}</span> : null}
+          <span className="avatar-tool-create-pane-tab-label">{i18n('chat.avatarToolInteractionSettings', 'Interaction settings')}</span>
+          {interactionState.items.length > 0
+            ? <span className="avatar-tool-create-pane-tab-count">{interactionState.items.length}</span>
+            : null}
         </button>
       </div>
       <div className="avatar-tool-create-fields" ref={createFieldsRef}>

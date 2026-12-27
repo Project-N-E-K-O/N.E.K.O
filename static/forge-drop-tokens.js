@@ -55,8 +55,27 @@
     return TICKET_PATHS[normalizeRarity(rarity)];
   }
 
+  function translate(key, fallback, params) {
+    var full = 'forgeDrop.' + key;
+    var text = typeof global.t === 'function' ? global.t(full, params || {}) : '';
+    return text && text !== full ? text : fallback;
+  }
+
   function reasonText(reason) {
-    return REASON_TEXT[reason] || '一个小小的奇遇';
+    if (!Object.prototype.hasOwnProperty.call(REASON_TEXT, reason)) {
+      return translate('reason.other', '一个小小的奇遇');
+    }
+    return translate('reason.' + reason, REASON_TEXT[reason]);
+  }
+
+  // 券卡只有图，这句是读屏软件念的
+  function ticketLabel(rarity, payload, count) {
+    var why = payload && payload.is_career_first
+      ? translate('reason.careerFirst', '生涯第一张锻造券')
+      : reasonText(payload && payload.reason);
+    return translate('ticketLabel', rarity + ' 锻造券，' + why + '，持有 ' + count + ' 张', {
+      rarity: rarity, reason: why, count: count,
+    });
   }
 
   global.NekoForgeDropTokens = {
@@ -69,5 +88,6 @@
     rarityGlow: rarityGlow,
     ticketPath: ticketPath,
     reasonText: reasonText,
+    ticketLabel: ticketLabel,
   };
 })(typeof window !== 'undefined' ? window : this);

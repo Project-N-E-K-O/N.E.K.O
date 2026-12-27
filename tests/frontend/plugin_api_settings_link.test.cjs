@@ -70,6 +70,8 @@ function createStubWindow({ electronShell = null, openOrFocusWindow = null } = {
             const opened = {
                 closed: false,
                 focusCalls: 0,
+                messages: [],
+                postMessage(message, target) { this.messages.push([message.type, target]); },
                 location: {
                     href: '',
                     replace(target) { this.href = target; },
@@ -248,6 +250,9 @@ test('middle-clicking the Plugin API entry reuses and reloads the tracked dashbo
     const reloaded = new URL(first.location.href);
     assert.equal(reloaded.searchParams.get('page'), 'model-api');
     assert.ok(reloaded.searchParams.get('v'), 'reload should carry a cache buster');
+    // 控制台不同源，消息不能限定成本页的来源；桌面端里光靠 focus() 叫不动它。
+    assert.deepEqual(first.messages.at(-1), ['neko:restore-window', '*']);
+    assert.equal(first.messages.length, 2);
 });
 
 test('openOrFocusWindow is preferred when common_dialogs.js is loaded', () => {

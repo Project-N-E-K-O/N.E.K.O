@@ -21,11 +21,13 @@ removed and installed like the two that are shipped.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from nekopower.acp.catalog import KINDS
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
 from nekopower.runtime_drivers import RuntimeCapabilities
 from tests.unit.nekopower.fakes import ScriptedLLM
@@ -88,7 +90,7 @@ class Third:
     async def status(self) -> dict[str, Any]:
         return {"version": "1"}
 
-    async def install(self, stop: Any, on_progress: Any = None) -> None:
+    async def install(self, stop: Any, on_progress: Any = None, *, desktop: bool = False) -> None:
         async def work() -> None:
             self.is_installed = True
 
@@ -124,12 +126,19 @@ async def _at_rest(host: Any) -> None:
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
 
 
+def _listed(runtimes: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    """The row of one runtime, by its name: its place changes with what else is registered."""
+    (row,) = [item for item in runtimes if item["name"] == name]
+    return row
+
+
 async def test_a_third_runtime_takes_work_by_every_way_there_is(with_a_third):
     llm = ScriptedLLM([_report("failed", "one"), _report("ready", "two"), _report("ready", "three")])
     host, _third = with_a_third(llm)
     listed = (await host.runtimes())["runtimes"]
-    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, "third"]
-    assert listed[2]["installed"] is True and listed[2]["capabilities"]["steer_mid_turn"] is False
+    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, *KINDS, "third"]
+    third = _listed(listed, "third")
+    assert third["installed"] is True and third["capabilities"]["steer_mid_turn"] is False
 
     # Asked for by name, and gone on with where it began.
     made = await host.open_session("Lan", "Shop site", runtime="third")
@@ -363,9 +372,201 @@ async def test_a_third_runtime_that_fails_is_backed_off_alone_and_leaves_only_wh
 
     # Removed and put back, it starts with a clean slate.
     await host.uninstall_runtime("third")
-    assert (await host.runtimes())["runtimes"][2]["installed"] is False
+    assert _listed((await host.runtimes())["runtimes"], "third")["installed"] is False
     third.failure = None
     status = await host.install_runtime("third")
     assert status["installed"] is True and status["last_error"] is None and status["installation"] == {"version": "1"}
     await host.set_default_runtime("third")
     assert (await wait_status(host, await _dispatch(host, "water the plants"), "done")).runtime == "third"
+
+
+async def test_what_is_up_to_look_at_its_sessions_is_ended_before_it_is_removed(with_a_third):
+    from nekopower.outside.types import Place
+
+    host, third = with_a_third(ScriptedLLM([]))
+    ended: list[tuple[str, bool]] = []
+
+    class Up:
+        alive = True
+
+        def __init__(self, whose: str) -> None:
+            self.whose = whose
+
+        async def end(self) -> None:
+            ended.append((self.whose, third.is_installed))
+
+    async def looked(kind: str, account: str) -> None:
+        async def begin() -> Up:
+            return Up(f"{kind} {account}")
+
+        async with host.outside._talks.talk(Place(kind, account, ("x",), {}), "acp", begin):
+            pass
+
+    for whose in (("third", "own"), ("third", "acc_1"), ("codex", "own")):
+        await looked(*whose)
+    # Those of every account of it, while it is there still; of no other kind.
+    await host.uninstall_runtime("third")
+    assert sorted(ended) == [("third acc_1", True), ("third own", True)] and not third.is_installed
+    await looked("third", "own")
+
+
+async def test_which_program_there_is_is_told_only_once_the_host_has_removed_its_own(with_a_third):
+    from types import SimpleNamespace
+
+    from nekopower.acp.catalog import Found
+
+    host, _third = with_a_third(ScriptedLLM([]))
+    there = [Found(command=("ours",), path="ours")]
+    host.outside._drivers = {"opencode": SimpleNamespace(finder=SimpleNamespace(look=lambda: (there[0], None)))}
+    async with host.outside.none_up("opencode"):
+        asking = asyncio.ensure_future(host.outside._place("opencode", "own"))
+        await asyncio.sleep(0.05)
+        assert not asking.done()
+        there[0] = Found(command=("the user's own",), path="theirs")
+    assert (await asyncio.wait_for(asking, 5)).command == ("the user's own",)
+
+
+async def test_a_runtime_its_sessions_cannot_be_handed_the_gateway_in_is_neither_handed_it_nor_told_of_it(tmp_path, monkeypatch):
+    import dataclasses
+
+    from config.prompts import prompts_nekopower_brain as brain
+    from nekopower import runtime_drivers
+
+    shipped = runtime_drivers.shipped_drivers
+    specs: list[Any] = []
+    llm = ScriptedLLM([_report("ready", "done")])
+
+    def pick(spec: Any) -> Any:
+        specs.append(spec)
+        return llm
+
+    third = Third(pick)
+    third.capabilities = dataclasses.replace(Third.capabilities, gateway=False)
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), third))
+    hosts: list[Any] = []
+    host = _host(hosts, tmp_path, pick, Installation(), default=RUNTIME_BUILTIN)
+    try:
+        await host.open_session("Lan", "Shop site", runtime="third")
+        done = await wait_status(host, await _dispatch(host, "fix the header of the shop site"), "done")
+        assert done.runtime == "third"
+        (spec,) = specs
+        # The host has a gateway (the built-in runtime's sessions are handed it: ``test_host_task_agents``).
+        assert host.gateway is not None
+        assert spec.gateway is None and brain.TASK_AGENT_BRIEF_GATEWAY_NOTE not in (spec.instructions or "")
+    finally:
+        for made in hosts:
+            await made.shutdown()
+
+
+async def test_the_built_in_runtime_that_takes_over_from_one_without_the_gateway_is_handed_it(tmp_path, monkeypatch):
+    import dataclasses
+
+    from config.prompts import prompts_nekopower_brain as brain
+    from nekopower.dsh.provider import DshDriver
+
+    # dsh as a runtime its sessions cannot be handed the gateway in, which refuses the session.
+    monkeypatch.setattr(DshDriver, "capabilities", dataclasses.replace(DshDriver.capabilities, gateway=False))
+    specs: list[Any] = []
+    llm = ScriptedLLM([_report("ready", "sorted")])
+
+    def pick(spec: Any) -> Any:
+        specs.append(spec)
+        return llm
+
+    hosts: list[Any] = []
+    host = _host(hosts, tmp_path, pick, Installation())
+    try:
+        host.fake.behaviour["refuses"] = "refused"
+        done = await wait_status(host, await _dispatch(host, "sort the photos"), "done", "failed")
+        assert (done.status, done.runtime) == ("done", RUNTIME_BUILTIN)
+        (spec,) = specs
+        # Opened anew for the built-in runtime: handed the gateway, and told of it.
+        assert spec.gateway is not None and brain.TASK_AGENT_BRIEF_GATEWAY_NOTE in spec.instructions
+    finally:
+        for made in hosts:
+            await made.shutdown()
+
+
+async def test_work_in_a_runtime_on_the_users_own_account_is_not_counted_against_the_free_quota(tmp_path, monkeypatch):
+    import dataclasses
+
+    from nekopower import runtime_drivers
+    from tests.unit.nekopower import test_host_dsh_wiring
+
+    async def free_model() -> dict[str, Any]:
+        # Task agents are given the built-in free key, whose requests the meter counts.
+        return {"model": "fake-model", "api_key": "free-access", "base_url": "http://127.0.0.1:9/v1"}
+
+    monkeypatch.setattr(test_host_dsh_wiring, "model_with_an_address", free_model)
+    shipped = runtime_drivers.shipped_drivers
+    llm = ScriptedLLM([_report("ready", "done")])
+    third = Third(lambda spec: llm)
+    third.capabilities = dataclasses.replace(Third.capabilities, model_route="own")
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), third))
+    counted: list[str] = []
+
+    async def meter(key: str) -> bool:
+        # The free daily quota is used up.
+        counted.append(key)
+        return False
+
+    hosts: list[Any] = []
+    host = _host(hosts, tmp_path, lambda spec: llm, Installation(), default=RUNTIME_BUILTIN, task_agent_meter=meter)
+    try:
+        await host.open_session("Lan", "Shop site", runtime="third")
+        done = await wait_status(host, await _dispatch(host, "fix the header of the shop site"), "done", "failed")
+        assert (done.status, done.runtime) == ("done", "third") and counted == []
+        # Woken again later, once its session is no longer open: not counted ahead either,
+        # also where it went there by default and not by name (it goes on where it was opened).
+        kept = await host.ledger.get_session(done.session_id)
+        assert await host.task_agents._goes_free(kept) is False
+        assert await host.task_agents._goes_free(dataclasses.replace(kept, wanted_runtime="")) is False
+    finally:
+        for made in hosts:
+            await made.shutdown()
+
+
+async def test_the_built_in_runtime_that_takes_over_from_one_on_the_users_own_account_counts_the_free_quota(tmp_path, monkeypatch):
+    import dataclasses
+
+    from nekopower import runtime_drivers
+    from nekopower.host.task_agents import scheduling
+    from nekopower.runtime.core import InProcessRuntime
+    from tests.unit.nekopower import test_host_dsh_wiring
+
+    async def free_model() -> dict[str, Any]:
+        return {"model": "fake-model", "api_key": "free-access", "base_url": "http://127.0.0.1:9/v1"}
+
+    monkeypatch.setattr(test_host_dsh_wiring, "model_with_an_address", free_model)
+    monkeypatch.setattr(scheduling, "_START_REFUSAL_WAIT_SECONDS", 0.05)
+    shipped = runtime_drivers.shipped_drivers
+    llm = ScriptedLLM([_report("ready", "done")])
+    third = Third(lambda spec: llm)
+    third.capabilities = dataclasses.replace(Third.capabilities, model_route="own")
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), third))
+    counted: list[str] = []
+
+    async def meter(key: str) -> bool:
+        counted.append(key)
+        return True
+
+    hosts: list[Any] = []
+    host = _host(hosts, tmp_path, lambda spec: llm, Installation(), default=RUNTIME_BUILTIN, task_agent_meter=meter)
+    started = InProcessRuntime.start
+
+    async def says_nothing(runtime: Any, spec: Any) -> None:
+        if runtime is not host.task_agents.runtime_instance("third"):
+            await started(runtime, spec)
+
+    monkeypatch.setattr(InProcessRuntime, "start", says_nothing)
+    try:
+        # Not asked for by name: the third opens no session, and the built-in runtime takes the work over.
+        await host.set_default_runtime("third")
+        done = await wait_status(host, await _dispatch(host, "back up the notes"), "done", "failed", "blocked")
+        assert done.runtime == RUNTIME_BUILTIN
+        # It works with the free key, and is counted against the free daily quota as ever.
+        assert counted
+    finally:
+        for made in hosts:
+            await made.shutdown()
+

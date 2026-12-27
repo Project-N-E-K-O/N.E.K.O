@@ -70,6 +70,7 @@ describe('where each page of the console sits', () => {
     for (const route of router.getRoutes()) {
       if (!route.name || route.redirect) continue
       if (route.path === '/') continue // the shell itself
+      if (route.path.startsWith('/agency')) continue // a window of its own, outside the console's shell
       expect(['familiars', 'plugins', 'knowledge', 'settings', 'developer'], String(route.name)).toContain(route.meta.section)
     }
   })

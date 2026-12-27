@@ -48,7 +48,7 @@ def install_local_research(manager, *, provider, model, system, documents) -> bo
 
 
 def _enabled() -> bool:
-    return settings.enabled() and os.getenv("NEKO_RESEARCH") == "1"
+    return settings.full_enabled() and os.getenv("NEKO_RESEARCH") == "1"
 
 
 def _can_research(manager) -> bool:

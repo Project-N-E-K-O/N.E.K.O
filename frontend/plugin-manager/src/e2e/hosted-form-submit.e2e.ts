@@ -54,6 +54,22 @@ export default function Panel(props) {
   </Page>
 }`
 
+/**
+ * Wait until the browser gives the panel what the pointer does over it.
+ *
+ * The panel's sandbox makes it a page of its own, in a process of its own. Its elements are there before its first picture
+ * is, and what is pressed until then goes to the page around it (Google Chrome; the browser that comes with Playwright draws
+ * it sooner). Nobody presses a button that is not to be seen yet, but a test does.
+ */
+async function underThePointer(page: Page, frame: FrameLocator) {
+  const at = (await page.locator('[data-surface-slot="panel"] iframe').boundingBox())!
+  let moves = 0
+  await expect.poll(async () => {
+    await page.mouse.move(at.x + 2 + (moves++ % 2), at.y + 2)
+    return frame.locator('html').evaluate((el) => el.matches(':hover'))
+  }, { intervals: [20, 50, 100] }).toBe(true)
+}
+
 async function openPanel(page: Page) {
   const calls: unknown[] = []
   const outside: string[] = []
@@ -87,6 +103,7 @@ async function openPanel(page: Page) {
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}?tab=panel`)
   const frame = page.frameLocator('[data-surface-slot="panel"] iframe')
   await expect(frame.locator('#document-token')).toBeVisible({ timeout: 15_000 })
+  await underThePointer(page, frame)
   return { frame, calls, outside, token: await frame.locator('#document-token').textContent() }
 }
 

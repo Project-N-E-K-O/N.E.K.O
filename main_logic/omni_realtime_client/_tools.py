@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 
+from ._arbiter_types import _EventExpiredBeforeWrite
 from ._shared import (
     Any,
     asyncio,
@@ -59,6 +60,7 @@ class _ToolBatchEntry:
     # its result would still be collected.
     abandoned: bool = False
     announced_voice: bool = False
+    cancel_reply_with_parent: bool = False
 
 
 @dataclass
@@ -84,6 +86,18 @@ class _ToolBatch:
     # Pulsed when an entry joins or the batch closes, so a collector that has
     # run out of work can wake on either instead of sleeping out a poll.
     changed: asyncio.Event = field(default_factory=asyncio.Event)
+    reply_cancelled: bool = False
+    waiting_for_first_item: bool = False
+
+    def has_wire_calls(self, results: List[ToolResult]) -> bool:
+        """Every receipt must map to one original, unambiguous provider call."""
+        wire_ids = [entry.call.provider_meta.get("wire_call_id") for entry in self.entries]
+        return (
+            len(wire_ids) == len(results)
+            and all(isinstance(key, str) and key.strip() for key in wire_ids)
+            and len(set(wire_ids)) == len(wire_ids)
+            and all(key == result.call_id for key, result in zip(wire_ids, results))
+        )
 
 
 # Payload of the ``function_call_output`` sent for a call the client gave up
@@ -306,6 +320,34 @@ class _ToolingMixin:
         self._tool_batch_entries_by_task()[task] = entry
         batch.changed.set()
         return entry
+
+    def _cancel_voice_query_reply(self, response_id: str) -> bool:
+        """Stop the continuation and report an item-driven reservation before its first write."""
+        if (
+            response_id != self._current_response_id
+            or self._announced_voice_epoch != self._current_turn_epoch
+        ):
+            return False
+        key = (self._connection_generation, self._tool_scope_generation, response_id)
+        # A sealed collector may already be queued behind the parent, so it
+        # is no longer in the open-batch registry. Refuse ambiguous ID reuse.
+        matches = [
+            (task, batch) for task, batch in self._tool_batch_by_collector_task().items()
+            if not task.done() and batch.registry_key == key
+        ]
+        if len(matches) != 1:
+            return False
+        collector, batch = matches[0]
+        if batch.closed or not all(entry.cancel_reply_with_parent for entry in batch.entries):
+            return False
+        # The collector owns the exact arbiter ticket. Do not use call IDs:
+        # those can recur on the next response or another batch in this turn.
+        # The receive loop releases the parent's lane synchronously. The
+        # queued sender can wake before the collector handles cancellation.
+        batch.reply_cancelled = True
+        self._seal_tool_batch(batch)
+        collector.cancel()
+        return batch.waiting_for_first_item and self._realtime_protocol_capabilities.responds_to_conversation_items
 
     def close_raw_tool_batch(self, response_id: str | None) -> None:
         """Mark the batch a provider response issued as complete.
@@ -713,6 +755,16 @@ class _ToolingMixin:
             response_id is not None and response_id == self._current_response_id
             and self._announced_voice_epoch == self._current_turn_epoch
         )
+        if entry.announced_voice:
+            from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
+
+            # Freeze the source now: set_tools() can replace a same-named
+            # plugin before the terminal. Some hosts dispatch builtins with
+            # no local definitions, but an explicit non-builtin always wins.
+            entry.cancel_reply_with_parent = call.name == QUERY_TOOL_NAME and not any(
+                tool.name == call.name and tool.metadata.get("source") != "builtin"
+                for tool in self._tool_definitions
+            )
         if batch.collector is None:
             self._register_tool_batch_collector(
                 batch,
@@ -732,7 +784,7 @@ class _ToolingMixin:
             await self._send_tool_results_openai_realtime(
                 results,
                 owner=owner,
-                announced_voice=all(entry.announced_voice for entry in batch.entries),
+                batch=batch,
             )
 
     def _start_gemini_tool_batch(
@@ -913,7 +965,7 @@ class _ToolingMixin:
         results: List[ToolResult],
         *,
         owner: _ToolTaskOwner | None = None,
-        announced_voice: bool = False,
+        batch: _ToolBatch | None = None,
     ) -> None:
         """OpenAI Realtime / GLM Realtime / StepFun / Qwen / Free —
         send every tool result of one provider response as
@@ -936,9 +988,15 @@ class _ToolingMixin:
           internal registry tracking and must never be sent back to the
           server, or the request is likely to be rejected.
         """
-        if owner is not None and not self._tool_task_owner_is_current(owner):
+        def may_send_reply() -> bool:
+            return (batch is None or not batch.reply_cancelled) and (
+                owner is None or self._tool_task_owner_is_current(owner)
+            )
+
+        if not may_send_reply():
             return
 
+        announced_voice = batch is not None and all(entry.announced_voice for entry in batch.entries)
         api = self._tooling_realtime_dialect()
         item_events: List[Dict[str, Any]] = []
         for result in results:
@@ -959,34 +1017,104 @@ class _ToolingMixin:
             return
         arbiter = self._ensure_response_arbiter()
 
+        # Keep host checks out of the wire payload. Match by event, not
+        # call_id: some providers have no IDs and a batch may repeat one.
+        guarded = {
+            id(event): result for event, result in zip(item_events, results)
+            if result.delivery_check is not None
+        }
+        pair_remaining = False
+        receipts_only = False
+        origin = ("tool_result", owner.scope_generation) if announced_voice and owner is not None else None
+
+        def prepare_output(event: Dict[str, Any]) -> None:
+            # Only pre_send can say definitively that no transport write was
+            # attempted. The ownership guard also runs *after* a failed send.
+            nonlocal receipts_only
+            is_item = event.get("type") == "conversation.item.create"
+            result = guarded.get(id(event))
+            current = result.for_delivery() if result is not None else None
+            if receipts_only:
+                # Another write can yield. Recheck the original target of
+                # each remaining receipt without ever restoring its body.
+                if current is result or not current.silent_receipt:
+                    raise _EventExpiredBeforeWrite("receipt target changed")
+            elif not (pair_remaining and is_item) and len(guarded) == len(results):
+                # A live sibling still needs its answer. A fully stale batch
+                # can only pair actions that are all safe to acknowledge.
+                silent = True
+                for old in results:
+                    checked = current if old is result else old.for_delivery()
+                    if checked is old:
+                        break
+                    silent = silent and checked.silent_receipt
+                else:
+                    caps = self._realtime_protocol_capabilities
+                    if not (
+                        silent and is_item and owner is not None and batch is not None
+                        and caps.supports_silent_tool_receipts and not caps.responds_to_conversation_items
+                        and batch.has_wire_calls(results)
+                    ):
+                        raise _EventExpiredBeforeWrite("tool output expired before dispatch")
+                    receipts_only = True
+            if current is not result:
+                event["item"]["output"] = current.output_as_json_string()
+            # Mark only after acquiring the send semaphore and rechecking
+            # ownership. An item-driven reply can start before send_event returns.
+            if batch is not None:
+                batch.waiting_for_first_item = False
+            if not receipts_only and owner is not None and owner.scope_generation == self._identified_voice_scope:
+                self._pending_voice_origin = origin
+
+        def check_cancel(_event: Dict[str, Any]) -> None:
+            # A bare cancel would interrupt a successor if the first item
+            # finished while this cancel waited for the send semaphore.
+            if not arbiter.owns_live_response(ticket):
+                raise _EventExpiredBeforeWrite("tool response no longer owned")
+
         async def _send_owned_event(event: Dict[str, Any]) -> None:
-            is_cancel = event.get("type") == "response.cancel"
-            # An item-driven continuation can start before send_event returns.
-            if not is_cancel and owner.scope_generation == self._identified_voice_scope:
-                self._pending_voice_origin = ("tool_result", owner.scope_generation) if announced_voice else None
-            await self.send_event(
-                event,
-                send_guard=(
-                    (lambda: self._tool_task_connection_is_current(owner))
-                    if is_cancel
-                    else (lambda: self._tool_task_owner_is_current(owner))
-                ),
-            )
+            nonlocal pair_remaining
+            if event.get("type") == "response.cancel":
+                try:
+                    await self.send_event(
+                        event,
+                        send_guard=lambda: owner is None or self._tool_task_connection_is_current(owner),
+                        pre_send=check_cancel,
+                    )
+                except _EventExpiredBeforeWrite:
+                    # The ticket lost ownership before any cancel was written.
+                    return
+                return
+            if receipts_only and event.get("type") == "response.create":
+                raise _EventExpiredBeforeWrite("receipts do not request a continuation")
+            is_item = event.get("type") == "conversation.item.create"
+            if batch is not None and event is item_events[0]:
+                batch.waiting_for_first_item = True
+            # After a successful write, finish pairing an explicit-response
+            # batch under the same owner. prepare_output still replaces stale
+            # data, and response.create still needs a current result.
+            sent = await self.send_event(event, pre_send=prepare_output, send_guard=may_send_reply)
+            if sent and is_item and guarded:
+                pair_remaining = not self._realtime_protocol_capabilities.responds_to_conversation_items
 
         ticket = await arbiter.enqueue(
             source="tool_result",
             events_before_response=tuple(item_events),
             response_event={"type": "response.create"},
-            event_sender=_send_owned_event if owner is not None else None,
+            event_sender=_send_owned_event if owner is not None or guarded else None,
+            admission_check=may_send_reply if owner is not None else None,
             priority=5,
         )
         try:
-            if owner is not None and not self._tool_task_owner_is_current(owner):
+            if not may_send_reply():
                 await arbiter.cancel_ticket(ticket, wait=False)
                 return
             await asyncio.shield(ticket.sent)
-            if owner is not None and not self._tool_task_owner_is_current(owner):
+            if not may_send_reply():
                 await arbiter.cancel_ticket(ticket, wait=False)
+        except _EventExpiredBeforeWrite:
+            if self._pending_voice_origin is origin:
+                self._pending_voice_origin = None
         except asyncio.CancelledError:
             await asyncio.shield(arbiter.cancel_ticket(ticket, wait=False))
             raise

@@ -62,6 +62,14 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* English, Russian, Spanish and Portuguese: the curly quotes come from a face of their own (declared in
+   static/css/neko-ui.css, section 10). The handwriting draws them as wide as a Chinese character, and so does
+   PingFang SC. Keep this ahead of the font preset below, which has the same specificity. */
+:root:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) {
+  --neko-ui-font: "Segoe UI", "Neko Latin Quotes", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --neko-chat-content-font: "Neko Latin Quotes", "Neko Chat Hand", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
 :root[data-neko-chat-font-preset="system"] {
   --neko-chat-content-font: var(--neko-ui-font);
 }

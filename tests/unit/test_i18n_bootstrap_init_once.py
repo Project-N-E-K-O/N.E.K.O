@@ -67,6 +67,7 @@ const localeChanges = [];
 const unhandled = [];
 process.on('unhandledRejection', (reason) => { unhandled.push(String(reason && reason.message || reason)); });
 const listeners = {};
+const scriptLoads = new Set();
 const elementStub = () => ({ setAttribute() {}, appendChild() {}, style: {}, classList: { add() {}, remove() {}, contains: () => false } });
 const sandbox = {
   console: {
@@ -105,7 +106,13 @@ const sandbox = {
     querySelector: () => null,
     querySelectorAll: () => [],
     getElementById: () => null,
-    addEventListener() {},
+    // Script load is captured by document. It never reaches window.
+    addEventListener(type, fn, capture) {
+      if (type === 'load' && capture === true) scriptLoads.add(fn);
+    },
+    removeEventListener(type, fn, capture) {
+      if (type === 'load' && capture === true) scriptLoads.delete(fn);
+    },
   },
   addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
   removeEventListener() {},
@@ -156,6 +163,20 @@ vm.runInContext(fs.readFileSync(path.join(root, 'static/i18n-i18next.js'), 'utf8
   const report = { checkpoints: {} };
   for (const at of scenario.checkpoints) {
     await advanceTo(at);
+    if (at === scenario.decoderAt) {
+      const src = '/static/libs/ogg-opus-decoder.min.js?v=test';
+      const script = { tagName: 'SCRIPT', src: 'http://127.0.0.1' + src, getAttribute: key => key === 'src' ? src : null };
+      sandbox.Worker = class {};
+      sandbox.document.getElementsByTagName = tag => tag === 'script' ? [script] : [];
+      sandbox.document.currentScript = script;
+      vm.runInContext(fs.readFileSync(path.join(root, 'static/libs/ogg-opus-decoder.min.js'), 'utf8'), sandbox);
+      sandbox.document.currentScript = null;
+      for (const listener of scriptLoads) listener({ type: 'load', target: script });
+      const decoder = new sandbox['ogg-opus-decoder'].OggOpusDecoder();
+      await decoder.ready;
+      await decoder.free();
+      report.decoderReady = true;
+    }
     report.checkpoints[at] = {
       t: typeof sandbox.t === 'function' ? sandbox.t('probe') : typeof sandbox.t,
       reads: backendReads.length,
@@ -303,3 +324,16 @@ def test_failed_init_fallback_t_uses_the_callers_default_text(node_path):
 def test_translated_t_ignores_default_text(node_path):
     report = _run(node_path, backendDelay=300, withDefaults=True, checkpoints=[1_000])
     assert _at(report, 1_000)["tDefaults"] == ["translated-zh-CN"] * 3
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("decoder_at", [0, 1000])
+def test_loading_classic_opus_decoder_preserves_the_translator(node_path, decoder_at):
+    # A cold chat page can accept input before i18next resolves. The decoder's
+    # top-level var t must never replace either the missing or the ready translator.
+    report = _run(node_path, backendDelay=300, decoderAt=decoder_at, checkpoints=[0, 1000])
+    assert report["decoderReady"] is True
+    assert _at(report, 0)["t"] == "undefined"
+    assert _at(report, 1000)["t"] == "translated-zh-CN"
+    assert _at(report, 1000)["localeChanges"] == 1
+    assert report["unhandled"] == []

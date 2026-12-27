@@ -159,3 +159,32 @@ test('HTML 里 value 为空的占位项要么打了标记，要么本来就不�
             `本 PR 只做语言对齐，不改简中下跳不跳的既有判断。`);
     }
 });
+
+// ── 菜单开着时切语言 ────────────────────────────────────────
+test('切语言时已经展开的菜单就地换字，不重建选项行', () => {
+    const select = { options: [
+        option({ value: '', text: 'Preview', placeholder: true }),
+        option({ value: 'idle', text: 'Idle' }),
+        option({ value: 'state-2', text: 'State 2' }),
+    ] };
+    const item = (value, optionIndex, text) => {
+        const span = { textContent: text, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+        return { dataset: { value, optionIndex: String(optionIndex) }, span, querySelector: () => span };
+    };
+    const rows = [item('idle', 1, 'Idle'), item('state-2', 2, '状态 2'), item('gone', 2, '旧列表里的行')];
+    const manager = Object.assign(Object.create(DropdownManager.prototype), {
+        select,
+        config: { getText: (opt) => opt.textContent },
+        dropdown: { querySelectorAll: () => rows, set innerHTML(_) { throw new Error('菜单被重建，键盘焦点会丢'); } },
+        updateButtonText() {},
+    });
+    const saved = DropdownManager.instances;
+    DropdownManager.instances = [manager];
+    try {
+        DropdownManager.updateAllButtonText();
+    } finally {
+        DropdownManager.instances = saved;
+    }
+    assert.deepEqual(rows.map((row) => row.span.textContent), ['Idle', 'State 2', '旧列表里的行']);
+    assert.equal(rows[1].span.attrs['data-text'], 'State 2');
+});

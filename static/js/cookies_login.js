@@ -1403,6 +1403,8 @@ async function refreshStatusList({ reveal = false } = {}) {
             const statusCard = document.createElement('div');
             statusCard.className = 'status-card';
             statusCard.dataset.platform = key;
+            // 鼠标移到这一行的任何地方，放不下的平台名都滚动着看全（static/neko-ui.js）
+            statusCard.dataset.nkHoverRow = '.status-name';
 
             // 2. 左侧：平台名称
             const statusInfo = document.createElement('div');

@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from tests.fake_clock import patch_module_clock
+from tests.support.loop_waits import WaitBudget
 from utils import parent_guard
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -953,8 +954,8 @@ def test_child_defers_to_the_launcher_on_a_group_broadcast(monkeypatch):
 
     # The launcher reaches us in its own order; only then do we stop.
     event.set()
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and not stopped:
+    budget = WaitBudget(5)
+    while not budget.spent() and not stopped:
         time.sleep(0.02)
     assert stopped == ["stop"]
 

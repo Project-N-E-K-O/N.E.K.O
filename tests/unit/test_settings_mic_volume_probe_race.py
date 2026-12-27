@@ -34,7 +34,7 @@ from tests.unit.test_mic_start_race import (
     _HARNESS,
     _run_mic_capture_harness,
 )
-from tests.unit.websocket_static._scenarios import _block_after
+from tests.support.websocket_source_harness import _block_after
 
 
 _LOADER = _HARNESS[: _HARNESS.index("async function raceCase()")]

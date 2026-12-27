@@ -3759,12 +3759,13 @@ export function init(): void {
 
             var volumeLabelText = document.createElement('span');
             volumeLabelText.textContent = window.t ? window.t('microphone.volumeLabel') : '实时麦克风音量';
-            Object.assign(volumeLabelText.style, { fontSize: '13px', color: 'var(--neko-popup-text)', fontWeight: '500' });
+            // 名字和状态一行放不下时，名字出省略号，鼠标移上去滚动着看全
+            Object.assign(volumeLabelText.style, { minWidth: '0', overflowX: 'clip', overflowY: 'visible', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '13px', color: 'var(--neko-popup-text)', fontWeight: '500' });
 
             var volumeStatus = document.createElement('span');
             volumeStatus.id = 'mic-volume-status';
             volumeStatus.textContent = window.t ? window.t('microphone.volumeIdle') : '未录音';
-            // 状态写在一行里，放不下时由左边的名字折行
+            // 状态随时在变，总是写全
             Object.assign(volumeStatus.style, { flexShrink: '0', fontSize: '11px', color: 'var(--neko-popup-text-sub)', whiteSpace: 'nowrap' });
 
             volumeLabelDiv.appendChild(volumeLabelText);
@@ -4361,7 +4362,7 @@ export function init(): void {
 
                 var header = document.createElement('div');
                 header.setAttribute('data-neko-sidepanel-header', '');
-                // 关闭钮自己占右边一列、对着第一行，左边再长也挤不到它
+                // 关闭钮自己占右边一列，左边再长也挤不到它
                 Object.assign(header.style, {
                     display: 'grid',
                     gridTemplateColumns: 'minmax(0, 1fr) auto',
@@ -4373,21 +4374,16 @@ export function init(): void {
                     flexShrink: '0'
                 });
 
-                // 左边一列：标题，后面可以跟一个小控件（「记住窗口」）。放不下时标题先在词间折行，
-                // 折到最长的那个词还放不下，小控件就整个落到标题下面
-                var headerMain = document.createElement('div');
-                Object.assign(headerMain.style, { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 8px', minWidth: '0' });
+                // 标题栏只放标题和关闭钮，永远一层。面板自己的选项放到最底下的页脚（见屏幕来源的「记住窗口」）
                 var titleWrap = document.createElement('div');
-                // 30px 是关闭钮的高：第一行和它一样高，两边的中线就对着
-                Object.assign(titleWrap.style, { display: 'flex', flex: '1 1 min-content', alignItems: 'center', gap: '6px', minWidth: '0', minHeight: '30px', color: 'var(--nk-primary-ink, #4f8cff)', fontSize: '13px', fontWeight: '600' });
+                // 30px 是关闭钮的高：标题和它一样高，两边的中线就对着
+                Object.assign(titleWrap.style, { display: 'flex', alignItems: 'center', gap: '6px', minWidth: '0', minHeight: '30px', color: 'var(--nk-primary-ink, #4f8cff)', fontSize: '13px', fontWeight: '600' });
                 var titleEl = document.createElement('span');
                 titleEl.textContent = title;
-                titleEl.title = title;
-                // 右边的关闭钮对着标题的中线（样式库的 .nk-capbox）；盒子裁矮了，只横着裁
+                // 右边的关闭钮对着标题的中线（样式库的 .nk-capbox）；盒子裁矮了，省略号只横着裁。
+                // 标题只占一行：占满这一列还放不下时，鼠标移上去滚动着看全
                 titleEl.className = 'nk-capbox';
-                // keep-all：中日韩的标题也只在空格处折，不然窄窗口里会竖成一个字一行。
-                // 窗口窄到一个词都放不下时，那个词出省略号，不伸到关闭钮底下
-                Object.assign(titleEl.style, { minWidth: '0', overflowX: 'clip', overflowY: 'visible', textOverflow: 'ellipsis', wordBreak: 'keep-all' });
+                Object.assign(titleEl.style, { minWidth: '0', overflowX: 'clip', overflowY: 'visible', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
                 if (iconText) {
                     var icon = document.createElement('span');
                     icon.textContent = iconText;
@@ -4413,11 +4409,9 @@ export function init(): void {
                     if (action && leftColumn.contains(action)) action._nekoMicHoverDismissed = true;
                 });
 
-                headerMain.appendChild(titleWrap);
-                header.appendChild(headerMain);
+                header.appendChild(titleWrap);
                 header.appendChild(closeBtn);
                 panel.appendChild(header);
-                panel._nekoMicSubwindowHeaderMain = headerMain;
 
                 var body = document.createElement('div');
                 body.className = 'neko-mic-popup-scroll neko-mic-subwindow-body';
@@ -4886,26 +4880,18 @@ export function init(): void {
                     positionMicSubwindow(panel);
                     return;
                 }
-                var headerMain = panel._nekoMicSubwindowHeaderMain;
-                if (headerMain
-                    && typeof window.isScreenSourceTitleMatchEnabled === 'function'
+                if (typeof window.isScreenSourceTitleMatchEnabled === 'function'
                     && typeof window.setScreenSourceTitleMatchEnabled === 'function') {
                     var rememberWrap = document.createElement('div');
                     rememberWrap.className = 'neko-screen-source-remember-control';
-                    // 落到标题下面时占满整行：左边 -6px 让小勾对齐标题，右边伸到关闭钮（30px 加 7px 间距）底下。
-                    // 和标题同一行时不会伸过去：放不下就换行了
+                    rememberWrap.setAttribute('data-neko-sidepanel-footer', '');
+                    // 子窗最底下一条，在滚动的列表外面，和标题栏一样用一条线隔开
                     Object.assign(rememberWrap.style, {
                         display: 'flex',
                         flexShrink: '0',
-                        alignItems: 'center',
-                        gap: '6px',
                         minWidth: '0',
-                        maxWidth: 'calc(100% + 43px)',
-                        marginLeft: '-6px',
-                        color: 'var(--neko-popup-text-sub)',
-                        fontSize: '11px',
-                        fontWeight: '500',
-                        whiteSpace: 'nowrap'
+                        paddingTop: '4px',
+                        borderTop: '1px solid var(--neko-popup-separator)'
                     });
                     // 小开关：一个没有说明的勾选格
                     var rememberToggle = createVoiceSettingCheck(
@@ -4918,11 +4904,11 @@ export function init(): void {
                     rememberToggle.input.classList.add('neko-screen-source-title-match-toggle');
                     rememberToggle.input.setAttribute('aria-label', rememberToggle.title.textContent);
                     rememberToggle.input.title = rememberToggle.title.textContent;
-                    // 自己占一行还放不下时出省略号，全文在上面的悬停提示里
+                    // 子窗很窄、一行放不下时出省略号，鼠标移上去滚动着看全
                     rememberToggle.element.style.minWidth = '0';
                     Object.assign(rememberToggle.title.style, { minWidth: '0', overflowX: 'clip', overflowY: 'visible', textOverflow: 'ellipsis' });
                     rememberWrap.appendChild(rememberToggle.element);
-                    headerMain.appendChild(rememberWrap);
+                    panel.appendChild(rememberWrap);
                 }
                 var panelBody = panel._nekoMicSubwindowBody || panel;
                 var screenSourceList = document.createElement('div');

@@ -29,10 +29,11 @@ def test_desktop_default_and_reset_positions_clamp_model_to_viewport():
     assert "Math.max(anchorX * modelW, viewportW - (1 - anchorX) * modelW)" in core_source
     assert "Math.max(anchorY * modelH, viewportH - (1 - anchorY) * modelH)" in core_source
 
-    helper_start = core_source.index("window.nekoDesktopLive2dDefaultPosition = function")
+    helper_start = core_source.index("function getLive2DDesktopDefaultViewport(")
     helper_end = core_source.index("\n};", helper_start)
     helper = core_source[helper_start:helper_end]
     assert "getLive2DNiriPetVirtualViewportSize()" in helper
+    assert "getLive2DDesktopDefaultViewport(renderer);" in helper
 
     # The reset path and both desktop applyModelSettings fallbacks share it and
     # pass their own renderer.

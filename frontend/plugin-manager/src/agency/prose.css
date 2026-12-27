@@ -1,0 +1,27 @@
+/* What a familiar writes (components/ProseText.ts). Its nodes are made in a script, so its look cannot live in a component. */
+.prose { color: var(--nk-ink); font-size: var(--nk-fs-md); line-height: 1.8; letter-spacing: var(--nk-track); overflow-wrap: anywhere; }
+.prose > * { margin: 0; }
+.prose > * + * { margin-top: 10px; }
+.prose .prose-h { font: 500 var(--nk-fs-md)/1.6 var(--nk-font); letter-spacing: var(--nk-type-row-track); }
+.prose .prose-h--1 { font-size: var(--nk-fs-lg); }
+.prose > * + .prose-h { margin-top: 18px; }
+.prose :is(ul, ol) { margin-block: 0; padding-inline-start: 1.5em; }
+.prose > * + :is(ul, ol) { margin-top: 6px; }
+.prose li + li { margin-top: 4px; }
+.prose li::marker { color: var(--nk-ink-3); }
+.prose li > :is(ul, ol) { margin-top: 4px; }
+.prose .prose-task { list-style: none; margin-inline-start: -1.5em; }
+.prose .prose-box { display: inline-block; width: 13px; height: 13px; margin-inline-end: 8px; vertical-align: -1px; border: var(--nk-stroke) solid var(--nk-edge); border-radius: 4px; }
+.prose .prose-box.is-done { border-color: transparent; background: var(--nk-lit); }
+.prose :not(pre) > code { padding: 2px 6px; border-radius: var(--nk-r-mark); background: var(--nk-code-bg); font: 400 13px/1.4 var(--nk-font-mono); letter-spacing: 0; }
+.prose a { color: var(--nk-primary-ink); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; }
+.prose a:hover { text-decoration-color: currentColor; }
+.prose blockquote { padding: 2px 0 2px 14px; border-inline-start: 2px solid var(--nk-line); color: var(--nk-ink-2); }
+.prose blockquote > * { margin: 0; }
+.prose blockquote > * + * { margin-top: 8px; }
+.prose hr { height: 1px; border: 0; background: var(--nk-line); }
+.prose .prose-table { overflow-x: auto; }
+.prose table { border-collapse: collapse; font-size: var(--nk-fs-sm); line-height: 1.6; }
+.prose :is(th, td) { padding: 6px 14px 6px 0; border-bottom: 1px solid var(--nk-line); text-align: start; vertical-align: top; }
+.prose :is(th, td):last-child { padding-inline-end: 0; }
+.prose th { font-weight: 500; color: var(--nk-ink-2); }

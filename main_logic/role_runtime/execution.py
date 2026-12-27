@@ -39,8 +39,8 @@ class DispatchReceipt:
 dispatch_receipt: ContextVar[DispatchReceipt | None] = ContextVar("dispatch_receipt", default=None)
 
 
-def capture_tool_action(manager, call, capability):
-    ticket = actions.capture(manager, capability)
+def capture_tool_action(manager, call, capability, *, scope="turn"):
+    ticket = actions.capture(manager, capability, scope=scope)
     call_id = call.call_id
     # Offline clients synthesize call_0, call_1, ... afresh in every round.
     # Those positions cannot distinguish two real actions in the same turn.
@@ -155,17 +155,54 @@ def _query_view(result):
     return {"text": text} if len(text) <= 1024 else {"length": len(text)}
 
 
-def capture_query(manager, session, call):
+def _query_unavailable(call, *, delivery_check=None):
+    return ToolResult(
+        call_id=call.call_id, name=call.name, is_error=True,
+        output={"error": "task_query_unavailable", "retry": False},
+        delivery_check=delivery_check,
+    )
+
+
+def _query_input_check(owner, call):
+    """Even a refusal can trigger speech. A new direct input retires it too."""
+    revision = owner.direct_input_revision if owner is not None else None
+
+    def check():
+        if owner is not None and owner.direct_input_revision != revision:
+            # A fresh replacement preserves mixed-batch pairing and lets
+            # the transport recognize an entirely expired batch.
+            return _query_unavailable(call)
+        return None
+
+    return check
+
+
+def guard_native_query(manager, session, call):
+    """Fence a legacy native lookup across the wait bubble and its one registry call."""
+    scope = actions.capture(manager, call.name, scope="session")
+    # A routed input can supersede the tool without a new speech start.
+    # A late transcript alone cannot establish a new turn.
+    check_input = _query_input_check(scope.owner, call)
+    tool = manager.tool_registry.get(call.name)
+
+    def check():
+        if (getattr(manager, "session", None) is session
+                and manager.tool_registry.get(call.name) is tool and scope.current()
+                and check_input() is None):
+            return None
+        return _query_unavailable(call, delivery_check=check_input)
+
+    return check
+
+
+def capture_query(manager, session, call, *, native=False):
     """Pin the existing built-in lookup before lighting the wait bubble."""
     tool = manager.tool_registry.get(call.name)
     if tool is None or tool.handler is None:
         return None
 
     async def decline():
-        return ToolResult(
-            call_id=call.call_id, name=call.name, is_error=True,
-            output={"error": "task_query_unavailable", "retry": False},
-        )
+        return _query_unavailable(call)
 
     try:
         host = get_runtime(manager)
@@ -183,6 +220,7 @@ def capture_query(manager, session, call):
     capture = getattr(type(session), "capture_voice_tool", None)
     voice_tool = capture(session, call) if callable(capture) else None
     live = _capture_current(host, current, voice_tool=voice_tool)
+    check_input = _query_input_check(host, call) if native else None
 
     async def invoke():
         result = await _read_turn(
@@ -190,7 +228,11 @@ def capture_query(manager, session, call):
             live=live,
             pending={"detail": isinstance(call.arguments, dict) and "id" in call.arguments},
         )
-        return await decline() if result is None else result
+        if result is None:
+            return _query_unavailable(call, delivery_check=check_input)
+        if native:
+            result.delivery_check = lambda: None if live() else _query_unavailable(call)
+        return result
 
     return invoke
 

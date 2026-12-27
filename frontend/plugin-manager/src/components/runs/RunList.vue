@@ -105,6 +105,11 @@ defineExpose({
   max-width: 132px;
 }
 
+/* A heading keeps to one line. */
+.run-list__columns > span {
+  white-space: nowrap;
+}
+
 .run-list__columns > span:not(:last-child) {
   min-width: 0;
   overflow: hidden;
@@ -252,6 +257,11 @@ defineExpose({
 
   .run-row > .run-status {
     min-width: 52px;
+  }
+
+  /* Japanese breaks anywhere: room for five characters keeps its longest state to two lines (キャンセル / 要求済み). */
+  .run-row > .run-status:lang(ja) {
+    min-width: 78px;
   }
 }
 

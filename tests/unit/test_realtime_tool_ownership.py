@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from main_logic.omni_realtime_client import OmniRealtimeClient
+from main_logic.omni_realtime_client._arbiter_types import _RealtimeEventOwnerRetired
 from main_logic.tool_calling import ToolCall, ToolResult
 from tests.support.task_sets import wait_task_set_empty
 
@@ -241,6 +242,58 @@ async def _wait_for_socket_sends(socket: _QueueSocket, count: int) -> None:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case, expected", [
+    ("paired", ["a", "b"]), ("missing", []), ("duplicate", []),
+    ("reassigned", []), ("reassigned_after_first", ["a"]),
+])
+async def test_silent_batch_needs_original_calls_and_live_targets(case, expected):
+    from config.api_profiles import DEFAULT_CORE_API_PROFILES
+
+    ready = asyncio.Event()
+    calls = []
+    unknown = {"error": "plugin_outcome_unknown", "retry": False}
+
+    async def handler(call):
+        def recheck():
+            paired = case != "reassigned" and not (case == "reassigned_after_first" and socket.sent)
+            return ToolResult(call.call_id, call.name, unknown, is_error=True,
+                              silent_receipt=call.call_id == "a" or paired)
+
+        calls.append(call.call_id)
+        if len(calls) == 2:
+            ready.set()
+        await ready.wait()
+        return ToolResult(call.call_id, call.name, "old body", delivery_check=recheck)
+
+    preset = DEFAULT_CORE_API_PROFILES["openai"]
+    client = OmniRealtimeClient(
+        preset["CORE_URL"], "test-key", model=preset["CORE_MODEL"], api_type="openai",
+        on_tool_call=handler, on_response_done=AsyncMock(),
+    )
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    receive = asyncio.create_task(client.handle_messages())
+    try:
+        async with asyncio.timeout(3):
+            socket.feed({"type": "response.created", "response": {"id": "r1"}})
+            socket.feed(_raw_tool_event("a", "r1"))
+            socket.feed(_raw_tool_event({"missing": "", "duplicate": "a"}.get(case, "b"), "r1"))
+            socket.feed({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+            await ready.wait()
+            await _wait_for_tool_tasks(client)
+            await client._response_arbiter.wait_until_idle(timeout=1)
+    finally:
+        socket.finish()
+        await asyncio.wait_for(receive, 2)
+        await client.close()
+    assert len(calls) == 2
+    assert [event["type"] for event in socket.sent] == ["conversation.item.create"] * len(expected)
+    assert [event["item"]["call_id"] for event in socket.sent] == expected
+    assert all(json.loads(event["item"]["output"]) == unknown for event in socket.sent)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("api_type", ["gpt", "gemini"])
 async def test_proactive_inject_does_not_cancel_current_turn_tool_task(
     api_type: str,
@@ -346,6 +399,39 @@ async def test_true_user_turn_still_cancels_current_tool_task() -> None:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_send_guard_rejection_before_semaphore_marks_owner_retired() -> None:
+    client = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt"
+    )
+    client.ws = _QueueSocket()
+    gate = _SendGate()
+    gate.release.set()
+    client._send_semaphore = gate
+
+    with pytest.raises(_RealtimeEventOwnerRetired, match="owner is no longer current"):
+        await client.send_event({"type": "response.create"}, send_guard=lambda: False)
+
+    assert not gate.entered.is_set()
+    assert client.ws.sent == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_current_owner_transport_failure_propagates_unchanged() -> None:
+    client = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt"
+    )
+    failure = ConnectionError("write failed")
+    client.ws = SimpleNamespace(send=AsyncMock(side_effect=failure))
+
+    with pytest.raises(ConnectionError) as caught:
+        await client.send_event({"type": "response.create"}, send_guard=lambda: True)
+
+    assert caught.value is failure
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_send_guard_rejection_after_semaphore_is_not_reported_as_sent() -> None:
     client = OmniRealtimeClient(
         "wss://example.invalid/realtime",
@@ -369,7 +455,7 @@ async def test_send_guard_rejection_after_semaphore_is_not_reported_as_sent() ->
     current[0] = False
     gate.release.set()
 
-    with pytest.raises(ConnectionError, match="owner is no longer current"):
+    with pytest.raises(_RealtimeEventOwnerRetired, match="owner is no longer current"):
         await asyncio.wait_for(sending, timeout=1)
     assert socket.sent == []
 

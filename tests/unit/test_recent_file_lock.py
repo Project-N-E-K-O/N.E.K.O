@@ -38,6 +38,8 @@ from utils.llm_client import (
     messages_to_dict,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 
 def test_recent_file_lock_excludes_a_separate_process(tmp_path):
     """Main and legacy memory-server processes must share the same RMW fence."""
@@ -3412,8 +3414,8 @@ with recent_file_access(sys.argv[1]):
         with scope:
             process = subprocess.Popen([sys.executable, '-c', child, str(path), str(ready), str(done)],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            deadline = time.monotonic() + 5
-            while not ready.exists() and time.monotonic() < deadline:
+            budget = WaitBudget(5)
+            while not ready.exists() and not budget.spent():
                 time.sleep(0.01)
             assert ready.exists(), 'separate reader did not start'
             assert json.loads(ready.read_text()) is True, 'another process acquired the same file lock'
@@ -3446,8 +3448,8 @@ with recent_file_lock(sys.argv[1]):
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     lock = recent_file.recent_file_lock(path)
     try:
-        deadline = time.monotonic() + 5
-        while not ready.exists() and time.monotonic() < deadline:
+        budget = WaitBudget(5)
+        while not ready.exists() and not budget.spent():
             time.sleep(0.01)
         assert ready.exists()
         assert lock.acquire(blocking=False) is False

@@ -230,6 +230,99 @@ def test_every_section_builds_without_a_manager_and_the_app_group_sits_below_a_d
 
 
 @pytest.mark.frontend
+def test_settings_search_finds_both_quality_rows_without_changing_any_setting(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    assert page.locator(".nk-set__section").count() == 1
+    page.keyboard.press("Control+f")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    assert search.evaluate("node => node === document.activeElement")
+    search.fill("画质")
+    results = page.get_by_role("listbox")
+    assert results.locator(".nk-set__result-category").all_text_contents() == ["形象", "喵宇宙"]
+    assert _shown(page).get_attribute("data-nk-section") == "chat"
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    assert not results.is_visible()
+    assert search.input_value() == ""
+    assert _shown(page).get_attribute("data-nk-section") == "social"
+    assert _shown(page).locator(".nk-set__match [data-neko-visit-tier]").is_visible()
+
+    page.keyboard.press("Control+f")
+    search.fill("画质")
+    results.locator(".nk-set__result-title").first.click(position={"x": 5, "y": 8})
+    assert _shown(page).get_attribute("data-nk-section") == "avatar"
+    assert _shown(page).locator('.nk-set__match .nk-track [aria-checked="true"]:focus').is_visible()
+    assert page.locator(".nk-set__section").count() == len(SECTIONS)
+    assert _writes(page) == []
+    assert errors == []
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("title", ["她的音量", "系统音效"])
+def test_settings_search_focuses_the_volume_slider_without_toggling_mute(page: Page, title: str) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill(title)
+    search.press("Enter")
+    row = _row(page, title)
+    assert row.locator("input.nk-slider:focus").is_visible()
+    assert _writes(page) == []
+    page.keyboard.press("Enter")
+    page.keyboard.press("Space")
+    assert _writes(page) == []
+    page.keyboard.press("Shift+Tab")
+    assert row.locator(".nk-mutebtn:focus").is_visible()
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_keeps_a_keyboard_marker_after_the_highlight_fades(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill("串门")
+    search.press("Enter")
+    row = _row(page, "串门")
+    assert row.evaluate("node => node.matches(':focus-visible') && getComputedStyle(node).outlineStyle === 'none'")
+    _shown(page).locator(".nk-set__match").wait_for(state="detached", timeout=5000)
+    assert row.evaluate("node => getComputedStyle(node, '::after').content !== 'none'")
+    page.keyboard.press("Tab")
+    assert row.evaluate("node => getComputedStyle(node, '::after').content === 'none'")
+    assert page.evaluate("document.activeElement.matches(':focus-visible')")
+    assert _writes(page) == []
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_settings_search_matches_descriptions_and_skips_unavailable_items(page: Page) -> None:
+    errors = _install(page, visitEnabled=None)
+    page.set_viewport_size({"width": 390, "height": 640})
+    _open(page, "appearance")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    field = page.locator(".nk-titlebar .nk-set__search").bounding_box()
+    close = page.locator(".nk-titlebar .nk-winbtn--close").bounding_box()
+    assert close["y"] + close["height"] <= field["y"]
+    assert field["y"] + field["height"] <= page.locator(".nk-set__nav").bounding_box()["y"]
+    search.fill("画质")
+    results = page.get_by_role("listbox")
+    assert results.locator(".nk-set__result-category").all_text_contents() == ["形象"]
+    assert results.evaluate("node => node.getBoundingClientRect().right <= innerWidth")
+    search.fill("xyz-no-match")
+    assert results.get_by_role("status").is_visible()
+    search.press("Escape")
+    assert not results.is_visible()
+    assert _shown(page).get_attribute("data-nk-section") == "appearance"
+    search.fill("声音跟着")
+    results.get_by_role("option", name=re.compile("空间音频")).click()
+    assert _shown(page).get_attribute("data-nk-section") == "voice"
+    assert _shown(page).locator(".nk-check.nk-set__match input").is_checked()
+    assert _writes(page) == []
+    assert errors == []
+
+
+@pytest.mark.frontend
 def test_chat_rows_write_their_own_keys(page: Page) -> None:
     errors = _install(page)
     _open(page, "chat")

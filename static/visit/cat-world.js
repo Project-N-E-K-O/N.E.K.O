@@ -126,6 +126,13 @@
     yarnContacts: { self: false, peer: false }
   };
 
+  // 同时写 data-i18n-aria：语言包晚到或中途切语言时由 updatePageTexts 重译
+  function setLabel(element, key, fallback) {
+    var translated = typeof global.t === 'function' ? global.t(key) : '';
+    element.setAttribute('aria-label', translated && translated !== key ? translated : fallback);
+    element.setAttribute('data-i18n-aria', key);
+  }
+
   function makeElement(tag, className) {
     var element = document.createElement(tag);
     if (className) element.className = className;
@@ -448,14 +455,14 @@
 
     var question = makeElement('button', 'neko-visit-cat-question');
     question.type = 'button';
-    question.setAttribute('aria-label', '共享问号块');
+    setLabel(question, 'visit.catWorld.questionBlock', '共享问号块');
     question.setAttribute('data-neko-visit-cat-input', 'object');
     question.setAttribute('data-visit-cat-shared-object', 'question');
     question.addEventListener('click', onQuestionClick);
 
     var yarn = makeElement('button', 'neko-visit-cat-yarn');
     yarn.type = 'button';
-    yarn.setAttribute('aria-label', '共享毛线球');
+    setLabel(yarn, 'visit.catWorld.yarnBall', '共享毛线球');
     yarn.setAttribute('data-neko-visit-cat-input', 'object');
     yarn.setAttribute('data-visit-cat-shared-object', 'yarn');
     yarn.addEventListener('pointerdown', onYarnPointerDown);

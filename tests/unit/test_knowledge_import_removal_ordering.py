@@ -23,6 +23,7 @@ from tests.knowledge_fixtures import (
     _updated_pack,
     _wait_for_last_job,
 )
+from tests.support.loop_waits import WaitBudget
 
 pytestmark = pytest.mark.unit
 
@@ -163,8 +164,8 @@ async def test_a_building_import_yields_to_a_pending_removal_of_its_pack(tmp_pat
             import time
 
             loop.call_soon_threadsafe(building.set)
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
+            budget = WaitBudget(5)
+            while not budget.spent():
                 if should_cancel is not None and should_cancel():
                     raise InterruptedError("cancelled")
                 time.sleep(0.02)
@@ -265,8 +266,8 @@ async def test_an_import_that_yielded_to_a_failed_removal_goes_ahead(tmp_path, m
             calls["replace"] += 1
             if calls["replace"] == 1:  # only the first attempt waits to be told to yield
                 loop.call_soon_threadsafe(building.set)
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline:
+                budget = WaitBudget(5)
+                while not budget.spent():
                     if should_cancel is not None and should_cancel():
                         raise InterruptedError("cancelled")
                     time.sleep(0.02)

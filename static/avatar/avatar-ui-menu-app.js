@@ -16,7 +16,7 @@
     if (!menu || typeof menu.registerSection !== 'function' || !menu.kit) return;
     const {
         tr, el, textNode, store, sget, sset, savailable, follow,
-        groupCard, rowShell, switchRow, trackRow, sliderRow, selectRow, linkRow
+        groupCard, rowShell, switchRow, trackRow, sliderRow, selectRow, linkRow, onFirstShow
     } = menu.kit;
     const ui = () => window.NekoUI || {};
     const K = 'avatarMenu.settings.desktop.';
@@ -122,7 +122,7 @@
     // ── 启动 ────────────────────────────────────────────────
 
     // 开机自启。浏览器里用不了：这一行照样显示，说明换成一句斜体的生效前提
-    function autostartRow() {
+    function autostartRow(pane) {
         const supported = () => sget('autostartSupported') === true;
         const row = switchRow({
             key: 'autostartEnabled', watch: ['autostartSupported'],
@@ -140,7 +140,9 @@
         };
         row._nkSync();
         // 能不能用、现在开没开，要问一次才知道
-        if (store()) store().read().then(() => { if (row.isConnected) row._nkSync(); }).catch(() => {});
+        onFirstShow(pane, () => {
+            if (store()) store().read().then(() => { if (row.isConnected) row._nkSync(); }).catch(() => {});
+        });
         return row;
     }
 
@@ -399,9 +401,9 @@
         body.appendChild(status.element);
     }
 
-    function buildStartupCard() {
+    function buildStartupCard(pane) {
         const card = groupCard(K + 'startupGroup', '启动');
-        card.appendChild(autostartRow());
+        card.appendChild(autostartRow(pane));
         if (savailable('startupMediaSource')) buildStartupMedia(card);
         return card;
     }
@@ -435,7 +437,7 @@
     // ── 服务器模式 ──────────────────────────────────────────
 
     // 可信域名和配对密钥存在后端，不在快照里：进这个分区时读一次。密钥本身不会给到页面，「复制」是壳直接写进剪贴板
-    function buildRemoteAccess(card) {
+    function buildRemoteAccess(card, pane) {
         const status = statusLine();
         const state = { hosts: '', loaded: false, managedKey: false, pending: false };
         const field = ui().createField({
@@ -519,10 +521,10 @@
         if (keyRow.querySelector('.nk-btn')) card.appendChild(keyRow);
         card.appendChild(status.element);
         paint();
-        act('get');
+        onFirstShow(pane, () => act('get'));
     }
 
-    function buildServerCard() {
+    function buildServerCard(pane) {
         if (!savailable('serverMode')) return null;
         const card = groupCard();
         // 这一行开关就是卡头
@@ -534,7 +536,7 @@
         });
         head.classList.add('nk-setrow--head');
         card.appendChild(head);
-        if (canRun('remoteAccess.get') && hasField()) buildRemoteAccess(card);
+        if (canRun('remoteAccess.get') && hasField()) buildRemoteAccess(card, pane);
         return card;
     }
 
@@ -784,7 +786,7 @@
     function buildDesktopSection(manager, prefix, pane) {
         // 一行都没建出来的卡不放（浏览器里除了「启动」都是这样）
         const filled = (build) => {
-            const card = build();
+            const card = build(pane);
             return card && card.querySelector(':scope > :not(.nk-groupcard__head)') ? card : null;
         };
         const add = (build) => { const card = filled(build); if (card) pane.appendChild(card); };

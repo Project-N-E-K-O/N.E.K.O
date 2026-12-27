@@ -34,6 +34,8 @@ from main_logic.asr_client.lifecycle import VoiceInputLifecycleController
 from main_logic.asr_client.provider_policy import resolve_provider_policy
 from main_logic.asr_client.runtime import AsrStartResult, AsrStartStatus
 
+from tests.support.loop_waits import WaitBudget
+
 
 async def test_starting_session_audio_does_not_enter_pending_input_data():
     mgr = LLMSessionManager.__new__(LLMSessionManager)
@@ -1019,9 +1021,9 @@ async def test_hot_swap_rebinds_queued_raw_and_processed_cache_in_order():
     )
     worker = asyncio.create_task(LLMSessionManager._audio_stream_worker_loop(mgr))
     try:
-        deadline = asyncio.get_running_loop().time() + 1
+        budget = WaitBudget(1)
         while len(mgr.hot_swap_audio_cache) < 2:
-            if asyncio.get_running_loop().time() >= deadline:
+            if budget.spent():
                 raise TimeoutError("queued raw frame was not processed")
             await asyncio.sleep(0)
     finally:

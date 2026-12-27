@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
-import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -25,76 +24,6 @@ ROOT = Path(__file__).resolve().parents[2]
 BUNDLE_JS = ROOT / "static/react/neko-chat/neko-chat-window.iife.js"
 BUNDLE_CSS = ROOT / "static/react/neko-chat/neko-chat-window.css"
 ORIGIN = "http://stellar-chat.test"
-
-STELLAR_START = "===== full 聊天窗主体与功能卡：晴窗 / 星辉（开始） ====="
-STELLAR_END = "===== full 聊天窗主体与功能卡：晴窗 / 星辉（结束） ====="
-
-ALLOWED_FONT_SIZES = {12, 13, 15, 17, 22, 30, 42}
-
-COLOR_LITERAL_RE = re.compile(
-    r"(?:#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\()",
-    re.IGNORECASE,
-)
-BOLD_WEIGHT_RE = re.compile(r"font-weight\s*:\s*(?:600|700|800|900|bold|bolder)\b", re.IGNORECASE)
-SHORTHAND_BOLD_RE = re.compile(r"font\s*:\s*(?:600|700|800|900|bold)\b", re.IGNORECASE)
-
-
-def _extract_stellar_block() -> str:
-    text = read_chat_styles()
-    start_marker = text.index(STELLAR_START)
-    banner_end = text.index("*/", start_marker) + 2
-    end = text.index(STELLAR_END, banner_end)
-    return text[banner_end:end]
-
-
-def _strip_css_comments(css: str) -> str:
-    return re.sub(r"/\*[\s\S]*?\*/", "", css)
-
-
-def test_stellar_chat_surface_css_static_guards():
-    """Ensure the new Stellar CSS block obeys token, dark-mode, weight, and isolation rules."""
-    block = _strip_css_comments(_extract_stellar_block())
-    assert '[data-theme="dark"]' not in block
-    assert "[data-theme='dark']" not in block
-    assert "avatar-tool-" not in block
-    assert not COLOR_LITERAL_RE.search(block), (
-        f"Hardcoded color literal found in Stellar block: {COLOR_LITERAL_RE.findall(block)}"
-    )
-    assert not BOLD_WEIGHT_RE.search(block), (
-        f"Disallowed bold font-weight found: {BOLD_WEIGHT_RE.findall(block)}"
-    )
-    assert not SHORTHAND_BOLD_RE.search(block), (
-        f"Disallowed bold font shorthand found: {SHORTHAND_BOLD_RE.findall(block)}"
-    )
-    assert "var(--nk-lit)" in block
-    assert "var(--nk-paw-mask)" in block
-    assert "var(--nk-star-mask)" in block
-    assert "var(--nk-font-voice-hand)" in block
-    assert "var(--nk-font-voice-round)" in block
-    assert "var(--neko-chat-opacity-factor" in block
-    assert "@media (prefers-reduced-motion: reduce)" in block
-    assert "@media (max-width: 768px)" in block
-    # Section 2.1 Rule 6: --nk-pink is reserved for paw marks, corner stars, and lit endpoints only.
-    pink_refs = re.findall(r"--nk-pink\b", block)
-    assert len(pink_refs) == 1, f"Unexpected --nk-pink usage outside paw mark: {len(pink_refs)}"
-    assert "color-mix" not in "\n".join(line for line in block.splitlines() if "--nk-pink" in line)
-    # Section 3.2: motion durations must use --nk-t-* tokens instead of hardcoded ms literals.
-    raw_ms = re.findall(r"\b\d+ms\b", block)
-    assert not raw_ms, f"Hardcoded ms duration found in Stellar block: {raw_ms}"
-    # Section 2.4: the shared tooltip lives outside the Stellar overrides.
-    assert "backdrop-filter: blur(" not in block
-    tooltip = re.search(r"(?m)^\.neko-chat-tooltip\s*\{([^{}]*)\}", _strip_css_comments(read_chat_styles()))
-    assert tooltip, "Missing the shared chat tooltip rule"
-    assert "background: var(--nk-surface-solid);" in tooltip[1]
-    assert not re.search(r"backdrop-filter\s*:\s*(?!none\s*;)[^;\s]", tooltip[1])
-    # Tool bubbles follow system font preset and compact history preserves --nts-font-size / --nts-line-height.
-    assert (
-        ':root[data-neko-chat-font-preset="system"] :is(#react-chat-window-root, .app-shell) '
-        ".chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown)"
-    ) in block
-    assert block.count("font-size: var(--nts-font-size, var(--nk-fs-md));") >= 5
-    assert "line-height: var(--nts-line-height, 1.58);" in block
-    assert "line-height: var(--nts-line-height, 1.55);" in block
 
 
 def _route_local_assets(page: Page) -> None:

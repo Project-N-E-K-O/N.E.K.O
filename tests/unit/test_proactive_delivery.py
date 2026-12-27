@@ -23,6 +23,8 @@ from main_logic.proactive_delivery import (
     effective_priority,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.unit
 
 
@@ -45,10 +47,9 @@ async def _wait_until(predicate, *, timeout=5.0, what="condition"):
     # Poll until the condition holds, failing only on timeout. Fixed sleeps cannot reliably wait for background work:
     # Windows event-loop clocks have 15.625ms resolution; shorter sleeps return on the next iteration (effectively zero),
     # while longer sleeps overshoot in multiples. Actual delay depends on unrelated activity.
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        if loop.time() >= deadline:
+        if budget.spent():
             raise AssertionError(f"{what} not satisfied within {timeout}s")
         await asyncio.sleep(0.005)
 

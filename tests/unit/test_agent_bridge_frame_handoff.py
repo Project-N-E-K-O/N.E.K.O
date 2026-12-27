@@ -41,6 +41,8 @@ import pytest
 
 from main_logic import agent_event_bus as bus
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.unit
 
 
@@ -79,8 +81,8 @@ def _make_bridge(delivered: list, loop: asyncio.AbstractEventLoop):
 
 async def _drain(bridge, delivered: list, expected: int, timeout: float = 5.0) -> None:
     """Let the stalled loop catch up; return as soon as it has."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    budget = WaitBudget(timeout)
+    while not budget.spent():
         if len(delivered) >= expected and not bridge._inflight_frames:
             return
         await asyncio.sleep(0.01)

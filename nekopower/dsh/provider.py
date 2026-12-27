@@ -77,6 +77,8 @@ class DshDriver:
     """The installation belongs to the host. Runtime instances belong to Runtimes."""
 
     name = RUNTIME_DSH
+    # What a page calls it, as its maker writes it (the same as ``frontend/plugin-manager/src/agency/kinds.ts``).
+    display = "DeepSeek Harness"
     capabilities = CAPABILITIES
 
     def __init__(
@@ -153,7 +155,8 @@ class DshDriver:
 
             raise DshUnavailable("dsh is in use: a commission is running in it")
 
-    async def install(self, stop: StopRuntime, on_progress: Any = None) -> None:
+    async def install(self, stop: StopRuntime, on_progress: Any = None, *, desktop: bool = False) -> None:
+        del desktop  # No desktop app has it.
         # An installation already at the requested version needs no restart.
         if not await asyncio.to_thread(self.installed):
             await self._while_stopped(stop, lambda: self.installation.install(on_progress))

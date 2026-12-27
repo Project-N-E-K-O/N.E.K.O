@@ -1134,7 +1134,7 @@ def test_model_manager_review_regressions_keyboard_focus_guard_and_layout(page: 
     for item in profiler_checks["dotChecks"]:
         assert item["idleMatch"] is True and item["activeMatch"] is True, item
 
-    # 4b. Russian profiler rating labels wrap cleanly inside one-item-per-row rating grid without overflow
+    # 4b. Russian profiler ratings stay on one line each; a name that does not fit ends in an ellipsis inside its own row
     rating_wrap = page.evaluate(
         """() => {
             const box = document.querySelector('#profiler-mount [data-section="assessment"]');
@@ -1151,9 +1151,9 @@ def test_model_manager_review_regressions_keyboard_focus_guard_and_layout(page: 
                 cells.forEach((cell, i) => {
                     if (cell.right > cr.right + 1) problems.push('cell ' + i + ' leaves the row');
                     if (i && cell.left < cells[i - 1].right - 1) problems.push('cell ' + i + ' overlaps');
-                    // Two words at most in each of these: a third line means a word was broken.
+                    // These are labels: one line each, never folded.
                     const lineHeight = parseFloat(getComputedStyle(card.children[i]).lineHeight);
-                    if (cell.height > lineHeight * 2.5) problems.push('cell ' + i + ' breaks a word');
+                    if (cell.height > lineHeight * 1.5) problems.push('cell ' + i + ' folds');
                 });
             }
             box.innerHTML = prev;

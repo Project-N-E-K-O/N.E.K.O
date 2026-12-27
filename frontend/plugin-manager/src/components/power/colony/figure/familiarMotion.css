@@ -189,7 +189,7 @@
   animation-delay: var(--phase);
 }
 .pose-sleeping .body-motion {
-  animation: sleep 6s ease-in-out infinite;
+  animation: sleep 5.6s cubic-bezier(0.45, 0, 0.35, 1) infinite;
   animation-delay: var(--phase);
 }
 .pose-held .body-motion {
@@ -255,11 +255,11 @@
 @keyframes sleep {
   0%,
   100% {
-    transform: none;
+    transform: scale(1.004, 0.992);
   }
-  45%,
+  48%,
   55% {
-    transform: scaleY(1.02);
+    transform: scale(0.997, 1.014);
   }
 }
 @keyframes hold-paper {
@@ -443,6 +443,12 @@
 }
 .pose-success .body-motion {
   animation: finish 1.9s ease-out 1;
+}
+/* One that stands there so breathes once it is done being happy. */
+.pose-success.is-standing .body-motion {
+  animation:
+    finish 1.9s ease-out 1,
+    breathe 4.6s ease-in-out 1.9s infinite;
 }
 .pose-success .paper {
   animation: paper-seal 1.9s ease-out 1;
@@ -641,11 +647,15 @@
 .mark.waiting {
   animation: wait-mark 5s ease-in-out infinite;
 }
-.mark.sleeping {
-  animation: sleep-bubble 6s ease-in-out infinite;
-}
 .mark.sleep-z {
-  animation: sleep-z 6s ease-in-out infinite;
+  animation: sleep-z 5.6s ease-in-out infinite;
+  animation-delay: var(--phase);
+}
+.mark.z-2 {
+  animation-delay: calc(var(--phase) + 0.45s);
+}
+.mark.z-3 {
+  animation-delay: calc(var(--phase) + 0.9s);
 }
 .mark.gloom {
   animation: gloom 6s ease-in-out infinite;
@@ -703,28 +713,18 @@
     transform: translateY(-2px);
   }
 }
-@keyframes sleep-bubble {
-  0%,
-  100% {
-    opacity: 0.65;
-  }
-  45%,
-  55% {
-    opacity: 1;
-  }
-}
 @keyframes sleep-z {
   0% {
-    transform: translateY(1px);
-    opacity: 0.55;
+    transform: translate(-3px, 9px);
+    opacity: 0;
   }
-  55% {
-    transform: translate(1px, -2px);
+  20%,
+  66% {
     opacity: 1;
   }
   100% {
-    transform: translate(2px, -4px);
-    opacity: 0.55;
+    transform: translate(4px, -11px);
+    opacity: 0;
   }
 }
 @keyframes gloom {

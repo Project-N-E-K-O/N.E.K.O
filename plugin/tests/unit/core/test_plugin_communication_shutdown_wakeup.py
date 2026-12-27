@@ -9,6 +9,8 @@ from plugin.core import communication, zmq_transport
 from plugin.core.communication import PluginCommunicationResourceManager
 from plugin.core.zmq_transport import CH_RES
 
+from tests.support.loop_waits import WaitBudget
+
 # Far above anything shutdown may take: a consumer that waits out its poll
 # makes the elapsed-time assertions below fail by an order of magnitude.
 _HUGE_POLL_S = 30.0
@@ -18,9 +20,9 @@ _FAST_SHUTDOWN_S = 1.0
 
 
 async def _wait_until(predicate, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        if time.monotonic() > deadline:
+        if budget.spent():
             raise AssertionError("condition not reached before deadline")
         await asyncio.sleep(0.001)
 

@@ -241,8 +241,11 @@ def _mismatches(dialect: str, url: str, *, body_cache: bool = True) -> list[str]
     """Differences between the dialect lookup and the address lookup.
 
     ``body_cache=False``: the dialect never enables body-level cache_control
-    (the custom dashscope protocol); everything else must match."""
+    (the custom dashscope protocol); everything else must match, except the
+    bodies GLM-5.3 / 5.4 have on the custom anthropic protocol and a dialect's
+    own memory-thinking body, rules the address lookup never had."""
     out: list[str] = []
+    own_bodies = P.ANTHROPIC_PROTOCOL_EXTRA_BODY if dialect == P.API_PROTOCOL_ANTHROPIC else {}
 
     def _legacy_cache(*args, **kwargs):
         kw = _legacy_get_cache_kwargs(*args, **kwargs)
@@ -254,8 +257,9 @@ def _mismatches(dialect: str, url: str, *, body_cache: bool = True) -> list[str]
 
     check('token_limit_field', P.get_token_limit_field(dialect), _legacy_get_token_limit_field(url))
     for cap in (1, 100, 8192, 20000):
-        check(f'memory_thinking[{cap}]', P.memory_thinking_extra_body(dialect, cap),
-              _legacy_memory_thinking_extra_body(url, cap))
+        if dialect not in P.DIALECT_MEMORY_THINKING_EXTRA_BODY:
+            check(f'memory_thinking[{cap}]', P.memory_thinking_extra_body(dialect, cap),
+                  _legacy_memory_thinking_extra_body(url, cap))
     check('cache_kwargs[no model]', P.get_cache_kwargs(dialect), _legacy_cache(url))
     for model in MODEL_IDS:
         check(f'{model}: cache_kwargs', P.get_cache_kwargs(dialect, model=model),
@@ -263,11 +267,12 @@ def _mismatches(dialect: str, url: str, *, body_cache: bool = True) -> list[str]
         check(f'{model}: router model', P.resolve_router_model(model, dialect),
               _legacy_resolve_router_model(model, url))
         regular = P.get_extra_body(model, dialect)
-        check(f'{model}: extra_body', regular, _legacy_get_extra_body(model, url))
-        check(f'{model}: agent extra_body', P.get_agent_extra_body(model, dialect),
-              _legacy_get_agent_extra_body(model, url))
         focus = P.focus_extra_body(model, dialect)
-        check(f'{model}: focus extra_body', focus, _legacy_focus_extra_body(model, url))
+        if model not in own_bodies:
+            check(f'{model}: extra_body', regular, _legacy_get_extra_body(model, url))
+            check(f'{model}: agent extra_body', P.get_agent_extra_body(model, dialect),
+                  _legacy_get_agent_extra_body(model, url))
+            check(f'{model}: focus extra_body', focus, _legacy_focus_extra_body(model, url))
         for label, body in (('regular', regular), ('focus', focus), ('none', None),
                             ('explicit effort', {**(regular or {}), 'reasoning_effort': 'high'})):
             check(f'{model}: router rewrite[{label}]',
@@ -575,7 +580,11 @@ def test_decision_protocol_matches_the_address_lookup(dialect, url, provider_typ
     from urllib.parse import urlsplit
     host = (urlsplit(url).hostname or '').lower()
     path = urlsplit(url.rstrip('/').lower()).path
-    legacy_systemone_routers = {'api.orcarouter.ai', 'router.requesty.ai', 'router.eu.requesty.ai', 'api.opper.ai'}
+    # Hopscotch joined after the dialect switch; it serves the same System One route.
+    systemone_routers = {
+        'api.orcarouter.ai', 'router.requesty.ai', 'router.eu.requesty.ai', 'api.opper.ai',
+        'api.hopscotchlabs.ai',
+    }
     for model in ('google/gemini-decision-1', 'google/gemini-decision-2', 'Kev-4B', 'semif', 'decision-model',
                   'gpt-6-luna', 'gemini-decision-1', 'gemini-decision-2', 'decision-model-preview', 'qwen3.8-flash'):
         got = infer_decision_protocol(model, url, dialect=dialect)
@@ -592,7 +601,7 @@ def test_decision_protocol_matches_the_address_lookup(dialect, url, provider_typ
         elif path.endswith('/decisions'):
             expected = 'openai_decisions'
         elif is_openrouter_decision_model(m):
-            expected = 'systemone' if host in legacy_systemone_routers else 'openrouter_decisions'
+            expected = 'systemone' if host in systemone_routers else 'openrouter_decisions'
         elif host == 'api.siliconflow.cn' and m in ('kev-4b', 'semif'):
             expected = 'systemone'
         elif m == 'decision-model':

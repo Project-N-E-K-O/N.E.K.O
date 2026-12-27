@@ -5,11 +5,8 @@ import pytest
 
 from tests.static_app_parts import read_path_or_parts
 
-from tests.unit.websocket_static._scenarios import (
-    _block_after,
-)
-
 from tests.support.websocket_source_harness import (
+    _block_after,
     _run_settings_node_harness,
 )
 

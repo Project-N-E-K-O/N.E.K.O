@@ -409,8 +409,8 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   display: flex;
   align-items: center;
   gap: var(--nk-s-3);
-  min-width: 0;
-  flex: 1 1 auto;
+  min-width: min(208px, 100%);   /* 右边的小标签译文长时别把名字挤掉：十三个字以内的名字一行露全 */
+  flex: 1 1 208px;   /* 再长的名字省略，也别反过来把小标签挤成三排 */
 }
 
 .cloudsave-item-copy {
@@ -425,7 +425,11 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
   transition: color var(--nk-t-base) ease;
-  overflow-wrap: anywhere;
+  /* 角色名只占一行，放不下就省略，鼠标移到这一行上滚动着看全（样式库的悬停滚动） */
+  min-width: 0;
+  overflow-x: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cloudsave-item-subtitle {
@@ -572,14 +576,13 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   letter-spacing: var(--nk-type-group-track);
 }
 
-/* 字母语言的标签和值都可能很长（来源加状态那一行）：两边按各自长度分宽、各自折行，值不拆单词。
-   只给字母语言：日文、韩文能在任意字之间换行，标签一缩就会从词中间断开 */
-:is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .cloudsave-meta .nk-kv__label {
-  flex: 0 1 auto;
+/* 字段名在左、值在右，各语言都一样：字段名按自己的长度给宽，最多占这一行的 45%，再长就折行；值占剩下的宽度，靠右，放不下也折行。
+   窗口窄到 45% 还不够十二个字时按十二个字算，中文的字段名不折 */
+.cloudsave-meta .nk-kv__label {
+  max-width: max(45%, 12em);
 }
 
-:is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .cloudsave-meta .nk-kv__value {
-  min-width: min-content;
+.cloudsave-meta .nk-kv__value {
   overflow-wrap: break-word;
 }
 

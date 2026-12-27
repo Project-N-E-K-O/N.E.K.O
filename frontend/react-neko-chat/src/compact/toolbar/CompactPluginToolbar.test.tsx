@@ -319,7 +319,10 @@ describe('CompactToolHangers plugin integration', () => {
 
     // Search filters candidates cleanly
     const searchInput = screen.getByPlaceholderText('Search tools or plugins');
-    expect(container.querySelector('[data-tray-id="plugin:web_search"]')).toBeInTheDocument();
+    const searchCell = container.querySelector('[data-tray-id="plugin:web_search"]');
+    expect(searchCell).toBeInTheDocument();
+    // A three-line name makes the cell taller than what the hover scroll takes for one row by itself.
+    expect(searchCell).toHaveAttribute('data-nk-hover-row');
     expect(container.querySelector('[data-tray-id="plugin:mcp_adapter"]')).toBeInTheDocument();
 
     fireEvent.change(searchInput, { target: { value: 'mcp' } });

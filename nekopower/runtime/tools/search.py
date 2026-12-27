@@ -25,6 +25,9 @@ the caps, the file selection rules and the error wording of dsh
   defaults. Ignore rules come from ``git ls-files`` when the search root is in
   a git work tree and git is installed; otherwise only the hidden-file rule
   applies. The pattern uses Python ``re`` syntax and is matched line by line.
+  The record of another session (``nekopower.runtime.session_space``) is not
+  opened by a search of a directory further up, as it is not by its path;
+  ``glob`` reads no file, and lists it.
 
 Patterns come from the model, so matching must not be able to stall the
 process. The standard ``re`` module keeps the interpreter lock for the whole
@@ -45,6 +48,7 @@ import stat
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +57,7 @@ from typing import Any
 import regex
 
 from nekopower.runtime.loop.tools import AgentTool, AgentToolResult, is_stream_pre_dispatch
+from nekopower.runtime.session_space import OthersRecords
 from nekopower.runtime.tools.base import (
     SpillStore,
     ToolCallInfo,
@@ -277,12 +282,15 @@ class _LinkFilter:
         return self._directory_is_linked(directory) or _is_link(os.path.join(self._root, relative))
 
 
-def _walk_files(root: Path, budget: _Budget, *, skip_hidden: bool) -> list[tuple[str, os.DirEntry[str]]]:
+def _walk_files(
+    root: Path, budget: _Budget, *, skip_hidden: bool, left_out: Callable[[str], bool]
+) -> list[tuple[str, os.DirEntry[str]]]:
     """Return ``(relative posix path, entry)`` for every regular file below ``root``.
 
     Symbolic links and junctions are not followed. Version-control metadata is
     always skipped; names starting with a dot are skipped when ``skip_hidden``
-    is set.
+    is set. What ``left_out`` says of (a relative path) is skipped, a directory
+    with all that is in it.
     """
     found: list[tuple[str, os.DirEntry[str]]] = []
     pending: list[tuple[Path, str]] = [(root, "")]
@@ -298,7 +306,7 @@ def _walk_files(root: Path, budget: _Budget, *, skip_hidden: bool) -> list[tuple
             if skip_hidden and name.startswith("."):
                 continue
             try:
-                if _entry_is_link(entry):
+                if _entry_is_link(entry) or left_out(f"{prefix}{name}"):
                     continue
                 if entry.is_dir(follow_symlinks=False):
                     if name in VCS_DIRECTORIES:
@@ -830,8 +838,13 @@ def grep_files(
     context: int = 0,
     multiline: bool = False,
     allow_partial: bool = False,
+    own_session: Path | None = None,
 ) -> GrepMatches:
-    """Search a file or directory, reporting any regex ranges left unsearched."""
+    """Search a file or directory, reporting any regex ranges left unsearched.
+
+    ``own_session`` is the directory the session that searches is kept in: of a
+    directory, the records of all others are left out.
+    """
     matches = GrepMatches()
     if protected is not None or target.is_file():
         try:
@@ -857,13 +870,15 @@ def grep_files(
         compile_glob(include, case_insensitive=case_insensitive_globs) if include else None
     )
     listed = _git_listed_files(target)
+    records = OthersRecords(target, own_session)
     links: _LinkFilter | None = None
     total = 0
     try:
         if listed is None:
-            relatives = [relative for relative, _entry in _walk_files(target, budget, skip_hidden=True)]
+            walked = _walk_files(target, budget, skip_hidden=True, left_out=records.holds)
+            relatives = [relative for relative, _entry in walked]
         else:
-            relatives = [relative for relative in listed if not _is_hidden(relative)]
+            relatives = [relative for relative in listed if not _is_hidden(relative) and not records.holds(relative)]
             # git lists a link as a file and looks through junctions; the walk
             # above has already left both out.
             links = _LinkFilter(target)
@@ -1066,6 +1081,7 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
             context=context_lines if output_mode == "content" and not multiline else 0,
             multiline=multiline,
             allow_partial=True,
+            own_session=ctx.session_dir,
         )
         from nekopower.runtime.tools.fs import READ_MAX_BYTES
 

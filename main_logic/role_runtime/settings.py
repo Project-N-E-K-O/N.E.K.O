@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 
-from config.session_settings import role_runtime_enabled as enabled
+from config.session_settings import role_runtime_enabled as enabled  # noqa: F401
+from config.session_settings import role_runtime_explicitly_enabled as full_enabled
 
 
 def browser_extension() -> str | None:
-    if enabled() and os.getenv("NEKO_BROWSER_VIEWING") == "1":
+    if full_enabled() and os.getenv("NEKO_BROWSER_VIEWING") == "1":
         value = os.getenv("NEKO_BROWSER_COMPANION_EXTENSION_ID", "")
         if len(value) == 32 and all("a" <= c <= "p" for c in value):
             return value
@@ -16,7 +17,7 @@ def browser_extension() -> str | None:
 
 
 def deliberation_enabled() -> bool:
-    return enabled() and os.getenv("NEKO_DELIBERATION") == "1"
+    return full_enabled() and os.getenv("NEKO_DELIBERATION") == "1"
 
 
 def proposals_enabled() -> bool:

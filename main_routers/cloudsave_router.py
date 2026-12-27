@@ -368,17 +368,14 @@ async def _visit_name_refusal(config_manager, name: str):
         return None
     reason, names = blocked
     if reason == character_hooks.NAME_AMBIGUOUS:
-        # Chained rename markers contain more than two names; report the character actually present locally, not an alphabetically earlier intermediate name that no longer exists.
-        configured = set((await config_manager.aload_characters()).get("猫娘") or {})
-        others = sorted(n for n in names if n != name)
-        other = next((n for n in others if n in configured), others[0] if others else name)
+        first, second = names
         return _cloudsave_error_response(
             "VISIT_DATA_AMBIGUOUS",
             "An unfinished rename between this character and another one left their visit data impossible to "
             "separate automatically. Delete one of the two characters, then download again.",
             status_code=409,
             character_name=name,
-            message_params={"first": name, "second": other},
+            message_params={"first": first, "second": second},
         )
     return _cloudsave_error_response(
         "VISIT_DATA_BUSY",

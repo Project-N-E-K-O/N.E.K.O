@@ -539,8 +539,150 @@ def _destructive_segment_reason(command: str, *, shell: str | None = None) -> st
     return None
 
 
-def is_destructive_command(command: str, *, shell: str | None = None) -> str | None:
-    """Return a concise risk reason for irreversible destructive or pipe-to-shell commands, else None."""
+# Shells a command may hand a script to (``bash -lc '...'``, ``pwsh -Command ...``): the script is looked at too.
+_POSIX_SHELLS: frozenset[str] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish"})
+_POWERSHELLS: frozenset[str] = frozenset({"pwsh", "powershell"})
+_CMD_SHELLS: frozenset[str] = frozenset({"cmd"})
+# Long options of a POSIX shell that take the word after them as their value.
+_POSIX_LONG_OPTIONS_WITH_VALUE: frozenset[str] = frozenset({"--rcfile", "--init-file"})
+_PWSH_SCRIPT_FLAGS: frozenset[str] = frozenset({"-command", "-c"})
+_PWSH_ENCODED_FLAGS: frozenset[str] = frozenset({"-encodedcommand", "-ec", "-e"})
+# What a word made only of these is: an operator between commands (``&&``, ``;``, ``|``...).
+_OPERATOR_CHARS: frozenset[str] = frozenset("();<>|&\n")
+_ALL_SHELLS: frozenset[str] = _POSIX_SHELLS | _POWERSHELLS | _CMD_SHELLS
+# How many shells inside one another a script is looked for in. Each script is shorter than the
+# line it is in, and each is gone through once (``_wrapped_scripts``): the depth only bounds the work.
+_WRAPPED_DEPTH = 8
+
+
+def _program_name(token: str) -> str:
+    """A program as a command line names it, without its directory or ``.exe``, lower-cased."""
+    name = re.split(r"[\\/]", _strip_outer_quotes(token.strip()))[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _decoded_pwsh(encoded: str) -> str | None:
+    import base64
+    import binascii
+
+    try:
+        return base64.b64decode(_strip_outer_quotes(encoded), validate=True).decode("utf-16-le")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _command_words(command: str, *, posix: bool) -> list[str]:
+    """Split a command line into words, ``&&``, ``;``, ``|`` and the like apart even where no space sets them off.
+
+    A line break outside quotes is a word of its own, as ``;`` is (it ends a
+    command as well); a POSIX ``\\`` at the end of a line goes on to the next.
+    """
+    if posix:
+        command = re.sub(r"\\\r?\n", "", command)
+    lexer = shlex.shlex(command, posix=posix, punctuation_chars="();<>|&\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    # ``#`` starts no comment here (it would drop the rest of the line: ``fix#12 && bash -c ...``).
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def _wrapped_scripts(command: str) -> list[tuple[str, str]]:
+    """Return the scripts a command hands a shell it starts, each with that shell's dialect, each once.
+
+    ``sh``/``bash``/``zsh``... given ``c`` among their options (``-c``,
+    ``-lc``, after ``--login`` or ``-o pipefail`` as well) run the first
+    word after the options; ``cmd`` given ``/c`` or ``/k`` runs the rest of
+    the line; ``pwsh``/``powershell`` given
+    ``-Command``/``-c`` run the rest of the line, given
+    ``-EncodedCommand`` the next word decoded. The shell may be named by its
+    path, and come anywhere in the line (after ``cd x&&``, ``sudo``...).
+    The line is read both ways it splits, quoted as POSIX and as Windows.
+
+    A script taken is not looked into here again: what shells it starts in
+    turn are found when it is looked at itself (``is_destructive_command``),
+    so a line of shells within shells is gone through once, not once for
+    each of its tails.
+    """
+    found: list[tuple[str, str]] = []
+    for posix in (True, False):
+        try:
+            tokens = _command_words(command, posix=posix)
+        except ValueError:
+            continue
+        index = 0
+        while index < len(tokens):
+            name = _program_name(tokens[index])
+            index += 1
+            if name in _POSIX_SHELLS:
+                # Its options come first (``--login``, ``-o pipefail``, ``+o history``, ``-lc``, ``--``);
+                # given ``c`` among them, the first word after them is the script it runs. The line is
+                # gone on with from where they end.
+                at, runs_script = index, False
+                while at < len(tokens):
+                    flag = _strip_outer_quotes(tokens[at])
+                    if flag == "--":
+                        at += 1
+                        break
+                    if flag.startswith("--"):
+                        at += 2 if flag in _POSIX_LONG_OPTIONS_WITH_VALUE else 1
+                        continue
+                    if len(flag) < 2 or flag[0] not in "-+":
+                        break
+                    runs_script = runs_script or "c" in flag[1:]
+                    # ``-o name`` / ``-O name`` (an option of the shell's own, by name): the name is its value.
+                    at += 2 if ("o" in flag[1:] or "O" in flag[1:]) else 1
+                if runs_script and at < len(tokens) and not set(tokens[at]) <= _OPERATOR_CHARS:
+                    found.append((_strip_outer_quotes(tokens[at]), "bash"))
+                    # Its script is that word: the line goes on after it.
+                    at += 1
+                index = at
+            elif name in _CMD_SHELLS:
+                # ``cmd /d /s /c ...``: what comes after ``/c`` (or ``/k``) is what it runs, to the end of the line.
+                at = index
+                while at < len(tokens):
+                    word = _strip_outer_quotes(tokens[at])
+                    if set(word) <= _OPERATOR_CHARS or not word.startswith("/"):
+                        break
+                    if word.lower() in ("/c", "/k") and at + 1 < len(tokens):
+                        found.append((_strip_outer_quotes(" ".join(tokens[at + 1 :])), "cmd"))
+                        at = len(tokens)
+                        break
+                    at += 1
+                index = at
+            elif name in _POWERSHELLS:
+                # Its options (``-ExecutionPolicy Bypass -Command ...``), up to the next command after
+                # ``&&``, ``;``, ``|``... The line is gone on with from there. (A word that names a
+                # shell is no command of its own here: an option's value, ``-WorkingDirectory ./bash``,
+                # or the script file it runs.)
+                at = index
+                while at < len(tokens):
+                    word = tokens[at]
+                    if set(word) <= _OPERATOR_CHARS:
+                        break
+                    flag = _strip_outer_quotes(word).lower()
+                    if flag in _PWSH_SCRIPT_FLAGS and at + 1 < len(tokens):
+                        found.append((_strip_outer_quotes(" ".join(tokens[at + 1 :])), "pwsh"))
+                        # Its script is the rest of the line.
+                        at = len(tokens)
+                        break
+                    if flag in _PWSH_ENCODED_FLAGS and at + 1 < len(tokens):
+                        decoded = _decoded_pwsh(tokens[at + 1])
+                        if decoded:
+                            found.append((decoded, "pwsh"))
+                        at += 2
+                        break
+                    at += 1
+                index = at
+    return list(dict.fromkeys(found))
+
+
+def is_destructive_command(command: str, *, shell: str | None = None, _depth: int = 0) -> str | None:
+    """Return a concise risk reason for irreversible destructive or pipe-to-shell commands, else None.
+
+    A script the command hands a shell it starts is looked at as well
+    (``_wrapped_scripts``): ``zsh -lc 'rm -rf ~'`` is ``rm -rf ~``.
+    """
     text = command.strip()
     if not text:
         return None
@@ -550,7 +692,76 @@ def is_destructive_command(command: str, *, shell: str | None = None) -> str | N
     for pattern, reason in _DESTRUCTIVE_COMMAND_PATTERNS:
         if pattern.search(text):
             return reason
+    if _depth < _WRAPPED_DEPTH:
+        for script, dialect in _wrapped_scripts(text):
+            reason = is_destructive_command(script, shell=dialect, _depth=_depth + 1)
+            if reason is not None:
+                return reason
+    if _depth == 0:
+        return _shell_pieces_reason(text)
     return None
+
+
+# What a script handed a shell may be set off by, however it is written: quotes, backticks, brackets,
+# braces, a line break, ``;``, ``|``, ``&``, or an option it comes after (``-c``, ``-Command``,
+# ``-EncodedCommand`` and what they are shortened to, ``/c``, ``/k``).
+_SHELL_PIECES_SPLIT_RE = re.compile(r"(?i)['\"`(){}\n;|&]|(?<!\S)(?:-c[a-z]*|-e[a-z]*|/c|/k)(?=\s|$)")
+# The same but for quotes: where the quotes are taken out instead, a command keeps a quoted target.
+_UNQUOTED_PIECES_SPLIT_RE = re.compile(r"(?i)[`(){}\n;|&]|(?<!\S)(?:-c[a-z]*|-e[a-z]*|/c|/k)(?=\s|$)")
+_QUOTES_RE = re.compile(r"['\"]")
+# What a backslash keeps from being itself in a POSIX shell's double quotes (``\$``, ``\```, ``\"``, ``\\``).
+_POSIX_ESCAPED_RE = re.compile(r'\\([$`"\\])')
+# A word that may be base64 after an option ``-e...`` (``-EncodedCommand``, ``-enc``, ``-ec``...).
+_PWSH_ENCODED_RE = re.compile(r"(?i)(?<!\S)-e[a-z]*\s+['\"]?([A-Za-z0-9+/=]{4,})")
+
+
+def _shell_pieces_reason(command: str) -> str | None:
+    """What the checks above may miss in a line that names a shell: each piece of it looked at as a command.
+
+    Shells are handed scripts in more ways than ``_wrapped_scripts`` tells
+    apart (unpaired quotes, ``$(...)``, ``& {...}``, options shortened, a
+    script after another one, shells within shells past the depth looked
+    into). Where a shell is named anywhere in the line, the line is cut
+    wherever a script may begin or end, and each piece is looked at as a
+    command of its own: once cut at its quotes as well, and once with its
+    quotes taken out and cut where a shell is named instead (so that a
+    command keeps a quoted target: ``Remove-Item -Force "$HOME"``), and so
+    once more where what a POSIX shell's double quotes escape is let be
+    itself (``bash -c "rm -rf \\"\\$HOME\\""``): as well as the line as it
+    is, whose backslashes may be Windows paths (``C:\\``). Base64
+    after ``-e...`` is decoded, looked at whole as a PowerShell script
+    (``iwr ... | iex``), and cut the same ways. A harmless line asked about
+    once in a while is the price.
+    """
+    pieces = _SHELL_PIECES_SPLIT_RE.split(command)
+    if not any(_program_name(word) in _ALL_SHELLS for piece in pieces for word in piece.split()):
+        return None
+    texts = [command]
+    for encoded in _PWSH_ENCODED_RE.findall(command):
+        decoded = _decoded_pwsh(encoded)
+        if decoded:
+            # Not looked into again: what it hands a shell in turn is in its pieces below.
+            reason = is_destructive_command(decoded, shell="pwsh", _depth=_WRAPPED_DEPTH)
+            if reason is not None:
+                return reason
+            texts.append(decoded)
+    unescaped = [_POSIX_ESCAPED_RE.sub(r"\1", text) for text in texts]
+    texts.extend(text for text, before in zip(unescaped, texts) if text != before)
+    cut: list[str] = []
+    for text in texts:
+        cut.extend(_SHELL_PIECES_SPLIT_RE.split(text))
+        for piece in _UNQUOTED_PIECES_SPLIT_RE.split(_QUOTES_RE.sub("", text)):
+            words: list[str] = []
+            for word in piece.split():
+                if _program_name(word) in _ALL_SHELLS:
+                    cut.append(" ".join(words))
+                    words = []
+                else:
+                    words.append(word)
+            cut.append(" ".join(words))
+    # (Each piece a command of its own: ``;`` sets them apart. A line break would not: it would join a
+    # piece that ends in a backslash to the next.)
+    return _destructive_segment_reason(";".join(cut))
 
 
 def _has_git_hooks_segment(path: Path) -> bool:

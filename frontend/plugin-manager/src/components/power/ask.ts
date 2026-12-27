@@ -420,6 +420,9 @@ function categoryName(ask: BoardAsk, t: Translate, te: Exists): string {
   return category
 }
 
+/** Whom a familiar wants to call in, where what it asks is that: an agent of another maker, by the name it goes by. */
+export const partnerOf = (ask: BoardAsk): string => (ask.category === 'open_session' ? text(ask.detail?.partner) : '')
+
 /**
  * Return what it asks, as lines: the question or questions it put, or what
  * kind of thing it wants to be allowed to do (what exactly is shown beside
@@ -465,6 +468,8 @@ export function askLines(ask: BoardAsk, t: Translate, te: Exists): string[] {
     const line = staffingLine(ask, t, te)
     if (line) return [line]
   }
+  const partner = partnerOf(ask)
+  if (partner) return [t('power.ask.partner', { partner })]
   const detail = ask.detail ?? {}
   const tool = typeof detail.tool === 'string' ? detail.tool : ''
   // What a leader would do, in words where the pages have some: hand the work over, form a team.
@@ -812,13 +817,17 @@ export function askFacts(ask: BoardAsk, t: Translate, te: Exists): Array<{ name:
       facts.push({ name, label: label(name, t, te), value: t('power.ask.treeNote') })
       continue
     }
+    // Of one that is called in, who it is is what is asked.
+    if (detail.partner && (name === 'partner' || name === 'runtime')) continue
     if (SHOWN_APART.has(name) || (typeof value !== 'string' && typeof value !== 'number') || value === '') continue
     // Which session a name stands for is the service's to know: the name is said.
     if (name.endsWith('_id')) continue
     const key = `power.ask.facts.${name}`
     // The kind of familiar it would start, by the name the pages give that kind.
     const kind = `power.home.presets.${value}`
-    const shown = name === 'preset' && te(kind) ? t(kind) : String(value)
+    // Of a limit on time or on messages the host says the number alone.
+    const unit = `power.ask.units.${ask.category}`
+    const shown = name === 'preset' && te(kind) ? t(kind) : (name === 'used' || name === 'more') && te(unit) ? t(unit, { count: String(value) }) : String(value)
     facts.push({ name, label: te(key) ? t(key) : name, value: shown })
   }
   return facts

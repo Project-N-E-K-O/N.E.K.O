@@ -7,19 +7,41 @@ export function initializeDisplay() {
   let expanded=false, wasFullscreen=false, idleTimer=0;
   const dock=stage.querySelector('.dock');
   // Long translations or a narrow window would push the last button to a second row and the up-next strip off screen.
-  // Drop the two icon buttons to icon only first; wrapping is what is left when even that is too wide.
-  const fitDock=()=>{
-    dock.classList.remove('is-tight');
-    // Compare against the last button itself: an open speed list is parked in the dock as its last child (data-nk-menu-host).
+  // Give way step by step: close up the gaps and hide the word "Speed", then keep only the icons of the last two buttons
+  // (both at once, with the usual gaps back if they fit); when even that is too wide they wrap to a second row, labels and all.
+  const labels=[size,fullscreen].map(button=>button.querySelector('.wt-icon-btn__label')).filter(Boolean);
+  // Compare against the last button itself: an open speed list is parked in the dock as its last child (data-nk-menu-host).
+  const wraps=()=>{
     const first=dock.firstElementChild;
-    const tight=fullscreen.offsetTop>=first.offsetTop+first.offsetHeight;
-    dock.classList.toggle('is-tight',tight);
+    return fullscreen.offsetTop>=first.offsetTop+first.offsetHeight;
+  };
+  const fitDock=()=>{
+    // Reduced motion turns every property into a near-zero transition, and a transition still reports its start value here.
+    dock.classList.add('is-measuring');
+    dock.classList.remove('is-snug','is-squeezed','is-tight');
+    if(wraps())dock.classList.add('is-snug');
+    if(wraps())dock.classList.add('is-squeezed');
+    if(wraps()){
+      dock.classList.remove('is-snug','is-squeezed');
+      dock.classList.add('is-tight');
+      if(wraps())dock.classList.add('is-snug');
+    }
+    if(dock.classList.contains('is-tight') && wraps()){
+      // Hiding the labels did not save the row, so show them again as long as that costs no further row.
+      const height=dock.offsetHeight;
+      dock.classList.remove('is-tight');
+      if(dock.offsetHeight>height || labels.some(label=>!label.offsetWidth))dock.classList.add('is-tight');
+    }
     for(const button of [size,fullscreen]){
       // A narrow window hides the labels too (watch-together.css), without is-tight.
       const label=button.querySelector('.wt-icon-btn__label');
-      if(label && label.offsetWidth===0)button.title=button.textContent.trim();
-      else button.removeAttribute('title');
+      const name=label && label.offsetWidth===0?button.textContent.trim():'';
+      for(const attribute of ['title','aria-label']){
+        if(name)button.setAttribute(attribute,name);
+        else button.removeAttribute(attribute);
+      }
     }
+    dock.classList.remove('is-measuring');
   };
   // Measure on the next frame: changing layout inside the observer callback makes the browser report a ResizeObserver loop.
   let dockFrame=0;
@@ -28,6 +50,9 @@ export function initializeDisplay() {
   };
   const dockObserver=new ResizeObserver(queueFitDock);
   for(const element of [dock,...dock.children])dockObserver.observe(element);
+  // A window resize is announced before its frame is drawn: queued here, the dock is fitted in that same frame
+  // instead of showing two rows until the next one.
+  window.addEventListener('resize',queueFitDock);
   window.addEventListener('localechange',queueFitDock);
   const immersive=()=>expanded || document.fullscreenElement===stage;
   // While playing immersively, the title row and dock fade out after a short pause in pointer/keyboard use.

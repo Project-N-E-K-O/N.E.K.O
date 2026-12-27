@@ -23,6 +23,8 @@ from main_logic.voice_identity_service import process_startup
 from main_logic.voice_identity_service.tse import worker as tse_worker
 from utils.connection.qq.open_platform import QQOpenPlatformConnection
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 # Captured before any spy is installed, so the tests themselves can still wait.
@@ -49,9 +51,9 @@ def waits(monkeypatch):
 
 
 async def until(predicate, timeout=2.0):
-    deadline = time.monotonic() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        assert time.monotonic() < deadline, "condition not reached in time"
+        assert not budget.spent(), "condition not reached in time"
         await REAL_SLEEP(0.005)
 
 

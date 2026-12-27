@@ -189,9 +189,17 @@ def _sample_plugins_payload() -> dict[str, Any]:
         ("page=plugin&plugin=..", "http://127.0.0.1:48916/ui/plugins"),
         ("page=plugin&plugin=_forge", "http://127.0.0.1:48916/ui/plugins"),
         ("page=plugin&plugin=_privacy", "http://127.0.0.1:48916/ui/plugins"),
+        ("page=agency", "http://127.0.0.1:48916/ui/agency"),
+        ("page=agency&familiar=s-1.a_b", "http://127.0.0.1:48916/ui/agency/s/s-1.a_b"),
+        ("page=agency&familiar=..", "http://127.0.0.1:48916/ui/agency"),
+        ("page=agency&familiar=a/../b", "http://127.0.0.1:48916/ui/agency"),
+        (
+            "page=agency&familiar=s1&yui_opener_origin=http%3A%2F%2F127.0.0.1%3A48911",
+            "http://127.0.0.1:48916/ui/agency/s/s1?yui_opener_origin=http%3A%2F%2F127.0.0.1%3A48911",
+        ),
     ],
 )
-def test_redirect_plugin_dashboard_handles_plugin_page_deep_link(
+def test_redirect_plugin_dashboard_handles_page_deep_links(
     monkeypatch: pytest.MonkeyPatch,
     query: str,
     expected_path: str,

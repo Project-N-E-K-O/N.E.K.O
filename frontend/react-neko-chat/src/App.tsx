@@ -130,7 +130,8 @@ export { COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS, getCompactMessagePrevie
 
 const defaultMessages: ChatMessage[] = [];
 
-const COMPOSER_OPTION_MARQUEE_MIN_DISTANCE = 6;
+// 省略号一出现就得能滚：门槛和末尾留白都和样式库的悬停滚动（static/neko-ui.js）一样
+const COMPOSER_OPTION_MARQUEE_MIN_DISTANCE = 1;
 const COMPOSER_OPTION_MARQUEE_MIN_DURATION_MS = 1400;
 const COMPOSER_OPTION_MARQUEE_MAX_DURATION_MS = 12000;
 const COMPOSER_OPTION_MARQUEE_PIXELS_PER_SECOND = 96;
@@ -774,7 +775,7 @@ function CompactChatApp(props: CompactChatAppProps) {
   const draftRef = useRef(visibleDraft);
   // 挂着的按钮占了哪一块（开合、排数、往哪边）：选项跟着它让
   const [compactToolbarFootprint, setCompactToolbarFootprint] = useState('');
-  // 附件、挂着的按钮往哪边长：从无到有的那一刻定，开着的时候不翻
+  // 附件和工具栏共用方向，工具栏展开时随下方空间调整
   const [compactGrowDirection, setCompactGrowDirection] = useState<CompactGrowDirection>('down');
   // 锚线下面还有多少地方（按钮挂着的时候量）
   const [compactRoomBelow, setCompactRoomBelow] = useState(Infinity);
@@ -1959,9 +1960,9 @@ function CompactChatApp(props: CompactChatAppProps) {
     if (!text || !inner) return;
 
     const overflowDistance = Math.ceil(inner.scrollWidth - text.clientWidth);
-    if (overflowDistance <= COMPOSER_OPTION_MARQUEE_MIN_DISTANCE) return;
+    if (overflowDistance < COMPOSER_OPTION_MARQUEE_MIN_DISTANCE) return;
 
-    const distance = overflowDistance + COMPOSER_OPTION_MARQUEE_END_PADDING;
+    const distance = overflowDistance + Math.min(COMPOSER_OPTION_MARQUEE_END_PADDING, overflowDistance);
 
     const duration = Math.min(
       Math.max(

@@ -656,7 +656,7 @@ async def test_incomplete_scan_prevents_auto_deletion_and_false_empty_or_stale_f
         )
 
         # Simulate timed-out scan returning whole=False with file_count=0 and old mtime.
-        def incomplete_measure(path: Path, deadline: float, *, skip_names: frozenset[str] = frozenset()) -> storage_mod.DirStats:
+        def incomplete_measure(path: Path, deadline: float, **_kwargs: Any) -> storage_mod.DirStats:
             if path in (work_dir, wt_dir):
                 return storage_mod.DirStats(exists=True, bytes=0, whole=False, file_count=0, newest_mtime=old_ts)
             return storage_mod.DirStats(exists=path.is_dir(), bytes=0, whole=True, file_count=0, newest_mtime=old_ts)
@@ -953,7 +953,7 @@ async def test_expired_session_cleanup_survives_estimation_error_and_partial_fre
 
         from nekopower.host import storage as storage_mod
 
-        monkeypatch.setattr(storage_mod, "remove_dir_safely", lambda target, root: (False, 350))
+        monkeypatch.setattr(storage_mod, "remove_dir_safely", lambda target, root, **_kwargs: (False, 350))
         out_res = await host.clean_transcripts("outputs")
         assert out_res["cleaned"] == 0
         assert out_res["skipped"] == 1
@@ -992,10 +992,10 @@ async def test_unreadable_worktree_is_not_marked_stale_and_project_cleanup_scans
         )
         real_measure = storage_mod.measure_dir
 
-        def unreadable_wt(path: Path, deadline: float, *, skip_names: frozenset[str] = frozenset()) -> storage_mod.DirStats:
+        def unreadable_wt(path: Path, deadline: float, **kwargs: Any) -> storage_mod.DirStats:
             if path == wt_dir:
                 return storage_mod.DirStats(exists=False, bytes=0, whole=False, file_count=0, newest_mtime=None)
-            return real_measure(path, deadline, skip_names=skip_names)
+            return real_measure(path, deadline, **kwargs)
 
         monkeypatch.setattr(storage_mod, "measure_dir", unreadable_wt)
         view = await host.storage_overview()
@@ -1483,6 +1483,13 @@ async def test_round5_project_enum_error_grandchild_fork_and_unclassified_files(
         view_other = await host.storage_overview()
         other_cat = next(c for c in view_other["categories"] if c["key"] == "other")
         assert other_cat["bytes"] - before_other == 333
+        # So is what was put aside for an account that was removed, which has a line of its own among the places.
+        kept = host.paths.familiar_accounts() / "before-sharing" / "acc_1" / "projects.before-sharing"
+        kept.mkdir(parents=True)
+        (kept / "one.jsonl").write_bytes(b"z" * 77)
+        view_kept = await host.storage_overview()
+        assert next(c for c in view_kept["categories"] if c["key"] == "other")["bytes"] - other_cat["bytes"] == 77
+        assert next(p for p in view_kept["places"] if p["key"] == "account_backups")["bytes"] == 77
 
         # 4. Ledger sessions_by_forked_from index prevents full table SCAN on forks_of queries.
         plan = await host.ledger.run(

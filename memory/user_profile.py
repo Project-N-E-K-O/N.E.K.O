@@ -611,7 +611,7 @@ def is_character_profile_shared(
     """Return whether a character is allowed to participate in the shared profile.
 
     Fails closed (returns False) when ``characters_data`` is unreadable (None or
-    non-mapping), when the catgirl roster field is non-mapping, or when a
+    non-mapping), when the neko roster field is non-mapping, or when a
     non-empty ``character_name`` is absent from the roster (or has a non-mapping
     entry). Configured roster characters without an explicit
     ``share_user_profile`` flag default to True; never writes defaults back to
@@ -894,7 +894,7 @@ class UserProfileStore:
 
     @staticmethod
     def _validate_authoritative_characters(data: Any) -> dict[str, Any] | None:
-        """Accept only a dict whose catgirl roster field is a mapping (empty dict allowed)."""
+        """Accept only a dict whose neko roster field is a mapping (empty dict allowed)."""
         if not isinstance(data, dict):
             return None
         if not isinstance(data.get("猫娘"), Mapping):

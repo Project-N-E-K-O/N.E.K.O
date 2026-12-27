@@ -8,12 +8,9 @@ from main_logic.voice_turn.contracts import AsrSubmitResult, AsrSubmitStatus
 from main_logic.asr_client.endpointing.detector_runtime import SmartTurnLease
 from main_logic.voice_turn.contracts import VoiceTurnToken
 
-from tests.support.activation_handoff_fakes import (
-    _until,
-)
-
-from tests.unit.activation._scenarios import (
+from tests.support.activation_harness import (
     _harness,
+    _until,
 )
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.runtime]

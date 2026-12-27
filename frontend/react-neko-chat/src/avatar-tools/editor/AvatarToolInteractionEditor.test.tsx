@@ -39,6 +39,11 @@ function validPng(name: string): File {
   return new File([bytes], name, { type: 'image/png' });
 }
 
+// 连线标题拆成两段（只在箭头前折行），要按整句找
+function getConnectionTitle(text: string): HTMLElement {
+  return screen.getByText((_, node) => node?.tagName === 'STRONG' && node.textContent === text);
+}
+
 let connectInitialImageToSelected: () => void = () => undefined;
 let resetInteractionState: (state: AvatarToolInteractionEditorState) => void = () => undefined;
 let saveTool = vi.fn(async (_input: CreateLocalAvatarToolInput | UpdateLocalAvatarToolInput) => undefined);
@@ -218,7 +223,7 @@ describe('avatar tool editor interaction flow', () => {
     )).toHaveTextContent('Mouse click');
 
     act(() => connectInitialImageToSelected());
-    expect(screen.getByText('Initial image → Wave hello')).toBeVisible();
+    expect(getConnectionTitle('Initial image → Wave hello')).toBeVisible();
   });
 
   it('shows and blocks duplicate display names within images and within interactions', async () => {
@@ -303,7 +308,7 @@ describe('avatar tool editor interaction flow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mouse click' }));
     act(() => connectInitialImageToSelected());
     expect(screen.getByText('Initial image connection')).toBeVisible();
-    expect(screen.getByText('Initial image → Mouse click 1')).toBeVisible();
+    expect(getConnectionTitle('Initial image → Mouse click 1')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Remove connection' })).toBeVisible();
     fireEvent.click(document.querySelector('[data-avatar-tool-interaction-id]')!);
     expect(screen.getByLabelText('Press')).toHaveValue('keep');

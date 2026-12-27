@@ -23,6 +23,8 @@ from main_logic.tts_client._http_pool import (
 )
 from main_logic.tts_client._infra import TTS_SHUTDOWN_SENTINEL
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.unit
 
 
@@ -284,8 +286,8 @@ def test_sentence_workers_build_their_client_with_the_tts_pool(
         target=worker, args=(requests, responses, *args), kwargs=kwargs, daemon=True,
     )
     thread.start()
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and not any(
+    budget = WaitBudget(5)
+    while not budget.spent() and not any(
         isinstance(item, tuple) and item[0] == "__ready__" for item in list(responses.queue)
     ):
         time.sleep(0.01)

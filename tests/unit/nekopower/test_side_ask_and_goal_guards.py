@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -270,6 +271,16 @@ async def test_side_ask_fork_enforces_budget_free_quota_and_records_usage(monkey
         standing = await host.ledger.usage_standing(commission.id)
         assert standing is not None
         assert standing.used >= 200
+        # And is among the requests the usage page lists, as a question beside the work.
+        from nekopower.host.usage_board import UsageBoard
+
+        await asyncio.gather(*host.task_agents._starting)
+        [request] = (await UsageBoard(host).requests(1))["requests"]
+        assert (request["part"], request["read"], request["written"]) == ("aside", 150, 50)
+        assert request["session"]["id"] == sess.id
+        # With how long it took and which model answered.
+        [row] = [event.payload for event in await host.ledger.events(f"session:{sess.id}") if event.type == "usage"]
+        assert isinstance(row["duration_ms"], int) and row["model"] and request["model"] == row["model"]
 
         # 2) When commission token budget is exhausted, side_ask rejects before calling the model.
         async def _low_limit() -> int:

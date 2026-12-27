@@ -583,6 +583,10 @@ jobs:
           # including a 130k+ line gpt2 benchmark C unit that crashes the C backend.
           # Synced with build_nuitka.bat.
           NUITKA_OPTS="$NUITKA_OPTS --nofollow-import-to=onnxruntime.transformers"
+          # google.genai.types is 24k+ lines of pydantic models; compiled to C it exhausts
+          # the MSVC heap on the Windows runner (C1002). Keep this one module as bytecode:
+          # it stays in the bundle. --nofollow-import-to would drop it and break Gemini.
+          NUITKA_OPTS="$NUITKA_OPTS --noinclude-custom-mode=google.genai.types:bytecode"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=tokenizers"
           # utils/web_scraper imports bilibili_api; compile the package itself
           # (CI previously only carried its package-data).  The dev SDK imports
@@ -762,6 +766,10 @@ jobs:
           rem including a 130k+ line gpt2 benchmark C unit that crashes the C backend.
           rem Synced with build_nuitka.bat.
           set NUITKA_OPTS=%NUITKA_OPTS% --nofollow-import-to=onnxruntime.transformers
+          rem google.genai.types is 24k+ lines of pydantic models; compiled to C it exhausts
+          rem the MSVC heap on the Windows runner (C1002). Keep this one module as bytecode:
+          rem it stays in the bundle. --nofollow-import-to would drop it and break Gemini.
+          set NUITKA_OPTS=%NUITKA_OPTS% --noinclude-custom-mode=google.genai.types:bytecode
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=tokenizers
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package-data=jinja2
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package-data=certifi

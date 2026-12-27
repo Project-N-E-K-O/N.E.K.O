@@ -44,6 +44,12 @@ const colorVar = computed(() => {
   min-width: 0;
 }
 
+/* Two lines where the column is too narrow for one, broken between words only. Japanese has no spaces to break at:
+   whole, its longest state would leave the entry's name no room on a phone. */
+.run-status:not(:lang(ja)) {
+  word-break: keep-all;
+}
+
 .run-status::before {
   content: '';
   width: 7px;

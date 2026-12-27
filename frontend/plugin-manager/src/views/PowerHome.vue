@@ -2,8 +2,10 @@
   <div class="power-home">
     <!-- Into the entry's head, beside the line on where things stand; here where there is no head (a test mounting the page alone). -->
     <Teleport defer :to="head?.actions.value ?? 'body'" :disabled="!head?.actions.value">
+      <!-- The agency is a window of its own; the one lit button here stays "summon". -->
+      <button type="button" class="nk-quietlink nk-quietlink--sm agency-door" data-testid="open-agency" @click="openAgency()"><NekoIcon :icon="iconExternal" /><span>{{ t('power.home.agency') }}</span></button>
       <el-button
-        :type="asking ? 'default' : 'primary'" class="create nk-starcorner" data-testid="familiar-create" @click="openCreate"
+        :type="asking ? 'default' : 'primary'" class="create nk-starcorner" data-testid="familiar-create" @click="openSummon()"
       ><NekoIcon :icon="iconPlus" /><span class="nk-capbox">{{ t('power.home.create') }}</span></el-button>
     </Teleport>
     <FamiliarColony v-if="view === 'colony'" ref="board" @asking="asking = $event">
@@ -15,8 +17,6 @@
       <div class="trail"><ViewSwitch :view="view" @show="show" /></div>
     </template>
     <PowerBar />
-    <!-- Loaded when first asked for: the form and what it is drawn with are not part of the first page. -->
-    <NewFamiliarDialog v-if="asked" v-model="creating" @made="made" />
   </div>
 </template>
 
@@ -24,22 +24,20 @@
 import { defineAsyncComponent, defineComponent, h, nextTick, ref } from 'vue'
 import type { PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
-import { iconPlus } from 'virtual:neko-icons'
+import { iconExternal, iconPlus } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import FamiliarColony from '@/components/power/colony/FamiliarColony.vue'
 import PowerBar from '@/components/power/home/PowerBar.vue'
 import { useConsoleHead } from '@/components/layout/consoleNav'
 import { onPowerFlipped } from '@/composables/usePowerState'
 import { nkFlash } from '@/motion/nkFlash'
+import { openAgency, openSummon } from '@/utils/openAgency'
 
 const FamiliarBoard = defineAsyncComponent(() => import('@/components/power/home/FamiliarBoard.vue'))
-const NewFamiliarDialog = defineAsyncComponent(() => import('@/components/power/home/NewFamiliarDialog.vue'))
 const VIEWS = ['colony', 'list'] as const
 type View = (typeof VIEWS)[number]
 const VIEW_KEY = 'neko-power-home-view'
 const { t } = useI18n()
-const router = useRouter()
 const head = useConsoleHead()
 // Whichever of the two is shown: both can be asked to read the board anew.
 const board = ref<{ load: () => unknown } | null>(null)
@@ -83,19 +81,6 @@ function show(name: View, event?: MouseEvent) {
     // Storage that is switched off: the choice holds until the page is left.
   }
 }
-const asked = ref(false)
-const creating = ref(false)
-
-function openCreate() {
-  asked.value = true
-  creating.value = true
-}
-
-/** A familiar was made: its own page in the familiar space is where the user goes on from. */
-function made(project: string, sessionId: string) {
-  void board.value?.load()
-  void router.push({ path: '/familiars/space', query: { project, familiar: sessionId } })
-}
 </script>
 
 <style scoped>
@@ -108,6 +93,6 @@ function made(project: string, sessionId: string) {
 .power-home :deep(.view:focus-visible) { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
 .create { height: auto; padding: 9px 18px; }
 /* While the page is switched away and back (both there a moment, the old one fading): only the newer button shows. */
-.create:has(~ .create) { display: none; }
+.create:has(~ .create), .agency-door:has(~ .agency-door) { display: none; }
 @media (prefers-reduced-motion: reduce) { .power-home :deep(.view) { transition: none; } }
 </style>

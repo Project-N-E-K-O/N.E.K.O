@@ -32,6 +32,8 @@ import pytest
 from main_logic import tts_client
 from main_logic.tts_client._infra import AudioDoneEmitter, TTS_AUDIO_DONE_SENTINEL
 
+from tests.support.loop_waits import WaitBudget
+
 
 def _echo_setup():
     """Build a setup() whose synthesize emits one deterministic chunk per sentence."""
@@ -81,10 +83,10 @@ def _start_worker(setup, label="Mock TTS", response_queue=None, request_queue=No
 
 
 def _wait_for_item(q, predicate, timeout=5.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    budget = WaitBudget(timeout)
+    while not budget.spent():
         try:
-            item = q.get(timeout=max(0.01, deadline - time.time()))
+            item = q.get(timeout=0.1)
         except queue.Empty:
             continue
         if predicate(item):

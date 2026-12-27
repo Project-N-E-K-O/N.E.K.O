@@ -206,8 +206,10 @@ html :is(body, div).nk-jukebox-window .jukebox-header-left {
   display: flex;
   align-items: center;
   gap: var(--nk-s-2);
-  flex: 1 1 auto;
+  flex: 1 1 0;   /* 宽度不跟着里面的字走：状态滚动时字的长短会变，胶囊不能跟着伸缩 */
   min-width: 0;
+  margin-block: -6px;
+  padding-block: 6px;   /* 标题的上下边是裁过的（text-box），留出 p、у 的尾巴 */
   overflow: hidden;
 }
 
@@ -258,13 +260,7 @@ html :is(body, div).nk-jukebox-window .jukebox-status-text {
   white-space: nowrap;
 }
 
-/* 报错只在这里说一遍，要能读全：放不下时折成两行，再长才省略（整句在悬停提示里） */
 html :is(body, div).nk-jukebox-window .jukebox-status-text.is-error {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  white-space: normal;
-  overflow-wrap: anywhere;
   border-color: var(--nk-danger);
   background: var(--nk-danger-soft);
   color: var(--nk-danger);
@@ -272,7 +268,8 @@ html :is(body, div).nk-jukebox-window .jukebox-status-text.is-error {
 
 /* 中间的拖动区只占个底，剩下的宽度都给标题和状态（整条标题栏本来就能拖） */
 html :is(body, div).nk-jukebox-window .jukebox-header-drag-fill {
-  flex: 0 1 16px;
+  flex: 0 0 8px;
+  min-width: 0;
 }
 
 html :is(body, div).nk-jukebox-window .jukebox-header-buttons {
@@ -284,6 +281,7 @@ html :is(body, div).nk-jukebox-window .jukebox-header-buttons {
 
 /* 顶栏「管理/导入」工具钮：标题栏内的幽灵按钮（合规 4.2） */
 html :is(body, div).nk-jukebox-window .jukebox-settings {
+  flex: none;
   height: 30px;
   min-width: 0;
   padding: 0 10px;
@@ -336,7 +334,63 @@ html :is(body, div).nk-jukebox-window .jukebox-settings-label {
   text-box: trim-both cap alphabetic;
 }
 
-/* 标题、状态和这颗按钮一排放不下（jukebox-dress.js 量的）：按钮只留图标，原来那几个字在悬停提示里 */
+html :is(body, div).nk-jukebox-window .jukebox-header.is-measuring,
+html :is(body, div).nk-jukebox-window .jukebox-header.is-measuring * {
+  transition: none !important;
+}
+
+/* 面板窄（jukebox-dress.js 按宽度定，各语言在同一个宽度变）：状态挪到标题下面，自己占一整行 */
+html :is(body, div).nk-jukebox-window .jukebox-header.is-stacked {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px var(--nk-s-2);
+  height: auto;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-stacked .jukebox-header-left {
+  display: contents;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-stacked .jukebox-header-drag-fill {
+  display: none;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-stacked h3 {
+  grid-area: 1 / 1;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-stacked .jukebox-header-buttons {
+  grid-area: 1 / 2;
+  justify-self: end;
+  min-width: 0;
+  max-width: 100%;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-stacked .jukebox-status-text {
+  grid-area: 2 / 1 / auto / -1;
+  justify-self: start;
+}
+
+/* 还是挤（标题长的语言）：标题小一号，和窄窗口那一档一样，按钮两侧也让几个像素，
+   中间空着的拖动区也让出来。按钮的字始终写全 */
+html :is(body, div).nk-jukebox-window .jukebox-header.is-narrow h3 {
+  font-size: var(--nk-fs-lg);
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-narrow .jukebox-settings {
+  gap: 4px;
+  padding-inline: 6px;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-narrow .jukebox-header-buttons {
+  gap: 2px;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-narrow .jukebox-header-drag-fill {
+  display: none;
+}
+
+/* 按钮的字写不全了，才只留图标，那几个字在悬停提示里 */
 html :is(body, div).nk-jukebox-window .jukebox-header.is-tight .jukebox-settings {
   width: 30px;
   padding: 0;
@@ -344,20 +398,6 @@ html :is(body, div).nk-jukebox-window .jukebox-header.is-tight .jukebox-settings
 
 html :is(body, div).nk-jukebox-window .jukebox-header.is-tight .jukebox-settings-label {
   display: none;
-}
-
-/* 收成图标还放不下（浮层拖到很窄）：标题小一号，和窄窗口那一档一样；状态挪到标题下面一行 */
-html :is(body, div).nk-jukebox-window .jukebox-header.is-narrow {
-  height: auto;
-}
-
-html :is(body, div).nk-jukebox-window .jukebox-header.is-narrow .jukebox-header-left {
-  flex-wrap: wrap;
-  row-gap: 6px;
-}
-
-html :is(body, div).nk-jukebox-window .jukebox-header.is-narrow h3 {
-  font-size: var(--nk-fs-lg);
 }
 
 /* 窗口控制钮：全仓统一无外框胶囊、无底色、无阴影，30×30 圆形（对齐 neko-page.css / .nk-winbtn） */
@@ -755,6 +795,20 @@ html :is(body, div).nk-jukebox-window .jukebox-table {
 
 html :is(body, div).nk-jukebox-window .jukebox-table col.jukebox-col-sequence {
   width: 56px;
+}
+
+/* 面板窄的时候（和标题栏同一个宽度变）：歌手、操作两列收窄，不然歌名只剩一个字的宽度 */
+html :is(body, div).nk-jukebox-window .jukebox-header.is-stacked ~ .jukebox-content col.jukebox-col-artist {
+  width: 100px;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-stacked ~ .jukebox-content col.jukebox-col-action {
+  width: 80px;
+}
+
+/* 正在放的那行有暂停、停止两颗按钮，要排得下 */
+html :is(body, div).nk-jukebox-window .jukebox-header.is-stacked ~ .jukebox-content .jukebox-table :is(th, td):last-child {
+  padding-inline: 4px;
 }
 
 html :is(body, div).nk-jukebox-window .jukebox-table thead {

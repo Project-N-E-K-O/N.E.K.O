@@ -36,7 +36,7 @@ import pytest
 from config import nekopower_settings as settings
 from nekopower.host.landing_settings import LandingStore
 from tests.unit.nekopower.fakes import ScriptedLLM
-from tests.unit.nekopower.host_fakes import FakeDecisionLLM, let_go, outbox, scripts_by_commission, wait_until
+from tests.unit.nekopower.host_fakes import FakeDecisionLLM, let_go, outbox, scripts_by_commission, untold, wait_until
 from tests.unit.nekopower.test_host_tree_work import (
     FakeTrees,
     _dispatch,
@@ -506,7 +506,7 @@ async def test_what_is_said_to_one_that_was_stopped_is_not_taken_while_what_was_
 
     # Over: nothing is given to it any more, and nothing is kept for it.
     assert not await host.tell(two.commission_id, "use relative links only")
-    assert two.commission_id not in manager._notes
+    assert untold(manager, two.commission_id) == []
     go.set()
     await _settled(host)
     host.release.set()
@@ -801,7 +801,6 @@ async def test_set_to_queue_while_the_user_is_asked_no_member_is_opened_on_the_a
 
 
 async def test_what_is_on_its_way_to_the_commission_as_it_goes_to_another_member_is_put_back(hosts, tmp_path):
-    from nekopower.host.task_agents import _Handed
     from tests.unit.nekopower.test_host_session_messages import _note
 
     host, _trees, _workdir, one, _scripts, _seen = await _busy(hosts, tmp_path, _links())
@@ -849,7 +848,7 @@ async def test_what_is_on_its_way_to_the_commission_as_it_goes_to_another_member
 
     # Not taken along: put back, for whatever the busy member is at.
     assert (await handing).outcome == "held"
-    assert not [note for note in manager._notes.get(two.commission_id, []) if isinstance(note, _Handed)]
+    assert not [word for word in manager._untold.of(two.commission_id) if word.wakes]
     assert [item.id for item in await host.ledger.wakes_pending(session_id=main.id)] == [wake.id]
     manager._max_concurrent = most
     host.release.set()
@@ -857,7 +856,6 @@ async def test_what_is_on_its_way_to_the_commission_as_it_goes_to_another_member
 
 
 async def test_what_waits_for_the_busy_member_is_not_handed_to_one_that_went_to_another_as_it_was_read(hosts, tmp_path):
-    from nekopower.host.task_agents import _Handed
     from tests.unit.nekopower.test_host_session_messages import _note
 
     host, _trees, _workdir, one, _scripts, _seen = await _busy(hosts, tmp_path, _links())
@@ -906,7 +904,7 @@ async def test_what_waits_for_the_busy_member_is_not_handed_to_one_that_went_to_
     read.set()
 
     assert (await handing).outcome == "held"
-    assert not [note for note in manager._notes.get(two.commission_id, []) if isinstance(note, _Handed)]
+    assert not [word for word in manager._untold.of(two.commission_id) if word.wakes]
     assert [item.id for item in await host.ledger.wakes_pending(session_id=main.id)] == [wake.id]
     host.ledger.get = get
     manager._held_by[main.id] = held
@@ -916,7 +914,6 @@ async def test_what_waits_for_the_busy_member_is_not_handed_to_one_that_went_to_
 
 
 async def test_what_is_written_to_the_busy_member_is_not_taken_along_to_the_member_made_beside_it(hosts, tmp_path):
-    from nekopower.host.task_agents import _Handed
     from tests.unit.nekopower.test_host_session_messages import _note
 
     # The new member at work until ``links_go`` is set.
@@ -951,7 +948,7 @@ async def test_what_is_written_to_the_busy_member_is_not_taken_along_to_the_memb
     await _note(host.ledger, sender, main.id, "Check the footer as well.")
     [wake] = await host.ledger.wakes_pending(session_id=main.id)
     assert (await manager.hand_over(main.id, None, [wake])).outcome == "handed"
-    assert [type(note) for note in manager._notes[two.commission_id]] == [str, _Handed]
+    assert [(word.by_the_user, word.wakes) for word in manager._untold.of(two.commission_id)] == [(True, ()), (False, (wake.id,))]
     go.set()
     await wait_until(lambda: len(scripts["broken links"].requests) >= 1, what="the new member being at work")
 
@@ -1145,9 +1142,9 @@ async def test_a_queued_commission_waits_for_the_user_only_where_it_is_asked_abo
         await asyncio.wait_for(
             manager._ask(two.commission_id, {"kind": "questions"}, direct=_Session(two.commission_id)), timeout=5
         )
-    # So is what such a session reports it waits for, and an answer it closed before taking.
+    # So is what such a session reports it waits for, and an answer to that.
     await manager._on_report(_Session(two.commission_id), {"status": "waiting", "summary": "which colour?"})
-    await manager._answer_untaken(two.commission_id, "blue")
+    assert not await manager.answer(two.commission_id, "blue")
 
     still = await host.ledger.get(two.commission_id)
     assert (still.status, still.pending_question) == ("queued", None) and await outbox(host, "question") == []

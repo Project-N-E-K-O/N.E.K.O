@@ -72,6 +72,7 @@ class TestKeybookSaveLoad:
         'assistApiKeyMartllm': 'ASSIST_API_KEY_MARTLLM',
         'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
         'assistApiKeyNodecode': 'ASSIST_API_KEY_NODECODE',
+        'assistApiKeyHopscotch': 'ASSIST_API_KEY_HOPSCOTCH',
     }
 
     @pytest.mark.unit
@@ -124,6 +125,7 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_MARTLLM',
                        'ASSIST_API_KEY_WORLDROUTER',
                        'ASSIST_API_KEY_NODECODE',
+                       'ASSIST_API_KEY_HOPSCOTCH',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
                        'ASSIST_API_KEY_MIMO']:
@@ -654,6 +656,35 @@ class TestNodecodeResolution:
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
+class TestHopscotchResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('hs_key', ['', 'sk-hs-dedicated-test'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, hs_key,
+    ):
+        """Resolve each Hopscotch task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'hopscotch',
+            'assistApiKeyHopscotch': hs_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_HOPSCOTCH'] == hs_key
+        assert cfg['OPENROUTER_API_KEY'] == hs_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == hs_key
+        for task in ('conversation', 'memory', 'recognition', 'decision', 'vision', 'agent'):
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == hs_key, task
+            assert resolved['base_url'] == 'https://api.hopscotchlabs.ai/v1', task
+            expected = 'typesafe/jev-1.14.0' if task == 'decision' else 'z-ai/glm-5.3-flash'
+            assert resolved['model'] == expected, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
 class TestAssistOnlyKeyIsolation:
     """coreApiKey always belongs to another vendor when the assist provider is assist-only."""
 
@@ -661,7 +692,7 @@ class TestAssistOnlyKeyIsolation:
     def test_catalog_has_assist_only_providers(self):
         assert {
             'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'cheaperinference',
-            'martllm', 'worldrouter', 'nodecode',
+            'martllm', 'worldrouter', 'nodecode', 'hopscotch',
         } <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
@@ -1304,6 +1335,7 @@ class TestProviderExclusion:
             'martllm',
             'worldrouter',
             'nodecode',
+            'hopscotch',
             'elevenlabs',
             'qwen_intl',
             'minimax_intl',
@@ -3059,3 +3091,112 @@ def test_agent_readiness_accepts_oauth_without_api_key(
     ready, reasons = config_manager.is_agent_api_ready()
     assert ready is expected_ready
     assert bool(reasons) is not expected_ready
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "enable_custom",
+    [True, False],
+    ids=["custom_on", "custom_off"],
+)
+def test_backend_ignores_empty_core_api_and_preserves_free_provider(
+    config_manager, monkeypatch, enable_custom
+):
+    """Blank coreApi/assistApi submissions must preserve stored free config before key checks."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from main_routers import config_router
+    from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
+
+    _write_core_config(
+        config_manager,
+        {
+            "coreApiKey": "free-access",
+            "coreApi": "free",
+            "assistApi": "free",
+            "enableCustomApi": False,
+        },
+    )
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda *a, **kw: config_manager)
+    monkeypatch.setattr("utils.module_warmup.request_config_rewarm", lambda *a, **kw: None)
+    monkeypatch.setattr("main_routers.config_router.core_config.get_session_manager", lambda: {})
+
+    async def _noop_init():
+        return None
+
+    monkeypatch.setattr(
+        "main_routers.config_router.core_config.get_initialize_character_data",
+        lambda: _noop_init,
+    )
+
+    app = FastAPI()
+    app.include_router(config_router.router)
+    client = TestClient(app, base_url="http://localhost:48911")
+    headers = {
+        "Origin": "http://localhost:48911",
+        "X-CSRF-Token": AUTOSTART_CSRF_TOKEN,
+    }
+    resp = client.post(
+        "/api/config/core_api",
+        headers=headers,
+        json={
+            "coreApiKey": "",
+            "coreApi": "   ",
+            "assistApi": "   ",
+            "enableCustomApi": enable_custom,
+        },
+    )
+    save_json = resp.json()
+    assert save_json.get("success") is True, save_json
+    readback = client.get("/api/config/core_api").json()
+    assert readback["coreApi"] == "free"
+    assert readback["assistApi"] == "free"
+
+
+@pytest.mark.unit
+def test_backend_requires_key_when_switching_free_core_to_qwen(config_manager, monkeypatch):
+    """assistApi=free must not waive the required API key when switching coreApi to paid qwen."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from main_routers import config_router
+    from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
+
+    _write_core_config(
+        config_manager,
+        {
+            "coreApiKey": "free-access",
+            "coreApi": "free",
+            "assistApi": "free",
+            "enableCustomApi": False,
+        },
+    )
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda *a, **kw: config_manager)
+    monkeypatch.setattr("utils.module_warmup.request_config_rewarm", lambda *a, **kw: None)
+    monkeypatch.setattr("main_routers.config_router.core_config.get_session_manager", lambda: {})
+
+    async def _noop_init():
+        return None
+
+    monkeypatch.setattr(
+        "main_routers.config_router.core_config.get_initialize_character_data",
+        lambda: _noop_init,
+    )
+
+    app = FastAPI()
+    app.include_router(config_router.router)
+    client = TestClient(app, base_url="http://localhost:48911")
+    headers = {
+        "Origin": "http://localhost:48911",
+        "X-CSRF-Token": AUTOSTART_CSRF_TOKEN,
+    }
+    resp = client.post(
+        "/api/config/core_api",
+        headers=headers,
+        json={"coreApiKey": "", "coreApi": "qwen", "enableCustomApi": False},
+    )
+    save_json = resp.json()
+    assert save_json.get("success") is False, save_json
+    assert "API Key" in save_json.get("error", "")
+    readback = client.get("/api/config/core_api").json()
+    assert readback["coreApi"] == "free"
+    assert readback["assistApi"] == "free"

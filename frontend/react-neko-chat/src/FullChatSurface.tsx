@@ -701,7 +701,6 @@ export default function FullChatSurface({
                     key={`${index}-${option.label}`}
                     type="button"
                     className="composer-galgame-option"
-                    data-neko-tooltip={option.text}
                     disabled={composerInteractionsDisabled || galgameOptionsLoading}
                     tabIndex={choiceLayerOpen && galgameOptionsVisible ? 0 : -1}
                     onClick={() => {
@@ -754,7 +753,6 @@ export default function FullChatSurface({
                 key={`${index}-${option.choice}`}
                 type="button"
                 className="composer-galgame-option composer-choice-option"
-                data-neko-tooltip={option.label}
                 disabled={composerInteractionsDisabled}
                 onClick={() => {
                   if (submittingRef.current) return;

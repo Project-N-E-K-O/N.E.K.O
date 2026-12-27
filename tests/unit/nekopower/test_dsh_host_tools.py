@@ -195,7 +195,10 @@ async def test_a_call_goes_to_the_hosts_callback_of_the_session_that_made_it(tmp
     assert started["content"][0]["text"] == "started subagent agent-1"
     assert calls == [
         ("report", "s1", {"status": "blocked", "summary": "no network", "details": "tried twice", "delivery": None}),
-        ("subagent_start", "s2", {"description": "look it up", "prompt": "find the file", "name": None, "cwd": str(tmp_path / "sub")}),
+        (
+            "subagent_start", "s2",
+            {"description": "look it up", "prompt": "find the file", "name": None, "cwd": str(tmp_path / "sub"), "tool_call_id": "subagent"},
+        ),
     ]
     # The report is announced once the host took it.
     assert reports == [calls[0][2]]
@@ -266,7 +269,7 @@ async def endpoint(tmp_path: Path):
     calls: list[tuple[str, str, dict[str, Any]]] = []
     tools = HostTools(_callbacks(calls))
     _open(tools, tmp_path)
-    forwarder = ModelForwarder(lambda session_id, usage: None, report_tool="mcp__host__report")
+    forwarder = ModelForwarder(lambda session_id, usage, _took: None, report_tool="mcp__host__report")
     listener = LocalEndpoint(forwarder=forwarder, tools=tools)
     await listener.start()
     try:
@@ -538,7 +541,7 @@ async def test_a_call_dsh_gives_up_is_stopped_at_the_host(tmp_path: Path, retain
 
     tools = HostTools(HostCallbacks(web_search=search))
     _open(tools, tmp_path)
-    forwarder = ModelForwarder(lambda session_id, usage: None, report_tool="mcp__host__report")
+    forwarder = ModelForwarder(lambda session_id, usage, _took: None, report_tool="mcp__host__report")
     listener = LocalEndpoint(forwarder=forwarder, tools=tools, retained_output=search if retained else None)
     await listener.start()
     try:
@@ -574,7 +577,7 @@ async def test_a_listener_that_listens_nowhere_is_closed_and_not_used(tmp_path: 
 
     monkeypatch.setattr(uvicorn, "Server", Nowhere)
     listener = LocalEndpoint(
-        forwarder=ModelForwarder(lambda session_id, usage: None, report_tool="mcp__host__report"), tools=HostTools(NoHost())
+        forwarder=ModelForwarder(lambda session_id, usage, _took: None, report_tool="mcp__host__report"), tools=HostTools(NoHost())
     )
 
     with pytest.raises(RuntimeError, match="listens nowhere"):

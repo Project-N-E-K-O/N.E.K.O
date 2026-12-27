@@ -1,6 +1,6 @@
 <template>
   <!-- The card is a button that opens the familiar; what it asks is answered below it, outside the button. -->
-  <div class="familiar" :class="[`familiar--${look}`, { 'familiar--lead': card.leader }]" :data-familiar="card.id" :data-state="look" @click="emit('open', card)">
+  <div class="familiar" :class="[`familiar--${look}`, { 'familiar--lead': card.leader }]" :data-familiar="card.id" :data-state="look" data-nk-hover-row=".given, .state" @click="emit('open', card)">
     <button class="open" type="button" :aria-label="t('power.home.open', { name: shownName })" data-testid="familiar-open">
       <span class="face" :class="{ 'face--lead': card.leader }" aria-hidden="true">
         <FamiliarAvatar :avatar="card.avatar" :profession="profession ?? card.preset_was ?? card.preset" :look="look" :leader="card.leader" :success-cue="successCue" />
@@ -71,9 +71,11 @@ const line = computed(() => props.card.doing || props.card.duty)
 .face { position: relative; display: block; flex: none; width: 42px; height: 42px; }
 .face--lead { width: 54px; height: 54px; }
 .words { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-/* The state goes under the name where the two do not fit beside each other; the name keeps room for a few characters a line. */
+/* The state goes under the name where the two do not fit beside each other; each keeps to one line, and one too long
+   even for a line of its own ends in an ellipsis and scrolls while the card is pointed at (data-nk-hover-row, neko-ui.js). */
 .name { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; font-weight: 500; }
-.given { flex: 1 1 4em; min-width: 0; overflow-wrap: anywhere; }
+.given, .state { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.given { flex: 1 1 auto; }
 .state { flex: 0 1 auto; font-size: var(--nk-fs-xs); font-weight: 500; color: var(--nk-ink-2); }
 .sub { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .title { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }

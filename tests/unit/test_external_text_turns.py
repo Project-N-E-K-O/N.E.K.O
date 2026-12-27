@@ -3823,6 +3823,81 @@ async def test_image_description_item_cannot_ack_external_asr_item():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("announcement", ["late", "missing", "live_named", "live_idless", "live_missing"])
+async def test_external_asr_prepares_behind_a_pending_tool_announcement(announcement):
+    from tests.unit.test_realtime_tool_ownership import _QueueSocket, _no_server_vad_client
+
+    client = _no_server_vad_client()
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._ensure_response_arbiter()
+    send = socket.send
+    cancelled = asyncio.Event()
+
+    async def race_first_item(payload):
+        await send(payload)
+        if len(socket.sent) == 1:
+            arbiter.notify_server_vad_response_pending()
+        elif socket.sent[-1]["type"] == "response.cancel":
+            cancelled.set()
+
+    socket.send = race_first_item
+    submit = prepare = None
+    try:
+        async with asyncio.timeout(8):
+            # The item and server VAD can each produce an announcement.
+            with pytest.raises(RuntimeError, match="pending server VAD"):
+                await client._send_tool_result_openai_realtime(
+                    ToolResult("query", "lookup", "ok"), owner=client._capture_tool_task_owner(socket),
+                )
+            first = {"response": {} if announcement == "live_idless" else {"id": "first"}}
+            late = {"response": {"id": "late"}}
+            arbiter.notify_response_created(first)
+            live = announcement.startswith("live_")
+            if not live:
+                arbiter.notify_response_terminal(first)
+            assert arbiter._handoff_item_pending and not arbiter.server_vad_response_pending
+
+            prepare = asyncio.create_task(client.prepare_external_voice_turn(turn_id="new"))
+            if live:
+                # A real reply still needs interruption, even without an ID.
+                await cancelled.wait()
+                arbiter.notify_response_terminal(first)
+                if announcement != "live_missing":
+                    arbiter.notify_response_created(late)
+                    arbiter.notify_response_terminal(late)
+            assert await prepare is False  # Same connection.
+            assert cancelled.is_set() is live
+            assert client._external_voice_turn_pause_id == "new"
+            submit = asyncio.create_task(client.submit_external_voice_turn("Next question", turn_id="new"))
+            if not live or announcement == "live_missing":
+                # Preparing input must not allow it to steal the late reply.
+                await _wait_for_arbiter_source(arbiter, "external_asr")
+                assert not submit.done() and len(socket.sent) == 1 + int(live)
+                if announcement == "late":
+                    arbiter.notify_response_created(late)
+                    assert arbiter.response_source_for("late") is None
+                    arbiter.notify_response_terminal(late)
+                else:
+                    arbiter._server_vad_pending_handle.cancel()
+                    arbiter._server_vad_pending_expired()
+
+            await submit
+            assert socket.sent[-1]["item"]["role"] == "user"
+            reply = {"response": {"id": "next"}}
+            arbiter.notify_response_created(reply)
+            assert arbiter.response_source_for("next") == "external_asr"
+            arbiter.notify_response_terminal(reply)
+            await arbiter.wait_until_idle(timeout=1)
+    finally:
+        for task in (prepare, submit):
+            if task is not None and not task.done():
+                task.cancel()
+        await arbiter.shutdown()
+        await asyncio.gather(*(t for t in (prepare, submit) if t is not None), return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_prepare_external_voice_turn_failure_reopens_dispatch_gate():
     async def send(_event):
         raise AssertionError("preparation failure must not dispatch work")

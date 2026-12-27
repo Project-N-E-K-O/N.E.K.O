@@ -94,7 +94,7 @@ async def test_waiting_call_cannot_pick_up_a_new_plugin(
     chat, monkeypatch, enabled, before, switch, refused, other_action,
 ):
     if not enabled:
-        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     name = "dispatch_task" if before == "dispatch" else chat._self_settings_tool_name()
     if before != "absent":
         chat.tool_registry.register(ToolDefinition(

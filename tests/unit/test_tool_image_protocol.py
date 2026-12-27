@@ -332,23 +332,18 @@ from main_logic.core import lifecycle as core_lifecycle  # noqa: E402
 from main_logic.omni_offline_client import _genai_support as _ofc_genai  # noqa: E402
 from main_logic.omni_offline_client import OmniOfflineClient  # noqa: E402
 from main_logic.omni_realtime_client import OmniRealtimeClient  # noqa: E402
-from main_logic.tool_calling import ToolCall  # noqa: E402
-
-
-class _FakeRegistry:
-    def __init__(self, result: ToolResult):
-        self._result = result
-
-    async def execute(self, call: ToolCall) -> ToolResult:
-        return self._result
-
-    def all(self) -> list:
-        return []
+from main_logic.tool_calling import ToolCall, ToolDefinition, ToolRegistry  # noqa: E402
 
 
 class _Manager(core_tool_calling.ToolCallingMixin):
     def __init__(self, result: ToolResult, session):
-        self.tool_registry = _FakeRegistry(result)
+        async def dispatch(_call, _metadata):
+            return result
+
+        self.tool_registry = ToolRegistry(remote_dispatcher=dispatch)
+        self.tool_registry.register(ToolDefinition(
+            name=result.name, description="Return a test image", metadata={"source": "plugin:demo"},
+        ))
         self.session = session
 
 

@@ -18,6 +18,7 @@ import pytest
 
 from utils.llm_client import AIMessage, HumanMessage, SystemMessage, messages_from_dict
 from tests.fastapi_routes import iter_routes
+from tests.support.loop_waits import wait_until
 
 
 def _history(n: int):
@@ -168,11 +169,7 @@ async def test_release_drains_inflight_process_and_fences_engine_recreation():
                 )
             )
 
-            async def _wait_for_hold():
-                while not memory_server.review.is_character_publication_held(name):
-                    await asyncio.sleep(0)
-
-            await asyncio.wait_for(_wait_for_hold(), timeout=1)
+            await wait_until(lambda: memory_server.review.is_character_publication_held(name), 1, poll=0)
             assert memory_server.runtime._is_character_engine_admitted(name)
             assert "disposed" not in order
             finish_write.set()
@@ -1131,11 +1128,7 @@ async def test_release_cancels_post_turn_tasks_before_draining_requests():
                 )
             )
 
-            async def _wait_for_post_turn_cancel():
-                while not post_turn_task.cancelled():
-                    await asyncio.sleep(0)
-
-            await asyncio.wait_for(_wait_for_post_turn_cancel(), timeout=1)
+            await wait_until(post_turn_task.cancelled, 1, poll=0)
             # Background tasks are dead, but foreground writes still run and the engine is unreleased.
             assert memory_server.runtime._active_character_requests.get(name) == 1
             fake_time_manager.dispose_engine.assert_not_called()
@@ -1276,11 +1269,7 @@ async def test_release_skips_dispose_when_claim_withdrawn_while_draining():
                 )
             )
 
-            async def _wait_for_hold():
-                while not memory_server.review.is_character_publication_held(name):
-                    await asyncio.sleep(0)
-
-            await asyncio.wait_for(_wait_for_hold(), timeout=1)
+            await wait_until(lambda: memory_server.review.is_character_publication_held(name), 1, poll=0)
             # Compensation after main-process 5s timeout: retract the declaration and reopen admission.
             await memory_server.review.release_character_derived_task_admission_claim(
                 name, claim_token,

@@ -1366,7 +1366,6 @@ Object.assign(window.Jukebox, {
     Jukebox.updatePlaybackModeButtons();
     Jukebox.updateSongSortLockControls();
     Jukebox.bindTextTooltips(tbody);
-    Jukebox.scheduleMarqueeTextUpdate(tbody);
   },
 
   // 创建歌曲行
@@ -1376,8 +1375,8 @@ Object.assign(window.Jukebox, {
     tr.draggable = Jukebox.isSongSortUnlocked();
     tr.innerHTML = `
       <td class="song-index"><span class="song-index-number">${index + 1}</span></td>
-      <td class="song-name" data-neko-marquee data-tooltip="${Jukebox.escapeAttr(song.name)}">${Jukebox.escapeHtml(song.name)}</td>
-      <td class="song-artist" data-neko-marquee data-tooltip="${Jukebox.escapeAttr(song.artist)}">${Jukebox.escapeHtml(song.artist)}</td>
+      <td class="song-name"><span class="song-text">${Jukebox.escapeHtml(song.name)}</span></td>
+      <td class="song-artist"><span class="song-text">${Jukebox.escapeHtml(song.artist)}</span></td>
       <td class="song-action">
         <button class="play-btn" data-song-id="${Jukebox.escapeAttr(song.id)}" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.play', '播放'))}">
           ${Jukebox.iconSvg('media-play')}
@@ -1409,22 +1408,16 @@ Object.assign(window.Jukebox, {
     }
 
     // 更新歌名
-    const nameCell = row.querySelector('.song-name');
+    const nameCell = row.querySelector('.song-name .song-text');
     if (nameCell) {
       nameCell.textContent = song.name;
-      nameCell.dataset.tooltip = song.name;
-      nameCell.removeAttribute('title');
     }
 
     // 更新歌手
-    const artistCell = row.querySelector('.song-artist');
+    const artistCell = row.querySelector('.song-artist .song-text');
     if (artistCell) {
       artistCell.textContent = song.artist;
-      artistCell.dataset.tooltip = song.artist;
-      artistCell.removeAttribute('title');
     }
-
-    Jukebox.scheduleMarqueeTextUpdate(row);
 
     // 注意：不更新播放按钮，以保持播放状态
   },
@@ -3052,7 +3045,7 @@ Object.assign(window.Jukebox, {
   showError: function(message) {
     const statusText = document.getElementById('jukebox-status-text');
     if (statusText) {
-      statusText.textContent = (window.t('Jukebox.error', { message }) || '错误: ' + message);
+      statusText.textContent = message;   // 红色的胶囊已经说明是出错，不再写「错误:」
       statusText.style.color = '#ff6b6b';
     }
   },
@@ -3127,7 +3120,7 @@ Object.assign(window.Jukebox, {
       settingsBtn.setAttribute('aria-label', settingsBtn.dataset.tooltip);
       Jukebox.refreshTooltip(settingsBtn);
       var settingsLabel = settingsBtn.querySelector('.jukebox-settings-label');
-      if (settingsLabel) settingsLabel.textContent = window.t('Jukebox.settingsShort', '管理/导入');
+      if (settingsLabel) settingsLabel.textContent = window.t('Jukebox.settingsShort', '管理');
     }
     var minBtn = c.querySelector('.jukebox-minimize');
     if (minBtn) {

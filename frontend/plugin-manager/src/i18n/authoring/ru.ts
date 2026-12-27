@@ -196,7 +196,7 @@ const messages: AuthoringMessages = {
   publishLoadFailed: 'Не удалось прочитать статус публикации.',
   publishRateLimited: 'Достигнут лимит запросов GitHub; удалённые шаги могут показываться как неизвестные. Повторите позже.',
   publishStepRepository: 'Публичный репозиторий',
-  publishStepVerify: 'Рабочий процесс проверки',
+  publishStepVerify: 'Workflow проверки',
   publishStepSubmission: 'Заявка в Market',
   publishStepRelease: 'GitHub Release',
   publishStepMarket: 'Версия в Market',

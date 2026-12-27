@@ -231,3 +231,131 @@ async def test_misclassified_choice_is_hidden_only_on_actual_display_turn(
     assert second.stored.session.revision == 2
     assert calls == {"actor": 2, "review": 2}
     assert await NumericV2Runtime(runtime.engine, tmp_path).restore_session("display-followup") == second.stored
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_theater_numeric_v2_suggestion_visible_content.py
+# ---------------------------------------------------------------------------
+
+# Supplemental choices see the same ordered fixed text that the player sees.
+
+
+
+from tests.utils.theater_prompt import prompt_payload
+
+from services.theater.numeric_v2_actor import _suggestion_fill_messages
+
+
+@pytest.mark.parametrize('text', ['家书原文：不用替我守着旧日。', '航行记录：救援艇已返航，所有人员生还。'])
+@pytest.mark.parametrize('position', ['before', 'after'])
+@pytest.mark.parametrize('transition', [False, True])
+def test_fixed_text_reaches_choices_without_private_metadata_or_old_scene(text, position, transition):
+    visible = {'scene_narration': '桌面上显示文字。', 'performance': '你可以慢慢看。',
+               'fixed_narrations': [{'id': 'private_piece_id', 'node_id': 'private_node_id',
+                                     'position': position, 'text': text, 'bindings': {'private': 'hidden'}}]}
+    performance = {'segments': [{'phase': 'source_response', 'performance': '旧幕已经结束。'},
+                                {'phase': 'target_opening', **visible}]} if transition else visible
+    messages = _suggestion_fill_messages(catgirl_name='测试角色', performance=performance,
+        player_input='旧幕的输入。', max_tokens=10000, after_scene_change=transition)
+    data = prompt_payload(messages[1].content)
+    blocks = json.loads(data['visible_performance'])
+    assert [b['text'] for b in blocks] == (
+        ['桌面上显示文字。', text, '你可以慢慢看。'] if position == 'before'
+        else ['桌面上显示文字。', '你可以慢慢看。', text])
+    assert all(set(b) <= {'type', 'speaker_id', 'text'} for b in blocks)
+    assert 'private_' not in data['visible_performance']
+    assert '旧幕已经结束' not in data['visible_performance']
+    if transition:
+        assert data['player_input'] == ''
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_theater_numeric_v2_suggestion_labels.py
+# ---------------------------------------------------------------------------
+
+# A format label is not a player action, even in an otherwise valid response.
+
+
+
+from services.theater.numeric_v2_actor import NumericV2Actor
+from services.theater.numeric_v2_actor_output import _parse_actor_suggestions, _parse_output
+
+
+@pytest.mark.parametrize('label', ['玩家动作', '玩家对白', '动作', '对白'])
+def test_format_labels_do_not_become_sendable_actions(label):
+    valid = '（查看终端）这条记录是什么意思？'
+    diagnostics = {}
+    assert _parse_actor_suggestions([f'（{label}）我先看一看。', valid], diagnostics=diagnostics) == [valid]
+    assert diagnostics['placeholder_item'] == 1
+
+
+def test_label_words_inside_real_action_or_dialogue_remain_valid():
+    choices = ['（指向屏幕上的玩家动作记录）这是谁保存的？', '（翻开书页）这段对白是什么意思？']
+    assert _parse_actor_suggestions(choices) == choices
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text', ['信纸上的字迹清楚了。', '终端的记录已经显示。'])
+async def test_bad_label_keeps_body_and_one_good_choice_without_refill(monkeypatch, text):
+    choices = ['（玩家动作）我保持沉默。', '（留在原地阅读）']
+    parsed = _parse_output(json.dumps({'performance': text, 'suggested_inputs': choices, 'transition_offered': False}))
+    assert parsed['performance'] == text
+    actor = NumericV2Actor(object())
+
+    async def unexpected_call(*args, **kwargs):
+        pytest.fail('One good ordinary choice must not cause another model call')
+
+    monkeypatch.setattr(actor, '_invoke', unexpected_call)
+    assert await actor._ensure_suggestions(performance=parsed, player_input='好。', catgirl_name='测试角色', max_input_tokens=1000) == ['（留在原地阅读）']
+    assert actor.suggestion_fill_attempt_count == 0
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_theater_numeric_v2_post_display_choices.py
+# ---------------------------------------------------------------------------
+
+# Newly displayed authored text invalidates the turn's pregenerated choices.
+
+from copy import deepcopy
+
+
+
+
+@pytest.mark.parametrize('text', ['家书原文：愿你平安。', '航行记录：所有人员生还。'])
+@pytest.mark.parametrize('confirmed', [True, False])
+def test_new_display_clears_choices_even_when_review_marks_them_post_display(text, confirmed):
+    review = _review()
+    if not confirmed:
+        review = replace(review, display_dependent_suggestions=())
+    candidate = {'performance': '请慢慢看。', 'suggested_inputs': list(CHOICES),
+                 'fixed_narrations': [{'node_id': 'start', 'id': 'record',
+                                       'position': 'after', 'text': text}]}
+    before = deepcopy(candidate)
+    result, removed = workflow._drop_undelivered_display_suggestions(candidate, review, node_id='start')
+    assert result['suggested_inputs'] == []
+    assert removed == 3
+    assert candidate == before
+    assert {k: v for k, v in result.items() if k != 'suggested_inputs'} == {
+        k: v for k, v in before.items() if k != 'suggested_inputs'}
+
+
+@pytest.mark.parametrize('position,node_id', [('before', 'start'), ('after', 'other')])
+def test_entry_or_another_node_does_not_invalidate_unrelated_choices(position, node_id):
+    candidate = {'suggested_inputs': list(CHOICES), 'fixed_narrations': [
+        {'node_id': node_id, 'id': 'record', 'position': position, 'text': '显示文字。'}]}
+    result, _ = workflow._drop_undelivered_display_suggestions(candidate, _review(), node_id='start')
+    assert result['suggested_inputs'] == (list(CHOICES) if node_id == 'start' else list(CHOICES[1:]))
+
+
+def test_new_display_never_restores_a_previously_rejected_choice():
+    candidate = {'suggested_inputs': list(CHOICES[1:]), 'fixed_narrations': [
+        {'node_id': 'start', 'id': 'record', 'position': 'after', 'text': '显示文字。'}]}
+    result, removed = workflow._drop_undelivered_display_suggestions(candidate, _review(), node_id='start')
+    assert result['suggested_inputs'] == []
+    assert removed == 2
+
+
+def test_formal_transition_keeps_its_existing_target_choices():
+    candidate = {'segments': [{'phase': 'target_opening', 'performance': '到了。'}],
+                 'suggested_inputs': list(CHOICES)}
+    assert workflow._drop_undelivered_display_suggestions(candidate, _review(), node_id='start') == (candidate, 0)

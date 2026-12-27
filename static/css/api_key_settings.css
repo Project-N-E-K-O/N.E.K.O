@@ -478,6 +478,7 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 .subscription-tier-row { display: grid; grid-template-columns: subgrid; align-items: center; }
 .subscription-tier-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
 .subscription-tier-label { display: inline-flex; align-items: center; gap: 8px; min-width: 12em; cursor: pointer; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font); }
+.subscription-tier-label > span:not(.nk-pawmark) { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 /* 这两种勾选框是订阅脚本生成的原生 checkbox。api_key_home.js 给「使用这个订阅」加上样式库开关的类名，
    给每个功能的勾选框后面补一个样式库的猫爪格（.nk-pawmark，认前面那个 checkbox 的 :checked）。没补上之前还是原生的样子。 */
 :is(.subscription-switch, .subscription-tier-label) > input[type="checkbox"]:not(.nk-switch) { width: 16px; height: 16px; margin: 0; accent-color: var(--nk-primary); }
@@ -540,8 +541,10 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 :root .custom-api-container > .model-config-container > .model-header:is([aria-expanded="true"], :has(+ .model-content.expanded)) {
   border-color: var(--nk-primary); background: var(--nk-primary-soft); box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
-/* 名字长、「订阅」的小标签折到第二行时，上下留白靠这里的内边距；一行时还是 48px 高 */
+/* 名字只占一行，放不下就省略，鼠标移到卡头上滚动着看全（样式库的悬停滚动）；「订阅」的小标签和名字排不进一行时整个换到下一排，
+   上下留白靠这里的内边距；一排时还是 48px 高 */
 .model-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; padding-block: 8px; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font); letter-spacing: var(--nk-type-row-track); }
+.model-title > :first-child { min-width: 0; max-width: 100%; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 /* 箭头：里面是登记表 chev-down（svg）；开合时脚本给外面这层写内联的 transform: rotate()，绕它自己的中心转 */
 .toggle-icon {
   flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--nk-ink-3);
@@ -563,8 +566,8 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 :root .nested-model-header { min-height: 42px; background: none; }
 .nested-model-content.expanded { max-height: 900px; background: none; }
 .model-content .api-provider-dropdown-trigger, .model-content .field-row input[type="text"] { min-height: 42px; }
-/* 两张卡并排时下拉只有半张卡宽：选中的名字放不下就折行，不省略 */
-.model-content .api-provider-dropdown-current { padding-block: 9px; white-space: normal; overflow-wrap: anywhere; }
+/* 两张卡并排时下拉只有半张卡宽：箭头离字近一点，选中的名字刚好放得下 */
+.model-content .api-provider-dropdown-trigger { gap: 4px; }
 .gsv-tutorial-row { margin: 0 0 14px; }
 .gsv-voices-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
 .asr-slot-test-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }

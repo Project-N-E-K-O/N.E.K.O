@@ -1,5 +1,6 @@
 """Plugin reloads, permission / consent decisions, the plugin project
-development state and project Python package writes require ``X-CSRF-Token``.
+development state, removing a project and project Python package writes
+require ``X-CSRF-Token``.
 
 Every caller must send the instance token, including an originless local
 one; a trusted page origin alone is not enough.
@@ -43,6 +44,7 @@ TOKEN_ONLY_ROUTES = [
     ("post", "/plugin-projects/register",
      {"source_dir": "/nonexistent", "in_development": True}, "register_project"),
     ("put", "/plugin-projects/demo-project/in-development", {"in_development": True}, "set_development"),
+    ("delete", "/plugin-projects/demo-project", None, "remove_project"),
     ("put", "/plugin-projects/demo-project/python-packages/requirements",
      {"requirements": ["requests"], "revision": "r1"}, "save_requirements"),
     ("post", "/plugin-projects/demo-project/python-packages/tasks",
@@ -56,6 +58,7 @@ ACCEPTED_STATUS = {
     "create_project": 409,
     "register_project": 409,
     "set_development": 409,
+    "remove_project": 409,
     "save_requirements": 409,
     "start_package_task": 409,
     "cancel_package_task": 409,
@@ -76,6 +79,7 @@ def effects(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
         "create_project": AsyncMock(side_effect=_PROJECT_STOP),
         "register_project": AsyncMock(side_effect=_PROJECT_STOP),
         "set_development": AsyncMock(side_effect=_PROJECT_STOP),
+        "remove_project": AsyncMock(side_effect=_PROJECT_STOP),
         "save_requirements": AsyncMock(side_effect=_PROJECT_STOP),
         "start_package_task": AsyncMock(side_effect=_PROJECT_STOP),
         "cancel_package_task": AsyncMock(side_effect=_PROJECT_STOP),
@@ -91,6 +95,8 @@ def effects(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     monkeypatch.setattr(project_routes.service, "create_and_register_project", mocks["create_project"])
     monkeypatch.setattr(project_routes.service, "register_project", mocks["register_project"])
     monkeypatch.setattr(project_routes.service, "set_project_development", mocks["set_development"])
+    monkeypatch.setattr(project_routes.service, "remove_project", mocks["remove_project"])
+    monkeypatch.setattr("plugin.server.infrastructure.authoring_project_store.list_records", lambda: [])
     monkeypatch.setattr(project_routes.python_packages, "save_project_requirements", mocks["save_requirements"])
     monkeypatch.setattr(project_routes.python_packages, "start_task", mocks["start_package_task"])
     monkeypatch.setattr(project_routes.python_packages, "cancel_task", mocks["cancel_package_task"])

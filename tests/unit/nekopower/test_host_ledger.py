@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from nekopower.host.ledger import ALLOWED_TRANSITIONS, STATUSES, Ledger
+from nekopower.host.ledger import ALLOWED_TRANSITIONS, ANOTHER_RUN_REFUSAL, STATUSES, Ledger
 from nekopower.host.outbox import OutboxSender, retry_delay
 
 
@@ -372,6 +372,28 @@ async def test_a_stopped_commission_cannot_be_overwritten(ledger, late):
     assert after.result_summary is None
     refused = [event for event in await ledger.events(commission.id) if event.type == "transition_refused"]
     assert refused[-1].payload == {"from": "cancelled", "to": late, "reason": "late result"}
+
+
+async def test_a_move_meant_for_one_run_is_refused_once_that_is_not_the_run_of_the_commission(ledger):
+    commission = await _file(ledger)
+    await _walk(ledger, commission.id, "working")
+    first = await ledger.run_of(commission.id)
+    await _walk(ledger, commission.id, "failed")
+    await _walk(ledger, commission.id, "working")
+    second = await ledger.run_of(commission.id)
+    assert first is not None and second is not None and second != first
+    before = [(event.seq, event.type) for event in await ledger.events(commission.id)]
+
+    late = await ledger.transition(commission.id, "cancelled", reason="stopped", outbox=[("result", {"x": 1})], only_run=first)
+    # Nothing of it is written: neither the move nor its report, nor that it was refused.
+    assert (late.applied, late.refusal, late.commission.status, late.outbox_ids) == (False, ANOTHER_RUN_REFUSAL, "working", ())
+    assert [(event.seq, event.type) for event in await ledger.events(commission.id)] == before
+    assert await ledger.outbox_pending() == []
+
+    assert (await ledger.transition(commission.id, "cancelled", reason="stopped", only_run=second)).applied
+    # Over by now, the run that is meant is told from another all the same.
+    again = [await ledger.transition(commission.id, "cancelled", only_run=run) for run in (first, second)]
+    assert [each.refusal for each in again] == [ANOTHER_RUN_REFUSAL, "already cancelled"]
 
 
 async def test_transition_records_times_reason_and_fields(ledger):
@@ -1004,7 +1026,7 @@ async def test_a_ledger_made_before_a_column_was_added_is_given_it_when_it_is_op
         columns = [row[1] for row in conn.execute("PRAGMA table_info(commissions)")]
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
-    assert columns.count("session_dir") == 1 and version == 21
+    assert columns.count("session_dir") == 1 and version == 26
     # It has every column a new ledger has. A column put into the table and the commission but left out of
     # ``_ADDED_COLUMNS`` shows here: the ledgers there are could then no longer be read.
     from nekopower.host.ledger import _COMMISSION_COLUMNS
@@ -1429,7 +1451,7 @@ async def test_commissions_of_an_earlier_build_are_given_the_sessions_they_had(t
         before = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
-    assert version == 21
+    assert version == 26
     again = Ledger(path)
     try:
         await again.open()
@@ -1652,6 +1674,27 @@ async def test_a_ledger_with_sessions_of_the_build_before_gets_the_new_columns_a
         await second.close()
     conn = sqlite3.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 26
     finally:
         conn.close()
+
+
+async def test_whether_anything_can_be_put_on_record_is_found_out_by_doing_so(tmp_path, monkeypatch):
+    """Not by beginning a transaction, which a full disk keeps nobody from."""
+    book = Ledger(tmp_path / "ledger.db")
+    await book.open()
+    written = tmp_path / "ledger.db-wal"
+    try:
+        before = written.stat().st_size
+        await book.run(lambda _conn: None)
+        assert written.stat().st_size == before
+        assert await book.takes_writes() is True and written.stat().st_size > before
+
+        async def full(_work: Any) -> None:
+            raise sqlite3.OperationalError("database or disk is full")
+
+        monkeypatch.setattr(book, "run", full)
+        assert await book.takes_writes() is False
+        monkeypatch.undo()
+    finally:
+        await book.close()

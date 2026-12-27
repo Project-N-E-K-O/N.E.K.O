@@ -4,6 +4,8 @@ import pytest
 from plugin.sdk.shared.conversations.client import SdkConversationsV2Bus
 from plugin.sdk.shared.conversations import watcher as watcher_module
 
+from tests.support.loop_waits import wait_until
+
 
 def message(id, text="x"):
     return {
@@ -422,9 +424,7 @@ async def test_initial_merge_buffer_has_byte_limit_and_marks_refresh(monkeypatch
     assert watch._buffer_bytes <= 700
     assert watch._buffer_overflow
     release.set()
-    async with asyncio.timeout(1):
-        while not changes or len(changes[-1].current) != 8:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: changes and len(changes[-1].current) == 8, 1)
     assert adapter.gets == 2 and not watch._refresh_needed
     assert [m.id for m in changes[-1].current] == [str(i) for i in range(8)]
     await watch.stop()
@@ -549,14 +549,10 @@ async def test_five_watchers_recover_from_core_capacity_on_success(monkeypatch):
             )
             await watcher.start()
             watchers.append(watcher)
-        async with asyncio.timeout(2):
-            while len(calls) < 4 or not any(w._capacity_blocked for w in watchers):
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: len(calls) >= 4 and any(w._capacity_blocked for w in watchers), 2)
         assert len(calls) == 4 and received == []
         gate.set()
-        async with asyncio.timeout(2):
-            while len(received) != 5:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: len(received) == 5, 2)
         assert sorted(received) == [(i, "initial") for i in range(5)]
         await asyncio.sleep(0.1)
         assert len(calls) == 5
@@ -582,9 +578,7 @@ async def test_capacity_signal_does_not_retry_unrelated_failure(failure):
     watch.subscribe(on="change")(lambda _: None)
     await watch.start()
     watch._on_receiver_ready()
-    async with asyncio.timeout(1):
-        while watch._refresh_task is not None:
-            await asyncio.sleep(0)
+    await wait_until(lambda: watch._refresh_task is None, 1, poll=0)
     assert watch._refresh_needed and not watch._capacity_blocked
     watch._on_read_capacity_available()
     await asyncio.sleep(0.03)
@@ -620,9 +614,7 @@ async def test_core_success_with_malformed_snapshot_does_not_self_retry(monkeypa
     rev.notify_receiver_ready()
     try:
         await watcher.start()
-        async with asyncio.timeout(2):
-            while not calls or watcher._refresh_task is not None:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: calls and watcher._refresh_task is None, 2)
         await asyncio.sleep(0.1)
         assert (
             len(calls) == 1

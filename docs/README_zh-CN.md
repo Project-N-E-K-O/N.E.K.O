@@ -300,7 +300,7 @@ N.E.K.O. **默认开启 Token 用量遥测**：不上报对话内容，设备只
 | LLM Token 用量（prompt / cached / completion） | 对话内容、文本、语音、图片 |
 | 模型名称、调用类型（conversation / memory 等） | 用户名、API Key、GitHub ID |
 | 调用次数、错误次数 | IP 地址、地理位置、MAC、硬件序列号 |
-| 应用版本、A/B 分支、locale、时区、发行渠道（source / release / steam） | 文件路径、Cookie、浏览器指纹 |
+| 应用版本、A/B 分支、locale、时区、发行渠道（source / release / steam）、是否由 N.E.K.O. 启动器启动 | 文件路径、Cookie、浏览器指纹 |
 | 假名化设备标识（见下方说明） | 其他任何能识别到个人的信息（下方的 Steam64 ID 除外） |
 | 设备硬件档位：操作系统、CPU 架构、内存档位、CPU 档位 | |
 | 使用指标：功能使用次数、延迟与会话时长分布、错误类型、粗粒度设置状态（开 / 关、分档间隔）以及形象类型 | |

@@ -31,6 +31,42 @@ def test_scene_update_dedup_keeps_closing_quotes_with_new_fact_evidence():
     assert _deduplicate_scene_update(current, previous)['scene_narration'] == release
 
 
+@pytest.mark.asyncio
+async def test_generate_turn_uses_renamed_actor_name_and_keeps_committed_history(monkeypatch):
+    from services.theater.numeric_v2_actor import NumericV2Actor
+
+    engine = _engine()
+    binding = {**_binding(), "catgirl_name": "旧名", "player_address": "哥哥"}
+    session = engine.create_session(
+        session_id='renamed_prompt',
+        catgirl_binding=binding,
+        opening_performance={'performance': '旧名向你点头。', 'suggested_inputs': []},
+    )
+    outcome = engine.resolve_turn(session, TurnRequestV2('renamed_prompt', 0, '我回来了。'), ())
+    messages_seen = []
+
+    async def invoke(self, messages, **kwargs):
+        messages_seen.append(messages)
+        return {'performance': '（微笑）欢迎回来。', 'suggested_inputs': [], 'transition_offered': False}
+
+    monkeypatch.setattr(NumericV2Actor, '_invoke', invoke)
+    actor = NumericV2Actor(object(), catgirl_name='新名', character_id=binding['character_id'])
+    result = await actor.generate_turn(
+        engine=engine,
+        session=session,
+        outcome=outcome,
+        player_input='我回来了。',
+        character_profile='温和。',
+    )
+    assert result['performance'] == '（微笑）欢迎回来。'
+    assert messages_seen
+    prompt = '\n'.join(str(getattr(message, 'content', message)) for message in messages_seen[0])
+    assert '新名' in prompt, '改名后首轮提示词应使用解析后的新角色名'
+    assert '旧名向你点头' in prompt, '已提交历史应保持原文，不改写旧角色名'
+    assert '哥哥' in prompt, '玩家称呼应保持会话绑定原值'
+    assert session.catgirl_binding['catgirl_name'] == '旧名', '未提交的会话绑定不应被提示词改写'
+
+
 @pytest.mark.parametrize('message', [
     '（深吸一口气，闭上眼）……那就动手吧。别犹豫了。',
     '（握紧扶手，慢慢向前挪动一步）你先找个安全处。',

@@ -297,6 +297,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         )
         self._response_arbiter = RealtimeResponseArbiter(
             self.send_event,
+            guarded_send_event=self.send_event,
             abort_transport=self._abort_failed_transport,
             fail_open=response_arbiter_fail_open_enabled(),
             on_stuck_release=self._on_arbiter_stuck_release,
@@ -665,6 +666,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Keep a distinct token because the submit coroutine itself may already
         # be finished when the next external-ASR utterance starts.
         self._gemini_external_outcome_token: Optional[object] = None
+        self._gemini_reply_scope: int | None = None
+        self._gemini_reply_overlap = False
         self._gemini_cancelled_terminal_pending = False
         self._gemini_cancelled_terminal_deadline: Optional[float] = None
         self._gemini_cancelled_terminal_awaiting_delivery = False

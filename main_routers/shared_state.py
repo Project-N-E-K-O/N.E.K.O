@@ -194,11 +194,15 @@ def init_shared_state(
     _state['session_id'] = _RoleStateFieldView(role_state, 'session_id')
 
 
+class SharedStateNotInitialized(RuntimeError):
+    """A required shared-state slot has not yet been installed by main_server."""
+
+
 def _check_initialized(key: str) -> None:
     """Validate that a state key has been initialized via init_shared_state."""
     value = _state.get(key)
     if value is _UNSET:
-        raise RuntimeError(
+        raise SharedStateNotInitialized(
             f"Shared state '{key}' is not initialized. "
             "Call init_shared_state() from main_server before accessing shared state."
         )

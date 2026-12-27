@@ -53,7 +53,7 @@
   --nk-track: calc(var(--nk-ls) * .08em);        /* 正文字距 */
   --nk-track-wide: calc(var(--nk-ls) * .18em);   /* 标题、标签字距 */
   --nk-font-num: "Rajdhani", "Bahnschrift", "DIN Alternate", "Barlow", var(--nk-font);   /* Rajdhani 要打包；没有时回退到系统自带的 DIN 类字体 */
-  --nk-font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, Menlo, monospace;
+  --nk-font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Noto Sans SC", "Microsoft YaHei UI", monospace;   /* 最后两款给路径、命令里的中文：不写的话会掉到宋体。前面要把各系统的等宽字列全，不然西文会用上它们，对不齐 */
 
   /* 字号 */
   /* 字的角色。同一种角色的字，在哪个面板里都是同一套字体、字号、字重、字距。
@@ -2055,8 +2055,8 @@ body.nk-standalone-page,
   position: relative; height: 44px; padding: 0 16px; color: var(--nk-ink-2); font-weight: 500; letter-spacing: calc(var(--nk-ls, 1) * .14em);
 }
 :root .nk-tabs > button:hover { color: var(--nk-ink); }
-:root .nk-tabs > button[aria-selected="true"] { color: var(--nk-ink); }
-:root .nk-tabs > button[aria-selected="true"]::after {
+:root .nk-tabs > button:is([aria-selected="true"], [aria-pressed="true"]) { color: var(--nk-ink); }   /* 不是换页、只是换一种看法的两三个字，用 aria-pressed */
+:root .nk-tabs > button:is([aria-selected="true"], [aria-pressed="true"])::after {
   content: ""; position: absolute; left: 14px; right: 14px; bottom: -1px; height: 3px; border-radius: 3px 3px 0 0;
   background: var(--nk-primary);
 }
@@ -2727,7 +2727,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
    晴窗：底换成两层，下面是点亮的渐变、宽度跟着 --nk-wash 从 0 铺到满，上面是最前面那道柔光。
    星辉：--nk-wash 一直是 1（一下就亮），过曝和散开的金光跟着 --nk-flare 走。
    开关、勾选格、档位的圆各有自己的写法（见各自那一节），不走这一条 */
-.is-just-lit:not(.nk-track > button, .nk-switch, .nk-pawmark, .nk-switch-shim) {
+.is-just-lit:not(.nk-track > button, .nk-switch, .nk-pawmark, .nk-switch-shim, .nk-starswitch__star) {
   background-image: linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a) * 100%), transparent), transparent), var(--nk-lit) !important;
   background-repeat: no-repeat !important;
   background-size: var(--nk-wash-front-w) 100%, calc(var(--nk-wash) * 100%) 100% !important;
@@ -2772,7 +2772,8 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary.is-just-lit {
    它不能是滚动容器，所以裁切那两条带 !important，压过调用方写在元素上的 overflow: hidden（旧的语音面板就这么写）：
    滚动容器里的字只改 text-indent 时，Chrome 在「可滚动的范围」变之前不重画，画面上的字停在原处、
    跟着别的重画偶尔跳一两像素，等 text-indent 超过溢出的那截才一下跳到位，看起来就是开始滚之前原地抽搐。
-   overflow: clip 不是滚动容器，没有这个问题。 */
+   overflow: clip 不是滚动容器，没有这个问题。
+   滚动时两端约 10px 的渐隐由 neko-ui.js 写在元素上（scrollFadePainter），不在这里：它随滚到哪而变，不滚时什么都不留。 */
 .nk-marquee { display: block; min-width: 0; max-width: 100%; overflow-x: clip !important; overflow-y: visible !important; white-space: nowrap; text-overflow: ellipsis; }   /* 只横着裁：盒子裁矮了的字（.nk-capbox）竖着不能切 */
 .nk-marquee[data-nk-marquee="true"] { text-overflow: clip !important; animation: nk-marquee var(--nk-marquee-duration, 4800ms) linear forwards; }
 @keyframes nk-marquee { from { text-indent: 0; } to { text-indent: calc(-1 * var(--nk-marquee-distance, 0px)); } }
@@ -3045,7 +3046,7 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
    它不是只有字的按钮（.nk-btn--ghost）：下划线和箭头说明它能点、点了去别处。一屏一两个；再多就不「安静」了。 */
 :root .nk-quietlink {
   display: inline-flex; align-items: center; gap: 8px; padding: 0 0 5px; border-radius: 0;
-  border-bottom: 1px solid var(--nk-line-strong); text-decoration: none; cursor: pointer;
+  border: 0; border-bottom: 1px solid var(--nk-line-strong); background: none; text-decoration: none; cursor: pointer;
   color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-xl)/1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .26em);
   transition: color var(--nk-t-base) var(--nk-ease), border-color var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease);
 }
@@ -3053,7 +3054,11 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 :root .nk-quietlink:hover { color: var(--nk-hover-ink, var(--nk-primary-ink)); border-bottom-color: var(--nk-primary); }
 :root .nk-quietlink:active { opacity: .7; }
 :root .nk-quietlink:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; border-radius: var(--nk-r-mark); }
+/* 放不下的字临时成了停靠点（data-nk-hover-tab，neko-ui.js 加的记号）：聚焦的框跟着带一点圆角。自己有圆角的用自己的 */
+:where([data-nk-hover-stop]:focus-visible) { border-radius: var(--nk-r-mark); }
 :lang(en) .nk-quietlink, :lang(ru) .nk-quietlink, :lang(es) .nk-quietlink, :lang(pt) .nk-quietlink { letter-spacing: calc(var(--nk-ls, 1) * .08em); }
+/* 小号：和页面标题、一颗按钮排在同一条上的入口（控制台里「打开事务所」）。字和按钮一样大，用主色，不和标题抢。 */
+:root .nk-quietlink--sm { gap: 6px; padding: 5px 0 4px; color: var(--nk-primary-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .06em); }
 
 /* 她和气泡：页面角落里的她，加一句她说的话。气泡是样式库的 .nk-bubble（字体跟着形象走，Q 版小人用圆体）。
    她的图多宽是 --nk-guide-pet；气泡不比她这一栏宽。换一句话时气泡重播一次进场（NekoUI 的工厂在 say() 里做）。
@@ -3095,6 +3100,199 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 .nk-guide[data-nk-compact] > .nk-guide__bubble[data-nk-action] { display: block; padding-bottom: 10px; }
 .nk-guide[data-nk-compact] > .nk-guide__bubble > .nk-guide__action { display: none; }
 
+/* ---------- 9.9 使魔的头像和牌子、代码和改动 ----------
+   喵能力事务所（frontend/plugin-manager/src/agency/）用的零件，别的页面要画使魔、代码、改动时也用这一份。
+
+   使魔的头像：一块圆底上一只小猫（static/assets/familiars/hud/ 那套预先合成的小图），右下角可以挂种类的牌子，左上角可以有一个记号。
+     <span class="nk-fam nk-fam--sm">
+       <span class="nk-fam__plate"><img src="…/general-idle.webp" alt=""></span>
+       <span class="nk-ktag nk-ktag--mark"><img src="…" alt=""></span>    种类的牌子：那一家自己的标志；内置的不挂
+       <span class="nk-ktag nk-ktag--2">DS</span>                         没有标志可用的：两个大写字母，由种类目录登记
+       <span class="nk-fam__mark"><svg class="nk-icon nk-icon--bold">…</svg></span>   等你回话；出了错加 nk-fam__mark--bad
+     </span>
+   牌子的颜色按登记顺序轮分类色 nk-ktag--1 … --5；第六到第十种是同样五个颜色的镂空牌（再加 nk-ktag--hollow）。
+   没有标志的那些，认一种靠那两个字母，颜色和实心镂空只是帮着分。
+
+   代码块 .nk-code：等宽、不折行、放不下横着滚；里面的高亮认 highlight.js 的类名，颜色是 --nk-code-*。
+   改动块 .nk-diff：一行一个 .nk-diff__line（行号、加减号、内容），加 --add、--del。 */
+:root {
+  /* 分类色：牌子和图表用。晴窗里五种都是冷色，不出现金；粉不进这一组 */
+  --nk-cat-1: #2e6f93;   /* 雾蓝 */
+  --nk-cat-2: #5a58a6;   /* 丁香 */
+  --nk-cat-3: #256b59;   /* 松石 */
+  --nk-cat-4: #4c5f7a;   /* 青灰 */
+  --nk-cat-5: #7a4a86;   /* 莓紫 */
+  --nk-on-cat: #ffffff;
+  /* 代码高亮 */
+  --nk-code-word: #5a58a6;   /* 关键字 */
+  --nk-code-text: #256b59;   /* 字符串 */
+  --nk-code-num: #7a4a86;    /* 数字、常量 */
+  --nk-code-name: #215f97;   /* 函数、键、标签 */
+  --nk-code-type: #2e6f93;   /* 类型、内置 */
+  --nk-code-note: #55677d;   /* 注释 */
+  --nk-code-bg: color-mix(in srgb, var(--nk-ink-ice-3) 9%, transparent);
+  --nk-add-soft: color-mix(in srgb, var(--nk-ok) 11%, transparent);
+  --nk-add-ink: color-mix(in srgb, var(--nk-ok) 82%, var(--nk-ink-ice));   /* 加的那一行上的加号：压在自己的浅绿底上，--nk-ok 只有 4.15，压深一档到 4.5 以上 */
+  --nk-del-soft: color-mix(in srgb, var(--nk-danger) 9%, transparent);
+  --nk-fam-plate: rgb(255 255 255 / .86);
+  --nk-fam-shade: 0 1px 3px rgb(43 77 112 / .12);
+}
+[data-theme="dark"] {
+  --nk-cat-1: #8fc3e0;
+  --nk-cat-2: #b3b0ef;
+  --nk-cat-3: #86d3bd;
+  --nk-cat-4: #b4c2d6;
+  --nk-cat-5: #d3a6df;
+  --nk-on-cat: #14132f;
+  --nk-code-word: #b3b0ef;
+  --nk-code-text: #86d3bd;
+  --nk-code-num: #d3a6df;
+  --nk-code-name: #8fc3e0;
+  --nk-code-type: #b4c2d6;
+  --nk-code-note: #9d96bd;
+  --nk-code-bg: rgb(255 255 255 / .05);
+  --nk-add-soft: color-mix(in srgb, var(--nk-ok) 16%, transparent);
+  --nk-add-ink: var(--nk-ok);
+  --nk-del-soft: color-mix(in srgb, var(--nk-danger) 14%, transparent);
+  --nk-fam-plate: rgb(255 255 255 / .1);
+  --nk-fam-shade: 0 0 0 0 transparent;
+}
+
+.nk-fam { position: relative; display: block; flex: none; width: var(--nk-fam-size, 40px); height: var(--nk-fam-size, 40px); }
+.nk-fam--lg { --nk-fam-size: 34px; }
+.nk-fam--sm { --nk-fam-size: 28px; }
+.nk-fam__plate {
+  position: absolute; inset: 0; overflow: hidden; border-radius: 50%;
+  background: var(--nk-fam-plate); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-fam-shade);
+}
+.nk-fam__plate > img { position: absolute; left: -16%; top: -27%; width: 132%; max-width: none; height: auto; user-select: none; -webkit-user-drag: none; }
+.nk-fam__mark {
+  position: absolute; left: -5px; top: -5px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  color: var(--nk-warn); background: var(--nk-surface-solid); box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--nk-warn) 62%, transparent);
+}
+.nk-fam__mark > .nk-icon { width: 11px; height: 11px; }
+.nk-fam__mark--bad { color: var(--nk-danger); box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--nk-danger) 62%, transparent); }
+.nk-fam--sm > .nk-fam__mark { left: -6px; top: -6px; width: 16px; height: 16px; }
+
+.nk-ktag {
+  --nk-ktag-c: var(--nk-cat-4);
+  display: inline-grid; place-items: center; box-sizing: border-box; min-width: 22px; height: 14px; padding: 0 3px; border-radius: 5px;
+  font: 500 9.5px/1 var(--nk-font-mono); letter-spacing: .03em; text-indent: .03em; white-space: nowrap;
+  color: var(--nk-on-cat); background: var(--nk-ktag-c); box-shadow: 0 0 0 1.5px var(--nk-ktag-rim, var(--nk-surface-solid));
+}
+.nk-ktag--1 { --nk-ktag-c: var(--nk-cat-1); }
+.nk-ktag--2 { --nk-ktag-c: var(--nk-cat-2); }
+.nk-ktag--3 { --nk-ktag-c: var(--nk-cat-3); }
+.nk-ktag--4 { --nk-ktag-c: var(--nk-cat-4); }
+.nk-ktag--5 { --nk-ktag-c: var(--nk-cat-5); }
+.nk-ktag--hollow {
+  color: var(--nk-ktag-c); background: var(--nk-surface-solid);
+  box-shadow: inset 0 0 0 1.5px var(--nk-ktag-c), 0 0 0 1.5px var(--nk-ktag-rim, var(--nk-surface-solid));
+}
+.nk-fam > .nk-ktag { position: absolute; right: -7px; bottom: -3px; }
+.nk-fam--sm > .nk-ktag { bottom: -4px; min-width: 18px; height: 12px; font-size: 8.5px; }
+/* 有标志的那些：各家自己的标志放在白底上，不改色、不变形。星辉里也是白底，自带深浅两套的标志用浅底的那一套 */
+.nk-ktag--mark, .nk-fam > .nk-ktag--mark { min-width: 0; width: var(--nk-ktag-size, 20px); height: var(--nk-ktag-size, 20px); padding: 0; border-radius: 30%; background: #fff; color-scheme: light; }
+.nk-ktag--mark > img { display: block; width: var(--nk-ktag-mark, 16px); height: var(--nk-ktag-mark, 16px); object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.nk-fam > .nk-ktag--mark { right: -5px; bottom: -4px; }
+.nk-fam--sm > .nk-ktag--mark { --nk-ktag-size: 16px; --nk-ktag-mark: 13px; }
+/* 晴空玻璃上：牌子外面那一圈是玻璃的颜色，看着像从头像上剪开的 */
+.nk-glass--sky .nk-ktag { --nk-ktag-rim: var(--nk-sky-a); }
+
+.nk-code, .nk-diff {
+  overflow: hidden; border-radius: var(--nk-r-ctl); background: var(--nk-code-bg); color: var(--nk-ink);
+  font: 400 12.5px/22px var(--nk-font-mono); letter-spacing: 0; font-variant-ligatures: none; tab-size: 4;
+}
+.nk-code__body { display: block; margin: 0; padding: 10px 14px; overflow: auto; white-space: pre; font: inherit; letter-spacing: 0; }
+.nk-code--wrap > .nk-code__body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.nk-code__foot { display: flex; align-items: center; gap: 12px; padding: 0 14px 8px; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-3); }
+.nk-code :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-operator, .hljs-meta .hljs-keyword) { color: var(--nk-code-word); }
+.nk-code :is(.hljs-string, .hljs-regexp, .hljs-addition, .hljs-char) { color: var(--nk-code-text); }
+.nk-code :is(.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-variable, .hljs-template-variable) { color: var(--nk-code-num); }
+.nk-code :is(.hljs-title, .hljs-attr, .hljs-attribute, .hljs-name, .hljs-section, .hljs-selector-class, .hljs-selector-id, .hljs-property) { color: var(--nk-code-name); }
+.nk-code :is(.hljs-type, .hljs-built_in, .hljs-params, .hljs-class .hljs-title) { color: var(--nk-code-type); }
+.nk-code :is(.hljs-comment, .hljs-quote, .hljs-meta, .hljs-deletion) { color: var(--nk-code-note); }
+
+.nk-diff__line { display: grid; grid-template-columns: 38px 18px minmax(0, 1fr); padding-right: 14px; white-space: pre; }
+.nk-diff__line > :last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nk-diff__no { text-align: right; color: var(--nk-ink-3); }
+.nk-diff__sign { text-align: center; color: var(--nk-ink-3); }
+.nk-diff__line--add { background: var(--nk-add-soft); }
+.nk-diff__line--add > .nk-diff__sign { color: var(--nk-add-ink); }
+.nk-diff__line--del { background: var(--nk-del-soft); }
+.nk-diff__line--del > .nk-diff__sign { color: var(--nk-danger); }
+/* 有底色的行，行号用深一级的字色：最淡的那一级压在上面不到 4.5 */
+.nk-diff__line:is(.nk-diff__line--add, .nk-diff__line--del) > .nk-diff__no { color: var(--nk-ink-2); }
+.nk-diff__gap { padding: 0 14px 0 56px; color: var(--nk-ink-3); }
+
+/* ---------- 9.95 看板的零件：小圆环、带匀速刻度的条、分段横条、方格的深浅 ----------
+   喵能力事务所的三个小数字、概览栏、用量页用；别的页面要画「用了多少」时也用这一份，不另画。
+
+   小圆环：<i class="nk-ring" style="--p: 61"></i>（--p 是 0 到 100 的数）。旁边要写着那个数，圆环只帮着看。
+   条：
+     <span class="nk-gauge" style="--p: 58%; --p-inv: 1.72; --pace: 43%">
+       <i class="nk-gauge__fill"></i><i class="nk-gauge__pace"></i>          后一个是「照匀速现在该用到哪」，没有周期的额度不画
+     </span>
+   --p-inv 是 1 / 用掉的比例，和音量条一样：渐变横跨整条，走到哪露到哪。
+   两样都认 data-tone="high"（快满了）、"full"（满了）。
+
+   分段横条：一整份分成几段，段和段之间空 2px，每段给 --part（占多少，flex 的数）。哪一段是什么，由下面同样顺序的图例行写清楚，
+   不只靠颜色。颜色固定跟着那样东西走：--main 是主色，--2 --3 --5 是分类色（这三个按这个顺序挨着最好分），--free、--kept 是空着和留着的两段灰。
+     <div class="nk-split"><i class="nk-split__part nk-split__part--main" style="--part: 91"></i>…</div>
+     <i class="nk-swatch nk-split__part--main"></i>                          图例里的小方块，颜色是同一组类
+
+   方格的深浅：--nk-heat-0（没有）到 --nk-heat-5（最多）。晴窗是主色由浅到深；星辉从靛紫、紫、粉走到金，明度一级比一级高（每级差约 0.11），
+   不用主色配透明度：金色压在靛紫的底上，中间几级会发棕，最浅一级和空格子分不开。
+
+   --nk-side-shift：同一块地方侧着换内容时，新的一层从多远移进来（概览栏换成一块的全部内容）。 */
+:root {
+  --nk-heat-0: color-mix(in srgb, var(--nk-ink-3) 9%, transparent);
+  --nk-heat-1: color-mix(in srgb, var(--nk-primary) 24%, transparent);
+  --nk-heat-2: color-mix(in srgb, var(--nk-primary) 50%, transparent);
+  --nk-heat-3: color-mix(in srgb, var(--nk-primary) 86%, transparent);
+  --nk-heat-4: color-mix(in oklab, var(--nk-primary) 50%, var(--nk-primary-ink-base));
+  --nk-heat-5: color-mix(in oklab, var(--nk-primary) 6%, var(--nk-primary-ink-base));
+  --nk-side-shift: 12px;
+}
+[data-theme="dark"] {
+  --nk-heat-0: color-mix(in srgb, var(--nk-ink-3) 10%, transparent);
+  --nk-heat-1: #4c4092;
+  --nk-heat-2: #7e58b7;
+  --nk-heat-3: #be70b8;
+  --nk-heat-4: #f59296;
+  --nk-heat-5: var(--nk-primary);
+  --nk-side-shift: 5px;
+}
+
+.nk-ring {
+  --p: 0; --nk-ring-c: var(--nk-primary);
+  display: block; flex: none; width: var(--nk-ring-size, 16px); height: var(--nk-ring-size, 16px); border-radius: 50%;
+  background: conic-gradient(var(--nk-ring-c) calc(var(--p) * 1%), var(--nk-groove) 0);
+  mask: radial-gradient(closest-side, transparent calc(100% - var(--nk-ring-w, 2.5px) - .5px), #000 calc(100% - var(--nk-ring-w, 2.5px)));
+}
+.nk-ring[data-tone="high"] { --nk-ring-c: var(--nk-boost); }
+.nk-ring[data-tone="full"] { --nk-ring-c: var(--nk-danger); }
+
+.nk-gauge { --p: 0%; --p-inv: 200; position: relative; display: block; height: 6px; border-radius: 6px; background: var(--nk-groove); }
+.nk-gauge__fill {
+  position: absolute; inset: 0 auto 0 0; width: min(100%, var(--p)); border-radius: inherit;
+  background: var(--nk-gauge-fill, linear-gradient(90deg, var(--nk-lit-a), var(--nk-lit-b) calc(100% * var(--p-inv))));
+}
+.nk-gauge__pace { position: absolute; left: var(--pace, 0%); top: -4px; bottom: -4px; width: 1.5px; margin-left: -.75px; border-radius: 1px; background: var(--nk-ink); }
+.nk-gauge[data-tone="high"] { --nk-gauge-fill: var(--nk-boost); }
+.nk-gauge[data-tone="full"] { --nk-gauge-fill: var(--nk-danger); }
+
+.nk-split { display: flex; gap: 2px; height: var(--nk-split-h, 8px); overflow: hidden; border-radius: 8px; }
+.nk-split__part { flex: var(--part, 0) 1 0; min-width: 0; background: var(--nk-split-c, var(--nk-groove)); }
+.nk-swatch { display: block; flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--nk-split-c, var(--nk-groove)); }
+.nk-split__part--main { --nk-split-c: var(--nk-primary); }
+.nk-split__part--1 { --nk-split-c: var(--nk-cat-1); }
+.nk-split__part--2 { --nk-split-c: var(--nk-cat-2); }
+.nk-split__part--3 { --nk-split-c: var(--nk-cat-3); }
+.nk-split__part--5 { --nk-split-c: var(--nk-cat-5); }
+.nk-split__part--free { --nk-split-c: var(--nk-groove); }
+.nk-split__part--kept { --nk-split-c: color-mix(in srgb, var(--nk-ink-3) 52%, transparent); }
+
 /* ---------- 10. 各语言的字体 ---------- */
 /* 标题、正文用思源系列各语言的姊妹版（都是 OFL），和简体中文是同一套设计。
    字母语言（英、俄、西、葡）用 Source Serif 4 和 Source Sans 3：思源宋体、思源黑体里的拉丁和西里尔字母就是这两款，字形一样，文件小得多。
@@ -3117,11 +3315,30 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
   --nk-font-voice-hand: "Poor Story", "Noto Sans KR", "Malgun Gothic", sans-serif;
   --nk-font-voice-round: "Gowun Dodum", "Noto Sans KR", "Malgun Gothic", sans-serif;
 }
+/* 字母语言里的弯引号（‘ ’ “ ”）单独指定字形。
+   上面这些字体都没装时，字母由 Noto Sans SC、Noto Serif SC 来画，手写体由悠哉字体来画，它们的弯引号都是全角，“maker’s” 会画成 “maker’ s”。
+   Noto SC 里另有一套窄的引号（pwid）：这两个字体名只管这四个字符，取的就是那一套，粗细也跟着字走；没装 Noto SC 的电脑用后面列的西文字体。
+   不要改成在元素上写 font-variant-east-asian：font 简写会把它重置掉，悠哉字体没有 pwid，中文的「，（」也会跟着变窄。 */
+@font-face {
+  font-family: "Neko Latin Quotes";
+  src: local("Noto Sans SC"), local("NotoSansSC-Regular"), local("Source Han Sans SC"), local("SourceHanSansSC-Regular"), local("Segoe UI"), local("Helvetica Neue"), local("Arial"), local("Roboto"), local("Liberation Sans"), local("DejaVu Sans");
+  font-weight: 100 900;
+  font-feature-settings: "pwid";
+  unicode-range: U+2018-2019, U+201C-201D;
+}
+@font-face {
+  font-family: "Neko Latin Quotes Serif";
+  src: local("Noto Serif SC"), local("NotoSerifSC-Regular"), local("Source Han Serif SC"), local("SourceHanSerifSC-Regular"), local("Georgia"), local("Times New Roman"), local("Liberation Serif"), local("DejaVu Serif");
+  font-weight: 100 900;
+  font-feature-settings: "pwid";
+  unicode-range: U+2018-2019, U+201C-201D;
+}
 :lang(en), :lang(ru), :lang(es), :lang(pt) {
   --nk-ls: .22;
   --nk-fw-title: 300;
   --nk-fw-title-strong: 400;
-  --nk-font: "Source Sans 3", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
-  --nk-font-display: "Source Serif 4", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
-  --nk-font-voice-round: "Nunito", "Source Sans 3", "Noto Sans SC", "Segoe UI", sans-serif;   /* 手写体不用换，悠哉字体自带拉丁和西里尔字母 */
+  --nk-font: "Source Sans 3", "Neko Latin Quotes", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
+  --nk-font-display: "Source Serif 4", "Neko Latin Quotes Serif", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
+  --nk-font-voice-hand: "Neko Latin Quotes", "Neko Voice Hand", "Neko Chat Hand", "Yozai", "悠哉字体", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", sans-serif;   /* 悠哉字体自带拉丁和西里尔字母，只有弯引号要换 */
+  --nk-font-voice-round: "Nunito", "Source Sans 3", "Neko Latin Quotes", "Noto Sans SC", "Segoe UI", sans-serif;
 }

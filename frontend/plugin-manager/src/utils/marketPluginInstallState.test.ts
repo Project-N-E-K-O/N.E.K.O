@@ -7,6 +7,23 @@ import {
 } from './marketPluginInstallState'
 
 describe('deriveMarketPluginAction', () => {
+  const recordedRelease = {
+    version: '0.1.6',
+    channel: 'stable' as const,
+    package_sha256: '',
+    payload_hash: null,
+    package_url: 'https://example.invalid/plugin.zip',
+    published_at: '2026-08-24T00:00:00Z',
+  }
+
+  it('does not infer a Market upgrade from the manifest alone', () => {
+    expect(deriveMarketPluginAction({
+      plugin_id: 'study_companion',
+      effective_source: 'market',
+      effective_version: '0.1.6',
+    }, '0.1.7', true)).toMatchObject({ kind: 'blocked', installed: true })
+  })
+
   it('offers a safe override when the builtin version is older', () => {
     expect(
       deriveMarketPluginAction(
@@ -50,6 +67,7 @@ describe('deriveMarketPluginAction', () => {
       effective_source: 'market',
       effective_version: '0.1.6',
       market_installed: true,
+      latest_install_source: recordedRelease,
       latest_market_version: '0.1.7',
     }
     expect(deriveMarketPluginAction(state, '0.1.7', true).kind).toBe('upgrade')
@@ -58,6 +76,7 @@ describe('deriveMarketPluginAction', () => {
         {
           ...state,
           effective_version: '0.1.7',
+          latest_install_source: { ...recordedRelease, version: '0.1.7' },
         },
         '0.1.7',
         true
@@ -71,6 +90,7 @@ describe('deriveMarketPluginAction', () => {
       effective_source: 'market',
       effective_version: '0.1.6',
       market_installed: true,
+      latest_install_source: recordedRelease,
       latest_market_version: '0.1.6',
     }, '0.1.7', true)).toMatchObject({ kind: 'upgrade', targetVersion: '0.1.7' })
   })

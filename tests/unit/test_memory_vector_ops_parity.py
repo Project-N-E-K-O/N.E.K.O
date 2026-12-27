@@ -20,6 +20,8 @@ from memory._embeddings.schema import stamp_embedding_fields
 import memory.embeddings as emb
 import memory.hybrid_recall as hr
 
+from tests.support.loop_waits import WaitBudget
+
 MODEL_ID = "parity-profile-8d-fp32"
 DIM = 8
 
@@ -809,13 +811,12 @@ async def test_cancelling_recall_during_bm25_cancels_the_cosine_task(tmp_path):
             reflection_engine=reflection_engine, config_manager=MagicMock(),
         ))
         try:
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + 5
+            budget = WaitBudget(5)
             while not entered.is_set():
                 if task.done():
                     task.result()  # surfaces a failure before BM25 started
                     pytest.fail("recall finished before BM25 started")
-                assert loop.time() < deadline, "BM25 never started"
+                assert not budget.spent(), "BM25 never started"
                 await asyncio.sleep(0.01)
             task.cancel()
             await asyncio.wait_for(cosine_cancelled.wait(), 5)

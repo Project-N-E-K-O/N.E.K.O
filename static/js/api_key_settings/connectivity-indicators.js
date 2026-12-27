@@ -53,7 +53,7 @@
             const light = document.createElement('span');
             light.className = 'connectivity-light';
             light.dataset.status = LightStatus.NOT_CONFIGURED;
-            light.title = window.t ? window.t('connectivity.status.not_configured') : '未配置';
+            light.title = window.t ? window.t('connectivity.status.not_configured', '未配置') : '未配置';
 
             // 存储上下文信息，供后续 ConnectivityManager 使用
             if (context) {
@@ -119,12 +119,12 @@
         function getDecisionFallbackNote(reason) {
             if (reason === 'workspace_missing') {
                 return window.t
-                    ? window.t('connectivity.decisionFallback.workspace_missing')
+                    ? window.t('connectivity.decisionFallback.workspace_missing', '未填百炼 API Host，决策模型暂用聊天模型')
                     : '未填百炼 API Host，决策模型暂用聊天模型';
             }
             if (reason === 'region_unsupported') {
                 return window.t
-                    ? window.t('connectivity.decisionFallback.region_unsupported')
+                    ? window.t('connectivity.decisionFallback.region_unsupported', '当前地域没有原生决策接口，决策模型用聊天模型')
                     : '当前地域没有原生决策接口，决策模型用聊天模型';
             }
             return '';

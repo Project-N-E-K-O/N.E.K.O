@@ -108,6 +108,8 @@ from nekopower.runtime.loop.provider_events import (
     AssistantMessageEvent,
     AssistantStartEvent,
     TextDeltaEvent,
+    ThinkingDeltaEvent,
+    ThinkingStartEvent,
 )
 from nekopower.runtime.loop.session import (
     CompactionEntry,
@@ -664,6 +666,10 @@ class SessionHarness(AgentHarness):
         signal = self._current_signal
         return signal is not None and signal.is_cancelled()
 
+    def withdraw_queued(self, message: AgentMessage) -> bool:
+        """``remove_queued`` for what whoever gave it wants back; not where the work under way was begun for it."""
+        return not self._begun_for_queued and self.remove_queued(message)
+
     def remove_queued(self, message: AgentMessage) -> bool:
         """Take one specific message object out of the queues, if it is still there."""
         for queue in (self._steering_queue, self._follow_up_queue):
@@ -737,8 +743,8 @@ class TaskAgentSession(SessionInbox):
         # Texts taken through prompt, steer and follow_up; see EndedEvent.inputs.
         self._inputs = 0
         # Those of them that are not in the conversation yet, each with its
-        # number; see TakenEvent.
-        self._given: list[tuple[int, AgentMessage]] = []
+        # number (see TakenEvent) and the sender's (``PromptCommand.serial``).
+        self._given: list[tuple[int, AgentMessage, int | None]] = []
         # Those of them no person wrote (``human`` False), until they are in
         # the conversation.
         self._not_human: list[AgentMessage] = []
@@ -797,7 +803,8 @@ class TaskAgentSession(SessionInbox):
         self._precompute_task: asyncio.Task[None] | None = None
         self._precompact_sidecar: PrecompactSidecar | None = None
         self._precompact_checked = False
-        self._pending_redirect: tuple[str, bool] | None = None
+        # (With the number it has among the texts the session was given, see ``_inputs``.)
+        self._pending_redirect: tuple[str, bool, int] | None = None
         self._pending_budget_resumed = False
         self._consecutive_poll_turns = 0
         self._round_tool_calls = 0
@@ -959,6 +966,7 @@ class TaskAgentSession(SessionInbox):
             todos=self.todos,
             goals=self.goals,
             emit_report=self._emit_report,
+            knows=self._knows,
             top_level=spec.top_level,
             session_dir=session_dir,
             plan=self.plan,
@@ -1743,6 +1751,13 @@ class TaskAgentSession(SessionInbox):
     def _emit_report(self, payload: dict[str, Any]) -> None:
         self._emit(protocol.ReportEvent(session_id=self.session_id, **payload))
 
+    def _knows(self) -> int:
+        """Return up to which of the texts it was given the session has read."""
+        unread = [number for number, _message, _serial in self._given]
+        if self._pending_redirect is not None:
+            unread.append(self._pending_redirect[2])
+        return min(unread) - 1 if unread else self._inputs
+
     def _save_todos(self) -> None:
         self._recorder.link(CustomEntry(namespace=TODO_NAMESPACE, data={"items": self.todos.items}))
 
@@ -1902,6 +1917,12 @@ class TaskAgentSession(SessionInbox):
             inner = event.assistant_message_event
             if isinstance(inner, TextDeltaEvent) and inner.delta:
                 self._emit(protocol.TextEvent(session_id=sid, delta=inner.delta))
+            elif isinstance(inner, ThinkingDeltaEvent) and inner.delta:
+                # For whoever shows what the session does; the model is given nothing of this.
+                self._emit(protocol.ThinkingEvent(session_id=sid, delta=inner.delta))
+            elif isinstance(inner, ThinkingStartEvent):
+                # A thought of its own: one cut short by a request tried again is not run on into it.
+                self._emit(protocol.ThinkingEvent(session_id=sid, delta="", begins=True))
         elif isinstance(event, ToolExecutionStartEvent):
             self._emit(
                 protocol.ToolStartEvent(
@@ -1958,7 +1979,7 @@ class TaskAgentSession(SessionInbox):
             return
         taken: Callable[[], None] | None = None
         opening = message is self._opening_message
-        for index, (number, given) in enumerate(self._given):
+        for index, (number, given, _serial) in enumerate(self._given):
             if given is message:
                 # One of the texts the session was given is in its
                 # conversation from here on. That is told once it is in the
@@ -2092,6 +2113,7 @@ class TaskAgentSession(SessionInbox):
                     self._primary_reply_at = time.monotonic()
                     if usage.cache_read > 0 or usage.cache_write > 0:
                         self._cache_observed = True
+                timing = message.timing
                 self._emit(
                     protocol.UsageEvent(
                         session_id=self.session_id,
@@ -2107,6 +2129,9 @@ class TaskAgentSession(SessionInbox):
                         fallback=answered_by_fallback,
                         prefix_changed=self._last_request_prefix_changed,
                         request_started_at=self._last_request_started_at,
+                        duration_ms=timing.total_duration_ms if timing is not None else None,
+                        first_output_ms=timing.time_to_first_output_ms if timing is not None else None,
+                        model=self._answering_model_name(answered_by_fallback),
                     )
                 )
                 if not answered_by_fallback:
@@ -4254,6 +4279,7 @@ class TaskAgentSession(SessionInbox):
             or self.spec.idle_compaction
         )
         fb_kind_token = _FALLBACK_KIND.set("summary")
+        asked_at = time.monotonic()
         try:
             reply = await self._model.complete(
                 system=self._system,
@@ -4309,7 +4335,9 @@ class TaskAgentSession(SessionInbox):
             if fallback_flag
             else bool(self._summarize_with_fallback and self.spec.model.fallback_model is not None)
         )
-        self._tell_summary_usage(reply.usage, fallback=summary_fallback)
+        self._tell_summary_usage(
+            reply.usage, fallback=summary_fallback, duration_ms=int((time.monotonic() - asked_at) * 1000)
+        )
         if reply.stop_reason == "toolUse":
             # It called a tool instead of writing the summary (the request
             # offers the tools, as every request of the session does).
@@ -4325,7 +4353,9 @@ class TaskAgentSession(SessionInbox):
             withdrawn_out[:] = [actual_withdrawn]
         return reply.text, reply.usage
 
-    def _tell_summary_usage(self, usage: Usage | None, *, fallback: bool = False) -> None:
+    def _tell_summary_usage(
+        self, usage: Usage | None, *, fallback: bool = False, duration_ms: int | None = None
+    ) -> None:
         """Tell what a request that sums the conversation up used, whether or not its summary is taken."""
         if usage is not None and (usage.input + usage.cache_read + usage.cache_write or usage.output):
             if not fallback:
@@ -4347,6 +4377,8 @@ class TaskAgentSession(SessionInbox):
                     context_window=self._window,
                     summary=True,
                     fallback=fallback,
+                    duration_ms=duration_ms,
+                    model=self._answering_model_name(fallback),
                 )
             )
             self._summary_usage_emitted += 1
@@ -5368,9 +5400,16 @@ class TaskAgentSession(SessionInbox):
         human: bool,
         *,
         images: Sequence[protocol.PromptImage] = (),
+        number: int | None = None,
+        serial: int | None = None,
     ) -> UserMessage:
-        """Count a text (and optional validated images) the session is given and return the message it becomes."""
-        self._inputs += 1
+        """Count a text (and optional validated images) the session is given and return the message it becomes.
+
+        ``number`` is that of one that was counted before (``redirect``).
+        """
+        if number is None:
+            self._inputs += 1
+            number = self._inputs
         if images:
             blocks: list[TextContent | ImageContent] = [
                 TextContent(text=text),
@@ -5379,12 +5418,12 @@ class TaskAgentSession(SessionInbox):
             message = UserMessage(content=blocks)
         else:
             message = UserMessage(content=text)
-        self._given.append((self._inputs, message))
+        self._given.append((number, message, serial))
         if not human:
             self._not_human.append(message)
         return message
 
-    def steer(self, text: str, *, human: bool = True) -> None:
+    def steer(self, text: str, *, human: bool = True, serial: int | None = None) -> None:
         if self._closing:
             raise SessionError("the session is closed")
         if self._compacting:
@@ -5397,22 +5436,35 @@ class TaskAgentSession(SessionInbox):
             if (human and self.running)
             else text
         )
-        message = self._give(delivered, human)
+        message = self._give(delivered, human, serial=serial)
         if self.running:
             self.harness.steer_message(message)
         else:
             self._begin_run(message)
 
-    def follow_up(self, text: str, *, human: bool = True) -> None:
+    def follow_up(self, text: str, *, human: bool = True, serial: int | None = None) -> None:
         if self._closing:
             raise SessionError("the session is closed")
         if self._compacting:
             raise SessionError("the conversation is being summed up; nothing can be added to it now")
-        message = self._give(text, human)
+        message = self._give(text, human, serial=serial)
         if self.running:
             self.harness.follow_up_message(message)
         else:
             self._begin_run(message)
+
+    def withdraw(self, serial: int) -> bool:
+        """Take a text back that waits to be read, by the number it was sent under; ``withdrawn`` says whether it was.
+
+        The number the session counted it as stays unused, as that of any text it drops.
+        """
+        given = next((each for each in self._given if each[2] == serial), None)
+        done = given is not None and self.harness.withdraw_queued(given[1])
+        if done:
+            self._given = [each for each in self._given if each is not given]
+            self._not_human = [message for message in self._not_human if message is not given[1]]
+        self._emit(protocol.WithdrawnEvent(session_id=self.session_id, serial=serial, done=done))
+        return done
 
     def abort(
         self,
@@ -5469,11 +5521,10 @@ class TaskAgentSession(SessionInbox):
         if not self.running:
             self.steer(text, human=human)
             return
-        if self._pending_redirect is not None:
-            # A previous redirect was superseded before the abort completed:
-            # account for its input number so host sent/inputs stay synchronized.
-            self._inputs += 1
-        self._pending_redirect = (text, human)
+        # Counted now, and not once the run it stops has ended: what is given meanwhile comes after it.
+        # (One that this takes the place of leaves its number unused.)
+        self._inputs += 1
+        self._pending_redirect = (text, human, self._inputs)
         # Drop only superseded queued human steers/follow-ups while preserving
         # queued non-human inputs (child subagent results, peer messages, wake
         # notices) and background job/monitor notices.
@@ -5482,7 +5533,7 @@ class TaskAgentSession(SessionInbox):
             for msg in (*queued.steering, *queued.follow_up):
                 if isinstance(msg, UserMessage) and not any(msg is nh for nh in self._not_human):
                     self.harness.remove_queued(msg)
-                    self._given = [(num, g) for num, g in self._given if g is not msg]
+                    self._given = [each for each in self._given if each[1] is not msg]
         self.abort(keep_queue=True, spare_background_jobs=spare_background_jobs, _clear_redirect=False)
 
     def ask_ephemeral(self, ask_id: str, question: str) -> None:
@@ -5620,6 +5671,8 @@ class TaskAgentSession(SessionInbox):
                             ephemeral=True,
                             fallback=ephem_fallback,
                             request_started_at=ephem_started_at,
+                            duration_ms=max(0, int((time.time() - ephem_started_at) * 1000)),
+                            model=self._answering_model_name(ephem_fallback),
                         )
                     )
                 text = reply.text.strip()
@@ -5656,6 +5709,12 @@ class TaskAgentSession(SessionInbox):
         if isinstance(explicit, str) and explicit:
             return explicit
         if getattr(exc, "from_fallback", False) and self.spec.model.fallback_model is not None:
+            return self.spec.model.fallback_model.model
+        return self.spec.model.model
+
+    def _answering_model_name(self, fallback: bool) -> str:
+        """Return the name of the configured model that answered: the primary, or the one it fell back to."""
+        if fallback and self.spec.model.fallback_model is not None:
             return self.spec.model.fallback_model.model
         return self.spec.model.model
 
@@ -5790,7 +5849,7 @@ class TaskAgentSession(SessionInbox):
         self._compacting = False
         self._run_task = None
         if not self._closing:
-            self._emit(protocol.EndedEvent(session_id=self.session_id, reason="aborted", inputs=self._inputs))
+            self._emit(protocol.EndedEvent(session_id=self.session_id, reason="aborted", inputs=self._inputs, given=self._inputs))
 
     async def _compact(self, *, sidecar: bool = False, expires_at: float | None = None) -> None:
         reason: protocol.EndReason = "completed"
@@ -5922,6 +5981,7 @@ class TaskAgentSession(SessionInbox):
                 model_error=model_error,
                 error_model=error_model,
                 inputs=self._inputs,
+                given=self._inputs,
             )
         )
 
@@ -6161,6 +6221,12 @@ class TaskAgentSession(SessionInbox):
                             turns_taken=requests,
                         )
                         continue
+                    if self.harness.has_queued_messages():
+                        # Given while the goal was looked at: read before the run ends (as above). From here to
+                        # where that is told nothing is awaited: a run that ends well leaves nothing unread.
+                        requests = 0
+                        stream = self.harness.continue_()
+                        continue
                     break
                 prompt, goal_round = following
                 if goal_eval_note:
@@ -6198,6 +6264,15 @@ class TaskAgentSession(SessionInbox):
             # the queues: it is not kept to be looked for.
             self._given.clear()
             self._not_human.clear()
+        elif reason == "error" and self._pending_redirect is None:
+            # What was given and the run did not get to goes with it, as a driver has it
+            # (``AcpRuntime._run``): whoever gave it is not told that it was taken, and says it again.
+            # Left here, it would come up behind what is said next. (Redirected meanwhile, it goes on with
+            # that, and with what waits here, as any run that is stopped for it.)
+            for _number, message, _serial in self._given:
+                self.harness.remove_queued(message)
+                self._not_human = [other for other in self._not_human if other is not message]
+            self._given.clear()
         self._goal_round = None
         self._human_in_run = False
         self._timer_wake_run = False
@@ -6216,7 +6291,9 @@ class TaskAgentSession(SessionInbox):
                 text=last.text if last is not None else "",
                 error=error,
                 error_kind=error_kind,
-                inputs=self._inputs,
+                # (Not the text that takes the place of this run, nor what was given after that.)
+                inputs=pending_redirect[2] - 1 if will_redirect and pending_redirect is not None else self._inputs,
+                given=self._inputs,
                 jobs=len(self.jobs.running()) + len(self.monitors.active_monitors()),
                 waking_jobs=len(self.jobs.waking()) + len(self.monitors.waking()),
                 redirected=will_redirect,
@@ -6225,5 +6302,5 @@ class TaskAgentSession(SessionInbox):
             )
         )
         if will_redirect and pending_redirect is not None:
-            r_text, r_human = pending_redirect
-            self.prompt(r_text, human=r_human)
+            r_text, r_human, r_number = pending_redirect
+            self._begin_run(self._give(r_text, r_human, number=r_number))

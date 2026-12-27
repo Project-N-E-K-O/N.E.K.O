@@ -8,6 +8,8 @@
  * Extracted from three near-identical copies (MarketPanel, the update store,
  * and now the install-task store) — keep this the only implementation.
  */
+import { waitForSharedRequest } from '@/utils/waitForSharedRequest'
+
 const LOG_PREFIX = '[market-bridge]'
 const LEGACY_TOKEN_STORAGE_KEY = 'neko_bridge_token'
 export const MARKET_AUTH_CHANGED_EVENT = 'neko-market-auth-changed'
@@ -26,17 +28,18 @@ export function clearLegacyBridgeTokenStorage(): void {
   }
 }
 
-export async function ensureBridgeToken(forceRefresh = false): Promise<string> {
+export async function ensureBridgeToken(forceRefresh = false, signal?: AbortSignal | null): Promise<string> {
+  signal?.throwIfAborted()
   clearLegacyBridgeTokenStorage()
   if (forceRefresh) {
     cachedToken = ''
   }
   if (cachedToken) return cachedToken
-  if (inflightToken) return inflightToken
+  if (inflightToken) return waitForSharedRequest(inflightToken, signal)
 
   inflightToken = (async () => {
     try {
-      const res = await fetch('/market/bridge-token')
+      const res = await fetch('/market/bridge-token', { signal: AbortSignal.timeout(8000) })
       if (res.ok) {
         const data = await res.json().catch(() => null)
         const token = String(data?.bridge_token || '')
@@ -48,13 +51,10 @@ export async function ensureBridgeToken(forceRefresh = false): Promise<string> {
       console.warn(LOG_PREFIX, 'token request failed', err)
     }
     return cachedToken
-  })()
-
-  try {
-    return await inflightToken
-  } finally {
+  })().finally(() => {
     inflightToken = null
-  }
+  })
+  return waitForSharedRequest(inflightToken, signal)
 }
 
 /**
@@ -74,35 +74,27 @@ export async function fetchBridge(
     authorizationHeader?: boolean
   } = {},
 ): Promise<Response | null> {
-  const token = await ensureBridgeToken()
-  if (!token) {
-    console.warn(LOG_PREFIX, 'request skipped: no bridge token', path)
-    return null
-  }
-
   function send(bridgeToken: string): Promise<Response> {
+    init?.signal?.throwIfAborted()
     // Always transmit the bridge token via Authorization header (never URL query params).
     const headers = new Headers(init?.headers)
     headers.set('Authorization', `Bearer ${bridgeToken}`)
     return fetch(path, { ...init, headers })
   }
 
-  let res: Response
   try {
-    res = await send(token)
-  } catch (err) {
-    console.warn(LOG_PREFIX, 'request failed', path, err)
-    if (options.throwOnTransportError) throw err
-    return null
-  }
-  if (res.status !== 403 || options.retryOnForbidden === false) return res
-
-  const freshToken = await ensureBridgeToken(true)
-  if (!freshToken) return res
-  try {
+    const token = await ensureBridgeToken(false, init?.signal)
+    if (!token) {
+      console.warn(LOG_PREFIX, 'request skipped: no bridge token', path)
+      return null
+    }
+    const res = await send(token)
+    if (res.status !== 403 || options.retryOnForbidden === false) return res
+    const freshToken = await ensureBridgeToken(true, init?.signal)
+    if (!freshToken) return res
     return await send(freshToken)
   } catch (err) {
-    console.warn(LOG_PREFIX, 'retry failed', path, err)
+    console.warn(LOG_PREFIX, 'request failed', path, err)
     if (options.throwOnTransportError) throw err
     return null
   }

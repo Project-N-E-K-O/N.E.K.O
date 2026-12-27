@@ -61,7 +61,8 @@ Day 1–7 已经是源码中的独立日模块，不再由文档中的临时 sce
 优先运行：
 
 ```powershell
-uv run pytest tests/unit/test_avatar_floating_day1_round_contracts.py tests/unit/test_avatar_floating_i18n_contracts.py tests/unit/test_universal_tutorial_manager_static.py tests/unit/test_tutorial_timeline_engine.py tests/unit/test_tutorial_script_normalizer.py -q
+uv run pytest tests/unit/test_avatar_floating_day1_round_contracts.py tests/unit/test_avatar_floating_i18n_contracts.py tests/unit/test_universal_tutorial_manager_static.py -q
+node --test tests/unit/tutorial_timeline_engine.test.js tests/unit/tutorial_script_normalizer.test.js
 ```
 
 视觉或浏览器行为再运行相关 `tests/frontend/test_tutorial_*.py`。Electron overlay 与系统光标行为必须在 N.E.K.O-PC 的对应测试和实际多窗口环境中验证。

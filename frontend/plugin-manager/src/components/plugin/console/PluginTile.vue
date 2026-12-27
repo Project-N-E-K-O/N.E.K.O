@@ -171,12 +171,11 @@ defineExpose({ openMenu: () => menu.value?.open() })
 .plugin-tile__chip--warn { background: var(--nk-warn-soft); color: var(--nk-warn); }
 .plugin-tile__id { font-family: var(--nk-font-mono); letter-spacing: 0; }
 /* The state whole, the way to its diagnosis beside it, or under it where the words are too long for one line.
-   Two lines reach into the space around the foot, so the switches of a row of cards stay on one line. */
-.plugin-tile__state { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--nk-s-3); min-width: 0; margin-block: -6px; }
-/* In a card too narrow for the state itself, it takes a second line too. */
-.plugin-tile__state .state-dot { white-space: normal; }
+   Two lines reach into the space around the foot, so the switches of a row of cards stay on one line. In a card
+   too narrow for the state itself it ends in an ellipsis and scrolls while the card is pointed at. */
+.plugin-tile__state { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--nk-s-3); min-width: 0; margin: -6px -4px -6px 0; }
 .plugin-tile__link {
-  color: var(--nk-primary-ink); font: var(--nk-type-note); font-weight: 500; letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-primary-ink); font: var(--nk-type-note); font-weight: 500; letter-spacing: var(--nk-type-note-track); white-space: nowrap;
   text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--nk-primary-ink) 35%, transparent); text-underline-offset: 4px;
 }
 .plugin-tile__link:hover { text-decoration-color: currentColor; }

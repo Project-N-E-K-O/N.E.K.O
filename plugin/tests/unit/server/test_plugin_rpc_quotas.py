@@ -14,6 +14,8 @@ from plugin.logging_config import get_logger
 from plugin.server.messaging import request_router as module
 from plugin.settings import get_plugin_rpc_quotas
 
+from tests.support.loop_waits import wait_until
+
 _QUEUED = "NEKO_PLUGIN_RPC_MAX_QUEUED_PER_PLUGIN"
 _IN_FLIGHT = "NEKO_PLUGIN_RPC_MAX_IN_FLIGHT_PER_PLUGIN"
 _PER_TARGET = "NEKO_PLUGIN_RPC_MAX_IN_FLIGHT_PER_TARGET_PLUGIN"
@@ -95,9 +97,10 @@ async def turns(count: int = 50) -> None:
 
 
 async def settle(router, timeout: float = 2.0) -> None:
-    async with asyncio.timeout(timeout):
-        while router._busy_replies or router._dispatcher._tasks or not router._queue.empty():
-            await asyncio.sleep(0.005)
+    await wait_until(
+        lambda: not router._busy_replies and not router._dispatcher._tasks and router._queue.empty(),
+        timeout,
+    )
 
 
 def assert_released(router) -> None:

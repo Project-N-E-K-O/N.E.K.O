@@ -26,6 +26,8 @@ from plugin.sdk.plugin.llm_tool import (
     llm_tool,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 llm_tool_mod = importlib.import_module("plugin.sdk.plugin.llm_tool")
 
 pytestmark = pytest.mark.plugin_unit
@@ -368,8 +370,8 @@ def test_cross_loop_serialisation_across_threads() -> None:
     t1.start()
     t2.start()
 
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
+    budget = WaitBudget(5.0)
+    while not budget.spent():
         entry = plugin._llm_tool_locks.get("xloop_tool")
         if entry is not None and entry[0]._waiters:
             break

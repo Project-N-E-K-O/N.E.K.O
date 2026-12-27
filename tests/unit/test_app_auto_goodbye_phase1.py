@@ -1243,3 +1243,91 @@ def test_app_auto_goodbye_visual_tiers_progress_without_retriggering_goodbye():
         f"stderr:\n{result.stderr}"
     )
     assert "app-auto-goodbye phase3 visual tiers passed" in result.stdout
+
+
+def test_auto_goodbye_phase5_regression_boundaries():
+    """Keep cross-file negative, cat-playground drag bridge, return-click, and auto-goodbye gating guards from the retired phase5 boundary suite."""
+    from tests.static_app_parts import read_path_or_parts
+
+    root = PROJECT_ROOT
+    auto_goodbye = read_path_or_parts(root / "static" / "app" / "app-auto-goodbye.js")
+    app_buttons = read_path_or_parts(root / "static" / "app" / "app-buttons.js")
+    app_ui = read_path_or_parts(root / "static" / "app" / "app-ui")
+    avatar_ui = read_path_or_parts(root / "static" / "avatar" / "avatar-ui-buttons")
+    interpage = read_path_or_parts(root / "static" / "app" / "app-interpage")
+    react_chat = read_path_or_parts(root / "static" / "app" / "app-react-chat-window")
+
+    # Manual goodbye keeps backend silence synchronization contract.
+    for token in (
+        "window.isNekoGoodbyeModeActive()",
+        "action: 'end_session'",
+        "goodbye_active: !!isGoodbyeMode",
+        "action: 'goodbye_state'",
+        "reason: 'return-session'",
+    ):
+        assert token in app_buttons
+
+    # Return ball bridge never clicks legacy returnSessionButton or triggers start_session.
+    assert "action: 'idle_return_ball_state'" in app_ui
+    assert "returnSessionButton.click()" not in app_ui
+    assert "start_session" not in app_ui
+
+    # The native return-ball drag must stay off while the cat playground is active or pending.
+    bridge_start = app_ui.index("function isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()")
+    bridge_end = app_ui.index("function canPostIdleReturnBallDesktopState()", bridge_start)
+    bridge_block = app_ui[bridge_start:bridge_end]
+    assert "__nekoIdleCat1PlaygroundDropState" in bridge_block
+    assert "btn.__nekoIdleCat1PlaygroundPendingEntry" in bridge_block
+    assert "if (rt.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()) return;" in app_ui
+
+    # Clicking the cat must dispatch the return event on both paths, or it never turns back.
+    assert "window.dispatchEvent(new CustomEvent(`${match[1]}-return-click`" in app_ui
+    return_click_start = avatar_ui.index("function _dispatchNekoIdleReturnClickFromButton(")
+    return_click_end = avatar_ui.index("function _guardNekoVisitCatReturn(", return_click_start)
+    return_click_block = avatar_ui[return_click_start:return_click_end]
+    assert "new CustomEvent(`${prefix}-return-click`" in return_click_block
+    assert "window.dispatchEvent(event);" in return_click_block
+
+    # Queued tasks and the tutorial takeover class block auto-goodbye; the silent state keeps its pending flag.
+    assert "status === 'queued'" in auto_goodbye
+    assert "body.classList.contains('yui-taking-over')" in auto_goodbye
+    assert "pending: !!pending" in auto_goodbye
+
+    # Auto-goodbye only syncs silence without running departure side effects.
+    for forbidden in (
+        "end_session",
+        "stopProactiveChatSchedule",
+        "syncVoiceChatComposerHidden",
+        "stopProactiveVisionDuringSpeech",
+        "resetSessionButton.click",
+        "resetSessionButton.addEventListener",
+    ):
+        assert forbidden not in auto_goodbye
+
+    # No new code references start_session, returnSessionButton, or legacy #chat-container.
+    for name, source in (
+        ("app-auto-goodbye", auto_goodbye),
+        ("avatar-ui-buttons", avatar_ui),
+        ("app-interpage", interpage),
+        ("app-react-chat-window", react_chat),
+    ):
+        assert "start_session" not in source, f"{name} references start_session"
+        assert "returnSessionButton" not in source, f"{name} references returnSessionButton"
+        legacy_lines = [
+            line
+            for line in source.splitlines()
+            if "chat-container" in line
+            and "react-chat-window" not in line.lower()
+            and not line.strip().startswith("//")
+        ]
+        assert not legacy_lines, f"{name} references #chat-container: {legacy_lines}"
+
+    # No special exemption for deferred reminder tasks inside auto-goodbye.
+    compact = "".join(auto_goodbye.split()).lower()
+    assert "deferred" not in auto_goodbye
+    assert "if(task.type==='reminder')" not in compact
+    assert 'if(task.type==="reminder")' not in compact
+    assert "if(task.type=='reminder')" not in compact
+    assert 'if(task.type=="reminder")' not in compact
+    assert "case'reminder'" not in compact
+    assert 'case"reminder"' not in compact

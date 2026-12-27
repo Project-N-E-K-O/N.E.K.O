@@ -16,6 +16,7 @@ import pytest
 from fastapi import FastAPI
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+from nekopower.acp.catalog import CATALOG
 from nekopower.dsh import DshUnavailable
 from nekopower.dsh.profile import DshPluginError
 
@@ -73,7 +74,7 @@ async def a_model() -> dict[str, Any]:
 
 
 @pytest.fixture
-async def console(tmp_path: Path) -> Any:
+async def console(tmp_path: Path, monkeypatch) -> Any:
     """``(client, host, opened)``: a client of the routes, the host behind them, the directories shown."""
     installation = Installation()
     host = make_host(tmp_path, None, dsh=installation, task_agent_model=a_model)
@@ -147,7 +148,7 @@ async def test_the_runtime_page_reads_dsh_and_its_plugins_and_sets_the_preferenc
     for preference, default in (("dsh", "dsh"), ("auto", "builtin"), ("dsh", "dsh"), ("builtin", "builtin")):
         changed = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": preference})
         assert changed.json()["dsh"]["preference"] == default == await host.default_runtime()
-    for preference in ("codex", "", " ", None):
+    for preference in ("nowhere", "", " ", None):
         refused = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": preference})
         assert refused.status_code == 400 and refused.json()["detail"]["code"] == "bad_preference"
     assert await host.default_runtime() == "builtin"
@@ -158,9 +159,14 @@ async def test_every_runtime_is_listed_with_what_it_can_do_and_the_default_is_se
     assert (await client.get("/console/runtimes")).status_code == 403
     seen = (await client.get("/console/runtimes", headers=HEADERS)).json()
     assert seen["success"] is True and seen["default"] == "builtin"
-    builtin, dsh = seen["runtimes"]
+    builtin, dsh, *others = seen["runtimes"]
+    # Then the agents of the catalog, each by the name it goes by on a page; its own name is the ledger's.
+    assert [(item["name"], item["display"]) for item in others] == [
+        (kind.id, kind.display) for kind in CATALOG
+    ]
     assert (builtin["name"], builtin["installed"], builtin["default"]) == ("builtin", True, True)
     assert (dsh["name"], dsh["installed"], dsh["default"], dsh["sessions"], dsh["last_error"]) == ("dsh", False, False, 0, None)
+    assert dsh["display"] == "DeepSeek Harness"
     # What a page goes by instead of the name: flags and codes, and none of the host's hooks.
     assert builtin["capabilities"]["redirect"] is True and dsh["capabilities"]["redirect"] is False
     assert (builtin["capabilities"]["per_session_model"], dsh["capabilities"]["per_session_model"]) == (True, False)
@@ -169,8 +175,8 @@ async def test_every_runtime_is_listed_with_what_it_can_do_and_the_default_is_se
 
     # One that is not installed may be set; new work goes to the built-in one until it is.
     changed = (await client.post("/console/runtimes/default", headers=HEADERS, json={"runtime": "dsh"})).json()
-    assert changed["default"] == "dsh" and [item["default"] for item in changed["runtimes"]] == [False, True]
-    for runtime in ("codex", "", "auto", None):
+    assert changed["default"] == "dsh" and [item["name"] for item in changed["runtimes"] if item["default"]] == ["dsh"]
+    for runtime in ("nowhere", "", "auto", None):
         refused = await client.post("/console/runtimes/default", headers=HEADERS, json={"runtime": runtime})
         assert refused.status_code == 400 and refused.json()["detail"]["code"] == "bad_preference"
     assert await host.default_runtime() == "dsh"
@@ -178,7 +184,7 @@ async def test_every_runtime_is_listed_with_what_it_can_do_and_the_default_is_se
 
 async def test_a_runtime_is_installed_and_removed_by_its_name(console):
     client, host, _ = console
-    for name in ("builtin", "codex"):
+    for name in ("builtin", "nowhere"):
         for path in ("", "/install", "/uninstall"):
             ask = client.get if not path else client.post
             assert (await ask(f"/console/runtimes/{name}{path}", headers=HEADERS)).status_code == 404
@@ -469,7 +475,7 @@ async def test_the_places_are_listed_with_what_they_hold_and_only_they_are_opene
     (space / "AGENTS.md").write_text("123", encoding="utf-8")
 
     places = {place["key"]: place for place in (await client.get("/console/places", headers=HEADERS)).json()["places"]}
-    assert list(places) == ["task_agents", "space", "dsh", "browser_profile", "browser_headless_profile", "worktrees"]
+    assert list(places) == ["task_agents", "space", "dsh", "agents", "browser_profile", "browser_headless_profile", "worktrees", "account_backups"]
     assert places["space"] == {"key": "space", "path": str(space), "exists": True, "bytes": 8, "bytes_whole": True}
     assert places["dsh"]["exists"] is False and places["dsh"]["bytes"] is None
 
@@ -564,6 +570,13 @@ async def test_storage_routes_report_inventory_update_policy_open_and_clean(cons
     assert (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "bogus"})).status_code == 400
     tr_clean = (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "expired"})).json()
     assert tr_clean == {"success": True, "cleaned": 0, "freed_bytes": 0, "skipped": 0}
+    # What was handed over goes only by what the page was given of it.
+    assert overview["handed"]["count"] == 0 and overview["handed"]["files"] == []
+    for given in ({}, {"upto": 3}, {"ids": ["a"]}, {"upto": 3, "ids": []}, {"upto": True, "ids": ["a"]}, {"upto": -1, "ids": ["a"]}, {"upto": 3, "ids": [7]}):
+        refused = await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "handed", **given})
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "bad_ids")
+    handed = (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "handed", "upto": 3, "ids": ["a"]})).json()
+    assert handed == {"success": True, "cleaned": 0, "freed_bytes": 0, "skipped": 0, "newer": 0}
 
 
 def test_the_sizes_stop_being_added_up_when_their_time_is_over(tmp_path, monkeypatch):

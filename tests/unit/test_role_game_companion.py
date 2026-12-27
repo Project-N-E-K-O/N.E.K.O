@@ -42,11 +42,15 @@ def _read(owner, text):
     return json.loads(reader()) if reader else None
 
 
-def test_default_path_and_two_role_score_rechecks(matches, monkeypatch):
-    monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+@pytest.mark.parametrize("full", [False, True], ids=["default", "explicit"])
+def test_default_path_and_two_role_score_rechecks(matches, monkeypatch, full):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     manager, a = matches("A")
     assert runtime.get_runtime(manager) is None
-    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    if full:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    else:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
     other, b = matches("B")
     b["last_state"]["score"] = {"player": 3, "ai": 5}
     first, second = runtime.get_runtime(manager), runtime.get_runtime(other)

@@ -827,13 +827,17 @@ REPORT_PR_PARAMETER: dict[str, Any] = {
     "description": "Draft PR, when offered.",
 }
 
-# Optional inline image deliverables attached to a top-level session's report.
+# What a top-level session's report hands over: images, shown inline, and other files, which the
+# agency page has as cards. How many and of which kinds is what the host takes
+# (``nekopower.host.media_artifacts``, ``nekopower.host.handed_files``).
 # Child task agents report back to their parent rather than to the user's chat.
 REPORT_ARTIFACTS_PARAMETER: dict[str, Any] = {
     'type': 'array',
     'description': (
-        'Optional local image file paths inside your workspace or outputs directory '
-        'to display inline to the user (at most 4 images: PNG, JPEG, WebP, or GIF).'
+        'Optional paths of finished files to hand to the user, inside your workspace or outputs '
+        'directory, at most 8. Images (PNG, JPEG, WebP, GIF; at most 4) are shown inline; other '
+        'files (PDF, Word, Excel, PowerPoint, CSV, text, zip) as a card the user can open. Only '
+        'what was asked for as a result, not every file you changed.'
     ),
     'items': {
         'type': 'string',

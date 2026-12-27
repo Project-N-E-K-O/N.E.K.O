@@ -174,7 +174,36 @@ async def _execute_numeric_v2_turn_impl(
         "committed_ending_review_skips": 0,
     })
     evaluator = _wf.NumericV2MetricEvaluator(config_manager)
-    actor = _wf.NumericV2Actor(config_manager)
+    # The Session stores the name it started with; resolve by character_id first so a
+    # renamed character keeps reading its own card instead of a name that no longer exists.
+    if generation_context is not None:
+        resolved_binding, generation_profile = generation_context
+        actor = _wf.NumericV2Actor(
+            config_manager,
+            catgirl_name=str(resolved_binding.get("catgirl_name") or ""),
+            character_id=str(resolved_binding.get("character_id") or ""),
+        )
+    else:
+        async with _wf.character_config_mutation_lock:
+            resolved_binding = ensure_current_binding(current.session)
+            actor = _wf.NumericV2Actor(
+                config_manager,
+                catgirl_name=str(resolved_binding.get("catgirl_name") or ""),
+                character_id=str(resolved_binding.get("character_id") or ""),
+            )
+            generation_profile = actor._character_profile()
+    generation_binding = resolved_binding
+    # Use one frozen binding for every new artifact of this turn (Actor, Evaluator,
+    # program narration, contract verification). Keep the committed Session's
+    # player address for this turn so a concurrent nickname change cannot rewrite it.
+    turn_binding = {str(key): str(value) for key, value in resolved_binding.items()}
+    turn_binding["player_address"] = str(
+        current.session.catgirl_binding.get("player_address") or ""
+    )
+    current = replace(
+        current,
+        session=replace(current.session, catgirl_binding=turn_binding),
+    )
     discovered_completion_facts: dict[str, CompletionFactBatch] = {}
     source_completion_reviews: dict[str, tuple[CompletionFactBatch, tuple[int, ...]]] = {}
     actor_draft_provenance: dict[str, dict[str, Any]] = {}
@@ -216,8 +245,7 @@ async def _execute_numeric_v2_turn_impl(
     final_fixed_review: _wf.NumericV2TransitionOfferReview | None = None
     program_invitation_performance: str | None = None
     # Freeze actual persona input before narrative resampling; recommendations degrade internally, but final narrative must use same character generation.
-    generation_binding, generation_profile = (generation_context if generation_context is not None else
-        (ensure_current_binding(current.session), actor._character_profile()))
+    # generation_binding / generation_profile were captured under the lifecycle lock above.
     verified_suggestion = runtime.engine.is_displayed_suggestion(
         current.session, turn.message, input_source=turn.input_source,
     )

@@ -18,6 +18,8 @@ from utils.event_loop_watchdog import (
     start_loop_stall_watchdog_from_env,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 
 THRESHOLD_S = 0.2
 BLOCK_S = 0.8
@@ -214,8 +216,8 @@ def test_closed_loop_drops_registry_entry_without_stop(stall_logger):
         await asyncio.sleep(0.05)
 
     _run_on_closed_loop(main())
-    deadline = time.monotonic() + 2
-    while holder["watchdog"].running and time.monotonic() < deadline:
+    budget = WaitBudget(2)
+    while holder["watchdog"].running and not budget.spent():
         time.sleep(0.02)
     assert not holder["watchdog"].running
     assert holder["loop"] not in event_loop_watchdog._REGISTRY
@@ -380,8 +382,8 @@ def test_first_release_of_shared_watchdog_pauses_reporting(stall_logger):
 
 
 def _wait_until_stopped(watchdog, timeout=2.0):
-    deadline = time.monotonic() + timeout
-    while watchdog.running and time.monotonic() < deadline:
+    budget = WaitBudget(timeout)
+    while watchdog.running and not budget.spent():
         time.sleep(0.02)
     return not watchdog.running
 
@@ -415,8 +417,8 @@ def test_closed_loop_exits_even_during_an_unrecovered_stall(stall_logger):
         watchdog._heartbeat = single_beat  # the heartbeat never comes back
         watchdog.start()
         holder["watchdog"] = watchdog
-        deadline = time.monotonic() + 5
-        while not _stack_dumps(handler) and time.monotonic() < deadline:
+        budget = WaitBudget(5)
+        while not _stack_dumps(handler) and not budget.spent():
             await asyncio.sleep(0.02)
 
     _run_on_closed_loop(main())

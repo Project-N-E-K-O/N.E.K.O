@@ -406,6 +406,8 @@ h1 { margin: 0 0 8px; font: var(--nk-type-page-title); letter-spacing: var(--nk-
 .rows { width: 100%; border-collapse: collapse; background: var(--nk-card); border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-card); }
 .rows th, .rows td { text-align: left; padding: 9px 10px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
 .rows th { font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); border-top: 0; }
+/* A heading keeps to one line while the table has a window wide enough for it. */
+@media (min-width: 900px) { .rows th { white-space: nowrap; } }
 .row { cursor: pointer; }
 .row:hover, .row.open { background: var(--nk-surface-2); }
 .row.child .what { padding-left: 28px; }

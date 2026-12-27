@@ -1457,6 +1457,48 @@ async def test_a_stop_says_whether_it_is_what_ended_the_commission(server, hosts
     assert await host.brain._stop("no-such-commission", reason="x", notify=False) == (None, False, None)
 
 
+async def test_a_stop_meant_for_one_run_ends_nothing_of_a_later_one(server, hosts, tmp_path, monkeypatch):
+    from nekopower.host.task_brain import NotThisRun
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    commission, _created = await host.ledger.create(
+        lanlan_name="Lan", title="sort the photos", dispatch_text="sort the photos", source="dispatch", route="task_agent"
+    )
+    ended: list[str] = []
+
+    class TaskAgents:
+        async def abort(self, commission_id: str) -> None:
+            ended.append("task agent")
+
+    async def cancel_commission(*_args: Any, **_kwargs: Any) -> int:
+        ended.append("plugin run")
+        return 1
+
+    monkeypatch.setattr(host.brain, "_task_agents", TaskAgents())
+    monkeypatch.setattr(host.brain._runner, "active_runs", lambda _commission_id: ["run"])
+    monkeypatch.setattr(host.brain._runner, "cancel_commission", cancel_commission)
+    await host.ledger.transition(commission.id, "working", reason="test")
+    first = await host.run_of(commission.id)
+    for status in ("failed", "working"):
+        await host.ledger.transition(commission.id, status, reason="test")
+    second = await host.run_of(commission.id)
+
+    with pytest.raises(NotThisRun):
+        await host.abort(commission.id, run=first)
+    assert ((await host.ledger.get(commission.id)).status, ended) == ("working", [])
+
+    assert (await host.abort(commission.id, run=second)).status == "cancelled"
+    assert ended == ["plugin run", "task agent"]
+    # Stopped once more, what is left of that run is closed again; what another left is none of its business.
+    ended.clear()
+    assert (await host.abort(commission.id, run=second)).status == "cancelled"
+    assert ended == ["plugin run", "task agent"]
+    ended.clear()
+    with pytest.raises(NotThisRun):
+        await host.abort(commission.id, run=first)
+    assert ended == []
+
+
 async def test_stopping_again_closes_the_task_agent_a_stop_left_open_and_nothing_of_what_ended_otherwise(
     server, hosts, tmp_path, monkeypatch
 ):

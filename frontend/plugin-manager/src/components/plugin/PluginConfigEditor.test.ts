@@ -45,8 +45,15 @@ vi.mock('@/api/config', () => ({
   hotUpdatePluginConfig: vi.fn(),
 }))
 const cleanups: (() => void)[] = []
-afterEach(() => {
+afterEach(async () => {
   cleanups.splice(0).forEach((cleanup) => cleanup())
+  // Saving reports through an ElMessage toast. It is mounted on document.body, outside
+  // the test app, so unmounting the app leaves it up with its 3s auto-close timer. When
+  // that timer fires after happy-dom is torn down, the leave transition fails the run
+  // with an unhandled `requestAnimationFrame is not defined`. Close the toasts while
+  // happy-dom is still up and wait until they are removed (which clears the timer).
+  ElMessage.closeAll()
+  await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
   vi.restoreAllMocks()
   vi.clearAllMocks()
   // The pending flag lives in its module, so clear the plugin these tests use.

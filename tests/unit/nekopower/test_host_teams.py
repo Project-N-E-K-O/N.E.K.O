@@ -160,6 +160,10 @@ async def test_a_leader_starts_a_team_once_the_user_allowed_it_and_reports_once(
     await wait_until(lambda: all(len(script.requests) == 1 for script in members.values()), what="the team being at work")
     children = {child.name: child for child in await host.ledger.select(parent_id=receipt.commission_id)}
     assert sorted(children) == ["fonts", "links", "styles"]
+    # Each said to be started by the one call that started them all: on that call in the journal.
+    started = await _events(host, receipt.commission_id, "subagent_started")
+    assert sorted(event["name"] for event in started) == ["fonts", "links", "styles"]
+    assert {event.get("tool_call_id") for event in started} == {"call-1"}
     seats = {name: (await _session_of(host, child.id)).seat for name, child in children.items()}
     presets = {name: (await _session_of(host, child.id)).preset for name, child in children.items()}
     assert seats == {"links": "tree", "styles": "tree", "fonts": ""}

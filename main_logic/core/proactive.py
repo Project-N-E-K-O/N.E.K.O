@@ -1603,7 +1603,7 @@ class ProactiveMixin:
     def _is_voice_playing(self) -> bool:
         return ProactiveDeliveryCoordinator.for_manager(self)._is_voice_playing()
 
-    def _schedule_proactive_retry(self, delay: float) -> None:
+    def _schedule_proactive_retry(self, delay: float) -> asyncio.TimerHandle | None:
         return ProactiveDeliveryCoordinator.for_manager(self)._schedule_proactive_retry(delay)
 
     def _can_release_proactive(self) -> bool:

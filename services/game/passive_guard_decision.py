@@ -110,12 +110,12 @@ def _compact_state(data: Dict[str, Any], route_state: Any) -> str:
     score = cs.get("score") or {}
     parts = ["PassiveGuard input (soccer minigame side judge)."]
     if _prompt_type(data) == "rest":
-        parts.append("Scenario: promptType=rest. NEKO (the cat-girl opponent) started this game withdrawn/low "
+        parts.append("Scenario: promptType=rest. NEKO (the neko opponent) started this game withdrawn/low "
                      "(gameStance=withdrawn). The player keeps scoring at lv4, the weakest level where NEKO never "
                      "attacks. The candidate is 'NEKO may need a rest'; the exit window would be a rest prompt.")
     else:
         parts.append("Scenario: promptType=surrender. Ordinary game. The player keeps scoring at lv4, the weakest "
-                     "level where NEKO (the cat-girl opponent) never attacks. The candidate is 'NEKO may be passively "
+                     "level where NEKO (the neko opponent) never attacks. The candidate is 'NEKO may be passively "
                      "giving up'; the exit window would be a surrender prompt.")
     parts.append(f"Opening context: gameStance={pg.get('gameStance')}, nekoEmotion={pg.get('nekoEmotion')}, "
                  f"stanceNote={pg.get('stanceNote') or ''}")

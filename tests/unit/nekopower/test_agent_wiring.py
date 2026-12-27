@@ -24,6 +24,7 @@ desktop or a browser either.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -970,6 +971,35 @@ async def test_asking_for_the_tasks_builds_nothing_without_a_record_or_with_neko
     monkeypatch.setattr(wiring.shared.Modules, "analyzer_enabled", False)
     assert (await wiring.routes.list_tasks())["tasks"] == []
     assert wiring.host_mount.peek_host() is None
+
+
+@pytest.mark.parametrize("remote", [False, True])
+async def test_the_tasks_of_a_page_on_another_computer_have_nothing_of_what_the_user_has_in_other_programs(wiring, tmp_path, monkeypatch, remote):
+    from nekopower.host.ledger import Ledger
+
+    mine = await _left_by_an_earlier_process(tmp_path)
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    session = await earlier.create_session(name="Fix the shop", lanlan_name="Lan", kind="outside")
+    theirs, _ = await earlier.create(
+        lanlan_name="Lan", route="task_agent", source="console", title="plum", dispatch_text="plum", session_id=session.id,
+    )
+    await earlier.transition(theirs.id, "working")
+    # One that is stuck is kept as it is; what was at work is over with the process.
+    await earlier.transition(theirs.id, "blocked", reason="which plum?")
+    await earlier.close()
+    monkeypatch.setattr(wiring.mount_module, "is_remote_backend_deployment", lambda: remote)
+
+    host = await wiring.mount_module.ready_host()
+    hud = wiring.mount_module.hud
+    assert {task["id"] for task in hud.all()} == ({mine.id} if remote else {mine.id, theirs.id})
+    # Nor is it told of as it changes.
+    await host.ledger.transition(theirs.id, "cancelled")
+    if wiring.mount_module._updates is not None:
+        # (Empty, it may still be at the last one.)
+        await asyncio.wait_for(wiring.mount_module._updates.join(), 10)
+    assert (hud.get(theirs.id) is None) is remote
+    assert any(task["id"] == theirs.id for task in wiring.updates()) is not remote
+    assert "plum" not in str(wiring.events) or not remote
 
 
 async def test_a_restore_that_failed_is_tried_again(wiring, tmp_path, monkeypatch):
@@ -3170,6 +3200,91 @@ async def test_the_console_routes_are_mounted_and_ask_for_the_token_of_this_laun
     assert await host.permission_store.mode("browser") == "deny"
 
 
+async def test_the_switches_are_changed_only_with_the_token_of_this_launch(wiring, monkeypatch):
+    """A program on this computer switches nothing on or off without it; whoever only reads them needs none."""
+    import httpx2 as httpx
+
+    import config
+    from app.agent_server import api_routes
+    from app.agent_server.api_console import TOKEN_HEADER
+    from app.agent_server.api_shared import app
+
+    monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN", "the-launch", raising=False)
+    monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN_IS_SHARED", True)
+    told: list[int] = []
+
+    async def noted(**_more: object) -> None:
+        told.append(1)
+
+    monkeypatch.setattr(api_routes, "_emit_agent_status_update", noted)
+    before = (wiring.shared.Modules.analyzer_enabled, dict(wiring.shared.Modules.agent_flags or {}))
+    changes = [
+        ("/agent/command", {"command": "set_agent_enabled", "enabled": not before[0]}),
+        ("/agent/command", {"command": "set_flag", "key": "browser_use_enabled", "value": True}),
+        ("/agent/flags", {"computer_use_enabled": True}),
+        # The other way to the same switch.
+        ("/admin/control", {"action": "disable_analyzer" if before[0] else "enable_analyzer"}),
+    ]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        for path, body in changes:
+            for headers in ({}, {TOKEN_HEADER: ""}, {TOKEN_HEADER: "another"}):
+                refused = await client.post(path, json=body, headers=headers)
+                assert refused.status_code == 403 and refused.json()["detail"] == {"code": "forbidden"}
+        assert (wiring.shared.Modules.analyzer_enabled, dict(wiring.shared.Modules.agent_flags or {})) == before and not told
+        assert (await client.get("/agent/flags")).status_code == 200
+        for path, body in (("/agent/command", {"command": "refresh_state"}), ("/agent/flags", {})):
+            assert (await client.post(path, json=body, headers={TOKEN_HEADER: "the-launch"})).status_code == 200
+        let_in = await client.post("/admin/control", json={"action": "nothing of the kind"}, headers={TOKEN_HEADER: "the-launch"})
+        assert let_in.status_code == 400
+        # Stopping everything is no switch: it works whoever holds which token.
+        for headers in ({}, {TOKEN_HEADER: "another"}):
+            stopped = await client.post("/admin/control", json={"action": "end_all"}, headers=headers)
+            assert stopped.status_code == 200 and stopped.json()["success"] is True
+        assert wiring.shared.Modules.analyzer_enabled is before[0]
+
+
+async def test_servers_started_one_by_one_without_a_common_token_can_still_be_switched(wiring, monkeypatch):
+    """Each made up a token of its own, so the one the main server brings is never this one; the console still asks."""
+    import httpx2 as httpx
+
+    import config
+    from app.agent_server import api_routes
+    from app.agent_server.api_console import TOKEN_HEADER
+    from app.agent_server.api_shared import app
+
+    monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN", "made up here", raising=False)
+    monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN_IS_SHARED", False)
+
+    async def nothing(*_args: object, **_more: object) -> None:
+        """No plugins to stop here, and nobody to tell."""
+
+    monkeypatch.setattr(api_routes, "_ensure_plugin_lifecycle_stopped", nothing)
+    monkeypatch.setattr(api_routes, "_emit_agent_status_update", nothing)
+    of_main = {TOKEN_HEADER: "made up by the main server"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        for path, body in (("/agent/command", {"command": "refresh_state"}), ("/agent/flags", {})):
+            assert (await client.post(path, json=body, headers=of_main)).status_code == 200
+        # Let in, and turned down for what it asks.
+        assert (await client.post("/admin/control", json={"action": "unknown"}, headers=of_main)).status_code == 400
+        refused = await client.post("/console/permissions", json={"category": "browser", "mode": "deny"}, headers=of_main)
+        assert refused.status_code == 403
+        # A web page that asks this process directly is not the main server.
+        for mark in ({"Origin": "https://example.com"}, {"Referer": "https://example.com/"}, {"Sec-Fetch-Site": "cross-site"}):
+            for path, body in (
+                ("/agent/command", {"command": "set_agent_enabled", "enabled": False}),
+                ("/agent/flags", {"computer_use_enabled": True}),
+                ("/admin/control", {"action": "disable_analyzer"}),
+            ):
+                assert (await client.post(path, json=body, headers={**of_main, **mark})).status_code == 403
+        assert wiring.shared.Modules.analyzer_enabled is True
+        # What the main server hands on from the pages takes effect.
+        switched = await client.post(
+            "/agent/command", headers=of_main,
+            json={"command": "set_agent_enabled", "enabled": False, "_persist_intent": False},
+        )
+        assert switched.status_code == 200 and wiring.shared.Modules.analyzer_enabled is False
+
+
 async def test_the_console_reads_the_switches_without_using_up_the_notification_for_the_main_page(wiring, monkeypatch):
     import httpx2 as httpx
 
@@ -3364,3 +3479,31 @@ async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_a
     assert wiring.mount_module._familiar_unread == set()
     assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
     assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
+
+
+async def test_the_quota_of_today_is_read_for_the_console_one_at_a_time(monkeypatch):
+    from app.agent_server import api_runtime
+    from utils import config_manager
+
+    lock, go_on, at_it, most = threading.Lock(), threading.Event(), 0, 0
+
+    def status(*, metered: bool | None) -> dict[str, Any]:
+        nonlocal at_it, most
+        with lock:
+            at_it += 1
+            most = max(most, at_it)
+        go_on.wait(5)
+        with lock:
+            at_it -= 1
+        return {"limited": False, "metered": metered}
+
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda: SimpleNamespace(get_agent_quota_status=status))
+    reading = [asyncio.create_task(api_runtime._console_free_quota(True)) for _ in range(5)]
+    await wait_until(lambda: at_it == 1, what="the first being read")
+    # Given up on, its thread reads on: nobody takes its place before that is done.
+    reading[0].cancel()
+    await asyncio.sleep(0.05)
+    go_on.set()
+    given_up, *told = await asyncio.gather(*reading, return_exceptions=True)
+    assert isinstance(given_up, asyncio.CancelledError)
+    assert most == 1 and told == [{"limited": False, "metered": True}] * 4

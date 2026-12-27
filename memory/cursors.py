@@ -40,6 +40,16 @@ logger = get_module_logger(__name__, "Memory")
 
 # Cursor-key constants keep string magic values from being scattered throughout the code
 CURSOR_REBUTTAL_CHECKED_UNTIL = "rebuttal_checked_until"
+# Present only while messages from this moment on still wait for fact extraction.
+CURSOR_EXTRACTION_UNREAD_SINCE = "extraction_unread_since"
+# What the pass over the character's own lines still owes, from and up to, only while it is behind the other one.
+CURSOR_EXTRACTION_OWN_UNREAD_SINCE = "extraction_own_unread_since"
+CURSOR_EXTRACTION_OWN_UNREAD_UNTIL = "extraction_own_unread_until"
+
+# One lock per cursor file, whichever store instance touches it: a reload builds
+# a second store while calls into the first are still running.
+_FILE_LOCKS: dict[str, threading.Lock] = {}
+_FILE_LOCKS_GUARD = threading.Lock()
 
 
 class CursorStore:
@@ -49,92 +59,91 @@ class CursorStore:
     Values are ISO8601 strings; absence = never processed, the caller decides the
     fallback strategy.
 
-    Concurrency: a per-character threading.Lock guards the cache and disk writes.
-    get/set both run under the same lock.
+    Concurrency: reads and writes of one file run under one lock, shared by all
+    instances. Nothing is cached, so no instance can write back what another one
+    changed, nor keep the answer of a read that failed. The file is a few lines
+    long and only background loops read it.
     """
 
     def __init__(self):
         self._config_manager = get_config_manager()
-        self._cache: dict[str, dict[str, datetime]] = {}
-        self._locks: dict[str, threading.Lock] = {}
-        self._locks_guard = threading.Lock()
 
     # ── path / lock ─────────────────────────────────────────────
 
     def _cursor_path(self, name: str) -> str:
-        # Defer imports to avoid the memory/__init__.py ↔ memory/cursors.py circular dependency
-        from memory import ensure_character_dir
-        return os.path.join(
-            ensure_character_dir(self._config_manager.memory_dir, name),
-            'cursors.json',
-        )
+        # Reading must not create the directory: the character can be gone by now.
+        return os.path.join(str(self._config_manager.memory_dir), name, 'cursors.json')
 
     def _get_lock(self, name: str) -> threading.Lock:
-        if name not in self._locks:
-            with self._locks_guard:
-                if name not in self._locks:
-                    self._locks[name] = threading.Lock()
-        return self._locks[name]
+        key = os.path.normcase(os.path.abspath(self._cursor_path(name)))
+        with _FILE_LOCKS_GUARD:
+            return _FILE_LOCKS.setdefault(key, threading.Lock())
 
     # ── load / save (caller holds the lock) ────────────────────────────
 
     def _load_unlocked(self, name: str) -> dict[str, datetime]:
-        """Load a single character's cursors and cache them in memory. Returns an empty
-        dict on failure (non-fatal).
+        """Read a character's cursors; the caller holds self._get_lock(name).
 
-        The caller must already hold self._get_lock(name).
+        Damaged content cannot come back and counts as no cursors. A file that
+        could not be read raises ``OSError``: its cursors are still there, and a
+        write based on "none" would destroy them.
         """
-        if name in self._cache:
-            return self._cache[name]
+        try:
+            with open(self._cursor_path(name), encoding='utf-8') as f:
+                raw = json.load(f)
+        except FileNotFoundError:
+            return {}
+        except ValueError as e:
+            logger.warning(f"[CursorStore] {name}: cursors.json 内容损坏，已忽略: {e}")
+            return {}
+        if not isinstance(raw, dict):
+            logger.warning(f"[CursorStore] {name}: cursors.json 非 dict，已忽略")
+            return {}
         data: dict[str, datetime] = {}
-        path = self._cursor_path(name)
-        if os.path.exists(path):
-            try:
-                with open(path, encoding='utf-8') as f:
-                    raw = json.load(f)
-                if isinstance(raw, dict):
-                    for k, v in raw.items():
-                        if isinstance(v, str):
-                            try:
-                                data[k] = datetime.fromisoformat(v)
-                            except ValueError:
-                                logger.warning(
-                                    f"[CursorStore] {name}: 忽略无法解析的游标 {k}={v!r}"
-                                )
-                else:
-                    logger.warning(
-                        f"[CursorStore] {name}: cursors.json 非 dict，已忽略"
-                    )
-            except Exception as e:
-                logger.warning(f"[CursorStore] {name}: 读取 cursors.json 失败: {e}")
-        self._cache[name] = data
+        for k, v in raw.items():
+            if isinstance(v, str):
+                try:
+                    data[k] = datetime.fromisoformat(v)
+                except ValueError:
+                    logger.warning(f"[CursorStore] {name}: 忽略无法解析的游标 {k}={v!r}")
         return data
 
     # ── public API (sync) ───────────────────────────────────────
 
     def get_cursor(self, name: str, key: str) -> datetime | None:
-        """Read the given cursor; returns None when absent."""
+        """Read the given cursor; None when absent or when the file cannot be read right now."""
+        try:
+            return self.read_cursors(name).get(key)
+        except OSError as e:
+            logger.warning(f"[CursorStore] {name}: 读取 cursors.json 失败: {e}")
+            return None
+
+    def read_cursors(self, name: str) -> dict[str, datetime]:
+        """All cursors of a character at one moment; raises ``OSError`` when they cannot be read."""
         with self._get_lock(name):
-            data = self._load_unlocked(name)
-            return data.get(key)
+            return self._load_unlocked(name)
 
     def set_cursor(self, name: str, key: str, value: datetime) -> None:
         """Write a cursor and persist atomically. Multiple keys coexist; updating one key
         never clobbers the others.
+        """
+        self.update_cursors(name, lambda cursors: cursors.update({key: value}))
 
-        Atomicity: build the serialized dict and write it to disk first, updating the
-        in-memory cache **only after success**. If atomic_write_json raises, the
-        cache keeps the old value — avoiding cache/disk divergence where a later
-        get_cursor in the same process reads an unpersisted dirty value.
+    def update_cursors(self, name: str, change) -> None:
+        """Let ``change`` edit the character's cursors in place, as one step.
+
+        No other reader or writer gets in between, so ``change`` may compare
+        before it writes. Nothing is written when nothing changed.
         """
         with self._get_lock(name):
             data = self._load_unlocked(name)
-            serialized: dict[str, str] = {
-                k: v.isoformat() for k, v in data.items() if k != key
-            }
-            serialized[key] = value.isoformat()
-            atomic_write_json(self._cursor_path(name), serialized)
-            data[key] = value
+            updated = dict(data)
+            change(updated)
+            if updated != data:
+                # Defer imports to avoid the memory/__init__.py ↔ memory/cursors.py circular dependency
+                from memory import ensure_character_dir
+                ensure_character_dir(self._config_manager.memory_dir, name)
+                atomic_write_json(self._cursor_path(name), {k: v.isoformat() for k, v in updated.items()})
 
     # ── public API (async) ──────────────────────────────────────
 

@@ -103,8 +103,12 @@ class ManagerTaskOutcomeHost:
         return fire(coro)
 
     def iter_queued_callbacks(self) -> Iterable[dict[str, Any]]:
-        """Yield queued callbacks from ``pending_agent_callbacks`` and ``proactive_manager._queue``."""
+        """Yield callbacks still waiting to be told, wherever they wait."""
         for cb in getattr(self._manager, "pending_agent_callbacks", None) or ():
+            if isinstance(cb, dict):
+                yield cb
+        # The rest of a split text batch is out of the queue while its first part is told.
+        for cb in getattr(self._manager, "_proactive_turn_overflow", None) or ():
             if isinstance(cb, dict):
                 yield cb
         proactive_mgr = getattr(self._manager, "proactive_manager", None)

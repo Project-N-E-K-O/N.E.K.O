@@ -236,18 +236,21 @@ function getPluginDashboardRedirectUrl() {
 }
 
 var PLUGIN_DASHBOARD_WINDOW_NAME = 'neko_plugin_dashboard';
+// 事务所是另一扇窗：名字和大小同 frontend/plugin-manager/src/utils/openAgency.ts，桌面壳也按这个名字认它
+var AGENCY_WINDOW_NAME = 'neko_agency';
 var POWER_DASHBOARD_HANDSHAKE_TIMEOUT_MS = 8000;
-var _powerDashboardReadyOrigin = '';
-var _powerDashboardReadyWindow = null;
-var _pendingPowerDetailRef = null;
-var _pendingPowerDetailWindow = null;
-var _pendingPowerDetailAt = 0;
+// 两扇窗各记一份：readyOrigin、readyWindow 是报过到的那扇；pending* 是还在载入的那扇，等它报到再告诉它去哪
+var _powerLinks = {};
+[PLUGIN_DASHBOARD_WINDOW_NAME, AGENCY_WINDOW_NAME].forEach(function (name) {
+    _powerLinks[name] = { readyOrigin: '', readyWindow: null, pendingRef: null, pendingWindow: null, pendingAt: 0 };
+});
 
 var ALLOWED_POWER_PAGES = {
     'model-api': true,
     knowledge: true,
     commission: true,
     familiar: true,
+    agency: true,
     plugin: true
 };
 var ALLOWED_POWER_TABS = {
@@ -304,25 +307,17 @@ function buildPluginDashboardUrl(ref) {
     return target.toString();
 }
 
-function invalidatePowerDashboardHandshake(targetWindow) {
-    if (!targetWindow || _powerDashboardReadyWindow === targetWindow) {
-        _powerDashboardReadyOrigin = '';
-        _powerDashboardReadyWindow = null;
-    }
-    if (!targetWindow || _pendingPowerDetailWindow === targetWindow) {
-        _pendingPowerDetailRef = null;
-        _pendingPowerDetailWindow = null;
-        _pendingPowerDetailAt = 0;
-    }
+function setPendingPowerRef(link, ref, targetWindow) {
+    link.pendingRef = ref || null;
+    link.pendingWindow = ref ? targetWindow : null;
+    link.pendingAt = ref ? Date.now() : 0;
 }
 
-function resolvePowerDashboardOrigin(existingWindow) {
-    // Only navigate via postMessage after the matching window has completed its
-    // neko:power_dashboard_ready handshake, so messages are never dropped while loading.
-    if (_powerDashboardReadyOrigin && _powerDashboardReadyWindow === existingWindow) {
-        return _powerDashboardReadyOrigin;
-    }
-    return '';
+function invalidatePowerHandshake(windowName) {
+    const link = _powerLinks[windowName];
+    link.readyOrigin = '';
+    link.readyWindow = null;
+    setPendingPowerRef(link, null);
 }
 
 window.addEventListener('message', function (event) {
@@ -330,25 +325,29 @@ window.addEventListener('message', function (event) {
         if (!event || !event.data) return;
         const msgType = event.data.type;
         if (msgType === 'neko:power_dashboard_unloading') {
-            if (_powerDashboardReadyWindow
-                && event.source === _powerDashboardReadyWindow
-                && event.origin === _powerDashboardReadyOrigin) {
-                invalidatePowerDashboardHandshake(event.source);
-            }
+            Object.keys(_powerLinks).forEach(function (name) {
+                const link = _powerLinks[name];
+                if (!link.readyWindow || event.source !== link.readyWindow || event.origin !== link.readyOrigin) return;
+                link.readyOrigin = '';
+                link.readyWindow = null;
+                if (link.pendingWindow === event.source) setPendingPowerRef(link, null);
+            });
             return;
         }
         if (msgType !== 'neko:power_dashboard_ready') return;
-        const opened = window._openedWindows && window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME];
-        if (!opened || opened.closed || event.source !== opened) return;
+        const name = Object.keys(_powerLinks).find(function (each) {
+            const known = window._openedWindows && window._openedWindows[each];
+            return known && !known.closed && event.source === known;
+        });
+        if (!name) return;
+        const link = _powerLinks[name];
+        const opened = window._openedWindows[name];
         if (typeof event.origin === 'string' && event.origin && event.origin !== 'null') {
-            _powerDashboardReadyOrigin = event.origin;
-            _powerDashboardReadyWindow = opened;
-            if (_pendingPowerDetailRef && _pendingPowerDetailWindow === opened
-                && typeof opened.postMessage === 'function') {
-                const pendingRef = _pendingPowerDetailRef;
-                _pendingPowerDetailRef = null;
-                _pendingPowerDetailWindow = null;
-                _pendingPowerDetailAt = 0;
+            link.readyOrigin = event.origin;
+            link.readyWindow = opened;
+            if (link.pendingRef && link.pendingWindow === opened && typeof opened.postMessage === 'function') {
+                const pendingRef = link.pendingRef;
+                setPendingPowerRef(link, null);
                 try {
                     opened.postMessage({ type: 'neko:navigate_power', ref: pendingRef }, event.origin);
                 } catch (_) { /* ignore */ }
@@ -365,23 +364,39 @@ function buildPluginDashboardWindowFeatures() {
     return `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes`;
 }
 
+function buildAgencyWindowFeatures() {
+    const across = Number(screen.availWidth || screen.width) || 1440;
+    const down = Number(screen.availHeight || screen.height) || 900;
+    const width = Math.round(Math.max(960, Math.min(1440, across * 0.85)));
+    const height = Math.round(Math.max(640, Math.min(900, down * 0.85)));
+    const left = (Number(screen.availLeft) || 0) + Math.max(0, Math.round((across - width) / 2));
+    const top = (Number(screen.availTop) || 0) + Math.max(0, Math.round((down - height) / 2));
+    return `popup,width=${width},height=${height},left=${left},top=${top}`;
+}
+
 // 锤子按钮：打开喵能力界面（插件服务的 /ui/，和小面板里「管理面板」是同一个窗口）。
 // 无参时窗口已经开着只把它叫到前面（navigateOnReuse: false）：不重新载入、不改大小；
 // 传入结构化深链 ref 时，若当前开窗者持有未关闭句柄且已知控制台 origin，走跨源 postMessage 无刷新切路由并聚焦，
 // 否则拼接 /api/agent/user_plugin/dashboard?... 直接打开。
+// ref.page 是 'agency' 时打开的是事务所那扇窗：带 familiar 就去那只使魔的对话；不带就是「只说打开事务所」，
+// 已经开着时停在正在看的那一页、只叫到前面（重新载入会丢掉没发出去的话）。
+// 和控制台一样必须走主服务的跳转地址：桌面壳只给它开出来的窗口挂上窗口按钮和「叫回来」。
 window.AgentHUD.openPowerWindow = function (ref) {
     const normalizedRef = normalizePowerDetailRef(ref);
-    const features = buildPluginDashboardWindowFeatures();
-    const existingWindow = window._openedWindows && window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME];
+    const toAgency = !!normalizedRef && normalizedRef.page === 'agency';
+    const windowName = toAgency ? AGENCY_WINDOW_NAME : PLUGIN_DASHBOARD_WINDOW_NAME;
+    const link = _powerLinks[windowName];
+    const features = toAgency ? buildAgencyWindowFeatures() : buildPluginDashboardWindowFeatures();
+    const existingWindow = window._openedWindows && window._openedWindows[windowName];
 
-    if (normalizedRef) {
+    if (normalizedRef && !(toAgency && !normalizedRef.familiar)) {
         if (existingWindow && !existingWindow.closed) {
-            if (_pendingPowerDetailWindow === existingWindow && _powerDashboardReadyWindow !== existingWindow) {
-                const pendingAgeMs = Date.now() - _pendingPowerDetailAt;
-                if (_pendingPowerDetailAt > 0 && pendingAgeMs >= 0 && pendingAgeMs < POWER_DASHBOARD_HANDSHAKE_TIMEOUT_MS) {
+            if (link.pendingWindow === existingWindow && link.readyWindow !== existingWindow) {
+                const pendingAgeMs = Date.now() - link.pendingAt;
+                if (link.pendingAt > 0 && pendingAgeMs >= 0 && pendingAgeMs < POWER_DASHBOARD_HANDSHAKE_TIMEOUT_MS) {
                     // Dashboard window is still booting and has not yet sent neko:power_dashboard_ready.
                     // Update the pending target so the handshake listener delivers the latest ref once mounted.
-                    _pendingPowerDetailRef = normalizedRef;
+                    link.pendingRef = normalizedRef;
                     if (typeof window.requestOpenedWindowRestore === 'function') {
                         window.requestOpenedWindowRestore(existingWindow);
                     }
@@ -392,17 +407,14 @@ window.AgentHUD.openPowerWindow = function (ref) {
                 }
                 // Handshake timed out (e.g. error page or non-loopback origin): clear stale pending state
                 // and fall through to URL navigation below to self-heal.
-                _pendingPowerDetailRef = null;
-                _pendingPowerDetailWindow = null;
-                _pendingPowerDetailAt = 0;
+                setPendingPowerRef(link, null);
             }
-            const dashboardOrigin = resolvePowerDashboardOrigin(existingWindow);
-            if (dashboardOrigin && typeof existingWindow.postMessage === 'function') {
+            // Only navigate via postMessage after the matching window has completed its
+            // neko:power_dashboard_ready handshake, so messages are never dropped while loading.
+            if (link.readyOrigin && link.readyWindow === existingWindow && typeof existingWindow.postMessage === 'function') {
                 try {
-                    _pendingPowerDetailRef = null;
-                    _pendingPowerDetailWindow = null;
-                    _pendingPowerDetailAt = 0;
-                    existingWindow.postMessage({ type: 'neko:navigate_power', ref: normalizedRef }, dashboardOrigin);
+                    setPendingPowerRef(link, null);
+                    existingWindow.postMessage({ type: 'neko:navigate_power', ref: normalizedRef }, link.readyOrigin);
                     if (typeof window.requestOpenedWindowRestore === 'function') {
                         window.requestOpenedWindowRestore(existingWindow);
                     }
@@ -412,10 +424,10 @@ window.AgentHUD.openPowerWindow = function (ref) {
             }
         }
         const deepUrl = buildPluginDashboardUrl(normalizedRef);
-        invalidatePowerDashboardHandshake();
+        invalidatePowerHandshake(windowName);
         let deepOpened = null;
         if (typeof window.openOrFocusWindow === 'function') {
-            deepOpened = window.openOrFocusWindow(deepUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features, {
+            deepOpened = window.openOrFocusWindow(deepUrl, windowName, features, {
                 navigateOnReuse: true,
                 preserveGeometryOnReuse: true
             });
@@ -424,17 +436,15 @@ window.AgentHUD.openPowerWindow = function (ref) {
                 existingWindow.location.href = deepUrl;
                 deepOpened = existingWindow;
             } catch (_) {
-                deepOpened = window.open(deepUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features);
+                deepOpened = window.open(deepUrl, windowName, features);
             }
         } else {
-            deepOpened = window.open(deepUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features);
+            deepOpened = window.open(deepUrl, windowName, features);
         }
         if (deepOpened) {
             if (!window._openedWindows) window._openedWindows = {};
-            _pendingPowerDetailRef = normalizedRef;
-            _pendingPowerDetailWindow = deepOpened;
-            _pendingPowerDetailAt = Date.now();
-            window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] = deepOpened;
+            setPendingPowerRef(link, normalizedRef, deepOpened);
+            window._openedWindows[windowName] = deepOpened;
             try {
                 deepOpened.focus();
             } catch (_) {}
@@ -442,29 +452,29 @@ window.AgentHUD.openPowerWindow = function (ref) {
         return deepOpened;
     }
 
-    _pendingPowerDetailRef = null;
-    _pendingPowerDetailWindow = null;
-    _pendingPowerDetailAt = 0;
-    const targetUrl = new URL(getPluginDashboardRedirectUrl(), document.baseURI || window.location.href).toString();
+    setPendingPowerRef(link, null);
+    const targetUrl = toAgency
+        ? buildPluginDashboardUrl(normalizedRef)
+        : new URL(getPluginDashboardRedirectUrl(), document.baseURI || window.location.href).toString();
     let openedWindow = null;
     if (typeof window.openOrFocusWindow === 'function') {
-        openedWindow = window.openOrFocusWindow(targetUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features, {
+        openedWindow = window.openOrFocusWindow(targetUrl, windowName, features, {
             navigateOnReuse: false,
             preserveGeometryOnReuse: true
         });
     } else if (existingWindow && !existingWindow.closed) {
         openedWindow = existingWindow;
     } else {
-        openedWindow = window.open(targetUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features);
+        openedWindow = window.open(targetUrl, windowName, features);
     }
     if (openedWindow) {
         if (!window._openedWindows) {
             window._openedWindows = {};
         }
-        if (window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] !== openedWindow) {
-            invalidatePowerDashboardHandshake();
+        if (window._openedWindows[windowName] !== openedWindow) {
+            invalidatePowerHandshake(windowName);
         }
-        window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] = openedWindow;
+        window._openedWindows[windowName] = openedWindow;
         try {
             openedWindow.focus();
         } catch (_) {}
@@ -577,6 +587,14 @@ window.AgentHUD._resolveCommissionRef = function (task) {
     return ref;
 };
 
+// 点小窗里的一件差事去哪：有使魔在办的，去事务所里那只使魔的对话，和控制台里点使魔卡片一样；
+// 还没定谁来办的、插件直接办的，没有对话可去，照旧打开控制台的委托详情。
+// （替频道带话的使魔不在事务所里，它不领委托，小窗里也就没有它的差事。）
+window.AgentHUD._resolveTaskTarget = function (task) {
+    const ref = this._resolveCommissionRef(task);
+    return ref && ref.page === 'commission' && ref.familiar ? { page: 'agency', familiar: ref.familiar } : ref;
+};
+
 window.AgentHUD._notifyTaskSnapshotChanged = function (tasks) {
     try {
         if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
@@ -657,8 +675,14 @@ function _renderAgentHudUiNoticePart(part, depth) {
                     : (v == null ? '' : v);
             });
         }
+        // 有的翻译函数会把参数填好，有的不填，留到下面补。参数的值里自己带着 {…}（比如任务标题）时，
+        // 先放一个记号，等下面那一遍换成原文，值里的 {…} 就不会被当成占位符。
+        const given = resolved ? Object.assign({}, resolved) : null;
+        Object.keys(given || {}).forEach(function (k) {
+            if (typeof given[k] === 'string' && given[k].includes('{')) given[k] = '\uE000' + k + '\uE000';
+        });
         const arg = resolved
-            ? Object.assign({}, resolved, { defaultValue: AGENT_HUD_MISSING_UI_NOTICE_SENTINEL })
+            ? Object.assign({}, given, { defaultValue: AGENT_HUD_MISSING_UI_NOTICE_SENTINEL })
             : AGENT_HUD_MISSING_UI_NOTICE_SENTINEL;
         let translated = '';
         try {
@@ -669,7 +693,7 @@ function _renderAgentHudUiNoticePart(part, depth) {
                 }
             }
             if (!translated && typeof window.t === 'function') {
-                const fromT = window.t(key, resolved ? Object.assign({}, resolved, { defaultValue: AGENT_HUD_MISSING_UI_NOTICE_SENTINEL }) : undefined);
+                const fromT = window.t(key, resolved ? arg : undefined);
                 if (typeof fromT === 'string' && fromT && fromT !== key && fromT !== AGENT_HUD_MISSING_UI_NOTICE_SENTINEL) {
                     translated = fromT;
                 }
@@ -679,8 +703,8 @@ function _renderAgentHudUiNoticePart(part, depth) {
         }
         if (translated) {
             if (resolved) {
-                translated = translated.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
-                    const name = dbl || sgl || '';
+                translated = translated.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}|\uE000([a-zA-Z0-9_]+)\uE000/g, function (match, dbl, sgl, held) {
+                    const name = dbl || sgl || held || '';
                     return Object.prototype.hasOwnProperty.call(resolved, name)
                         ? (resolved[name] == null ? '' : String(resolved[name]))
                         : match;
@@ -1060,7 +1084,7 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                 const existingWindow = window._openedWindows && window._openedWindows[actionConfig.windowName];
                 const isDashboardWindow = actionConfig.windowName === PLUGIN_DASHBOARD_WINDOW_NAME;
                 if (isDashboardWindow && actionConfig.forceReloadOnReuse) {
-                    invalidatePowerDashboardHandshake();
+                    invalidatePowerHandshake(PLUGIN_DASHBOARD_WINDOW_NAME);
                 }
                 let openedWindow = null;
                 if (actionConfig.forceReloadOnReuse && existingWindow && !existingWindow.closed) {
@@ -1086,7 +1110,7 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                         window._openedWindows = {};
                     }
                     if (isDashboardWindow && window._openedWindows[actionConfig.windowName] !== openedWindow) {
-                        invalidatePowerDashboardHandshake();
+                        invalidatePowerHandshake(PLUGIN_DASHBOARD_WINDOW_NAME);
                     }
                     window._openedWindows[actionConfig.windowName] = openedWindow;
                     try {
@@ -1309,7 +1333,7 @@ window.AgentHUD._hudViewOptions = function () {
         onAnswered: () => self._hudTasksNow(),
         onOpenDetail: (vt) => {
             const task = taskOf(vt.id);
-            const ref = task ? self._resolveCommissionRef(task) : null;
+            const ref = task ? self._resolveTaskTarget(task) : null;
             if (ref) self.openPowerWindow(ref);
         },
         onOpenPower: () => self.openPowerWindow(),

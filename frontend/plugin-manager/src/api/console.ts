@@ -57,10 +57,14 @@ export interface RuntimeCapabilities {
   usage: 'full' | 'context' | 'none'
   asks_before: 'every_tool' | 'writes_and_commands' | 'none'
   model_route: 'host' | 'forwarded' | 'own'
+  /** It was seen at work on a real computer. Of one that was not, what it asks before is only what its papers say. */
+  tried?: boolean
 }
 
 export interface RuntimeListing {
   name: string
+  /** What a page calls a runtime of another maker; the built-in one has none. */
+  display?: string
   installed: boolean
   default: boolean
   capabilities: RuntimeCapabilities
@@ -220,6 +224,8 @@ const get = <T>(url: string, params?: Record<string, string | number>) =>
 const PICK_TIMEOUT_MS = 140_000
 const DRAFT_TIMEOUT_MS = 65_000
 const CLEAN_TIMEOUT_MS = 125_000
+/** One that goes on with a session of another program is renamed there too, and that may have to be started first. */
+const RENAME_TIMEOUT_MS = 180_000
 const send = <T>(
   method: 'post' | 'put' | 'patch' | 'delete', url: string, data?: unknown, params?: Record<string, string>, timeout?: number,
 ) => request.request<T, T>({ ...quiet, method, url, data, params, ...(timeout ? { timeout } : {}) }) as Promise<T>
@@ -418,6 +424,8 @@ export interface BoardTree {
   project_dir: string
   commission_id: string | null
   pr_target?: { remote: string; base_branch: string; repository: string }
+  /** The familiar asked for that pull request, nobody else did, and there is none yet: it can be merged instead. */
+  pr_asked?: boolean
   pr_url?: string
   pr_auto_repair?: boolean
 }
@@ -436,7 +444,7 @@ export interface Worktree extends BoardTree {
 
 /** Optional delivery payload when landing a worktree to a branch or pull request. */
 export type LandWorktreePayload =
-  | { strategy?: 'working_files' }
+  | { strategy?: 'working_files'; instead_of_pr?: boolean }
   | { strategy: 'update_pr' }
   | { strategy: 'branch'; branch?: string; message?: string; remote?: string | null; base_branch?: string | null }
   | {
@@ -586,7 +594,7 @@ export const writeCard = (sessionId: string, lines: { title?: string; duty?: str
   send<{ written: string[] }>('patch', `/console/familiars/${encodeURIComponent(sessionId)}/card`, lines)
 export const renameFamiliar = (sessionId: string, name: string) =>
   send<{ session_id: string; agent_id: string | null; name: string; changed: boolean }>(
-    'post', `/console/familiars/${encodeURIComponent(sessionId)}/rename`, { name },
+    'post', `/console/familiars/${encodeURIComponent(sessionId)}/rename`, { name }, undefined, RENAME_TIMEOUT_MS,
   )
 /** Make a familiar another kind (its preset); it holds from the next time the familiar starts work. */
 export const changeDuty = (sessionId: string, preset: string) =>
@@ -706,14 +714,52 @@ export const getResume = (sessionId: string, before?: number) =>
   get<FamiliarResume>(`/console/familiars/${encodeURIComponent(sessionId)}/resume`, before ? { before } : undefined)
 export const describeProject = (project: string, description: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/description', { project, description })
-export const tellCommission = (commissionId: string, text: string) =>
-  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/tell`, { text })
-export const redirectCommission = (commissionId: string, text: string, spareBackgroundJobs = true) =>
+/** `seen`: the question the user had before them (null: none). Said while another waits, it is not taken for the answer to that one. */
+export const tellCommission = (commissionId: string, text: string, seen?: { question_id: string | null; request?: string }) =>
+  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/tell`, { text, ...seen })
+export const redirectCommission = (commissionId: string, text: string, spareBackgroundJobs = true, request?: string) =>
   send<{ success: boolean }>(
     'post',
     `/console/commissions/${encodeURIComponent(commissionId)}/redirect`,
-    { text, spare_background_jobs: spareBackgroundJobs },
+    { text, spare_background_jobs: spareBackgroundJobs, ...(request && { request }) },
   )
+/** What became of a request: `not_taken`, and it will not be, should it come yet; `going`: to be asked again. Where it was `taken`, what it was answered with. */
+export interface Settled {
+  state: 'taken' | 'not_taken' | 'going'
+  commission_id?: string
+  run?: number | null
+  stopped?: boolean
+  status?: string
+  code?: string
+  note_taken?: boolean | null
+}
+/** Of a request no reply came to, by its number (`request`, `randomId`). `commission`: what was said to that one; without, work that was handed over. */
+export const settleRequest = (request: string, commission?: string, timeout?: number) =>
+  send<Settled>('post', `/console/requests/${encodeURIComponent(request)}/settle`, commission ? { commission_id: commission } : {}, undefined, timeout)
+const SETTLE_MOST_MS = 6000
+const SETTLE_PAUSE_MS = 1500
+/** The same, tried for a few seconds in all, however long the host takes to say anything. Null where nobody could say by then. */
+export async function whatBecameOf(request: string, commission?: string): Promise<Settled | null> {
+  const until = Date.now() + SETTLE_MOST_MS
+  const ask = async () => {
+    for (;;) {
+      try {
+        const settled = await settleRequest(request, commission, until - Date.now())
+        if (settled.state !== 'going') return settled
+      } catch (failure) {
+        // The host has no answer to that, and will have none.
+        const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
+        if ((status >= 400 && status < 500) || status === 501) return null
+      }
+      if (Date.now() + SETTLE_PAUSE_MS >= until) return null
+      await new Promise((next) => setTimeout(next, SETTLE_PAUSE_MS))
+    }
+  }
+  // (One that failed is not over at its own limit: whether the server is there at all is looked at first, `utils/request.ts`.)
+  let limit: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((tell) => { limit = setTimeout(() => tell(null), SETTLE_MOST_MS) })
+  return Promise.race([ask(), late]).finally(() => clearTimeout(limit))
+}
 export interface EphemeralAnswer {
   success: boolean
   answer?: string
@@ -737,7 +783,10 @@ export const askEphemeralCommission = (commissionId: string, question: string, t
  * Answer what a familiar asks: `choice` for a request for approval, `text` for words, `selected`
  * for the options of its questions that were picked (by each question's id). `note` is a sentence
  * added to a choice, passed on to the familiar once the answer is in: `note_taken` says whether it was
- * (null: it took longer than the route waits for it, and is still being passed on).
+ * (null: it took longer than the route waits for it, and is still being passed on). `then_stop`: once
+ * the answer is taken, the run that asked is stopped as well; `stopped` says whether it was, and what worked on it closed.
+ * Where it is false it can be stopped once more, also when it is down as stopped. What fails once the answer is taken is not
+ * an error of the request.
  */
 export interface CommissionAnswer {
   text?: string
@@ -745,11 +794,22 @@ export interface CommissionAnswer {
   question_id?: string
   selected?: Record<string, string[]>
   note?: string
+  then_stop?: boolean
+  /** The number of this request, to ask by what became of it (`settleRequest`). */
+  request?: string
 }
 export const answerCommission = (commissionId: string, answer: CommissionAnswer) =>
-  send<{ success: boolean; note_taken?: boolean | null }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
-export const stopCommission = (commissionId: string) =>
-  send<{ status: string }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/stop`)
+  send<{ success: boolean; note_taken?: boolean | null; stopped?: boolean; status?: string; code?: string }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
+/** `run`: which run of it is meant, where that is known. Then no later one is stopped, and it fails unless all that worked on it took the stop. */
+export const stopCommission = (commissionId: string, run?: number | null) =>
+  send<{ status: string; stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/stop`, run == null ? undefined : { run })
+/**
+ * Have back what was said to it: one sentence (`entry`, of its journal) as long as it waits for its turn; without, all of it, which stops
+ * it as above. `seen`, `own`: the last row of the journal that was here as the user took it back, and the numbers of what they had said
+ * by then and was not in it yet. Told more than that, from another window, it goes on (`told_since`).
+ */
+export const takeBackCommission = (commissionId: string, what: { entry: string } | { run?: number | null; seen?: number; own?: string[] }) =>
+  send<{ stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/take-back`, 'entry' in what || what.run != null || what.seen != null ? what : undefined)
 
 // -- more familiars for a project that is there -------------------------------------
 
@@ -1065,6 +1125,8 @@ export interface CommissionLandedFile {
 export interface CommissionDetail {
   id: string
   status: string
+  /** The rows of what the user said to it and it does not have yet, while it is at work: each can be taken back. */
+  unheard?: number[]
   title: string
   dispatch_text?: string | null
   user_text?: string | null
@@ -1138,6 +1200,7 @@ export interface CommissionFileDiff {
   path: string
   patch: string
   truncated?: boolean
+  omitted_by_budget?: boolean
   binary?: boolean
   size_bytes?: number
 }
@@ -1162,6 +1225,27 @@ export interface CommissionArtifactItem {
 export interface CommissionArtifactsView {
   items: CommissionArtifactItem[]
 }
+
+/** A piece of a paragraph that looks alike. */
+export interface HandedRun { text: string; bold?: boolean; italic?: boolean }
+/** One cell of a table: its text, or that with how it is written. */
+export type HandedCell = string | { text: string; number?: boolean; bold?: boolean; span?: number }
+export type HandedBlock =
+  | { type: 'heading' | 'item'; level: number; marker?: string; runs: HandedRun[] }
+  | { type: 'paragraph'; marker?: string; runs: HandedRun[] }
+  | { type: 'table'; rows: HandedCell[][] }
+/** `large`: more than is read, so none of it is here. */
+export interface HandedSheet { name: string; rows: HandedCell[][]; truncated: boolean; large?: boolean }
+/** What there is to see of a file that was handed over (`nekopower/host/handed_files.py`, `view_of`). A PDF and a picture are fetched as they are. */
+export type HandedFileView =
+  | { kind: 'pdf' }
+  | { kind: 'picture' }
+  | { kind: 'document'; blocks: HandedBlock[]; truncated: boolean }
+  | { kind: 'sheets'; sheets: HandedSheet[]; truncated: boolean }
+  | { kind: 'slides'; slides: { number: number; lines: string[] }[]; truncated: boolean }
+  | { kind: 'markdown'; text: string; truncated: boolean }
+  | { kind: 'text'; text: string; truncated: boolean }
+  | { kind: 'closed'; why: 'kind' | 'locked' | 'large' | 'broken' | 'changed' | 'gone' }
 
 export const getCommissionDetail = (commissionId: string) =>
   get<CommissionDetail>(`/console/commissions/${encodeURIComponent(commissionId)}`)
@@ -1196,6 +1280,13 @@ export const getCommissionArtifacts = (commissionId: string) =>
 
 export const getCommissionArtifactContentUrl = (commissionId: string, artifactId: string) =>
   `${API_BASE_URL}/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/content`
+
+export const getCommissionArtifactView = (commissionId: string, artifactId: string) =>
+  get<HandedFileView>(`/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/view`)
+
+/** Shows the directory it lies in, on the machine the host runs on. */
+export const openCommissionArtifactFolder = (commissionId: string, artifactId: string) =>
+  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/open-folder`)
 
 // -- the model each kind of familiar is sent to ----------------------------------------
 
@@ -1429,6 +1520,17 @@ export interface StorageTranscripts {
   outputs_bytes: number
 }
 
+/** What the task agents handed over that lies in the host's own directories: no cleaning but its own removes it. */
+export interface StorageHanded {
+  count: number
+  bytes: number
+  /** How far the record was read for this. With the ids it says which files the user was told of: those go, and no newer one. */
+  upto: number
+  files: Array<{ id: string; name: string; bytes: number }>
+}
+
+export type TranscriptCleanMode = 'expired' | 'outputs' | 'handed'
+
 export interface StorageSettingsValues {
   auto_clean_work_dirs: boolean
   work_dir_kept_days: number
@@ -1455,6 +1557,7 @@ export interface StorageOverview {
   work_dirs: StorageWorkDir[]
   work_dirs_more: number
   transcripts: StorageTranscripts
+  handed: StorageHanded
   settings: StorageSettings
 }
 
@@ -1475,6 +1578,8 @@ export interface TranscriptCleanResult {
   cleaned: number
   freed_bytes: number
   skipped: number
+  /** Of what was handed over: how many there are by now that the user was not told of. They stay. */
+  newer?: number
 }
 
 export type StorageOpenKind = 'place' | 'work_dir' | 'worktree'
@@ -1489,8 +1594,8 @@ export const cleanWorkDirs = (ids: string[]) =>
   send<WorkDirCleanResult>('post', '/console/storage/work-dirs/clean', { ids }, undefined, CLEAN_TIMEOUT_MS)
 export const cleanWorktrees = (ids: string[]) =>
   send<WorktreeCleanResult>('post', '/console/storage/worktrees/clean', { ids }, undefined, CLEAN_TIMEOUT_MS)
-export const cleanTranscripts = (mode: 'expired' | 'outputs' = 'expired') =>
-  send<TranscriptCleanResult>('post', '/console/storage/transcripts/clean', { mode }, undefined, CLEAN_TIMEOUT_MS)
+export const cleanTranscripts = (mode: TranscriptCleanMode = 'expired', seen?: { upto: number; ids: string[] }) =>
+  send<TranscriptCleanResult>('post', '/console/storage/transcripts/clean', { mode, ...seen }, undefined, CLEAN_TIMEOUT_MS)
 export const openStorageItem = (kind: StorageOpenKind, id: string) =>
   send<{ success: boolean }>('post', '/console/storage/open', { kind, id })
 

@@ -6,7 +6,7 @@
    - 颜色、圆角、阴影、时长只引用 --nk-*；夜间不另写一套，靠样式库的变量自己换成星辉。
    - 主题包优先：主题包的 --nts-*（和由它推出来的 --chat-theme-*）接在最前面，没有才落到样式库变量。
    - 面板和输入框外壳的底照旧乘界面不透明度（--neko-chat-opacity-factor）。
-   - 带 !important 的只有三处，都是因为别处有 !important 压着（两处在 templates/chat.html，一处在「减弱动态效果」），见各条注释。
+   - 带 !important 的只有两处，都是因为 templates/chat.html 里有 !important 压着，见各条注释。
    ===================================================================== */
 
 /* 面板本身：冰晶（没有导航的整页用冰晶，总纲 2.1）。冰晶是渐变，没法按颜色乘透明度，
@@ -412,36 +412,6 @@
 }
 
 /* ---------- 选项：外壳里的几行浅底胶囊，前面小圆里 A / B / C ---------- */
-/* 选项放得下三条、每条三行（原来的 160 只够单行）。窗口矮、放不下时只有选项区变矮，在里面滚；
-   工具排和发送按钮不能被挤出窗外。高度跟着聊天窗自己走，不看视口：首页里它是一块浮窗，比视口矮得多。
-   所以从聊天窗到选项区，一路上的每一层都要肯收缩（min-height: 0；聊天窗那一层在 stellar-full-surface.css），只有选项区真的被压矮 */
-:root footer.composer-panel.chat-surface-mode-full {
-  min-height: 0;
-}
-:root footer.composer-panel.chat-surface-mode-full :is(.composer, .composer-choice-layer) {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-:root footer.composer-panel.chat-surface-mode-full .composer-input-shell > :is(.composer-input, .composer-bottom-bar) {
-  flex-shrink: 0;
-}
-:root footer.composer-panel.chat-surface-mode-full .composer-galgame-slot.is-open {
-  max-height: 260px;
-  overflow: hidden auto;
-}
-/* 浏览器不认滚动进度时，动画会停在最后一帧，第一条的上沿一直是淡的：那就不渐隐，照常画滚动条 */
-@supports (animation-timeline: scroll()) {
-:root footer.composer-panel.chat-surface-mode-full .composer-galgame-slot.is-open {
-  scrollbar-width: none;
-  /* 不画滚动条，靠渐隐提示：上下还有没露出来的，那一边渐隐；能全部放下时没有滚动进度，两个长度都是 0，不渐隐 */
-  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--fc-choice-above), #000 calc(100% - var(--fc-choice-below)), transparent);
-  mask-image: linear-gradient(to bottom, transparent, #000 var(--fc-choice-above), #000 calc(100% - var(--fc-choice-below)), transparent);
-  /* 它只跟着滚动位置变、自己不动，所以「减弱动态效果」时也要留着（那一条是 animation: none !important） */
-  animation: fc-choice-more linear both !important;
-  animation-timeline: scroll(self block) !important;
-}
-}
 :root footer.composer-panel.chat-surface-mode-full .composer-galgame-options {
   counter-reset: fc-option;
   gap: 6px;
@@ -453,8 +423,7 @@
   min-height: 34px;
   padding: 4px var(--nk-s-3) 4px 5px;
   border: var(--nk-stroke) solid var(--nk-line);
-  /* 一行时高度不到两个圆角，还是胶囊；折了行就是卡片圆角 */
-  border-radius: var(--nk-r-card);
+  border-radius: var(--nk-r-pill);
   background: var(--nk-surface-2);
   color: var(--nk-ink);
   font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
@@ -499,17 +468,9 @@
   font: 500 var(--nk-fs-xs)/1 var(--nk-font);
   letter-spacing: 0;
 }
-/* 选项是要拿来选的：一行放不下就折行，最多三行（她现写的选项长短不定），再长才省略，悬停提示里有全文 */
 :root footer.composer-panel.chat-surface-mode-full .composer-galgame-option-text {
-  display: -webkit-box;
-  padding-block: 2px;
   font-size: inherit;
   line-height: 1.4;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
 }
 
 /* ---------- 录语音消息：和 compact 同一套零件（只换颜色变量和几处形状） ---------- */

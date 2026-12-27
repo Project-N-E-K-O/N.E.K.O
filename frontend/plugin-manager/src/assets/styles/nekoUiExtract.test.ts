@@ -7,12 +7,14 @@ import { Linter } from 'eslint'
 import { afterEach, describe, expect, it } from 'vitest'
 import nekoUiScript from '../../../../../static/neko-ui.js?raw'
 import {
+  extractNekoUiAgency,
   extractNekoUiBlackgold,
   extractNekoUiCore,
   extractNekoUiFloatbarScript,
   extractNekoUiIconMotion,
   extractNekoUiPaw,
   NEKO_UI_FLOATBAR_SCRIPT_SECTION,
+  REQUIRED_AGENCY_TOKENS,
   REQUIRED_BLACKGOLD_TOKENS,
   REQUIRED_CONTRACT_TOKENS,
   REQUIRED_ICON_MOTION_TOKENS,
@@ -36,6 +38,29 @@ describe('extractNekoUiCore', () => {
     expect(extracted).not.toContain('../assets/ui/')
     expect(extracted).not.toContain('[data-nk-palette="blackgold"]')
     expect(extracted).not.toContain('--nk-paw-mask:')
+  })
+
+  it('has every colour and size the agency draws with in one of the two sheets it is drawn from', () => {
+    const [core, agency] = [extractNekoUiCore(source), extractNekoUiAgency(source)]
+    const defined = new Set([...`${core}${agency}`.matchAll(/(--nk-[\w-]+)\s*:/g)].map(([, name]) => name))
+    // (One that is used with something to fall back on may be missing. Her handwriting is left out on purpose: in the console she writes the round hand.)
+    const used = [...agency.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/var\((--nk-[\w-]+)\)/g)].map(([, name]) => name)
+    expect([...new Set(used)].filter((name) => !defined.has(name))).toEqual(['--nk-font-voice-hand'])
+  })
+  it('slices what only the agency draws into a sheet of its own, and keeps it off the first screen', () => {
+    const agency = extractNekoUiAgency(source)
+    for (const token of REQUIRED_AGENCY_TOKENS) expect(agency).toContain(token)
+    expect((agency.match(/\{/g) ?? []).length).toBe((agency.match(/\}/g) ?? []).length)
+    // Every language has her round hand, both themes their own colors.
+    expect(agency).toMatch(/:lang\(ko\) \{ --nk-font-voice-round:/)
+    expect(agency.match(/--nk-cat-1:/g)).toHaveLength(2)
+    const core = extractNekoUiCore(source)
+    expect(core).toContain('.nk-quietlink--sm')
+    // The chat window's yarn ball is no part of the console, wherever its variables stand.
+    expect(core).not.toMatch(/--nk-(?:t-)?(?:hang|yarn)/)
+    // Nor is its night look, the chart of stars.
+    expect(core).not.toContain('--nk-chart')
+    for (const only of ['--nk-cat-1:', '.nk-fam', '.nk-ktag', '.nk-diff', '.nk-guide', '--nk-font-voice-round']) expect(core).not.toContain(only)
   })
 
   it('extracts blackgold overrides cleanly for on-demand loading', () => {
@@ -193,6 +218,10 @@ describe('extractNekoUiFloatbarScript', () => {
   it('carries the hover scroll of text cut off by an ellipsis', () => {
     const script = extractNekoUiFloatbarScript(nekoUiScript)
     expect(script).toContain('function installHoverScroll()')
+    // the marks the console's own markup uses: it has no window.NekoUI to call
+    expect(script).toContain("'data-nk-hover-row'")
+    expect(script).toContain("'data-nk-hover-line'")
+    expect(script).toContain("'data-nk-hover-tab'")
     expect(() => extractNekoUiFloatbarScript(nekoUiScript.replace(/\n\s*installHoverScroll\(\);\n/, '\n'))).toThrow(
       /missing required symbol: installHoverScroll\(\);/,
     )

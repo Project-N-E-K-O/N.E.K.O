@@ -394,7 +394,13 @@ class SessionOwnershipMixin:
             input_mode, deadline, asyncio.current_task(),
             previous_session=getattr(self, "session", None),
         )
-        self._start_operation = operation
+        previous, self._start_operation = getattr(self, "_start_operation", None), operation
+        if input_mode == "audio":
+            # Never awaited: a slow settings read must not hold up a start or a stop.
+            operation.duplex_lookup = asyncio.create_task(self._expect_duplex(operation))
+        elif previous is not None:
+            # A window can still report trouble with that voice after text took over.
+            operation.duplex_expected = previous.uses_duplex
         operation.pending_inputs = tuple(self.pending_input_data)
         begin_manager_session_start(self, input_mode, count=1)
         self._notify_lifecycle_changed()
@@ -406,6 +412,15 @@ class SessionOwnershipMixin:
         if callable(notify_tts_state):
             notify_tts_state()
         return operation, _start_context.set(operation)
+
+    async def _expect_duplex(self, operation):
+        from .client_bootstrap import duplex_selected
+
+        try:
+            operation.duplex_expected = await duplex_selected(self)
+        except Exception as exc:
+            # Without an answer, windows follow the ordinary rules.
+            logger.warning("Voice model lookup failed (%s)", type(exc).__name__)
 
     async def _discard_start_reservation_inputs(self, operation):
         async with self.input_cache_lock:
@@ -427,6 +442,8 @@ class SessionOwnershipMixin:
         operation.finished.set()
         # A failed start can finish before constructing any voice client.
         operation.voice_target_ready.set()
+        if operation.duplex_lookup is not None:
+            operation.duplex_lookup.cancel()
         operation.previous_session = None
         if self._start_operation is operation:
             end_manager_session_start(self, reset_count=True)

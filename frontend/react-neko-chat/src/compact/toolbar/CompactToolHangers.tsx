@@ -343,7 +343,7 @@ export default function CompactToolHangers({
       return undefined;
     }
     const name = entries.get(heldId)?.label ?? '';
-    showHint(i18n('chat.toolbarPropHeld', '{{name}} in hand: click her, Esc to put it down', { name }), false);
+    showHint(i18n('chat.toolbarPropHeld', '{{name}}: click her, Esc to put it down', { name }), false);
     if (prefersReducedMotion()) return undefined;
     setJustLit(true);
     const timer = window.setTimeout(() => setJustLit(false), 1000);
@@ -953,6 +953,7 @@ export default function CompactToolHangers({
         type="button"
         aria-label={label}
         data-tray-id={id}
+        data-nk-hover-row=""
         tabIndex={trayOpen ? 0 : -1}
         onMouseDown={event => event.preventDefault()}
         onClick={event => addItem(id, event.currentTarget, event.detail === 0)}
@@ -961,7 +962,7 @@ export default function CompactToolHangers({
           <span className="compact-tool-orb-face" aria-hidden="true" />
           <EntryArt entry={entry} className="compact-tool-orb-art" />
         </span>
-        <span className="compact-tool-tray-label">{entry.label}</span>
+        <span className="compact-tool-tray-label" data-nk-hover-line="">{entry.label}</span>
       </button>
     );
   };

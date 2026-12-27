@@ -242,6 +242,7 @@ jobs:
           node --test tests/frontend/asr_input_delivery_status.test.cjs
           node --test tests/frontend/audio_message_host.test.cjs
           node --test tests/frontend/audio_message_visit.test.cjs
+          node --test static/react-chat-surface-visibility.test.cjs tests/frontend/idle_chat_terminal_state.test.cjs
           node --test tests/frontend/mic_recovery_route.test.cjs
           node --test tests/frontend/voice_preparing_toast.test.cjs
           node --test tests/frontend/pngtuber_tracked_animation.test.cjs
@@ -273,6 +274,11 @@ jobs:
         run: >-
           node --test
           tests/frontend/desktop_window_gravity.test.cjs
+          tests/frontend/desktop_window_edge_peek.test.cjs
+          tests/frontend/desktop_window_top_edge_perch.test.cjs
+          tests/frontend/desktop_window_door_walk.test.cjs
+          tests/frontend/desktop_window_interactions.test.cjs
+          tests/frontend/edge_peek_controller.test.cjs
           tests/frontend/desktop_window_sensing_cat1.test.cjs
           tests/frontend/cat_happy_independent_action.test.cjs
           tests/frontend/cat_emotion_reaction.test.cjs
@@ -371,6 +377,7 @@ jobs:
           tests/frontend/test_cat_playground_yarn_movement.py
           tests/frontend/test_cat_playground_yarn_action.py
           tests/frontend/test_neko_ui_float_scrollbar.py
+          tests/frontend/test_latin_quotes_width.py
           --browser chromium -q -o cache_dir=${{ runner.temp }}/cat-basic-pytest-cache
 
   agent-task-hud-motion-browser:

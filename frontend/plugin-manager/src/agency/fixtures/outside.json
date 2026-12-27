@@ -1,0 +1,760 @@
+{
+ "list": {
+  "sessions": [
+   {
+    "id": "o-1",
+    "runtime": "codex",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "给搬家清单加一列体积",
+    "workdir": "D:\\搬家",
+    "project": "搬家清单",
+    "created_at": 1766294000,
+    "updated_at": 1766297600,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-2",
+    "runtime": "claude-code",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "把箱子编号改成按房间",
+    "workdir": "D:\\搬家",
+    "project": "搬家清单",
+    "created_at": 1766285600,
+    "updated_at": 1766289200,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-3",
+    "runtime": "codex",
+    "account": "acc_1",
+    "accounts": [
+     "acc_1"
+    ],
+    "title": "算一下要几趟车",
+    "workdir": "D:\\搬家",
+    "project": "搬家清单",
+    "created_at": 1766271200,
+    "updated_at": 1766274800,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-4",
+    "runtime": "kimi-code",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "翻译搬家公司的合同",
+    "workdir": "D:\\搬家",
+    "project": "搬家清单",
+    "created_at": 1766210000,
+    "updated_at": 1766213600,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-5",
+    "runtime": "claude-code",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "照片按日期归好",
+    "workdir": "D:\\搬家",
+    "project": "搬家清单",
+    "created_at": 1766123600,
+    "updated_at": 1766127200,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-6",
+    "runtime": "opencode",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "导出成表格文件",
+    "workdir": "D:\\搬家",
+    "project": "搬家清单",
+    "created_at": 1766120000,
+    "updated_at": 1766123600,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-7",
+    "runtime": "codex",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "",
+    "workdir": "D:\\搬家",
+    "project": "搬家清单",
+    "created_at": 1766037200,
+    "updated_at": 1766040800,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-8",
+    "runtime": "zcode",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "找出重复的条目",
+    "workdir": "D:\\搬家",
+    "project": "搬家清单",
+    "created_at": 1765950800,
+    "updated_at": 1765954400,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-9",
+    "runtime": "codex",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "量一下沙发能不能进门",
+    "workdir": "D:\\搬家",
+    "project": "搬家清单",
+    "created_at": 1765864400,
+    "updated_at": 1765868000,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-10",
+    "runtime": "claude-code",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "周报模板换个写法",
+    "workdir": "D:\\周报",
+    "project": "周报",
+    "created_at": 1766278400,
+    "updated_at": 1766282000,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-11",
+    "runtime": "antigravity",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "画一张风力图",
+    "workdir": "D:\\周报",
+    "project": "周报",
+    "created_at": 1766202800,
+    "updated_at": 1766206400,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": true
+   },
+   {
+    "id": "o-12",
+    "runtime": "qwen-code",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "把上周的数字对一遍",
+    "workdir": "D:\\周报",
+    "project": "周报",
+    "created_at": 1765778000,
+    "updated_at": 1765781600,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-13",
+    "runtime": "codex",
+    "account": "acc_1",
+    "accounts": [
+     "acc_1"
+    ],
+    "title": "给小站换一个首页",
+    "workdir": "C:\\Users\\me\\code\\little-site",
+    "project": "",
+    "created_at": 1766264000,
+    "updated_at": 1766267600,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-14",
+    "runtime": "claude-code",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "图片加载太慢，看看是哪里",
+    "workdir": "C:\\Users\\me\\code\\little-site",
+    "project": "",
+    "created_at": 1766192000,
+    "updated_at": 1766195600,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-15",
+    "runtime": "opencode",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "写一份部署说明",
+    "workdir": "C:\\Users\\me\\code\\little-site",
+    "project": "",
+    "created_at": 1765605200,
+    "updated_at": 1765608800,
+    "archived": false,
+    "hidden": false,
+    "missing": true,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-16",
+    "runtime": "qoder",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "登录页的三个用例没过",
+    "workdir": "C:\\Users\\me\\code\\little-site",
+    "project": "",
+    "created_at": 1765346000,
+    "updated_at": 1765349600,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-17",
+    "runtime": "codebuddy",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "整理一下依赖",
+    "workdir": "C:\\Users\\me\\code\\toolbox",
+    "project": "",
+    "created_at": 1765259600,
+    "updated_at": 1765263200,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-18",
+    "runtime": "codex",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "写个小脚本改文件名",
+    "workdir": "C:\\Users\\me\\code\\toolbox",
+    "project": "",
+    "created_at": 1765173200,
+    "updated_at": 1765176800,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-19",
+    "runtime": "claude-code",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "帮我想三个店名",
+    "workdir": "",
+    "project": "",
+    "created_at": 1765000400,
+    "updated_at": 1765004000,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   },
+   {
+    "id": "o-20",
+    "runtime": "codex",
+    "account": "own",
+    "accounts": [
+     "own"
+    ],
+    "title": "这段正则是什么意思",
+    "workdir": "",
+    "project": "",
+    "created_at": 1764568400,
+    "updated_at": 1764572000,
+    "archived": false,
+    "hidden": false,
+    "missing": false,
+    "epoch": 0,
+    "continued": false,
+    "only_read": false
+   }
+  ],
+  "asking": false,
+  "asked_at": 1766299880,
+  "places": [
+   {
+    "runtime": "codex",
+    "account": "own",
+    "state": "done",
+    "code": null,
+    "detail": "",
+    "count": 3,
+    "at": 1766299880
+   },
+   {
+    "runtime": "claude-code",
+    "account": "own",
+    "state": "done",
+    "code": null,
+    "detail": "",
+    "count": 3,
+    "at": 1766299880
+   },
+   {
+    "runtime": "opencode",
+    "account": "own",
+    "state": "done",
+    "code": null,
+    "detail": "",
+    "count": 3,
+    "at": 1766299880
+   },
+   {
+    "runtime": "qwen-code",
+    "account": "own",
+    "state": "done",
+    "code": null,
+    "detail": "",
+    "count": 3,
+    "at": 1766299880
+   },
+   {
+    "runtime": "kimi-code",
+    "account": "own",
+    "state": "done",
+    "code": null,
+    "detail": "",
+    "count": 3,
+    "at": 1766299880
+   },
+   {
+    "runtime": "zcode",
+    "account": "own",
+    "state": "done",
+    "code": null,
+    "detail": "",
+    "count": 3,
+    "at": 1766299880
+   },
+   {
+    "runtime": "codebuddy",
+    "account": "own",
+    "state": "done",
+    "code": null,
+    "detail": "",
+    "count": 3,
+    "at": 1766299880
+   },
+   {
+    "runtime": "qoder",
+    "account": "own",
+    "state": "failed",
+    "code": "not_signed_in",
+    "detail": "Authentication required",
+    "count": 3,
+    "at": 1766299880
+   },
+   {
+    "runtime": "antigravity",
+    "account": "own",
+    "state": "done",
+    "code": null,
+    "detail": "",
+    "count": 3,
+    "at": 1766299880
+   },
+   {
+    "runtime": "codex",
+    "account": "acc_1",
+    "state": "done",
+    "code": null,
+    "detail": "",
+    "count": 2,
+    "at": 1766299880
+   }
+  ],
+  "abilities": [
+   {
+    "runtime": "codex",
+    "display": "Codex",
+    "lists": "all",
+    "renames": true,
+    "archives": true,
+    "deletes": "with_children",
+    "timed": true,
+    "shares": "links",
+    "shared": false,
+    "tried": true
+   },
+   {
+    "runtime": "claude-code",
+    "display": "Claude Code",
+    "lists": "all",
+    "renames": true,
+    "archives": false,
+    "deletes": "with_children",
+    "timed": false,
+    "shares": "links",
+    "shared": false,
+    "tried": true
+   },
+   {
+    "runtime": "opencode",
+    "display": "OpenCode",
+    "lists": "all",
+    "renames": true,
+    "archives": true,
+    "deletes": "with_children",
+    "timed": true,
+    "shares": "",
+    "shared": false,
+    "tried": true
+   },
+   {
+    "runtime": "qwen-code",
+    "display": "Qwen Code",
+    "lists": "by_folder",
+    "renames": true,
+    "archives": false,
+    "deletes": "for_good",
+    "timed": true,
+    "shares": "links",
+    "shared": false,
+    "tried": false
+   },
+   {
+    "runtime": "kimi-code",
+    "display": "Kimi Code",
+    "lists": "partly",
+    "renames": true,
+    "archives": true,
+    "deletes": "for_good",
+    "timed": false,
+    "shares": "links",
+    "shared": false,
+    "tried": false
+   },
+   {
+    "runtime": "zcode",
+    "display": "ZCode",
+    "lists": "all",
+    "renames": true,
+    "archives": false,
+    "deletes": "hidden",
+    "timed": true,
+    "shares": "variable",
+    "shared": false,
+    "tried": false
+   },
+   {
+    "runtime": "codebuddy",
+    "display": "CodeBuddy",
+    "lists": "all",
+    "renames": true,
+    "archives": false,
+    "deletes": "for_good",
+    "timed": false,
+    "shares": "already",
+    "shared": false,
+    "tried": false
+   },
+   {
+    "runtime": "qoder",
+    "display": "Qoder",
+    "lists": "by_folder",
+    "renames": false,
+    "archives": false,
+    "deletes": "with_children",
+    "timed": false,
+    "shares": "links",
+    "shared": false,
+    "tried": false
+   },
+   {
+    "runtime": "antigravity",
+    "display": "Antigravity",
+    "lists": "all",
+    "renames": false,
+    "archives": false,
+    "deletes": "for_good",
+    "timed": true,
+    "shares": "already",
+    "shared": false,
+    "tried": false
+   }
+  ],
+  "accounts": {
+   "acc_1": "公司那个号"
+  }
+ },
+ "journal": [
+  {
+   "type": "turn",
+   "id": "outside:o-1/1",
+   "cursor": 101,
+   "rev": 101,
+   "at": 1766289200,
+   "turn": "outside:o-1/1",
+   "commission": "outside:o-1",
+   "ended_at": 1766289295,
+   "end": "done",
+   "usage": {
+    "requests": 0,
+    "tokens": 0
+   }
+  },
+  {
+   "type": "brief",
+   "id": "outside:o-1:2",
+   "cursor": 102,
+   "rev": 102,
+   "at": 1766289200,
+   "turn": "outside:o-1/1",
+   "commission": "outside:o-1",
+   "from": "user",
+   "human": true,
+   "text": "总表里每个箱子只写了件数，帮我想想体积怎么估"
+  },
+  {
+   "type": "tool",
+   "id": "outside:o-1:3",
+   "cursor": 103,
+   "rev": 103,
+   "at": 1766289208,
+   "turn": "outside:o-1/1",
+   "commission": "outside:o-1",
+   "call_id": "c3",
+   "tool": "shell",
+   "tool_kind": "shell",
+   "state": "ok",
+   "ended_at": 1766289210,
+   "subject": "rg -n 箱 清单/总表.csv",
+   "args": "{\"command\": \"rg -n 箱 清单/总表.csv\"}",
+   "args_full": null,
+   "result": "12:书,3 箱\n27:锅和碗,4 箱\n",
+   "result_full": null,
+   "result_size": null
+  },
+  {
+   "type": "tool",
+   "id": "outside:o-1:4",
+   "cursor": 104,
+   "rev": 104,
+   "at": 1766289220,
+   "turn": "outside:o-1/1",
+   "commission": "outside:o-1",
+   "call_id": "c4",
+   "tool": "shell",
+   "tool_kind": "shell",
+   "state": "ok",
+   "ended_at": 1766289222,
+   "subject": "python -c \"print(60*40*35/1e6)\"",
+   "args": "{\"command\": \"python -c \\\"print(60*40*35/1e6)\\\"\"}",
+   "args_full": null,
+   "result": "0.084\n",
+   "result_full": null,
+   "result_size": null,
+   "exit_code": 0
+  },
+  {
+   "type": "reply",
+   "id": "outside:o-1:5",
+   "cursor": 105,
+   "rev": 105,
+   "at": 1766289290,
+   "turn": "outside:o-1/1",
+   "commission": "outside:o-1",
+   "text": "最省事的办法是按箱型估：小号 0.03、中号 0.05、大号 0.08 立方米。清单里的箱子只有这三种，加一列箱型就能算出来。"
+  },
+  {
+   "type": "turn",
+   "id": "outside:o-1/10",
+   "cursor": 201,
+   "rev": 201,
+   "at": 1766297480,
+   "turn": "outside:o-1/10",
+   "commission": "outside:o-1",
+   "ended_at": 1766297550,
+   "end": "done",
+   "usage": {
+    "requests": 0,
+    "tokens": 0
+   }
+  },
+  {
+   "type": "brief",
+   "id": "outside:o-1:11",
+   "cursor": 202,
+   "rev": 202,
+   "at": 1766297480,
+   "turn": "outside:o-1/10",
+   "commission": "outside:o-1",
+   "from": "user",
+   "human": true,
+   "text": "好，就按这个加"
+  },
+  {
+   "type": "tool",
+   "id": "outside:o-1:12",
+   "cursor": 203,
+   "rev": 203,
+   "at": 1766297486,
+   "turn": "outside:o-1/10",
+   "commission": "outside:o-1",
+   "call_id": "c12",
+   "tool": "edit",
+   "tool_kind": "edit",
+   "state": "ok",
+   "ended_at": 1766297488,
+   "subject": "清单/总表.csv",
+   "args": "{\"command\": \"清单/总表.csv\"}",
+   "args_full": null,
+   "result": "",
+   "result_full": null,
+   "result_size": null,
+   "files": [
+    {
+     "path": "清单/总表.csv",
+     "status": "modified",
+     "added": 41,
+     "deleted": 41,
+     "patch": null
+    }
+   ]
+  },
+  {
+   "type": "tool",
+   "id": "outside:o-1:13",
+   "cursor": 204,
+   "rev": 204,
+   "at": 1766297510,
+   "turn": "outside:o-1/10",
+   "commission": "outside:o-1",
+   "call_id": "c13",
+   "tool": "shell",
+   "tool_kind": "shell",
+   "state": "ok",
+   "ended_at": 1766297512,
+   "subject": "python tools/export.py --volume",
+   "args": "{\"command\": \"python tools/export.py --volume\"}",
+   "args_full": null,
+   "result": "总体积 2.31 立方米\n",
+   "result_full": null,
+   "result_size": null,
+   "exit_code": 0
+  },
+  {
+   "type": "reply",
+   "id": "outside:o-1:14",
+   "cursor": 205,
+   "rev": 205,
+   "at": 1766297546,
+   "turn": "outside:o-1/10",
+   "commission": "outside:o-1",
+   "text": "加好了：多了「箱型」和「体积」两列，41 箱一共 **2.31 立方米**，一辆面包车一趟能装下。"
+  }
+ ]
+}

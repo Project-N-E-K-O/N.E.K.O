@@ -218,4 +218,5 @@ def test_native_runtime_module_imports_only_the_standard_library() -> None:
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0
             imported.add(node.module)
-    assert imported == {"__future__", "os", "collections.abc"}
+    # (``re`` brings in only small modules of the standard library.)
+    assert imported == {"__future__", "os", "re", "collections.abc"}

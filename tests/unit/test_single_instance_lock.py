@@ -16,6 +16,7 @@ import time
 import pytest
 
 from tests.fake_clock import patch_module_clock
+from tests.support.loop_waits import WaitBudget
 from utils import single_instance
 
 _HOLDER_SCRIPT = textwrap.dedent(
@@ -156,8 +157,8 @@ def test_the_kernel_frees_the_lock_when_the_holder_is_killed(runtime_dir):
     assert record_file.exists()
     # ...and is correctly reported as belonging to nobody, because liveness is
     # proven by the lock rather than by the record.
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
+    budget = WaitBudget(5)
+    while not budget.spent():
         if single_instance.owner_status()[0] == single_instance.OWNER_FREE:
             break
         time.sleep(0.05)

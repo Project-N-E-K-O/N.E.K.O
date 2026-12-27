@@ -209,8 +209,8 @@ let live2DPeekDisplayRefresh = null;
 function getLive2DNiriPetVirtualViewport() {
     try {
         const api = window.__nekoNiriPetPhysicalCrop;
-        if (!api || typeof api.getState !== 'function') return null;
-        const state = api.getState();
+        // 和渲染器使用同一份布局。指针坐标仍等裁剪 commit 后才切换。
+        const state = typeof api?.getLayoutState === 'function' ? api.getLayoutState() : api?.getState?.();
         const virtualBounds = state && state.enabled === true ? state.virtualBounds : null;
         const width = Number(virtualBounds && virtualBounds.width);
         const height = Number(virtualBounds && virtualBounds.height);
@@ -275,6 +275,7 @@ function refreshLive2DPeekDisplayContext(force = false) {
                 ? {
                     version,
                     displayId: snapshot.display.id,
+                    displayBounds: normalizeLive2DPeekRect(snapshot.display.bounds),
                     revision: Number(snapshot.revision) || 0,
                     screenX,
                     screenY,
@@ -487,8 +488,26 @@ function getLive2DModelGeometryRegions(manager, model) {
     }
 }
 
-function getLive2DModelGeometryBounds(manager, model) {
-    const regions = getLive2DModelGeometryRegions(manager, model);
+function getLive2DModelGeometryBounds(manager, model, releaseGeometry) {
+    let regions;
+    if (releaseGeometry && document.body?.classList.contains('neko-gal-curtain-on')) {
+        // 按模型自身的锚点和最新倍率变换松手时的桌面区域，排除剧场镜头的平移和缩放。
+        const sx = model.scale.x / releaseGeometry.scaleX;
+        const sy = model.scale.y / releaseGeometry.scaleY;
+        if (!Number.isFinite(sx) || !Number.isFinite(sy) || !sx || !sy) return null;
+        regions = releaseGeometry.regions.map(rect => {
+            const x1 = model.x + (rect.left - releaseGeometry.x) * sx;
+            const x2 = model.x + (rect.right - releaseGeometry.x) * sx;
+            const y1 = model.y + (rect.top - releaseGeometry.y) * sy;
+            const y2 = model.y + (rect.bottom - releaseGeometry.y) * sy;
+            return {
+                left: Math.min(x1, x2), right: Math.max(x1, x2), width: Math.abs(x2 - x1),
+                top: Math.min(y1, y2), bottom: Math.max(y1, y2), height: Math.abs(y2 - y1)
+            };
+        });
+    } else {
+        regions = getLive2DModelGeometryRegions(manager, model);
+    }
     if (!regions.length) return null;
     const left = Math.min(...regions.map((rect) => rect.left));
     const top = Math.min(...regions.map((rect) => rect.top));
@@ -571,7 +590,7 @@ function isLive2DPeekSideOverflowSafe(manager, workArea) {
 }
 
 function getLive2DPeekEdgeContact(manager, model, viewport = null, options = null) {
-    const geometry = getLive2DModelGeometryBounds(manager, model);
+    const geometry = getLive2DModelGeometryBounds(manager, model, options?.releaseGeometry);
     const fullViewport = getLive2DPeekViewport(geometry, manager);
     const workArea = viewport || getLive2DPeekTriggerViewport(fullViewport);
     if (!geometry || !workArea) return null;
@@ -633,9 +652,9 @@ function getLive2DPeekEdgeContact(manager, model, viewport = null, options = nul
     };
 }
 
-function validateLive2DPeekEdgeContact(manager, model, initialContact) {
+function validateLive2DPeekEdgeContact(manager, model, initialContact, releaseGeometry) {
     if (!initialContact || !initialContact.side || !initialContact.workArea) return null;
-    const geometry = getLive2DModelGeometryBounds(manager, model);
+    const geometry = getLive2DModelGeometryBounds(manager, model, releaseGeometry);
     const workArea = initialContact.workArea;
     if (!geometry) return null;
 
@@ -1829,7 +1848,7 @@ Live2DManager.prototype._checkSnapRequired = async function (model, options = {}
     const { afterDisplaySwitch = false, threshold: customThreshold } = options;
 
     try {
-        const bounds = getLive2DModelGeometryBounds(this, model);
+        const bounds = getLive2DModelGeometryBounds(this, model, options.releaseGeometry);
         if (!bounds) return null;
         const modelLeft = bounds.left;
         const modelRight = bounds.right;
@@ -2130,6 +2149,44 @@ function getLive2DRendererPointer(event, manager) {
     };
 }
 
+// 节能探身退回整屏时，Windows 可能继续按旧窗口生成一串鼠标事件，
+// 连 screenX/Y 也会用旧 client 坐标加上新窗口原点。保留这次拖动的两套原点。
+function getLive2DPeekDragCrop(event, pointer) {
+    if (event?.pointerType !== 'mouse') return null;
+    let crop;
+    try { crop = getLive2DNiriPetPhysicalCropApi()?.getState?.(); } catch (_) { return null; }
+    if (!crop?.enabled || !String(crop.source).startsWith('power-save:')) return null;
+    const origin = normalizeLive2DPoint(crop.virtualBounds);
+    const offset = normalizeLive2DPoint({ x: crop.offsetX, y: crop.offsetY });
+    if (!origin || !offset || (!offset.x && !offset.y)) return null;
+    return { origin, offset, last: pointer, sampling: false, queuedMove: null };
+}
+
+// 主进程读取的是处理 IPC 时的光标，可能已经先于当前事件到达下一位置。
+async function resolveLive2DPeekDragPoint(crop, pointer, oldWindow, releasing) {
+    const nearest = reference => {
+        const distance = point => Math.hypot(point.x - reference.x, point.y - reference.y);
+        return distance(oldWindow) < distance(pointer) ? oldWindow : pointer;
+    };
+    const previous = nearest(crop.last);
+    // 旧宿主及原生 Wayland 可能暴露兼容接口，但不保证全局光标可用。
+    if (window.__NEKO_DESKTOP_RUNTIME__?.canReadGlobalCursorScreenPoint !== true) return { point: previous };
+    // 事件与系统光标可能有 1 CSS px 的取整差。
+    const matches = (a, b) => Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1;
+    let cursor;
+    try {
+        cursor = await window.electronScreen?.getCursorPoint?.();
+    } catch (_) { /* 主进程不可用时按上一个有效位置判断。 */ }
+    if (!Number.isFinite(cursor?.screenX) || !Number.isFinite(cursor?.screenY)) return { point: previous };
+    // 松手后若又收到鼠标移动，当前光标即使恰好命中另一候选，也不能代表松手时的位置。
+    if (releasing && (crop.movedAfterRelease || matches(previous, crop.last))) return { point: previous };
+    const sample = { x: cursor.screenX - crop.origin.x, y: cursor.screenY - crop.origin.y };
+    const measured = nearest(sample);
+    if (matches(measured, sample)) return { point: measured, confirmedFullscreen: measured === pointer };
+    // 采样与两套坐标都不吻合且窗口判断冲突时，拖动中先跟随系统光标，松手则沿用上次判断。
+    return { point: !releasing && measured !== previous ? sample : previous };
+}
+
 function getLive2DModelLocalGrabPoint(model, pointer) {
     if (!model || !pointer || typeof model.toLocal !== 'function') return null;
     try {
@@ -2139,26 +2196,29 @@ function getLive2DModelLocalGrabPoint(model, pointer) {
     }
 }
 
-function placeLive2DGrabPointAtPointer(model, localGrabPoint, pointer) {
-    if (!model || !localGrabPoint || !pointer || typeof model.toGlobal !== 'function') return false;
+function getLive2DGrabPosition(model, localGrabPoint, pointer) {
+    if (!model || !localGrabPoint || !pointer || typeof model.toGlobal !== 'function') return null;
     try {
-        const currentGlobal = normalizeLive2DPoint(model.toGlobal(localGrabPoint));
-        if (!currentGlobal) return false;
+        let current = normalizeLive2DPoint(model.toGlobal(localGrabPoint));
+        if (!current) return null;
         const parent = model.parent;
         if (parent && typeof parent.toLocal === 'function') {
-            const desiredParent = normalizeLive2DPoint(parent.toLocal(pointer));
-            const currentParent = normalizeLive2DPoint(parent.toLocal(currentGlobal));
-            if (!desiredParent || !currentParent) return false;
-            model.x += desiredParent.x - currentParent.x;
-            model.y += desiredParent.y - currentParent.y;
-        } else {
-            model.x += pointer.x - currentGlobal.x;
-            model.y += pointer.y - currentGlobal.y;
+            pointer = normalizeLive2DPoint(parent.toLocal(pointer));
+            current = normalizeLive2DPoint(parent.toLocal(current));
+            if (!pointer || !current) return null;
         }
-        return true;
+        return { x: model.x + (pointer.x - current.x), y: model.y + (pointer.y - current.y) };
     } catch (_) {
-        return false;
+        return null;
     }
+}
+
+function placeLive2DGrabPointAtPointer(model, localGrabPoint, pointer,
+    position = getLive2DGrabPosition(model, localGrabPoint, pointer)) {
+    if (!position) return false;
+    model.x = position.x;
+    model.y = position.y;
+    return true;
 }
 
 Live2DManager.prototype._settleLive2DDragTerminal = async function (model, options = {}) {
@@ -2166,58 +2226,76 @@ Live2DManager.prototype._settleLive2DDragTerminal = async function (model, optio
     const expectedGeneration = Number.isFinite(Number(options.dragGeneration))
         ? Number(options.dragGeneration)
         : (Number(this._live2DDragGeneration) || 0);
-    const isCurrentSettlement = () =>
+    const isCurrentDrag = () =>
         (Number(this._live2DDragGeneration) || 0) === expectedGeneration &&
         !model.destroyed &&
         this.currentModel === model;
-    if (!isCurrentSettlement()) return false;
+    if (!isCurrentDrag()) return false;
 
-    await this._checkAndSwitchDisplay(model, {
+    const switched = await this._checkAndSwitchDisplay(model, {
         releaseScreenPoint: options.releaseScreenPoint,
-        isCurrentSettlement
+        releaseGeometry: options.releaseGeometry,
+        isCurrentSettlement: isCurrentDrag
     });
-    if (!isCurrentSettlement()) return false;
+    if (!isCurrentDrag()) return false;
     const displaySwitchIdle = this._live2DDisplaySwitchIdlePromise;
     if (displaySwitchIdle && typeof displaySwitchIdle.then === 'function') {
         await displaySwitchIdle;
-        if (!isCurrentSettlement()) return false;
+        if (!isCurrentDrag()) return false;
     }
     if (isLive2DPeekDesktopRuntime() && window.electronScreen) {
         const settledContext = await waitForLive2DDesktopCoordinateSettlement();
-        if (!isCurrentSettlement()) return false;
+        if (!isCurrentDrag()) return false;
         if (!settledContext) {
             console.warn('[Live2D] 桌面坐标尚未落稳，停止本次拖拽结算');
             return false;
         }
     }
 
-    const edgeContact = isLive2DPeekEnabled()
-        ? getLive2DPeekEdgeContact(this, model, null, options)
-        : null;
-    const originalPosition = { x: model.x, y: model.y };
-    if (edgeContact && settleLive2DBaseAtEdgeContact(model, edgeContact)) {
-        const settledContact = validateLive2DPeekEdgeContact(this, model, edgeContact);
-        if (settledContact) {
-            if (!isCurrentSettlement()) return false;
-            await this._savePositionAfterInteraction({ isCurrentSettlement });
-            if (!isCurrentSettlement()) return false;
-            await this._tryApplyLive2DPeek(model, settledContact, { isCurrentSettlement });
-            if (!isCurrentSettlement()) return false;
-            return true;
+    // 保存或应用贴边期间若再次缩放，仅重算模型边界，不重复换屏。新拖动仍会终止旧结算。
+    const trackWheel = options.wheelZoomGeneration !== undefined;
+    while (isCurrentDrag()) {
+        const wheelGeneration = this._live2DWheelZoomGeneration || 0;
+        const isCurrentSettlement = () => isCurrentDrag() &&
+            (!trackWheel || wheelGeneration === (this._live2DWheelZoomGeneration || 0));
+        const zoomed = trackWheel && options.wheelZoomGeneration !== wheelGeneration;
+        const wheelSnapCompleted = zoomed && !switched && !this._snapCheckTimer;
+        // 松手结算接管吸附和保存，松手前排队的滚轮也不能再次改写最终落点。
+        if (trackWheel && this._snapCheckTimer) {
+            clearTimeout(this._snapCheckTimer);
+            this._snapCheckTimer = null;
         }
-        if (!isCurrentSettlement()) return false;
-        model.x = originalPosition.x;
-        model.y = originalPosition.y;
-    }
 
-    if (!isCurrentSettlement()) return false;
-    const snapped = await this._checkAndPerformSnap(model, { isCurrentSettlement });
-    if (!isCurrentSettlement()) return false;
-    if (!snapped) {
+        const edgeContact = isLive2DPeekEnabled()
+            ? getLive2DPeekEdgeContact(this, model, null, options)
+            : null;
+        const originalPosition = { x: model.x, y: model.y };
+        if (edgeContact && settleLive2DBaseAtEdgeContact(model, edgeContact)) {
+            const settledContact = validateLive2DPeekEdgeContact(this, model, edgeContact, options.releaseGeometry);
+            if (settledContact) {
+                if (!isCurrentSettlement()) continue;
+                await this._savePositionAfterInteraction({ isCurrentSettlement });
+                if (!isCurrentSettlement()) continue;
+                await this._tryApplyLive2DPeek(model, settledContact, { isCurrentSettlement });
+                if (!isCurrentSettlement()) continue;
+                return true;
+            }
+            if (!isCurrentSettlement()) continue;
+            model.x = originalPosition.x;
+            model.y = originalPosition.y;
+        }
+
+        // 定时器结束只代表滚轮已检查过吸附，不能据此推断偏好请求成功。
+        if (!isCurrentSettlement()) continue;
+        if (!wheelSnapCompleted) {
+            const snapped = await this._checkAndPerformSnap(model, { isCurrentSettlement, releaseGeometry: options.releaseGeometry });
+            if (!isCurrentSettlement()) return false;
+            if (snapped) return true;
+        }
         await this._savePositionAfterInteraction({ isCurrentSettlement });
-        if (!isCurrentSettlement()) return false;
+        return isCurrentSettlement();
     }
-    return true;
+    return false;
 };
 
 // 设置拖拽功能
@@ -2242,6 +2320,8 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     let galDragBlocked = false;   // this gesture was held still by a theater curtain show
     let edgePeekStartedDrag = false;
     let edgePeekDragCleared = false;
+    let peekDragCrop = null;
+    let pendingPeekRelease = null;
     const CLICK_THRESHOLD_DISTANCE = 10; // 移动距离阈值（像素）
     const CLICK_THRESHOLD_TIME = 300; // 时间阈值（毫秒）
 
@@ -2252,16 +2332,16 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         return { screenX, screenY };
     };
 
-    const recordDragHintPointerEdgeRelease = async () => {
+    const recordDragHintPointerEdgeRelease = async (start, end) => {
         const helper = window.NekoAvatarMultiScreenDragHint;
         if (!helper || typeof helper.recordPointerEdgeRelease !== 'function') return false;
-        if (!dragHintStartPointer || !dragHintLastPointer) return false;
+        if (!start || !end) return false;
         return await helper.recordPointerEdgeRelease('live2d', {
-            startedAt: dragHintStartPointer.startedAt,
-            startScreenX: dragHintStartPointer.screenX,
-            startScreenY: dragHintStartPointer.screenY,
-            screenX: dragHintLastPointer.screenX,
-            screenY: dragHintLastPointer.screenY
+            startedAt: start.startedAt,
+            startScreenX: start.screenX,
+            startScreenY: start.screenY,
+            screenX: end.screenX,
+            screenY: end.screenY
         });
     };
 
@@ -2301,9 +2381,15 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     };
 
     const cancelLocalDragSession = () => {
-        if (!this._isDraggingModel) return;
+        // 松手后没有新手势时，取消等待中的采样。新手势越过阈值前，取消只属于这次按下。
+        if (!this._isDraggingModel) {
+            if (pendingPeekRelease) this._live2DReleaseGeometry = null;
+            pendingPeekRelease = null;
+            return;
+        }
         releaseLocalDragUi();
         dragGrabLocalPoint = null;
+        peekDragCrop = null;
         hasMoved = false;
         edgePeekStartedDrag = false;
         edgePeekDragCleared = false;
@@ -2359,6 +2445,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         }
 
         const edgePeekOnPointerDown = this.isLive2DPeekActive();
+        peekDragCrop = null;
         edgePeekStartedDrag = edgePeekOnPointerDown;
         edgePeekDragCleared = false;
         if (!edgePeekOnPointerDown) {
@@ -2379,11 +2466,13 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             this._isDraggingModel = false;
             return;
         }
+        const downEvent = event.nativeEvent || originalEvent;
+        if (edgePeekOnPointerDown) peekDragCrop = getLive2DPeekDragCrop(downEvent, globalPos);
         // 记录点击开始信息
         clickStartTime = Date.now();
         clickStartX = globalPos.x;
         clickStartY = globalPos.y;
-        dragHintStartPointer = captureDragHintPointer(originalEvent);
+        dragHintStartPointer = captureDragHintPointer(peekDragCrop ? downEvent : originalEvent);
         if (dragHintStartPointer) {
             dragHintStartPointer.startedAt = Date.now();
         }
@@ -2409,17 +2498,89 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         onDragStart(event);
     });
 
+    const isCurtainBlockingDrag = () =>
+        galDragBlocked || document.body?.classList.contains('neko-gal-curtain-on');
+
+    const placePeekDragPoint = async (event, pointer, releasing) => {
+        const crop = releasing ? pendingPeekRelease : peekDragCrop;
+        const grab = dragGrabLocalPoint;
+        const toScreenPoint = point => ({ screenX: crop.origin.x + point.x, screenY: crop.origin.y + point.y });
+        const place = (point, position) => {
+            crop.last = point;
+            const screenPoint = toScreenPoint(point);
+            placeLive2DGrabPointAtPointer(model, grab, point, position);
+            if (!releasing) {
+                dragHintLastPointer = screenPoint;
+                void recordDragHintPointerEdgeApproach();
+            }
+            return screenPoint;
+        };
+        const cropped = !!getLive2DNiriPetPhysicalCropApi();
+        // 原生窗口可能先于裁剪 API 恢复。此时 pointer 已加过偏移，取原始窗口坐标再判别。
+        const restored = Math.abs(window.screenX - crop.origin.x) <= 1 &&
+            Math.abs(window.screenY - crop.origin.y) <= 1;
+        if (!pointer || (cropped && !restored)) return place(pointer || crop.last);
+
+        let sample = {
+            local: cropped ? getLive2DNiriPetPointerCoordinates(event).local : pointer,
+            nativeFullscreen: !cropped && event.isTrusted !== false
+        };
+        // 移动期间只替换排队的事件，不能让连续移动作废正在采样的结果。松手独立采样。
+        if (!releasing && crop.sampling) {
+            crop.queuedMove = sample;
+            return null;
+        }
+        // 复位可能保持相同倍率。迟到的采样不能再用复位前的抓取点移动模型。
+        const dragGeneration = this._live2DDragGeneration;
+        const isCurrent = () =>
+            this._live2DDragGeneration === dragGeneration &&
+            (releasing ? pendingPeekRelease === crop : peekDragCrop === crop && this._isDraggingModel) &&
+            this.currentModel === model && !model.destroyed && this._isModelReadyForInteraction &&
+            !isLive2DHostModelDragActive();
+        const { x: scaleX, y: scaleY } = model.scale;
+        do {
+            if (!releasing) {
+                crop.sampling = true;
+                crop.queuedMove = null;
+            }
+            const local = sample.local;
+            const oldWindow = { x: local.x + crop.offset.x, y: local.y + crop.offset.y };
+            // 光标回包前剧场可能改变父级变换。松手时先换算两个候选落点，回包只负责选取。
+            const fullPosition = releasing && getLive2DGrabPosition(model, grab, local);
+            const croppedPosition = releasing && getLive2DGrabPosition(model, grab, oldWindow);
+            const { point, confirmedFullscreen } = await resolveLive2DPeekDragPoint(crop, local, oldWindow, releasing);
+            if (!releasing) crop.sampling = false;
+            if (!isCurrent()) return null;
+            // 松手时已确认本次拖动未被幕布拦截，之后升起的幕布不应取消结算。
+            if (!releasing && isCurtainBlockingDrag()) {
+                galDragBlocked = true;
+                return null;
+            }
+            if (releasing) {
+                // 即使滚轮缩回原倍率，旧抓取点也不能覆盖吸附位置。保留松手坐标用于提示和换屏。
+                if (crop.wheelZoomGeneration !== (this._live2DWheelZoomGeneration || 0)) return toScreenPoint(point);
+                if (model.scale.x !== scaleX || model.scale.y !== scaleY) return null;
+                return place(point, point === local ? fullPosition : croppedPosition);
+            }
+            // 排队的事件必须独立采样。仅当最后一个原生事件与整屏光标吻合时结束校验。
+            if (!crop.queuedMove && sample.nativeFullscreen && confirmedFullscreen) peekDragCrop = null;
+            place(point);
+            sample = crop.queuedMove;
+        } while (sample);
+        return null;
+    };
+
     const onDragEnd = async (event) => {
         if (this._touchGestures?.active) return;
+        if (event && event.type === 'pointercancel') {
+            cancelLocalDragSession();
+            return;
+        }
         // A physical-crop host owns its drag from the primed pointerdown through
         // final snap/save settlement. The legacy client-coordinate writer must
         // not settle coordinates, but local pointer/UI state still needs its
         // ordinary pointerup cleanup.
         if (this._isDraggingModel) {
-            if (event && event.type === 'pointercancel') {
-                cancelLocalDragSession();
-                return;
-            }
             releaseLocalDragUi();
             dragHintLastPointer = captureDragHintPointer(event) || dragHintLastPointer;
             if (isLive2DHostModelDragActive()) return;
@@ -2467,18 +2628,48 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             // curtain came up and was never blocked settles and saves as usual.
             if (galDragBlocked) return;
 
-            const settlementOptions = {
-                startScreenPoint: dragHintStartPointer
-                    ? { x: dragHintStartPointer.screenX, y: dragHintStartPointer.screenY }
-                    : null,
-                releaseScreenPoint: dragHintLastPointer
-                    ? { x: dragHintLastPointer.screenX, y: dragHintLastPointer.screenY }
-                    : null,
-                startedFromPeek: edgePeekStartedDrag,
-                dragGeneration: Number(this._live2DDragGeneration) || 0
-            };
-            await recordDragHintPointerEdgeRelease();
-            await this._settleLive2DDragTerminal(model, settlementOptions);
+            // 下一次按下会替换抓取点和跨屏提示，但只有真正开始拖动才接管模型位置。
+            const start = dragHintStartPointer;
+            let end = dragHintLastPointer;
+            const startedFromPeek = edgePeekStartedDrag;
+            const dragGeneration = Number(this._live2DDragGeneration) || 0;
+            const release = edgePeekDragCleared ? peekDragCrop : null;
+            let releaseGeometry;
+            try {
+                if (release) {
+                    const pointer = getLive2DRendererPointer(event, this);
+                    release.wheelZoomGeneration = this._live2DWheelZoomGeneration || 0;
+                    pendingPeekRelease = release;
+                    peekDragCrop = null;
+                    // 先发起光标采样，避免测量模型边界推迟主进程读取松手位置。
+                    const releasePoint = placePeekDragPoint(event, pointer, true);
+                    releaseGeometry = {
+                        model, dragGeneration,
+                        x: model.x, y: model.y, scaleX: model.scale.x, scaleY: model.scale.y,
+                        regions: getLive2DModelGeometryRegions(this, model)
+                    };
+                    this._live2DReleaseGeometry = releaseGeometry;
+                    // 滚轮可能先于松手排队。即使回包前失焦，防抖也要沿用这次松手的桌面区域。
+                    const wheel = this._live2DPendingWheelSave;
+                    if (wheel?.model === model && wheel.isCurrent?.()) wheel.releaseGeometry = releaseGeometry;
+                    end = await releasePoint;
+                    if (pendingPeekRelease !== release) return;
+                    pendingPeekRelease = null;
+                    if (!end) return;
+                }
+                const settlementOptions = {
+                    startScreenPoint: start ? { x: start.screenX, y: start.screenY } : null,
+                    releaseScreenPoint: end ? { x: end.screenX, y: end.screenY } : null,
+                    releaseGeometry,
+                    wheelZoomGeneration: release?.wheelZoomGeneration,
+                    startedFromPeek,
+                    dragGeneration
+                };
+                await recordDragHintPointerEdgeRelease(start, end);
+                await this._settleLive2DDragTerminal(model, settlementOptions);
+            } finally {
+                if (releaseGeometry && this._live2DReleaseGeometry === releaseGeometry) this._live2DReleaseGeometry = null;
+            }
         }
     };
 
@@ -2487,6 +2678,9 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     };
 
     const onDragMove = (event, fromTouchGesture = false) => {
+        if (pendingPeekRelease && event.pointerType === 'mouse' && event.isTrusted !== false) {
+            pendingPeekRelease.movedAfterRelease = true;
+        }
         if (this._touchGestures?.active && !fromTouchGesture) return;
         if (!this._isModelReadyForInteraction) return;
         if (this._isDraggingModel) {
@@ -2504,8 +2698,10 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             if (!pointer) return;
             const x = pointer.x;
             const y = pointer.y;
-            dragHintLastPointer = captureDragHintPointer(event) || dragHintLastPointer;
-            void recordDragHintPointerEdgeApproach();
+            if (!peekDragCrop) {
+                dragHintLastPointer = captureDragHintPointer(event) || dragHintLastPointer;
+                void recordDragHintPointerEdgeApproach();
+            }
 
             // 检测是否移动超过阈值
             const moveDistance = Math.sqrt(
@@ -2513,6 +2709,9 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             );
             if (!hasMoved && moveDistance > CLICK_THRESHOLD_DISTANCE) {
                 hasMoved = true;
+                pendingPeekRelease = null;
+                this._live2DReleaseGeometry = null;
+                flushLive2DWheelSave(this, model);
                 this._live2DDragGeneration = (Number(this._live2DDragGeneration) || 0) + 1;
                 // A superseded snap would otherwise keep _isSnapping until its next RAF and
                 // could make this drag's terminal snap incorrectly short-circuit. Its own
@@ -2525,8 +2724,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             if (!hasMoved) return;
             // Theater curtain show: her position follows the staging; a tap still plays her touch motion.
             // Once blocked, the rest of this gesture stays blocked even if the show ends first.
-            if (galDragBlocked) return;
-            if (document.body && document.body.classList.contains('neko-gal-curtain-on')) { galDragBlocked = true; return; }
+            if (isCurtainBlockingDrag()) { galDragBlocked = true; return; }
             // The physical-crop host owns coordinate writes, but the local interaction still
             // commits the drag generation above when the shared pointer crosses the threshold.
             if (isLive2DHostModelDragActive()) return;
@@ -2536,6 +2734,10 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
                 // 解除后鼠标下仍是用户按住的同一点。
                 clearLive2DPeek('drag-start');
                 edgePeekDragCleared = true;
+            }
+            if (peekDragCrop) {
+                void placePeekDragPoint(event, pointer, false);
+                return;
             }
             placeLive2DGrabPointAtPointer(model, dragGrabLocalPoint, pointer);
         }
@@ -2673,6 +2875,7 @@ Live2DManager.prototype.setupWheelZoom = function (model) {
         newScale = Math.max(SCALE_LIMITS.MIN, newScale);
 
         this.currentModel.scale.set(newScale);
+        this._live2DWheelZoomGeneration = (this._live2DWheelZoomGeneration || 0) + 1;
 
         // 缩放后触发分级恢复检测（含保存），替代原 _debouncedSavePosition
         this._debouncedSnapCheck();
@@ -2711,6 +2914,7 @@ Live2DManager.prototype.setupTouchZoom = function (model) {
                 if (this.isLive2DPeekActive()) return;
                 // A pinch supersedes pending drag settlement just like a pan.
                 // Invalidate the old snap before capturing the new anchor.
+                flushLive2DWheelSave(this, model);
                 this._live2DDragGeneration = (Number(this._live2DDragGeneration) || 0) + 1;
                 if (this._live2DActiveSnapAnimation) {
                     this._live2DActiveSnapAnimation = null;
@@ -3686,12 +3890,19 @@ Live2DManager.prototype._playTemporaryClickEffect = async function(emotion, dura
     }
 };
 
+// 还原屏幕使用显示器边界。菜单栏和节能裁剪都可能让窗口原点与它不同。
+Live2DManager.prototype._getSettledLive2DDisplay = function () {
+    const context = live2DPeekDisplayContext;
+    if (this._pendingDisplaySwitch || !context?.settled || !context.displayBounds) return null;
+    return { screenX: context.displayBounds.x, screenY: context.displayBounds.y };
+};
+
 // 交互后保存位置和缩放的辅助函数
 Live2DManager.prototype._savePositionAfterInteraction = async function (options = {}) {
     const isCurrentSettlement = typeof options.isCurrentSettlement === 'function'
         ? options.isCurrentSettlement
         : () => true;
-    if (!isCurrentSettlement()) return false;
+    if (window.isViewerMode || !isCurrentSettlement()) return false;
     if (!this.currentModel || !this._lastLoadedModelPath) {
         console.debug('无法保存位置：模型或路径未设置');
         return false;
@@ -3705,8 +3916,10 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
         }
     }
 
-    const position = { x: this.currentModel.x, y: this.currentModel.y };
-    const scale = { x: this.currentModel.scale.x, y: this.currentModel.scale.y };
+    const modelPath = this._lastLoadedModelPath;
+    const model = this.currentModel;
+    const position = options.positionSnapshot || { x: this.currentModel.x, y: this.currentModel.y };
+    const scale = options.scaleSnapshot || { x: model.scale.x, y: model.scale.y };
 
     // 验证数据有效性
     if (!Number.isFinite(position.x) || !Number.isFinite(position.y) ||
@@ -3715,9 +3928,32 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
         return;
     }
 
+    // 吸附或贴边后用新的落点补存。旧查询仍持有自己的快照，不能覆盖或清除新落点。
+    const snapshot = {
+        model, position, scale, screenOrigin: this._live2DModelCoordinateScreenOrigin,
+        display: this._getSettledLive2DDisplay?.()
+    };
+    const wheel = this._live2DPendingWheelSave;
+    if (wheel?.model === model && !wheel.saving && !options.positionSnapshot &&
+        !this._pendingDisplaySwitch && wheel.screenOrigin === snapshot.screenOrigin) {
+        this._live2DPendingWheelSave = snapshot;
+    }
+    const pendingWheel = this._live2DPendingWheelSave;
+
+    // 显示器查询可能逆序返回。只有更新的快照实际入队后，才丢弃迟到的旧快照。
+    const saveSequence = (this._live2DPositionSaveSequence || 0) + 1;
+    this._live2DPositionSaveSequence = saveSequence;
+    const layoutWrite = options.layoutWrite || this._beginLive2DLayoutWrite?.(modelPath);
+    const isCurrent = () => !window.isViewerMode && isCurrentSettlement() && !model.destroyed &&
+        this.currentModel === model && this._lastLoadedModelPath === modelPath &&
+        saveSequence >= (this._live2DLastQueuedPositionSave || 0);
     // 获取当前窗口所在显示器的信息（用于多屏幕位置恢复）
-    let displayInfo = null;
+    let displayInfo = snapshot.display;
     if (window.electronScreen && window.electronScreen.getCurrentDisplay) {
+        const lookups = this._live2DPositionLookups ??= new Set();
+        Object.assign(snapshot, { modelPath, layoutWrite, isCurrent });
+        lookups.add(snapshot);
+        this._syncPositionPageHide?.();
         try {
             const currentDisplay = await window.electronScreen.getCurrentDisplay();
             console.debug('currentDisplay', currentDisplay);
@@ -3748,8 +3984,11 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
         } catch (error) {
             console.warn('获取显示器信息失败:', error);
         }
+        // 若已在退出时处理或清理，迟到的 IPC 结果不能再次入队。
+        if (!lookups.delete(snapshot)) return false;
+        this._syncPositionPageHide?.();
     }
-    if (!isCurrentSettlement()) return false;
+    if (!isCurrent()) return false;
 
     // 使用渲染器逻辑尺寸作为归一化基准（renderer 不再自动 resize，尺寸与稳定屏幕分辨率等价）
     let viewportInfo = null;
@@ -3760,12 +3999,16 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
             viewportInfo = { width: rw, height: rh };
         }
     }
-    // 异步保存，不阻塞交互
-    this.saveUserPreferences(this._lastLoadedModelPath, position, scale, null, displayInfo, viewportInfo)
+    this._live2DLastQueuedPositionSave = saveSequence;
+    if (this._live2DPendingWheelSave === pendingWheel) this._live2DPendingWheelSave = null;
+
+    // 保存队列由 saveUserPreferences 统一管理，交互无需等待网络响应。
+    this.saveUserPreferences(modelPath, position, scale, null, displayInfo, viewportInfo, undefined,
+        { layoutWrite, autoSave: true })
         .then(success => {
             if (success) {
                 console.debug('模型位置和缩放已自动保存');
-            } else {
+            } else if (!layoutWrite?.superseded()) {
                 console.warn('自动保存位置失败');
             }
         })
@@ -3791,6 +4034,22 @@ Live2DManager.prototype._debouncedSavePosition = function () {
     }, 500);
 };
 
+// 新手势接管平移前，保留最近一次滚轮的完整快照。接下来的拖动即使连续取消，
+// 也不会使这次写入失效。新缩放、新位置提交或换屏才会淘汰它。
+function flushLive2DWheelSave(manager, model) {
+    const pending = manager._live2DPendingWheelSave;
+    if (!pending || pending.saving || pending.model !== model) return;
+    const isCurrentSettlement = () => manager._live2DPendingWheelSave === pending &&
+        manager.currentModel === model && !model.destroyed && !manager._pendingDisplaySwitch &&
+        manager._live2DModelCoordinateScreenOrigin === pending.screenOrigin;
+    if (!isCurrentSettlement()) return;
+    pending.saving = true;
+    void manager._savePositionAfterInteraction({
+        positionSnapshot: { ...pending.position }, scaleSnapshot: { ...pending.scale },
+        layoutWrite: pending.layoutWrite, isCurrentSettlement
+    });
+}
+
 // 防抖分级恢复检测（用于滚轮缩放后的边界检查 + 位置保存）
 Live2DManager.prototype._debouncedSnapCheck = function () {
     if (this._snapCheckTimer) clearTimeout(this._snapCheckTimer);
@@ -3798,18 +4057,49 @@ Live2DManager.prototype._debouncedSnapCheck = function () {
     if (this._savePositionDebounceTimer) {
         clearTimeout(this._savePositionDebounceTimer);
     }
-    this._snapCheckTimer = setTimeout(async () => {
-        if (!this.currentModel || this._isSnapping) return;
+    // 等待防抖、测量、动画或保存时，后续拖动、缩放和换屏都可能接管位置。
+    const model = this.currentModel;
+    const dragGeneration = this._live2DDragGeneration;
+    const wheelGeneration = this._live2DWheelZoomGeneration;
+    // 光标查询或换屏可能慢于滚轮防抖。两条吸附路径要使用同一次松手的桌面区域。
+    const geometry = this._live2DReleaseGeometry;
+    const releaseGeometry = geometry?.model === model && geometry?.dragGeneration === dragGeneration ? geometry : null;
+    const screenOrigin = this._live2DModelCoordinateScreenOrigin;
+    const modelPath = this._lastLoadedModelPath;
+    const isCurrentLayout = () => this.currentModel === model && !model.destroyed &&
+        this._lastLoadedModelPath === modelPath &&
+        this._live2DDragGeneration === dragGeneration && this._live2DWheelZoomGeneration === wheelGeneration &&
+        !this._pendingDisplaySwitch && this._live2DModelCoordinateScreenOrigin === screenOrigin;
+    // 松手会取消滚轮吸附。新落点登记前，退出时仍可补存最近一次有效的滚轮快照。
+    const isCurrentSettlement = () => this._snapCheckTimer === timer && isCurrentLayout();
+    // 防抖结束前也可能退出。保存滚轮当时的位置和序号，避免混入后续拖动或覆盖较新的保存。
+    const pending = model && !this._pendingDisplaySwitch && !window.isViewerMode ? {
+        model, modelPath, screenOrigin,
+        position: { x: model.x, y: model.y },
+        scale: { x: model.scale.x, y: model.scale.y },
+        display: this._getSettledLive2DDisplay?.(),
+        layoutWrite: modelPath ? this._beginLive2DLayoutWrite?.(modelPath) : null,
+        isCurrent: isCurrentLayout
+    } : null;
+    this._live2DPendingWheelSave = pending;
+    const timer = setTimeout(async () => {
+        if (!model || !isCurrentSettlement()) return;
+        if (this._isSnapping && this._live2DActiveSnapAnimation?.isCurrentSettlement?.() !== false) return;
 
         // 统一复用现有吸附流程（含守卫、动画、保存）
         // _checkSnapRequired 会根据 overflow 方向计算最近边缘，
         // 无论模型是部分出界还是完全消失都能正确处理
-        const snapped = await this._checkAndPerformSnap(this.currentModel);
-        if (!snapped) {
+        const snapped = await this._checkAndPerformSnap(model, {
+            isCurrentSettlement, releaseGeometry: pending?.releaseGeometry ?? releaseGeometry
+        });
+        if (!snapped && isCurrentSettlement()) {
             // 未触发吸附（模型在合理范围内），仅保存缩放后的位置
-            await this._savePositionAfterInteraction();
+            await this._savePositionAfterInteraction({ isCurrentSettlement, layoutWrite: pending?.layoutWrite });
         }
+        if (isCurrentSettlement()) this._snapCheckTimer = null;
     }, 300);  // 300ms 防抖，等待连续滚轮操作结束
+    this._snapCheckTimer = timer;
+    this._syncPositionPageHide?.();
 };
 
 // 多屏幕支持：检测模型是否移出当前屏幕并切换到新屏幕
@@ -3840,12 +4130,6 @@ Live2DManager.prototype._checkAndSwitchDisplay = async function (model, options 
         // display that an older in-flight IPC actually left behind before choosing its target.
         await previousDisplaySwitchQueue;
         if (!isCurrentSettlement()) return false;
-
-        // 获取模型中心点的窗口坐标
-        const bounds = getLive2DModelGeometryBounds(this, model);
-        if (!bounds) return false;
-        const modelCenterX = bounds.centerX;
-        const modelCenterY = bounds.centerY;
 
         // 获取所有屏幕信息
         const rawDisplays = await window.electronScreen.getAllDisplays();
@@ -3885,7 +4169,11 @@ Live2DManager.prototype._checkAndSwitchDisplay = async function (model, options 
         const windowScreenX = currentContext.screenX;
         const windowScreenY = currentContext.screenY;
 
-        // 计算模型中心点的屏幕绝对坐标
+        // 查询显示器期间滚轮吸附仍可能完成。换屏前再测量，用最新位置重投影。
+        const bounds = getLive2DModelGeometryBounds(this, model, options.releaseGeometry);
+        if (!bounds) return false;
+        const modelCenterX = bounds.centerX;
+        const modelCenterY = bounds.centerY;
         const modelScreenX = windowScreenX + modelCenterX;
         const modelScreenY = windowScreenY + modelCenterY;
 
@@ -3984,7 +4272,7 @@ Live2DManager.prototype._checkAndSwitchDisplay = async function (model, options 
                         targetDisplay.id
                     );
                     if (!isCurrentSettlement()) return false;
-                    const settledGeometry = getLive2DModelGeometryBounds(this, model);
+                    const settledGeometry = getLive2DModelGeometryBounds(this, model, options.releaseGeometry);
                     if (settledContext && settledGeometry) {
                         const settledCenterX = modelScreenX - settledContext.screenX;
                         const settledCenterY = modelScreenY - settledContext.screenY;
@@ -4190,7 +4478,12 @@ Live2DManager.prototype.cleanupEventListeners = function () {
         this._savePositionDebounceTimer = null;
     }
 
-    // 清理缩放后吸附检测定时器
+    // 清理待保存的位置和缩放后吸附检测定时器
+    this._live2DPositionLookups?.clear();
+    this._live2DPendingReset = null;
+    this._live2DPendingWheelSave = null;
+    this._live2DReleaseGeometry = null;
+    this._syncPositionPageHide?.();
     if (this._snapCheckTimer) {
         clearTimeout(this._snapCheckTimer);
         this._snapCheckTimer = null;
@@ -4214,7 +4507,7 @@ Live2DManager.prototype.cleanupEventListeners = function () {
 
     // 清理页面卸载监听器（如果存在）
     if (this._unloadListener) {
-        window.removeEventListener('beforeunload', this._unloadListener);
+        window.removeEventListener('pagehide', this._unloadListener);
         this._unloadListener = null;
     }
 
@@ -4228,14 +4521,17 @@ Live2DManager.prototype.cleanupEventListeners = function () {
 Live2DManager.prototype.setupUnloadCleanup = function () {
     // 避免重复绑定
     if (this._unloadListener) {
-        window.removeEventListener('beforeunload', this._unloadListener);
+        window.removeEventListener('pagehide', this._unloadListener);
     }
 
-    this._unloadListener = () => {
+    this._unloadListener = event => {
+        if (event.persisted) return;
+        // 在清除滚轮和拖动状态前验证仍在查询显示器的落点。
+        this._onPositionPageHide?.(event);
         this.cleanupEventListeners();
     };
 
-    window.addEventListener('beforeunload', this._unloadListener);
+    window.addEventListener('pagehide', this._unloadListener);
 
     console.debug('[Live2D] 已设置页面卸载时的自动清理');
 };

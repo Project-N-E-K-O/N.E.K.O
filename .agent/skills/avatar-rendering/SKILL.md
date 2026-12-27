@@ -76,7 +76,7 @@ description: Live2D / VRM / MMD 形象渲染这一层的不变式和踩过的坑
 
 - 页面不可见（后台标签页、不出帧的内嵌预览）时 rAF 完全不派发，`setTimeout` 也被强节流。VRM 的「等 3 帧」、场景稳定等待、淡入，以及弹窗动画都会卡住或极慢，这不是回归。可以用 `window.requestAnimationFrame = cb => setTimeout(cb, 16)` 垫一下驱动状态机，但视觉收尾仍然验不了。
 - 高端独显机器上，全窗画布和裁剪画布的差别量不出来。GPU 侧结论要在核显机器上验。
-- `tests/frontend/` 下的文件 CI 不直接收集。要进 CI，要么在 `tests/unit/` 里包一层 pytest（照 `tests/unit/test_pet_frame_pacing_gate.py`），要么写进 `.github/workflows/unit-test-shards.yml` 的 node 清单。`tests/unit/*.test.js` 由 CI 用 `node --test` 按通配全跑。`tests/frontend/test_subtitle_incremental.py`（真实浏览器）CI 不跑，改字幕窗口要本地跑。
+- `tests/frontend/` 下的文件 CI 不直接收集。要进 CI，要么把纯 Node 契约测试直接放到 `tests/unit/*.test.js`（由 CI 用 `node --test` 按通配全跑，如 `tests/unit/pet_frame_pacing_gate.test.js`），要么写进 `.github/workflows/unit-test-shards.yml` 的 node 清单。`tests/frontend/test_subtitle_incremental.py`（真实浏览器）CI 不跑，改字幕窗口要本地跑。
 
 ## references 索引
 

@@ -36,6 +36,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from tests.support.loop_waits import WaitBudget
+
 # Match the write-side scale: contention lasts milliseconds, not indefinitely. Keep the total budget subsecond,
 # so a genuinely unwritable case does not need to time out to fail.
 _RETRY_ATTEMPTS = 6
@@ -80,14 +82,14 @@ async def read_text_when_readable(
     and existence alone does not mean readable.
     """
     target = Path(path)
-    deadline = time.monotonic() + timeout
+    budget = WaitBudget(timeout)
     last: OSError | None = None
     while True:
         try:
             return target.read_text(encoding=encoding)
         except (FileNotFoundError, PermissionError) as exc:
             last = exc
-        if time.monotonic() >= deadline:
+        if budget.spent():
             raise AssertionError(
                 f"{target} never became readable within {timeout}s (last: {last!r})"
             )

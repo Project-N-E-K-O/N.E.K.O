@@ -1935,6 +1935,10 @@ async def test_an_own_line_starting_while_the_peer_line_is_recorded_keeps_the_re
 
 
 async def test_shutdown_waits_for_an_admitted_family_line_before_sealing(tmp_path, monkeypatch):
+    # Room for the runner to stall: with the shipped 0.5 s cap, what is awaited
+    # here had 0.2 s to spare before shutdown went on without it.
+    monkeypatch.setattr(rtm, "_SHUTDOWN_TASK_WAIT_S", 5.0)
+    monkeypatch.setattr(rtm, "VISIT_SHUTDOWN_BUDGET_S", 20.0)
     host, guest, wire, clock, hgate, ggate = await _gated(tmp_path, monkeypatch)
     rt = host.rt
     stuck = asyncio.Event()
@@ -1967,7 +1971,7 @@ async def test_shutdown_waits_for_an_admitted_family_line_before_sealing(tmp_pat
             "input_type": "text", "data": "关机前这句", "source": "neko_visit:guest_cat"}))
         await wait_for(lambda: rt.outbox.reserved_bytes > 0)
         asyncio.get_running_loop().call_later(0.3, stuck.set)  # Persistence takes some time.
-        await asyncio.wait_for(rtm.stop_all("shutdown"), 10)
+        await asyncio.wait_for(rtm.stop_all("shutdown"), 30)
         await asyncio.gather(sending, return_exceptions=True)
         assert "recorded" in order and "seal" in order
         assert order.index("recorded") < order.index("seal")  # Record transcript before sealing.

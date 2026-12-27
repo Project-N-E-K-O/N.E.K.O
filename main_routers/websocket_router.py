@@ -266,6 +266,8 @@ _SESSION_INPUT_TYPES = frozenset({"audio", "screen", "camera", "text", "avatar_d
 _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
 _ORDERED_STREAM_INPUT_TYPES = frozenset({"audio", "avatar_drop_image", "user_image"})
 _MAX_UNCAPTIONED_REQUESTS = 64
+# The read normally takes milliseconds. Broken settings may not hold up a stop.
+_DUPLEX_LOOKUP_WAIT_SECONDS = 0.5
 _CAT_GREETING_MAX_DURATION_SECONDS = 7 * 24 * 3600
 _CAT_GREETING_TIERS = frozenset({"cat1", "cat2", "cat3"})
 _CAT_GREETING_EPISODE_KINDS = frozenset({"rest_after_activity", "rested", "activity"})
@@ -921,6 +923,51 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     waiting_request_id = None
     waiting_handoff = False
     capture_handoff = None
+    # Set once voice was over before this window could capture.
+    capture_refused = False
+    # The start this request joined instead of creating. Once its recorder is
+    # gone, nobody else can clean it up, so a failure here may.
+    joined_start = None
+
+    def _voice_is_duplex(manager):
+        """Waiting, handoff and scoped cleanup are Duplex rules. Ordinary voice has none."""
+        operation = getattr(manager, "_start_operation", None)
+        if operation is not None and not operation.finished.is_set():
+            # The installed session may be the one that this start replaces.
+            return operation.uses_duplex
+        return (
+            getattr(getattr(manager, "session", None), "_is_gemini_duplex", False) is True
+            or getattr(operation, "uses_duplex", False) is True
+        )
+
+    async def _take_capture_handoff():
+        """Consume the offer when this window captures. False if voice is already over.
+
+        An offer can go stale while the browser opens the device: the recorder
+        leaves, or the connection renews. The ordinary claim rules decide from
+        there. A refusal lasts until this window starts voice again, so the
+        frames it already sent cannot claim the microphone.
+        """
+        nonlocal capture_handoff, joined_start, capture_refused
+        if capture_refused:
+            return False
+        offered, capture_handoff = capture_handoff, None
+        if offered is None:
+            return True
+        # What a completed handoff owes the session when a later step fails
+        # is still undecided. Leave that as it is.
+        joined_start = None
+        manager = session_manager[lanlan_name]
+        if (
+            (getattr(manager, "_starting_session_count", 0) > 0
+             and (getattr(manager, "_starting_input_mode", None) or "audio") == "audio")
+            or (manager.is_active and manager.session is not None and manager.input_mode == "audio")
+        ):
+            return True
+        # The recorder stopped voice meanwhile. This page still believes it records.
+        capture_refused = True
+        await websocket.send_text(json.dumps(WsEventType.SESSION_ENDED_BY_SERVER.frame(input_mode="audio")))
+        return False
 
     def _cancel_waiting_start():
         nonlocal waiting_start, waiting_request_id, waiting_handoff
@@ -1056,8 +1103,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # what the next controller has counted to: that controller's controls
         # would then be rejected as stale until its page reloads. Starting
         # voice again claims the lease anew.
-        nonlocal capture_handoff
-        capture_handoff = None
+        nonlocal capture_handoff, joined_start
+        capture_handoff = joined_start = None
         _cancel_waiting_start()
         demoted_manager = session_manager.get(lanlan_name)
         recorder, _ = _detach_voice_registration(demoted_manager)
@@ -1470,17 +1517,23 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # A second window has to hear session_started before it can open
         # its device. Keep the existing recorder live until that happens.
         handoff = bool(
-            pending is not None and request_id and recorder and not _owns_voice_connection()
-            and getattr(current_mgr, "_asr_route_mode", None) in ("native", "independent")
+            pending is not None and pending.native_audio_only is True
+            and request_id and recorder and not _owns_voice_connection()
+            and getattr(current_mgr, "_asr_route_mode", None) == "native"
         )
 
         async def capture_ready():
             nonlocal capture_handoff
+            from main_logic.core.asr_pipeline import reject_duplicate_voice_start
             from main_logic.core.session_records import SessionIdentity, VoiceHandoff
             from main_logic.core.session_start_guard import duplicate_response_deadline
 
             offer = VoiceHandoff(request_id, pending, SessionIdentity.capture(current_mgr), recorder)
             if not offer.current(current_mgr):
+                # The recorder can leave during admission. Answer now, or the
+                # window spins until its own start timeout.
+                if _waiting_socket_current(current_mgr):
+                    await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
                 return
             payload = WsEventType.SESSION_STARTED.frame(
                 input_mode="audio", request_id=request_id,
@@ -1860,10 +1913,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 action in ("start_session", "pause_session")
                 or (action == "end_session" and message.get("failed_start_request_id", waiting_request_id) == waiting_request_id)
                 or (action == "goodbye_state" and message.get("active"))
-                or (action == "voice_input_control" and (
-                    message.get("event") in ("hard_mute", "focus_suppress", "capture_end", "game_takeover")
-                    or message.get("hard_muted") is True or message.get("focus_suppressed") is True
-                ))
+                # Muting is not giving up. The page keeps waiting, and its
+                # first capture sends the mute state in full.
+                or (action == "voice_input_control" and message.get("event") in ("capture_end", "game_takeover"))
             ):
                 _cancel_waiting_start()
             if pending_handoff and (
@@ -1873,7 +1925,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
 
             if action in ("start_session", "pause_session") or (action == "goodbye_state" and message.get("active")):
-                capture_handoff = None
+                capture_handoff = joined_start = None
+            if action == "start_session" and message.get("input_type", "audio") == "audio":
+                capture_refused = False
 
             if action in ("start_session", "stream_data", "avatar_interaction"):
                 if _terminals.input_blocked(_terminal, message):
@@ -1965,6 +2019,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
             if action == "start_session":
                 current_mgr = session_manager[lanlan_name]
+                lookup = getattr(getattr(current_mgr, "_start_operation", None), "duplex_lookup", None)
+                if message.get("input_type", "audio") == "audio" and lookup is not None and not lookup.done():
+                    # Another voice start is still reading its settings. Taking
+                    # the microphone now would cut off a Duplex recorder.
+                    await asyncio.wait({lookup}, timeout=_DUPLEX_LOOKUP_WAIT_SECONDS)
+                    if session_id.get(lanlan_name) != this_session_id:
+                        continue
                 if getattr(current_mgr, "_reload_pending", False):
                     # A reload_page notice was sent and the manager is waiting for the
                     # reloaded page to reconnect (which clears _reload_pending under
@@ -1989,26 +2050,27 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 joining_duplex = (
                     input_type == "audio" and getattr(current_mgr, "is_active", False)
                     and getattr(getattr(current_mgr, "session", None), "_is_gemini_duplex", False) is True
+                    and _voice_is_duplex(current_mgr)
                     and getattr(current_mgr, "_voice_lease_connection_id", None)
                     and not _owns_voice_connection()
                 )
-                if joining_duplex or (
+                overlapping = (
                     input_type == "audio"
                     and getattr(current_mgr, "_starting_session_count", 0) > 0
                     and (getattr(current_mgr, "_starting_input_mode", None) or "audio") == "audio"
-                ):
+                )
+                operation = getattr(current_mgr, "_start_operation", None)
+                if joining_duplex or overlapping:
+                    joined_start = (request_id, operation)
+                if joining_duplex or (overlapping and _voice_is_duplex(current_mgr)):
                     from main_logic.core.asr_pipeline import reject_duplicate_voice_start
 
                     # Model selection and recorder handoff must stay cancellable.
-                    operation = getattr(current_mgr, "_start_operation", None)
                     ready = getattr(operation, "voice_target_ready", None)
                     if joining_duplex and (ready is None or operation.native_audio_only is not True):
                         await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
                         continue
-                    if ready is not None and (
-                        not ready.is_set() or operation.native_audio_only is True
-                        or raw_handshake_override is True
-                    ):
+                    if ready is not None:
                         # Pin the duplicate before route and mic admission, even
                         # when selection already finished. Neither an await here
                         # nor a late fresh start may outlive a stop on this socket.
@@ -2061,17 +2123,18 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # connection identity.
                     # Legacy clients may send PCM without a lease sync. Apply
                     # their ordinary authorization before accepting any audio.
-                    offered = capture_handoff
-                    if offered is not None:
-                        if not offered.current(session_manager[lanlan_name]):
-                            continue
-                        capture_handoff = None
+                    handed_off = capture_handoff is not None
+                    if not await _take_capture_handoff():
+                        continue
                     _claim_voice_input_connection()
-                    if offered is not None:
+                    if handed_off:
+                        from main_logic.core.session_records import SessionIdentity
+
+                        target = SessionIdentity.capture(session_manager[lanlan_name])
                         authorize = getattr(session_manager[lanlan_name], "_ensure_voice_input_session_authorized", None)
                         if callable(authorize) and not await authorize(str(this_session_id)):
                             continue
-                        if not offered.identity.is_current(session_manager.get(lanlan_name)) or not _owns_voice_connection():
+                        if not target.is_current(session_manager.get(lanlan_name)) or not _owns_voice_connection():
                             continue
                 # Plain text is dispatched with create_task below. Stamp the
                 # server-arrival time before yielding so an earlier user input
@@ -2272,24 +2335,32 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 _fire_task(avatar_mgr.handle_avatar_interaction(message))
 
             elif action == "end_session":
-                # A timed-out duplicate never owns the original session. Only
-                # a confirmed device failure can consume a live handoff.
+                # A timed-out Duplex duplicate never owns the original session.
+                # Only a confirmed device failure can consume a live handoff.
+                # Ordinary voice has one start at a time, so it just ends.
                 manager = session_manager[lanlan_name]
                 expected = None
-                if "failed_start_request_id" in message:
+                if "failed_start_request_id" in message and _voice_is_duplex(manager):
                     failed_id = message["failed_start_request_id"]
                     if capture_handoff is not None and failed_id == capture_handoff.request_id:
                         offered, capture_handoff = capture_handoff, None
                         if message.get("capture_failed") is True and offered.current(manager):
                             manager.request_end_session(expected_session=offered.identity.session)
                             await manager.send_session_ended_by_server(handoff_failed=True)
-                        continue
+                            continue
                     operation = getattr(manager, "_start_operation", None)
+                    created = getattr(operation, "websocket", None) is websocket and operation.request_id == failed_id
+                    # Only the newest window gets here, so with no other
+                    # recorder nobody is left for this start to serve.
+                    joined = (
+                        joined_start is not None and joined_start[0] == failed_id
+                        and joined_start[1] is operation
+                        and (_owns_voice_connection() or not getattr(manager, "_voice_lease_connection_id", None))
+                    )
                     if not (
                         isinstance(failed_id, str) and failed_id
                         and operation is not None and operation.valid
-                        and operation.input_mode == "audio" and operation.websocket is websocket
-                        and operation.request_id == failed_id
+                        and operation.input_mode == "audio" and (created or joined)
                     ):
                         continue
                     # Renewal can replace the client without changing the last
@@ -2347,18 +2418,18 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 if (
                     message.get("event") == "lease_sync" and message.get("owner") == "none"
                     and not _owns_voice_connection()
-                    and getattr(session_manager[lanlan_name], "_voice_lease_connection_id", None)
                     and (
                         capture_handoff is not None
-                        or getattr(getattr(session_manager[lanlan_name], "session", None), "_is_gemini_duplex", False) is True
+                        or (
+                            getattr(session_manager[lanlan_name], "_voice_lease_connection_id", None)
+                            and getattr(getattr(session_manager[lanlan_name], "session", None), "_is_gemini_duplex", False) is True
+                        )
                     )
                 ):
                     continue
                 if message.get("engaged") is not False:
-                    if capture_handoff is not None:
-                        if not capture_handoff.current(session_manager[lanlan_name]):
-                            continue
-                        capture_handoff = None
+                    if not await _take_capture_handoff():
+                        continue
                     _claim_voice_input_connection()
                 if not voice_input_claimed:
                     # Never-engaged socket: applying its idle snapshot

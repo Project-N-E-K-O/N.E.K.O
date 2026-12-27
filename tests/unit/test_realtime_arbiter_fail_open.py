@@ -216,6 +216,8 @@ def _released_client(**hooks):
 
     arbiter = client._response_arbiter
     arbiter._send_event = _send
+    # Unowned cancellations must also use this single-argument recording sender.
+    arbiter._guarded_send_event = None
     arbiter._fail_open = True
     return client, arbiter, sent
 
@@ -475,6 +477,50 @@ async def test_a_refused_cancel_write_stands_the_hatch_down(make_harness, caplog
         "a transport write just failed" in record.getMessage()
         for record in caplog.records
     )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["blocked", "refused", "sent"])
+async def test_terminal_during_cancel_write_does_not_mask_transport_failure(make_harness, write):
+    class _TerminalDuringCancel(_Harness):
+        async def _send(self, event):
+            if event["type"] == "response.cancel":
+                self.arbiter.notify_response_terminal(
+                    {"type": "response.done", "response": {"id": "original"}}
+                )
+                if write == "refused":
+                    raise ConnectionError("cancel write failed")
+                if write == "blocked":
+                    self.gate.clear()  # No more send permits on this connection.
+            await self.gate.wait()
+            await super()._send(event)
+
+    harness = make_harness(_TerminalDuringCancel, fail_open=True)
+    harness.gate.set()
+    arbiter = harness.arbiter
+    async with asyncio.timeout(2):
+        original = await arbiter.enqueue(
+            source="original", response_done_timeout=0.05, cancel_timeout=0.05
+        )
+        await original.sent
+        arbiter.notify_response_created({"type": "response.created", "response": {"id": "original"}})
+        with pytest.raises(asyncio.TimeoutError):
+            await original.done
+
+        assert len(harness.aborted) == int(write != "sent")
+        if write != "sent":
+            rejected = await arbiter.enqueue(source="on-broken-connection")
+            with pytest.raises(ConnectionError):
+                await rejected.sent
+            arbiter.reset_connection_state()
+            harness.gate.set()
+
+        successor = await harness.own_a_live_response("next")
+        arbiter.notify_response_terminal({"type": "response.done", "response": {"id": "next"}})
+        await successor.done
+        assert harness.dispatch_count == 2
+        assert sum(e["type"] == "response.cancel" for e in harness.sent) == int(write == "sent")
 
 
 @pytest.mark.unit
@@ -1758,6 +1804,7 @@ async def test_a_release_with_nothing_to_release_does_not_end_a_host_turn():
             await arbiter.cancel_current(timeout=0.05)
         await _settle()
 
+        assert sent == [{"type": "response.cancel"}]
         assert done_calls == [], (
             "no lifecycle was released, so no turn ended"
         )
@@ -2266,6 +2313,84 @@ async def test_reconnecting_forgets_which_responses_were_already_billed():
         "usage deduplication is scoped to one connection, like the tool-call "
         "flood window it sits beside"
     )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["missing_socket", "fatal", "single_argument"])
+async def test_unowned_cancel_unsent_fails_without_waiting_for_a_terminal(sender):
+    client = _free_client()
+    socket = mock.AsyncMock()
+    client.ws = None if sender == "missing_socket" else socket
+    client._fatal_error_occurred = sender == "fatal"
+    arbiter = client._response_arbiter
+    arbiter._fail_open = True
+    arbiter._abort_transport = mock.AsyncMock()
+    if sender == "single_argument":
+        arbiter._guarded_send_event = None
+        arbiter._send_event = mock.AsyncMock(return_value=False)
+
+    try:
+        arbiter.notify_response_created({"response": {"id": "server"}})
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(arbiter.cancel_current(timeout=10), timeout=0.5)
+        arbiter._abort_transport.assert_awaited_once_with(
+            "unowned response cancel write failed or timed out"
+        )
+        if sender == "single_argument":
+            arbiter._send_event.assert_awaited_once_with({"type": "response.cancel"})
+        assert not arbiter._connection_available
+        socket.send.assert_not_awaited()
+    finally:
+        await arbiter.shutdown()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_unowned_cancel_unsent_on_retired_socket_preserves_replacement():
+    client = _free_client()
+    old = client.ws = mock.AsyncMock()
+    new = mock.AsyncMock()
+    arbiter = client._response_arbiter
+    arbiter._abort_transport = mock.AsyncMock()
+    reply = {"response": {"id": "replacement"}}
+
+    async def replace_during_write(payload):
+        assert json.loads(payload)["type"] == "response.cancel"
+        client.ws = new
+        arbiter.reset_connection_state()
+        arbiter.notify_response_created(reply)
+        # The transport suppresses the retired socket's error and returns False.
+        raise ConnectionError("retired socket")
+
+    old.send.side_effect = replace_during_write
+    try:
+        arbiter.notify_response_created({"response": {"id": "old"}})
+        await arbiter.cancel_current(timeout=1)
+        old.send.assert_awaited_once()
+        new.send.assert_not_awaited()
+        arbiter._abort_transport.assert_not_awaited()
+        assert arbiter._connection_available and arbiter.is_busy
+        arbiter.notify_response_terminal(reply)
+        assert not arbiter.is_busy
+    finally:
+        await arbiter.shutdown()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_unowned_cancel_single_argument_none_waits_for_terminal(make_harness):
+    harness = make_harness(fail_open=True)
+    arbiter = harness.arbiter
+    reply = {"response": {"id": "server"}}
+    arbiter.notify_response_created(reply)
+    cancelling = asyncio.create_task(arbiter.cancel_current(timeout=1))
+    await _settle()
+    assert harness.sent == [{"type": "response.cancel"}]
+    assert not cancelling.done()
+    arbiter.notify_response_terminal(reply)
+    await cancelling
+    assert harness.aborted == [] and not arbiter.is_busy
 
 
 @pytest.mark.unit

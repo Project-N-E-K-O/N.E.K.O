@@ -95,12 +95,12 @@ Imagine sitting on the couch one day, holding her in your arms. You happen to me
 
 | Plugin | What it adds |
 |---|---|
-| **War Thunder Catgirl Copilot** | Reads the game's local telemetry and turns it into battle callouts and commentary |
+| **War Thunder Neko Copilot** | Reads the game's local telemetry and turns it into battle callouts and commentary |
 | **Slay the Spire 2 Companion** | Overlays her live commentary on the game as scrolling comments, rates each turn's risk and suggests plays; auto-play is optional |
 | **PVZ Agent** | She plays Plants vs. Zombies herself: watches the board, says her plan out loud and makes the moves, and you can steer her |
 | **Strinova Companion** | Plays Strinova alongside you with voice callouts, starting and stopping with the game |
 | **Live Streaming Assistant** | Handles live comments, viewer profiles and commentary on streaming platforms |
-| **Catgirl Diary** | She keeps a daily diary of small moments and moods |
+| **Neko Diary** | She keeps a daily diary of small moments and moods |
 
 Any developer can publish with the plugin SDK and the `neko-plugin` CLI.
 
@@ -302,7 +302,7 @@ N.E.K.O. **enables token-usage telemetry by default**. It sends no conversation 
 | LLM token usage (prompt / cached / completion) | Conversation content, text, voice, images |
 | Model name and call type (conversation / memory, etc.) | User name, API keys, GitHub ID |
 | Call and error counts | IP address, location, MAC, hardware serials |
-| App version, A/B branch, locale, time zone, distribution channel (source / release / steam) | File paths, cookies, browser fingerprints |
+| App version, A/B branch, locale, time zone, distribution channel (source / release / steam), whether N.E.K.O.-Launcher started the app | File paths, cookies, browser fingerprints |
 | Pseudonymous device ID (see note below) | Any other PII that can identify a person (apart from the Steam64 ID below) |
 | Device hardware profile: OS, CPU architecture, RAM tier, CPU tier | |
 | Usage metrics: feature-use counts, latency and session-length histograms, error classes, coarse settings state (on / off, bucketed intervals) and avatar type | |

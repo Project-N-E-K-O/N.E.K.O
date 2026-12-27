@@ -427,6 +427,7 @@ export default {
     installed: '已安装',
     usingBuiltin: '使用内置版',
     autoUpgradeBlocked: '无法自动升级',
+    missingInstalledVersion: '安装记录缺少版本号，无法自动升级。如需重装，请先备份重要数据，在「已安装」中打开插件详情并卸载，再从插件市场安装。',
     installing: '安装中...',
     installSuccess: '安装完成: {name}',
     installFailed: '安装失败',
@@ -557,7 +558,10 @@ export default {
     unsafeProfilePath: '记录的包 Profile 路径不安全。',
     packageIdentityMismatch: '插件包身份与目标插件不一致。',
     confirmationChanged: '确认后插件或安装包已变化，请检查新计划后重试。',
-    confirmationRequired: '安装前请确认当前升级计划。'
+    confirmationRequired: '安装前请确认当前升级计划。',
+    handoff: {
+      queued: '收到新的插件请求，处理完当前任务后将显示确认窗口。',
+    }
   },
   pluginUpdates: {
     button: '检查更新',
@@ -569,7 +573,7 @@ export default {
     close: '关闭',
     dragHint: '拖动可移动',
     allUpToDate: '所有插件已是最新版本',
-    checkIncomplete: '部分插件未能检查到最新版本，详见「服务器日志」。',
+    checkIncomplete: '部分插件未能完成更新检查。请查看插件安装记录或服务器日志。',
     update: '更新',
     updating: '更新中…',
     updateAll: '全部更新',

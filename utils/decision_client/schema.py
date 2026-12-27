@@ -57,6 +57,7 @@ _SYSTEMONE_ROUTER_DIALECTS = frozenset({
     "orcarouter",
     "requesty",
     "opper",
+    "hopscotch",
 })
 
 # Decision models whose bare IDs only mean a decision model on one provider. SiliconFlow

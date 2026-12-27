@@ -38,7 +38,7 @@ PR #3845 之后，Host/Python 互动契约里多了一个不属于道具注册�
 - 连点规则：两次点击间隔不超过 800ms 算同一串。第 1 下轻晃、照常播点击动作／表情，不出声；第 2 下切 `happy` 并预约 `intensity=normal`；第 3 下切 `surprised` 并改约 `rapid`；第 4 下上下摇、切 `angry` 并立即发 `angry`，之后同一角色 30 秒内点击不晃、不出声、不切表情。预约的语音在停手 800ms 后才发，一串只发一句最高档。
 - 契约：`action_id=poke`，`intensity` 只允许 `normal`、`rapid`、`angry`，不带 `touchZone` 和特殊布尔字段；Host（`static/app/app-buttons.js`）和 Python（`config/prompts/avatar_interaction_contract.py`）两端同步登记。对应的事件文案和 memory 文本在 `config/prompts/prompts_avatar_interaction.py`。
 - 同一 PR 给 `sendAvatarInteractionPayload` 加了可选 `options.isStillValid`：等待 WebSocket 重连后再复核一次，不再有效就丢弃这条互动并释放文本延后闸门；不传时行为不变。
-- 测试：`tests/frontend/model_click_shake.test.cjs`、`static/avatar-interaction-contract.test.cjs`、`tests/unit/test_avatar_interaction_payload_contract.py`。
+- 测试：`tests/frontend/model_click_shake.test.cjs`、`tests/unit/avatar_interaction_contract.test.js`、`tests/unit/test_avatar_interaction_payload_contract.py`。
 
 ## 设计原则
 

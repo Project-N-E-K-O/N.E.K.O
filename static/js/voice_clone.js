@@ -847,7 +847,8 @@ function applyVoiceCloneProviderRestrictions(providerSelect) {
 const voiceCloneSelectControls = new WeakMap();
 
 function getVoiceCloneDropdownPlaceholder(select) {
-    const fallbackText = window.t ? window.t('api.providerSelectPlaceholder') : '请选择服务商';
+    const defaultText = '请选择服务商';
+    const fallbackText = window.t ? window.t('api.providerSelectPlaceholder', defaultText) : defaultText;
     if (!select) return fallbackText;
 
     const label = select.id ? document.querySelector(`label[for="${select.id}"]`) : null;
@@ -1379,7 +1380,8 @@ function closeVoiceClonePage() {
     }
 }
 
-// 更新文件选择显示
+// 更新文件选择显示。语言包加载失败时 localechange 也会来一次，
+// 那时的 window.t 没有译文，要把默认文案一起传进去，否则显示的是键名
 function updateFileDisplay() {
     const fileInput = document.getElementById('audioFile');
     const fileNameDisplay = document.getElementById('fileNameDisplay');
@@ -1389,12 +1391,12 @@ function updateFileDisplay() {
     if (fileInput.files.length > 0) {
         fileNameDisplay.textContent = fileInput.files[0].name;
     } else if (workshopReferenceFile) {
-        const workshopPreloadedSuffix = (window.t && typeof window.t === 'function')
-            ? window.t('voice.workshopPreloaded')
-            : '（创意工坊预载入）';
+        const fallbackSuffix = '（创意工坊预载入）';
+        const workshopPreloadedSuffix = window.t ? window.t('voice.workshopPreloaded', fallbackSuffix) : fallbackSuffix;
         fileNameDisplay.textContent = `${workshopReferenceFile.name}${workshopPreloadedSuffix}`;
     } else {
-        fileNameDisplay.textContent = window.t ? window.t('voice.noFileSelected') : '未选择文件';
+        const fallbackText = '未选择文件';
+        fileNameDisplay.textContent = window.t ? window.t('voice.noFileSelected', fallbackText) : fallbackText;
     }
 }
 
@@ -1430,35 +1432,15 @@ function updateRegisterButtonText() {
     }
 }
 
-// 监听 i18n 更新事件，同步更新 data-text
-if (window.i18n) {
-    window.i18n.on('languageChanged', function () {
-        updateFileButtonText();
-        updateRegisterButtonText();
-        syncVoiceCloneSelectDropdowns(null, { rebuild: true });
-    });
-    // 监听所有翻译更新
-    const originalChangeLanguage = window.i18n.changeLanguage;
-    if (originalChangeLanguage) {
-        window.i18n.changeLanguage = function (...args) {
-            const result = originalChangeLanguage.apply(this, args);
-            if (result && typeof result.then === 'function') {
-                result.then(() => {
-                    setTimeout(() => {
-                        updateFileButtonText();
-                        updateRegisterButtonText();
-                    }, 100);
-                });
-            } else {
-                setTimeout(() => {
-                    updateFileButtonText();
-                    updateRegisterButtonText();
-                }, 100);
-            }
-            return result;
-        };
-    }
-}
+// 语言包到位或切换语言后重画脚本写进去的文字。
+// 本脚本执行时 window.i18n 还没有（i18n 要等语言包加载完才挂上去），所以只能听 localechange
+window.addEventListener('localechange', () => {
+    // 选了文件时显示的是文件名，不用译；重写会抹掉裁剪后加上的「[已裁剪]」标记
+    if (!document.getElementById('audioFile')?.files?.length) updateFileDisplay();
+    updateFileButtonText();
+    updateRegisterButtonText();
+    syncVoiceCloneSelectDropdowns(null, { rebuild: true });
+});
 
 // 使用 MutationObserver 监听文字内容变化
 const fileTextObserver = new MutationObserver(function (mutations) {

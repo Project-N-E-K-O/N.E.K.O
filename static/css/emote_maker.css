@@ -2476,16 +2476,16 @@ body.emote-maker-body .pack-actions > .nk-btn {
   border-top: 1px solid var(--nk-line);
 }
 
-/* 两颗按字的长短分宽度。一行放不下时按钮里的字折行，不拆成两排：
-   切换模板时第一颗会短暂换成更长的提示，拆成两排会让底栏跳一下 */
+/* 两颗始终对半分，字最多两行，只在词之间断：译文里别留比半宽还长的单词 */
 .export-actions-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
 body.emote-maker-body .export-actions-row > .nk-btn {
-  flex: 1 1 auto;
-  min-width: min-content;
+  width: 100%;
+  min-width: 0;
   height: auto;
   min-height: 40px;
   padding: 6px 10px;
@@ -2493,8 +2493,15 @@ body.emote-maker-body .export-actions-row > .nk-btn {
   line-height: 1.25;
   white-space: normal;
   text-align: center;
+  text-wrap: balance;        /* 两行长短匀称，不把一个短词单独甩到第二行 */
   overflow-wrap: break-word;
   word-break: auto-phrase;   /* 日文折行按词组断 */
+}
+
+/* 日文七个字带着宽字距，差两三个像素就放不进一行 */
+body.emote-maker-body .export-actions-row > .nk-btn:lang(ja) {
+  letter-spacing: 0;
+  text-indent: 0;
 }
 
 /* 韩文折行不从词中间断开 */
@@ -2502,9 +2509,10 @@ body.emote-maker-body .export-actions-row > .nk-btn:lang(ko) {
   word-break: keep-all;
 }
 
-/* 中文两颗字数相当，始终对半分 */
-:root:lang(zh) body.emote-maker-body .export-actions-row > .nk-btn {
-  flex: 1 1 0;
+/* 中日韩一行就写得下。别的语言常要两行，一直留着两行的高度：
+   切换模板时第一颗会换成「预览暂不可用」，底栏不跟着变高变矮 */
+:root:not(:lang(zh), :lang(ja), :lang(ko)) body.emote-maker-body .export-actions-row > .nk-btn {
+  min-height: calc(2lh + 12px + 2 * var(--nk-stroke));
 }
 
 body.emote-maker-body .export-actions-row > .nk-btn > span {

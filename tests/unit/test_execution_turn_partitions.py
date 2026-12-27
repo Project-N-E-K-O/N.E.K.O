@@ -49,7 +49,12 @@ def branches(host):
 
 
 @pytest.mark.parametrize("slow", [False, True])
-async def test_registered_task_lookup_reads_once_without_marking_action(manager, monkeypatch, slow):
+@pytest.mark.parametrize("mode", [None, "1"], ids=["default", "explicit"])
+async def test_registered_task_lookup_reads_once_without_marking_action(manager, monkeypatch, slow, mode):
+    if mode is None:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", mode)
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
     manager._is_agent_enabled = manager._nekopower_master_on = lambda: True
     manager.user_language = "en"
@@ -411,7 +416,7 @@ async def test_legacy_runtime_runs_each_original_once(manager, monkeypatch, mode
     generation_read = Mock(wraps=preferences.get_preferences_write_generation)
     monkeypatch.setattr(preferences, "get_preferences_write_generation", generation_read)
     if mode == "disabled":
-        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     else:
         manager.character_basic_config = {}
     lookup = AsyncMock(return_value="10 min")

@@ -23,6 +23,11 @@ it collects the whole of tests/unit once, collects each shard's selection with
 ``-m <marker>``, and fails unless the two sets of test ids are identical. It
 runs on every push to main (and on demand), next to the full unit suite.
 
+``deal`` is for random-order-tests.yml: it splits all test files over several
+machines by the night's seed, whatever their markers. Which files share a
+machine changes every night, and each machine works its own part out from the
+seed and the commit alone.
+
 Usage:
   select_shard_files.py select --marker runtime --out shard.args
       Write the selected paths, one per line, for ``pytest @shard.args``.
@@ -30,8 +35,11 @@ Usage:
       pytest fall back to collecting the whole rootdir.
   select_shard_files.py audit
       Compare full collection against every shard's selection (see above).
+  select_shard_files.py deal --seed 42 --parts 3 --part 1 --out part.args
+      Write one part of all test files, in the same format as ``select``.
 
-Standard library only for ``select``; ``audit`` needs the test environment.
+Standard library only for ``select`` and ``deal``; ``audit`` needs the test
+environment.
 """
 
 from __future__ import annotations
@@ -39,6 +47,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -106,6 +115,36 @@ def cmd_select(args: argparse.Namespace) -> int:
         return 1
     _write_args(Path(args.out), files)
     print(f"{args.marker}: {len(files)} files -> {args.out}")
+    return 0
+
+
+def deal_files(seed: int, parts: int, part: int, root: Path = REPO_ROOT) -> list[str]:
+    """Return part ``part`` (from 1) of all test files, shuffled by ``seed`` and dealt out like cards.
+
+    By file count, not by run time: the nightly run has room for one machine
+    getting slower files than the others.
+    """
+    files = _tracked_test_files(root)
+    random.Random(seed).shuffle(files)
+    return sorted(files[part - 1 :: parts])
+
+
+def cmd_deal(args: argparse.Namespace) -> int:
+    if not 1 <= args.part <= args.parts:
+        print(f"--part must be between 1 and --parts ({args.parts}), got {args.part}.")
+        return 2
+    dealt = deal_files(args.seed, args.parts, args.part, REPO_ROOT)
+    # Listed by git but missing on disk (deleted in the working tree): pytest
+    # stops at a path that does not exist. Left out only after dealing, so the
+    # other files stay in the part they are in on CI.
+    files = [rel for rel in dealt if (REPO_ROOT / rel).exists()]
+    if len(files) < len(dealt):
+        print(f"left out {len(dealt) - len(files)} files that git lists but that are not on disk")
+    if not files:
+        print(f"Part {args.part} of {args.parts} is empty: too few files under {TEST_ROOT}.")
+        return 1
+    _write_args(Path(args.out), files)
+    print(f"seed {args.seed}, part {args.part} of {args.parts}: {len(files)} files -> {args.out}")
     return 0
 
 
@@ -195,6 +234,13 @@ def main(argv: list[str] | None = None) -> int:
     p_select.add_argument("--marker", required=True, choices=SHARD_MARKERS)
     p_select.add_argument("--out", required=True, help="argument file to write, for `pytest @<file>`")
     p_select.set_defaults(func=cmd_select)
+
+    p_deal = sub.add_parser("deal", help="write one machine's part of all test files, split by a seed")
+    p_deal.add_argument("--seed", required=True, type=int)
+    p_deal.add_argument("--parts", required=True, type=int)
+    p_deal.add_argument("--part", required=True, type=int, help="which part, counted from 1")
+    p_deal.add_argument("--out", required=True, help="argument file to write, for `pytest @<file>`")
+    p_deal.set_defaults(func=cmd_deal)
 
     p_audit = sub.add_parser("audit", help="check every selection against a full collection")
     p_audit.add_argument("--markers", nargs="+", default=list(SHARD_MARKERS), choices=SHARD_MARKERS)

@@ -381,8 +381,12 @@ function _replaceFileInputWithTrimmed(data) {
     // 更新文件名显示
     const fileNameDisplay = document.getElementById('fileNameDisplay');
     if (fileNameDisplay) {
-        const trimLabel = window.t ? window.t('voice.silenceModal.trimmedLabel') : '[已裁剪]';
-        fileNameDisplay.textContent = `${trimLabel} ${filename}`;
+        // 标记单独一段、带着翻译键：切语言时由 updatePageTexts 只换这一段
+        const fallbackLabel = '[已裁剪]';
+        const trimLabel = document.createElement('span');
+        trimLabel.setAttribute('data-i18n', 'voice.silenceModal.trimmedLabel');
+        trimLabel.textContent = window.t ? window.t('voice.silenceModal.trimmedLabel', fallbackLabel) : fallbackLabel;
+        fileNameDisplay.replaceChildren(trimLabel, ` ${filename}`);
         fileNameDisplay.style.color = '#4CAF50';
     }
 }

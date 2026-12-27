@@ -563,8 +563,9 @@
       // 登录态失效按“未登录”处理，引导重新登录，而不是显示成加载失败。
       if (!response.ok && body && body.detail === 'community_login_required') body = { logged_in: false };
       else if (!response.ok) {
-        var serverError = new Error(detailText(body, tr('visit.socialHub.readFailed', '读取好友失败')));
+        var serverError = new Error('community_read_failed');
         serverError.fromServer = true;
+        serverError.detail = body && body.detail;
         throw serverError;
       }
       // Missing/malformed successful JSON is a read failure, never evidence of
@@ -643,10 +644,9 @@
         state.recommendationBusy.clear();
         state.incoming = null;
         // 失败原因直接写进空状态卡片（带重试按钮），不再额外弹一条重复的红色提示。
-        // 服务端给出的原因照常显示；网络层异常（浏览器的 "Failed to fetch" 等）换成本地化文案。
-        state.loadError = error && error.fromServer && error.message
-          ? error.message
-          : tr('visit.socialHub.communityUnavailable', '暂时连不上喵宇宙，请稍后再试');
+        // 服务端给出的原因照常显示；网络层异常（浏览器的 "Failed to fetch" 等）一律当作连不上喵宇宙。
+        // 这里只存原因代码，显示时再译：失败常早于语言包到位，中途也可能切语言。
+        state.loadError = error && error.fromServer ? error.detail || '' : 'community_unavailable';
         state.toast = '';
         state.toastError = false;
       }
@@ -1283,8 +1283,7 @@
       kind = 'offline';
       title = tr('visit.socialHub.loadFailedTitle', '好友列表加载失败');
       // 没有具体原因时，通用的“读取失败”会和标题重复，换成可操作的提示。
-      hint = state.loadError && state.loadError !== tr('visit.socialHub.readFailed', '读取好友失败')
-        ? state.loadError : tr('visit.socialHub.loadFailedHint', '检查一下网络，再试一次');
+      hint = detailText({ detail: state.loadError }, tr('visit.socialHub.loadFailedHint', '检查一下网络，再试一次'));
       actionLabel = tr('visit.socialHub.retry', '重试');
       actionHandler = function () {
         pendingFocusKey = 'empty-retry';

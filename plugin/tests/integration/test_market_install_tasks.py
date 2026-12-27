@@ -29,6 +29,8 @@ from plugin.server.infrastructure.host_state_store import HostStateStore
 from plugin.server.infrastructure.package_sources import DownloadPreferences
 from plugin.server.routes import market_bridge as bridge
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.plugin_integration
 
 _PUBLISHED = "2026-04-15T10:30:00.000000Z"
@@ -204,6 +206,14 @@ async def test_install_progress_reuses_one_worker_and_protects_the_write(market)
     market.replace.assert_not_called()
 
 
+async def test_bridge_trims_version_before_lookup_and_recording(market):
+    task_id = await market.enqueue(version=" 2.0.0 ")
+    assert (await market.finish(task_id))["status"] == "completed"
+    assert [call.args[0].version for call in market.catalogue.await_args_list] == ["2.0.0", "2.0.0"]
+    detail = market.install.await_args.kwargs["install_source_override"]["market_detail"]
+    assert detail["version"] == "2.0.0"
+
+
 @pytest.mark.parametrize("outcome", ["cancel", "download_failure", "cancel_before_failure"])
 async def test_download_resolution_finishes_the_issuing_task_without_installing(market, outcome):
     started, resume = asyncio.Event(), asyncio.Event()
@@ -262,10 +272,10 @@ async def test_preview_decision_uses_the_downloaded_archive_and_original_task(in
     market.replace.side_effect = replace
     task_id = await market.enqueue(mode="upgrade", expected_current_version="1.0.0")
     path = f"/market/tasks/{task_id}"
-    async with asyncio.timeout(5):
-        while (state := await market.status(task_id))["status"] != "awaiting_confirmation":
-            assert state["completed_at"] is None, state
-            await asyncio.sleep(0.01)
+    budget = WaitBudget(5)
+    while (state := await market.status(task_id))["status"] != "awaiting_confirmation":
+        assert state["completed_at"] is None and not budget.spent(), state
+        await asyncio.sleep(0.01)
     preview = state["upgrade_preview"]
     assert (preview["current_version"], preview["target_version"]) == ("1.0.0", "2.0.0")
     assert market.package.is_file()
@@ -331,12 +341,34 @@ async def test_direct_replacement_retains_version_history_without_a_preview(inst
     assert final["status"] == "completed", final
     assert final["result"]["install"]["operation"] == "upgrade"
     installed.install.assert_not_called()
-    installed.catalogue.assert_awaited_once()
+    assert installed.catalogue.await_count == 2
+    rebound = installed.catalogue.await_args.args[0]
+    assert (rebound.version, rebound.channel, rebound.package_sha256) == (
+        "2.0.0", "beta", installed.request["package_sha256"],
+    )
     installed.download.assert_awaited_once()
     installed.replace.assert_awaited_once()
     detail = installed.replace.await_args.args[0].source_detail
     assert (detail["version"], detail["previous_version"]) == ("2.0.0", previous)
     assert installed.count.call_args.args[0].mode == mode
+
+
+@pytest.mark.parametrize("failure", ["market_release_mismatch", "market_catalog_unavailable"])
+async def test_direct_upgrade_fails_closed_when_catalogue_changes_after_download(installed, failure):
+    installed.catalogue.side_effect = [
+        installed.catalogue.return_value, bridge._MarketCatalogError(failure, "cannot verify release"),
+    ]
+    response = await installed.client.post("/market/install", json={
+        **installed.request, "mode": "upgrade", "expected_current_version": "1.0.0",
+    })
+    assert response.status_code == 200
+    final = await installed.finish(response.json()["task_id"])
+    assert (final["status"], final["error_code"]) == ("failed", failure)
+    installed.download.assert_awaited_once()
+    installed.replace.assert_not_called()
+    installed.install.assert_not_called()
+    installed.count.assert_not_called()
+    installed.report.assert_not_called()
 
 
 async def test_install_write_failure_removes_the_archive_without_reporting_success(market):

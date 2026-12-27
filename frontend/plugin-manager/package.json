@@ -34,6 +34,7 @@
     "diff": "^8.0.2",
     "dompurify": "^3.5.0",
     "element-plus": "^2.14.9",
+    "highlight.js": "^11.13.0",
     "marked": "^18.3.0",
     "pinia": "^3.0.4",
     "pinyin-pro": "^3.29.5",

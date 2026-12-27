@@ -28,6 +28,8 @@ from main_logic.omni_realtime_client import _gemini_support, _openai_live
 from main_logic.omni_realtime_client._live_dialogue import LiveResult
 from main_logic.omni_realtime_client._transport_contract import RealtimeTransportKind
 
+from tests.support.loop_waits import wait_until
+
 
 class Socket:
     def __init__(self, *, ready=True):
@@ -787,9 +789,7 @@ async def test_live_activation_wakes_once_and_releases_paid_connection(
         )
         activation = factory.runtimes[0]
         await activation.tick(now=activation.idle_deadline + 1)
-        async with asyncio.timeout(2):
-            while client.ws is not None or not client.waiting_for_voice_activation:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: client.ws is None and client.waiting_for_voice_activation, 2)
         assert len(sockets) == 1
         await asyncio.shield(client._close_task)
         if provider == "openai":
@@ -1131,4 +1131,84 @@ async def test_live_malformed_prime_frame_is_a_connection_failure(monkeypatch):
             with pytest.raises(ConnectionError, match="control frame"):
                 await client.prime_context("passive update", skipped=True)
     finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_request_waits_past_a_blank_caption_for_the_words(monkeypatch):
+    """Only the real words end an utterance. A blank one settles without an answer."""
+    client, _ = await open_client(monkeypatch)
+    live = client.ws
+    clock = [0.0]
+    live.dialogue.clock = lambda: clock[0]
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("current fact"))
+
+    async def settle():
+        for _ in range(6):
+            clock[0] += 1.1
+            await live.dialogue.settle()
+
+    try:
+        await live.handle(caption(" "))
+        await settle()
+        assert not live.dialogue.user.parts and not live.dialogue.input_ready.is_set()
+        await live.handle(delegation())
+        await asyncio.sleep(0)
+        assert live.pending
+        client.on_live_delegation.assert_not_awaited()
+        await live.handle(caption("what time is it", 50))
+        await settle()
+        async with asyncio.timeout(3):
+            await asyncio.gather(*live.pending)
+        assert client.on_live_delegation.await_args.args[0].transcript == "what time is it"
+    finally:
+        await client.close()
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_openai_live_close.py
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_close_reclaims_reader_without_waiting_for_host_task(monkeypatch):
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    released = asyncio.Event()
+    callback = asyncio.Event()
+
+    async def host_loop():
+        await client.handle_messages()
+        # Host work may itself wait for the transport to finish closing.
+        callback.set()
+        await released.wait()
+
+    recv = sock.recv
+    closing = asyncio.Event()
+    send = sock.send
+
+    async def hold_recv():
+        await closing.wait()
+        return await recv()
+
+    async def signal_close(raw):
+        await send(raw)
+        closing.set()
+
+    monkeypatch.setattr(sock, "recv", hold_recv)
+    monkeypatch.setattr(sock, "send", signal_close)
+    owner = asyncio.create_task(host_loop())
+    try:
+        await asyncio.sleep(0)
+        assert live.receiver is owner
+        sock.incoming.put_nowait({"type": "session.output_audio.delta", "delta": "AAE="})
+        # Detach immediately, before the reader can consume the tail frame.
+        await asyncio.wait_for(client.close(), 1)
+        assert callback.is_set()
+        assert client.live_usage_final
+        assert live.closed.is_set() and sock.closed
+        assert not owner.done()
+    finally:
+        closing.set()
+        released.set()
+        await owner
         await client.close()

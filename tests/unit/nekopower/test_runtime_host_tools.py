@@ -117,7 +117,7 @@ async def test_ask_user_question_returns_the_answers_as_compact_json(tmp_path: P
         HostCallbacks(ask_user=_recording(answers, asked)),
         [call("ask_user_question", {"questions": questions}), finish("tool_calls")],
     )
-    assert asked == [("s1", {"questions": questions})]
+    assert asked == [("s1", {"questions": questions, "tool_call_id": "call-1"})]
     assert events.of("tool_end")[0]["text"] == (
         '{"answers":[{"id":"mode","selected":["Fast (Recommended)"]},'
         '{"id":"name","selected":[],"custom":"release-2"},{"id":"skipped","selected":[]}]}'
@@ -202,7 +202,10 @@ async def test_subagent_tools_render_what_the_host_returns(tmp_path: Path) -> No
     assert texts[3] == "interrupt requested for agent reviewer"
     assert texts[4].startswith("Error: invalid name:")
     workdir = Path(make_spec(tmp_path).workdir)
-    assert log[0] == ("s1", {"description": "Review the diff", "prompt": "Review src/ for bugs.", "name": "reviewer", "cwd": str(workdir / "sub")})
+    assert log[0] == (
+        "s1",
+        {"description": "Review the diff", "prompt": "Review src/ for bugs.", "name": "reviewer", "cwd": str(workdir / "sub"), "tool_call_id": "c1"},
+    )
     assert [entry[1] for entry in log[1:]] == [{}, {"agent": "reviewer", "message": "Focus on tests."}, {"agent": "reviewer"}]
 
 
@@ -237,6 +240,27 @@ async def test_a_session_that_starts_no_task_agents_has_nothing_that_looks_after
     assert "\n- agents: " not in told and "\n- sessions: " in told
     end = events.of("tool_end")[0]
     assert end["is_error"] is True and "send_message is not available right now" in end["text"]
+
+
+@pytest.mark.parametrize("status", ["waiting", "ready", "blocked", "progress"])
+async def test_the_host_answers_a_question_once_it_was_told_of_it_and_may_turn_any_other_report_down_first(tmp_path: Path, status: str) -> None:
+    """One that asks goes no further until its question stands: the host has the event by the time it is called."""
+    of: list = []
+    known: list = []
+
+    async def reported(_session_id: str, _payload: dict) -> None:
+        known.append([event["status"] for event in of[0].of("report")])
+
+    llm = ScriptedLLM([[call("report", {"status": status, "summary": "Which one?"}), finish("tool_calls")], [say("done"), finish()]])
+    session, events = await open_session(make_spec(tmp_path), llm, HostCallbacks(report=reported))
+    of.append(events)
+    try:
+        session.prompt("go")
+        await events.wait_ended()
+        assert known == [[status] if status == "waiting" else []]
+        assert [event["status"] for event in events.of("report")] == [status]
+    finally:
+        await session.close()
 
 
 async def test_a_leader_opened_without_subagent_still_looks_after_its_team(tmp_path: Path) -> None:
@@ -751,7 +775,7 @@ async def test_the_session_tools_hand_on_what_the_model_asked_and_say_what_the_h
     ]
     assert sent == [("s1", {"to": "site", "message": "where is the build?", "notify_when_done": True})]
     assert woken == [("s1", {"delay_seconds": 900, "note": "is it up"})]
-    assert asked == [("s1", {"session": "site", "question": "which port does it use?"})]
+    assert asked == [("s1", {"session": "site", "question": "which port does it use?", "tool_call_id": "c6"})]
     # By the call each one ends: those that run side by side end in the order they finish.
     ends = {end["tool_call_id"]: end for end in events.of("tool_end")}
     assert {key: end["text"] for key, end in ends.items()} == {

@@ -308,7 +308,7 @@ async def test_busy_pool_does_not_abort_timeline_or_change_disabled_live(live_ro
         run.receipts.append(_reply({"prompt_tokens": 4, "completion_tokens": 3}, '{"events":[]}'))
         assert await engine.llm([], job) == {"events": []}
         assert job["usage"]["total_tokens"] == 7
-        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
         run.receipts.append(_reply({"prompt_tokens": 2, "completion_tokens": 5}))
         with llm_call_context("parent"):
             assert await run.compose() == ["Nice!"]

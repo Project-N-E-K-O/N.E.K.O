@@ -22,6 +22,24 @@
         const updateMMDAnimationPlayButtonIcon = deps.updateMMDAnimationPlayButtonIcon || (() => {});
         const resetMmdPlaybackState = deps.resetMmdPlaybackState || (() => {});
 
+        // 弹窗开着时也可能切语言：同时写上 data-i18n，由 updatePageTexts 重译，不用另挂监听
+        function setLocalizedText(element, key, fallback, params) {
+            element.textContent = t(key, fallback, params);
+            element.setAttribute('data-i18n', key);
+            if (params) element.setAttribute('data-i18n-params', JSON.stringify(params));
+            else element.removeAttribute('data-i18n-params');
+        }
+
+        function showDeleteResult(message, successCount, failCount, unconfirmedCount) {
+            if (unconfirmedCount) {
+                const warning = t('live2d.deleteUnconfirmed', '有 {{count}} 项删除结果未确认，请先核对列表。', { count: unconfirmedCount });
+                showStatusFn([message, warning].filter(Boolean).join(' '), 5000, 'warning');
+            } else if (message) {
+                const tone = !successCount ? 'error' : failCount ? 'warning' : 'ok';
+                showStatusFn(message, 3000, tone);
+            }
+        }
+
         // ======================== MMD 模型删除 ========================
 
         const deleteMMDModelBtn = doc.getElementById('delete-mmd-model-btn');
@@ -59,15 +77,26 @@
         function updateConfirmDeleteMMDButton() {
             if (confirmDeleteMMDBtn) {
                 confirmDeleteMMDBtn.disabled = selectedDeleteMMDModels.size === 0;
-                confirmDeleteMMDBtn.textContent = selectedDeleteMMDModels.size > 0
-                    ? `删除选中 (${selectedDeleteMMDModels.size})`
-                    : '删除选中';
+                const count = selectedDeleteMMDModels.size;
+                if (count > 0) {
+                    setLocalizedText(confirmDeleteMMDBtn, 'live2d.mmdModel.deleteSelectedCount', `删除选中 (${count})`, { count });
+                } else {
+                    setLocalizedText(confirmDeleteMMDBtn, 'live2d.mmdModel.deleteSelected', '删除选中');
+                }
             }
+        }
+
+        function showListMessage(list, key, fallback) {
+            const message = doc.createElement('div');
+            message.className = 'empty-message';
+            setLocalizedText(message, key, fallback);
+            list.innerHTML = '';
+            list.appendChild(message);
         }
 
         async function loadMMDUserModels() {
             if (!mmdUserModelList) return;
-            mmdUserModelList.innerHTML = '<div class="empty-message">加载中...</div>';
+            showListMessage(mmdUserModelList, 'common.loading', '加载中...');
 
             try {
                 const data = await requestHelper.fetchJson('/api/model/mmd/models');
@@ -75,7 +104,7 @@
                 const userModels = models.filter(m => m.location === 'user');
 
                 if (userModels.length === 0) {
-                    mmdUserModelList.innerHTML = '<div class="empty-message">暂无可删除的用户MMD模型</div>';
+                    showListMessage(mmdUserModelList, 'live2d.mmdModel.noUserModels', '暂无可删除的用户MMD模型');
                     return;
                 }
 
@@ -99,7 +128,8 @@
 
                     if (isBound) {
                         checkbox.disabled = true;
-                        checkbox.title = '无法删除当前正在使用的模型';
+                        checkbox.title = t('live2d.cannotDeleteBoundModel', '无法删除当前正在使用的模型');
+                        checkbox.setAttribute('data-i18n-title', 'live2d.cannotDeleteBoundModel');
                     }
 
                     checkbox.addEventListener('change', () => {
@@ -117,7 +147,9 @@
                     const sizeKB = model.size ? `${(model.size / 1024).toFixed(0)} KB` : '';
                     label.textContent = `${model.name} (${model.filename}) ${sizeKB}`;
                     if (isBound) {
-                        label.textContent += ' [使用中]';
+                        const inUse = doc.createElement('span');
+                        setLocalizedText(inUse, 'live2d.modelInUse', '使用中');
+                        label.append(' [', inUse, ']');
                     }
 
                     item.appendChild(checkbox);
@@ -127,7 +159,7 @@
                 });
             } catch (error) {
                 console.error('加载MMD用户模型列表失败:', error);
-                mmdUserModelList.innerHTML = '<div class="empty-message">加载失败</div>';
+                showListMessage(mmdUserModelList, 'common.loadFailed', '加载失败');
             }
         }
 
@@ -136,8 +168,12 @@
             const generation = deleteMMDModelModalGeneration;
 
             const confirmDelete = await showConfirmFn(
-                `确定要删除选中的 ${selectedDeleteMMDModels.size} 个MMD模型吗？模型文件夹（含纹理）将一并删除，此操作不可恢复。`,
-                '删除MMD模型',
+                t(
+                    'live2d.mmdModel.deleteConfirmMessage',
+                    `确定要删除选中的 ${selectedDeleteMMDModels.size} 个MMD模型吗？模型文件夹（含纹理）将一并删除，此操作不可恢复。`,
+                    { count: selectedDeleteMMDModels.size }
+                ),
+                t('live2d.mmdModel.deleteConfirmTitle', '删除MMD模型'),
                 { danger: true }
             );
             if (!confirmDelete) {
@@ -149,11 +185,12 @@
 
             if (confirmDeleteMMDBtn) {
                 confirmDeleteMMDBtn.disabled = true;
-                confirmDeleteMMDBtn.textContent = '删除中...';
+                setLocalizedText(confirmDeleteMMDBtn, 'live2d.deleting', '删除中...');
             }
 
             let successCount = 0;
             let failCount = 0;
+            let unconfirmedCount = 0;
 
             for (const modelUrl of selectedDeleteMMDModels) {
                 try {
@@ -169,6 +206,10 @@
                         failCount++;
                     }
                 } catch (error) {
+                    if (error?.writeUnconfirmed) {
+                        unconfirmedCount++;
+                        continue;
+                    }
                     console.error(`删除 MMD 模型出错: ${modelUrl}`, error);
                     failCount++;
                 }
@@ -179,11 +220,15 @@
             await loadMMDUserModels();
             await loadMMDModels();
 
+            let msg = '';
             if (successCount > 0) {
-                showStatusFn(`成功删除 ${successCount} 个MMD模型${failCount > 0 ? `，${failCount} 个失败` : ''}`, 3000, failCount > 0 ? 'warning' : 'ok');
+                msg = failCount > 0
+                    ? t('live2d.mmdModel.deletePartialSuccess', `成功删除 ${successCount} 个MMD模型，${failCount} 个失败`, { count: successCount, failed: failCount })
+                    : t('live2d.mmdModel.deleteSuccess', `成功删除 ${successCount} 个MMD模型`, { count: successCount });
             } else if (failCount > 0) {
-                showStatusFn(`删除失败: ${failCount} 个模型`, 3000, 'error');
+                msg = t('live2d.mmdModel.deleteFailed', `删除失败: ${failCount} 个模型`, { count: failCount });
             }
+            showDeleteResult(msg, successCount, failCount, unconfirmedCount);
             if (generation === deleteMMDModelModalGeneration) {
                 focusController?.syncDeleteModalFocusAfterConfirm(deleteMMDModelModal);
             }
@@ -225,22 +270,25 @@
         function updateConfirmDeleteMMDAnimationButton() {
             if (confirmDeleteMMDAnimationBtn) {
                 confirmDeleteMMDAnimationBtn.disabled = selectedDeleteMMDAnimations.size === 0;
-                confirmDeleteMMDAnimationBtn.textContent = selectedDeleteMMDAnimations.size > 0
-                    ? t('live2d.mmdAnimation.deleteSelectedCount', '删除选中 ({{count}})', { count: selectedDeleteMMDAnimations.size })
-                    : t('live2d.mmdAnimation.deleteSelected', '删除选中');
+                const count = selectedDeleteMMDAnimations.size;
+                if (count > 0) {
+                    setLocalizedText(confirmDeleteMMDAnimationBtn, 'live2d.mmdAnimation.deleteSelectedCount', `删除选中 (${count})`, { count });
+                } else {
+                    setLocalizedText(confirmDeleteMMDAnimationBtn, 'live2d.mmdAnimation.deleteSelected', '删除选中');
+                }
             }
         }
 
         async function loadMMDUserAnimations() {
             if (!mmdUserAnimationList) return;
-            mmdUserAnimationList.innerHTML = `<div class="empty-message">${t('common.loading', '加载中...')}</div>`;
+            showListMessage(mmdUserAnimationList, 'common.loading', '加载中...');
 
             try {
                 const data = await requestHelper.fetchJson('/api/model/mmd/animations/list');
                 const animations = (data.success && Array.isArray(data.animations)) ? data.animations : [];
 
                 if (animations.length === 0) {
-                    mmdUserAnimationList.innerHTML = `<div class="empty-message">${t('live2d.mmdAnimation.noUserAnimations', '暂无可删除的用户VMD动画')}</div>`;
+                    showListMessage(mmdUserAnimationList, 'live2d.mmdAnimation.noUserAnimations', '暂无可删除的用户VMD动画');
                     return;
                 }
 
@@ -280,7 +328,7 @@
                 });
             } catch (error) {
                 console.error('加载VMD动画列表失败:', error);
-                mmdUserAnimationList.innerHTML = `<div class="empty-message">${t('common.loadFailed', '加载失败')}</div>`;
+                showListMessage(mmdUserAnimationList, 'common.loadFailed', '加载失败');
             }
         }
 
@@ -302,7 +350,7 @@
 
             if (confirmDeleteMMDAnimationBtn) {
                 confirmDeleteMMDAnimationBtn.disabled = true;
-                confirmDeleteMMDAnimationBtn.textContent = t('live2d.mmdAnimation.deleting', '删除中...');
+                setLocalizedText(confirmDeleteMMDAnimationBtn, 'live2d.mmdAnimation.deleting', '删除中...');
             }
 
             // 保存当前选择的动画URL，用于删除后恢复或重置
@@ -313,6 +361,7 @@
 
             let successCount = 0;
             let failCount = 0;
+            let unconfirmedCount = 0;
 
             for (const animUrl of selectedDeleteMMDAnimations) {
                 try {
@@ -334,6 +383,10 @@
                         failCount++;
                     }
                 } catch (error) {
+                    if (error?.writeUnconfirmed) {
+                        unconfirmedCount++;
+                        continue;
+                    }
                     console.error(`删除 VMD 动画出错: ${animUrl}`, error);
                     failCount++;
                 }
@@ -362,14 +415,15 @@
                 }
             }
 
+            let msg = '';
             if (successCount > 0) {
-                const msg = failCount > 0
+                msg = failCount > 0
                     ? t('live2d.mmdAnimation.deletePartialSuccess', '成功删除 {{count}} 个VMD动画，{{failed}} 个失败', { count: successCount, failed: failCount })
                     : t('live2d.mmdAnimation.deleteSuccess', '成功删除 {{count}} 个VMD动画', { count: successCount });
-                showStatusFn(msg, 3000, failCount > 0 ? 'warning' : 'ok');
             } else if (failCount > 0) {
-                showStatusFn(t('live2d.mmdAnimation.deleteFailed', '删除失败: {{count}} 个动画', { count: failCount }), 3000, 'error');
+                msg = t('live2d.mmdAnimation.deleteFailed', '删除失败: {{count}} 个动画', { count: failCount });
             }
+            showDeleteResult(msg, successCount, failCount, unconfirmedCount);
             if (generation === deleteMMDAnimationModalGeneration) {
                 focusController?.syncDeleteModalFocusAfterConfirm(deleteMMDAnimationModal);
             }

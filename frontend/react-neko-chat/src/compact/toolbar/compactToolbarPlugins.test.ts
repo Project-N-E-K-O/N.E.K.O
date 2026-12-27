@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetCachedToolbarCsrfTokenForTest } from './compactToolbarMutation';
 import {
   COMPACT_TOOLBAR_PLUGIN_MODES_STORAGE_KEY,
   enableNekoPowerMaster,
   fetchToolbarPlugins,
   persistToolbarPluginOverrides,
   readStoredToolbarPluginOverrides,
-  resetCachedToolbarCsrfTokenForTest,
   resolveToolbarPluginAction,
   runToolbarPluginQuickAction,
   toggleToolbarPlugin,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import httpx2 as httpx
@@ -116,12 +117,49 @@ async def test_a_page_of_another_site_reads_nothing_through_this_server(app, age
         {"Origin": PAGE},
         {"Origin": PAGE, "X-CSRF-Token": "guess"},
         {"Sec-Fetch-Site": "cross-site"},
+        # A program on this computer: neither an Origin nor anything a browser says.
+        {},
+        {"X-CSRF-Token": "guess"},
     ],
 )
 async def test_a_change_without_the_page_and_its_token_is_refused_before_the_agent_hears_of_it(app, agent, headers):
     async with _client(app, headers) as client:
         answer = await client.post("/console/permissions", json={"category": "run_command", "mode": "allow"})
     assert answer.status_code == 403 and agent.requests == []
+
+
+def _changing_routes() -> list[tuple[str, str]]:
+    """Every way to change something through this server, taken from its routes: one added later is among them."""
+    return [
+        (method, re.sub(r"\{\w+:path\}", "storage/transcripts/clean", re.sub(r"\{\w+\}", "x", route.path)))
+        for route in console_proxy.router.routes
+        for method in sorted(route.methods - {"GET", "HEAD", "OPTIONS"})
+    ]
+
+
+@pytest.mark.parametrize(("method", "path"), _changing_routes())
+async def test_a_program_on_this_computer_changes_nothing_without_the_token(app, agent, method, path):
+    async with _client(app) as client:
+        refused = await client.request(method, path, json={"mode": "outputs"})
+        assert refused.status_code == 403 and refused.headers["X-CSRF-Failure"] == "token"
+        assert agent.requests == []
+        # With it the request is let in as before; what comes of it is the route's.
+        let_in = await client.request(
+            method, path, json={"mode": "outputs"}, headers={"X-CSRF-Token": mutation_auth.AUTOSTART_CSRF_TOKEN},
+        )
+    assert let_in.status_code != 403
+
+
+@pytest.mark.parametrize("what", ["install", "install/cancel", "uninstall"])
+async def test_no_program_on_this_computer_has_an_agent_installed_or_removed_without_the_token(app, agent, what):
+    """A task agent that can run commands can send this very request: what is on the user's computer is theirs to say."""
+    path = f"/console/runtimes/codex/{what}"
+    async with _client(app) as client:
+        for headers in ({}, {"X-CSRF-Token": "guess"}):
+            refused = await client.post(path, headers=headers)
+            assert refused.status_code == 403 and agent.requests == []
+        let_in = await client.post(path, headers={"X-CSRF-Token": mutation_auth.AUTOSTART_CSRF_TOKEN})
+    assert let_in.status_code != 403 and [request.url.path for request in agent.requests] == [path]
 
 
 async def test_with_the_backend_away_from_the_user_things_are_read_and_not_changed(app, agent, monkeypatch):
@@ -262,11 +300,17 @@ async def test_the_routes_that_wait_for_the_user_or_a_model_are_given_the_time(a
     async with _client(app, _page_changes()) as client:
         await client.post("/console/space/pick-directory", json={})
         await client.post("/console/familiars/draft", json={"text": "x"})
+        await client.post("/console/familiars/one/rename", json={"name": "x"})
+        await client.delete("/console/runtimes/codex/accounts/acc_1")
         await client.post("/console/permissions", json={})
-    picked, drafted, other = agent.requests
+    picked, drafted, renamed, removed, other = agent.requests
     # The dialog stays open for two minutes, a draft is given 45 seconds.
     assert picked.extensions["timeout"]["read"] > 120
     assert drafted.extensions["timeout"]["read"] > 45
+    # Another program may have to be started for it.
+    assert renamed.extensions["timeout"]["read"] > 120
+    # And whatever is read of an account is waited for before it is changed.
+    assert removed.extensions["timeout"]["read"] > 180
     assert other.extensions["timeout"]["read"] < 45
 
 
@@ -615,3 +659,140 @@ async def test_read_console_questions_fetches_concurrently_with_short_agent_time
             assert [row["task_id"] for row in r_to.json()["questions"]] == ["self-settings:Lan:q1"]
     finally:
         await upstream.aclose()
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_console_proxy_artifacts.py
+# ---------------------------------------------------------------------------
+
+# Unit tests for binary artifact streaming and MIME safety in ``console_proxy``.
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+
+
+
+
+def _build_proxy_app() -> FastAPI:
+    app = FastAPI()
+    app.include_router(console_proxy.router)
+    app.dependency_overrides[console_proxy.require_plugin_token_bootstrap_access] = lambda: None
+    return app
+
+
+@pytest.mark.asyncio
+async def test_console_proxy_streams_raster_artifact_with_nosniff(monkeypatch: pytest.MonkeyPatch) -> None:
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake-png"
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(
+            200,
+            content=png_bytes,
+            headers={
+                "Content-Type": "image/png",
+                "Content-Disposition": 'inline; filename="shot.png"',
+            },
+        )
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(console_proxy, "_http", lambda: upstream)
+    monkeypatch.setattr(console_proxy, "_agent_base", lambda: "http://127.0.0.1:48912")
+    monkeypatch.setattr(console_proxy, "csrf_token", lambda: "csrf-ok")
+
+    app = _build_proxy_app()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/console/commissions/c_1/artifacts/a0-deadbeef/content")
+        assert res.status_code == 200
+        assert res.content == png_bytes
+        assert res.headers["content-type"].startswith("image/png")
+        assert res.headers["x-content-type-options"] == "nosniff"
+        assert "sandbox" in res.headers.get("content-security-policy", "")
+        assert len(captured) == 1
+        assert captured[0].headers[console_proxy.TOKEN_HEADER] == "csrf-ok"
+    finally:
+        await upstream.aclose()
+
+
+async def test_a_pdf_goes_through_with_the_same_headers_and_a_file_read_out_as_data(app, agent):
+    agent.answer = httpx.Response(200, content=b"%PDF-1.7", headers={"Content-Type": "application/pdf"})
+    async with _client(app, _page_reads()) as client:
+        given = await client.get("/console/commissions/c_1/artifacts/a0-1/content")
+    assert (given.status_code, given.content, given.headers["content-type"]) == (200, b"%PDF-1.7", "application/pdf")
+    assert given.headers["x-content-type-options"] == "nosniff"
+    assert given.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    agent.answer = httpx.Response(200, json={"success": True, "kind": "text", "text": "<b>x</b>", "truncated": False})
+    async with _client(app, _page_reads()) as client:
+        seen = await client.get("/console/commissions/c_1/artifacts/a0-1/view")
+        # Showing its directory does something on this machine: a page that only reads may not.
+        opened = await client.post("/console/commissions/c_1/artifacts/a0-1/open-folder")
+    assert seen.headers["content-type"] == "application/json" and seen.json()["kind"] == "text"
+    assert opened.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_mime", ["image/svg+xml", "text/html; charset=utf-8", "application/javascript"])
+async def test_console_proxy_blocks_scriptable_mime_types(monkeypatch: pytest.MonkeyPatch, bad_mime: str) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"<svg onload=alert(1)></svg>", headers={"Content-Type": bad_mime})
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(console_proxy, "_http", lambda: upstream)
+    monkeypatch.setattr(console_proxy, "_agent_base", lambda: "http://127.0.0.1:48912")
+    monkeypatch.setattr(console_proxy, "csrf_token", lambda: "csrf-ok")
+
+    app = _build_proxy_app()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/console/commissions/c_1/artifacts/a0-svg/content")
+        assert res.status_code == 502
+        assert res.json()["detail"]["code"] == "unsupported_media_type"
+    finally:
+        await upstream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_console_proxy_forwards_404_json_for_missing_artifact(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": {"code": "no_artifact"}})
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(console_proxy, "_http", lambda: upstream)
+    monkeypatch.setattr(console_proxy, "_agent_base", lambda: "http://127.0.0.1:48912")
+    monkeypatch.setattr(console_proxy, "csrf_token", lambda: "csrf-ok")
+
+    app = _build_proxy_app()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/console/commissions/c_1/artifacts/a0-missing/content")
+        assert res.status_code == 404
+        assert res.json()["detail"]["code"] == "no_artifact"
+    finally:
+        await upstream.aclose()
+
+
+async def test_what_the_servers_own_account_has_in_other_programs_is_not_told_to_a_page_elsewhere(app, agent, monkeypatch):
+    agent.answer = httpx.Response(200, json={"success": True, "sessions": []})
+    async with _client(app, _page_reads()) as client:
+        assert (await client.get("/console/outside")).status_code == 200
+        monkeypatch.setattr(console_proxy, "_remote", lambda: True)
+        for path in ("/console/outside", "/console/outside/one", "/console/outside?days=0"):
+            answer = await client.get(path)
+            assert answer.status_code == 501 and "remote_backend" in answer.text
+        # What the host itself keeps is read as before.
+        assert (await client.get("/console/sessions")).status_code == 200
+    assert [request.url.path for request in agent.requests] == ["/console/outside", "/console/sessions"]

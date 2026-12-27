@@ -21,6 +21,7 @@ from main_routers import terminal_control
 from utils import external_route_registry
 from utils.visit_route_state import VISIT_SOCKET_BOUND_ATTR
 
+from tests.support.loop_waits import wait_until as _until
 from tests.support.websocket_source_harness import read_websocket_source
 
 
@@ -159,15 +160,6 @@ def _install(monkeypatch, manager: _Manager, names=("Lan",)) -> dict:
     return session_ids
 
 
-async def _until(predicate, timeout: float = 2.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        await asyncio.sleep(0.002)
-    raise AssertionError("condition not reached")
-
-
 async def _settle(rounds: int = 20) -> None:
     for _ in range(rounds):
         await asyncio.sleep(0)
@@ -194,7 +186,14 @@ async def _close(*pairs) -> None:
         if not task.done():
             socket.hang_up()
     for _socket, task in pairs:
-        await asyncio.wait_for(task, 2)
+        try:
+            await _until(task.done)
+        except AssertionError:
+            # A stuck handler must not keep running behind the failure.
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        await task
 
 
 def _request(socket: _LiveSocket, op: str = "request") -> None:
@@ -234,7 +233,7 @@ def scopes_enabled(monkeypatch, request) -> bool:
         monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
     else:
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", request.param)
-    return request.param == "1"
+    return request.param != "0"
 
 
 def _scope_frame(controller: _LiveSocket) -> dict:
@@ -3652,3 +3651,51 @@ async def test_ending_the_old_voice_session_ends_the_one_hot_swapped_in() -> Non
 
     assert result == "ok"
     assert ended == [swapped_in]
+
+
+async def test_reset_stops_a_pump_whose_send_finishes_as_it_is_cancelled():
+    """wait_for keeps a finished send and drops the cancel. The pump then waited for good."""
+    sockets = _LiveSocket("A", "A"), _LiveSocket("B", "B")
+    manager = SimpleNamespace(websocket=sockets[0])
+    _, reader = [
+        terminal_control.admit("Reset", ws, uuid.uuid4(), session_id_map={}, session_manager={"Reset": manager})
+        for ws in sockets
+    ]
+    await _settle()
+
+    async def send_text(_text):
+        # Runs after this send is done and before wait_for hears of it.
+        asyncio.get_running_loop().call_soon(terminal_control.reset_for_tests)
+
+    reader.websocket.send_text = send_text
+    terminal_control._send_control(reader, "check")
+    pump = reader.pump
+    try:
+        done, _ = await asyncio.wait({pump}, timeout=1)
+        assert "Reset" not in terminal_control._rosters, "only the send triggers the reset"
+        assert done == {pump}
+    finally:
+        pump.cancel()
+
+
+def test_reset_works_from_a_sync_fixture_with_a_pump_left_over():
+    loop = asyncio.new_event_loop()
+    try:
+        socket = _LiveSocket("A", "A")
+
+        async def leave_a_pump():
+            terminal = terminal_control.admit(
+                "Reset", socket, uuid.uuid4(), session_id_map={},
+                session_manager={"Reset": SimpleNamespace(websocket=socket)},
+            )
+            terminal_control._send_control(terminal, "check")
+            return terminal.pump
+
+        pump = loop.run_until_complete(leave_a_pump())
+        assert not pump.done()
+        terminal_control.reset_for_tests()
+        assert "Reset" not in terminal_control._rosters
+        loop.run_until_complete(asyncio.wait({pump}, timeout=1))
+        assert pump.done()
+    finally:
+        loop.close()

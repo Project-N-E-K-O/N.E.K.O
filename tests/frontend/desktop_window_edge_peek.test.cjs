@@ -1,3 +1,4 @@
+const { FakeClassList } = require('./_desktop_window_runtime_harness.cjs');
 const { expandInitDomains } = require('../support/shell-template.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -16,18 +17,6 @@ const topEdgeRunnerLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-wi
 const desktopWindowIndexPath = path.join(projectRoot, 'frontend/app-shell/src/avatar/desktop-window/index.ts');
 const templatePath = path.join(projectRoot, 'templates/index.html');
 const cssPath = path.join(projectRoot, 'static/css/index.css');
-
-class FakeClassList {
-  constructor() { this.values = new Set(); }
-  add(...names) { names.forEach((name) => this.values.add(name)); }
-  remove(...names) { names.forEach((name) => this.values.delete(name)); }
-  contains(name) { return this.values.has(name); }
-  toggle(name, force) {
-    const active = force === undefined ? !this.values.has(name) : !!force;
-    if (active) this.values.add(name); else this.values.delete(name);
-    return active;
-  }
-}
 
 function createRuntime(options = {}) {
   const listeners = new Map();

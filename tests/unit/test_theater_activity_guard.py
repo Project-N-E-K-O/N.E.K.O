@@ -23,6 +23,7 @@ from main_logic.proactive_chat import contracts
 from main_routers import numeric_theater_router
 from main_routers.system_router import proactive_chat_flow
 from tests.unit.test_proactive_service_boundary import _wire_router_dependencies
+from tests.unit.test_terminal_control import _scope_frame, scopes_enabled  # noqa: F401 - shared fixture
 from tests.unit.test_theater_numeric_v2_router import _client
 from tests.unit.test_websocket_binary_audio import (
     _EventWebSocket,
@@ -293,8 +294,23 @@ async def test_proactive_chat_passes_while_theater_is_active(monkeypatch):
     assert handle.await_count == 2
 
 
+class _OrdinaryVoiceSocket(_EventWebSocket):
+    async def receive(self):
+        # Capture the live grant before disconnect revokes it.
+        self.grant = _scope_frame(self) if getattr(self, "_neko_action_scope", None) else None
+        return await super().receive()
+
+    def assert_no_theater_response(self, enabled):
+        if enabled:
+            assert self.grant is not None
+            assert [json.loads(payload) for payload in self.sent_text] == [self.grant]
+        else:
+            assert self.grant is None and self.sent_text == []
+        assert not getattr(self, "_neko_action_scope", None)
+
+
 @pytest.mark.asyncio
-async def test_ordinary_voice_start_is_declined_while_theater_is_active(monkeypatch):
+async def test_ordinary_voice_start_is_declined_while_theater_is_active(monkeypatch, scopes_enabled):
     """Decline audio start before claiming the voice lease; text start and expired signals are unaffected."""
     theater_activity.mark_theater_activity("Lan")
     manager = _ProtocolManager()
@@ -317,11 +333,11 @@ async def test_ordinary_voice_start_is_declined_while_theater_is_active(monkeypa
     # Once the signal is gone the ordinary voice start proceeds unchanged.
     theater_activity.clear_all_theater_activity()
     manager = _ProtocolManager()
-    websocket = _EventWebSocket([{"action": "start_session", "input_type": "audio"}])
+    websocket = _OrdinaryVoiceSocket([{"action": "start_session", "input_type": "audio"}])
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=websocket)
     await websocket_router.websocket_endpoint(websocket, "Lan")
     assert [name for name, _ in manager.calls if name == "start_session"] == ["start_session"]
-    assert websocket.sent_text == []
+    websocket.assert_no_theater_response(scopes_enabled)
 
 
 class _LiveVoiceManager(_ProtocolManager):
@@ -445,7 +461,7 @@ async def test_theater_voice_teardown_leaves_a_session_that_changed_before_it_ra
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("release", ["cleared", "expired"])
-async def test_ordinary_audio_frames_flow_once_the_theater_signal_is_gone(monkeypatch, release):
+async def test_ordinary_audio_frames_flow_once_the_theater_signal_is_gone(monkeypatch, release, scopes_enabled):
     """Ended or TTL-expired theater activity leaves ordinary voice untouched."""
     if release == "expired":
         stale = time.monotonic() - theater_activity.THEATER_ACTIVITY_TTL_SECONDS - 1
@@ -454,7 +470,7 @@ async def test_ordinary_audio_frames_flow_once_the_theater_signal_is_gone(monkey
         theater_activity.mark_theater_activity("Lan")
         theater_activity.clear_theater_activity("Lan")
     manager = _LiveVoiceManager()
-    websocket = _EventWebSocket([dict(_AUDIO_FRAME), dict(_AUDIO_FRAME)])
+    websocket = _OrdinaryVoiceSocket([dict(_AUDIO_FRAME), dict(_AUDIO_FRAME)])
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=websocket)
 
     await websocket_router.websocket_endpoint(websocket, "Lan")
@@ -463,7 +479,7 @@ async def test_ordinary_audio_frames_flow_once_the_theater_signal_is_gone(monkey
     assert names.count("stream_data") == 2
     assert "begin" in names
     assert "end_session" not in names and "session_ended_by_server" not in names
-    assert websocket.sent_text == []
+    websocket.assert_no_theater_response(scopes_enabled)
 
 
 class _AvatarProtocolManager(_ProtocolManager):

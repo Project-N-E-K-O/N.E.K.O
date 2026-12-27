@@ -215,6 +215,14 @@ SPACE_COMMAND = "space_command"
 # allowed is allowed once.
 USAGE_LIMIT = "usage_limit"
 
+# Nor are these two: a commission in a runtime that does not say what its
+# model requests use (an agent of another maker, on the user's own account)
+# was at work as long, or was sent as many messages, as one commission may
+# (``nekopower/acp/limits.py``), and the user is asked whether it is to go on
+# with as much again. Asked each time; what is allowed is allowed once.
+WORK_TIME_LIMIT = "work_time_limit"
+WORK_MESSAGE_LIMIT = "work_message_limit"
+
 # Nor are these three: a task agent that finds the browser, the keyboard and
 # mouse or the user plugins switched off asks the user to turn them on
 # (``CapabilityGateway`` and its ``enable_capability``), asked each time
@@ -244,6 +252,8 @@ class PermissionDecision:
     grant_id: str | None = None
     # Whether ``auto`` allowed this call only because a reusable visible window was already open.
     reused: bool = False
+    # Which of the answers offered the user gave (``ask_each_time``), where they allowed it.
+    choice: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {"allow": self.allow, "reason": self.reason}
@@ -1213,6 +1223,10 @@ class PermissionGate:
                     pending.set_result(result)
         return PermissionDecision(False, DENIED_NO_ANSWER)
 
+    async def mode(self, category: str, key: str | None = None) -> str:
+        """Return how the settings have this asked about as of now: ``allow``, ``first_ask``, ``always_ask`` or ``deny``."""
+        return await self._store.mode(category, key)
+
     async def forbidden(self, category: str, key: str | None = None) -> bool:
         """Whether the settings forbid this as of now; nobody is asked.
 
@@ -1230,6 +1244,7 @@ class PermissionGate:
         *,
         detail: dict[str, Any] | None = None,
         at_answer: Callable[[], None] | None = None,
+        options: tuple[str, ...] = CHOICES_ALWAYS_ASK,
     ) -> PermissionDecision:
         """Ask the user about something no setting answers, and that no earlier answer covers.
 
@@ -1238,11 +1253,13 @@ class PermissionGate:
         it again). The answers on offer are to allow it this once or to
         refuse; nothing is kept of either. ``at_answer`` is done the
         moment the answer to this question is in (``PermissionAsk``).
+        With wider ``options`` which one was given is in the decision
+        (``choice``), for whoever asks to keep to; it is kept nowhere here.
         """
         if self._asker is None:
             return PermissionDecision(False, DENIED_NO_ANSWER)
         ask = PermissionAsk(
-            category=category, key=None, detail=dict(detail or {}), options=CHOICES_ALWAYS_ASK, at_answer=at_answer
+            category=category, key=None, detail=dict(detail or {}), options=options, at_answer=at_answer
         )
         try:
             choice = await self._asker(commission_id, ask)
@@ -1251,12 +1268,12 @@ class PermissionGate:
         except Exception as exc:  # noqa: BLE001 - no answer is a refusal
             logger.warning("asking the user failed: %s", type(exc).__name__)
             return PermissionDecision(False, DENIED_NO_ANSWER)
-        if choice in ("always", "session"):
+        if choice in ("always", "session") and choice not in options:
             # Approved, though more widely than was offered: it covers this once.
             choice = "once"
-        if choice != "once":
+        if choice not in ("always", "session", "once"):
             return PermissionDecision(False, DENIED_BY_USER)
-        return PermissionDecision(True, asked=True)
+        return PermissionDecision(True, asked=True, choice=choice)
 
     async def grant_run(
         self,
