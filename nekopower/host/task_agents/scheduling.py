@@ -1367,7 +1367,7 @@ class SchedulingMixin:
                     summed_up = opened_at is not None and kept.compacted_at is not None and kept.compacted_at >= opened_at
                     # (Nor does what is said again to a session begun anew: nobody asks for it now.)
                     follow_up = "\n".join([
-                        *(each.text for each in (earlier.now if not opened else ())),
+                        *(text for _each, text in ((await self._now_said(earlier, opening))[0] if not opened else ())),
                         *(word.text for word in opening if word.of_the_work and not word.heard),
                     ])
                     if not summed_up:

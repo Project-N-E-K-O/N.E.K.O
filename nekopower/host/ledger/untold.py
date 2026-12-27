@@ -39,6 +39,7 @@ from .schema import (
     ENDED_STATUSES,
     FINAL_STATUSES,
     GIVEN_BY_OTHERS,
+    OVER_WITH_ANOTHER_REASON,
     SAID_WITH_THE_NEXT_REASON,
     TO_TELL_BY_THE_USER,
     TO_TELL_KINDS,
@@ -456,7 +457,11 @@ class UntoldMixin:
             place, made = str(row["forked_from"]), row["forked_event_rowid"]
             upto = min((at for at in (upto, made) if at is not None), default=None)
             row = conn.execute(one, (place,)).fetchone()
-            of = self._opened(conn, f"{_OPENED_IN} = ? AND commissions.session_id IN (?, (SELECT forked_from FROM sessions WHERE id = ?))", (place,) * 3)
+            of = self._opened(
+                # (As ``opened_last`` finds them: one it took and handed over is another's by now.)
+                conn, "(commissions.session_id IN (?, (SELECT forked_from FROM sessions WHERE id = ?)) OR commissions.handed_by = ?) "
+                f"AND {_OPENED_IN} = ?", (place,) * 4,
+            )
             time = max((time for at, _place, time in of if upto is None or at <= upto), default=0)
         return held
 
@@ -539,7 +544,7 @@ class UntoldMixin:
         if conn.execute("SELECT 1 FROM events WHERE commission_id = ? AND type = 'opened' LIMIT 1", (commission_id,)).fetchone() is None:
             return
         for row in conn.execute("SELECT id FROM to_tell WHERE commission_id = ? AND state = 'waiting'", (commission_id,)).fetchall():
-            self._said_nowhere_else(conn, int(row["id"]), COMMISSION_OVER_REASON)
+            self._said_nowhere_else(conn, int(row["id"]), OVER_WITH_ANOTHER_REASON)
 
     async def take_back_said(self, commission_id: str, seq: int) -> bool:
         """Put on record that the user took back what they said to a commission in one row (``told``); False where it is none, or is not to be said any more.

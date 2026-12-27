@@ -27,7 +27,7 @@ from typing import Any
 
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
-from .earlier import Earlier, room_beside, said_earlier, within
+from .earlier import Earlier, Said, room_beside, said_earlier, within
 from .types import logger, said_together, _REPLY_LANGUAGES, _Session, _SessionAction, _VOICE_ASR_TOLERANCE_NOTE
 from .untold import Word
 
@@ -454,6 +454,12 @@ class OpeningMixin:
         """Return what the user said to the commissions one goes on with that is still to be gone by (``said_earlier``); nothing of one that goes on with none."""
         return said_earlier(await self._ledger.said_along(commission.id)) if commission.continues else Earlier()
 
+    @staticmethod
+    async def _now_said(earlier: Earlier, opening: Sequence[Word]) -> tuple[list[tuple[Said, str]], bool]:
+        """Return what no session had of what the user said earlier, as much as there is room for beside an opening; and whether some is left out."""
+        # (Counting tokens takes a while: off the loop.)
+        return await asyncio.to_thread(lambda: within(earlier.now, room_beside(opening)[0])) if earlier.now else ([], False)
+
     async def _carry_along(self, commission: Commission, session: _Session, earlier: Earlier, opening: Sequence[Word]) -> tuple[list[Word], bool]:
         """Have a commission be told what the user said to those it goes on with and no session had; returns that, and whether some was left out.
 
@@ -466,8 +472,7 @@ class OpeningMixin:
         session.said_once_more = tuple(earlier.over)
         if not earlier.now:
             return [], False
-        # (Counting tokens takes a while: off the loop.)
-        kept, is_left_out = await asyncio.to_thread(lambda: within(earlier.now, room_beside(opening)[0]))
+        kept, is_left_out = await self._now_said(earlier, opening)
         if not await self._write_settled():
             raise RuntimeError("what became of what was said to it could not be put on record")
         rows = await self._ledger.to_tell_carry(commission.id, [(each.waiting, each.shown(), each.carried()) for each, _text in kept])

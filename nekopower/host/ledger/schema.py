@@ -255,6 +255,8 @@ _WAITS_NO_MORE = (
 COMMISSION_OVER_REASON = "its commission is over"
 # Why what the user said to a commission is said there no more: the one that goes on with it said it (``to_tell_carry``).
 SAID_WITH_THE_NEXT_REASON = "said with the commission that goes on with this one"
+# Why it is to be said there no more though that one is not over: another it waited with as well is, and was not told it.
+OVER_WITH_ANOTHER_REASON = "another commission it was said to is over"
 
 # Why a commission left unfinished by an earlier host process failed.
 HOST_ENDED_REASON = "the host process ended before this finished"

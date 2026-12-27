@@ -363,8 +363,16 @@ async def test_what_is_too_long_for_it_is_left_out_from_the_oldest_and_stays_not
     await add(world, fourth, "one " + long.strip(), "two " + long.strip())
     world.let_go()
     await world.failed(fourth)
+    # (Nor does it bear on which tools are there from the first turn on.)
+    from nekopower import device_intent
+
+    looked_at, classify = [], device_intent.classify_device_intent
+    world.monkeypatch.setattr(
+        device_intent, "classify_device_intent", lambda text, **more: looked_at.append(text) or classify(text, **more),
+    )
     fifth, told = await goes_on(world, D)
     assert LEFT_OUT in told and "two the footer" in told and "one the footer" not in told
+    assert looked_at and "two the footer" in looked_at[0] and not any("one the footer" in text for text in looked_at)
     assert [row.text[:3] for row in await world.host.ledger.to_tell_waiting(fourth)] == ["one"]
     assert (await world.host.ledger.get(fifth)).status == "done"
     # One that is too long all by itself is not said by half: it waits where it was said, whole.
@@ -934,6 +942,12 @@ async def test_a_copy_holds_what_was_there_as_it_was_made_until_it_is_begun_anew
     assert (await had(kept), await had(again)) == ([], [])
     await ledger.update_session(source, begun_anew=1)
     assert (await had(kept), await had(again)) == ([], [])
+    # Since then it took one that it handed over to a member: a copy made now holds that, and nothing of before.
+    member = await ledger.create_session(name="Shop site/member", lanlan_name="Lan")
+    handed, _ = await ledger.create(lanlan_name="Lan", title=C, dispatch_text=C, source="console", route="task_agent", session_id=source)
+    await ledger.append_event(handed.id, "opened", {"session_id": source, "begun_anew": 1})
+    await ledger.run(lambda conn: conn.execute("UPDATE commissions SET session_id = ?, handed_by = ? WHERE id = ?", (member.id, source, handed.id)))
+    assert await had(await ledger.create_session(name="Shop site/later", lanlan_name="Lan", kind="fork", forked_from=source)) == [WORK, A]
     # Opened there only after the copy was made, it is not in that.
     early = await ledger.create_session(name="Shop site/early", lanlan_name="Lan", kind="fork", forked_from=source)
     await ledger.run(lambda conn: conn.execute("UPDATE sessions SET forked_event_rowid = 1 WHERE id = ?", (early.id,)))
@@ -956,9 +970,16 @@ async def test_what_was_to_be_told_one_the_user_stops_is_said_by_nobody_else_eit
     assert await world.host.ledger.to_tell_waiting(second) == []
     _starts_come_to(world, "")
     before = len(world.heard())
-    await world.goes_on(second, "and a border")
+    world.script("acts")
+    assert await world.host.tell(second, "and a border")
+    await world.failed(second)
     assert told_in([heard_since(world, before)], *ALL) == [C]
     await world.read_anew()
+    # Nor is it among what was heard, though that one has begun since.
+    await world.released()
+    await forgets(world, second)
+    before, now = before_and_now((await goes_on(world, "in two columns"))[1])
+    assert (told_in([before], *ALL), told_in([now], *ALL)) == ([WORK, A, C], [])
 
 
 @runtimes(BUILTIN)
