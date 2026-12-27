@@ -114,12 +114,21 @@ class Earlier:
 
 
 def _places(told: SaidTo) -> list[int]:
-    """Return when each of what was said to a commission was said: never before what stands before it there (an answer may be put on record late)."""
+    """Return when each of what was said to a commission was said: never before what stands before it there (an answer may be put on record late).
+
+    But for what is carried along, which was said to another before.
+    """
+    own = [number for number, row in enumerate(told.rows) if "of" not in row.more]
+    found = dict(zip(own, _in_order(told.filed_at, [told.said_at[number] for number in own])))
+    return [found[number] if number in found else at if at is not None else told.filed_at for number, at in enumerate(told.said_at)]
+
+
+def _in_order(filed_at: int, said_at: Sequence[int | None]) -> list[int]:
     places: list[int] = []
     after: int | None = None
-    for at in reversed(told.said_at):
+    for at in reversed(said_at):
         after = at if after is None else after if at is None else min(at, after)
-        places.append(told.filed_at if after is None else after)
+        places.append(filed_at if after is None else after)
     places.reverse()
     for number, place in enumerate(places[1:], start=1):
         places[number] = max(place, places[number - 1])
@@ -170,9 +179,10 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
                 each.became(at, heard=has, waits=is_undone and not has)
         for row, place in zip(told.rows, _places(told)):
             entry = f"{commission.id}:{row.event_seq}" if row.event_seq is not None else f"{commission.id}/{row.id}"
-            each = known.get(str(row.more.get("of") or "")) or known.get(entry)
+            first = str(row.more.get("of") or "") or entry
+            each = known.get(first) or known.get(entry)
             if each is None:
-                each = Said(entry, row.kind, (str(row.text),), row.created_at, place, at, row)
+                each = known[first] = Said(first, row.kind, (str(row.text),), row.created_at, place, at, row)
                 said.append(each)
             known[entry] = each
             waits = row.state == "waiting" and is_undone and at != itself

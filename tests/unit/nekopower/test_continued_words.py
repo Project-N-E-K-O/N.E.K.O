@@ -469,7 +469,7 @@ def _along(*told: dict[str, Any]) -> list[Any]:
                 event_seq=place, state=state, reason="", session_id="s", created_at=0.0, settled_at=None, refused=0,
             ))
         commission: Any = SimpleNamespace(
-            id=f"c{at}", source=one.get("source", "console"), parent_id=None, user_text=one["given"], dispatch_text=one.get("task", one["given"]),
+            id=f"c{at}", session_id=one.get("session", "s"), source=one.get("source", "console"), parent_id=None, user_text=one["given"], dispatch_text=one.get("task", one["given"]),
             created_at=0.0, status=one.get("status", "failed"),
         )
         along.append(SaidTo(
@@ -853,6 +853,9 @@ async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(wo
     await world.at_turn(turns + 1)
     if world.name != BUILTIN:
         await wait_until_opened(world, second)
+    else:
+        # (That its session has the message is heard of after the model was asked.)
+        await wait_until(lambda: world.host.task_agents._sessions[second].taken >= 1, what="its opening being taken")
     await world.host.abort(second)
     await world.released()
     await wait_until_opened(world, second)
@@ -907,10 +910,67 @@ async def test_a_copy_holds_what_was_there_as_it_was_made_until_it_is_begun_anew
     assert await had(copy) == []
     await ledger.update_session(copy.id, begun_anew=1)
     assert await had(copy) == [WORK, A]
+    # A copy of a copy holds what that held; and it is still there once the session all were made of is begun anew.
+    kept = await ledger.create_session(name="Shop site/kept", lanlan_name="Lan", kind="fork", forked_from=source)
+    again = await ledger.create_session(name="Shop site/kept/again", lanlan_name="Lan", kind="fork", forked_from=kept.id)
+    assert (await had(kept), await had(again)) == ([], [])
+    await ledger.update_session(source, begun_anew=1)
+    assert (await had(kept), await had(again)) == ([], [])
     # Opened there only after the copy was made, it is not in that.
     early = await ledger.create_session(name="Shop site/early", lanlan_name="Lan", kind="fork", forked_from=source)
     await ledger.run(lambda conn: conn.execute("UPDATE sessions SET forked_event_rowid = 1 WHERE id = ?", (early.id,)))
     assert await had(early) == [WORK, A]
+
+
+@runtimes(BUILTIN, ACP)
+async def test_what_was_to_be_told_one_the_user_stops_is_said_by_nobody_else_either(world: World) -> None:
+    """The next one was to say it, and came to nothing; the first is taken up again itself, and stopped before it has it."""
+    first = await undone(world)
+    _starts_come_to(world, "no-quota")
+    second = await hand_over(world, C)
+    await world.status(second, "failed")
+    await world.released()
+    assert [row.text for row in await world.host.ledger.to_tell_waiting(second)] == [B]
+    _starts_come_to(world, "stopped")
+    await world.host.tell(first, D)
+    await world.status(first, "cancelled")
+    await world.released()
+    assert await world.host.ledger.to_tell_waiting(second) == []
+    _starts_come_to(world, "")
+    before = len(world.heard())
+    await world.goes_on(second, "and a border")
+    assert told_in([heard_since(world, before)], *ALL) == [C]
+    await world.read_anew()
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
+async def test_in_a_copy_all_stands_as_it_was_said_though_one_of_them_is_not_among_those_it_goes_on_with(world: World, forgot: bool) -> None:
+    """Said to one whose start failed in the session the copy was made of, and carried along there."""
+    await undone(world)
+    source, ledger = await session_id(world), world.host.ledger
+    _starts_come_to(world, "no-quota")
+    await world.status(await hand_over(world, C), "failed")
+    await world.released()
+    _starts_come_to(world, "")
+    world.script("acts")
+    third = await hand_over(world, D)
+    await world.failed(third)
+    await world.released()
+    copy = await world.host.fork_session(source)
+    if forgot:
+        await ledger.mark_session_cleared(copy.id)
+        for file in Path((await ledger.get_session(copy.id)).session_dir).glob("*.jsonl"):
+            file.unlink()
+    world.script()
+    made, _ = await ledger.create(
+        lanlan_name="Lan", title="and a border", dispatch_text="and a border", user_text="and a border", source="console", route="task_agent",
+        session_id=copy.id, continues=third, delivery="silent",
+    )
+    await world.host.task_agents.submit(made)
+    await world.status(made.id, "done")
+    before, now = before_and_now(re.sub(r'(earlier commission,? )".*?"', r"\1", world.heard(copy.id)[-1]))
+    assert (told_in([before], *ALL), told_in([now], *ALL)) == ([*ALL] if forgot else [], [])
 
 
 async def _states(world: World, commission_id: str) -> dict[str, str]:

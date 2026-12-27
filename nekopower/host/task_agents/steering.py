@@ -1886,13 +1886,16 @@ class SteeringMixin:
         return self._untold.add(Word.of(row)) if row is not None else None
 
     async def _read_untold(self, commission_id: str) -> None:
-        """Have the index hold all that waits to be said to a commission, by the ledger: another process may have left some."""
+        """Have the index hold all that waits to be said to a commission, and no more, by the ledger: another process may have left some, and what waits with others as well may be over with one of those (``Ledger.to_tell_carry``)."""
         await self._write_settled()
+        held = self._untold.of(commission_id)
         rows = await self._looked(lambda: self._ledger.to_tell_waiting(commission_id), what="for what is to be said to a commission")
         taking_back = self._being_taken_back(commission_id)
         for row in rows:
             if row.text is not None and row.id not in self._settles and row.event_seq not in taking_back:
                 self._untold.add(Word.of(row))
+        wait = {row.id for row in rows}
+        self._untold.drop([word for word in held if word.id is not None and word.id not in wait])
 
     def _settled(self, words: Iterable[Word], state: str, *, reason: str = "", session_id: str | None = None) -> None:
         """Note that nobody is to be told these any more, or that a session has them; nothing is awaited (``_write_settled``)."""
