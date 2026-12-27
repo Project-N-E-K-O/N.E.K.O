@@ -78,10 +78,12 @@ const stuck = computed(() => {
 })
 /** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
 const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : notTakenUp(code) || reason)
-const last = computed(() => props.view.briefs[props.view.briefs.length - 1])
+/** What it was told before it began, but for what nobody is to be told any more: the user took that back, or had it do something else. */
+const standing = computed(() => props.view.briefs.filter((each) => !each.given_up))
+const last = computed(() => standing.value[standing.value.length - 1])
 const asked = computed(() => last.value?.text.trim() ?? '')
-/** All it was told before it began, for one that hears of nothing else: what it was given, and what changed that. */
-const handed = computed(() => props.view.briefs.map((each) => each.text.trim()).filter(Boolean).join('\n\n'))
+/** All of that, for one that hears of nothing else: what it was given, and what changed that. */
+const handed = computed(() => standing.value.map((each) => each.text.trim()).filter(Boolean).join('\n\n'))
 interface Trouble { kind: string; what: string; why: string; how: string; acts: { id: 'act' | 'signin' | 'another' | 'house'; word: string; main?: boolean }[] }
 /**
  * Its sign-in stands in the way: what of it, and the ways on. All of them are the user's to take, and
@@ -144,7 +146,7 @@ const unsaid = computed(() => {
   const all = !again && ways.value.some((each) => each.id === 'another')
   const goesOn = ways.value.some((each) => each.id === 'act' || each.id === 'house')
   const later = pieces.flatMap((piece): (BriefEntry | AskEntry)[] => (piece.kind === 'brief' ? (trouble.value ? [piece.entry] : []) : piece.kind === 'process' ? piece.steps.filter((step) => step.type === 'ask') : []))
-  return [...(!trouble.value || all ? [] : again ? briefs.slice(0, -1) : briefs), ...later].filter((entry) => entry.unsaid && !(goesOn && entry.given_up)).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter((text) => text && !store.isSaidSince(props.view.id, text))
+  return [...(!trouble.value || all ? [] : again ? briefs.filter((each) => each !== last.value) : briefs), ...later].filter((entry) => entry.unsaid && !(goesOn && entry.given_up)).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter((text) => text && !store.isSaidSince(props.view.id, text))
 })
 /**
  * Whether the way on that stands below takes it along: what is given to one of the house goes on as the same thing, and what is tried again

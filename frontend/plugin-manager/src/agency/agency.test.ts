@@ -969,7 +969,8 @@ describe('a turn its sign-in stopped', () => {
   })
   it('hands another familiar all it was told before it began, and not only what was said last', () => {
     const base = { turn: 't', commission: 'c', at: 1, type: 'brief', from: 'user', human: true }
-    const view = { ...stopped('account_gone'), briefs: [{ ...base, id: 'c:1', cursor: 2, text: '写页面', given: true }, { ...base, id: 'c:2', cursor: 3, text: '改成蓝色', earlier: 'then', unsaid: true }] } as unknown as ReturnType<typeof stopped>
+    // (And nothing that the user took back.)
+    const view = { ...stopped('account_gone'), briefs: [{ ...base, id: 'c:1', cursor: 2, text: '写页面', given: true }, { ...base, id: 'c:2', cursor: 3, text: '改成蓝色', earlier: true, unsaid: true }, { ...base, id: 'c:3', cursor: 4, text: '再加个边框', earlier: true, unsaid: true, given_up: true }] } as unknown as ReturnType<typeof stopped>
     const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true })
     // (Nothing is left behind that is to be put back.)
     expect(get(host, 'turn-unsaid')).toBeNull()
