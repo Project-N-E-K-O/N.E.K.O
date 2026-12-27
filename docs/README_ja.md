@@ -95,12 +95,12 @@ N.E.K.O. は、AI パートナーのためのオープンソースフレーム�
 
 | プラグイン | できること |
 |---|---|
-| **War Thunder Catgirl Copilot** | ゲームのローカルテレメトリーを読み、戦闘中の声かけと付き添いに変える |
+| **War Thunder Neko Copilot** | ゲームのローカルテレメトリーを読み、戦闘中の声かけと付き添いに変える |
 | **Slay the Spire 2 Companion** | ゲーム画面に彼女の実況を弾幕で重ね、毎ターンの危険度と打ち筋を示す。自動プレイも選べる |
 | **PVZ Agent** | 彼女が Plants vs. Zombies を自分で遊ぶ。盤面を見て作戦を口に出し、自分で操作する。指示も出せる |
 | **Strinova Companion** | Strinova を一緒に遊び、音声で声をかける。ゲームに合わせて自動で起動・停止する |
 | **Live Streaming Assistant** | 配信プラットフォームでコメント、視聴者プロフィール、ツッコミを扱う |
-| **Catgirl Diary** | 彼女が毎日の小さな出来事と気分を日記に残す |
+| **Neko Diary** | 彼女が毎日の小さな出来事と気分を日記に残す |
 
 誰でもプラグイン SDK と `neko-plugin` CLI で公開できます。
 

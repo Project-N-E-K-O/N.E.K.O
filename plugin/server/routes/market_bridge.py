@@ -982,7 +982,7 @@ async def market_upgrade_preview(
             status_code=400,
             detail={"code": "invalid_mode", "message": "An upgrade preview requires mode=upgrade"},
         )
-    return await _queue_market_install(payload, expected_current_version=payload.expected_current_version)
+    return await _queue_market_install(payload, preview=True)
 
 
 def _install_queue() -> MarketInstallQueue:
@@ -1001,10 +1001,10 @@ def _install_queue() -> MarketInstallQueue:
 
 
 async def _queue_market_install(
-    payload: MarketInstallRequest, *, expected_current_version: str | None = None,
+    payload: MarketInstallRequest, *, preview: bool = False,
 ) -> MarketInstallResponse:
     try:
-        task_id = await _install_queue().enqueue(payload, expected_current_version=expected_current_version)
+        task_id = await _install_queue().enqueue(payload, preview=preview)
     except MarketQueueError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return MarketInstallResponse(

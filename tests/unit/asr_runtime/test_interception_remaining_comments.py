@@ -22,7 +22,8 @@ from tests.unit.asr_runtime.test_active_session_interception import _frame
 from tests.unit.asr_runtime.test_interception_event_delivery import _core, _Factory, _EventRuntime
 from tests.unit.asr_runtime.test_interception_receipt_cleanup import _output
 from tests.unit.voice_identity_service.test_interception_bridge_recovery import factory, feed, _Tse
-from tests.unit.voice_identity_service.test_interception_output_delivery import push
+from tests.unit.voice_identity_service.test_interception_output_delivery import factory as output_factory, push
+from tests.unit.voice_identity_service.test_interception_runtime import _config
 
 
 @pytest.mark.parametrize("discard_first", [True, False])
@@ -108,12 +109,17 @@ async def test_mixed_receipt_reaches_real_bridge_runtime_and_gate_without_full_w
 
 @pytest.mark.asyncio
 async def test_repeated_real_trim_settles_all_three_ledgers_without_capacity_recovery():
-    runtime = factory().create("owner", ingress_token=None)
+    # This is about the ledgers over many pieces. The runtime retires by itself
+    # about a second after a piece it has no result for, by the real clock: a
+    # machine that stood still for that long left the rest of them undelivered.
+    limits = replace(_config(), prefix_deadline_seconds=60.0, scoring_deadline_seconds=60.0)
+    runtime = output_factory(limits).create("owner", ingress_token=None)
     ledger = InputAudioDeliveryLedger()
     delivered = 0
     try:
         for index in range(400):
             result = await push(runtime, 1600 if index == 0 else 400)
+            assert not runtime.is_closed, (index, result.reason)
             for event in result.events:
                 if event.kind is not InterceptionOutputKind.AUDIO:
                     continue
@@ -136,7 +142,7 @@ async def test_repeated_real_trim_settles_all_three_ledgers_without_capacity_rec
             assert not runtime._delivery_events
             assert len(runtime._gate._ledger._records) <= 128
             assert len(runtime._owned_delivery_events) <= 128
-        assert delivered > 300 and not runtime.is_closed
+        assert delivered > 300
     finally:
         await runtime.close()
 

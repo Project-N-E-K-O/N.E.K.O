@@ -29,6 +29,7 @@ from typing import Any
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, USAGE_LIMIT
+from nekopower.runtime_drivers import Spending, spending_of
 from .lifecycle import RefCountFence
 from .types import (
     logger,
@@ -569,7 +570,7 @@ class BillingUsageMixin:
         # Where it goes on: where it was opened last (what was said there stays there),
         # or, opened nowhere yet, where it was asked to run.
         goes_to = (kept.runtime or kept.wanted_runtime) if kept is not None else ""
-        if goes_to and self._on_own_account(goes_to):
+        if goes_to and self._on_own_account(goes_to, kept.account):
             # A runtime that works on the user's own account there.
             return False
         try:
@@ -581,12 +582,21 @@ class BillingUsageMixin:
             return True
         return bool(choice.free)
 
-    def _on_own_account(self, runtime_name: str) -> bool:
-        """Whether a runtime, there to work in, works on the user's own account with its maker (``model_route`` own)."""
-        return (
-            self._runtimes.driver_for(runtime_name) is not None
-            and self._runtimes.capabilities(runtime_name).model_route == "own"
-        )
+    def _spending(self, runtime_name: str, account: str) -> Spending:
+        """Return who pays for what a session does, and what is told of its usage, by the runtime and the account it has (``spending_of``)."""
+        return spending_of(runtime_name, account, self._runtimes.capabilities(runtime_name))
+
+    def _on_own_account(self, runtime_name: str, account: str = "") -> bool:
+        """Whether a session of a runtime that is there to work in works on the user's own account with its maker."""
+        return self._runtimes.driver_for(runtime_name) is not None and self._spending(runtime_name, account).route == "own"
+
+    async def _account_of(self, commission: Commission) -> str:
+        """Return the account the session of a commission works with; "" where it has none, or cannot be read."""
+        live = self._sessions.get(commission.id)
+        if live is not None:
+            return live.account
+        kept = await self._ledger.get_session(commission.session_id) if commission.session_id else None
+        return kept.account if kept is not None else ""
 
     async def _charge(self, free: bool, key: str) -> bool:
         """Count a model request against the free daily quota, for a session whose requests go with the free key.
@@ -777,6 +787,12 @@ class BillingUsageMixin:
         how much it read from a cache has it all counted as sent; nothing
         is estimated. A ledger that cannot be written does not stop the work.
         """
+        await self._write_usage(*self._used(session_id, commission_id, event))
+
+    def _used(
+        self, session_id: str, commission_id: str | None, event: dict[str, Any]
+    ) -> tuple[tuple[str, str | None], tuple[int, int, int, int, int], int | None, int]:
+        """Return what one model request used as it is written down (``_write_usage``, ``_owe``)."""
 
         def number(key: str) -> int:
             value = event.get(key)
@@ -789,7 +805,7 @@ class BillingUsageMixin:
         if context is not None:
             self._context_said += 1
             said = self._context_said
-        await self._write_usage(
+        return (
             (session_id, commission_id),
             (1, number("input"), number("output"), number("cache_read"), number("cache_write")),
             context,
@@ -1350,18 +1366,31 @@ class BillingUsageMixin:
         self._usage_asks.pop(commission.id, None)
 
     async def _persist_usage_refusal(self, commission_id: str, *, wind_up_left: int | None = None) -> None:
-        """Best-effort ledger write of usage refusal and optional remaining wind-up count."""
-        try:
-            await self._ledger.note_usage_refusal(commission_id, wind_up_left=wind_up_left)
-        except Exception:  # noqa: BLE001 - in-memory state still enforces wind-up for the current process
-            logger.warning("persisting usage refusal state for %s failed", commission_id, exc_info=True)
+        """Put on record that the user refused more, and how many requests are left to wind up: another process goes by that alone."""
+
+        async def later() -> None:
+            left = self._winding_up.get(commission_id)
+            holds = commission_id in self._refused_more if wind_up_left is None else left is not None
+            # (Else that round is over, or the user allowed more since.)
+            if holds:
+                await self._ledger.note_usage_refusal(commission_id, wind_up_left=left)
+
+        await self._put_down_at_last(
+            commission_id, "usage refused",
+            lambda: self._ledger.note_usage_refusal(commission_id, wind_up_left=wind_up_left), later=later,
+        )
 
     async def _persist_usage_wind_up(self, commission_id: str, wind_up_left: int) -> None:
-        """Best-effort ledger write of the remaining wrap-up request count."""
-        try:
-            await self._ledger.set_usage_wind_up(commission_id, wind_up_left)
-        except Exception:  # noqa: BLE001 - in-memory state still tracks remaining steps for this process
-            logger.warning("persisting remaining usage wind-up for %s failed", commission_id, exc_info=True)
+        """Put on record how many requests are left to wind up."""
+
+        async def later() -> None:
+            left = self._winding_up.get(commission_id)
+            if left is not None:
+                await self._ledger.set_usage_wind_up(commission_id, left)
+
+        await self._put_down_at_last(
+            commission_id, "wind up", lambda: self._ledger.set_usage_wind_up(commission_id, wind_up_left), later=later,
+        )
 
     async def _usage_stopped_notice(self, commission: Commission, *, work: bool | None = None) -> tuple[str, str, dict[str, Any]]:
         """Return ``(llm_text, shown_en, ui_notice)`` for a commission stopped at its usage limit.
@@ -1377,7 +1406,7 @@ class BillingUsageMixin:
 
         if work is None:
             # Stopped by the limit of a runtime that counts no tokens: one of how long, or how many messages.
-            work = self._runtimes.capabilities(commission.runtime).usage != "full"
+            work = not self._spending(commission.runtime, await self._account_of(commission)).counted
         if work:
             from config.prompts.prompts_nekopower_brain import WORK_LIMIT_STOPPED_FALLBACK_EN, WORK_LIMIT_STOPPED_TEXT
 
@@ -1560,24 +1589,19 @@ class BillingUsageMixin:
             await self._caught_up()
             caught_up = True
         if self._is_live_session(commission_id, session) and commission_id in self._graceful_wind_up:
-            remaining, recorded_notice_num = self._graceful_wind_up[commission_id]
-            if session.wind_up_notice_num == -1:
+            remaining, notice = self._graceful_wind_up[commission_id], session.wind_up_notice
+            if notice is not None and notice not in session.given:
                 # The steered wind-up notice was withdrawn before being taken:
                 # deliver it inline via the budget callback's native notice
                 # channel so the model always sees it before wind-up budget runs.
                 from config.prompts.prompts_nekopower import SUBAGENT_GRACEFUL_WIND_UP_NOTICE
 
-                session.wind_up_notice_num = session.taken
-                self._graceful_wind_up[commission_id] = (max(0, remaining - 1), session.taken)
+                session.wind_up_notice = None
+                self._graceful_wind_up[commission_id] = max(0, remaining - 1)
                 return {"notice": SUBAGENT_GRACEFUL_WIND_UP_NOTICE}, caught_up
-            notice_num = (
-                session.wind_up_notice_num
-                if session.wind_up_notice_num is not None
-                else recorded_notice_num
-            )
-            if session.taken >= notice_num:
+            if notice is None or notice in session.given[: session.taken]:
                 if remaining > 0:
-                    self._graceful_wind_up[commission_id] = (remaining - 1, notice_num)
+                    self._graceful_wind_up[commission_id] = remaining - 1
                 else:
                     verdict = await self._stop_exhausted_wind_up(session)
                     if verdict is not None:
@@ -1597,6 +1621,9 @@ class BillingUsageMixin:
             if not self._is_live_session(commission_id, session):
                 return False
             session.wind_up_hydrated = True
+            if session.wind_up_left is not None:
+                # Another request of the session read it meanwhile, and may have been made by now: what it has left is that.
+                return True
             if (
                 current_commission is not None
                 and current_commission.status == "working"
@@ -1714,6 +1741,47 @@ class BillingUsageMixin:
             await self._persist_usage_refusal(standing.root)
             return False, standing
 
+    async def _begin_wind_up(
+        self, commission_id: str, session: _Session, used: int, deny_fallback: bool, *, forwarded: bool, unsent: bool,
+    ) -> dict[str, Any] | None:
+        """Tell a task agent that may use no more to hand over what it has, and give it the requests it has left for that.
+
+        The last of ``_cb_budget``, once more was refused (``forwarded``,
+        ``unsent``: as there).
+        """
+        from config.nekopower_settings import TASK_AGENT_USAGE_WIND_UP_REQUESTS
+        from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
+
+        if not self._is_live_session(commission_id, session):
+            return {"stop": True}
+        try:
+            await self._ledger.append_event(
+                commission_id, "usage_refused", {"used": used, "requests_left": TASK_AGENT_USAGE_WIND_UP_REQUESTS}
+            )
+        except Exception:  # noqa: BLE001 - the note is for the record; the task agent is told all the same
+            logger.warning("noting that more usage was refused failed", exc_info=True)
+        stop_verdict, deny_fallback = await self._recheck_free_quota_after_wait(
+            commission_id, session, deny_fallback
+        )
+        if stop_verdict is not None:
+            return stop_verdict
+        if not self._is_live_session(commission_id, session):
+            return {"stop": True}
+        if session.wind_up_left is not None:
+            # Another request of the session was refused while this was awaited (a program may make several
+            # at once), and some of those it has left may be made by now: it does not have all of them again.
+            return self._merge_fallback_policy(await self._wind_up_step(session, unsent=unsent), deny_fallback)
+        # The request this is asked before is the first of those it has left, where it is made (see ``forwarded``).
+        session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - (0 if forwarded else 1))
+        self._winding_up[commission_id] = session.wind_up_left
+        await self._persist_usage_refusal(commission_id, wind_up_left=session.wind_up_left)
+        if not self._is_live_session(commission_id, session):
+            return {"stop": True}
+        return self._merge_fallback_policy(
+            {"notice": TASK_AGENT_USAGE_WIND_UP.format(requests=TASK_AGENT_USAGE_WIND_UP_REQUESTS)},
+            deny_fallback,
+        )
+
     async def _cb_budget(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Say, before a model request of a session, whether the work it belongs to may use more.
 
@@ -1739,10 +1807,14 @@ class BillingUsageMixin:
         reported, the commission is put down as stuck and the run ends
         (``stop``). Every task agent of the same commission is told the
         same, and none of them asks the user a second time.
-        """
-        from config.nekopower_settings import TASK_AGENT_USAGE_WIND_UP_REQUESTS
-        from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
 
+        ``forwarded``: of a request that waits to be sent on, which cannot
+        wait for the user: where they are to be asked, that is the answer
+        (``ask``), and nobody was yet. Whoever asked then stops the turn and
+        asks with ``ask``, and no request waits for that: one that is told
+        to hand over has all of the requests it is told of. The same where it
+        was told before, and this session of it was not yet (not ``told``).
+        """
         work = payload.get("work") if isinstance(payload, dict) else None
         if isinstance(work, dict):
             return await self._cb_budget_work(session_id, work)
@@ -1751,10 +1823,14 @@ class BillingUsageMixin:
         ephemeral_ask_id = str(payload.get("ask_id") or "") if isinstance(payload, dict) else ""
         summary_check = bool(payload.get("summary")) if isinstance(payload, dict) else False
         summary_required = bool(payload.get("summary_required")) if isinstance(payload, dict) else False
+        # Asked by whoever sends on the request of another maker's program, in the middle of its turn.
+        forwarded = bool(payload.get("forwarded")) if isinstance(payload, dict) else False
+        asking = forwarded and bool(payload.get("ask"))
+        unsent = forwarded and not payload.get("told")
         # Nothing of the run is under way here: where what another task agent
         # changed is being merged into the directory this one writes in, it
         # waits until that is through (``tree_work.py``).
-        if not quota_only:
+        if not quota_only and (not forwarded or asking):
             await self._pause_for_landing(session_id)
         limit = 0 if quota_only else await self._usage_limit()
         commission_id = self._held_by.get(session_id)
@@ -1793,7 +1869,10 @@ class BillingUsageMixin:
             return self._merge_fallback_policy(None, deny_fallback)
 
         # 4. Graceful subagent interrupt wrap-up (MULTI-06).
-        if session is not None and commission_id is not None and commission_id in self._graceful_wind_up and not session.closing:
+        if (
+            session is not None and commission_id is not None and commission_id in self._graceful_wind_up
+            and not session.closing and not asking
+        ):
             verdict, caught_up = await self._cb_budget_graceful_wind_up(commission_id, session, caught_up=caught_up)
             if verdict is not None:
                 return self._merge_fallback_policy(verdict, deny_fallback)
@@ -1822,7 +1901,7 @@ class BillingUsageMixin:
         if not await self._hydrate_wind_up_left(commission_id, session):
             return None
         if session.wind_up_left is not None:
-            return self._merge_fallback_policy(await self._wind_up_step(session), deny_fallback)
+            return self._merge_fallback_policy(await self._wind_up_step(session, unsent=unsent), deny_fallback)
 
         standing = await self._usage_standing_over(commission_id, limit)
         if standing is None:
@@ -1833,6 +1912,10 @@ class BillingUsageMixin:
                 return stop_verdict
             return self._merge_fallback_policy(None, deny_fallback)
 
+        if forwarded and not asking and not standing.refused and standing.root not in self._refused_more:
+            # The program would give the request up before the user has answered: its turn is stopped first, and
+            # then this is asked once more, as before any request (``AcpRuntime._limit_reached``).
+            return {"ask": True}
         may_continue, standing = await self._resolve_usage_over_limit(commission_id, standing, limit)
         if may_continue:
             # Intentionally runs after ``_resolve_usage_over_limit`` releases
@@ -1845,30 +1928,8 @@ class BillingUsageMixin:
                 return stop_verdict
             return self._merge_fallback_policy(None, deny_fallback)
 
-        if not self._is_live_session(commission_id, session):
-            return {"stop": True}
-        try:
-            await self._ledger.append_event(
-                commission_id, "usage_refused", {"used": standing.used, "requests_left": TASK_AGENT_USAGE_WIND_UP_REQUESTS}
-            )
-        except Exception:  # noqa: BLE001 - the note is for the record; the task agent is told all the same
-            logger.warning("noting that more usage was refused failed", exc_info=True)
-        stop_verdict, deny_fallback = await self._recheck_free_quota_after_wait(
-            commission_id, session, deny_fallback
-        )
-        if stop_verdict is not None:
-            return stop_verdict
-        if not self._is_live_session(commission_id, session):
-            return {"stop": True}
-        # The request this is asked before is the first of those it has left.
-        session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - 1)
-        self._winding_up[commission_id] = session.wind_up_left
-        await self._persist_usage_refusal(commission_id, wind_up_left=session.wind_up_left)
-        if not self._is_live_session(commission_id, session):
-            return {"stop": True}
-        return self._merge_fallback_policy(
-            {"notice": TASK_AGENT_USAGE_WIND_UP.format(requests=TASK_AGENT_USAGE_WIND_UP_REQUESTS)},
-            deny_fallback,
+        return await self._begin_wind_up(
+            commission_id, session, standing.used, deny_fallback, forwarded=forwarded, unsent=unsent
         )
 
     async def _cb_budget_work(self, session_id: str, work: dict[str, Any]) -> dict[str, Any] | None:
@@ -1881,8 +1942,11 @@ class BillingUsageMixin:
         or "messages", "used": seconds or messages, "more": as many again}``,
         or ``{"standing": True}`` before a commission's opening is sent and
         before the first turn of a session it is gone on with: one the user
-        allowed no more is stopped there, and not given a fresh allowance by
-        being opened again or taken up in a session begun anew.
+        allowed no more is stopped there. The answer to that says what the
+        commission took so far (``took``, ``_work_so_far``), so that being
+        opened again, or taken up in a session begun anew, gives it no fresh
+        allowance; and what the user set the two limits to (``limits``),
+        where they did.
         ``{"refused_turns": n, "inputs": the last text it was given}`` asks
         for nothing: it is told that the task agent ended so many turns in a
         row because something was not allowed (``_stuck_over_refusals``).
@@ -1905,12 +1969,14 @@ class BillingUsageMixin:
             return None
         if not await self._hydrate_wind_up_left(commission_id, session):
             return None
+        standing = work.get("standing") is True
         if session.wind_up_left is not None:
             # More was refused: as for each request asked about, so for an opening sent again.
-            return await self._wind_up_step(session, work=True)
-        if work.get("standing") is True:
+            answer = await self._wind_up_step(session, work=True)
+            return {**answer, **await self._work_so_far(commission_id)} if standing and answer and "notice" in answer else answer
+        if standing:
             # Opened, or gone on with in a session begun anew: nothing was refused of it.
-            return {"allow": True}
+            return {"allow": True, **await self._work_so_far(commission_id)}
         turns = work.get("refused_turns")
         if isinstance(turns, int) and not isinstance(turns, bool) and turns > 0:
             return await self._stuck_over_refusals(session, turns, work.get("inputs"))
@@ -1950,6 +2016,29 @@ class BillingUsageMixin:
             return {"stop": True}
         return {"notice": TASK_AGENT_WORK_WIND_UP}
 
+    async def _work_so_far(self, commission_id: str) -> dict[str, Any]:
+        """Return what a runtime that measures the work of a commission goes on from: ``took`` and ``limits``, each where there is any.
+
+        ``took`` is the commission's latest ``work`` row: what its runtime
+        said last that it took in all, in whichever session, be it on record
+        or owed yet. A ledger that cannot be read raises: nothing is sent
+        then (``AcpRuntime._standing``).
+        """
+        owed = self._rows_owed.get((commission_id, "work"))
+        took = await self._ledger.last_event_of(commission_id, "work") if owed is None else owed.says
+        limits = await self._work_limits()
+        return {**({"took": took} if took else {}), **({"limits": limits} if limits else {})}
+
+    async def _work_limits(self) -> dict[str, int]:
+        """Return the limits of time and messages the user set, by name; what is not among them is the default."""
+        if self.work_limits_of is None:
+            return {}
+        try:
+            return await self.work_limits_of()
+        except Exception:  # noqa: BLE001 - the defaults hold, as with nothing set
+            logger.warning("reading the limits of time and messages the user set failed", exc_info=True)
+            return {}
+
     async def _stuck_over_refusals(self, session: _Session, turns: int, inputs: Any) -> dict[str, Any]:
         """Put a commission down as stuck whose task agent ended ``turns`` turns in a row over something not allowed.
 
@@ -1973,7 +2062,7 @@ class BillingUsageMixin:
         commission_id = session.commission_id
 
         def told_more() -> bool:
-            return isinstance(inputs, int) and session.sent > inputs
+            return isinstance(inputs, int) and session.sent > inputs or self._more_to_say(session)
 
         commission = await self._ledger.get(commission_id)
         active = commission is not None and commission.status in ("working", "waiting_user")
@@ -1983,17 +2072,19 @@ class BillingUsageMixin:
             # Before its run is stopped: what the run says as it stops
             # must not turn it into a stopped one.
             session.wound_up = True
-        if active and session.held_answer is None and session.untaken_answer is None:
+        if active and not self._answer_waits(commission_id, session.question_id):
             values = {"title": commission.title, "turns": turns}
             shown = REFUSED_STOPPED_FALLBACK_EN.format(**values)
             text = _texts(REFUSED_STOPPED_TEXT, commission.lang or "en").format(**values)
             ui_notice = {
                 "parts": [{"key": "agent.hudNotice.refusedStopped", "params": values, "fallback": shown}]
             }
-            root = commission.parent_id is None
-
-            async def put_down() -> bool:
-                return await self._end(
+            # What it asked is taken back first, as in ``_takes_its_question_back``: an answer given while the
+            # ledger is written is turned away, and not kept for a run whose commission is over by then.
+            asked, session.question_id = session.question_id, ""
+            waiting, session.awaiting_prompt = session.awaiting_prompt, False
+            try:
+                ended = await self._end(
                     commission_id,
                     "blocked",
                     reason=_REFUSED_REASON,
@@ -2006,16 +2097,8 @@ class BillingUsageMixin:
                     # With the change itself: of one that reports nothing, this is all the user hears.
                     unreported=self._reporter.hud_note(
                         commission.lanlan_name, about="refused_stopped", text=shown, ui_notice=ui_notice,
-                    ) if root else None,
+                    ) if commission.parent_id is None else None,
                 )
-
-            # What it asked is taken back first, as in ``_takes_its_question_back``: an answer given while the
-            # ledger is written is turned away, and not kept for a run whose commission is over by then.
-            asked, session.question_id = session.question_id, ""
-            waiting, session.awaiting_prompt = session.awaiting_prompt, False
-            try:
-                # (One of another commission's is told on after the change is made, which is not to be made twice.)
-                ended = await (self._looked(put_down, what="to put a commission down as stuck") if root else put_down())
             except BaseException:
                 session.awaiting_prompt, session.question_id, session.wound_up = waiting, asked, False
                 raise
@@ -2032,16 +2115,24 @@ class BillingUsageMixin:
             logger.warning("closing the session of commission %s failed", commission_id, exc_info=True)
         return {"stop": True}
 
-    async def _wind_up_step(self, session: _Session, *, work: bool = False) -> dict[str, Any] | None:
+    async def _wind_up_step(self, session: _Session, *, work: bool = False, unsent: bool = False) -> dict[str, Any] | None:
         """Let a task agent that is handing over what it has make one more request, or end its commission.
 
         It was told how many requests it has for that. When they are used
         and it has reported nothing that ended the commission, the
         commission is put down as stuck with the reason, what it started
         is stopped, and its session is closed.
+
+        ``unsent``: it was not told yet, and is now in the place of the
+        request, which is not made and not one of those.
         """
         if session.wind_up_left:
             left = session.wind_up_left
+            if unsent:
+                from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
+
+                session.wind_up_told_again = True
+                return {"notice": TASK_AGENT_USAGE_WIND_UP.format(requests=left)}
             session.wind_up_left -= 1
             self._winding_up[session.commission_id] = session.wind_up_left
             await self._persist_usage_wind_up(session.commission_id, session.wind_up_left)

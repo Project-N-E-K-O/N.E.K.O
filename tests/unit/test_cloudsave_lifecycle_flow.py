@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, Mock, call, patch
 
 from fastapi.testclient import TestClient
 
+from tests.support.loop_waits import WaitBudget
+
 
 def _role_state_from_session_managers(session_managers: dict) -> dict:
     """Build a role_state dict seeded with the given session_managers.
@@ -533,8 +535,8 @@ def test_concurrent_manual_uploads_check_and_stage_one_after_the_other():
     ):
         threads = [threading.Thread(target=_upload, args=(name,)) for name in ("角色一", "角色二")]
         threads[0].start()
-        deadline = time.monotonic() + 5
-        while not events and time.monotonic() < deadline:
+        budget = WaitBudget(5)
+        while not events and not budget.spent():
             time.sleep(0.01)
         threads[1].start()
         for thread in threads:

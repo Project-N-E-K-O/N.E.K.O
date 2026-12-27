@@ -20,6 +20,8 @@ from plugin.server.application.plugins.metadata_scanner import (
     install_isolated_plugin_metadata,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 
 _OVERSIZED_METADATA_FIELD_BYTES = 8 * 1024 * 1024
 
@@ -403,7 +405,8 @@ def test_metadata_scan_reaps_plugin_spawned_helpers(
         "import sys\n"
         "import time\n"
         f"child = subprocess.Popen([sys.executable, '-c', "
-        f"'import time; time.sleep(30)'])\n"
+        # Longer than any test may run: it must not end on its own before it is looked for.
+        f"'import time; time.sleep(600)'])\n"
         f"Path({str(child_pid_path)!r}).write_text(str(child.pid), encoding='utf-8')\n"
         f"{blocking_import}"
         "class Plugin:\n"
@@ -445,8 +448,8 @@ def test_metadata_scan_reaps_plugin_spawned_helpers(
             )
 
         child_pid = int(child_pid_path.read_text(encoding="utf-8"))
-        deadline = time.monotonic() + 3.0
-        while _process_is_running(child_pid) and time.monotonic() < deadline:
+        budget = WaitBudget(3.0)
+        while _process_is_running(child_pid) and not budget.spent():
             time.sleep(0.02)
         assert not _process_is_running(child_pid)
     finally:

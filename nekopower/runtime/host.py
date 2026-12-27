@@ -113,6 +113,15 @@ The four ``subagent_*`` callbacks are offered together or not at all.
 ``more_tools`` (the group ``agents``). No tool waits for a child: its result
 reaches the session as said above, and starts its next run when it is idle.
 
+``partner_start``  (tool ``hand_to_partner``)
+    Payload: ``{"partner": str, "description": str, "prompt": str,
+    "changes_files": bool, "tool_call_id": str?}``. Result: ``{"name": str,
+    "message": str}``: the child is one as ``subagent_start`` starts, in the
+    runtime of a partner the user registered for the session. Offered only
+    to a session that has partners and is handed no gateway
+    (``TaskAgentSpec.partners``); one that is reaches the same through it.
+    A part that is not handed over raises with the reason.
+
 ``session_list``  (tool ``list_sessions``)
     Payload: ``{"query": str | None, "project": str | None, "page": int}``.
     Result: ``{"text": str}``, the rows as the model reads them. The host
@@ -259,6 +268,7 @@ HOST_CALLS: tuple[str, ...] = (
     "web_search",
     *SUBAGENT_CALLS,
     *SESSION_CALLS,
+    "partner_start",
     "hand_over",
     "start_team",
     "staff",
@@ -305,6 +315,7 @@ class HostCallbacks:
     wake_schedule: HostCallback | None = None
     session_ask: HostCallback | None = None
     session_cron: HostCallback | None = None
+    partner_start: HostCallback | None = None
     hand_over: HostCallback | None = None
     start_team: HostCallback | None = None
     staff: HostCallback | None = None

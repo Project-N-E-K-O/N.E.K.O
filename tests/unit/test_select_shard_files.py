@@ -146,23 +146,82 @@ def test_xdist_shards_do_not_restart_crashed_workers():
         assert "--max-worker-restart 0" in entry["pytest_args"], entry["name"]
 
 
-def test_random_order_parallel_step_uses_four_workers_without_restarts():
-    # -n auto starts only 2 workers on windows-latest (physical cores; #4176),
-    # too few for the nightly suite to finish within the step limit.
+def _listed(tmp_path: Path, count: int) -> Path:
+    for i in range(count):
+        path = tmp_path / "tests" / "unit" / f"test_{i:03}.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+def test_deal_gives_every_file_to_exactly_one_part(tmp_path: Path):
+    root = _listed(tmp_path, 50)
+    parts = [sel.deal_files(7, 3, part, root) for part in (1, 2, 3)]
+    assert sorted(sum(parts, [])) == [f"tests/unit/test_{i:03}.py" for i in range(50)]
+    assert [len(part) for part in parts] == [17, 17, 16]
+    # Each machine works its part out by itself, so the same seed has to give the same split.
+    assert [sel.deal_files(7, 3, part, root) for part in (1, 2, 3)] == parts
+    # Another night puts other files together.
+    assert sel.deal_files(8, 3, 1, root) != parts[0]
+
+
+@pytest.mark.parametrize("part", ["0", "4"])
+def test_deal_refuses_a_part_that_does_not_exist(tmp_path: Path, capsys, part):
+    out = tmp_path / "part.args"
+    assert sel.main(["deal", "--seed", "7", "--parts", "3", "--part", part, "--out", str(out)]) == 2
+    assert not out.exists()
+    assert "--part must be between 1 and --parts (3)" in capsys.readouterr().out
+
+
+def test_deal_leaves_out_a_deleted_file_without_dealing_the_rest_anew(tmp_path: Path, monkeypatch, capsys):
+    root = _listed(tmp_path, 9)
+    monkeypatch.setattr(sel, "REPO_ROOT", root)
+    before = sel.deal_files(7, 3, 1, root)
+    (root / before[0]).unlink()
+    out = tmp_path / "part.args"
+    assert sel.main(["deal", "--seed", "7", "--parts", "3", "--part", "1", "--out", str(out)]) == 0
+    assert out.read_text(encoding="utf-8").splitlines() == before[1:]
+    assert "left out 1 files" in capsys.readouterr().out
+
+
+def test_random_order_run_covers_the_suite_over_its_parts():
     text = RANDOM_ORDER_WORKFLOW.read_text(encoding="utf-8")
-    steps = yaml.safe_load(text)["jobs"]["random-order-pytest"]["steps"]
-    marker_expr = '-m "not integration_serial and not frontend_contract"'
-    parallel = [step for step in steps if marker_expr in step.get("run", "")]
-    assert len(parallel) == 1
-    pytest_line = next(line for line in parallel[0]["run"].splitlines() if "uv run pytest" in line)
-    for option in ("-n 4", "--dist loadfile", "--no-loadscope-reorder", "--max-worker-restart 0"):
+    job = yaml.safe_load(text)["jobs"]["random-order-pytest"]
+    parts = job["strategy"]["matrix"]["part"]
+    assert job["strategy"]["fail-fast"] is False
+    parallel_expr = '-m "not integration_serial and not frontend_contract"'
+    steps = {step["if"]: step for step in job["steps"] if "uv run pytest" in step.get("run", "")}
+    assert set(steps) == {"matrix.part != 'serial'", "matrix.part == 'serial'"}
+    parallel, serial = steps["matrix.part != 'serial'"], steps["matrix.part == 'serial'"]
+    assert '-m "integration_serial or frontend_contract"' in serial["run"]
+    # As many parts are dealt as there are machines to run them.
+    dealt = int(re.search(r"--parts (\d+)", parallel["run"]).group(1))
+    assert parts == [*(str(i + 1) for i in range(dealt)), "serial"]
+    pytest_line = next(line for line in parallel["run"].splitlines() if "uv run pytest" in line)
+    args_file = re.search(r'--out "([^"]+)"', parallel["run"]).group(1)
+    assert f'"@{args_file}"' in pytest_line and "tests/unit " not in pytest_line
+    options = "-n 2 --dist loadfile --no-loadscope-reorder"
+    for option in (options, "--max-worker-restart 0", parallel_expr):
         assert option in pytest_line, option
-    assert "-n auto" not in pytest_line
     # Every header note that spells out the parallel options (the summary and
     # the repro command) must match the step.
     notes = [line for line in text.splitlines() if line.startswith("#") and "--dist loadfile" in line]
-    assert len(notes) >= 2 and any(marker_expr in line for line in notes)
-    assert all("-n 4 --dist loadfile --no-loadscope-reorder" in line for line in notes)
+    assert len(notes) >= 2 and any(parallel_expr in line for line in notes)
+    assert all(options in line for line in notes)
+    assert f"--parts {dealt} " in next(line for line in text.splitlines() if line.startswith("#") and " deal " in line and "--seed" in line)
+
+
+def test_random_order_steps_stop_by_themselves_before_they_are_cut_off():
+    # A step that hits its own limit is killed without naming a single failed
+    # test. pytest's limit comes 10 minutes sooner: up to 300 s (pytest.ini) for
+    # the test it is at, the rest for start-up and the report, which took under
+    # a minute in the first run.
+    job = yaml.safe_load(RANDOM_ORDER_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["random-order-pytest"]
+    for step in (s for s in job["steps"] if "uv run pytest" in s.get("run", "")):
+        own = int(re.search(r"--session-timeout=(\d+)", step["run"]).group(1))
+        assert own + 600 <= step["timeout-minutes"] * 60 < job["timeout-minutes"] * 60, step["name"]
 
 
 def test_shard_job_runs_only_the_selection_with_the_marker_filter():

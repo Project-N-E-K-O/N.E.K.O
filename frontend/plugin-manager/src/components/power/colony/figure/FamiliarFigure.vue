@@ -13,7 +13,7 @@
     :class="[
       `figure--${look}`,
       `pose-${pose}`,
-      { 'figure--lead': leader && !size, 'figure--sized': !!size, 'is-clone': clone, 'is-held': dragging, 'is-released': released },
+      { 'figure--lead': leader && !size, 'figure--sized': !!size, 'is-clone': clone, 'is-held': dragging, 'is-released': released, 'is-standing': !!stands },
     ]"
     :data-avatar="clone ? 'shadow' : role"
     :data-role="role"
@@ -69,6 +69,7 @@
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import type { CatLook } from '../activity'
 import { POSES, WORK_SECONDS, professionOf } from './familiarArt'
+import type { ArtPose } from './familiarArt'
 import { familiarRig } from './familiarRig'
 import FamiliarPlaceholder from './FamiliarPlaceholder.vue'
 
@@ -86,6 +87,8 @@ const props = withDefaults(
     size?: number
     /** How large it is shown on the screen where that differs from `size` (scaled down): its marks are sized for that. */
     shownAt?: number
+    /** Drawn in this pose, whatever its look: a picture of one that stands on its own, outside the colony. */
+    stands?: ArtPose
   }>(),
   { dragging: false, lean: 0, successCue: '', successEnabled: true }
 )
@@ -104,7 +107,7 @@ const role = computed(() =>
     : (professionOf(props.avatar) ?? professionOf(props.profession) ?? 'general')
 )
 const pose = computed(() =>
-  props.dragging ? 'dragging' : celebrating.value ? 'success' : POSES[props.look]
+  props.dragging ? 'dragging' : celebrating.value ? 'success' : (props.stands ?? POSES[props.look])
 )
 const drawnAt = computed(() => props.size || (props.leader ? 54 : 42))
 const layers = computed(() =>

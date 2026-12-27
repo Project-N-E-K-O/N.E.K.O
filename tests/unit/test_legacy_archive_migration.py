@@ -20,6 +20,8 @@ from memory.facts._shared import _fact_scoped_identity
 from memory.scopes import MemorySubject
 from utils.file_utils import atomic_write_json
 
+from tests.support.loop_waits import WaitBudget
+
 
 def _rows(folder):
     return [
@@ -739,11 +741,11 @@ def test_restored_archive_is_visible_after_an_equal_size_write_preserving_mtime(
 
     # Timestamp resolution depends on the host filesystem. Allow a fresh
     # tick while keeping the file, size and original modification time.
-    deadline = time.monotonic() + 2
+    budget = WaitBudget(2)
     while True:
         flat.write_bytes(b'[{"id":"y"}]')
         os.utime(flat, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        if layout.pending_flat_archive(flat, folder) or time.monotonic() >= deadline:
+        if layout.pending_flat_archive(flat, folder) or budget.spent():
             break
         time.sleep(0.01)
     assert layout.pending_flat_archive(flat, folder)

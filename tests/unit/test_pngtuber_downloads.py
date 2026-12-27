@@ -14,6 +14,8 @@ import pytest
 
 from services.pngtuber import downloads
 
+from tests.support.loop_waits import WaitBudget
+
 
 def test_installed_probe_does_not_decode_or_walk_animation_frames(tmp_path, monkeypatch):
     manager, row, _, _ = make_manager(tmp_path)
@@ -195,8 +197,8 @@ def make_manager(tmp_path, *, published=True):
 
 
 def wait(manager):
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
+    budget = WaitBudget(5)
+    while not budget.spent():
         status = manager.status("test")
         if status["state"] not in downloads._ACTIVE:
             return status
@@ -292,9 +294,9 @@ def test_second_model_reports_busy_then_can_retry(tmp_path):
         release.set()
     assert wait(manager)["state"] == "complete"
     assert manager.start("second") is True
-    deadline = time.monotonic() + 5
+    budget = WaitBudget(5)
     while manager.status("second")["state"] in downloads._ACTIVE:
-        assert time.monotonic() < deadline
+        assert not budget.spent()
         time.sleep(.005)
     assert manager.status("second")["state"] == "complete"
 

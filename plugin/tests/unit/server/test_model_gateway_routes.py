@@ -27,6 +27,8 @@ from plugin.server.routes import model_gateway as routes
 from plugin.server.routes import model_usage as usage_routes
 from utils.file_utils import atomic_write_json
 
+from tests.support.loop_waits import wait_until
+
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -599,9 +601,7 @@ async def test_busy_and_queue_timeout_do_not_start_extra_upstreams(http_client, 
         await asyncio.wait_for(started.wait(), 2)
         setup_gateway.config.slots[SLOT_ID].timeout_seconds = 0.1
         second = asyncio.create_task(http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body()))
-        async with asyncio.timeout(2):
-            while policy_usage.executor._admitted != 2:
-                await asyncio.sleep(0)
+        await wait_until(lambda: policy_usage.executor._admitted == 2, 2, poll=0)
         busy = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
         assert busy.status_code == 429
         assert busy.json()["error"]["code"] == "model_gateway_busy"

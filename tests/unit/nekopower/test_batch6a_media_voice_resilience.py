@@ -53,6 +53,8 @@ from utils.download_safety import (
     write_zone_identifier,
 )
 
+from tests.support.loop_waits import wait_until
+
 
 # ---------------------------------------------------------------------------
 # CODEX-04: Desktop screenshot high-res region crop
@@ -490,9 +492,7 @@ async def test_http_client_pool_reset_detaches_and_drains_old_client():
     assert not ext1.is_closed
     ext2 = get_external_http_client()
     assert ext2 is not ext1
-    async with asyncio.timeout(2.0):
-        while not ext1.is_closed:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: ext1.is_closed, 2.0)
     assert ext1.is_closed
     assert not ext2.is_closed
     await aclose_external_http_client()
@@ -1069,6 +1069,7 @@ async def test_external_http_client_close_does_not_clobber_concurrent_new_client
 
 def test_voice_dispatched_survives_discard_until_terminal_commission_end():
     from nekopower.host.task_agents.manager import TaskAgentManager
+    from nekopower.host.task_agents.untold import Untold
 
     mgr = object.__new__(TaskAgentManager)
     mgr._voice_dispatched = {"c-voice"}
@@ -1082,10 +1083,7 @@ def test_voice_dispatched_survives_discard_until_terminal_commission_end():
     mgr._merged_ids = {}
     mgr._open_rulings = {}
     mgr._staff_rulings = {}
-    mgr._pending_space_fp = {}
-    mgr._pending_prefetched = {}
     mgr._pending_compaction_fp = {}
-    mgr._pending_input_taint = {}
     mgr._pending_external_calls = {}
     mgr._pending_space_reads = {}
     mgr._authorized_space_reads = {}
@@ -1099,7 +1097,7 @@ def test_voice_dispatched_survives_discard_until_terminal_commission_end():
     mgr._cancel_control_calls = lambda _cid: None
     mgr._drop_search_ruling = lambda _cid: None
     mgr._side_said = {}
-    mgr._notes = {}
+    mgr._untold = Untold()
     mgr._tainted_commissions = set()
     mgr._ask_dialogue_fork_max_requests = {}
     mgr._held_by = {}

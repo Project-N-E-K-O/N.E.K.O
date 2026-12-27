@@ -14,6 +14,7 @@ import { useConnectionStore } from './stores/connection'
 import { initPowerDeepLinkBridge } from './powerDeepLink'
 import { initTutorialBootstrap } from './tutorialBootstrap'
 import { initScrollHoverGuard } from './utils/scrollHoverGuard'
+import { comeWhenAsked } from './utils/windowFront'
 
 initDarkMode()
 const localeStartup = initializeLocale()
@@ -45,8 +46,12 @@ initNativeDragGuard()
 initScrollHoverGuard()
 initNkInteractionFlash()
 initPowerDeepLinkBridge(router)
+comeWhenAsked()
 
-const app = createApp(App)
+// Router failures only notify current waiters. The tutorial can delay mounting
+// until after the initial route has failed, so subscribe before installing it.
+const initialNavigation = router.isReady().catch(() => undefined)
+const app = createApp(App, { initialNavigation })
 
 const pinia = createPinia()
 app.use(pinia)

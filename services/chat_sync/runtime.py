@@ -1913,6 +1913,8 @@ class DesktopChatSyncRuntime:
             )
             recent_name = await self._recent_diagnostic_name(binding)
             binding["localMemoryDiagnostics"] = await asyncio.to_thread(self._local_memory_diagnostics, binding, recent_name)
+            if "long_term_memory_wipe_blocked" in binding["localMemoryDiagnostics"]:
+                binding["longTermWipe"] = await asyncio.to_thread(self._long_term_wipe_prompt, binding)
             profile = await asyncio.to_thread(self.profiles.store.status, ChatDomain(binding["owner_id"], binding["character_uid"]).key())
             # Local UI polling sees only revision flags; full retained candidates
             # are returned by the explicit per-character profile controls.
@@ -1954,6 +1956,62 @@ class DesktopChatSyncRuntime:
             if trimmed is not None and 0 <= self.scheduler.clock() - trimmed < _EVIDENCE_TRIM_NOTICE_MS:
                 diagnostics.append('long_term_memory_evidence_trimmed')
         return diagnostics
+
+    def _long_term_wipe_prompt(self, binding):
+        """The exact version a blocked deletion asks about; numbers and the saved answer only."""
+        try:
+            return self.long_term_memory.adapter.wipe_prompt(binding) if self.long_term_memory is not None else None
+        except OSError:
+            return None
+
+    async def decide_long_term_wipe(self, character_uid, choice, revision, completed_at, *, binding_id, generation):
+        """Save the user's answer for one waiting version, then let the memory owner act on it.
+
+        ``binding_id`` and ``generation`` are the grant the question was shown
+        under: a late answer must not settle the inbox of a later grant.
+        """
+        binding = await asyncio.to_thread(self.state.binding, character_uid)
+        if self.long_term_memory is None or not binding or not binding['enabled'] or not binding['binding_id']:
+            raise ValueError('chat_sync_not_enabled')
+        if (binding['binding_id'], binding['generation']) != (binding_id, generation):
+            # save() below holds the writer lock and requires this same binding.
+            raise ValueError('long_term_memory_wipe_changed')
+        settings = await asyncio.to_thread(self._service_settings)
+        grant = {**binding, 'service_url': long_term_storage_origin(settings['service_url'])}
+        adapter = self.long_term_memory.adapter
+
+        def save():
+            with self._commit_lock, self.writer.locked():
+                self.writer.check()
+                if self._closing:
+                    raise ValueError('chat_sync_closing')
+                if self.state.binding(character_uid) != binding:
+                    raise ValueError('chat_sync_binding_changed')
+                try:
+                    return adapter.decide_wipe(grant, revision, completed_at, choice)
+                except OSError as error:
+                    # A failed inbox write must not quarantine the writer gate.
+                    raise ValueError('chat_sync_unavailable') from error
+
+        if not await asyncio.to_thread(save):
+            raise ValueError('long_term_memory_wipe_changed')
+        applied = False
+        try:
+            name = await self._recent_diagnostic_name(binding)
+            if name is None or self.profiles.adapter is None or not self.profiles.adapter.busy(name):
+                # During a conversation the saved answer waits for the next pass instead.
+                applied = await adapter.flush(character_uid)
+                if applied and self.history_changed:
+                    presence = await self.session_presence_provider()
+                    if presence:
+                        await self._notify_history_changed(binding, presence)
+        except (ValueError, OSError, sqlite3.Error):
+            # The answer is already durable: a failed wake or window notice must not
+            # be reported as a refused choice. The next pass acts on it.
+            pass
+        finally:
+            self.wake_scheduler()
+        return {'accepted': True, 'applied': applied}
 
     def _quarantined_status(self):
         """Expose local setup hints without treating copied consent as authority."""
@@ -2503,7 +2561,10 @@ class DesktopChatSyncRuntime:
             grant = {**binding, 'service_url': long_term_storage_origin(settings['service_url'])}
             domain = ChatDomain(binding['owner_id'], uid)
             local = await asyncio.to_thread(self.long_term_memory.adapter.read_local, grant, epoch)
-            dirty = bool(local and local['pending'])
+            # An upload the staged inbox has overtaken cannot land before it is applied,
+            # so it does not ask for an early check either.
+            dirty = bool(local and local['pending']) and not await asyncio.to_thread(
+                self.long_term_memory.adapter.upload_superseded, grant, epoch)
             can_apply = lambda: self.profiles.adapter is None or not self.profiles.adapter.busy(name)
             if can_apply():
                 applied = await self.long_term_memory.adapter.flush(uid)
@@ -2541,11 +2602,12 @@ class DesktopChatSyncRuntime:
                         pending = (result['hasMore'] or upload_pending or bool(local_after and local_after['republish'])
                                    or self.long_term_memory.adapter.incoming_path(uid).is_file()
                                    or self.long_term_memory.adapter.capture_owed(grant, epoch))
+                        sendable = upload_pending and not self.long_term_memory.adapter.upload_superseded(grant, epoch)
                     except OSError as read_error:
                         # A failed read must not quarantine the writer gate.
                         return read_error
                     self.scheduler.success(domain.key(), 'long_term', pending=pending)
-                    if result['hasMore'] or upload_pending:
+                    if result['hasMore'] or sendable:
                         self.scheduler.request_check(domain.key(), 'long_term')
 
                 read_error = await commit(record_long_term_status)

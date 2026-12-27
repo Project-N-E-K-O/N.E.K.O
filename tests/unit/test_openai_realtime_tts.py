@@ -4,7 +4,6 @@ import io
 import json
 import queue
 import threading
-import time
 import wave
 
 import numpy as np
@@ -33,6 +32,8 @@ from utils.tts.providers.openai import (
     openai_realtime_tts_headers,
     openai_realtime_tts_ws_url,
 )
+
+from tests.support.loop_waits import WaitBudget
 
 
 class _FakeRealtimeWebSocket:
@@ -95,11 +96,10 @@ def _pcm16_b64(num_samples: int = 240) -> str:
 
 def _drain_queue(q: queue.Queue, timeout: float = 3.0, stop_predicate=None) -> list:
     items = []
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        remaining = max(0.02, end - time.monotonic())
+    budget = WaitBudget(timeout)
+    while not budget.spent():
         try:
-            item = q.get(timeout=min(0.1, remaining))
+            item = q.get(timeout=0.1)
         except queue.Empty:
             continue
         items.append(item)

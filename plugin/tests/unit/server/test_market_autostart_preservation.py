@@ -175,6 +175,10 @@ async def test_market_replacement_preserves_autostart_state(
     async def download(_url, _task):
         return package
 
+    async def bind_release(request):
+        return request, {}
+
+    monkeypatch.setattr(market_bridge, "_bind_market_package_hash", bind_release)
     monkeypatch.setattr(market_bridge, "_download_package", download)
 
     from plugin.server.application.plugins.code_catalog import PluginCodeCatalog

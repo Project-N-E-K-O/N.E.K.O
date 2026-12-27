@@ -43,7 +43,7 @@ from memory.reflection.surfacing import REFLECTION_FEEDBACK_KINDS
 from memory.outbox import OP_POST_TURN_SIGNALS
 from memory.message_sources import is_theater_memory_message
 
-from . import gates, locale_state, outbox_infra, review, runtime, signal_extraction
+from . import extraction_backlog, gates, locale_state, outbox_infra, review, runtime, signal_extraction
 from ._shared import logger
 from .rows import _extract_ai_response, _extract_user_messages
 from .task_registry import CharacterTaskKind
@@ -436,8 +436,8 @@ async def _run_post_turn_signals(
             message for message in ordinary_messages
             if getattr(message, 'type', '') == 'human'
         ]
+        from .extraction_handoff import ExtractionDeferred, ExtractionOwnerChanged, begin_extraction
         try:
-            from .extraction_handoff import begin_extraction
             store = runtime.fact_store
             handoff = await begin_extraction(store, character_name)
             await store.extract_facts(
@@ -446,6 +446,18 @@ async def _run_post_turn_signals(
             )
             if handoff is not None:
                 await handoff.schedule()
+        except ExtractionDeferred as e:
+            # A synced version waits to be applied. The background loop reads this
+            # turn from the time index afterwards.
+            logger.debug(f"[MemoryServer] OFF-mode 事实提取推迟: {e}")
+            if not isinstance(e, ExtractionOwnerChanged):
+                try:
+                    await extraction_backlog.put_off(character_name, conversation_at or datetime.now())
+                except Exception as keep_e:
+                    logger.warning(f"[MemoryServer] OFF-mode 未读起点保存失败: {keep_e}")
+                    if outbox_infra.get_current_outbox_op_id():
+                        # Nothing else remembers the turn, so its entry stays pending for a replay.
+                        raise outbox_infra.OutboxDeferred from keep_e
         except Exception as e:
             logger.warning(f"[MemoryServer] OFF-mode 事实提取失败: {e}")
 

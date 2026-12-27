@@ -1,4 +1,4 @@
-"""Acquire and verify a Market archive once for either installation path."""
+"""Acquire and verify a Market archive for either installation path."""
 
 from __future__ import annotations
 
@@ -261,7 +261,37 @@ class MarketArchive:
         [str, Path, str, dict[str, Any]], Awaitable[tuple[Path, Literal["passed", "mismatch"]]]
     ]
     cleanup: Callable[[Path], None]
+    bind_release: Callable[[MarketInstallRequest], Awaitable[tuple[MarketInstallRequest, dict[str, Any]]]]
+    verify_file: Callable[[Path, str], str]
+    wait_for_verification: Callable[[asyncio.Task[Any]], Awaitable[None]] = _wait_for_verification_task
     set_stage: Callable[..., None] = _set_task_stage
+
+    async def recheck(
+        self, task: dict[str, Any], payload: MarketInstallRequest, package_path: Path,
+    ) -> tuple[MarketInstallRequest, dict[str, Any]]:
+        """Rebind after download or user review, before entering a write transaction."""
+        _raise_if_task_cancel_requested(task)
+        try:
+            payload, release = await self.bind_release(payload)
+        except _TaskError:
+            _raise_if_task_cancel_requested(task)
+            raise
+        _raise_if_task_cancel_requested(task)
+        verification = asyncio.create_task(
+            asyncio.to_thread(self.verify_file, package_path, payload.package_sha256)
+        )
+        try:
+            await asyncio.shield(verification)
+        except asyncio.CancelledError:
+            await self.wait_for_verification(verification)
+            raise
+        except (OSError, ValueError) as exc:
+            _raise_if_task_cancel_requested(task)
+            raise _TaskError(
+                code="package_hash_mismatch", message="The verified Market archive changed",
+            ) from exc
+        _raise_if_task_cancel_requested(task)
+        return payload, release
 
     @asynccontextmanager
     async def acquire(

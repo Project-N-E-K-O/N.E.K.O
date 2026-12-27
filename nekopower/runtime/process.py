@@ -688,6 +688,10 @@ class SubprocessRuntime:
             ),
         )
 
+    async def withdraw(self, session_id: str, serial: int) -> None:
+        # Behind the text itself, on the same way there.
+        self._send_or_reject(session_id, protocol.WithdrawCommand(session_id=session_id, serial=serial))
+
     async def ask_ephemeral(self, session_id: str, ask_id: str, question: str) -> None:
         self._send_or_reject(
             session_id,

@@ -3,7 +3,6 @@ import asyncio
 import json
 import re
 import socket
-import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -14,6 +13,7 @@ from utils.config_manager import ConfigManager, get_config_manager
 
 from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import read_js_parts, read_path_or_parts
+from tests.support.loop_waits import WaitBudget
 from tests.yui_guide_director_parts import DIRECTOR_SCRIPT_NAMES, read_director_source
 
 
@@ -2744,8 +2744,8 @@ def _reserve_free_loopback_ports(count: int) -> list[int]:
 
 
 async def _wait_until(predicate, *, timeout_s: float = 2.0, interval_s: float = 0.02) -> bool:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    budget = WaitBudget(timeout_s)
+    while not budget.spent():
         if predicate():
             return True
         await asyncio.sleep(interval_s)
@@ -2916,12 +2916,12 @@ async def test_zmq_pubsub_roundtrip(monkeypatch):
         bus.set_main_bridge(main_br)
         # ZMQ PUB/SUB subscriptions connect asynchronously; retry briefly until delivered.
         delivered = False
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
+        budget = WaitBudget(2.0)
+        while not budget.spent():
             await main_br.publish_session_event({"event_type": "turn_end", "data": 42})
             if await _wait_until(
                 lambda: any(e.get("event_type") == "turn_end" for e in received),
-                timeout_s=0.25,
+                timeout_s=0.1,  # No longer than what the budget charges a round.
             ):
                 delivered = True
                 break

@@ -117,6 +117,7 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from config.prompts.prompts_nekopower_partners import PARTNER_TOOL
 from nekopower.host import call_audit
 from nekopower.host.capabilities import (
     BROWSER_CLOSED_BY_USER,
@@ -204,6 +205,12 @@ _CALL_TOOL_DEFINITION = {
 AskUser = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 # Custom read-only host tool handler exposed to a scoped gateway grant (e.g., dialogue sessions).
 CustomToolHandler = Callable[[dict[str, Any]], Awaitable[str]]
+
+
+class PartnerStarter(Protocol):
+    """Hands a part of a commission to a partner; see ``TaskAgentManager.hand_to_partner``."""
+
+    async def __call__(self, commission_id: str, payload: dict[str, Any], *, ahead: bool = False) -> dict[str, Any]: ...
 
 
 class CapabilityEnabler(Protocol):
@@ -497,6 +504,15 @@ def _reply_of(params: dict[str, Any]) -> int | str | None:
     if isinstance(reply, bool) or not isinstance(reply, (int, str)):
         return None
     return reply
+
+
+def _call_id_of(params: dict[str, Any]) -> str | None:
+    """Return the tool call a ``tools/call`` says it carries out, if it names one."""
+    from config.nekopower_settings import GATEWAY_CALL_ID_META_KEY
+
+    meta = params.get("_meta")
+    call_id = meta.get(GATEWAY_CALL_ID_META_KEY) if isinstance(meta, dict) else None
+    return call_id if isinstance(call_id, str) and call_id else None
 
 
 def _compactions_of(params: dict[str, Any]) -> int | None:
@@ -1006,6 +1022,9 @@ class CapabilityGateway:
         # occupied and every call of a built-in tool goes straight through.
         self._leases = leases
         self._grants: dict[str, Grant] = {}  # by token
+        # Hands a part of a commission to a partner of its session (``TaskAgentManager.hand_to_partner``);
+        # set by the host. None: no such call is taken.
+        self.hand_to_partner: PartnerStarter | None = None
         self._by_commission: dict[str, Grant] = {}
         self._server: Any = None
         self._serve_task: asyncio.Task[None] | None = None
@@ -1386,6 +1405,7 @@ class CapabilityGateway:
                 arguments if isinstance(arguments, dict) else {},
                 reply=_reply_of(params),
                 compactions=_compactions_of(params),
+                call_id=_call_id_of(params),
             )
         raise JsonRpcError(-32601, f"unknown method {method}")
 
@@ -1594,13 +1614,15 @@ class CapabilityGateway:
         *,
         reply: int | str | None = None,
         compactions: int | None = None,
+        call_id: str | None = None,
     ) -> dict[str, Any]:
         """Carry out one ``tools/call`` and return its MCP result.
 
         ``reply`` is the model reply the call was written in, as the client
         names it (``GATEWAY_REPLY_META_KEY``), ``None`` for a client that
         names none. ``compactions`` is how often the client's conversation
-        has been summed up (``GATEWAY_COMPACTIONS_META_KEY``), likewise.
+        has been summed up (``GATEWAY_COMPACTIONS_META_KEY``), likewise;
+        ``call_id`` which of its tool calls this is (``GATEWAY_CALL_ID_META_KEY``).
         """
         grant.calls += 1
         _note_compactions(grant, compactions)
@@ -1639,13 +1661,15 @@ class CapabilityGateway:
         # Hold a native group from receipt, including while the registry
         # and the ledger are read. Concurrent tools/list may run there.
         with grant.using_device(name):
-            return await self._call_named(grant, name, arguments, reply)
+            return await self._call_named(grant, name, arguments, reply, call_id)
 
     async def _call_named(
-        self, grant: Grant, name: str, arguments: dict[str, Any], reply: int | str | None
+        self, grant: Grant, name: str, arguments: dict[str, Any], reply: int | str | None, call_id: str | None = None
     ) -> dict[str, Any]:
         if name == ENABLE_TOOL:
             return await self._call_enable(grant, arguments, reply)
+        if name == PARTNER_TOOL and self.hand_to_partner is not None:
+            return await self._call_partner(grant, arguments, call_id)
         callable_now = await self._registry.callable_by_task_agents()
         capability = next((item for item in self._offered(grant, callable_now) if item.tool_name == name), None)
         if capability is None:
@@ -1738,6 +1762,16 @@ class CapabilityGateway:
         _hand_over(grant, group, reply)
         opening = {"type": "text", "text": f"{handed_over}\n\n{TOOL_GROUP_FIRST_RESULT}"}
         return {**result, "content": [opening, *result["content"]]}
+
+    async def _call_partner(self, grant: Grant, arguments: dict[str, Any], call_id: str | None) -> dict[str, Any]:
+        """Hand a part of the commission to a partner the user registered for its session; answered with the reason where it is not."""
+        assert self.hand_to_partner is not None
+        try:
+            async with call_audit.call(self._ledger, grant.commission_id, "gateway", f"host:{PARTNER_TOOL}"):
+                started = await self.hand_to_partner(grant.commission_id, {**arguments, "tool_call_id": call_id})
+        except (RuntimeError, call_audit.AuditFull, call_audit.CommissionEnded) as exc:
+            return _text(str(exc), error=True)
+        return _text(str(started["message"]))
 
     async def _load_group(self, grant: Grant, asked: str, reply: int | str | None = None) -> dict[str, Any]:
         """Hand a group of built-in tools over: how it is used and its tools' definitions.
@@ -2151,6 +2185,11 @@ class CapabilityGateway:
             name, arguments = target, inner if isinstance(inner, dict) else {}
         if name == ENABLE_TOOL:
             await self._clear_enable(grant, arguments)
+            return
+        if name == PARTNER_TOOL and self.hand_to_partner is not None:
+            # What the user is asked before it is asked now; whatever else is wrong with the call, the call says.
+            with contextlib.suppress(RuntimeError):
+                await self.hand_to_partner(commission_id, arguments, ahead=True)
             return
         with grant.using_device(name):
             await self._clear_named(grant, name, arguments)

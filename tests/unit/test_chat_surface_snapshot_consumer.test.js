@@ -381,6 +381,68 @@ test('folding and unfolding decided by a snapshot still tells the desktop bridge
   assert.deepEqual(await push(ball), ['full -> minimized while ball']);
 });
 
+test('a ball folded by a snapshot lands on the bar ball it came from, not on the corner of the shell', async (t) => {
+  const page = await createChatPage(t, {
+    sameWindowFlag: { enabled: true },
+    desktopHost: {
+      chatSurface: {
+        capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true, supportsWorkAreaClamp: true },
+        getLatestSnapshot: () => makeSnapshot({ seq: 1 }),
+        dispatchCommand: async () => ({ accepted: true }),
+      },
+    },
+  });
+  const { w, shell } = page;
+  await page.clock.advance(1000);
+  w.innerWidth = 440;
+  w.innerHeight = 600;
+  // 条里的球在外壳的左下角下面：两处不重合，落错地方看得出来。
+  // 藏着时和浏览器一样什么都量不到。
+  const place = (el, x, y, w0, h0) => {
+    el.getBoundingClientRect = () => {
+      const [left, top, width, height] = page.overlay.hidden ? [0, 0, 0, 0] : [x, y, w0, h0];
+      return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} };
+    };
+  };
+  place(shell, 16, 100, 408, 122);
+  const barBall = w.document.createElement('button');
+  barBall.className = 'compact-chat-minimize-ball';
+  w.document.getElementById('react-chat-window-root').appendChild(barBall);
+
+  let seq = 1;
+  const push = async (overrides) => {
+    seq += 1;
+    w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: makeSnapshot({ seq, ...overrides }) }));
+    await page.clock.advance(1000);
+  };
+  const ball = {
+    effectiveSurfaceMode: 'minimized', basePresentation: 'minimized', compactPresentation: 'minimized-self-ball',
+  };
+  const landed = () => [shell.style.left, shell.style.top];
+
+  // 小球的框 58，框心对着条里那颗球的球心。
+  place(barBall, 20, 230, 46, 46);
+  await push(ball);
+  assert.ok(shell.classList.contains('is-minimized'));
+  assert.deepEqual(landed(), ['14px', '224px']);
+
+  // 展开、挪了地方再收：用这一次量到的，不用上一次的。
+  await push({});
+  place(barBall, 120, 330, 46, 46);
+  await push(ball);
+  assert.deepEqual(landed(), ['114px', '324px']);
+
+  // 聊天藏着时被收成球：球照样在条里那颗的位置，不在视图左上角；量的时候不把聊天亮出来。
+  await push({});
+  await push({ visible: false, suppressions: ['hide-all'] });
+  assert.equal(page.overlay.hidden, true);
+  place(barBall, 220, 130, 46, 46);
+  await push({ ...ball, visible: false, suppressions: ['hide-all'] });
+  assert.equal(page.overlay.hidden, true);
+  await push(ball);
+  assert.deepEqual(landed(), ['214px', '124px']);
+});
+
 test('all 6 MinimizedImplementation values (including packaged Win/macOS external ball carriers) are accepted as first-class values', async (t) => {
   const desktopHost = {
     chatSurface: {

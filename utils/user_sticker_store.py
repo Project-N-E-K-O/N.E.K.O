@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import stat
 import struct
 import threading
 import time
@@ -45,6 +46,7 @@ from config.prompts.prompts_sticker import (
     STICKER_DESCRIPTION_MAX_CHARS,
     STICKER_LABEL_MAX_CHARS,
     build_sticker_turn_text,
+    clean_stored_sticker_label,
     get_builtin_sticker_ai_description,
     get_builtin_sticker_default_label,
     get_sticker_fallback_label,
@@ -76,6 +78,7 @@ USER_STICKER_LIMITS: dict[str, int] = {
 USER_STICKER_MAX_MULTIPART_BODY_BYTES = USER_STICKER_LIMITS["maxImageBytes"] + 256 * 1024
 
 _MAX_MANIFEST_BYTES = 512 * 1024
+_MAX_SAFE_JS_INTEGER = (1 << 53) - 1
 _BUILTIN_TRIM_MAX_EDGE_PX = 256
 _BUILTIN_TRIM_PAD_PX = 6
 
@@ -462,10 +465,14 @@ class UserStickerStore:
         }
 
     def _read_manifest_locked(self, *, allow_fallback: bool = True) -> dict[str, Any]:
-        if not self._manifest_path.is_file():
-            return self._default_manifest()
         try:
-            stat_size = self._manifest_path.stat().st_size
+            try:
+                info = self._manifest_path.stat()
+            except FileNotFoundError:
+                return self._default_manifest()
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError("Sticker manifest is not a regular file")
+            stat_size = info.st_size
             if stat_size > _MAX_MANIFEST_BYTES:
                 logger.warning("user_stickers manifest exceeds size cap (%d bytes); using empty fallback", stat_size)
                 if not allow_fallback:
@@ -474,7 +481,7 @@ class UserStickerStore:
                         "Sticker manifest exceeds safety size limit; refusing destructive update",
                         status_code=503,
                     )
-                return self._default_manifest()
+                return self._default_manifest() | {"degraded": True}
             raw = json.loads(self._manifest_path.read_text(encoding="utf-8"))
         except UserStickerStoreError:
             raise
@@ -486,7 +493,7 @@ class UserStickerStore:
                     "Sticker manifest could not be read safely; refusing destructive update",
                     status_code=503,
                 ) from exc
-            return self._default_manifest()
+            return self._default_manifest() | {"degraded": True}
         if not isinstance(raw, dict):
             if not allow_fallback:
                 raise UserStickerStoreError(
@@ -494,17 +501,23 @@ class UserStickerStore:
                     "Sticker manifest format is invalid; refusing destructive update",
                     status_code=503,
                 )
-            return self._default_manifest()
+            return self._default_manifest() | {"degraded": True}
 
         raw_items = raw.get("items")
-        if raw_items is not None and not isinstance(raw_items, dict):
-            if not allow_fallback:
-                raise UserStickerStoreError(
-                    "manifest_corrupted",
-                    "Sticker manifest items section is invalid; refusing destructive update",
-                    status_code=503,
-                )
-            raw_items = {}
+        raw_order = raw.get("order")
+        raw_hidden = raw.get("hiddenBuiltins")
+        # A new library has no manifest. An existing one must contain all three
+        # sections before a write can safely replace its contents.
+        degraded = not (
+            isinstance(raw_items, dict) and isinstance(raw_order, list) and isinstance(raw_hidden, list)
+        )
+        if degraded and not allow_fallback:
+            raise UserStickerStoreError(
+                "manifest_corrupted",
+                "Sticker manifest items or preferences are invalid; refusing destructive update",
+                status_code=503,
+            )
+
         items: dict[str, dict[str, Any]] = {}
         if isinstance(raw_items, dict):
             for sid, rec in raw_items.items():
@@ -549,7 +562,7 @@ class UserStickerStore:
                     "id": sid,
                     "ext": ext,
                     "mime": _EXT_TO_MIME[ext],
-                    "label": normalize_sticker_label(rec.get("label")),
+                    "label": clean_stored_sticker_label(rec.get("label")),
                     "description": normalize_sticker_description(rec.get("description")),
                     "width": _safe_nonneg_int(rec.get("width"), 0),
                     "height": _safe_nonneg_int(rec.get("height"), 0),
@@ -560,12 +573,18 @@ class UserStickerStore:
                     "updatedAt": _safe_nonneg_int(rec.get("updatedAt"), 0),
                 }
 
-        raw_order = raw.get("order")
         order: list[str] = []
         seen: set[str] = set()
+        # Match strict writes: skip unknown IDs (e.g. from a newer version)
+        # without disabling management or losing the remaining preferences.
         if isinstance(raw_order, list):
             for sid in raw_order:
-                if isinstance(sid, str) and sid not in seen and (sid in items or sid in BUILTIN_STICKER_BY_ID):
+                # Preserve a recorded sticker's position even when its image
+                # cannot be projected into the current list of readable items.
+                recorded_custom = is_custom_sticker_id(sid) and (not isinstance(raw_items, dict) or sid in raw_items)
+                if not (is_builtin_sticker_id(sid) or recorded_custom):
+                    continue
+                if sid not in seen:
                     order.append(sid)
                     seen.add(sid)
         for sid in items:
@@ -577,7 +596,6 @@ class UserStickerStore:
                 order.append(spec.sticker_id)
                 seen.add(spec.sticker_id)
 
-        raw_hidden = raw.get("hiddenBuiltins")
         hidden: list[str] = []
         if isinstance(raw_hidden, list):
             for sid in raw_hidden:
@@ -597,13 +615,21 @@ class UserStickerStore:
                 ):
                     pending_cleanup.append(name)
 
-        return {
+        manifest = {
             "version": 1,
             "items": items,
             "order": order,
             "hiddenBuiltins": hidden,
             "pendingCleanup": pending_cleanup,
         }
+        if allow_fallback and (degraded or len(items) != len(raw_items)):
+            # Only a read can fall back. An unreadable image need not invalidate
+            # the other fields, but defaults from an unreadable file must not
+            # masquerade as a user's decision to unhide every built-in.
+            manifest["degraded"] = True
+            manifest["orderAvailable"] = isinstance(raw_order, list)
+            manifest["hiddenBuiltinsAvailable"] = isinstance(raw_hidden, list)
+        return manifest
 
     def _write_manifest_locked(self, manifest: dict[str, Any]) -> None:
         self._ensure_dirs()
@@ -715,10 +741,14 @@ class UserStickerStore:
                             language=language,
                         )
                     )
+            degraded = manifest.get("degraded", False)
             return {
                 "items": projected,
                 "order": list(manifest["order"]),
                 "hiddenBuiltins": list(manifest["hiddenBuiltins"]),
+                "degraded": degraded,
+                "orderAvailable": not degraded or manifest.get("orderAvailable", False),
+                "hiddenBuiltinsAvailable": not degraded or manifest.get("hiddenBuiltinsAvailable", False),
                 "limits": self.limits,
             }
 
@@ -871,7 +901,13 @@ class UserStickerStore:
             if description is not None:
                 norm_desc = normalize_sticker_description(description)
                 rec["description"] = norm_desc or rec["label"]
-            rec["updatedAt"] = int(time.time() * 1000)
+            # Clients compare PATCH and catalog responses that may arrive out of
+            # order. Keep edits to this sticker ordered even within one millisecond.
+            # A damaged timestamp must not overflow JSON serialization or lose
+            # precision when the browser reads the incremented value.
+            previous_ms = rec["updatedAt"]
+            now_ms = int(time.time() * 1000)
+            rec["updatedAt"] = max(now_ms, previous_ms + 1) if previous_ms < _MAX_SAFE_JS_INTEGER else now_ms
             self._write_manifest_locked(manifest)
             return self._project_custom_item(rec)
 

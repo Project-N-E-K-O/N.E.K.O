@@ -251,6 +251,7 @@ def build_plan_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             "plan_text": plan_text,
             "summary": summary,
         }
+        payload["tool_call_id"] = call.id
         reply = await run_cancellable(ctx.host.call(ctx.session_id, "plan_approval", payload), call)
         decision = str(reply.get("decision") or "").strip().lower()
         feedback = str(reply.get("feedback") or "").strip()

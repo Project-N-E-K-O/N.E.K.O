@@ -11,6 +11,8 @@ from plugin.server.messaging.handlers import plugin_config
 from plugin.server.messaging.request_router import PluginRouter
 from plugin.server.application.plugins import dispatch_service
 
+from tests.support.loop_waits import WaitBudget, wait_until
+
 pytestmark = pytest.mark.plugin_integration
 
 
@@ -118,23 +120,23 @@ async def test_cancellation_reaches_the_target_process(rpc_hosts):
             timeout=30,
         )
     )
-    async with asyncio.timeout(2):
-        while await target.trigger("active", {}, timeout=1) == 0:
-            await asyncio.sleep(0.01)
+    budget = WaitBudget(2)
+    while await target.trigger("active", {}, timeout=1) == 0:
+        assert not budget.spent(), "the call never reached the target"
+        await asyncio.sleep(0.01)
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
         await call
-    async with asyncio.timeout(2):
-        while await target.trigger("active", {}, timeout=1) != 0:
-            await asyncio.sleep(0.01)
+    budget = WaitBudget(2)
+    while await target.trigger("active", {}, timeout=1) != 0:
+        assert not budget.spent(), "the target never let the call go"
+        await asyncio.sleep(0.01)
 
 
 async def test_process_exit_ends_an_unlimited_wait(rpc_hosts):
     target = rpc_hosts["rpc_b"]
     call = asyncio.create_task(target.trigger("ping", {"delay": 30}, timeout=None))
-    async with asyncio.timeout(1):
-        while target.comm_manager.get_pending_requests_count() == 0:
-            await asyncio.sleep(0)
+    await wait_until(lambda: target.comm_manager.get_pending_requests_count() != 0, 1, poll=0)
     target.process.terminate()
     with pytest.raises(RuntimeError, match="connection closed"):
         await asyncio.wait_for(call, timeout=2)
@@ -149,15 +151,17 @@ async def test_source_process_exit_cancels_its_outgoing_calls(rpc_hosts):
             timeout=None,
         )
     )
-    async with asyncio.timeout(2):
-        while await target.trigger("active", {}, timeout=1) == 0:
-            await asyncio.sleep(0.01)
+    budget = WaitBudget(2)
+    while await target.trigger("active", {}, timeout=1) == 0:
+        assert not budget.spent(), "the call never reached the target"
+        await asyncio.sleep(0.01)
     caller.process.terminate()
     with pytest.raises(RuntimeError, match="connection closed"):
         await asyncio.wait_for(call, 2)
-    async with asyncio.timeout(2):
-        while await target.trigger("active", {}, timeout=1) != 0:
-            await asyncio.sleep(0.01)
+    budget = WaitBudget(2)
+    while await target.trigger("active", {}, timeout=1) != 0:
+        assert not budget.spent(), "the target never let the call go"
+        await asyncio.sleep(0.01)
 
 
 @pytest.mark.parametrize(
@@ -201,10 +205,11 @@ async def test_background_call_after_entry_deadline_uses_its_own_timeout(rpc_hos
         assert receipt == {"ok": True, "value": "scheduled"}
     await asyncio.sleep(0.25)
     await background_host.trigger("release_background", {}, timeout=2)
-    async with asyncio.timeout(2):
-        while True:
-            result = await background_host.trigger("background_result", {}, timeout=1)
-            if result["ready"]:
-                break
-            await asyncio.sleep(0.01)
+    budget = WaitBudget(2)
+    while True:
+        result = await background_host.trigger("background_result", {}, timeout=1)
+        if result["ready"]:
+            break
+        assert not budget.spent(), "the background call never finished"
+        await asyncio.sleep(0.01)
     assert result["result"] == {"ok": True, "value": {"value": "ok"}}

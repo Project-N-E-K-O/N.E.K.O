@@ -427,6 +427,7 @@ export default {
     installed: 'Installed',
     usingBuiltin: 'Using built-in version',
     autoUpgradeBlocked: 'Cannot upgrade automatically',
+    missingInstalledVersion: 'The installation record has no version, so automatic updates are unavailable. To reinstall, back up important data, open the plugin details under Installed, uninstall it, then install it from Plugin Market.',
     installing: 'Installing...',
     installSuccess: 'Installed: {name}',
     installFailed: 'Install failed',
@@ -557,7 +558,10 @@ export default {
     unsafeProfilePath: 'The recorded package profile path is unsafe.',
     packageIdentityMismatch: 'The package identity does not match the target plugin.',
     confirmationChanged: 'The plugin or package changed after confirmation. Review the new plan and try again.',
-    confirmationRequired: 'Confirm the current upgrade plan before installing.'
+    confirmationRequired: 'Confirm the current upgrade plan before installing.',
+    handoff: {
+      queued: 'Another plugin request will appear for confirmation after the current task.',
+    }
   },
   pluginUpdates: {
     button: 'Check for updates',
@@ -569,7 +573,7 @@ export default {
     close: 'Close',
     dragHint: 'Drag to move',
     allUpToDate: 'All plugins are up to date',
-    checkIncomplete: 'Some plugins could not be checked. See Server Logs for details.',
+    checkIncomplete: 'Some plugins could not be checked for updates. Check their installation records or the server logs.',
     update: 'Update',
     updating: 'Updating…',
     updateAll: 'Update all',

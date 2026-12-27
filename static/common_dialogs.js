@@ -1480,9 +1480,11 @@
     function requestOpenedWindowRestore(targetWindow) {
         if (!targetWindow || targetWindow.closed) return;
         try {
-            targetWindow.postMessage({ type: 'neko:restore-window' }, window.location.origin);
+            // 不限定来源：喵能力控制台在插件服务的端口上，和本页不同源，限定了就送不到。桌面端里
+            // window.focus() 叫不动别的窗口，只有这条消息管用。消息里没有任何数据。
+            targetWindow.postMessage({ type: 'neko:restore-window' }, '*');
         } catch (error) {
-            // 目标窗口可能跨域或正在关闭，聚焦兜底即可
+            // 目标窗口可能正在关闭
         }
     }
 

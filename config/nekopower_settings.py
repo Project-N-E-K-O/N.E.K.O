@@ -682,6 +682,10 @@ are listed as errors and not read."""
 TEMPLATE_MAX_REQUESTS_CAP = 500
 """The most model requests a template may allow one run of a session."""
 
+TASK_AGENT_ASKED_BEFORE_MAX_TOKENS = 800
+"""How much of a question the user answered is said again with the answer, to a session begun anew
+in place of the one that had asked (``Word.heard``): with what was offered, where it was a choice."""
+
 CARD_TITLE_MAX_TOKENS = 16
 """Cap on the title on a session's card (a short name for what it is to the
 user; some 12 tokens are asked for)."""
@@ -1629,6 +1633,11 @@ several things that come together start one turn, not one each."""
 WAKE_COALESCE_MAX_SECONDS = 10.0
 """The longest that waiting gets when more keeps coming."""
 
+TAKE_BACK_ANSWER_SECONDS = 3.0
+"""How long a runtime is waited for as the user takes back what it was sent and
+its task agent has not heard yet. Not a word by then, it is said after all: the
+user is told so, and an answer that comes later has it said once more."""
+
 WAKE_HELD_RETRY_SECONDS = 300.0
 """After how long something that could not be handed over is tried again:
 NekoPower was switched off, or the session's commission waits for the user."""
@@ -2283,6 +2292,11 @@ are carried out is in hand from the next reply on, since the calls after it
 in the same reply were written before the group could be read. A client that
 names no reply has a group in hand as soon as it is handed over."""
 
+GATEWAY_CALL_ID_META_KEY = "nekopower/toolCall"
+"""Where a task agent's runtime names the tool call a ``tools/call`` carries
+out, under its ``_meta``: what the call starts goes on record with it. A
+client that names none starts it all the same."""
+
 GATEWAY_TOOL_GROUP_MAX_TOKENS = 2000
 """Token budget for loading one built-in tool group through ``capability_search``."""
 
@@ -2511,6 +2525,12 @@ and the plugin server and the runtime are shut down right afterwards."""
 # ---------------------------------------------------------------------------
 # Outbox
 # ---------------------------------------------------------------------------
+
+QUESTION_HELD_WHILE_SEEN_SECONDS = 60.0
+"""How long a question of work handed in the agency waits before she passes it
+on, while a page on the screen shows the session that asks: the user reads it
+there. Not answered by then, she tells them all the same (a window on the
+screen is not somebody in front of it); no page showing it any more, at once."""
 
 OUTBOX_RETRY_BASE_SECONDS = 1.0
 OUTBOX_RETRY_MAX_SECONDS = 300.0
@@ -2826,6 +2846,10 @@ once it is done. For a kind whose catalog record gives no number of its own
 (``Kind.tool_call_seconds``): agents give such a call up after a minute or
 so, and the answer has to be in before."""
 
+ACP_SAID_BEFORE_ERROR_MAX_TOKENS = 200
+"""Token budget for what an agent said of a turn that failed, where the error
+it answered with says nothing itself: it goes with the reason on record."""
+
 ACP_WORK_LIMIT_SECONDS = 4 * 3600
 """How long one commission may be at work in an agent that does not report
 what its model requests used, before the user is asked whether it is to go
@@ -2840,6 +2864,17 @@ ACP_WORK_LIMIT_MESSAGES = 60
 before the user is asked whether it is to go on; see the limit above. 0 sets
 no limit."""
 
+ACP_WORK_LIMIT_SECONDS_BOUNDS = (30 * 60, 40 * 3600)
+"""The least and the most the user can set the first of the two limits to."""
+
+ACP_WORK_LIMIT_MESSAGES_BOUNDS = (10, 600)
+"""The same of the second."""
+
+PARTNER_NOTE_MAX_TOKENS = 160
+"""How much of the line the user wrote of a partner is told to the task
+agent that may ask it in (``nekopower/host/partners.py``); the page takes at
+most 120 characters."""
+
 ACP_WORK_WIND_UP_SECONDS = 600.0
 """How long a commission the user allowed no more has to hand over what it
 has, in the one turn it is given for that, before it is stopped."""
@@ -2849,6 +2884,19 @@ ACP_REFUSED_TURNS_LIMIT = 3
 asked for was not allowed its commission is put down as stuck, and the user
 told so. After each one before that it is told to go on without it
 (``ACP_NOT_ALLOWED_GO_ON``). Counted anew from whatever the host sends it."""
+
+# The sessions the user has in other programs (docs/design/nekopower-agency/08-outside-sessions.md).
+# How long the list of them is taken as it is, in seconds, before looking at it asks the programs anew.
+OUTSIDE_LIST_SECONDS = 600.0
+# How many days back it goes, and how many it asks one account of one program for, unless the user asks for more.
+OUTSIDE_LIST_DAYS = 30
+OUTSIDE_LIST_MAX = 500
+# How often one that a page shows is looked at for something new, in seconds.
+OUTSIDE_FOLLOW_SECONDS = 5.0
+# The most rows of one session that are kept: the latest of a longer one.
+OUTSIDE_ROWS_MAX = 20_000
+# For how many days what was read of one is kept after it was last looked at.
+OUTSIDE_KEPT_DAYS = 30
 
 # ---------------------------------------------------------------------------
 # Task-agent media artifacts (inline delivery & image-gen plugin contract)
@@ -2869,9 +2917,21 @@ guarding against decompression bombs."""
 TASK_AGENT_MEDIA_ARTIFACT_MAX_ANIMATION_FRAMES = 300
 """Maximum frame count accepted for animated GIF or WebP artifacts."""
 
+TASK_AGENT_HANDED_MAX_COUNT = 8
+"""Maximum number of things one report hands over, its images (at most
+``TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT``) and its other files together."""
+
+TASK_AGENT_HANDED_FILE_MAX_BYTES = 20 * 1024 * 1024
+"""Maximum size in bytes of a single file, other than an image, that a report
+hands over."""
+
+TASK_AGENT_HANDED_FILE_VIEW_MAX_CHARS = 200_000
+"""Maximum number of characters a page is given of a text file that was handed
+over; it is told where there is more."""
+
 TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS = 5.0
-"""Maximum seconds ``_end`` waits for local media artifact collection before
-falling back to the text report without blocking event pumping."""
+"""Maximum seconds ``_end`` waits for what a report hands over to be collected
+before falling back to the text report without blocking event pumping."""
 
 TASK_AGENT_MEDIA_STORE_MAX_BYTES = 64 * 1024 * 1024
 """Total in-memory byte ceiling of the main server's read-only task-agent

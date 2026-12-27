@@ -170,7 +170,7 @@ def test_private_title_in_browser_does_not_trigger_lockdown(title, process):
 
 
 def test_own_app_does_not_replace_window_observation():
-    """Catgirl-app foreground is transparent — previous window stays active."""
+    """Neko-app foreground is transparent — previous window stays active."""
     prefs = ActivityPreferences()
     sm = ActivityStateMachine(prefs=prefs)
 

@@ -1,5 +1,5 @@
 /** What a familiar asks, in a sentence: at the head of the card, and on its line in the list. */
-import { askLines, askQuestions, askShape, askSummary, isHostAsk, isPlanApprovalAsk } from '@/components/power/ask'
+import { askLines, askQuestions, askShape, askSummary, isHostAsk, isPlanApprovalAsk, partnerOf } from '@/components/power/ask'
 import type { BoardAsk } from '@/api/console'
 import type { Words } from './words'
 
@@ -12,6 +12,8 @@ function categoryWords(ask: BoardAsk, tt: Translate, te: Exists): string {
 }
 /** "猫小弟想跑一条命令": of the kinds the agency has a sentence for; the name of the kind otherwise. */
 export function askTitle(ask: BoardAsk, name: string, { t, has }: Pick<Words, 't' | 'has'>, tt: Translate, te: Exists): string {
+  const partner = partnerOf(ask)
+  if (partner) return t('kinds.asks.title', { name, partner })
   const key = `ask.title.${ask.category ?? ''}`
   if (ask.category && has(key)) return t(key, { name })
   const what = categoryWords(ask, tt, te)
@@ -22,6 +24,8 @@ export function askLine(ask: BoardAsk, { t, has }: Pick<Words, 't' | 'has'>, tt:
   if (isHostAsk(ask)) return askSummary(ask, tt, te)
   if (isPlanApprovalAsk(ask)) return t('ask.line.plan')
   if (askShape(ask) === 'permission') {
+    const partner = partnerOf(ask)
+    if (partner) return t('kinds.asks.line', { partner })
     const key = `ask.line.${ask.category ?? ''}`
     return ask.category && has(key) ? t(key) : askSummary(ask, tt, te)
   }

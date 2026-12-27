@@ -18,7 +18,8 @@ Those at work and in use are the ones of the board (``Board.view``: every
 project's leader and the members in use, the sessions of one commission in
 use, the task agents they started, their copies), and those that take work
 but are on the board no more (a session of one commission is there for three
-days after its last use, and shelved after seven: ``_idle_cards``); those put
+days after its last use, and shelved after seven: ``_idle_cards``), and those
+the user wants at the top though they were out of use for longer (``_pinned``); those put
 away are the shelved ones (``NekoPowerHost.library``). Each row is a card of one of those,
 with what the journal says of the session besides (``Journal.standing``) and
 how new it is (``rev``: the latest row of ``events`` of it, of what was filed
@@ -37,62 +38,91 @@ from typing import Any
 # told by ``unlanded`` (``board.STATES``).
 _STATE: dict[str, str] = {"landing": "working", "resolving": "working", "held": "idle", "unlanded": "idle"}
 _UNLANDED: frozenset[str] = frozenset({"held", "unlanded"})
+# A git worktree that is still there for the user to see to: also one that waits for its pull request, and one they
+# keep. Of several the first of these is told (as ``board.tree_of`` has it).
+_TREE_LEFT: tuple[str, ...] = ("held", "unlanded", "pr_open", "kept")
 _ROW_STATES: frozenset[str] = frozenset({"waiting_user", "working", "compacting", "idle", "asleep"})
 
 
 def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[str, Any]]:
-    """Of each session: where it was copied from, how new it is, how many it started are at work, how many ask."""
+    """Of each session: where it was copied from, how new it is, how many it started are at work, how many ask, how its worktree stands."""
     from nekopower.host.ledger import SESSION_ROWS_PREFIX
+    from nekopower.host.outside_records import OUTSIDE_PREFIX
 
     found: dict[str, dict[str, Any]] = {}
     for start in range(0, len(session_ids), 200):
         some = session_ids[start : start + 200]
         holes = ", ".join("?" for _ in some)
         for row in conn.execute(
-            "SELECT s.id, s.parent_id, s.forked_from, s.read_cursor, "
+            "SELECT s.id, s.kind, s.project, s.parent_id, s.forked_from, s.read_cursor, s.account, "
+            "EXISTS (SELECT 1 FROM agents a WHERE a.session_id = s.id) AS lasts, "
+            # (One the user put away is at the top of nothing until it is recalled.)
+            "(SELECT a.pinned_at FROM agents a WHERE a.session_id = s.id AND a.dismissed_at IS NULL) AS pinned_at, "
             "COALESCE(NULLIF(s.runtime, ''), NULLIF(s.wanted_runtime, '')) AS runtime, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN events e ON e.commission_id = c.id "
             " WHERE c.session_id = s.id) AS own, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = ? || s.id) AS itself, "
+            "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = ? || s.id) AS outside, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN commissions k ON k.parent_id = c.id "
-            " JOIN events e ON e.commission_id = k.id WHERE c.session_id = s.id AND e.type = 'status') AS started, "
+            " JOIN events e ON e.commission_id = k.id WHERE c.session_id = s.id AND e.type IN ('status', 'taken_back')) AS started, "
             "(SELECT COUNT(*) FROM commissions c JOIN commissions k ON k.parent_id = c.id "
             " WHERE c.session_id = s.id AND k.status IN ('queued', 'working', 'waiting_user')) AS running, "
             "(SELECT COUNT(*) FROM commissions c WHERE c.session_id = s.id AND c.status = 'waiting_user') AS asking "
             f"FROM sessions s WHERE s.id IN ({holes})",
-            [SESSION_ROWS_PREFIX, *some],
+            [SESSION_ROWS_PREFIX, OUTSIDE_PREFIX, *some],
         ):
             found[str(row["id"])] = {
+                "outside": row["kind"] == "outside",
+                "project": row["project"],
                 "runtime": row["runtime"],
+                "account": row["account"],
+                "lasts": bool(row["lasts"]),
+                "pinned_at": row["pinned_at"],
                 "parent_id": row["parent_id"],
                 "forked_from": row["forked_from"],
-                "rev": max(int(row["own"] or 0), int(row["itself"] or 0), int(row["started"] or 0)),
+                "rev": max(int(row["own"] or 0), int(row["itself"] or 0), int(row["outside"] or 0), int(row["started"] or 0)),
                 "subagents_running": int(row["running"] or 0),
                 "asks_behind": max(0, int(row["asking"] or 0) - 1),
+                "tree": None,
             }
+        # (Not of its card: only one on the board has a worktree on it.)
+        for row in conn.execute(
+            f"SELECT session_id, state FROM worktrees WHERE state IN ({', '.join('?' for _ in _TREE_LEFT)}) AND session_id IN ({holes})",
+            [*_TREE_LEFT, *some],
+        ):
+            marks = found.get(str(row["session_id"]))
+            if marks is not None and (marks["tree"] is None or _TREE_LEFT.index(row["state"]) < _TREE_LEFT.index(marks["tree"])):
+                marks["tree"] = row["state"]
     return found
 
 
 async def _commission_of(host: Any, session_id: str, card_commission: dict[str, Any] | None) -> dict[str, Any] | None:
     """The commission a row tells of: the one in hand, else the one it had last; with what it is stuck on."""
     if card_commission is not None:
-        commission = await host.ledger.get(card_commission["id"])
-        told = {key: card_commission.get(key) for key in ("id", "title", "status", "started_at")}
+        commission_id = card_commission["id"]
     else:
-        commission = await host.ledger.last_commission(session_id)
-        if commission is None:
+        last = await host.ledger.last_commission(session_id)
+        if last is None:
             return None
-        told = {
-            "id": commission.id, "title": commission.title,
-            "status": "resting" if commission.resting else commission.status, "started_at": commission.started_at,
-        }
-    stuck = None
-    if commission is not None and commission.status == "blocked":
-        stuck = await host.task_agents.stuck_on_runtime(commission)
-    told["stuck_on_runtime"] = stuck
-    # Which run of it this is: a stop that names it stops this one and no later (``Ledger.run_of``).
-    told["run"] = await host.ledger.run_of(told["id"])
-    return told
+        commission_id = last.id
+    # (All of one moment, whatever it was at as the card was made.)
+    commission, run, status_rev, left_changes = await host.ledger.get_as_of(commission_id)
+    if commission is None:
+        return None
+    return {
+        "id": commission.id, "title": commission.title,
+        "status": "resting" if commission.resting else commission.status, "started_at": commission.started_at,
+        "stuck_on_runtime": await host.task_agents.stuck_on_runtime(commission) if commission.status == "blocked" else None,
+        # The user handed it over in the agency: that it is over is told there, and by nobody else.
+        "by_user": commission.source == "console",
+        # Since which row of the ledger it stands so: that it is over is told once of each, and of none from before the page came up.
+        "status_rev": status_rev,
+        # What it changed waits to be seen to: put down as stuck then, it is done but for that. (``tree`` of the row is of whatever was
+        # left in the session, by this one or one before it.)
+        "left_changes": left_changes,
+        # Which run of it this is: a stop that names it stops this one and no later (``Ledger.run_of``).
+        "run": run,
+    }
 
 
 def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], standing: dict[str, Any], *, archived: bool) -> dict[str, Any]:
@@ -103,12 +133,17 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "rev": marks.get("rev", 0),
         "name": card.get("name") or "",
         "runtime": card.get("runtime") or marks.get("runtime") or "builtin",
+        # The account it works with there; None in a runtime that is given none, and until it is known which.
+        "account": marks.get("account") or None,
         "preset": card.get("preset") or "",
         "avatar": card.get("avatar") or card.get("preset") or "general",
         "label": card.get("label") or "",
         "title": card.get("title") or "",
         "leader": bool(card.get("leader")),
-        "project": project,
+        # (One of another program is a member of none, and is shown with the project whose folder it is in.)
+        "project": marks.get("project") if marks.get("outside") else project,
+        # It goes on in a session the user has in another program: that program has it as well.
+        "outside": bool(marks.get("outside")),
         "parent_id": marks.get("parent_id"),
         "forked_from": marks.get("forked_from"),
         "lanlan_name": card.get("lanlan_name"),
@@ -117,6 +152,11 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "unread": bool(standing.get("unread")),
         "last_failed": bool(standing.get("last_failed")),
         "unlanded": state in _UNLANDED,
+        "tree": marks.get("tree"),
+        # A task agent of its own, and not one another started for a part of its work, or a copy: these are in the list for a while only.
+        "lasts": bool(marks.get("lasts")),
+        # Since when the user wants it at the top of the list; None for one they do not. (Only one that lasts can be there.)
+        "pinned_at": marks.get("pinned_at"),
         "archived": archived,
         "last_active_at": card.get("last_active_at") or 0,
         "doing": card.get("doing") or standing.get("said") or "",
@@ -150,6 +190,9 @@ async def _rows_of(
     for card, project in cards:
         card = dict(card)
         card["_commission"] = await _commission_of(host, card["id"], card.get("commission"))
+        mark = marks.get(card["id"])
+        if mark is not None:
+            mark["account"] = await host.accounts.named(mark["runtime"], mark["account"])
         rows.append(_row(card, project, marks.get(card["id"], {}), standing.get(card["id"], {}), archived=archived))
     return rows
 
@@ -206,6 +249,20 @@ async def _idle_cards(host: Any, shown: set[str]) -> list[tuple[dict[str, Any], 
         card = card_of(session, None, (), templates.get(scope, {}).get(session.preset), session.model_name or None)
         cards.append((card, scope))
     return cards
+
+
+def _pinned(conn: sqlite3.Connection) -> list[str]:
+    """The sessions the user wants at the top of the list, but for those they put away since."""
+    return [
+        str(row["session_id"]) for row in conn.execute(
+            "SELECT session_id FROM agents WHERE pinned_at IS NOT NULL AND dismissed_at IS NULL"
+        )
+    ]
+
+
+def on_board(board: dict[str, Any]) -> set[str]:
+    """The sessions that are on it, by id: with the task agents these started and their copies."""
+    return {card["id"] for card, _project in _board_cards(board)}
 
 
 def _board_cards(board: dict[str, Any]) -> list[tuple[dict[str, Any], str | None]]:
@@ -268,7 +325,16 @@ async def listing(host: Any, *, archived: bool, before: int | None = None) -> di
     if not archived:
         cards = _board_cards(await host.board(None, None, None))
         cards.extend(await _idle_cards(host, {card["id"] for card, _project in cards}))
-        return {"sessions": await _rows_of(host, cards, archived=False, read_at=cursor), "next": None, "cursor": cursor}
+        found = await _rows_of(host, cards, archived=False, read_at=cursor)
+        shown = {card["id"] for card, _project in cards}
+        kept = [each for each in await host.ledger.run(_pinned) if each not in shown]
+        if kept:
+            # Wanted at the top, though out of use for long: there as one that is put away where it was shelved for that,
+            # and as one at rest where it is not (one of another program never is).
+            at_rest, put_away = await _cards_by_id(host, kept)
+            found.extend(await _rows_of(host, at_rest, archived=False, read_at=cursor))
+            found.extend(await _rows_of(host, put_away, archived=True, read_at=cursor))
+        return {"sessions": found, "next": None, "cursor": cursor}
     first = await host.library(limit=LIBRARY_PAGE_MAX_ROWS, offset=0)
     total = int(first.get("total") or 0)
     offset = max(0, total - int(before)) if before is not None else 0
@@ -303,6 +369,30 @@ async def rows(host: Any, session_ids: Iterable[str]) -> dict[str, dict[str, Any
         at_rest, put_away = await _cards_by_id(host, rest)
         found.update({row["id"]: row for row in await _rows_of(host, at_rest, archived=False, read_at=read_at)})
         found.update({row["id"]: row for row in await _rows_of(host, put_away, archived=True, read_at=read_at)})
+    return found
+
+
+async def who(host: Any, session_ids: Iterable[str], board: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return who works in the sessions named, by id: what a page draws one by, and nothing of how it stands.
+
+    Of those that are on this ``board``, in a list or put away; ``rows``
+    tells the rest of them, and has their journals read for that.
+    """
+    wanted = set(session_ids)
+    there = [(card, project) for card, project in _board_cards(board) if card["id"] in wanted]
+    at_rest, put_away = await _cards_by_id(host, sorted(wanted - {card["id"] for card, _project in there}))
+    marks = await host.ledger.get_sessions([card["id"] for card, _project in (*there, *at_rest, *put_away)])
+    found = {}
+    for cards, archived in ((there, False), (at_rest, False), (put_away, True)):
+        for card, project in cards:
+            session = marks[card["id"]]
+            found[session.id] = {
+                "id": session.id, "name": card.get("name") or "", "preset": card.get("preset") or "",
+                "avatar": card.get("avatar") or card.get("preset") or "general",
+                "runtime": session.runtime or session.wanted_runtime or "builtin",
+                "project": session.project if session.kind == "outside" else project,
+                "outside": session.kind == "outside", "archived": archived,
+            }
     return found
 
 

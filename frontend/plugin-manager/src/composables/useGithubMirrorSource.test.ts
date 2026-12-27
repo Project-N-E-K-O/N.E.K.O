@@ -212,6 +212,9 @@ describe('server download preferences', () => {
     await ready
 
     expect(installed).toBe(true)
+    for (const [, init] of vi.mocked(fetchBridge).mock.calls) {
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
+    }
     expect(putBodies()).toEqual([
       { mode: 'direct', specified_source_id: 'gh-proxy-com' },
       { mode: 'specified', specified_source_id: 'gh-proxy-com' },

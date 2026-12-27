@@ -4,6 +4,7 @@ type SyncBinding = {
     enabled?: boolean;
     writerRecoveryRequired?: boolean;
     localMemoryDiagnostics?: string[];
+    longTermWipe?: { bindingId: string; generation: number; revision: number; completedAt: number; choice?: 'apply' | 'keep' | null };
     channelStatus?: Record<string, SyncChannel>;
     profile?: { conflict?: boolean; dirty?: boolean; pending?: boolean; apply_pending?: boolean };
     pendingOriginals?: number;
@@ -86,6 +87,7 @@ export function init(): void {
     let statusNode: HTMLElement;
     let statusView: HTMLElement & { _shown?: string };
     let recoveryFooter: HTMLElement;
+    let wipePanel: HTMLElement & { _shown?: string };
     var operationRunning = false;
     var installationRecoveryRequired = false;
     var writerRecoveryRequired = false;
@@ -93,7 +95,7 @@ export function init(): void {
     let settingsEpoch = 0;
     let statusFlight: StatusFlight | null = null;
     let settingsTimer: number | null = null;
-    var modelActionRunning = false, recoveryNotice = '', actionError = '';
+    var modelActionRunning = false, wipeActionRunning = false, recoveryNotice = '', actionError = '';
 
     function text(key: string, values?: Record<string, unknown>) {
         // All visible labels use the same eight-locale namespace.
@@ -116,6 +118,8 @@ export function init(): void {
             long_term_memory_capacity_exceeded: 'errorLongTermCapacity',
             long_term_memory_evidence_capacity_exceeded: 'errorLongTermEvidenceCapacity',
             long_term_memory_incoming_pending: 'errorLongTermPending',
+            long_term_memory_wipe_blocked: 'errorLongTermWipeBlocked',
+            long_term_memory_wipe_changed: 'errorLongTermWipeChanged',
             long_term_archive_subject_unavailable: 'errorArchiveSubject',
             recent_write_receipt_conflict: 'errorRecentWriteUnconfirmed',
             invalid_recent_write_receipt: 'errorRecentWriteUnconfirmed',
@@ -248,8 +252,122 @@ export function init(): void {
         return flight.promise;
     }
 
+    // Another device's version would delete most of the memory here. The user decides for exactly that version.
+    function renderWipeChoice(name: string, epoch: number, wipe: SyncBinding['longTermWipe']) {
+        const uid = activeUid;
+        const shown = wipe && uid ? JSON.stringify([epoch, uid, wipe.bindingId, wipe.generation, wipe.revision, wipe.completedAt, wipe.choice || null]) : '';
+        // An unchanged background read keeps focus and listeners.
+        if ((wipePanel._shown || '') === shown) return;
+        wipePanel._shown = shown;
+        wipePanel.replaceChildren();
+        if (!wipe || !uid) return;
+        const question = document.createElement('p');
+        question.textContent = text(wipe.choice ? 'wipeChosen' : 'wipeQuestion');
+        wipePanel.appendChild(question);
+        const choices: Array<['keep' | 'apply', string]> = [['keep', 'wipeKeep'], ['apply', 'wipeApply']];
+        choices.forEach(function (entry) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'chat-sync-button nk-btn nk-btn--' + (entry[0] === 'keep' ? 'primary' : 'secondary');
+            button.textContent = text(entry[1]);
+            button.disabled = wipe.choice === entry[0];
+            button.addEventListener('click', async function () {
+                const current = function () { return currentSettings(name, epoch) && activeUid === uid; };
+                if (!current() || wipeActionRunning) return;
+                wipeActionRunning = true;
+                actionError = '';
+                button.disabled = true;
+                try {
+                    await api('/characters/' + uid + '/long-term-memory/wipe-decision', 'POST',
+                        { choice: entry[0], bindingId: wipe.bindingId, generation: wipe.generation,
+                            revision: wipe.revision, completedAt: wipe.completedAt });
+                } catch (error) {
+                    if (current()) actionError = describeError(error);
+                    button.disabled = false;
+                } finally { wipeActionRunning = false; }
+                if (!current()) return;
+                await refreshStatus(true).catch(function (error) {
+                    if (current()) showStatus([actionError, describeError(error)].filter(Boolean));
+                });
+            });
+            wipePanel.appendChild(button);
+        });
+    }
+
+    function onHomePage() {
+        return !!syncHost.live2dManager && typeof syncHost.handleModelReload === 'function';
+    }
+
+    // The question itself sits in the sync dialog, which nobody opens unprompted, while uploads and new
+    // memories wait for the answer. The home page therefore says so until it is answered or closed.
+    let wipeNotice: HTMLElement | null = null, wipeNoticeKey = '';
+    let waitingWipes: Array<{ name: string; key: string }> = [];
+    const closedWipeNotices = new Set<string>();
+    let statusAsked = 0, statusShown = 0;
+
+    // The home page and the open dialog read the same status. An answer that comes back after
+    // a later one was shown is outdated and must not bring a settled notice back.
+    async function fetchStatus() {
+        const asked = ++statusAsked;
+        const state = await api<SyncStatus>('/status');
+        if (asked > statusShown) {
+            statusShown = asked;
+            renderWipeNotice(state);
+        }
+        return state;
+    }
+
+    function renderWipeNotice(state?: SyncStatus) {
+        if (!onHomePage() || !document.body) return;
+        if (state) {
+            waitingWipes = [];
+            state.characters.forEach(function (role) {
+                const wipe = role.binding && role.binding.enabled ? role.binding.longTermWipe : undefined;
+                if (!wipe || wipe.choice) return;
+                waitingWipes.push({ name: role.displayName, key: JSON.stringify(
+                    [role.characterSyncId, wipe.bindingId, wipe.generation, wipe.revision, wipe.completedAt]) });
+            });
+        }
+        const open = waitingWipes.filter(function (item) { return !closedWipeNotices.has(item.key); });
+        const next = open.find(function (item) { return item.name === liveCharacterName(); }) || open[0];
+        // An unchanged background read keeps focus and listeners. A rename changes the text and what the button opens.
+        const shown = next ? JSON.stringify([next.key, next.name]) : '';
+        if (wipeNotice && next && wipeNoticeKey === shown) return;
+        if (wipeNotice) wipeNotice.remove();
+        wipeNotice = null;
+        if (!next) return;
+        wipeNoticeKey = shown;
+        wipeNotice = document.createElement('aside');
+        wipeNotice.id = 'neko-memory-sync-notice';
+        // The desktop shell treats .neko-dialog elements as clickable.
+        wipeNotice.className = 'neko-dialog nk-glass--sky';
+        wipeNotice.setAttribute('role', 'status');
+        const mark = document.createElement('span');
+        mark.className = 'neko-notice-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.dataset.kind = 'warn';
+        mark.innerHTML = '<svg class="nk-icon" data-nk-icon="cloud-alert" aria-hidden="true"></svg>';
+        const message = document.createElement('span');
+        message.className = 'neko-notice-action-text';
+        message.textContent = text('wipeNotice', { name: next.name });
+        const decide = document.createElement('button');
+        decide.type = 'button';
+        decide.className = 'nk-btn nk-btn--secondary nk-btn--sm';
+        decide.textContent = text('wipeNoticeOpen');
+        decide.addEventListener('click', function () { void syncHost.nekoChatSync!.openSettings(next.name); });
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'nk-popup__close';
+        close.setAttribute('aria-label', text('close'));
+        close.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
+        close.addEventListener('click', function () { closedWipeNotices.add(next.key); renderWipeNotice(); });
+        [mark, message, decide, close].forEach(function (node) { wipeNotice!.appendChild(node); });
+        document.body.appendChild(wipeNotice);
+        window.NekoIcons?.hydrate(wipeNotice);
+    }
+
     async function readStatus(name: string, epoch: number): Promise<boolean> {
-        var state = await api<SyncStatus>('/status');
+        var state = await fetchStatus();
         if (!currentSettings(name, epoch)) return false;
         const role = state.characters.find(function (item) { return item.displayName === name; });
         if (activeUid !== (role ? role.characterSyncId : null)) actionError = '';
@@ -318,6 +436,7 @@ export function init(): void {
         }
         showStatus(lines.concat(notes), rows, notes);
         updateControls();
+        renderWipeChoice(name, epoch, binding && binding.enabled ? binding.longTermWipe : undefined);
         if (modelPanel) {
             // Preserve focus and listeners when a background read finds the same choices.
             var signature = JSON.stringify([epoch, activeUid, !!(binding && binding.enabled), !!modelStatus.conflict, !!modelStatus.failed]);
@@ -372,7 +491,7 @@ export function init(): void {
     }
 
     function refreshOpenSettings() {
-        if (!dialog || !dialog.open || document.visibilityState === 'hidden' || operationRunning || modelActionRunning) return;
+        if (!dialog || !dialog.open || document.visibilityState === 'hidden' || operationRunning || modelActionRunning || wipeActionRunning) return;
         var name = characterName(), epoch = settingsEpoch;
         return refreshStatus().catch(function (error) {
             if (currentSettings(name, epoch)) showStatus([actionError, describeError(error)].filter(Boolean));
@@ -420,7 +539,8 @@ export function init(): void {
     function buildDialog() {
         dialog = document.createElement('dialog');
         dialog.id = 'chat-sync-dialog';
-        dialog.className = 'nk-popup nk-glass--sky nk-surface-enter';
+        // The desktop shell treats .neko-dialog elements as clickable.
+        dialog.className = 'neko-dialog nk-popup nk-glass--sky nk-surface-enter';
         dialog.setAttribute('aria-labelledby', 'chat-sync-title');
         var header = document.createElement('div');
         header.className = 'chat-sync-dialog-header nk-popup__head';
@@ -453,6 +573,9 @@ export function init(): void {
         statusNode.className = 'chat-sync-status';
         statusNode.setAttribute('role', 'status');
         dialog.appendChild(statusNode);
+        wipePanel = document.createElement('div');
+        wipePanel.className = 'chat-sync-model';
+        dialog.appendChild(wipePanel);
         var modelPanel = document.createElement('div');
         modelPanel.className = 'chat-sync-model';
         modelPanel.dataset.syncModel = '';
@@ -522,7 +645,7 @@ export function init(): void {
         if (modelFlight || syncHost.appState?.isSwitchingCatgirl || !document.getElementById('live2d-container') || typeof syncHost.handleModelReload !== 'function') return;
         var switchAttempt = syncHost.appState?._switchAttemptCounter || 0;
         function isCurrentRole() {
-            return characterName() === name && !syncHost.appState?.isSwitchingCatgirl &&
+            return liveCharacterName() === name && !syncHost.appState?.isSwitchingCatgirl &&
                 (syncHost.appState?._switchAttemptCounter || 0) === switchAttempt;
         }
         modelFlight = true;
@@ -605,11 +728,12 @@ export function init(): void {
     }
 
     async function refreshReadyModel() {
-        if (!syncHost.live2dManager || typeof syncHost.handleModelReload !== 'function') return;
-        var name = characterName();
-        var state = await api<SyncStatus>('/status');
+        if (!onHomePage()) return;
+        // The settings dialog can show another character; only the one on stage can take a model.
+        var name = liveCharacterName();
+        var state = await fetchStatus();
         const role = state.characters.find(function (item) { return item.displayName === name; });
-        if (role && characterName() === name) await applyReadyModel(role.characterSyncId, name);
+        if (role && liveCharacterName() === name) await applyReadyModel(role.characterSyncId, name);
     }
 
     let pendingMemoryName: string | null = null;
@@ -675,7 +799,7 @@ export function init(): void {
     document.addEventListener('DOMContentLoaded', function () {
         flushMemoryRefresh();
         window.setInterval(flushMemoryRefresh, 30000);
-        if (!syncHost.live2dManager || typeof syncHost.handleModelReload !== 'function') return;
+        if (!onHomePage()) return;
         refreshReadyModel().catch(function () {});
         window.setInterval(function () {
             if (document.visibilityState !== 'hidden') refreshReadyModel().catch(function () {});
@@ -686,4 +810,5 @@ export function init(): void {
         startSettingsRefresh(); refreshOpenSettings(); return foregroundCatchup();
     });
     window.addEventListener('pagehide', function () { settingsEpoch++; stopSettingsRefresh(); });
+    window.addEventListener('localechange', function () { wipeNoticeKey = ''; renderWipeNotice(); });
 }

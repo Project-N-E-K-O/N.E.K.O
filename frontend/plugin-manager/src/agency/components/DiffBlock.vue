@@ -17,16 +17,15 @@ import { computed, ref } from 'vue'
 import { changesOf, onlyChanged } from '../journal/changes'
 import { useWords } from '../words'
 
-/** The changes of one file: nine lines of what was changed; the rest where it is asked for. */
-const props = defineProps<{ patch: string }>()
+/** The changes of one file: nine lines of what was changed, or `room` of them; the rest where it is asked for. */
+const props = withDefaults(defineProps<{ patch: string; room?: number }>(), { room: 9 })
 const { n } = useWords()
-const SHOWN = 9
 const all = ref(false)
 const lines = computed(() => changesOf(props.patch))
 const changed = computed(() => onlyChanged(lines.value))
 // All of it where it is short; else what was changed only.
-const shown = computed(() => (all.value || lines.value.length <= SHOWN ? lines.value : changed.value.slice(0, SHOWN)))
-const left = computed(() => (all.value || lines.value.length <= SHOWN ? 0 : changed.value.length - Math.min(SHOWN, changed.value.length)))
+const shown = computed(() => (all.value || lines.value.length <= props.room ? lines.value : changed.value.slice(0, props.room)))
+const left = computed(() => (all.value || lines.value.length <= props.room ? 0 : changed.value.length - Math.min(props.room, changed.value.length)))
 </script>
 
 <style scoped>

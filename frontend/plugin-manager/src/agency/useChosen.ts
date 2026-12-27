@@ -6,8 +6,10 @@ import { computed, inject, provide, shallowReactive } from 'vue'
 import type { InjectionKey } from 'vue'
 
 const CHOSEN: InjectionKey<Map<string, boolean>> = Symbol('opened and closed by hand')
-export function provideChosen() {
-  provide(CHOSEN, shallowReactive(new Map<string, boolean>()))
+export function provideChosen(): Map<string, boolean> {
+  const kept = shallowReactive(new Map<string, boolean>())
+  provide(CHOSEN, kept)
+  return kept
 }
 /** Null: not touched. */
 export function useChosen(id: () => string) {

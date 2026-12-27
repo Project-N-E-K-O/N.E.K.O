@@ -33,6 +33,7 @@ from nekopower.host.service import NekoPowerHost
 from nekopower.host.task_agents.types import _Session
 from nekopower.runtime.protocol import ModelConfig
 from nekopower.runtime.session import TaskAgentSession
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
@@ -317,8 +318,8 @@ async def test_governance_budget_change_immediately_starts_queued_commissions(ho
     await asyncio.wait_for(first_started.wait(), timeout=5.0)
     r2 = await host.dispatch("SECOND-TASK queued", lanlan_name="Lan", lang="en")
     # Wait until r2 is visibly queued because limit is 1.
-    deadline = time.monotonic() + 5.0
-    while r2.commission_id not in host.task_agents.queued and time.monotonic() < deadline:
+    budget = WaitBudget(5.0)
+    while r2.commission_id not in host.task_agents.queued and not budget.spent():
         await asyncio.sleep(0.02)
     assert r2.commission_id in host.task_agents.queued
     assert not second_started.is_set()
@@ -342,13 +343,13 @@ async def test_governance_budget_change_immediately_starts_queued_commissions(ho
     await let_go(host)
 
 
-async def test_requeueing_and_answering_closed_clean_up_on_cancellation_and_release_error(hosts, tmp_path, monkeypatch):
-    """_requeueing and _answering_closed never leak IDs on pre-start cancellation or _release failure."""
+async def test_requeueing_cleans_up_on_cancellation(hosts, tmp_path, monkeypatch):
+    """_requeueing never leaks IDs on pre-start cancellation."""
     host = _host_with(tmp_path, ScriptedLLM([]))
     hosts.append(host)
     mgr = host.task_agents
 
-    # 1. _requeueing: cancelling the spawned queueing task before _requeue starts still discards cid.
+    # Cancelling the spawned queueing task before _requeue starts still discards cid.
     sess = await host.ledger.create_session(name="S", lanlan_name="Lan", kind="single", workdir=str(tmp_path))
     comm, _ = await host.ledger.create(
         lanlan_name="Lan",
@@ -374,108 +375,11 @@ async def test_requeueing_and_answering_closed_clean_up_on_cancellation_and_rele
 
     monkeypatch.setattr(mgr, "_spawn", cancel_immediately_spawn)
     with pytest.raises(asyncio.CancelledError):
-        await mgr._take_up_again(comm.id, "follow up")
+        await mgr._take_up_again(comm.id)
     assert len(spawned_tasks) == 1
     await asyncio.gather(*spawned_tasks, return_exceptions=True)
     assert comm.id not in mgr._requeueing
     mgr._sessions.pop(comm.id, None)
-
-    # 2. _answering_closed: failure inside _release cleans up _answering_closed immediately.
-    monkeypatch.setattr(mgr, "_spawn", real_spawn)
-
-    async def boom_release(_cid: str) -> None:
-        raise RuntimeError("release failed")
-
-    monkeypatch.setattr(mgr, "_release", boom_release)
-    with pytest.raises(RuntimeError, match="release failed"):
-        await mgr._release_and_handoff_closed_answer(comm.id, kept="my answer")
-    assert comm.id not in mgr._answering_closed
-
-    # 3. _answering_closed: pre-start cancellation of spawned _answer_closed task also discards cid.
-    async def noop_release(_cid: str) -> None:
-        return None
-
-    monkeypatch.setattr(mgr, "_release", noop_release)
-    spawned_tasks.clear()
-    monkeypatch.setattr(mgr, "_spawn", cancel_immediately_spawn)
-    assert await mgr._release_and_handoff_closed_answer(comm.id, kept="my answer") is True
-    assert len(spawned_tasks) == 1
-    await asyncio.gather(*spawned_tasks, return_exceptions=True)
-    assert comm.id not in mgr._answering_closed
-
-    # 4. _answering_closed: once an old handoff releases its claim, its queued done_callback
-    # must NOT clear a newer claim acquired by a subsequent _answer_closed call.
-    monkeypatch.setattr(mgr, "_spawn", real_spawn)
-    reclaimed = asyncio.Event()
-
-    async def fake_answer_closed_with_reclaim(
-        cid: str,
-        _text: str,
-        *,
-        claimed: bool = False,
-        release_claim: Any = None,
-        **_kw: Any,
-    ) -> bool:
-        assert claimed and release_claim is not None
-        # Release old claim, then immediately simulate a newer caller re-claiming cid
-        # BEFORE the old task's done_callback runs on the event loop.
-        release_claim()
-        assert cid not in mgr._answering_closed
-        mgr._answering_closed.add(cid)
-        reclaimed.set()
-        return False
-
-    monkeypatch.setattr(mgr, "_answer_closed", fake_answer_closed_with_reclaim)
-    assert await mgr._release_and_handoff_closed_answer(comm.id, kept="old answer") is True
-    await asyncio.wait_for(reclaimed.wait(), timeout=5.0)
-    await asyncio.sleep(0)  # allow old handoff's done_callback to fire
-    assert comm.id in mgr._answering_closed
-    mgr._answering_closed.discard(comm.id)
-
-    # 5. _answering_closed overlapping handoff: if an earlier _answer_closed still holds
-    # _answering_closed while a freshly opened session accepts held_answer and closes,
-    # _release_and_handoff_closed_answer must STILL hand off the accepted answer and keep
-    # _answering_closed active after the earlier claim releases.
-    earlier_release = mgr._claim_answering_closed(comm.id)
-    assert comm.id in mgr._answering_closed and mgr._answering_closed_refs.get(comm.id) == 1
-
-    handoff_started = asyncio.Event()
-    handoff_gate = asyncio.Event()
-    handed_texts: list[str] = []
-
-    async def fake_overlapping_answer_closed(
-        cid: str,
-        text: str,
-        *,
-        claimed: bool = False,
-        release_claim: Any = None,
-        **_kw: Any,
-    ) -> bool:
-        assert claimed and release_claim is not None
-        handed_texts.append(text)
-        handoff_started.set()
-        try:
-            await handoff_gate.wait()
-        finally:
-            release_claim()
-        return True
-
-    monkeypatch.setattr(mgr, "_answer_closed", fake_overlapping_answer_closed)
-    assert await mgr._release_and_handoff_closed_answer(comm.id, kept="accepted second answer") is True
-    await asyncio.wait_for(handoff_started.wait(), timeout=5.0)
-    assert handed_texts == ["accepted second answer"]
-    assert mgr._answering_closed_refs.get(comm.id) == 2
-
-    # Earlier _answer_closed unwinds: fence MUST stay active for the overlapping handoff.
-    earlier_release()
-    assert comm.id in mgr._answering_closed
-    assert mgr._answering_closed_refs.get(comm.id) == 1
-
-    # Overlapping handoff finishes: both _answering_closed and _answering_closed_refs clear cleanly.
-    handoff_gate.set()
-    await let_go(host)
-    assert comm.id not in mgr._answering_closed
-    assert comm.id not in mgr._answering_closed_refs
 
 
 async def test_memory_tables_prune_on_terminal_settle_and_keep_owed_usage_locks(hosts, tmp_path, monkeypatch):
@@ -541,7 +445,7 @@ async def test_memory_tables_prune_on_terminal_settle_and_keep_owed_usage_locks(
         return MergeResult("landed", detail="ok")
 
     monkeypatch.setattr(mgr.worktrees, "merge_back", fake_merge_back)
-    fake_tree_row = SimpleNamespace(id="t1", project="Shop", project_dir=str(tmp_path))
+    fake_tree_row = SimpleNamespace(id="t1", session_id="", project="Shop", project_dir=str(tmp_path))
     res = await mgr._merge_back(fake_tree_row, SimpleNamespace(kind="copy"), landing=None)
     assert res is not None and res.status == "landed"
     assert mgr._landing_locks == {}

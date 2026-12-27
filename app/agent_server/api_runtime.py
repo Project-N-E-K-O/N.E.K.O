@@ -30,7 +30,7 @@ from collections import OrderedDict
 from fastapi import Request
 from utils.shutdown_steps import ShutdownCancellationBudget, run_shutdown_step
 
-from .api_console import build_console_router
+from .api_console import brings_token, build_console_router
 from .api_shared import (  # noqa: F401
     AgentServerEventBridge,
     Any,
@@ -1588,6 +1588,39 @@ def _console_token() -> str:
     return AUTOSTART_CSRF_TOKEN
 
 
+def require_launch_token(request: Request) -> None:
+    """Refuse a request without the token of this launch, as the console routes do (a route's dependency).
+
+    For what is the user's to switch: the main server, which the pages ask, brings it. A program on this
+    computer that asks for the token first is not kept out by this.
+
+    Where this process was given no token (the servers started one by one from the source, without a common
+    ``NEKO_INSTANCE_ID``), none is asked for: the main server made up another one of its own, and the
+    switches of the pages would not work. A browser is refused then: the pages ask the main server, which
+    hands on nothing a browser marks its requests with, so it could only be some web page asking directly.
+    The launcher, the desktop app and Docker always give a token.
+    """
+    from config import AUTOSTART_CSRF_TOKEN_IS_SHARED
+
+    if not AUTOSTART_CSRF_TOKEN_IS_SHARED:
+        _refuse_browser_internal_request(request)
+    elif not brings_token(request, _console_token()):
+        raise HTTPException(403, {"code": "forbidden"})
+
+
+# One at a time: it is only shown, and takes the locks that what is used is counted under.
+_console_quota_reading = asyncio.Semaphore(1)
+
+
+async def _console_free_quota(metered: bool | None) -> Dict[str, Any]:
+    """Where today's free quota stands, for the console: looked at only, and nobody is told that it is used up."""
+    from utils.asyncio_executor import to_thread_through_cancellation
+    from utils.config_manager import get_config_manager
+
+    async with _console_quota_reading:
+        return await to_thread_through_cancellation(get_config_manager().get_agent_quota_status, metered=metered)
+
+
 async def _console_switches() -> Dict[str, Any]:
     """Where the switches stand, for the console. Unlike ``/agent/state``, the notification is left for the main page."""
     from app import agent_server as _agent_server_facade
@@ -1879,5 +1912,5 @@ def hud_status(status: str) -> str:
 app.include_router(build_console_router(
     ready_host, _console_token, character=_console_character,
     switches=_console_switches, read_browser=_console_read_browser, write_browser=_console_write_browser,
-    close_browser=_console_close_browser,
+    close_browser=_console_close_browser, free_quota=_console_free_quota,
 ))

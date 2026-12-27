@@ -1616,8 +1616,11 @@ def test_signal_check_one_triggers_path_b_after_n_ticks():
     and call ``_run_path_b`` when it reaches N."""
     import inspect
     from app import memory_server
+    from app.memory_server import signal_extraction
 
-    src = inspect.getsource(memory_server._periodic_signal_extraction_loop)
+    loop = inspect.getsource(memory_server._periodic_signal_extraction_loop)
+    assert '_run_path_b_after_a(name, rows, more=more, extracted=True)' in loop
+    src = inspect.getsource(signal_extraction._run_path_b_after_a)
     assert 'b_tick_counter' in src, "signal loop 内必须维护 b_tick_counter"
     assert 'EVIDENCE_AI_AWARE_EVERY_N_A_TICKS' in src, (
         "signal loop 必须用 EVIDENCE_AI_AWARE_EVERY_N_A_TICKS 阈值判 B trigger"

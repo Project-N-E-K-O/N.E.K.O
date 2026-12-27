@@ -40,6 +40,13 @@ describe('extractNekoUiCore', () => {
     expect(extracted).not.toContain('--nk-paw-mask:')
   })
 
+  it('has every colour and size the agency draws with in one of the two sheets it is drawn from', () => {
+    const [core, agency] = [extractNekoUiCore(source), extractNekoUiAgency(source)]
+    const defined = new Set([...`${core}${agency}`.matchAll(/(--nk-[\w-]+)\s*:/g)].map(([, name]) => name))
+    // (One that is used with something to fall back on may be missing. Her handwriting is left out on purpose: in the console she writes the round hand.)
+    const used = [...agency.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/var\((--nk-[\w-]+)\)/g)].map(([, name]) => name)
+    expect([...new Set(used)].filter((name) => !defined.has(name))).toEqual(['--nk-font-voice-hand'])
+  })
   it('slices what only the agency draws into a sheet of its own, and keeps it off the first screen', () => {
     const agency = extractNekoUiAgency(source)
     for (const token of REQUIRED_AGENCY_TOKENS) expect(agency).toContain(token)

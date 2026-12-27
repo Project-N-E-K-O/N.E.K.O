@@ -39,6 +39,8 @@ from main_logic.core.tool_calling import ToolCallingMixin
 from main_logic.core.turn import TurnMixin
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolRegistry
 
+from tests.support.loop_waits import wait_until
+
 pytestmark = pytest.mark.unit
 
 
@@ -1060,11 +1062,7 @@ def connector(monkeypatch):
 
 
 async def _drained(queue: asyncio.Queue) -> None:
-    async def poll() -> None:
-        while not queue.empty():
-            await asyncio.sleep(0.005)
-
-    await asyncio.wait_for(poll(), 2.0)
+    await wait_until(queue.empty, 2.0)
     # The item taken last is still being handled.
     await asyncio.sleep(0.05)
 

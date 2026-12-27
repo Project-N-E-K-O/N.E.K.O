@@ -40,6 +40,8 @@ from typing import Any
 
 from nekopower.host.journal.entries import Child, Facts, Normalized, Row, normalize
 from nekopower.host.journal.fulltext import FIELDS, FullTexts
+from nekopower.host.outside_records import key_of
+from nekopower.outside.follow import AT, UNTIMED
 
 # How many commissions' entries are kept made.
 _KEPT = 400
@@ -80,50 +82,82 @@ def _session_prefix() -> str:
     return SESSION_ROWS_PREFIX
 
 
+_FACTS = (
+    "SELECT c.id, c.source, c.dispatch_text, c.user_text, c.status, c.created_at, "
+    "(SELECT s.name FROM commissions p JOIN sessions s ON s.id = p.session_id WHERE p.id = c.parent_id) AS filed_by"
+)
+
+
+def _facts(row: sqlite3.Row) -> Facts:
+    return Facts(
+        id=str(row["id"]),
+        source=str(row["source"] or ""),
+        dispatch_text=str(row["dispatch_text"] or ""),
+        status=str(row["status"] or ""),
+        filed_by=str(row["filed_by"] or ""),
+        user_text=str(row["user_text"] or ""),
+    )
+
+
+def facts_of(conn: sqlite3.Connection, commission_ids: list[str]) -> dict[str, Facts]:
+    """What the entries of these commissions are made with besides their rows, by id."""
+    found = {}
+    for start in range(0, len(commission_ids), 400):
+        some = commission_ids[start : start + 400]
+        for row in conn.execute(f"{_FACTS} FROM commissions c WHERE c.id IN ({', '.join('?' for _ in some)})", some):
+            found[str(row["id"])] = _facts(row)
+    return found
+
+
 def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
     rows = conn.execute(
-        "SELECT c.id, c.source, c.dispatch_text, c.user_text, c.status, c.created_at, "
-        "(SELECT s.name FROM commissions p JOIN sessions s ON s.id = p.session_id WHERE p.id = c.parent_id) AS filed_by, "
+        f"{_FACTS}, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = c.id) AS own, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions k JOIN events e ON e.commission_id = k.id "
-        " WHERE k.parent_id = c.id AND e.type = 'status') AS children "
+        " WHERE k.parent_id = c.id AND e.type IN ('status', 'taken_back')) AS children "
         "FROM commissions c WHERE c.session_id = ? ORDER BY c.created_at, c.rowid",
         (session_id,),
     ).fetchall()
-    return [
-        _Mark(
-            Facts(
-                id=str(row["id"]),
-                source=str(row["source"] or ""),
-                dispatch_text=str(row["dispatch_text"] or ""),
-                status=str(row["status"] or ""),
-                filed_by=str(row["filed_by"] or ""),
-                user_text=str(row["user_text"] or ""),
-            ),
-            float(row["created_at"] or 0.0),
-            int(row["own"] or 0),
-            int(row["children"] or 0),
-        )
-        for row in rows
+    theirs = conn.execute(
+        "SELECT COALESCE(MAX(rowid), 0) FROM events WHERE commission_id = ?", (key_of(session_id),)
+    ).fetchone()[0]
+    # What was said in it before it was gone on with here, and in its own program since: as of one more commission.
+    outside = [_Mark(Facts(id=key_of(session_id), source="outside", dispatch_text="", status="done"), 0.0, int(theirs), 0)]
+    return (outside if theirs else []) + [
+        _Mark(_facts(row), float(row["created_at"] or 0.0), int(row["own"] or 0), int(row["children"] or 0)) for row in rows
     ]
+
+
+def _later(turn: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether a turn ended after another; by the order of their rows where it is not known of both when they did."""
+    if turn["ended_at"] and other["ended_at"]:
+        return (turn["ended_at"], turn["rev"]) > (other["ended_at"], other["rev"])
+    return turn["rev"] > other["rev"]
 
 
 def _last_row(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
 
 
-def _rows(conn: sqlite3.Connection, commission_ids: list[str], upto: int) -> dict[str, list[Row]]:
+def rows_of(
+    conn: sqlite3.Connection, commission_ids: list[str], upto: int | None = None, *, without: tuple[str, ...] = ()
+) -> dict[str, list[Row]]:
+    """The rows of these commissions, by id; as far as ``upto``. Of the types ``without``, only that they are there: with nothing in them."""
     found: dict[str, list[Row]] = {cid: [] for cid in commission_ids}
+    payload_of = f"CASE WHEN type IN ({', '.join('?' for _ in without)}) THEN NULL ELSE payload END" if without else "payload"
     for start in range(0, len(commission_ids), 400):
         some = commission_ids[start : start + 400]
         marks = ", ".join("?" for _ in some)
         for row in conn.execute(
-            f"SELECT rowid, commission_id, seq, ts, type, payload FROM events WHERE commission_id IN ({marks}) "
-            "AND rowid <= ? ORDER BY rowid",
-            (*some, upto),
+            f"SELECT rowid, commission_id, seq, ts, type, {payload_of} AS payload FROM events WHERE commission_id IN ({marks}) "
+            + ("" if upto is None else "AND rowid <= ? ") + "ORDER BY rowid",
+            (*without, *some, *(() if upto is None else (upto,))),
         ):
+            payload = _parsed(row["payload"])
+            # Of a session of another program: when it was said there, not when it was read here; 0 where that is not told.
+            at = payload.get(AT, 0.0 if payload.get(UNTIMED) else row["ts"])
             found[str(row["commission_id"])].append(
-                Row(int(row["rowid"]), int(row["seq"]), float(row["ts"]), str(row["type"]), _parsed(row["payload"]))
+                Row(int(row["rowid"]), int(row["seq"]), float(at), str(row["type"]), payload)
             )
     return found
 
@@ -134,11 +168,12 @@ def _children(conn: sqlite3.Connection, parent_ids: list[str], upto: int) -> dic
         some = parent_ids[start : start + 400]
         marks = ", ".join("?" for _ in some)
         # How each stood as of ``upto``: where its last change of status by then went, or where the
-        # first after it came from, or (none either side) as it stands.
+        # first after it came from, or (none either side) as it stands. (That it was taken up again and
+        # that taken back leaves no change of status: what is told of it is as new as that all the same.)
         for row in conn.execute(
             "SELECT k.id, k.session_id, k.runtime, s.name, s.preset, s.runtime AS opened_in, "
-            "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = k.id AND e.type = 'status' "
-            "AND e.rowid <= ?) AS rev, "
+            "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = k.id "
+            "AND e.type IN ('status', 'taken_back') AND e.rowid <= ?) AS rev, "
             "COALESCE("
             "(SELECT json_extract(e.payload, '$.to') FROM events e WHERE e.commission_id = k.id AND e.type = 'status' "
             "AND e.rowid <= ? ORDER BY e.rowid DESC LIMIT 1), "
@@ -200,10 +235,14 @@ class Journal:
 
     async def _commissions(self, session_id: str) -> tuple[list[_Mark], dict[str, Normalized], list[dict[str, Any]]]:
         """The commissions of a session with what each comes to, and the entries of the session itself."""
+        return (await self._as_of(session_id))[:3]
+
+    async def _as_of(self, session_id: str) -> tuple[list[_Mark], dict[str, Normalized], list[dict[str, Any]], int]:
+        """``_commissions``, and the last row there was when they were read."""
         marks, between, upto = await self._ledger.run(
             lambda conn: (_marks(conn, session_id), _between(conn, session_id), _last_row(conn))
         )
-        return marks, await self._ensure(marks, upto), between
+        return marks, await self._ensure(marks, upto), between, upto
 
     async def _ensure(self, marks: list[_Mark], upto: int) -> dict[str, Normalized]:
         """What each of these commissions comes to: as kept, or read and made anew where something newer is on record.
@@ -224,7 +263,7 @@ class Journal:
         if stale:
             ids = [mark.facts.id for mark in stale]
             # How each stands is as it was read with ``marks``: as of ``upto``, as the rows read now are.
-            rows, children = await self._ledger.run(lambda conn: (_rows(conn, ids, upto), _children(conn, ids, upto)))
+            rows, children = await self._ledger.run(lambda conn: (rows_of(conn, ids, upto), _children(conn, ids, upto)))
 
             def made_anew() -> list[Normalized]:
                 # Of what is handed to it alone (``normalize`` touches nothing else): off the event
@@ -279,13 +318,17 @@ class Journal:
     # -- what a page reads -------------------------------------------------
 
     async def outline(self, session_id: str) -> dict[str, Any]:
-        """Return ``{"turns", "between"}``: an outline of every turn, and whatever belongs to no turn, whole."""
-        marks, made, between = await self._commissions(session_id)
+        """Return ``{"turns", "between", "cursor"}``: an outline of every turn, and whatever belongs to no turn, whole.
+
+        ``cursor`` is the last row there was then: what a page has that is no
+        newer and is not in it is not of this session any more.
+        """
+        marks, made, between, upto = await self._as_of(session_id)
         turns = sorted((outline for mark in marks for outline in made[mark.facts.id].outlines), key=lambda each: each["first"])
         loose = [entry for mark in marks for entry in made[mark.facts.id].entries if entry["turn"] is None]
         loose.extend(between)
         loose.sort(key=_order)
-        return {"turns": turns, "between": loose}
+        return {"turns": turns, "between": loose, "cursor": upto}
 
     async def page(self, session_id: str, *, before: int | None, limit: int) -> dict[str, Any]:
         """Return ``{"entries", "before"}``: the latest ``limit`` entries that begin before ``before``, the first first.
@@ -295,7 +338,8 @@ class Journal:
         None where nothing is.
         """
         limit = max(1, min(int(limit), PAGE_MAX))
-        everything = await self.entries(session_id)
+        # (What the user took back is told to a page that had it, by ``changes``.)
+        everything = [entry for entry in await self.entries(session_id) if entry.get("gone") is not True]
         older = [entry for entry in everything if before is None or entry["cursor"] < before]
         if len(older) <= limit:
             return {"entries": older, "before": None}
@@ -401,7 +445,7 @@ class Journal:
             for turn in (entry for entry in made.entries if entry["type"] == "turn" and entry["end"] is not None):
                 if turn["end"] in ("done", "failed", "blocked") and turn["rev"] > read_cursor:
                     unread = True
-                if latest is None or (turn["ended_at"] or 0, turn["rev"]) > (latest["ended_at"] or 0, latest["rev"]):
+                if latest is None or _later(turn, latest):
                     latest = turn
             reply = next((entry for entry in reversed(made.entries) if entry["type"] == "reply" and entry["text"].strip()), None)
             if reply is not None and reply["rev"] > said_at:

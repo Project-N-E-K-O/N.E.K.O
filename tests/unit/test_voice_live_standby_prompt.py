@@ -25,6 +25,7 @@ from main_logic.core.notify import NotifyMixin
 from main_logic.omni_realtime_client import _gemini_support, _openai_live
 from main_logic.voice_input.activation import ActivationState
 from tests.support.asr_fakes import _Runtime
+from tests.support.loop_waits import wait_until
 from tests.unit.test_voice_live_sessions import Socket, make_client
 from utils import internal_http_client
 
@@ -73,9 +74,7 @@ class Host(_Runtime, NotifyMixin):
         assert self.session.waiting_for_voice_activation and self.session.ws is None
 
     async def drained(self):
-        async with asyncio.timeout(5):
-            while self._core_asr_cleanup_tasks:
-                await asyncio.sleep(0.005)
+        await wait_until(lambda: not self._core_asr_cleanup_tasks, 5)
 
 
 def _line(monkeypatch, vendor):

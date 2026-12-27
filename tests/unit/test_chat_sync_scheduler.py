@@ -45,8 +45,12 @@ def test_only_fixed_capture_diagnostics_are_stored(tmp_path):
     assert scheduler.local_memory_diagnostics('role') == []
 
 
-@pytest.mark.parametrize('code', ['long_term_memory_capacity_exceeded', 'long_term_memory_evidence_capacity_exceeded',
-                                  'long_term_archive_subject_unavailable'])
+@pytest.mark.parametrize('code', [
+    'long_term_memory_capacity_exceeded',
+    'long_term_memory_evidence_capacity_exceeded',
+    'long_term_archive_subject_unavailable',
+    'long_term_memory_wipe_blocked',
+])
 def test_local_memory_diagnostic_is_durable_without_transport_retry_or_extra_writes(tmp_path, code):
     path = tmp_path / 'scheduler.db'
     scheduler = ChatSyncScheduler(path, clock=lambda: 1000)
@@ -87,6 +91,18 @@ def test_applied_archive_only_clears_its_matching_diagnostic(tmp_path, active_er
     assert scheduler.local_memory_diagnostics('role') == expected
     assert scheduler.local_memory_diagnostics('other-role') == ['long_term_archive_subject_unavailable']
     assert scheduler.last_error('role') == active_error
+
+
+@pytest.mark.parametrize('same_generation', [True, False])
+@pytest.mark.parametrize('code', ['long_term_memory_wipe_blocked', 'long_term_memory_capacity_exceeded'])
+def test_applied_snapshot_only_clears_matching_wipe_blocked_diagnostic(tmp_path, same_generation, code):
+    scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db')
+    scheduler.record_long_term_capture_error('role', 3, code)
+    scheduler.record_long_term_capture_error('other-role', 3, 'long_term_memory_wipe_blocked')
+    scheduler.clear_wipe_blocked_error('role', 3 if same_generation else 2)
+    expected = [] if same_generation and code == 'long_term_memory_wipe_blocked' else [code]
+    assert scheduler.local_memory_diagnostics('role') == expected
+    assert scheduler.local_memory_diagnostics('other-role') == ['long_term_memory_wipe_blocked']
 
 
 @pytest.mark.parametrize('active_error', [None, 'chat_sync_unavailable'])

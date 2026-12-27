@@ -526,6 +526,35 @@ async def test_a_task_agent_is_started_in_dsh_by_its_name_from_the_built_in_runt
     await wait_until(lambda: "they pass" in json.dumps(lead.requests), what="the result coming back")
 
 
+async def test_what_is_said_to_a_task_agent_that_did_not_start_in_the_runtime_named_takes_it_up(hosts, tmp_path, monkeypatch):
+    """That it failed could not be written then, and the user said more to it since."""
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_MAX_SECONDS", 0.02)
+    lead, release = _waiting_llm()
+    host = _host(hosts, tmp_path, lead, Installation())
+    commission_id = await _working(host)
+    agents, moves, full = host.task_agents, host.ledger.transition, [True]
+
+    async def moving(of: str, status: str, **values: Any) -> Any:
+        if status == "failed" and full:
+            raise OSError("the disk is full")
+        return await moves(of, status, **values)
+
+    monkeypatch.setattr(host.ledger, "transition", moving)
+    host.fake.behaviour["not_ready"] = DshUnavailable("dsh did not come up")
+    with pytest.raises(RuntimeError, match="dsh did not come up"):
+        await agents._cb_subagent_start(commission_id, {"description": "look", "prompt": "Look at them.", "runtime": RUNTIME_DSH})
+    host.fake.behaviour.clear()
+    (child,) = await host.ledger.select(parent_id=commission_id)
+    assert child.status == "queued" and agents._rows_owed
+    assert await host.tell(child.id, "try once more")
+    full.clear()
+    # On record as failed first, and taken up again with that: they are not made to say it once more.
+    await wait_until(lambda: child.id in agents._sessions and agents._sessions[child.id].sent, what="its being taken up again")
+    assert not agents._rows_owed and [event["to"] for event in await _events(host, child.id, "status")][:2] == ["failed", "working"]
+    release.set()
+
+
 async def test_a_task_agent_that_cannot_be_started_in_the_runtime_named_is_refused_by_the_tool(hosts, tmp_path):
     lead, release = _waiting_llm()
     installation = Installation()

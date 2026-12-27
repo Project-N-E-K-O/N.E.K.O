@@ -11,6 +11,8 @@ import pytest
 from utils import music_groove_meter as groove
 from utils.music_groove_meter import MusicGrooveMonitor, TempoTracker, music_app_label, pick_music_session
 
+from tests.support.loop_waits import WaitBudget
+
 
 # ---- which session counts as music -----------------------------------------
 
@@ -184,8 +186,8 @@ def _stopped(worker):
 
 
 def _wait(predicate, timeout=3.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    budget = WaitBudget(timeout)
+    while not budget.spent():
         if predicate():
             return True
         time.sleep(0.02)

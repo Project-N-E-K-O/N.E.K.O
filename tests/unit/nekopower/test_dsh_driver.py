@@ -317,6 +317,66 @@ async def test_a_turn_that_fails_ends_the_run_with_the_reason(tmp_path: Path, ds
     assert driver.events.of("taken") == []
 
 
+async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path, dsh) -> None:
+    async def report(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    driver = dsh(HostCallbacks(report=report))
+    await driver.started(make_spec(tmp_path))
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f'!until {gate}\n!host report {{"status": "ready", "summary": "drew it"}}')
+    async with asyncio.timeout(20):
+        while not driver.runtime._sessions["s1"].in_turn:
+            await asyncio.sleep(0.01)
+    await driver.runtime.steer("s1", 'make it blue\n!host report {"status": "ready", "summary": "and in blue"}')
+    gate.touch()
+    assert (await driver.events.wait_ended("s1", 20))["reason"] == "completed"
+    assert [(event["status"], event["summary"]) for event in driver.events.of("report")] == [
+        ("progress", "drew it"), ("ready", "drew it\n\nand in blue"),
+    ]
+
+
+async def test_what_was_done_before_outlasts_the_session_being_let_go_of(tmp_path: Path, dsh) -> None:
+    async def report(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    driver = dsh(HostCallbacks(report=report))
+    spec = make_spec(tmp_path, commission_id="draw")
+    await driver.started(spec)
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f'!until {gate}\n!host report {{"status": "ready", "summary": "drew it"}}')
+    async with asyncio.timeout(20):
+        while not driver.runtime._sessions["s1"].in_turn:
+            await asyncio.sleep(0.01)
+    await driver.runtime.steer("s1", '!host report {"status": "waiting", "summary": "which blue?"}')
+    gate.touch()
+    await driver.events.wait_ended("s1", 20)
+    await driver.runtime.shutdown()
+    assert json.loads(Path(spec.session_dir, SESSION_FILE).read_text(encoding="utf-8"))["reported"] == {
+        "summary": "drew it", "commission": "draw",
+    }
+
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", '!host report {"status": "ready", "summary": "in light blue"}')
+    assert driver.events.of("report")[-1]["summary"] == "drew it\n\nin light blue"
+
+
+@pytest.mark.parametrize("goes", ["!fail the model gave up", "!crash"])
+@pytest.mark.parametrize(("begins", "worked_on"), [
+    ("", []), ("!say on it\n", []), ('!tool todo_write {"todos": []}\n', [2]),
+], ids=["no-sign", "a-reply", "a-call"])
+async def test_a_failed_run_says_which_texts_dsh_had_begun_to_act_on(
+    tmp_path: Path, dsh, begins: str, worked_on: list[int], goes: str,
+) -> None:
+    driver = dsh()
+    await driver.started(make_spec(tmp_path))
+    assert (await driver.run("s1", "one"))["worked_on"] == []
+    ended = await driver.run("s1", f"{begins}{goes}")
+    # Of the turn it failed in alone: the first one's text was said to be taken.
+    assert (ended["reason"], ended["worked_on"]) == ("error", worked_on)
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1]
+
+
 async def test_close_stops_a_running_turn_and_announces_closed(tmp_path: Path, dsh) -> None:
     driver = dsh()
     await driver.started(make_spec(tmp_path))
@@ -749,6 +809,81 @@ async def test_a_note_being_written_when_shutdown_gives_its_start_up_is_written_
 
     assert written == [True]
     assert [event["command"] for event in driver.events.of("error", "s1")] == ["start"]
+
+
+@pytest.mark.parametrize("for_good", [False, True])
+async def test_a_note_that_cannot_be_read_just_now_is_not_taken_for_none(tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch, for_good: bool) -> None:
+    """Begun anew for it, a session would be noted over the only word of which one of dsh's it was, and of what it had done."""
+    from nekopower.acp import driver as acp_driver
+    from nekopower.acp.errors import AcpSessionUnread
+
+    driver, spec = dsh(), make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "begin")
+    driver.runtime._keep_reported(driver.runtime._sessions["s1"], {"summary": "drew it"})
+    await driver.runtime.shutdown()
+    kept = Path(spec.session_dir, SESSION_FILE)
+    before, read, failed = json.loads(kept.read_text(encoding="utf-8")), Path.read_text, []
+    assert before["reported"] == {"summary": "drew it"}
+
+    def in_use(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.name == SESSION_FILE and (for_good or not failed):
+            failed.append(path)
+            raise PermissionError(13, "in use by another program")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(acp_driver, "_NOTE_PAUSES", (0.01, 0.01))
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", in_use)
+        if for_good:
+            with pytest.raises(AcpSessionUnread, match="could not be read"):
+                await driver.runtime.start(spec)
+        else:
+            answer = await driver.started(spec)
+    assert failed
+    if for_good:
+        assert json.loads(kept.read_text(encoding="utf-8")) == before
+        answer = await driver.started(spec)
+    assert answer["resumed"] is True
+    assert json.loads(kept.read_text(encoding="utf-8")) == before
+
+
+@pytest.mark.parametrize("given_up", [False, True])
+async def test_a_note_that_is_being_written_is_not_the_last_word(tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch, given_up: bool) -> None:
+    """What is reported meanwhile is noted before the session is let go of; one that was given up on takes the place of none."""
+    from nekopower.dsh import driver as driver_module
+
+    driver, spec = dsh(), make_spec(tmp_path)
+    await driver.started(spec)
+    session = driver.runtime._sessions["s1"]
+
+    def noted() -> Any:
+        return json.loads(Path(spec.session_dir, SESSION_FILE).read_text(encoding="utf-8")).get("reported")
+
+    driver.runtime._keep_reported(session, {"summary": "drew it"})
+    writing, go_on = threading.Event(), threading.Event()
+    write = driver_module._write_session_file
+
+    def slow_write(*args: Any, **kwargs: Any) -> None:
+        writing.set()
+        go_on.wait(10)
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(driver_module, "_write_session_file", slow_write)
+    noting = asyncio.ensure_future(driver.runtime._note(session))
+    try:
+        assert await asyncio.to_thread(writing.wait, 10)
+        driver.runtime._keep_reported(session, {"summary": "drew it, and in blue"})
+        session.note_over = given_up
+    finally:
+        go_on.set()
+    await asyncio.wait_for(noting, 20)
+    assert noted() == (None if given_up else {"summary": "drew it"})
+    assert [path.name for path in Path(spec.session_dir).glob(f"{SESSION_FILE}*")] == [SESSION_FILE]
+    position = len(driver.events.events)
+    await driver.runtime.close("s1")
+    await driver.events.wait_ended("s1", 20, start=position)
+    assert noted() == (None if given_up else {"summary": "drew it, and in blue"})
 
 
 async def test_two_starts_that_waited_for_the_same_close_start_the_session_once(tmp_path: Path, dsh) -> None:
@@ -1582,6 +1717,24 @@ async def test_the_hosts_tools_reach_dsh_as_a_service_and_keep_their_names_in_ev
     assert "found it" in results[2]
 
 
+async def test_each_task_agent_goes_on_record_with_the_call_that_started_it(tmp_path: Path, dsh) -> None:
+    """The host is asked under the number of a request; dsh told of the call under an id of its own, which the journal goes by."""
+    host, calls = _host()
+    driver = dsh(host)
+    await driver.started(make_spec(tmp_path))
+    look = {"description": "look", "prompt": "Look."}
+    await driver.run("s1", "\n".join(f"!host subagent {json.dumps(given)}" for given in (look, look, {**look, "prompt": "Look twice."})))
+    told = [event["tool_call_id"] for event in driver.events.of("tool_start")]
+    assert len(set(told)) == 3 and [payload["tool_call_id"] for _name, payload in calls] == told
+    # Nothing of a turn that is over is taken for a call of the next.
+    assert driver.runtime.call_in_flight("s1", "subagent", look) is None
+    # (Nor is anything of it kept.)
+    assert driver.runtime._sessions["s1"].carried_out == set()
+    # Of two alike at once, each is one of them.
+    driver.runtime._sessions["s1"].tool_calls.update({name: ("mcp__host__subagent", look) for name in ("a", "b")})
+    assert [driver.runtime.call_in_flight("s1", "subagent", dict(look)) for _ in range(3)] == ["a", "b", None]
+
+
 async def test_a_session_started_by_another_is_not_offered_the_subagent_tool(tmp_path: Path, dsh) -> None:
     from config.prompts.prompts_nekopower_dsh import DSH_SUBAGENT_SECTION
 
@@ -1696,6 +1849,9 @@ async def test_model_requests_go_to_each_sessions_own_model_and_report_its_usage
         assert (usage["s1"]["input"], usage["s1"]["output"], usage["s1"]["context_tokens"]) == (1200, 9, 1209)
         assert (usage["s2"]["input"], usage["s2"]["total_tokens"]) == (70, 79)
         assert usage["s1"]["context_window"] == model_a.context_window
+        # Which model answered and how long it took, for the usage page.
+        assert (usage["s1"]["model"], usage["s2"]["model"]) == ("model-a", "model-b")
+        assert 0 <= usage["s1"]["first_output_ms"] <= usage["s1"]["duration_ms"]
         # What dsh is configured with names neither a model's key nor its address.
         written = "".join(path.read_text(encoding="utf-8") for path in profile.config_dir(driver.home).iterdir())
         assert "key-a" not in written and "key-b" not in written and server.base_url not in written

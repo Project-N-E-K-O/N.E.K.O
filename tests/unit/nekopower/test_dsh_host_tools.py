@@ -269,7 +269,7 @@ async def endpoint(tmp_path: Path):
     calls: list[tuple[str, str, dict[str, Any]]] = []
     tools = HostTools(_callbacks(calls))
     _open(tools, tmp_path)
-    forwarder = ModelForwarder(lambda session_id, usage: None, report_tool="mcp__host__report")
+    forwarder = ModelForwarder(lambda session_id, usage, _took: None, report_tool="mcp__host__report")
     listener = LocalEndpoint(forwarder=forwarder, tools=tools)
     await listener.start()
     try:
@@ -541,7 +541,7 @@ async def test_a_call_dsh_gives_up_is_stopped_at_the_host(tmp_path: Path, retain
 
     tools = HostTools(HostCallbacks(web_search=search))
     _open(tools, tmp_path)
-    forwarder = ModelForwarder(lambda session_id, usage: None, report_tool="mcp__host__report")
+    forwarder = ModelForwarder(lambda session_id, usage, _took: None, report_tool="mcp__host__report")
     listener = LocalEndpoint(forwarder=forwarder, tools=tools, retained_output=search if retained else None)
     await listener.start()
     try:
@@ -577,7 +577,7 @@ async def test_a_listener_that_listens_nowhere_is_closed_and_not_used(tmp_path: 
 
     monkeypatch.setattr(uvicorn, "Server", Nowhere)
     listener = LocalEndpoint(
-        forwarder=ModelForwarder(lambda session_id, usage: None, report_tool="mcp__host__report"), tools=HostTools(NoHost())
+        forwarder=ModelForwarder(lambda session_id, usage, _took: None, report_tool="mcp__host__report"), tools=HostTools(NoHost())
     )
 
     with pytest.raises(RuntimeError, match="listens nowhere"):

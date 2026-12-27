@@ -16,9 +16,21 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 
 class AcpUnavailable(RuntimeError):
-    """An agent cannot be used on this computer, or for this session; the text says why."""
+    """An agent cannot be used on this computer, or for this session; the text says why.
+
+    ``code`` says it for a page to word (the host's ``REFUSAL_CODES``), and
+    ``facts`` what goes with that: of a program that is not fit, which one it
+    is, what version it has and which it needs; of an account, which one.
+    """
+
+    def __init__(self, reason: str, *, code: str | None = None, **facts: Any) -> None:
+        super().__init__(reason)
+        self.code = code
+        self.facts = facts
 
 
 class AcpSessionUnread(RuntimeError):

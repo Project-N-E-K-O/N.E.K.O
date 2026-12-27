@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import sqlite3
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
@@ -38,11 +39,11 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
+from nekopower.runtime.reported import after, whole_of
 from .types import (
     _NOT_HANDED_OVER,
     logger,
     _STOPPED_MEANWHILE_REASON,
-    _WOKEN_REASON,
     _ASK_NOT_HANDED_OVER_REASON,
     _ASK_NOT_ASKED_REASON,
     _CLOSING_RETRY_SECONDS,
@@ -55,15 +56,17 @@ from .types import (
     _clock_time,
     ForkRefused,
     _SessionAction,
+    _OWED_TRIES,
+    _OwedRow,
     _Session,
+    _UNWRITABLE,
     _number,
     _ends_kept,
     _ended_as,
-    _not_refused,
-    _Handed,
     _has_second_name,
     _in_builtin,
 )
+from .untold import Given, given_as, taken_up_to, wakes_on_their_way
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -103,7 +106,7 @@ class MessagingMixin:
                 # Something was sent to the session since the run ended (the
                 # user said more of it, a task agent handed a result back):
                 # a run is under way again, and its end is the one to look at.
-                return isinstance(inputs, int) and inputs < session.sent
+                return isinstance(inputs, int) and inputs < session.sent or self._more_to_say(session)
 
             if went_on():
                 # Its end decides. This one's is kept, as where it is seen
@@ -200,22 +203,13 @@ class MessagingMixin:
                 self._returning = self._spawn(self._return_later())
             return
         session = self._sessions.get(commission_id)
-        held = {wake for wakes in session.handed.values() for wake in wakes} if session is not None else set()
+        held = set(wakes_on_their_way(session)) if session is not None else set()
         back = [wake for wake in on_their_way if wake not in held and wake not in self._unconfirmed]
         if back:
             # Their text is not kept to be said to this commission should it
             # be taken up again (what a start that failed left behind is):
             # they go to another commission from here.
-            going = set(back)
-
-            def stays(text: Any) -> bool:
-                return not going.intersection(getattr(text, "wakes", ()))
-
-            for kept in (self._notes, self._carried):
-                if commission_id in kept:
-                    kept[commission_id] = [text for text in kept[commission_id] if stays(text)]
-            if commission_id in self._resume and not stays(self._resume[commission_id]):
-                del self._resume[commission_id]
+            self._untold.drop([word for word in self._untold.of(commission_id) if not set(back).isdisjoint(word.wakes)])
             await self._put_back(back)
 
     async def _return_unreturned(self, *, kick: bool = True) -> bool:
@@ -242,7 +236,8 @@ class MessagingMixin:
         # Looked at again after every pause, and after the last write: what
         # was added while one of them was awaited is not left behind.
         while (
-            self._unreturned or self._unconfirmed or self._turns_owed or self._ended_unlooked
+            self._unreturned or self._unconfirmed or self._turns_owed or self._ended_unlooked or self._settles or self._refusals
+            or self._rows_owed
         ) and not self._closed:
             await asyncio.sleep(retry_delay(failures))
             written = await self._return_unreturned()
@@ -251,12 +246,84 @@ class MessagingMixin:
             written = await self._tell_turns_owed() and written
             written = await self._confirm_taken() and written
             written = await self._look_up_ended() and written
+            written = await self._write_settled() and written
+            written = await self._write_rows_owed() and written
             failures = 1 if written else failures + 1
 
     async def _settle_owed(self) -> None:
-        """Write what turns that are over owe, and what their sessions took; neither raises."""
+        """Write what turns that are over owe, what their sessions took, and what else is owed; none raises."""
         await self._tell_turns_owed()
         await self._confirm_taken()
+        await self._write_settled()
+        await self._write_rows_owed()
+
+    async def _put_down_at_last(
+        self, of: str, what: Any, write: Callable[[], Awaitable[Any]], says: dict[str, Any] | None = None, *,
+        later: Callable[[], Awaitable[Any]] | None = None,
+    ) -> Any:
+        """Write something that is told once and nobody comes back to; owed where the ledger does not take it this moment.
+
+        Whoever calls goes on as if it were written. ``of`` and ``what`` say
+        what it is: of the same, the last one holds. ``later`` writes it
+        where it is owed by then, and sees for itself whether it holds still
+        (``write`` again, where that needs no look). ``says``: what a reader
+        of the ledger is to go by meanwhile. Returns what ``write`` does,
+        None where it is owed.
+        """
+        self._rows_owed.pop((of, what), None)
+        try:
+            return await write()
+        except asyncio.CancelledError:
+            # The ledger's thread may have written it all the same: written twice, it is as written once.
+            self._owe_row(of, what, later or write, says)
+            raise
+        except Exception:  # noqa: BLE001 - owed from here on
+            logger.warning("putting down %s of %s failed; it is written later", what, of, exc_info=True)
+            self._owe_row(of, what, later or write, says)
+            return None
+
+    def _owe_row(self, of: str, what: Any, write: Callable[[], Awaitable[Any]], says: dict[str, Any] | None = None) -> None:
+        """Have something written once the ledger can be; as the host shuts down, for that to write (``_settle_at_close``)."""
+        self._rows_owed[of, what] = _OwedRow(write, says)
+        if not self._closed and (self._returning is None or self._returning.done()):
+            self._returning = self._spawn(self._return_later())
+
+    async def _write_rows_owed(self, handed_to: str | None = None) -> bool:
+        """Write what is owed; returns whether nothing of it is left to write.
+
+        By the task that tries again, and by nobody else meanwhile. But for
+        what the task agent of one commission was handed (``handed_to``,
+        ``_note_handed``): whoever has to know writes that, which is only
+        ever marked, however often.
+
+        One that the ledger does not take though it takes others is not
+        owed for good: given up after a while (``_OWED_TRIES``), or at once
+        where it cannot be written for what it is.
+        """
+        left = False
+        for key, owed in list(self._rows_owed.items()):
+            if self._rows_owed.get(key) is not owed or handed_to is not None and (key[0] != handed_to or key[1][:1] != ("handed",)):
+                continue
+            try:
+                await owed.write()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - tried again, or given up
+                if self._rows_owed.get(key) is not owed:
+                    continue
+                if isinstance(exc, _UNWRITABLE):
+                    owed.tries = _OWED_TRIES
+                elif getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_FULL and await self._ledger.takes_writes():
+                    # (No room for it is no fault of this one: what tells whether anything can be written needs none.)
+                    owed.tries += 1
+                if owed.tries < _OWED_TRIES:
+                    logger.warning("putting down %s of %s failed again", key[1], key[0], exc_info=True)
+                    left = True
+                    continue
+                logger.error("%s of %s cannot be put down, and is given up", key[1], key[0], exc_info=True)
+            if self._rows_owed.get(key) is owed:
+                del self._rows_owed[key]
+        return not left
 
     async def _look_up_ended(self) -> bool:
         """Look once more for what commissions that are over never took; returns whether none is left to look up."""
@@ -306,26 +373,25 @@ class MessagingMixin:
         number = _number(event.get("inputs"))
         if number is None:
             return
-        # Taken, so it is not refused any more.
-        _not_refused(session, number)
+        given = self._text_taken(session, number)
         # And its session starts again: what waits for it is filed for without a pause.
         self._starts_failed.pop(session.session_id, None)
-        if session.started_as is not None and number >= session.started_as_with:
+        if session.started_as is not None and any(each.tells_preset for each in session.given[:number]):
             # The text that tells it of a change of its preset is in its conversation: it knows
             # itself as that preset from here on, whatever becomes of the run that took it.
             await self._note_started_as(session)
-        receipt = session.answer_receipts.pop(number, None)
-        if receipt is not None:
-            self._settle_call_soon(receipt[0], "completed")
-        session.handed_told.pop(number, None)
-        told = session.copies_told.pop(number, None)
+        if given is None:
+            return
+        # Taken, it is not told again. (Of what was to be said to it: ``_note_what_became``.)
+        given.handed_back = []
+        told, given.copies = given.copies, []
         if told:
             await self._copies_taken(session, told)
-        wakes = session.handed.pop(number, None)
+        wakes, given.wakes = given.wakes, []
         if not wakes:
             return
         # What the end of the run that took it tells the senders of.
-        session.took.setdefault(number, []).extend(wakes)
+        given.took.extend(wakes)
         # Kept until the ledger has it. Where it cannot be written this
         # moment it is tried again, and the end of the turn writes it with
         # what it tells the senders (``_turn_over``): a note the session
@@ -333,7 +399,7 @@ class MessagingMixin:
         # kept when the host ends is handed over once more by the next
         # process, at worst.)
         self._unconfirmed.update(wakes)
-        ended = _ended_as(session, event, number) if event.get("late") is True else None
+        ended = _ended_as(session, event, given) if event.get("late") is True else None
         if ended is not None:
             # The run that took it has ended, and told its senders nothing
             # of it: it was not known to be taken then. They are told now,
@@ -348,10 +414,22 @@ class MessagingMixin:
             # as the host shuts down, it is kept as owed with that run's
             # words, and not left with the session for whatever its last
             # end is told with.
-            await self._turn_over(session, ended[0], number, as_told=ended, only=number)
+            await self._turn_over(session, ended[0], number, as_told=ended, only=given)
         elif not await self._confirm_taken() and (self._returning is None or self._returning.done()):
             self._returning = self._spawn(self._return_later())
         _ends_kept(session)
+
+    def _text_taken(self, session: _Session, number: int) -> Given | None:
+        """A text is in the conversation of its session: what is known by that alone, with nothing awaited. Returns the text."""
+        # Taken, so it is not refused any more.
+        taken_up_to(session, number)
+        # Known for what it holds by now, whatever becomes of whoever handles this.
+        self._mark_what_it_has(session, number)
+        given = given_as(session, number)
+        if given is not None and given.receipt is not None:
+            receipt, given.receipt = given.receipt, None
+            self._settle_call_soon(receipt, "completed")
+        return given
 
     async def _unfire(self, wake_ids: list[int]) -> None:
         """Make wake requests pending again that were not handed on after all; what a stop dropped meanwhile stays dropped.
@@ -391,8 +469,9 @@ class MessagingMixin:
         by ``_settle_at_close``, with how the commission stood as the
         ledger last told of it.
         """
-        numbers = sorted(number for number in session.took if upto is None or number <= upto)
-        took = [wake for number in numbers for wake in session.took.pop(number)]
+        took = [wake for given in session.given[:upto] for wake in given.took]
+        for given in session.given[:upto]:
+            given.took = []
         if took:
             self._turns_owed.append(
                 (session.commission_id, *self._told(said, session.stands), took, sorted(self._unconfirmed))
@@ -405,7 +484,7 @@ class MessagingMixin:
         upto: int | None = None,
         *,
         as_told: tuple[str, str] | None = None,
-        only: int | None = None,
+        only: Given | None = None,
     ) -> None:
         """Tell the sessions that wrote to a commission and asked to hear back that its turn is over.
 
@@ -426,11 +505,10 @@ class MessagingMixin:
         # This turn's from here on: what the session takes while the ledger
         # is asked is the next one's. (``only``: of the one text that is
         # said to be taken late, and of none the session took besides.)
-        if only is not None:
-            numbers = [only] if only in session.took else []
-        else:
-            numbers = sorted(number for number in session.took if upto is None or number <= upto)
-        took = [wake for number in numbers for wake in session.took.pop(number)]
+        of = [given for given in ([only] if only is not None else session.given[:upto]) if given.took]
+        took = [wake for given in of for wake in given.took]
+        for given in of:
+            given.took = []
         if not took:
             # It took no note: nobody waits to hear of it.
             return
@@ -438,9 +516,12 @@ class MessagingMixin:
             # It ended with a report and no words after it, in a worktree: what it reported is
             # kept while what it changed is landed (``_dones``), and is not on the commission
             # yet. That is what the turn ended on, and what whoever waits to hear of it is told.
-            landing = self._dones.get(commission_id)
+            # (After what it reported before that and nobody was told, as the user is.)
+            landing, kept = self._dones.get(commission_id), self._reported.get(commission_id)
             if landing is not None:
-                said = self._summary(landing.text)
+                before = after(whole_of(kept), "")["text"]
+                # (Or it reported once more since, which takes the place of what is being landed: ``_run_over_in_tree``.)
+                said = self._summary(landing.text, before) if kept is landing.reported else self._summary(before)
 
         def told(commission: Commission | None) -> tuple[str, str]:
             # ``as_told``: what was kept of a run that is over, for a text
@@ -461,7 +542,7 @@ class MessagingMixin:
             if self._closed:
                 self._turns_owed.append((commission_id, *told(commission), took, sorted(self._unconfirmed)))
             else:
-                session.took[numbers[0]] = [*took, *session.took.get(numbers[0], [])]
+                of[0].took[:0] = took
 
         commission = session.stands
         if as_told is None:
@@ -508,7 +589,7 @@ class MessagingMixin:
     # * What a commission asked for itself (a time it set, word of a note
     #   it sent) is that commission's: handed to it alone, and dropped when
     #   it is over. While it waits for that with its run ended it rests
-    #   (``_rests``), and is woken through ``_wake_working``.
+    #   (``_rests``), and is woken through ``_say``.
     # * What is for a session (a note another session wrote) goes to the
     #   commission the session is at: steered into the one at work, waking
     #   the one that rests, kept back while one waits for the user. With no
@@ -725,12 +806,12 @@ class MessagingMixin:
                 # by it. The requests are on their way until the session has
                 # the text in its conversation: should it close first, they
                 # are put back.
-                await self._send_text(self._runtime_of(session), session, "steer", _Handed(text, fired))
+                await self._send(self._runtime_of(session), session, "steer", text, human=False, wakes=fired)
             elif chosen == "along":
                 # Being started, or waiting for a place: it goes along with
                 # the work it is about to be given.
-                self._notes.setdefault(commission_id, []).append(_Handed(text, fired))
-            elif not await self._wake_working(commission_id, _Handed(text, fired), reason=_WOKEN_REASON):
+                self._untold.woken(commission_id, text, fired)
+            elif not await self._woken(commission_id, text, fired):
                 # It rests, or waits for task agents with its session
                 # closed, and could not be taken up this moment. (The
                 # request that was counted for it stays counted, for when
@@ -744,6 +825,24 @@ class MessagingMixin:
             await asyncio.shield(self._put_back(fired, kick=False))
             raise
         return Handover("handed")
+
+    async def _woken(self, commission_id: str, text: str, wakes: list[int]) -> bool:
+        """Have a commission that rests, or waits with its session closed, taken up again with what wake requests bring; False where it is not.
+
+        Not one its leader is handing over: it would be told to the other
+        task agent, and is not for that one.
+        """
+        if self._being_handed_over(commission_id):
+            return False
+        word = self._untold.woken(commission_id, text, wakes)
+        woken = False
+        try:
+            woken = await self._say_what_waits(commission_id)
+        finally:
+            if not woken and word.given_to is None:
+                # Not on its way: whoever calls has the wake requests wait, and brings it anew.
+                self._untold.drop([word])
+        return woken
 
     async def _may_start(
         self, key: str, *, mark: str | None = None, session: Session | None = None
@@ -1139,7 +1238,8 @@ class MessagingMixin:
         """Return the one session a task agent means by a name or an id; raises with what to do otherwise."""
         from config.prompts.prompts_nekopower_sessions import MESSAGE_REFUSALS
 
-        found = await self._ledger.sessions_named(name)
+        # (One the user has in another program is the user's own: a task agent does not know of it.)
+        found = [item for item in await self._ledger.sessions_named(name) if item.kind != "outside"]
         if not found:
             raise RuntimeError(MESSAGE_REFUSALS["unknown"].format(name=name))
         if len(found) > 1:
@@ -2132,20 +2232,23 @@ class MessagingMixin:
                 for failed_child in filed:
                     self._ask_dialogue_fork_max_requests.pop(failed_child.id, None)
                 if filed:
-                    try:
-                        # Ended the way any of its task agents ends: the one
-                        # that asked is told (``_tell_parent``), so that one
-                        # that ended its turn to wait for the answer is not
-                        # left waiting for it. One that was stopped is not
-                        # woken by this.
-                        await self._end(
+                    # Ended the way any of its task agents ends: the one
+                    # that asked is told (``_tell_parent``), so that one
+                    # that ended its turn to wait for the answer is not
+                    # left waiting for it. One that was stopped is not
+                    # woken by this.
+                    def failed(goes_on: Callable[[], bool] | None = None) -> Awaitable[Any]:
+                        return self._end(
                             filed[0].id,
                             "failed",
                             reason=_ASK_NOT_HANDED_OVER_REASON,
                             text=_ASK_NOT_HANDED_OVER_REASON,
+                            unless=goes_on,
                         )
-                    except Exception:  # noqa: BLE001 - as much as can be done; the error is raised below
-                        logger.warning("ending a question that could not be handed over failed", exc_info=True)
+
+                    await self._put_down_at_last(
+                        filed[0].id, "failed", failed, later=self._unless_it_goes_on(filed[0].id, failed),
+                    )
                 if copies:
                     try:
                         await self._discard_copy(copies[0])
@@ -2464,6 +2567,7 @@ class MessagingMixin:
         *,
         still_wanted: Callable[[], bool] | None = None,
         room_to_work: Callable[[Any], Awaitable[bool]] | None = None,
+        request: str = "",
     ) -> str:
         """File what the user said to one session in the agency as a commission of it, and hand it over. Returns its id.
 
@@ -2493,9 +2597,10 @@ class MessagingMixin:
 
         Done as a task of its own (``_spawn``): whoever asked may be gone
         before it is (a page closed), and what is filed is handed over, or
-        put down as failed, all the same, not left half way.
+        put down as failed, all the same, not left half way. ``request``: the
+        number of the page's request, on record with it.
         """
-        return await asyncio.shield(self._spawn(self._commission_in_session(session_id, text, still_wanted, room_to_work)))
+        return await asyncio.shield(self._spawn(self._commission_in_session(session_id, text, still_wanted, room_to_work, request)))
 
     async def _commission_in_session(
         self,
@@ -2503,10 +2608,11 @@ class MessagingMixin:
         text: str,
         still_wanted: Callable[[], bool] | None,
         room_to_work: Callable[[Any], Awaitable[bool]] | None,
+        request: str,
     ) -> str:
         """``commission_in_session``, as the task it is done in."""
         async with self.families.placing:
-            commission = await self._file_in_session(session_id, text, still_wanted)
+            commission = await self._file_in_session(session_id, text, still_wanted, request)
         # What its start came to, where it got as far as one: whether a task agent was given the work,
         # and if not, whether it was called off before that (not wanted any more, or the host shutting down).
         sent = called_off = False
@@ -2529,11 +2635,15 @@ class MessagingMixin:
             queued = commission.id in self._queue
             if queued:
                 self._queue.remove(commission.id)
-            moved = await asyncio.shield(
-                self._ledger.transition(commission.id, "failed", reason=_NOT_HANDED_OVER, only_from=("queued",))
-            )
-            if queued and moved.applied:
-                self._discard_unplaced(commission.id)
+
+            async def not_handed_over(_goes_on: Any = None) -> None:
+                moved = await self._ledger.transition(commission.id, "failed", reason=_NOT_HANDED_OVER, only_from=("queued",))
+                if queued and moved.applied:
+                    self._discard_unplaced(commission.id)
+
+            await asyncio.shield(self._put_down_at_last(
+                commission.id, "not handed over", not_handed_over, later=self._unless_it_goes_on(commission.id, not_handed_over),
+            ))
             raise
         # (Looked at now as well: it may not have got as far as a start, or its start failed as that happened.)
         called_off = called_off or self._closed or (still_wanted is not None and not still_wanted())
@@ -2554,11 +2664,16 @@ class MessagingMixin:
         if refused:
             # No task agent was given it: not left on record as taken. (Most are down as stopped, or as
             # failed for the shutdown, already.)
-            await self._ledger.transition(commission.id, "cancelled", reason=_NOT_HANDED_OVER, only_from=("queued",))
+            await self._put_down_at_last(
+                commission.id, "not handed over",
+                lambda: self._ledger.transition(commission.id, "cancelled", reason=_NOT_HANDED_OVER, only_from=("queued",)),
+            )
             raise ValueError("not_taking_work")
         return commission.id
 
-    async def _file_in_session(self, session_id: str, text: str, still_wanted: Callable[[], bool] | None) -> Commission:
+    async def _file_in_session(
+        self, session_id: str, text: str, still_wanted: Callable[[], bool] | None, request: str
+    ) -> Commission:
         """``commission_in_session`` up to the filing, under the placing lock."""
         from config.nekopower_settings import (
             AGENCY_COMMISSION_TEXT_MAX_TOKENS,
@@ -2595,6 +2710,7 @@ class MessagingMixin:
 
         commission, filed = await self._ledger.create(
             unless=at_something,
+            request=request,
             lanlan_name=target.lanlan_name,
             title=truncate_to_tokens(words, COMMISSION_TITLE_MAX_TOKENS),
             dispatch_text=truncate_to_tokens(text, DISPATCH_TEXT_MAX_TOKENS),

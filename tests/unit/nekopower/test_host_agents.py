@@ -96,7 +96,7 @@ async def _job(ledger: Ledger, session: Any, title: str = "fix the cart", status
 async def test_every_session_that_is_a_task_agents_own_is_made_with_one_and_no_other_is(ledger):
     made = {
         kind: await ledger.create_session(name=f"one {kind}", lanlan_name="Lan", kind=kind, project="Shop")
-        for kind in ("project", "line", "single", "child", "fork", "dialogue")
+        for kind in ("project", "line", "single", "child", "fork", "dialogue", "outside")
     }
     for kind, session in made.items():
         agent = await ledger.agent_of(session.id)
@@ -256,6 +256,17 @@ async def test_one_with_a_commission_under_way_in_a_copy_of_its_session_is_not_g
     ledger.clock.now += LIFETIME
     await _job(ledger, theirs, "something else", status="working")
     assert (await ledger.recall_agent(other.id))[2] is True
+
+
+async def test_one_that_gets_a_new_session_keeps_the_account_it_was_made_for_with_its_runtime(ledger):
+    """One that was settled as it began, with a runtime nobody named, is settled anew: the runtime may be another by now."""
+    into = {"kind": "line", "project": "Blog", "workdir": None, "seat": ""}
+    for name, asked in (("Shop/asked", "codex"), ("Shop/unsaid", "")):
+        member = await _member(ledger, name)
+        await ledger.update_session(member.id, runtime="codex", wanted_runtime=asked, account="b3")
+        await ledger.dismiss_agent(member.id)
+        made, _, _ = await ledger.recall_agent(member.id, into=into)
+        assert made.id != member.id and (made.wanted_runtime, made.account) == (asked, "b3" if asked else "")
 
 
 async def test_the_card_of_a_session_its_task_agent_left_is_written_by_nobody(ledger):

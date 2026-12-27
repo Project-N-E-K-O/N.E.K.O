@@ -13,6 +13,7 @@ import pytest
 from filelock import FileLock
 
 from tests.fake_clock import patch_module_clock
+from tests.support.loop_waits import WaitBudget
 from utils import recent_file, stall_report
 
 
@@ -94,8 +95,8 @@ def test_untimed_wait_reports_the_holder_then_keeps_waiting(isolated_locks, capt
     waiter = threading.Thread(target=_waiter)
     waiter.start()
     try:
-        deadline = time.monotonic() + 5
-        while not captured_reports and time.monotonic() < deadline:
+        budget = WaitBudget(5)
+        while not captured_reports and not budget.spent():
             time.sleep(0.01)
         assert not entered.is_set()
     finally:
@@ -145,8 +146,8 @@ def test_thread_still_waiting_on_the_file_lock_is_named_as_holder(isolated_locks
     first = threading.Thread(target=_first_waiter, name='file-stage-waiter')
     first.start()
     try:
-        deadline = time.monotonic() + 5
-        while not lock.locked() and time.monotonic() < deadline:
+        budget = WaitBudget(5)
+        while not lock.locked() and not budget.spent():
             time.sleep(0.01)
         # The first waiter holds the thread lock and is parked on the other "process".
         assert not lock.acquire(timeout=0.2)

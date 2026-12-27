@@ -37,7 +37,7 @@ TESTS_DIR = REPO_ROOT / "tests"
 
 FACADE_MODULE_PATH = "nekopower.host.task_agents"
 FACADE_ALIAS = "_task_agents_facade"
-OWNER_SUBMODULES = frozenset({"types", "lifecycle"})
+OWNER_SUBMODULES = frozenset({"types", "lifecycle", "untold"})
 EXPECTED_MIXIN_MODULES = frozenset({
     "billing_usage",
     "callbacks",
@@ -46,6 +46,7 @@ EXPECTED_MIXIN_MODULES = frozenset({
     "idle_compact",
     "messaging",
     "opening",
+    "partner_work",
     "runtime_events",
     "scheduling",
     "steering",

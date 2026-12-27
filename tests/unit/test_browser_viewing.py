@@ -15,6 +15,7 @@ from main_logic.watch_together import caption_reader
 from main_routers import browser_viewing as browser
 from main_routers.browser_pairing import Pairing
 from main_routers import shared_state, terminal_control
+from tests.support.loop_waits import wait_until
 from utils.host_origin_guard import HostOriginGuardMiddleware
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -414,9 +415,7 @@ def client(monkeypatch, quotes=_QUOTES):
 
 
 async def until(check):
-    async with asyncio.timeout(3):
-        while not check():
-            await asyncio.sleep(0.005)
+    await wait_until(check, 3)
 
 
 @pytest.mark.parametrize("lines,quotes,at_end", [
@@ -838,13 +837,21 @@ async def test_disconnected_sender_releases_only_uncaptioned_attachments(monkeyp
         if phase == "replaying":
             from main_logic import core
 
-            async def validate(data):
+            replays = []
+
+            async def leave_mid_replay():
                 # The 65th image arrives after replay has detached the first 64.
-                if not old_task.done():
-                    old.push({**image, "request_id": "lost-64", "data": uncaptioned})
-                    old.push({"action": "ping"})
-                    await until(lambda: old.frames().count({"type": "pong"}) == 2)
-                    await hand_over_and_disconnect()
+                old.push({**image, "request_id": "lost-64", "data": uncaptioned})
+                old.push({"action": "ping"})
+                await until(lambda: old.frames().count({"type": "pong"}) == 2)
+                await hand_over_and_disconnect()
+
+            async def validate(data):
+                # Core logs and drops an error raised here, then validates the
+                # next photo. Keep the outcome for the test, and run this once.
+                if not replays:
+                    replays.append(asyncio.ensure_future(leave_mid_replay()))
+                    await asyncio.wait(replays)
                 return data
 
             monkeypatch.setattr(core, "process_screen_data", validate)
@@ -853,6 +860,8 @@ async def test_disconnected_sender_releases_only_uncaptioned_attachments(monkeyp
         if buffered:
             manager._pending_input_flush_scheduled = None
             await manager._flush_pending_input_data()
+        if phase == "replaying":
+            await replays[0]
         assert old_task.done() and manager.websocket is new
         # Check before any new caption can consume or hide a stale entry.
         expected = [(32, 32), (24, 24)] if standalone else [(24, 24)]

@@ -72,6 +72,72 @@ def test_tools_go_by_kind_and_not_by_name():
     assert kinds.subject_of("edit", {"path": "x"}, title="Edit the header") == "Edit the header"
 
 
+def test_what_a_commission_was_given_is_there_while_it_waits_and_is_the_same_entry_in_the_turn_it_begins():
+    waits = _rows(("created", {}), ("queued", {"ahead": 1}), ("told", {"text": "the kitchen first", "queued": True}))
+    facts = _facts(source="console", user_text="weigh them", status="queued")
+    given, more = _by_type(normalize(facts, waits), "brief")
+    assert (given["text"], given["given"], given["turn"], given["cursor"]) == ("weigh them", True, None, waits[0].rowid)
+    # As new as anything of it: a page that is told of a later row only has it as well.
+    assert given["rev"] == waits[-1].rowid
+    assert (more["text"], more["turn"], "given" in more) == ("the kitchen first", None, False)
+    begun = normalize(_facts(source="console", user_text="weigh them"), [*waits, Row(200, 9, 2000.0, "turn_start", {})])
+    assert [(entry["id"], entry["turn"]) for entry in _by_type(begun, "brief")] == [(given["id"], begun.outlines[0]["turn"]), (more["id"], begun.outlines[0]["turn"])]
+    # Of one that is over without a turn (from before those were written), nothing is made up.
+    assert not _by_type(normalize(_facts(status="done"), waits[:1]), "brief")
+
+
+def test_what_the_user_took_back_before_it_began_leaves_nothing_in_the_journal():
+    rows = _rows(
+        ("created", {}), ("queued", {"ahead": 1}), ("told", {"text": "the kitchen first", "queued": True}),
+        ("status", {"from": "queued", "to": "cancelled", "reason": "stopped"}), ("taken_back", {"all": True}),
+        # Whatever comes of the stop after that is not told either.
+        ("ended", {"reason": "error", "error": "closed"}),
+    )
+    stopped = normalize(_facts(status="cancelled"), rows[:-2])
+    assert [entry["end"] for entry in _by_type(stopped, "turn")] == ["stopped"]
+    assert normalize(_facts(status="cancelled"), rows).entries == []
+    # Begun by then, it is one that was stopped.
+    at_work = _rows(("created", {}), ("turn_start", {}), ("status", {"from": "working", "to": "cancelled"}), ("taken_back", {"all": True}), ("ended", {"reason": "closed"}))
+    assert [entry["end"] for entry in _by_type(normalize(_facts(status="cancelled"), at_work), "turn")] == ["stopped"]
+
+
+def test_what_a_commission_handed_over_is_with_its_last_report_from_when_it_ended():
+    made_then = [{"filename": "map.png", "mime": "image/png", "size_bytes": 2048, "sha256": "ab" * 32}, {"filename": None, "mime": None}]
+    rows = _rows(
+        ("turn_start", {}), ("report", {"status": "ready", "summary": "first"}), ("report", {"status": "ready", "summary": "drawn"}),
+        ("report", {"status": "progress", "summary": "tidying up"}), ("ended", {"reason": "done"}), ("status", {"from": "working", "to": "done", "_made": made_then}),
+    )
+    made = normalize(_facts(status="done"), rows)
+    first, last, progress = _by_type(made, "report")
+    assert (first["artifacts"], progress["artifacts"]) == ([], [])
+    assert last["artifacts"] == [
+        {"id": "a0-" + "ab" * 8, "name": "map.png", "mime": "image/png", "bytes": 2048},
+        {"id": "a1-item", "name": "image", "mime": "", "bytes": 0},
+    ]
+    # On record as it ended: a page that has the report from before is told of it anew.
+    assert last["rev"] == rows[-1].rowid > progress["rev"]
+    # Not while it is still at work, nor where there is no report to show it with.
+    assert _by_type(normalize(_facts(), rows[:-1]), "report")[1]["artifacts"] == []
+    assert _by_type(normalize(_facts(status="done"), [rows[0], *rows[4:]]), "report") == []
+
+
+def test_what_was_handed_over_stays_with_the_end_it_came_with():
+    drawn = [{"filename": "map.png", "mime": "image/png", "size_bytes": 2048, "sha256": "ab" * 32}]
+    rows = _rows(
+        ("turn_start", {}), ("report", {"status": "blocked", "summary": "stuck"}), ("ended", {"reason": "blocked"}),
+        ("status", {"from": "working", "to": "blocked", "_made": drawn}),
+        ("told", {"text": "go on", "resumed": True}), ("status", {"from": "blocked", "to": "working"}), ("turn_start", {}),
+        ("report", {"status": "ready", "summary": "done"}), ("ended", {"reason": "done"}), ("status", {"from": "working", "to": "done"}),
+    )
+    for upto in (4, 8, 10):
+        first, *second = _by_type(normalize(_facts(status="done"), rows[:upto]), "report")
+        assert ([item["name"] for item in first["artifacts"]], first["rev"]) == (["map.png"], rows[3].rowid)
+        assert [entry["artifacts"] for entry in second] == ([] if upto == 4 else [[]])
+    # Nor is it told of a report from before that end, where there is none of this one.
+    again = [*rows[:7], *_rows(("ended", {"reason": "done"}), ("status", {"from": "working", "to": "done", "_made": [*drawn, *drawn]}), start=107)]
+    assert [len(entry["artifacts"]) for entry in _by_type(normalize(_facts(status="done"), again), "report")] == [1]
+
+
 def test_a_request_for_approval_is_said_by_its_command_alone():
     view = kinds.ask_view(
         {"id": "q1", "kind": "permission", "category": "run_command", "detail": {"command": "rm -r old/", "cwd": "D:/x"}}
@@ -123,6 +189,153 @@ def test_a_run_comes_to_a_turn_with_what_was_said_thought_and_done_in_it():
     outline = made.outlines[0]
     assert outline["kinds"] == {"thinking": 1, "shell": 1} and outline["has_reply"] and outline["rev"] == turn["rev"]
     assert made.rev == turn["rev"]
+
+
+def test_that_it_tries_again_is_an_entry_of_its_own_between_what_came_before_and_after():
+    rows = _rows(
+        ("turn_start", {}),
+        ("retrying", {}),
+        ("reply_start", {}),
+        ("text", {"text": "Half a sen"}),
+        ("retrying", {}),
+        ("text", {"text": "A whole one."}),
+        ("ended", {"reason": "completed"}),
+    )
+    made = normalize(_facts(), rows)
+    assert [entry["type"] for entry in made.entries] == ["turn", "brief", "retrying", "reply", "retrying", "reply"]
+    first = _by_type(made, "retrying")[0]
+    # What stands of it is when, and in which turn: a page has the words.
+    assert first == {
+        "type": "retrying", "id": f"{CID}:2", "cursor": rows[1].rowid, "rev": rows[1].rowid, "at": rows[1].ts, "turn": f"{CID}/1", "commission": CID,
+    }
+    # No step of the work.
+    assert made.outlines[0]["steps"] == 0 and made.outlines[0]["kinds"] == {}
+
+
+def test_what_the_user_said_and_it_was_not_told_as_it_ended_is_marked_until_it_goes_on():
+    started = [("turn_start", {}), ("told", {"text": "make it blue"}), ("told", {"text": "keep the logo"})]
+    failed = [("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3]}), ("ended", {"reason": "error"})]
+    goes_on = [("status", {"from": "failed", "to": "queued", "reason": "again"}), ("status", {"from": "queued", "to": "working", "reason": "taken up"})]
+
+    def said(made: Any) -> list[tuple[str, bool, int]]:
+        return [(entry["text"], entry.get("unsaid", False), entry["rev"]) for entry in _by_type(made, "brief")[1:]]
+
+    rows = _rows(*started, *failed, *goes_on)
+    stuck = normalize(_facts(), rows[:5])
+    # (As new as the row that says so: a page that looks on is told.)
+    assert said(stuck) == [("make it blue", False, rows[1].rowid), ("keep the logo", True, rows[3].rowid)]
+    assert _by_type(stuck, "turn")[0]["end"] == "failed"
+    again = normalize(_facts(), rows)
+    assert said(again) == [("make it blue", False, rows[1].rowid), ("keep the logo", False, rows[5].rowid)]
+    # What it was redirected with is shown only from the turn it begins.
+    redirected = normalize(_facts(), _rows(
+        ("turn_start", {}), ("redirected", {"text": "write a summary"}),
+        ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [2]}), ("ended", {"reason": "error"}),
+    ))
+    assert [(text, unsaid) for text, unsaid, _rev in said(redirected)] == [("write a summary", True)]
+    # An answer is shown with what it answers, and so is that it was not told.
+    asked = [
+        ("turn_start", {}), ("status", {"from": "working", "to": "waiting_user", "reason": "asks"}),
+        ("asked", {"question_id": "q1", "kind": "report", "summary": "Which colour?"}),
+        ("status", {"from": "waiting_user", "to": "queued", "reason": "answered"}), ("answered", {"text": "blue", "resumed": True}),
+        ("status", {"from": "queued", "to": "failed", "reason": "gone", "_untold": [5]}),
+    ]
+    rows = _rows(*asked, ("status", {"from": "failed", "to": "queued", "reason": "again"}))
+    assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(normalize(_facts(), rows[:6]), "ask")] == [("blue", True)]
+    assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(normalize(_facts(), rows), "ask")] == [("blue", None)]
+    # Given to the tool that asked, which came to nothing with it: it is the answer it was, and no second thing the user said.
+    given = [
+        *asked[:3], ("tool_answered", {"text": "blue", "choice": ""}), ("status", {"from": "waiting_user", "to": "working", "reason": "answered"}),
+        ("answered", {"text": "blue", "resumed": True, "_question": "q1"}), ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [6]}),
+    ]
+    made = normalize(_facts(), _rows(*given))
+    assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(made, "ask")] == [("blue", True)] and said(made) == []
+    # So it is where the next was asked by then, which waits on for an answer of its own.
+    late = [
+        *given[:5], ("status", {"from": "working", "to": "waiting_user", "reason": "asks"}),
+        ("asked", {"question_id": "q2", "kind": "report", "summary": "Which font?"}),
+        ("answered", {"text": "blue", "resumed": True, "_question": "q1"}),
+    ]
+    for ends, stands, state in (("failed", {"_untold": [8]}, "withdrawn"), ("working", {}, "answered")):
+        made = normalize(_facts(), _rows(*late, ("status", {"from": "waiting_user", "to": ends, "reason": "so", **stands})))
+        assert [(ask.get("answer"), ask.get("unsaid"), ask["state"]) for ask in _by_type(made, "ask")] == [
+            ("blue", True if stands else None, "answered"), (None, None, state),
+        ]
+        assert said(made) == []
+    # Done, nobody is told it any more.
+    done = normalize(_facts(), _rows(*started, ("status", {"from": "working", "to": "done", "reason": "ok", "_untold": [2, 3]}), ("ended", {"reason": "completed"})))
+    assert [unsaid for _text, unsaid, _rev in said(done)] == [True, True]
+
+
+def test_what_nobody_is_told_after_all_is_shown_as_that_whatever_the_commission_becomes():
+    rows = _rows(
+        ("turn_start", {}), ("told", {"text": "one", "_waits": True}), ("status", {"from": "working", "to": "waiting_user", "reason": "asks"}),
+        ("asked", {"question_id": "q1", "kind": "report", "summary": "Which colour?"}), ("status", {"from": "waiting_user", "to": "queued", "reason": "answered"}),
+        ("answered", {"text": "blue", "resumed": True}), ("told", {"text": "two", "_waits": True}),
+        ("waits_no_more", {"of": [2], "void": True}), ("waits_no_more", {"of": [6], "void": True}),
+        ("status", {"from": "queued", "to": "failed", "reason": "gone", "_untold": [7]}), ("status", {"from": "failed", "to": "queued", "reason": "again"}),
+    )
+
+    def shown(upto: int) -> dict[str, tuple[Any, Any, int]]:
+        made = normalize(_facts(), rows[:upto])
+        return {entry.get("answer") or entry["text"]: (entry.get("unheard"), entry.get("unsaid"), entry["rev"]) for kind in ("brief", "ask") for entry in _by_type(made, kind)}
+
+    # As new as the row that says so, and each by itself.
+    assert shown(8)["one"] == (None, True, rows[7].rowid) and shown(8)["blue"][1] is None and shown(8)["two"][:2] == (True, None)
+    assert shown(9)["blue"][1:] == (True, rows[8].rowid)
+    assert [shown(10)[text][1] for text in ("one", "blue", "two")] == [True, True, True]
+    # Taken up again, what waited is about to be heard; what was given up is not.
+    assert [shown(11)[text][:2] for text in ("one", "blue", "two")] == [(None, True), (None, True), (True, None)]
+
+
+def test_what_the_user_said_is_shown_as_not_heard_until_it_is_on_record_that_it_waits_no_more():
+    said = [("told", {"text": text, "_waits": True}) for text in ("make it blue", "keep the logo", "mind the margins")]
+
+    def shown(made: Any) -> list[tuple[str, bool, int]]:
+        return [(entry["text"], entry.get("unheard", False), entry["rev"]) for entry in _by_type(made, "brief")[1:]]
+
+    rows = _rows(("turn_start", {}), *said, ("waits_no_more", {"of": [2, 4]}), ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3]}))
+    at_work = normalize(_facts(), rows[:4])
+    assert shown(at_work) == [(text, True, row.rowid) for text, row in zip(("make it blue", "keep the logo", "mind the margins"), rows[1:4], strict=True)]
+    # As new as the row that says so: a page that looks on is told.
+    heard = normalize(_facts(), rows[:5])
+    assert shown(heard) == [("make it blue", False, rows[4].rowid), ("keep the logo", True, rows[2].rowid), ("mind the margins", False, rows[4].rowid)]
+    # Over, or stuck, nobody is about to hear the rest: that it was not said is told by another mark.
+    over = normalize(_facts(), rows)
+    assert [(text, unheard) for text, unheard, _rev in shown(over)] == [(text, False) for text in ("make it blue", "keep the logo", "mind the margins")]
+    assert [entry["text"] for entry in _by_type(over, "brief") if entry.get("unsaid")] == ["keep the logo"]
+    # Taken up again it is about to be heard, and is to be had back; not what the agent was handed, whatever came of that.
+    goes_on = ("status", {"from": "failed", "to": "queued", "reason": "again"})
+    again = normalize(_facts(), _rows(("turn_start", {}), *said, ("waits_no_more", {"of": [2, 4]}), ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3, 4]}), goes_on))
+    assert [(text, unheard) for text, unheard, _rev in shown(again)] == [("make it blue", False), ("keep the logo", True), ("mind the margins", False)]
+    # What was handed over may be put on record only once it is over: that says nothing of the rest.
+    late = _rows(("turn_start", {}), *said, ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3, 4]}), ("waits_no_more", {"of": [2]}))
+    assert not any(unheard for _text, unheard, _rev in shown(normalize(_facts(), late)))
+    # Nor is any of it newer for that: a page is told of nothing.
+    assert _by_type(normalize(_facts(), late), "brief") == _by_type(normalize(_facts(), late[:-1]), "brief")
+    # Of one that was done nothing is still to be said.
+    done = normalize(_facts(), _rows(("turn_start", {}), *said, ("status", {"from": "working", "to": "done", "reason": "ok"}), ("status", {"from": "done", "to": "queued", "reason": "again"})))
+    assert not any(unheard for _text, unheard, _rev in shown(done))
+    # What was put on record before anybody kept that is shown as it was.
+    assert shown(normalize(_facts(), _rows(("turn_start", {}), ("told", {"text": "make it blue"}))))[0][1] is False
+
+
+def test_what_the_user_took_back_is_gone_from_its_turn_and_a_page_that_has_it_is_told():
+    said = ("taken_back", {"text": "make it blue", "_waits": True})
+    more = ("told", {"text": "keep the logo", "_waits": True})
+    rows = _rows(("turn_start", {}), said, more, ("taken_back", {"of": 2}))
+    made = normalize(_facts(), rows)
+    gone, stays = _by_type(made, "brief")[1:]
+    # In its place still, with nothing of what was said, and as new as its being taken back.
+    assert (gone["id"], gone["gone"], gone["text"], gone["turn"], gone["cursor"], gone["rev"]) == (f"{CID}:2", True, "", f"{CID}/1", rows[1].rowid, rows[3].rowid)
+    assert "unheard" not in gone and (stays["text"], stays["unheard"], stays["rev"]) == ("keep the logo", True, rows[2].rowid)
+    assert made.outlines[0]["rev"] == rows[3].rowid
+    # It began the turn it was said before: a page has it in that by now.
+    before = normalize(_facts(), _rows(said, ("turn_start", {}), ("taken_back", {"of": 1})))
+    assert [entry["turn"] for entry in _by_type(before, "brief") if entry.get("gone")] == [f"{CID}/2"]
+    # Taken back before any began, it is nowhere, nor in the one that does.
+    never = normalize(_facts(), _rows(said, ("taken_back", {"of": 1}), more, ("turn_start", {})))
+    assert [entry["text"] for entry in _by_type(never, "brief")][1:] == ["keep the logo"]
 
 
 def test_a_call_without_an_end_is_interrupted_with_its_turn_and_one_without_a_start_is_passed_over():
@@ -179,6 +392,23 @@ def test_a_question_is_answered_or_withdrawn_in_its_entry():
     withdrawn = normalize(_facts(), _rows(("turn_start", {}), asked, ("question_withdrawn", {"question": "x"})))
     ask = _by_type(withdrawn, "ask")[0]
     assert ask["state"] == "withdrawn" and ask["rev"] > ask["cursor"]
+
+
+def test_a_question_says_since_when_nobody_waits_for_its_answer():
+    """By the first row that says so: what it was answered may be put on record later, or never."""
+    def asked(name: str) -> tuple[str, dict[str, Any]]:
+        return ("asked", {"question_id": name, "kind": "report", "summary": "Which file?"})
+
+    waits, goes_on = ("status", {"from": "working", "to": "waiting_user"}), ("status", {"from": "waiting_user", "to": "working"})
+    rows = _rows(
+        ("turn_start", {}), asked("q1"), waits, goes_on, ("answered", {"text": "the second"}),
+        asked("q2"), ("tool_answered", {"text": "blue"}), asked("q3"), asked("q4"), ("question_withdrawn", {"question": "x"}), asked("q5"),
+    )
+    asks = _by_type(normalize(_facts(status="waiting_user"), rows), "ask")
+    assert [ask["ended_at"] for ask in asks] == [rows[at].ts for at in (3, 6, 8, 9)] + [None]
+    # Put on record once its commission had gone on already: nobody is known to have waited for it.
+    late = _by_type(normalize(_facts(), [*rows[:5], *_rows(asked("q2"), start=200)]), "ask")[1]
+    assert (late["state"], late["ended_at"]) == ("withdrawn", late["at"])
 
 
 def test_a_commission_that_never_got_to_work_has_a_turn_stuck_with_its_code():
@@ -341,9 +571,46 @@ def test_those_a_team_call_starts_are_all_on_it_and_none_on_a_call_that_starts_n
         ("subagent_started", {"name": "A", "commission_id": "k1", "tool_call_id": "t"}),
         ("subagent_started", {"name": "B", "commission_id": "k2", "tool_call_id": "t"}),
     )
-    message, started = _by_type(normalize(_facts(), rows), "tool")
+    made = normalize(_facts(), rows)
+    message, started = _by_type(made, "tool")
     assert "child" not in message
     assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
+    # The line that sums it up counts all of a team; the note to another session is one of its own.
+    assert made.outlines[0]["kinds"]["agent"] == 2 + (message["tool_kind"] == "agent")
+
+
+def test_the_line_that_sums_a_turn_up_counts_no_file_as_changed_that_could_not_be():
+    def edit(number: int, *, wrong: bool) -> list[tuple[str, dict[str, Any]]]:
+        call_id = f"e{number}"
+        return [
+            ("tool_start", {"tool_call_id": call_id, "tool_name": "edit", "args": {"file_path": "a.md"}}),
+            ("tool_end", {"tool_call_id": call_id, "tool_name": "edit", "is_error": wrong, "text": "held open" if wrong else "ok"}),
+        ]
+
+    kinds_of = lambda *items: normalize(_facts(), _rows(("turn_start", {}), *items)).outlines[0]["kinds"]  # noqa: E731
+    assert kinds_of(*edit(1, wrong=True)) == {}
+    assert kinds_of(*edit(1, wrong=True), *edit(2, wrong=False)) == {"edit": 1}
+
+
+def test_those_a_piece_of_code_starts_are_all_on_the_call_it_is():
+    """An agent of another maker calls the host's tools from code, as often as it likes in one call of its own."""
+    code = {"code": "for (const part of parts) await tools.host.hand_to_partner(part)"}
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "c", "tool_name": "execute", "args": code}),
+        ("subagent_started", {"name": "A", "commission_id": "k1", "tool_call_id": "c"}),
+        ("subagent_started", {"name": "B", "commission_id": "k2", "tool_call_id": "c"}),
+        ("tool_end", {"tool_call_id": "c", "tool_name": "execute", "is_error": False, "text": "done"}),
+        # Of the next call of that id, which is not written yet.
+        ("subagent_started", {"name": "C", "commission_id": "k3", "tool_call_id": "c"}),
+        # A tool that starts one: a second said of the same call is none of its.
+        ("tool_start", {"tool_call_id": "d", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("subagent_started", {"name": "D", "commission_id": "k4", "tool_call_id": "d"}),
+        ("subagent_started", {"name": "E", "commission_id": "k5", "tool_call_id": "d"}),
+    )
+    started, one = _by_type(normalize(_facts(), rows), "tool")
+    assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
+    assert one["child"]["name"] == "D" and "children" not in one
 
 
 def test_a_task_agent_said_to_be_started_by_a_call_not_written_yet_is_on_that_call_once_it_is():
@@ -650,8 +917,8 @@ def test_a_runtime_of_another_kind_is_heard_out_by_what_it_says():
     first, second = _by_type(made, "tool")
     assert (first["tool_kind"], first["subject"], first["files"][0]["added"]) == ("edit", "Edit main.py", 3)
     assert second["state"] == "denied"
-    # Two calls on two things: two of a kind (one thing done twice is counted once).
-    assert made.outlines[0]["files_changed"] == 1 and made.outlines[0]["kinds"]["edit"] == 2
+    # The one that was not allowed changed nothing.
+    assert made.outlines[0]["files_changed"] == 1 and made.outlines[0]["kinds"]["edit"] == 1
 
 
 def test_a_long_text_is_a_preview_with_where_its_whole_is():

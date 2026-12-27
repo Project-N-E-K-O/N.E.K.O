@@ -14,6 +14,8 @@ from main_logic.voice_input.activation import (
 )
 from main_logic.voice_input.wake_word.sherpa_backend import SherpaWakeWordConfig, SherpaWakeWordDetector
 
+from tests.support.loop_waits import WaitBudget
+
 
 class ReadyScorer:
     calls = 0
@@ -66,10 +68,10 @@ async def test_real_model_activates_without_vad_or_speaker_and_delivers_original
             frame = AudioFrame(offset // 640, offset // 2, (offset + len(chunk)) // 2,
                                10 + offset / 32000, 16000, chunk, generation)
             await runtime.feed(frame, voice_activity=False)
-        async with asyncio.timeout(5):
-            while runtime.state is not ActivationState.ACTIVE or runtime.pending_output_bytes:
-                assert runtime.state is not ActivationState.UNAVAILABLE
-                await asyncio.sleep(0.01)
+        budget = WaitBudget(5)
+        while runtime.state is not ActivationState.ACTIVE or runtime.pending_output_bytes:
+            assert runtime.state is not ActivationState.UNAVAILABLE and not budget.spent()
+            await asyncio.sleep(0.01)
         assert scorer.calls == 0
         assert sum(d.reason == "wake_word_detected" for d in decisions) == 1
         assert received

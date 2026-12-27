@@ -53,6 +53,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from utils.deployment import is_remote_backend_deployment
+
 from . import _shared
 from ._shared import _now_iso, logger
 from .results import _emit_main_event, _send_main_event
@@ -185,6 +187,12 @@ class HudTasks:
         self._asked_below: Dict[str, Dict[str, Dict[str, Any]]] = {}
         # Structured HUD ``ui_notice`` + English fallback brief for ended tasks, by task id.
         self._ui_notices: Dict[str, tuple[Dict[str, Any], str]] = {}
+        # The sessions nothing is shown of (``withhold``).
+        self._withheld: frozenset[str] = frozenset()
+
+    def withhold(self, session_ids: frozenset[str]) -> None:
+        """Take in nothing of what is done in these sessions from now on: whoever asks is told of no such task."""
+        self._withheld = session_ids
 
     def _prune(self) -> None:
         cutoff = self._clock() - HUD_RETENTION_SECONDS
@@ -252,6 +260,8 @@ class HudTasks:
         That is its own task; for a task agent's own task agent, the task
         shown above it, when what that one shows of it changed.
         """
+        if getattr(commission, "session_id", None) in self._withheld:
+            return None
         if commission.parent_id is not None:
             return self._below(commission)
         task = hud_task(commission)
@@ -402,6 +412,7 @@ class HudTasks:
         self._parents.clear()
         self._asked_below.clear()
         self._ui_notices.clear()
+        self._withheld = frozenset()
 
 
 hud = HudTasks()
@@ -1752,6 +1763,10 @@ async def ready_host() -> Any:
                     on_approval_opened=_on_governance_approval_opened,
                     on_approval_closed=_on_governance_approval_closed,
                 )
+            if is_remote_backend_deployment():
+                # What the user of this computer has in other programs is not told to a page on another one.
+                # (None is gone on with from there, so there will be no others.)
+                hud.withhold(await host.outside.records.gone_on_with())
             for commission in await host.ledger.select(statuses=ACTIVE_STATUSES, oldest_first=True):
                 if hud.get(commission.id) is None:
                     hud.update(commission)

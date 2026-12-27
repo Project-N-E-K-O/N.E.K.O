@@ -28,7 +28,7 @@ html.neko-niri-pet-physical-crop {
 }
 
 /* 样子在 home-notices.css */
-#neko-feedback-upgrade-notice {
+:is(#neko-feedback-upgrade-notice, #neko-memory-sync-notice) {
     --feedback-notice-inset: min(16px, calc(var(--neko-pet-visible-width, 100vw) / 10), calc(var(--neko-pet-visible-height, 100vh) / 10));
     position: fixed;
     left: calc(var(--neko-pet-visible-left, 0px) + var(--feedback-notice-inset));
@@ -47,10 +47,13 @@ html.neko-niri-pet-physical-crop {
 
 /* 聊天胶囊压在底边正中（宽 430），这一条靠左放、写到胶囊前面就折行 */
 @media (min-width: 1000px) {
-    #neko-feedback-upgrade-notice {
+    :is(#neko-feedback-upgrade-notice, #neko-memory-sync-notice) {
         max-width: min(620px, calc(50vw - 215px - 32px));
     }
 }
+
+/* 两条放在同一处：等用户决定的那条先露面，关掉或处理完再轮到升级提示 */
+body:has(> #neko-memory-sync-notice) > #neko-feedback-upgrade-notice { display: none; }
 
 /* 小剧场皮肤的弹窗（结束演绎、生成画面和配乐）：样子跟通用弹窗走（static/css/neko-ui.css 的「共用弹窗」一节），
    这里只留它本来的用意：透明桌面窗口上不铺遮罩。 */

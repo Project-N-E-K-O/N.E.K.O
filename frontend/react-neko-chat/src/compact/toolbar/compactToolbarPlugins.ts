@@ -3,6 +3,7 @@
 // 三层点击行为优先级：用户本机覆写（localStorage）> 开发者推荐（plugin.toml [plugin.toolbar]）> 按插件能力自动判断。
 // 自动判断规则：有零必填参数 quick_actions → 快捷面板；否则有独立面板 has_panel → 直开插件页；否则纯后台启停开关。
 import { isSafeToolbarPluginId } from './compactToolbarItems';
+import { toolbarMutationFetch } from './compactToolbarMutation';
 
 export type ToolbarPluginActionMode = 'auto' | 'quick_actions' | 'entry' | 'panel' | 'toggle';
 
@@ -282,17 +283,6 @@ export function getCurrentToolbarLocale(): string {
   return typeof docLang === 'string' && docLang.trim() ? docLang.trim() : '';
 }
 
-type LocalMutationSecurityGlobal = {
-  getMutationHeaders?: () => Promise<Record<string, string>> | Record<string, string>;
-  refreshToken?: () => Promise<unknown>;
-};
-
-let cachedFallbackCsrfToken = '';
-
-export function resetCachedToolbarCsrfTokenForTest(): void {
-  cachedFallbackCsrfToken = '';
-}
-
 /**
  * Defense-in-depth against clickjacking: reject toolbar plugin mutations when
  * rendered inside a cross-origin iframe (pairs with server-side frame-ancestors 'self').
@@ -339,60 +329,6 @@ function extractApiErrorMessage(payload: Record<string, unknown>): string {
     }
   }
   return '';
-}
-
-async function resolveMutationCsrfHeaders(forceRefresh: boolean): Promise<Record<string, string>> {
-  const security = typeof window !== 'undefined'
-    ? (window as unknown as { nekoLocalMutationSecurity?: LocalMutationSecurityGlobal }).nekoLocalMutationSecurity
-    : undefined;
-  try {
-    if (security && typeof security.getMutationHeaders === 'function') {
-      if (forceRefresh && typeof security.refreshToken === 'function') {
-        await security.refreshToken();
-      }
-      const headers = await security.getMutationHeaders();
-      if (headers && typeof headers === 'object') {
-        if (typeof headers['X-CSRF-Token'] === 'string' && headers['X-CSRF-Token']) {
-          cachedFallbackCsrfToken = headers['X-CSRF-Token'];
-        }
-        return headers;
-      }
-    }
-  } catch { /* fall back to page_config */ }
-  if (forceRefresh) cachedFallbackCsrfToken = '';
-  if (cachedFallbackCsrfToken) {
-    return { 'X-CSRF-Token': cachedFallbackCsrfToken };
-  }
-  try {
-    const resp = await fetch('/api/config/page_config', { cache: 'no-store' });
-    const cfg = resp.ok ? await resp.json() as Record<string, unknown> : null;
-    const token = cfg && typeof cfg.autostart_csrf_token === 'string' ? cfg.autostart_csrf_token : '';
-    if (token) {
-      cachedFallbackCsrfToken = token;
-      return { 'X-CSRF-Token': token };
-    }
-  } catch { /* guarded POST will surface rejection */ }
-  return {};
-}
-
-async function toolbarMutationFetch(url: string, init: RequestInit): Promise<Response> {
-  const send = async (forceRefresh: boolean) => {
-    const csrfHeaders = await resolveMutationCsrfHeaders(forceRefresh);
-    const mergedHeaders = {
-      ...(init.headers as Record<string, string> | undefined),
-      ...csrfHeaders,
-    };
-    return fetch(url, { ...init, headers: mergedHeaders });
-  };
-  const response = await send(false);
-  if (response.status !== 403 || typeof response.clone !== 'function') return response;
-  try {
-    const body = await response.clone().json() as Record<string, unknown>;
-    if (!body || body.error_code !== 'csrf_validation_failed') return response;
-  } catch {
-    return response;
-  }
-  return send(true);
 }
 
 export async function fetchToolbarPlugins(options?: {

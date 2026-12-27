@@ -32,6 +32,8 @@ from plugin.server.infrastructure import package_download as module_download
 from plugin.server.infrastructure import plugin_tool_runtime as module
 from plugin.server.infrastructure.package_fetch import FetchedAsset, NoRoutesLeft, RouteFailed
 
+from tests.support.loop_waits import WaitBudget
+
 
 @pytest.fixture
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -673,8 +675,8 @@ def test_two_threads_preparing_together_download_once(root, monkeypatch):
     threads = [threading.Thread(target=worker) for _ in range(2)]
     for thread in threads:
         thread.start()
-    deadline = time.monotonic() + 5
-    while pypi.wheel_downloads == 0 and time.monotonic() < deadline:
+    budget = WaitBudget(5)
+    while pypi.wheel_downloads == 0 and not budget.spent():
         time.sleep(0.01)
     assert module.read_tool_runtime_status().state == "preparing"
     gate.set()

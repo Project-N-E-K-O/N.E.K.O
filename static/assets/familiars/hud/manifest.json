@@ -2,7 +2,7 @@
   "note": "任务悬浮窗的小猫图：由 frontend/plugin-manager/scripts/build-hud-familiar-sprites.cjs 生成，不要手改。sources 是生成时读过的源文件，mirrors 是叠法照着抄的文件；哈希对不上就重新跑那个脚本。",
   "generator": {
     "path": "frontend/plugin-manager/scripts/build-hud-familiar-sprites.cjs",
-    "sha256": "da8690c6fac9175bb50e0420d335bba97dfca268728f4f0e6e08ae3e2359658b"
+    "sha256": "1187297f31da5c2befe2a18062420a7f4f93ab12b66328587509d8e9c14ed786"
   },
   "sources": {
     "frontend/plugin-manager/src/assets/familiars/formal/boss/body.png": "169cc01e0d4e57c10c32ae77e3e7676e6ded0869244570ff9e611ee95add9433",
@@ -41,11 +41,11 @@
     "frontend/plugin-manager/src/assets/familiars/formal/props/whistle.png": "0ceb6021f928a9814e12681580a2911d380f8c4ecc02684f30724c0ac79ba9a0",
     "frontend/plugin-manager/src/components/power/colony/figure/familiarArt.ts": "e7ad0f3b97470548ff85c8eb402a2e59983e885732cb5e84983a7cca42df7ff2",
     "frontend/plugin-manager/src/components/power/colony/figure/familiarIdentity.ts": "ee2bc2540ef895e0437468b05403f03918a08b32e4d879bf36bec54e6949dd38",
-    "frontend/plugin-manager/src/components/power/colony/figure/familiarRig.ts": "01724cf377440eea66971cc92d626fac5c725cbd0dcecc0c1a640e16a15263bf"
+    "frontend/plugin-manager/src/components/power/colony/figure/familiarRig.ts": "2e95e5ce880258c7a91d5547eaa9f939c0472be0eff09f26177fa7766c3c0700"
   },
   "mirrors": {
-    "frontend/plugin-manager/src/components/power/colony/figure/FamiliarFigure.vue": "b8f95f746a144a9c32f6f27bca085441b333f6c049653281041051574fe647e5",
-    "frontend/plugin-manager/src/components/power/colony/figure/familiarMotion.css": "e99c2ffdb2d92b9ae741f26c3f9228cd219301af17d5b2063c714e8f019f2cd5"
+    "frontend/plugin-manager/src/components/power/colony/figure/FamiliarFigure.vue": "490b10ac036e959602435a5526ec89b660a62b3d5d391e7f623f193b302024f7",
+    "frontend/plugin-manager/src/components/power/colony/figure/familiarMotion.css": "d74a12cfafb82fb48e64a86dec17ee09ee333b9f7f4a31db72506702b9e13752"
   },
   "frame": {
     "pad": 12,
@@ -115,5 +115,23 @@
     "messenger-sleeping",
     "messenger-success",
     "messenger-unlanded"
-  ]
+  ],
+  "stage": {
+    "role": "general",
+    "poses": [
+      "idle",
+      "working",
+      "waiting",
+      "sleeping",
+      "success"
+    ],
+    "spritePx": 396,
+    "sprites": [
+      "general-idle",
+      "general-working",
+      "general-waiting",
+      "general-sleeping",
+      "general-success"
+    ]
+  }
 }

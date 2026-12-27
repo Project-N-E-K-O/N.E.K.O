@@ -21,7 +21,7 @@ import NekoIcon from '@/components/common/NekoIcon.vue'
 import FoldBox from './FoldBox.vue'
 import StepRow from './StepRow.vue'
 import { useDetail } from '../detail'
-import { spanWords } from '../format'
+import { doneWords, spanWords } from '../format'
 import { countSteps, namedKinds, spanOf } from '../journal/turns'
 import type { Counted, ProcessBlock } from '../journal/turns'
 import type { TurnEnd } from '../journal/types'
@@ -50,8 +50,7 @@ const settled = computed(() => props.end === 'done' || props.end === 'closed')
 const counts = computed(() => namedKinds(props.block ? countSteps(props.block.steps) : props.counted ?? []))
 const title = computed(() => {
   if (counts.value.named.length === 1 && counts.value.named[0]!.kind === 'thinking') return t('process.thought')
-  const words = counts.value.named.map(({ kind, count }) => n(`process.${kind}`, count)).join(t('process.and'))
-  return counts.value.more ? t('process.more', { list: words }) : words || t('process.none')
+  return doneWords(counts.value, { t, n })
 })
 const when = computed(() => {
   if (!props.block) return ''

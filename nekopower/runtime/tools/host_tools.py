@@ -146,6 +146,7 @@ def build_host_tools(
     *,
     local: Mapping[str, Sequence[AgentTool]] | None = None,
     disabled: Iterable[str] = (),
+    partners: bool = False,
 ) -> list[AgentTool]:
     """Build the tools the host carries out, and ``more_tools`` with the groups this session has.
 
@@ -154,6 +155,8 @@ def build_host_tools(
     reached through ``more_tools`` is left out of its group by its own
     name, and a whole group by the group's. (A tool offered by name is
     left out by whoever takes this list, as every other tool is.)
+    ``partners``: the session may ask in the partners registered for it with
+    tools of their own (``TaskAgentSpec.partners``).
     """
     from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS as groups
 
@@ -227,7 +230,8 @@ def build_host_tools(
             active_jobs = len(ctx.jobs.running()) + (
                 len(ctx.monitors.active_monitors()) if ctx.monitors is not None else 0
             )
-            ask_payload: dict[str, Any] = {"questions": questions}
+            # (By the number of this call its end tells that it has the answer.)
+            ask_payload: dict[str, Any] = {"questions": questions, "tool_call_id": call.id}
             if active_jobs > 0:
                 ask_payload["active_jobs"] = active_jobs
             reply = await ask_host("ask_user", ask_payload, call)
@@ -238,6 +242,8 @@ def build_host_tools(
     if "report" in capabilities:
 
         async def report(args: dict[str, Any], call: ToolCallInfo) -> AgentToolResult:
+            # As it says so, not as that goes through: the user may be asked first, and say more meanwhile.
+            knew = ctx.knows() if ctx.knows is not None else None
             status = str(args["status"])
             summary = str(args["summary"]).strip()
             if not summary:
@@ -285,7 +291,7 @@ def build_host_tools(
                 # which keeps the session's card. No part of the report itself.
                 told["duty"] = str(args["duty"]).strip()
             reply = await ask_host("report", told, call)
-            ctx.emit_report(payload)
+            ctx.emit_report(payload if knew is None else {**payload, "given": knew})
             terminal = status in TERMINAL_REPORT_STATUSES
             text = f"report delivered ({status}).{_host_note(reply)}"
             return text_result(text, terminate=True if terminal else None)
@@ -465,6 +471,42 @@ def build_host_tools(
             on_demand("agents", "list_agents", list_agents)
             on_demand("agents", "send_message", send_message)
             on_demand("agents", "interrupt_agent", interrupt_agent)
+
+    if partners and offers_subagents(capabilities) and "partner_start" in capabilities:
+        from config.prompts.prompts_nekopower_partners import (
+            PARTNER_MESSAGE_TOOL,
+            PARTNER_STOP_TOOL,
+            PARTNER_TOOL,
+            PARTNER_TOOL_SCHEMAS,
+        )
+
+        async def hand_to_partner(args: dict[str, Any], call: ToolCallInfo) -> str:
+            reply = await ask_host("partner_start", {
+                "partner": str(args["partner"]), "description": str(args["description"]), "prompt": str(args["prompt"]),
+                "changes_files": args.get("changes_files") is True, "tool_call_id": call.id,
+            }, call)
+            return said(reply, "message")
+
+        async def message_partner(args: dict[str, Any], call: ToolCallInfo) -> str:
+            agent, message = str(args["agent"]).strip(), str(args["message"])
+            if not agent or not message.strip():
+                raise ToolError("agent and message must be non-empty strings")
+            await ask_host("subagent_send", {"agent": agent, "message": message}, call)
+            return f"message delivered to {agent}"
+
+        async def stop_partner(args: dict[str, Any], call: ToolCallInfo) -> str:
+            agent = str(args["agent"]).strip()
+            if not agent:
+                raise ToolError("agent must be a non-empty string")
+            await ask_host("subagent_interrupt", {"agent": agent}, call)
+            return f"{agent} is stopped"
+
+        tools.extend(
+            define_tool(PARTNER_TOOL_SCHEMAS[name], carried_out)
+            for name, carried_out in (
+                (PARTNER_TOOL, hand_to_partner), (PARTNER_MESSAGE_TOOL, message_partner), (PARTNER_STOP_TOOL, stop_partner),
+            )
+        )
 
     def said(reply: dict[str, Any], key: str) -> str:
         text = reply.get(key)

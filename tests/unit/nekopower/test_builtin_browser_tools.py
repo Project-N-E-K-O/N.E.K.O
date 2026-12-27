@@ -31,6 +31,7 @@ from nekopower.builtin.browser import tools as tools_module
 from nekopower.builtin.browser.cdp import CdpClosed, CdpError, CdpTimeout
 from nekopower.builtin.browser.tools import CLOSED_BY_USER, SCREENSHOT_MAX_BYTES, TOOL_PREFIX, BrowserTools, cap_lines
 from nekopower.host.capabilities import BuiltinOutcome
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fake_cdp_browser import (
     BROWSER_PID,
     ORDER,
@@ -1566,8 +1567,8 @@ async def test_closing_does_not_wait_for_a_browser_that_a_call_is_still_bringing
     world.launch_gate = asyncio.Event()
     # The call holds the tools while the browser comes up, which it never does here.
     calling = asyncio.ensure_future(tools.call(TOOL_PREFIX + "navigate_page", {"url": ORDER}))
-    deadline = asyncio.get_running_loop().time() + 5.0
-    while not world.launched and asyncio.get_running_loop().time() < deadline:
+    budget = WaitBudget(5.0)
+    while not world.launched and not budget.spent():
         await asyncio.sleep(0.005)
     assert world.launched and not calling.done()
 
@@ -1972,9 +1973,9 @@ async def test_headless_browser_tools_use_headless_prefix_idle_timeout_and_cold_
         assert "headless_take_snapshot" in stale.text and "browser_take_snapshot" not in stale.text
 
         # Wait past idle timeout so idle timer closes and frees the headless browser.
-        deadline = asyncio.get_running_loop().time() + 5.0
+        budget = WaitBudget(5.0)
         while session.holds_a_browser:
-            if asyncio.get_running_loop().time() > deadline:
+            if budget.spent():
                 raise AssertionError("headless browser did not auto-close when idle")
             await asyncio.sleep(0.02)
         closed_calls.append(True)

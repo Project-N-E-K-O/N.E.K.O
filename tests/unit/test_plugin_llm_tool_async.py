@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.loop_waits import WaitBudget
+
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
@@ -1714,8 +1716,8 @@ def test_same_name_calls_from_two_event_loops_are_serialised():
     threads = [threading.Thread(target=command_loop), threading.Thread(target=timer_loop)]
     for t in threads:
         t.start()
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
+    budget = WaitBudget(5.0)
+    while not budget.spent():
         entry = plugin._llm_tool_locks.get("tool_a")
         if entry is not None and entry[0]._waiters:
             break

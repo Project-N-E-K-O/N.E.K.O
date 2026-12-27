@@ -1,6 +1,6 @@
 <template>
   <div
-    ref="world" class="cc" :class="{ 'is-ready': ready, 'is-replaying': replaying, 'is-holding': !!heldId }" :style="{ height: `${height}px` }"
+    ref="world" class="cc" :class="{ 'is-ready': ready, 'is-replaying': replaying, 'is-holding': !!heldId || gateShown }" :style="{ height: `${height}px` }"
     role="group" :aria-label="t('power.colony.canvas')" data-testid="colony-field"
   >
     <!-- The ground: a beam through the window and a few patches of light by day, a few stars by night. Drawn, not moving. -->
@@ -26,9 +26,9 @@
     <div class="cc-cats">
       <div
         v-for="cat in catList" :key="cat.id" :ref="el => keep(catEls, cat.id, el)"
-        class="cc-cat" :class="[`cc-cat--${cat.look}`, { 'is-held': heldId === cat.id, 'is-leaving': cat.leaving }]"
+        class="cc-cat" :class="[`cc-cat--${cat.look}`, { 'is-held': heldId === cat.id, 'is-leaving': cat.leaving, 'is-passing': gateWho === cat.id, 'is-inside': insideId === cat.id }]"
         :data-cat="cat.id" :data-look="cat.look" :data-group="cat.land" role="button" :tabindex="cat.leaving ? -1 : 0"
-        :aria-label="label(cat)" :aria-disabled="cat.leaving || undefined"
+        :aria-label="label(cat)" :aria-disabled="cat.leaving || undefined" :inert="gateWho === cat.id || undefined"
         @pointerdown="cat.leaving || engine?.catDown(cat.id, $event)" @pointerenter="hover(cat.id)" @pointerleave="hover(null)"
         @click="clicked(cat, $event)" @keydown="keyed(cat, $event)"
       >
@@ -42,6 +42,16 @@
           <!-- What whoever shows the colony hangs on a familiar (the agency: the tag of its kind). It goes along, and is not turned with the face. -->
           <slot name="cat" :id="cat.id" />
         </span>
+      </div>
+      <!-- Dropped into it, a familiar puts its project away (once the user says so). Among the familiars: before those that stand there, behind the one in the hand. -->
+      <div
+        v-if="parting !== undefined" class="cc-gate" :class="{ on: gateShown, 'is-near': gateNear !== 'far', 'is-over': gateNear === 'in' }"
+        :style="{ '--cc-door-size': `${doorSize}px`, ...(gateLift ? { '--cc-gate-lift': `${gateLift}px` } : {}) }" data-colony-gate data-testid="colony-gate" aria-hidden="true"
+      >
+        <span class="cc-gate__door"><ColonyGate v-if="gateWanted" :near="gateBusy ? 'in' : gateNear" :glow="gateBusy ? 1 : gateGlow" :giving="gateGiving" :gulps="gulps" /></span>
+        <!-- Where a familiar's body has to be: apart from the picture, which grows and must not move the mark. -->
+        <i ref="mouth" class="cc-gate__mouth" data-gate-mouth />
+        <span class="cc-gate__word">{{ t('power.colony.gate') }}</span>
       </div>
     </div>
     <div class="cc-marks">
@@ -64,14 +74,14 @@
       </div>
       <!-- The others that wait for the user: a mark at the shoulder, pressed to show what it asks. -->
       <button
-        v-for="mark in marks" :key="`mark:${mark.id}`" :ref="el => keepHang(mark.id, 'mark', el)" type="button" class="cc-mark" data-hang="mark"
+        v-for="mark in marks" :key="`mark:${mark.id}`" :ref="el => keepHang(mark.id, 'mark', el)" type="button" class="cc-mark" :class="{ 'is-inside': gateWho === mark.id }" :inert="gateWho === mark.id || undefined" data-hang="mark"
         :data-ask-label="mark.id" :aria-label="t('power.colony.askLabel', { name: mark.name })" :title="t('power.colony.markTip')"
         :style="{ '--cc-mark': `${mark.size}px` }" @pointerdown.stop @click.stop="markPressed(mark)"
       >?</button>
       <!-- What one said a moment ago, above its head. -->
-      <span v-for="said in saids" :key="`said:${said.id}`" :ref="el => keepHang(said.id, 'said', el)" class="cc-said" data-hang="said" :data-said="said.id">{{ said.text }}</span>
+      <span v-for="said in saids" :key="`said:${said.id}`" :ref="el => keepHang(said.id, 'said', el)" class="cc-said" :class="{ 'is-inside': gateWho === said.id }" data-hang="said" :data-said="said.id">{{ said.text }}</span>
       <div
-        v-if="asker" ref="bubbleFrame" class="cc-ask" :data-ask-of="asker.id" :data-side="bubbleSide" :style="{ '--cc-tail-y': `${tailY}px`, '--cc-tail-x': `${tailX}px` }"
+        v-if="asker" ref="bubbleFrame" class="cc-ask" :class="{ 'is-inside': gateWho === asker.id }" :inert="gateWho === asker.id || undefined" :data-ask-of="asker.id" :data-side="bubbleSide" :style="{ '--cc-tail-y': `${tailY}px`, '--cc-tail-x': `${tailX}px` }"
       >
         <ColonyAsk
           :ask="asker.ask!" :name="asker.name" :project="askerProject" :busy="answering?.[asker.commission ?? ''] ?? ''" :error="failed?.[asker.commission ?? ''] ?? ''"
@@ -87,16 +97,11 @@
     </div>
     <!-- Back to the worked-out layout; only once the user moved a group. -->
     <el-button v-if="arranged" class="cc-tidy" size="small" data-testid="colony-tidy" @click="tidy">{{ t('power.colony.tidy') }}</el-button>
-    <!-- Dropped here, a familiar puts its project away (once the user says so). -->
-    <div
-      class="cc-gate" :class="{ on: gateShown, 'is-over': gateOver }" :style="gateLift ? { '--cc-gate-lift': `${gateLift}px` } : undefined"
-      data-colony-gate data-testid="colony-gate" aria-hidden="true"
-    >{{ t('power.colony.gate') }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
 import type { ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { GivenAnswer } from '../ask'
@@ -104,12 +109,14 @@ import FamiliarAvatar from './FamiliarAvatar.vue'
 import ColonyAsk from './ColonyAsk.vue'
 import { BASE_PX, arrange, clamp, placeBubble, rankOf, toPx, toWorld, workOut } from './canvas/arrange'
 import type { ArrangeInput, Group, Memory, Pt } from './canvas/arrange'
-import type { CatFacts, ColonyEngine, EngineHost, Scene } from './canvas/engine'
+import type { CatFacts, ColonyEngine, EngineHost, GateNear, Scene } from './canvas/engine'
 import { catTransform, hangTransform, stillPads, tagTransform } from './canvas/paint'
 import { fromPercent, movedPlace, placeKey, toPercent } from './canvas/persist'
 import { useColonyPlaces } from './canvas/places'
 import { bodyOf, kindOf, moodOf } from './members'
 import type { ColonyMember, Territory } from './members'
+
+const ColonyGate = defineAsyncComponent(() => import('./ColonyGate.vue'))
 
 /**
  * The colony: all familiars on one ground, each project a group on a pad of its own. Where they
@@ -134,6 +141,12 @@ const props = defineProps<{
   successEnabled?: boolean
   /** How a group stands, in the words of whoever shows it; the canvas's own where it has none. */
   noteFor?: (land: string) => string
+  /**
+   * The project whose putting away is being asked about or under way; empty: none. What went into the gate stays there
+   * until this is empty again, and comes out if it is still there then. Not given: whoever shows the colony puts
+   * nothing away, and there is no gate.
+   */
+  parting?: string
 }>()
 const emit = defineEmits<{
   /** A familiar was pressed (not dragged). */
@@ -147,8 +160,10 @@ const emit = defineEmits<{
   answer: [id: string, given: GivenAnswer]
   team: [team: string, leader: string]
   holding: [held: boolean]
-  /** A familiar was dropped at the gate: its project is to be put away. */
+  /** A familiar went into the gate: its project is to be put away (told back by `parting`). */
   part: [land: string]
+  /** The gate opened for somebody to go through it, or closed behind the last: until then the canvas is still needed. */
+  gate: [open: boolean]
 }>()
 const { t, te } = useI18n()
 
@@ -225,6 +240,8 @@ function markPressed(mark: { id: string; land: string; kind: MarkKind }) {
 }
 const saids = computed(() => present.value.filter(cat => cat.said && cat.id !== asker.value?.id).map(cat => ({ id: cat.id, text: cat.said })))
 const markSize = ref(28)
+// The gate is a little larger than a familiar as they are drawn now, and never so small that one is hard to aim at it.
+const doorSize = ref(176)
 // How large each familiar is shown (whole pixels): its marks are sized for that, though it is laid out at BASE_PX.
 const shownAt = shallowReactive<Record<string, number>>({})
 
@@ -308,7 +325,7 @@ function factsFor(): Map<string, CatFacts> {
       related.delete(m.id)
       facts.set(m.id, {
         kind: kindOf(m, land, list.length), mood: moodOf(m.look),
-        still: m.look === 'unborn' || props.replaying, partable: !land.loose && !props.replaying, related: [...related],
+        still: m.look === 'unborn' || props.replaying, partable: !land.loose && !props.replaying && props.parting !== undefined, related: [...related],
       })
     }
   }
@@ -393,6 +410,7 @@ function relayout() {
   height.value = H
   arranged.value = !!memory.manual
   markSize.value = Math.max(26, Math.round(L.s * 0.3))
+  doorSize.value = Math.round(clamp(L.s * 1.35, 124, 176))
   for (const c of L.cats) {
     const px = Math.round(c.size)
     if (shownAt[c.id] !== px) shownAt[c.id] = px
@@ -438,8 +456,20 @@ let engine: ColonyEngine | null = null
 let unmounted = false
 const heldId = ref<string | null>(null)
 const lean = ref(0)
-const gateOver = ref(false)
-const gateShown = computed(() => !!heldId.value && !!scene?.facts.get(heldId.value)?.partable)
+const mouth = ref<HTMLElement | null>(null)
+const gateNear = ref<GateNear>('far')
+const gateGlow = ref(0)
+// Somebody goes into the gate, is in it, or comes out of it.
+const gateBusy = ref(false)
+/** The one on its way in or out, or inside: what hangs on it is not shown meanwhile. Inside, it is not shown either. */
+const gateWho = ref<string | null>(null)
+const insideId = ref<string | null>(null)
+/** One was inside and is on its way out again. */
+const gateGiving = ref(false)
+const gulps = ref(0)
+const gateShown = computed(() => gateBusy.value || (!!heldId.value && !!scene?.facts.get(heldId.value)?.partable))
+// How it is drawn is read once a familiar is pointed at: no part of the first screen.
+const gateWanted = ref(false)
 // The gate stands at the foot of the part of the canvas in view: the canvas may run on below the window's edge,
 // and a familiar carried by a finger cannot scroll there (the page's scrolling, by the wheel, moves it along).
 const gateLift = ref(0)
@@ -454,6 +484,8 @@ function placeGate() {
   }
   const edge = parseFloat(getComputedStyle(el).getPropertyValue('--nk-s-3')) || 12
   gateLift.value = Math.round(clamp(box.bottom - shownTo, 0, Math.max(0, box.height - gate.offsetHeight - 2 * edge)))
+  // Written at once: where its mouth is may be asked in this very moment.
+  gate.style.setProperty('--cc-gate-lift', `${gateLift.value}px`)
 }
 function followGate(on: boolean) {
   if (on) {
@@ -480,7 +512,14 @@ const host: EngineHost = {
   bubbleEl: () => bubbleFrame.value,
   tipEl: () => tip.value,
   linesEl: () => lines.value,
-  gateEl: () => world.value?.querySelector<HTMLElement>('[data-colony-gate]') ?? null,
+  gateMouth() {
+    // Not shown yet (the first move of a drag asks before it is): put where it is about to open, not where it last stood.
+    if (!gateShown.value) placeGate()
+    const box = mouth.value?.getBoundingClientRect()
+    if (!box?.width || !world.value) return null
+    const at = world.value.getBoundingClientRect()
+    return { x: box.left - at.left + box.width / 2, y: box.top - at.top + box.height / 2, rx: box.width / 2, ry: box.height / 2 }
+  },
   relayout,
   held(id, by) {
     const was = heldId.value
@@ -488,10 +527,24 @@ const host: EngineHost = {
     lean.value = by
     if (!!was !== !!id) emit('holding', !!id)
   },
-  gateOver(on) { gateOver.value = on },
+  gateAt(how, glow) {
+    gateNear.value = how
+    gateGlow.value = glow
+  },
+  gateTook(id, inside) {
+    gateGiving.value = !!id && !inside && insideId.value === id
+    gateWho.value = id
+    insideId.value = inside ? id : null
+  },
+  gateGulp() { gulps.value += 1 },
+  gateBusy(on) {
+    gateBusy.value = on
+    emit('gate', on)
+  },
   parted(id) {
     const land = memberLand.value.get(id)
     if (land && !land.loose) emit('part', land.name)
+    else engine?.giveBack()
   },
   moved: key => keepPlaces(key),
   // A drag ended: a group held back while in hand takes the host's place now, unless it was moved. And what waited for
@@ -574,6 +627,7 @@ function keyed(cat: CatView, event: KeyboardEvent) {
 const tipId = ref<string | null>(null)
 const tipCat = computed(() => (tipId.value ? byId.value.get(tipId.value) ?? null : null))
 function hover(id: string | null) {
+  if (id) gateWanted.value = true
   tipId.value = id && !heldId.value ? id : null
   if (engine) engine.setTip(tipId.value)
   else if (tipId.value && tip.value && scene) {
@@ -649,6 +703,8 @@ watch(hanging, () => {
   if (engine) engine.kick()
   else if (scene) paintStill(scene)
 }, { flush: 'post' })
+// Not put away after all, or put away and gone: whoever is still there comes out of the gate.
+watch(() => props.parting, now => { if (!now) engine?.giveBack() })
 watch(() => props.replaying, frozen => { engine?.setFrozen(frozen); if (scene) relayout() })
 watch(placesLoaded, loaded => { if (loaded && (!memory.manual || movedEarly.size)) relayout() })
 watch(placesTried, on => engine?.setEditable(on))
@@ -773,9 +829,8 @@ export function resetColonyMemory() {
 .cc-cats, .cc-marks { position: absolute; inset: 0; pointer-events: none; }
 .cc-cats { z-index: 2; }
 .cc-marks { z-index: 3; }
-/* While one is held (and the gate shows): above the gate, so the one held is never hidden behind it. */
+/* While one is held (and the gate shows): above the names and marks, so neither the one held nor the gate is hidden behind them. */
 .cc.is-holding .cc-cats { z-index: 5; }
-.cc.is-holding .cc-marks { z-index: 6; }
 .cc-cat {
   position: absolute; left: 0; top: 0; width: 160px; height: 160px; transform-origin: 0 0; outline: none; pointer-events: none;
   transition: opacity var(--nk-t-slow) var(--nk-ease);
@@ -791,6 +846,9 @@ export function resetColonyMemory() {
 .cc-cat.is-held::before { cursor: grabbing; }
 .cc-cat.is-leaving { opacity: 0; transition: opacity calc(var(--nk-t-slow) * 2.5) var(--nk-ease); }
 .cc-cat.is-leaving::before { pointer-events: none; }
+/* In the gate, what is left of it is a dot: not seen, and nothing of it hangs about. */
+.cc-cat.is-inside, .cc-mark.is-inside, .cc-said.is-inside, .cc-ask.is-inside { opacity: 0; pointer-events: none; }
+.cc-cat.is-passing { transition: none; }
 .cc-cat__wander, .cc-cat__face { position: absolute; inset: 0; display: block; }
 /* Hops squash and stretch from the feet (in the 160 px square, at 80, 139). */
 .cc-cat__wander { transform-origin: 80px 139px; }
@@ -847,17 +905,22 @@ button.cc-tag__main:focus-visible, .cc-tag__team:focus-visible, .cc-mark:focus-v
 
 .cc-tidy { position: absolute; top: var(--nk-s-3); right: var(--nk-s-3); z-index: 4; }
 .cc-gate {
-  position: absolute; right: var(--nk-s-3); bottom: calc(var(--nk-s-3) + var(--cc-gate-lift, 0px)); z-index: 4; max-width: min(320px, 60%); padding: var(--nk-s-2) var(--nk-s-3);
-  border: 1.5px dashed var(--nk-danger); border-radius: var(--nk-r-ctl); background: var(--nk-surface-solid); color: var(--nk-danger);
-  font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); opacity: 0; pointer-events: none;
-  transition: opacity var(--nk-t-fast) var(--nk-ease), background var(--nk-t-fast) var(--nk-ease);
+  --cc-door: min(var(--cc-door-size), calc(var(--cc-room, 440px) * .4));
+  position: absolute; right: var(--nk-s-4); bottom: calc(var(--nk-s-3) + var(--cc-gate-lift, 0px)); z-index: 9000;
+  display: flex; flex-direction: column; align-items: center; gap: var(--nk-s-2); pointer-events: none;
+  opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease);
 }
 .cc-gate.on { opacity: 1; }
-.cc-gate.is-over { background: color-mix(in srgb, var(--nk-danger) 10%, var(--nk-surface-solid)); }
+.cc-gate__door { position: relative; display: block; width: var(--cc-door); height: var(--cc-door); transform: scale(.7); transform-origin: 50% 75%; transition: transform var(--nk-t-slow) var(--nk-ease); }
+.cc-gate.on .cc-gate__door { transform: none; }
+.cc-gate.is-near .cc-gate__door { transform: scale(1.05); }
+.cc-gate.is-over .cc-gate__door { transform: scale(1.12); }
+.cc-gate__mouth { position: absolute; left: 50%; top: calc(var(--cc-door) * .5); width: calc(var(--cc-door) * .66); height: calc(var(--cc-door) * .66); transform: translate(-50%, -50%); }
+.cc-gate__word { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
   .cc-cat.is-walking .cc-cat__face > * { animation: none; }
-  .cc-cat__face, .cc-tip, .cc-cat, .cc-tag, .cc-pad, .cc-gate { transition: none; }
+  .cc-cat__face, .cc-tip, .cc-cat, .cc-tag, .cc-pad, .cc-gate, .cc-gate__door { transition: none; }
 }
 @media (forced-colors: active) {
   .cc-pad { stroke: CanvasText; }

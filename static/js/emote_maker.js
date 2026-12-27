@@ -431,6 +431,9 @@
         'emoteMaker.partSettings': '模板设置',
         'emoteMaker.transparentBackground': '透明背景',
         'emoteMaker.exportSuccess': 'PNG 已导出',
+        'chat.stickerErrVerification': '请求验证失败，请重试。',
+        'chat.stickerSaveUnconfirmed': '未能确认是否已保存。重试前请先查看表情包，避免重复上传或识图。',
+        'chat.stickerAddedWithoutVision': '表情已保存，自动识图未完成。可在表情管理中补充含义。',
         'emoteMaker.reset': '重置'
     };
 
@@ -8677,6 +8680,39 @@
         } catch (_) { /* ignore */ }
     }
 
+    // The standalone editor does not load the chat shell's mutation helper.
+    async function postSticker(form, retry = true) {
+        const config = await fetch('/api/config/page_config', {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: AbortSignal.timeout(10000),
+        });
+        const token = config.ok && (await config.json())?.autostart_csrf_token;
+        if (typeof token !== 'string' || !token) throw new Error('Missing CSRF token');
+        const res = await fetch('/api/stickers', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'X-CSRF-Token': token },
+            body: form,
+            // Allow for image processing and the 15 s vision call, including reading the reply.
+            signal: AbortSignal.timeout(45_000),
+        }).catch(() => null);
+        const data = await res?.json().catch(() => null);
+        if (retry && res?.status === 403 && data?.error_code === 'csrf_validation_failed') {
+            return postSticker(form, false);
+        }
+        const confirmed = res?.ok && data?.ok === true
+            && typeof data.item?.id === 'string' && data.item.id.trim()
+            && typeof data.item?.url === 'string' && data.item.url.trim();
+        // The server may have saved the sticker even if the acknowledgment was lost.
+        if (!res || (res.ok && !confirmed) || res.status === 408
+            || (res.status >= 500 && data?.error_code !== 'manifest_corrupted')) {
+            notifyChatStickersUpdated();
+            return { unconfirmed: true };
+        }
+        return { res, data };
+    }
+
     async function saveCurrentToMyStickers() {
         if (stickerSaveInFlight) return;
         if (!hasSpineRenderer()) {
@@ -8717,21 +8753,27 @@
             form.append('auto_describe', 'true');
             const lang = (window.i18next && window.i18next.language) || document.documentElement.lang || 'zh-CN';
             form.append('language', String(lang));
-            const res = await fetch('/api/stickers', {
-                method: 'POST',
-                credentials: 'same-origin',
-                body: form,
-            });
-            const data = await res.json().catch(() => null);
-            if (!res.ok || !data || data.ok !== true || !data.item || typeof data.item !== 'object') {
+            const { res, data, unconfirmed } = await postSticker(form);
+            if (unconfirmed) {
+                showToast(t('chat.stickerSaveUnconfirmed'));
+                return;
+            }
+            if (!res.ok) {
                 if (data && (data.error_code === 'sticker_limit_reached' || data.error_code === 'too_many_stickers')) {
                     showToast(t('emoteMaker.saveToStickersLimitReached'));
+                } else if (data?.error_code === 'csrf_validation_failed') {
+                    showToast(t('chat.stickerErrVerification'));
                 } else {
                     showToast(t('emoteMaker.saveToStickersFailed'));
                 }
                 return;
             }
             notifyChatStickersUpdated();
+            const visionStatus = data.visionStatus || data.item.visionStatus;
+            if (visionStatus && visionStatus !== 'ok' && visionStatus !== 'manual') {
+                showToast(t('chat.stickerAddedWithoutVision'));
+                return;
+            }
             const label = data?.item?.label || '';
             showToast(label
                 ? interpolate(t('emoteMaker.saveToStickersSuccessNamed'), { label })

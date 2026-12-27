@@ -35,6 +35,8 @@ from utils.conversation_settings_constants import (
     INDEPENDENT_ASR_PROVIDER_PREFERENCES,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 
 ROOT = Path(__file__).resolve().parents[2]
 PCM = b"\x00\x10" * 4_000  # 0.25 s of 16 kHz PCM16
@@ -1025,8 +1027,8 @@ def test_idle_model_is_released_after_timeout() -> None:
 
     pool.acquire(spec, loader)
     pool.release(spec)
-    deadline = time.monotonic() + 2
-    while pool.loaded_count() and time.monotonic() < deadline:
+    budget = WaitBudget(2)
+    while pool.loaded_count() and not budget.spent():
         time.sleep(0.01)
     assert pool.loaded_count() == 0
 
@@ -1196,8 +1198,8 @@ async def test_shutdown_during_load_returns_the_abandoned_lease(pool) -> None:
     await _shutdown(task, requests, responses)
 
     gate.set()
-    deadline = time.monotonic() + 2
-    while pool.loaded_count() == 0 and time.monotonic() < deadline:
+    budget = WaitBudget(2)
+    while pool.loaded_count() == 0 and not budget.spent():
         await asyncio.sleep(0.01)
     await asyncio.sleep(0.05)
     assert pool.loaded_count() == 1
@@ -1235,8 +1237,8 @@ async def test_session_churn_during_a_download_shares_one_load(pool) -> None:
             await _shutdown(task, requests, responses)
     finally:
         gate.set()
-    deadline = time.monotonic() + 2
-    while pool.loaded_count() == 0 and time.monotonic() < deadline:
+    budget = WaitBudget(2)
+    while pool.loaded_count() == 0 and not budget.spent():
         await asyncio.sleep(0.01)
 
     await asyncio.sleep(0.05)
@@ -1446,8 +1448,8 @@ async def test_cancelled_queued_decode_returns_its_slot_at_once(pool) -> None:
         model.release.set()
     await _next_event(first[2], "final")
     await _shutdown(*first)
-    deadline = time.monotonic() + 2
-    while pool._decode_slots_used and time.monotonic() < deadline:
+    budget = WaitBudget(2)
+    while pool._decode_slots_used and not budget.spent():
         await asyncio.sleep(0.01)
     assert pool._decode_slots_used == 0
     assert len(model.calls) == 1  # the cancelled job was skipped, not decoded

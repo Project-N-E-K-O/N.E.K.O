@@ -95,12 +95,12 @@ N.E.K.O.는 AI 동반자를 위한 오픈소스 프레임워크입니다. 데스
 
 | 플러그인 | 기능 |
 |---|---|
-| **War Thunder Catgirl Copilot** | 게임의 로컬 텔레메트리를 읽어 전투 콜아웃과 해설로 바꿔 줍니다 |
+| **War Thunder Neko Copilot** | 게임의 로컬 텔레메트리를 읽어 전투 콜아웃과 해설로 바꿔 줍니다 |
 | **Slay the Spire 2 Companion** | 네코의 실시간 해설을 게임 화면 위에 탄막 댓글로 띄우고, 매 턴의 위험도를 평가하고 수를 추천합니다. 자동 플레이는 선택 사항입니다 |
 | **PVZ Agent** | 네코가 Plants vs. Zombies를 직접 플레이합니다. 판을 보고 작전을 말로 설명한 뒤 직접 움직이며, 중간에 지시를 내릴 수도 있습니다 |
 | **Strinova Companion** | Strinova를 함께 플레이하며 음성 콜아웃을 해 주고, 게임에 맞춰 시작·종료됩니다 |
 | **Live Streaming Assistant** | 방송 플랫폼에서 채팅 응대, 시청자 정보 관리, 리액션 해설을 맡습니다 |
-| **Catgirl Diary** | 네코가 매일의 작은 순간과 기분을 일기로 남깁니다 |
+| **Neko Diary** | 네코가 매일의 작은 순간과 기분을 일기로 남깁니다 |
 
 누구나 플러그인 SDK와 `neko-plugin` CLI로 플러그인을 올릴 수 있습니다.
 

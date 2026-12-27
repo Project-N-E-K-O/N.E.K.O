@@ -70,11 +70,11 @@
 
     <footer class="ask__acts">
       <button v-if="page > 0" type="button" class="textlink" :disabled="held" @click="page -= 1">{{ t('ask.back') }}</button>
-      <button type="button" class="nk-btn nk-btn--sm" :class="grave ? 'nk-btn--danger' : 'nk-btn--primary'" :disabled="!mainReady || held" data-testid="ask-main" @click="main"><span>{{ mainWord }}</span></button>
-      <button v-if="refuseWord" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" :disabled="held" data-testid="ask-refuse" @click="refuse"><span>{{ refuseWord }}</span></button>
+      <button type="button" class="nk-btn nk-btn--sm" :class="final ? 'nk-btn--danger' : grave ? 'nk-btn--secondary' : 'nk-btn--primary'" :disabled="!mainReady || held" data-testid="ask-main" @click="main"><span>{{ mainWord }}</span></button>
+      <button v-if="refuseWord" ref="refusal" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" :disabled="held" data-testid="ask-refuse" @click="refuse"><span>{{ refuseWord }}</span></button>
       <button v-if="others.length" type="button" class="textlink" :aria-expanded="more" data-testid="ask-more" @click="more = !more"><span>{{ t('ask.others') }}</span><NekoIcon :icon="iconChevDown" class="ask__caret" :class="{ 'is-open': more }" /></button>
       <span v-if="error" class="ask__error" role="alert">{{ error }}</span>
-      <span v-else class="ask__keys" aria-hidden="true"><span v-if="mainReady"><kbd>Enter</kbd> {{ mainWord }}</span><span v-if="refuseWord"><kbd>Esc</kbd> {{ refuseWord }}</span></span>
+      <span v-else class="ask__keys" aria-hidden="true"><span v-if="mainReady && !grave"><kbd>Enter</kbd> {{ mainWord }}</span><span v-if="refuseWord"><kbd>Esc</kbd> {{ refuseWord }}</span></span>
     </footer>
   </section>
 </template>
@@ -85,7 +85,7 @@ import { useI18n } from 'vue-i18n'
 import { iconArrowRight, iconChevDown, iconChevRight, iconEdit, iconWarning, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import type { BoardAsk } from '@/api/console'
-import { choiceLabel, describeAnswerError, formatSettingValue, settingConflictText, settingFieldLabel, settingKeyLabel } from '@/components/power/ask'
+import { partnerOf, choiceLabel, describeAnswerError, formatSettingValue, settingConflictText, settingFieldLabel, settingKeyLabel } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
 import { useAskForm } from '@/components/power/useAskForm'
 import { useEnterKey } from '@/utils/enterKey'
@@ -94,6 +94,7 @@ import FoldBox from './FoldBox.vue'
 import ProseText from './ProseText'
 import { askTitle } from '../asks'
 import type { SessionRow } from '../journal/types'
+import { isOurs } from '../summon/kindRow'
 import { useWords } from '../words'
 
 /**
@@ -137,6 +138,8 @@ const why = computed(() => {
   const whose = change ? [change.setting_key && settingKeyLabel(change.setting_key, tt, te), change.target_name].filter(Boolean).join(' · ') : ''
   if (topic.value) return question.value ? questionText(question.value) : whose || (lines.value[0] ?? '')
   const detail = props.ask.detail ?? {}
+  // Of an agent that is called in: whether it changes files. Its preset is a name of ours for that.
+  if (partnerOf(props.ask)) return has(`kinds.asks.${detail.preset}`) ? t(`kinds.asks.${detail.preset}`) : ''
   const said = [detail.reason, detail.description].find((each): each is string => typeof each === 'string' && each.trim() !== '')
   return hint.value ?? said ?? (look.value === 'words' || look.value === 'yesno' ? lines.value.slice(1).join('\n') : '')
 })
@@ -145,16 +148,21 @@ const where = computed(() => {
   return typeof dir === 'string' && dir ? t('ask.where', { path: dir }) : ''
 })
 /** The reason and the directory are said above, in their own places. */
-const factsLeft = computed(() => facts.value.filter((fact) => !['reason', 'description', 'cwd', 'workdir', 'irreversible'].includes(fact.name)))
+const factsLeft = computed(() => facts.value.filter((fact) => !['reason', 'description', 'cwd', 'workdir', 'irreversible', ...(partnerOf(props.ask) ? ['by', 'preset'] : [])].includes(fact.name)))
 const cautions = computed(() => [
+  ...(outsider.value ? [t('kinds.asks.outside', { partner: outsider.value })] : []),
   ...(warning.value ? [warning.value] : []),
   ...(settingChange.value?.conflict_warnings ?? []).map((each) => settingConflictText(each, tt, te)),
   ...(settingChange.value?.restarts_session ? [tt('power.settings.warnings.restartsSession')] : []),
   ...(settingChange.value?.clears_recent_history ? [tt('power.settings.warnings.clearsRecentHistory')] : []),
   ...(form.personaDiffMissing.value ? [tt('power.settings.warnings.missingDiff')] : []),
 ])
-/** It cannot be taken back, costs money, or changes who she is. */
-const grave = computed(() => settingChange.value?.risk === 'persona' || props.ask.detail?.irreversible === true)
+/** The agent of another maker that is to be called in: it is not in our sandbox, and works on the user's account there. */
+const outsider = computed(() => { const partner = partnerOf(props.ask); return partner && !isOurs({ name: String(props.ask.detail?.runtime ?? '') }) ? partner : '' })
+/** It cannot be taken back, or changes who she is: never allowed for good. */
+const final = computed(() => settingChange.value?.risk === 'persona' || props.ask.detail?.irreversible === true)
+/** Not to be agreed to by an Enter that was meant for something else: it takes a press on the button, or going there with Tab. Red is for what is gone for good; a helper can be sent away again, so its button is only not lit. */
+const grave = computed(() => final.value || Boolean(outsider.value))
 
 // -- what is typed: a word to go with an answer, or the answer itself ------------------------------
 const own = reactive<Record<string, boolean>>({})
@@ -212,7 +220,7 @@ const others = computed(() => {
   const order = ['session', 'always']
   const list: { id: string; name: string; about: string; run: () => void }[] = permissionOptions.value
     // Nothing that cannot be taken back is allowed for good.
-    .filter((each) => each !== allow.value && each !== 'deny' && !isSelfSetting.value && !grave.value)
+    .filter((each) => each !== allow.value && each !== 'deny' && !isSelfSetting.value && !final.value)
     .sort((a, b) => order.indexOf(a) - order.indexOf(b))
     .map((each) => ({ id: each, name: choiceLabel(props.ask, each, tt, te), about: has(`ask.about.${each}`) && !fromHost.value ? t(`ask.about.${each}`) : '', run: () => form.choose(each) }))
   if (!fromHost.value) list.push({ id: 'stop', name: t('ask.denyAndStop'), about: '', run: () => void give({ choice: 'deny', note: reply.value.trim() || undefined }, true) })
@@ -260,7 +268,7 @@ const card = ref<HTMLElement | null>(null)
 const enterKey = useEnterKey()
 /** Where the last Enter went down: one that opened a field is let go in there as well, and sends nothing. */
 let pressedIn: EventTarget | null = null
-const fieldUp = (event: KeyboardEvent) => { if (pressedIn === event.target) enterKey.up(main) }
+const fieldUp = (event: KeyboardEvent) => { if (pressedIn === event.target) enterKey.up(() => { if (!grave.value) main() }) }
 let deafUntil = 0
 function onKey(event: KeyboardEvent) {
   if (event.key === 'Enter') pressedIn = event.target
@@ -280,7 +288,7 @@ function onKey(event: KeyboardEvent) {
     if (!event.shiftKey) event.preventDefault()
   } else if (event.key === 'Enter' && !(target instanceof HTMLButtonElement)) {
     event.preventDefault()
-    main()
+    if (!grave.value) main()
   } else if (!inField && /^[1-9]$/.test(event.key) && question.value) {
     const at = Number(event.key) - 1
     const option = question.value.options[at]
@@ -297,7 +305,11 @@ function keysTaken() {
   const at = document.activeElement
   return Boolean(at?.matches(':focus-visible')) && !card.value?.parentElement?.contains(at)
 }
-const focusCard = () => { if (!keysTaken()) card.value?.focus({ preventScroll: true }) }
+const refusal = ref<HTMLButtonElement | null>(null)
+/** On the card; where an Enter must not agree, on the button that refuses. */
+const focusCard = () => { if (!keysTaken()) (grave.value && refusal.value && !refusal.value.disabled ? refusal.value : card.value)?.focus({ preventScroll: true }) }
+// Right after another question the buttons are held back for a moment, and cannot be gone to before that is over.
+watch(held, (now) => { if (!now && document.activeElement === card.value) focusCard() }, { flush: 'post' })
 function take() {
   deafUntil = Date.now() + props.quiet
   focusCard()

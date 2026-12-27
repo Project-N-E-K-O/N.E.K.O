@@ -246,8 +246,8 @@ _SHOWN_EVENTS = (
     # A question one session asks another is told by its message.
     "AND NOT (e.type = 'subagent_started' AND "
     "CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.asks') END IS NOT NULL) "
-    # Back to waiting for the user with nothing asked: an answer that was
-    # not taken is being handed over again (``_answer_untaken``).
+    # Back to waiting for the user with nothing asked: how an earlier build
+    # handed an answer over again that was not taken.
     "AND NOT COALESCE(e.type = 'status' AND CASE WHEN json_valid(e.payload) THEN "
     "json_extract(e.payload, '$.to') = 'waiting_user' AND json_type(e.payload, '$.question') IS NULL END, 0) "
     # What the user answered a copy through a tool is noted for the copy's commission
@@ -698,7 +698,7 @@ def read_before(conn: sqlite3.Connection, *, after: str, limit: int, count_most:
     # Counted back from the place, as far as is wanted: not every row before it.
     counted = conn.execute(
         "SELECT COUNT(*) FROM (SELECT 1 FROM events e WHERE e.rowid <= ? "
-        f"AND e.type IN ({types}) {_SHOWN_EVENTS} ORDER BY e.rowid DESC LIMIT ?)",
+        f"AND e.type IN ({types}) AND e.commission_id NOT GLOB 'outside:*' {_SHOWN_EVENTS} ORDER BY e.rowid DESC LIMIT ?)",
         [events, *_EVENT_TYPES, most],
     ).fetchone()[0]
     counted += conn.execute(

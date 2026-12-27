@@ -10,6 +10,7 @@ from main_logic.voice_identity_service.session_activation_factory import OwnerVo
 from main_logic.voice_input.activation import ActivationState, OutputCommit, VoiceActivationController
 from main_logic.voice_turn.contracts import AsrSubmitResult, AsrSubmitStatus
 from tests.support.asr_fakes import _Runtime
+from tests.support.loop_waits import wait_until
 from tests.unit.voice_identity_service.test_activation_runtime import _Scorer, _frame, _generation
 from tests.unit.voice_identity_service.test_session_activation_factory import _profile
 
@@ -39,9 +40,7 @@ async def test_cold_load_eviction_restarts_candidate_without_silence():
         await runtime.prepare()
         for sequence in range(100, 117):
             await runtime.feed(_frame(sequence), voice_activity=True)
-        async with asyncio.timeout(1):
-            while runtime.state is not ActivationState.ACTIVE:
-                await asyncio.sleep(0)
+        await wait_until(lambda: runtime.state is ActivationState.ACTIVE, 1, poll=0)
         assert len(scored) == 1
         assert scored[0] == b"".join(_frame(n).pcm for n in range(101, 116))
         sequences = [frame.sequence for frame in sent]

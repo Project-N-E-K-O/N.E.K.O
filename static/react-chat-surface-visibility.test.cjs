@@ -134,6 +134,14 @@ function createContext(options = {}) {
     };
     let compactApplication = null;
     const context = {
+        // 这几个函数是从源码里单独截出来跑的，模块顶上 import 的取绑定函数要在这里给上。
+        requireBinding(host, key) {
+            assert.notEqual(host[key] ?? null, null, `missing binding: ${key}`);
+            return host[key];
+        },
+        requireHostFields(host, ...keys) {
+            for (const key of keys) assert.notEqual(host[key], undefined, `missing binding: ${key}`);
+        },
         I: {
             minimized: false,
             COMPACT_SURFACE_DEFAULT_HEIGHT: 96,
@@ -218,7 +226,7 @@ test('chat host restores the font after the storage barrier and before React mou
     assert.equal(state.attributes['data-neko-chat-font-preset'], undefined);
     assert.match(
         apiSource,
-        /function init\(\) \{[\s\S]*?I\.restoreChatFontPresetPreference\(\);[\s\S]*?I\.syncChatSurfaceModeUI\(\);/
+        /function init\(\) \{[\s\S]*?requireBinding\(I, 'restoreChatFontPresetPreference'\)\(\);[\s\S]*?requireBinding\(I, 'syncChatSurfaceModeUI'\)\(\);/
     );
     state.restorePreference();
 

@@ -13,6 +13,7 @@ import main_routers.websocket_router as websocket_router
 from utils import external_route_registry
 from main_routers.websocket_router import _decode_binary_audio_frame
 from tests.fake_clock import patch_module_clock
+from tests.support.loop_waits import wait_until
 from main_routers import terminal_control
 
 
@@ -4625,10 +4626,11 @@ async def test_duplex_duplicate_resolves_asr_before_moving_microphone(
             record = SimpleNamespace(operation=operation, retired=False)
             manager._connection_record = lambda client: record if client is target else None
             operation.finished.set()
-        async with asyncio.timeout(2):
-            while not (socket.has_start_result() or ack.await_count
-                       or any(k == "start_session" for k, _ in manager.calls)):
-                await asyncio.sleep(0.001)
+        await wait_until(
+            lambda: (socket.has_start_result() or ack.await_count
+                     or any(k == "start_session" for k, _ in manager.calls)),
+            2,
+        )
         assert not any(k == "start_session" for k, _ in manager.calls)
         if reject:
             assert manager._voice_lease_connection_id == "recorder"
@@ -4714,17 +4716,16 @@ async def test_duplex_duplicate_keeps_recorder_until_original_is_ready(monkeypat
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
     endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
     try:
-        async with asyncio.timeout(2):
-            while not (waiting.is_set() or any(k == "begin" for k, _ in manager.calls)
-                       or manager.send_session_failed.await_count or socket.has_start_result()):
-                await asyncio.sleep(0.001)
+        await wait_until(
+            lambda: (waiting.is_set() or any(k == "begin" for k, _ in manager.calls)
+                     or manager.send_session_failed.await_count or socket.has_start_result()),
+            2,
+        )
         if case == "cancelled":
             socket.release.set()
             await endpoint
         if case == "timeout":
-            async with asyncio.timeout(2):
-                while not socket.has_start_result():
-                    await asyncio.sleep(0.005)
+            await wait_until(socket.has_start_result, 2)
         if case == "changed":
             await _drain_until(lambda: socket._delivered == len(requests))
             assert not any(k in ("control", "stream_data") for k, _ in manager.calls)
@@ -4740,10 +4741,11 @@ async def test_duplex_duplicate_keeps_recorder_until_original_is_ready(monkeypat
         manager._starting_input_mode = None
         operation.finished.set()
         if case != "cancelled":
-            async with asyncio.timeout(2):
-                while not (manager.send_session_started.await_count or manager.send_session_failed.await_count
-                           or socket.has_start_result()):
-                    await asyncio.sleep(0.001)
+            await wait_until(
+                lambda: (manager.send_session_started.await_count or manager.send_session_failed.await_count
+                         or socket.has_start_result()),
+                2,
+            )
         assert not any(k == "start_session" for k, _ in manager.calls)
         if case in ("late", "changed"):
             manager.send_session_started.assert_not_awaited()
@@ -4859,10 +4861,11 @@ async def test_voice_handoff_preserves_original_until_ack_and_scopes_cleanup(mon
             await asyncio.sleep(0)
             manager._starting_session_count = 0
             operation.finished.set()
-        async with asyncio.timeout(1.5):
-            while not (socket.has_start_result() or entered.is_set()
-                       or any(k == "start_session" for k, _ in manager.calls)):
-                await asyncio.sleep(0.002)
+        await wait_until(
+            lambda: (socket.has_start_result() or entered.is_set()
+                     or any(k == "start_session" for k, _ in manager.calls)),
+            1.5,
+        )
         assert not any(k == "start_session" for k, _ in manager.calls)
         if case == "renewed":
             client._connection_generation += 1

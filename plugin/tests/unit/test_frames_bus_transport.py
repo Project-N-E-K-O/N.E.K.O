@@ -42,6 +42,8 @@ from plugin.message_plane.stores import (
 )
 from plugin.server.messaging import plane_bridge
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.plugin_unit
 
 
@@ -360,13 +362,13 @@ def _read_frames(
     only for "enough records" would let an assertion run against a half-drained
     store and go red on timing rather than on behaviour.
     """
-    deadline = time.time() + timeout_s
+    budget = WaitBudget(timeout_s)
     records: List[FrameRecord] = []
     while True:
         records = list(FrameClient(ctx).get(max_count=10, timeout=2.0))
         if until(records):
             return records
-        if time.time() >= deadline:
+        if budget.spent():
             return records
         time.sleep(0.05)
 

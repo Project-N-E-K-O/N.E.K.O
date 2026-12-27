@@ -407,6 +407,17 @@ Some keys in `data` have a fixed meaning, also in a successful result. Do not us
 
 Do not return `deferred: true`. The SDK has no call that completes such a task. Return a normal result such as "started", and send the outcome later with [`push_message`](./push-message).
 
+### When a familiar calls it
+
+A familiar works in a session of its own. The user can watch it, and talk to it, in the **Agency** window (NekoPower home page > **Open the agency**).
+
+- **Not every kind of familiar can use plugins.** The built-in one and DSH can. Familiars that run on another maker's agent, such as Codex or Claude Code, get no access to plugins and are not told which ones there are.
+- **Your entry is not a tool of its own.** The familiar has one tool for all plugins and names your entry in it: `plugin__<plugin id>__<entry id>`. Where that does not make a plain tool name (an id with other characters in it, or with `__`, or a very long one) it is changed, and ends in a short hash: the name to go by is the one a search returns. The familiar finds it through a search or a list, so the `name` and `description` of the entry decide whether it is found.
+- **The user sees the call as one step**, under that same name. So choose ids a person can read. Opening the step shows the arguments and the result, up to 4,000 characters of each. A longer one can be read in full, unless it is very large (over 4 MB) or the session already holds a lot.
+- **Arguments and results are kept** with the session. Do not put passwords, tokens or keys in either.
+- **A result that asks for confirmation** (`needs_confirmation: true`) becomes a question card in the session. The familiar cannot answer it.
+- **Panels, chat cards and forms do not appear there.** What you need from the user has to be a parameter of the entry, or be set in your panel before.
+
 ### Stopping
 
 When the user stops a task, its running entry calls are cancelled. This works as at a [time limit](./runtime-model#timeouts): clean up in `finally`, and let `asyncio.CancelledError` pass.

@@ -12,6 +12,7 @@ from main_logic.core.live_activation import defer_live_start
 from main_logic.omni_realtime_client import _gemini_duplex as duplex
 from main_logic.omni_realtime_client._transport_contract import RealtimeTransportKind
 from main_logic.tool_calling import ToolDefinition, ToolResult
+from tests.support.loop_waits import wait_until
 from tests.unit.test_voice_live_sessions import make_client
 
 MODEL = "gemini-live-duplex-1"
@@ -65,9 +66,7 @@ def setup(monkeypatch, *sockets):
 
 
 async def until(predicate):
-    async with asyncio.timeout(3):
-        while not predicate():
-            await asyncio.sleep(0.01)
+    await wait_until(predicate, 3)
 
 
 def test_duplex_is_separate_from_minimal_free_and_custom(monkeypatch):

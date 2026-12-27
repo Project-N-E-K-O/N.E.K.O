@@ -40,6 +40,7 @@ from nekopower.host.cron import (
     parse_cron,
 )
 from nekopower.host.ledger import CronJob, Ledger
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status
 
@@ -1804,8 +1805,8 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
             lanlan_name="Lan", title="Blocker", dispatch_text="BLOCKER_TASK", user_text="", source="dispatch", route="task_agent"
         )
         assert await host.task_agents.submit(blocker) is True
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while not any("BLOCKER_TASK" in p for p in started_prompts) and asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while not any("BLOCKER_TASK" in p for p in started_prompts) and not budget.spent():
             await asyncio.sleep(0.02)
 
         due_at = float(host.cron._clock()) + 1.0
@@ -1832,8 +1833,8 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
         # Temporarily switch NekoPower OFF, then free the blocker slot -> reminder MUST stay queued (not cancelled)!
         switched_on[0] = False
         blocker_gate.set()
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while host.task_agents.running and asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while host.task_agents.running and not budget.spent():
             await asyncio.sleep(0.02)
         await asyncio.sleep(0.05)
         rem_row = await host.ledger.get(rem_cid)
@@ -1846,8 +1847,8 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
         # Re-enable NekoPower and tick -> deferred one-shot reminder resumes and completes!
         switched_on[0] = True
         await host.cron.tick()
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while not budget.spent():
             row_now = await host.ledger.get(rem_cid)
             if row_now is not None and row_now.status == "done":
                 break
@@ -1855,8 +1856,8 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
         rem_done = await host.ledger.get(rem_cid)
         assert rem_done is not None and rem_done.status == "done"
         assert any("ONE_SHOT_PING" in p for p in started_prompts)
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while host.task_agents.running and asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while host.task_agents.running and not budget.spent():
             await asyncio.sleep(0.02)
         await host.task_agents.settle()
 
@@ -2019,7 +2020,7 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
     accurate, post-queue manual disables cancel runs, and deferred shutdown/close errors stay safe."""
     from nekopower.host.cron import _DispatchGuard
     from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
-    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, to_be_said
 
     # 1. Hard start failure (no model) must NOT restore next_run_at or spin-create commissions (4730450047).
     wall = [1_760_300_000.0]
@@ -2068,11 +2069,13 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
     # 2. Opening prompt delivered + post-prompt steer throws -> settle as dispatched, never re-dispatch (4730450047).
     wall_st = [1_760_310_000.0]
     mono_st = [10.0]
+    # (Set once there is something waiting: it is not done before that.)
+    on_record = asyncio.Event()
     host_steer = make_host(
         tmp_path / "r8_steer",
         None,
         runtime_factory=scripted_runtime(
-            lambda _spec: ScriptedLLM([[call("report", {"status": "ready", "summary": "done"}), finish("tool_calls")]])
+            lambda _spec: ScriptedLLM([[on_record.wait, call("report", {"status": "ready", "summary": "done"}), finish("tool_calls")]])
         ),
         task_agent_model=fake_model,
         decision_llm=FakeDecisionLLM(),
@@ -2085,28 +2088,29 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
         job_st = await host_steer.create_cron_job(
             name="SteerBoomOnce", schedule=str(due_st), prompt="run once", lanlan_name="Lan", recurring=False
         )
-        orig_send = host_steer.task_agents._send_text
+        orig_send = host_steer.task_agents._send
         steer_failed = [False]
 
-        async def boom_on_steer(runtime: Any, session: Any, command: str, text: str, **kw: Any) -> bool:
+        async def boom_on_steer(runtime: Any, session: Any, command: str, text: str, **kw: Any) -> None:
             if command == "prompt":
-                res = await orig_send(runtime, session, command, text, **kw)
-                # Enqueue a note that will be steered right after the opening prompt succeeds.
-                host_steer.task_agents._notes.setdefault(session.commission_id, []).append("late steer")
-                return res
+                await orig_send(runtime, session, command, text, **kw)
+                # Have something waiting that will be steered right after the opening prompt succeeds.
+                await to_be_said(host_steer, session.commission_id, "late steer")
+                on_record.set()
+                return
             if command == "steer":
                 steer_failed[0] = True
                 raise RuntimeError("transient steer write error")
-            return await orig_send(runtime, session, command, text, **kw)
+            await orig_send(runtime, session, command, text, **kw)
 
-        host_steer.task_agents._send_text = boom_on_steer  # type: ignore[method-assign]
+        host_steer.task_agents._send = boom_on_steer  # type: ignore[method-assign]
         try:
             wall_st[0] = due_st + 1.0
             mono_st[0] += 31.0
             await host_steer.cron.tick()
             await host_steer.task_agents.settle()
         finally:
-            host_steer.task_agents._send_text = orig_send  # type: ignore[method-assign]
+            host_steer.task_agents._send = orig_send  # type: ignore[method-assign]
         assert steer_failed[0] is True
         j_st = await host_steer.ledger.cron_get(job_st.id)
         assert j_st is not None
@@ -2302,8 +2306,8 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
             lanlan_name="Lan", title="blk", dispatch_text="BLOCKER_M", source="dispatch", route="task_agent"
         )
         assert await host_mq.task_agents.submit(blk_m) is True
-        deadline_m = asyncio.get_running_loop().time() + 5.0
-        while not any("BLOCKER_M" in p for p in prompts_m) and asyncio.get_running_loop().time() < deadline_m:
+        budget_m = WaitBudget(5.0)
+        while not any("BLOCKER_M" in p for p in prompts_m) and not budget_m.spent():
             await asyncio.sleep(0.02)
 
         j_tog = await host_mq.create_cron_job(
@@ -2326,8 +2330,8 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
         cid_pre = res_pre["commission_id"]
 
         gate_m.set()
-        deadline_m = asyncio.get_running_loop().time() + 8.0
-        while asyncio.get_running_loop().time() < deadline_m:
+        budget_m = WaitBudget(8.0)
+        while not budget_m.spent():
             r_tog = await host_mq.ledger.get(cid_tog)
             r_pre = await host_mq.ledger.get(cid_pre)
             if r_tog is not None and r_tog.status == "cancelled" and r_pre is not None and r_pre.status == "done":
@@ -2488,7 +2492,7 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
         host_def.task_agents._closed = True
         assert (
             host_def.task_agents._requeue_deferred(
-                c_def.id, sess_def.id, prompt=None, still_wanted=lambda: True, still_ready=lambda: False
+                c_def.id, sess_def.id, begun=False, still_wanted=lambda: True, still_ready=lambda: False
             )
             is False
         )

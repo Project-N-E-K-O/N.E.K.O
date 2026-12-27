@@ -41,6 +41,8 @@ from main_logic.voice_turn.contracts import (
 )
 from main_logic.asr_client.endpointing.coordinator import CoordinatorState
 
+from tests.support.loop_waits import wait_until
+
 
 class _Vad:
     def __init__(self, *, available: bool = True) -> None:
@@ -883,16 +885,12 @@ async def test_completion_fence_replays_pcm_consumed_during_inference() -> None:
         speech_probability=0.9,
         rnnoise_available=True,
     )
-    async with asyncio.timeout(1):
-        while gate.inputs.count(successor_pcm) < 1:
-            await asyncio.sleep(0)
+    await wait_until(lambda: gate.inputs.count(successor_pcm) >= 1, 1, poll=0)
     assert shadow.frames == [(first_pcm, 16_000, predecessor)]
 
     coordinator.evaluate_release.set()
     await asyncio.wait_for(completed.wait(), 1)
-    async with asyncio.timeout(1):
-        while gate.inputs.count(successor_pcm) < 2:
-            await asyncio.sleep(0)
+    await wait_until(lambda: gate.inputs.count(successor_pcm) >= 2, 1, poll=0)
 
     assert successor.candidate is not None
     assert successor.candidate.candidate_generation == 0
@@ -960,9 +958,7 @@ async def test_speaker_shadow_keeps_stale_or_incomplete_tail_on_predecessor(
         speech_probability=0.9,
         rnnoise_available=True,
     )
-    async with asyncio.timeout(1):
-        while tail_pcm not in gate.inputs:
-            await asyncio.sleep(0)
+    await wait_until(lambda: tail_pcm in gate.inputs, 1, poll=0)
 
     candidate = SpeakerShadowCandidateKey(0, 0, "smart_turn_turn")
     assert shadow.frames == [(first_pcm, 16_000, candidate)]
@@ -1066,9 +1062,7 @@ async def test_strict_retry_complete_is_cancelled_by_continuation() -> None:
         pcm16=b"\x01\x00" * 160,
     )
     await adapter.wait_idle()
-    async with asyncio.timeout(2.0):
-        while coordinator.evaluation_count < 2:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: coordinator.evaluation_count >= 2, 2.0)
     await adapter.wait_idle()
     assert coordinator.evaluation_count == 2
     assert commits == []
@@ -2005,9 +1999,7 @@ async def test_deferred_completion_retires_candidate_before_third_turn() -> None
     assert detector._candidate_generation == 1
 
     await detector.feed(b"\x02\x00" * 160)
-    async with asyncio.timeout(1):
-        while not detector._deferred_turn_complete:
-            await asyncio.sleep(0)
+    await wait_until(lambda: detector._deferred_turn_complete, 1, poll=0)
     deferred_candidate = candidates[1]
     assert detector._candidate_generation == 2
     assert deferred_candidate not in detector._bound_turns

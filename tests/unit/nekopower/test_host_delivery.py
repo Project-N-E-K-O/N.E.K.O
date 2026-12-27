@@ -14,6 +14,7 @@ from nekopower.host import call_audit
 from nekopower.host.delivery import Answer, DeliveryAuditFull, DeliveryDenied, Parcel, ResultWithheld, ScopeTooLarge
 from nekopower.host.ledger import Ledger
 from nekopower.host.reports import describe_permission, render_question
+from tests.support.loop_waits import wait_until
 from tests.unit.nekopower.host_fakes import make_host
 
 WORK = frozenset({"conversations:work"})
@@ -419,9 +420,7 @@ async def test_replacement_during_execution_cannot_receive_result_or_error_detai
             cid, timer, report.identity, Parcel({}, PUBLIC), one_way=False
         )
     )
-    async with asyncio.timeout(5):
-        while not report.inputs:
-            await asyncio.sleep(0.005)
+    await wait_until(lambda: report.inputs, 5)
     host.delivery.unregister(timer)
     replacement = Endpoint(timer.identity, WORK)
     host.delivery.register(replacement)
@@ -506,9 +505,7 @@ async def test_revoking_the_input_grant_while_the_target_works_stops_the_return(
             cid, timer, report.identity, Parcel("input", WORK), one_way=False
         )
     )
-    async with asyncio.timeout(5):
-        while not report.inputs:
-            await asyncio.sleep(0.005)
+    await wait_until(lambda: report.inputs, 5)
     rows = await host.ledger.run(lambda db: call_audit.read_trace(db, cid, now=0))
     input_grant = next(
         row["grant_id"] for row in rows if row["kind"] == "send_arguments"

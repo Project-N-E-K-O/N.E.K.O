@@ -17,6 +17,8 @@ from unittest.mock import AsyncMock, patch
 import httpx2 as httpx
 import pytest
 
+from tests.support.loop_waits import wait_until
+
 
 def _user(text):
     return {"type": "user", "data": {"data": text, "input_type": "transcript"}}
@@ -55,11 +57,7 @@ def test_payload_texts_only_strip_leading_assistant_timestamps():
 
 
 async def _until(predicate, timeout=1.0):
-    async def _poll():
-        while not predicate():
-            await asyncio.sleep(0.005)
-
-    await asyncio.wait_for(_poll(), timeout)
+    await wait_until(predicate, timeout)
 
 
 class _Memory:
