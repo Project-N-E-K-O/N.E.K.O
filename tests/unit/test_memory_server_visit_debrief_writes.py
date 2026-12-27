@@ -1276,6 +1276,51 @@ async def test_owner_memo_denial_preserves_preexisting_index(env, monkeypatch):
     assert env.tsdb.stores == 0 and _recent_entries(env) == []
 
 
+@pytest.mark.parametrize("had_row", [False, True])
+@pytest.mark.parametrize("revoked", ["queued_for_file_lock", "inside_file_lock"])
+async def test_owner_memo_revoked_during_the_append_is_not_written(env, monkeypatch, revoked, had_row):
+    request = _diary_request(key="owner-dm-memo:append-window")
+    request.owner_dm_account_id = "qq:owner"
+    session = env.routes._keyed_cache_session_id(request.idempotency_key)
+    if had_row:
+        env.tsdb.rows[session] = [AIMessage(content="previous attempt")]
+    profile = {"is_owner": True}
+    monkeypatch.setattr(trust_store, "trust_snapshot", lambda: SimpleNamespace(
+        loaded=True, profile=lambda _: profile))
+    # Every check the endpoint makes before handing over the batch still passes.
+    name = "_append_keyed_locked" if revoked == "queued_for_file_lock" else "_keyed_presence_unlocked"
+    original = getattr(env.recent, name)
+    def revoke_then_continue(*args, **kwargs):
+        # Only the append asks for raw rows; keyed_state shares this reader.
+        if revoked == "queued_for_file_lock" or "raw_rows" in kwargs:
+            profile["is_owner"] = False
+        return original(*args, **kwargs)
+    monkeypatch.setattr(env.recent, name, revoke_then_continue)
+    status, body = await _cache(env, request)
+    assert status == 403 and body["reason"] == "not_verified_owner"
+    assert _recent_entries(env) == []
+    assert (session in env.tsdb.rows) is had_row
+    assert (await _key_record(request.idempotency_key))["state"] == "pending"
+    # Granted again: the same request completes both stores once.
+    profile["is_owner"] = True
+    monkeypatch.setattr(env.recent, name, original)
+    status, body = await _cache(env, request)
+    assert status == 200 and body["count"] == 1
+    assert len(env.tsdb.rows[session]) == 1 and len(_recent_entries(env)) == 1
+
+
+async def test_owner_memo_granted_again_during_the_refusal_asks_for_a_retry(env, monkeypatch):
+    request = _diary_request(key="owner-dm-memo:granted-again")
+    request.owner_dm_account_id = "qq:owner"
+    monkeypatch.setattr(trust_store, "trust_snapshot", lambda: SimpleNamespace(
+        loaded=True, profile=lambda _: {"is_owner": True}))
+    monkeypatch.setattr(env.recent, "append_keyed", AsyncMock(return_value="refused"))
+    status, _ = await _cache(env, request)
+    assert status == 503
+    assert env.tsdb.rows == {} and _recent_entries(env) == []
+    assert (await _key_record(request.idempotency_key))["state"] == "pending"
+
+
 async def test_time_index_strict_batch_cleanup_is_scoped_and_retryable(tmp_path, monkeypatch):
     import threading
     from sqlalchemy import create_engine, text

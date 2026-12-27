@@ -1738,8 +1738,13 @@ async def _cache_keyed(
                         await runtime.time_manager.astore_conversation_strict(
                             session_id, input_history, character_name,
                         )
-                    denial = _owner_dm_memo_denial(key, owner_dm_account_id)
-                    if denial is not None:
+                    # The append waits for write preparation and the recent-file
+                    # lock, so the owner check runs inside it, right before the write.
+                    outcome = await runtime.recent_history_manager.append_keyed(
+                        input_history, character_name, key,
+                        admit=lambda: _owner_dm_memo_denial(key, owner_dm_account_id) is None,
+                    )
+                    if outcome == "refused":
                         if not had_row:
                             # Undo only this attempt's index insert, under the
                             # same key/settle locks. Preserve pending for retry;
@@ -1747,8 +1752,9 @@ async def _cache_keyed(
                             await runtime.time_manager.adelete_conversation_strict(
                                 session_id, character_name,
                             )
-                        return denial
-                    outcome = await runtime.recent_history_manager.append_keyed(input_history, character_name, key)
+                        # Granted again since the refusal: nothing was written, retry.
+                        return _owner_dm_memo_denial(key, owner_dm_account_id) or _keyed_unconfirmed(
+                            "owner authorization changed during the write; retry later")
                     if outcome == "written" and key.startswith("visit-debrief:"):
                         # First real write of a visit diary only: a retry that finds
                         # it present must not put back a card a forget removed, and
