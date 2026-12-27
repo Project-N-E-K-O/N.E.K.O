@@ -647,6 +647,55 @@ def test_profile_env_prefers_committed_policy_over_stale_manifest(tmp_path, monk
     assert "committed storage root is unavailable" in str(exc.value)
 
 
+@pytest.mark.parametrize("policy_text", [
+    "{not json",
+    "[]",
+    json.dumps({"selected_root": ""}),
+    json.dumps({"selected_root": 0}),
+    json.dumps({"selected_root": False}),
+    json.dumps({"selected_root": None}),
+    json.dumps({"selected_root": "relative/path"}),
+])
+def test_default_source_policy_rejects_corrupt_or_invalid_selection(
+    tmp_path, monkeypatch, policy_text,
+):
+    default = tmp_path / "default-data"
+    (default / "state").mkdir(parents=True)
+    (default / "state" / "storage_policy.json").write_text(policy_text, encoding="utf-8")
+    monkeypatch.setattr(mi, "default_data_root", lambda: default)
+    with pytest.raises(SystemExit) as exc:
+        mi._selected_root_from_default_policy()
+    assert "--from-data" in str(exc.value)
+
+
+def test_default_source_policy_unreadable_raises(tmp_path, monkeypatch):
+    default = tmp_path / "default-data"
+    (default / "state").mkdir(parents=True)
+    (default / "state" / "storage_policy.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(mi, "default_data_root", lambda: default)
+
+    def denied(_path):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(mi, "_read_json", denied)
+    with pytest.raises(SystemExit) as exc:
+        mi._selected_root_from_default_policy()
+    assert "storage policy is unreadable or invalid" in str(exc.value)
+
+
+def test_default_source_policy_missing_selection_falls_back(tmp_path, monkeypatch):
+    default = tmp_path / "default-data"
+    (default / "state").mkdir(parents=True)
+    monkeypatch.setattr(mi, "default_data_root", lambda: default)
+    assert mi._selected_root_from_default_policy() is None
+
+    (default / "state" / "storage_policy.json").write_text(
+        json.dumps({"first_run_completed": True}), encoding="utf-8")
+    assert mi._selected_root_from_default_policy() is None
+    (default / "state" / "storage_policy.json").unlink()
+    assert mi._selected_root_from_default_policy() is None
+
+
 def test_init_default_source_follows_storage_policy(tmp_path, monkeypatch, capsys):
     stale = tmp_path / "default-data"
     (stale / "config").mkdir(parents=True)
@@ -716,15 +765,47 @@ def test_init_refuses_unavailable_committed_source_before_stopping(tmp_path, mon
         _kill_quietly(running)
 
 
+def test_init_force_invalid_policy_does_not_stop_running_profile(tmp_path, monkeypatch):
+    default = tmp_path / "default-data"
+    (default / "state").mkdir(parents=True)
+    (default / "state" / "storage_policy.json").write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(mi, "default_data_root", lambda: default)
+    monkeypatch.setattr(mi, "default_electron_config", lambda: None)
+
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    before = _read_json(root / "profiles.json")["profiles"]["beta"]
+    running = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(running.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
+            {"pid": running.pid, "pid_token": token}))
+        with pytest.raises(SystemExit) as exc:
+            mi.main(["--root", str(root), "init", "beta", "--role", "BETA", "--force"])
+        assert "storage policy" in str(exc.value)
+        assert "--from-data" in str(exc.value)
+        assert mi._alive(running.pid, token)
+        assert _read_json(root / "profiles.json")["profiles"]["beta"]["build_id"] == before["build_id"]
+    finally:
+        _kill_quietly(running)
+
+
 def test_init_copy_assets_copies_local_workshop_and_rebases_config(tmp_path, monkeypatch):
     source = _make_source(tmp_path / "source-data")
     model_dir = source / "workshop" / "12345" / "model"
     model_dir.mkdir(parents=True)
     (model_dir / "avatar.vrm").write_text("model-data", encoding="utf-8")
+    custom_mods = source / "mods" / "custom-role"
+    custom_mods.mkdir(parents=True)
+    (custom_mods / "custom.vrm").write_text("custom-model-data", encoding="utf-8")
+    cache_dir = source / "workshop-cache" / "98765"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "cached.vrm").write_text("cached-model-data", encoding="utf-8")
     external = (tmp_path / "external-workshop").resolve()
     external.mkdir()
     config = {
-        "user_mod_folder": str((source / "workshop").resolve()),
+        "user_mod_folder": str((source / "mods").resolve()),
         "user_workshop_folder": str((source / "workshop-cache").resolve()),
         "default_workshop_folder": str(external),
         "steam_workshop_path": str(external / "steamapps" / "workshop"),
@@ -741,13 +822,38 @@ def test_init_copy_assets_copies_local_workshop_and_rebases_config(tmp_path, mon
     target = root / "beta" / "data"
     assert (target / "workshop" / "12345" / "model" / "avatar.vrm").read_text(
         encoding="utf-8") == "model-data"
+    assert (target / "mods" / "custom-role" / "custom.vrm").read_text(
+        encoding="utf-8") == "custom-model-data"
+    assert (target / "workshop-cache" / "98765" / "cached.vrm").read_text(
+        encoding="utf-8") == "cached-model-data"
     assert _read_json(target / "config" / "workshop_config.json") == {
-        "user_mod_folder": str((target / "workshop").resolve()),
+        "user_mod_folder": str((target / "mods").resolve()),
         "user_workshop_folder": str((target / "workshop-cache").resolve()),
         "default_workshop_folder": str(external),
         "steam_workshop_path": str(external / "steamapps" / "workshop"),
         "extra": {"keep": True},
     }
+
+
+@pytest.mark.parametrize("workshop_config_text", ["{not json", "[]"])
+def test_init_copy_assets_invalid_workshop_config_leaves_no_staging(
+    tmp_path, monkeypatch, workshop_config_text,
+):
+    source = _make_source(tmp_path / "source-data")
+    (source / "live2d").mkdir()
+    (source / "live2d" / "model.txt").write_text("asset", encoding="utf-8")
+    (source / "config" / "workshop_config.json").write_text(
+        workshop_config_text, encoding="utf-8")
+    monkeypatch.setattr(mi, "default_electron_config", lambda: None)
+
+    root = tmp_path / "instances"
+    with pytest.raises(SystemExit):
+        mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
+                 "--from-data", str(source), "--port-base", "49611",
+                 "--copy-assets"])
+    assert not list(root.glob(".beta.staging-*"))
+    assert not (root / "beta").exists()
+    assert not (root / "profiles.json").exists()
 
 
 def test_init_copies_subscriptions_from_anchor_after_storage_move(tmp_path, monkeypatch):
@@ -1174,6 +1280,61 @@ def test_launch_generation_change_does_not_stop_successor(tmp_path, monkeypatch,
         assert "run `status` and `stop` before retrying the launch" in err
     finally:
         _kill_quietly(successor)
+
+
+def test_launch_port_commit_oserror_keeps_ready_backend(tmp_path, monkeypatch, capsys):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    backend = _spawn_sleeper()
+    actual = mi.ports_for_base(49611)
+    cleanup_calls = []
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    def fake_popen(cmd, **kwargs):
+        assert "_owner" in cmd
+        pid = os.getpid()
+        token = mi._proc_start_token(pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "owner_pid": pid, "owner_token": token,
+        }))
+        return FakeProc(pid)
+
+    def fake_wait(profile, instance_id, timeout, watch_pid=None):
+        token = mi._proc_start_token(backend.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "pid": backend.pid, "pid_token": token,
+        }))
+        return {"state": "ready", "pid": backend.pid, "ports": {}}, dict(actual)
+
+    def failing_electron(_entry, _ports):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mi, "_cleanup_failed_launch",
+                        lambda *args, **kwargs: cleanup_calls.append(args))
+    monkeypatch.setattr(mi.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mi, "wait_for_launch_ready", fake_wait)
+    monkeypatch.setattr(mi, "_write_electron_ports", failing_electron)
+
+    try:
+        assert mi.main(["--root", str(root), "launch", "beta", "--no-browser"]) == 1
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["pid"] == backend.pid
+        assert saved["instance_id"] is not None
+        assert backend.poll() is None
+        assert cleanup_calls == []
+        assert mi._port_handoff_journal_path(root, "beta").is_file()
+        err = capsys.readouterr().err
+        assert "failed to commit ready ports" in err
+        assert "left running" in err
+    finally:
+        _kill_quietly(backend)
 
 
 def test_shutdown_requests_runtime_endpoint_and_kills_shell(tmp_path):

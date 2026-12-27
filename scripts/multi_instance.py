@@ -205,20 +205,41 @@ def _committed_anchor_root(data_root: Path) -> Path | None:
 
 
 def _selected_root_from_default_policy() -> Path | None:
-    raw = _policy_selected_root_text(default_data_root())
-    if raw is None:
+    policy_path = default_data_root() / "state" / "storage_policy.json"
+    try:
+        policy = _read_json(policy_path)
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError) as exc:
+        raise SystemExit(
+            f"storage policy is unreadable or invalid: {policy_path} ({exc}); "
+            "fix it or pass --from-data explicitly"
+        ) from exc
+    if not isinstance(policy, dict):
+        raise SystemExit(
+            f"storage policy is not a JSON object: {policy_path}; "
+            "fix it or pass --from-data explicitly"
+        )
+    if "selected_root" not in policy:
+        return None
+    raw = policy.get("selected_root")
+    if not isinstance(raw, str) or not raw.strip():
+        raise SystemExit(
+            f"storage policy has an invalid selected_root: {raw!r}; "
+            "fix it or pass --from-data explicitly"
+        )
+    raw = raw.strip()
     try:
         candidate = Path(raw).expanduser()
     except (OSError, RuntimeError, ValueError) as exc:
         raise SystemExit(
             f"committed storage root is invalid: {raw!r} ({exc}); "
-            "pass --from-data explicitly"
+            "fix it or pass --from-data explicitly"
         ) from exc
     if not candidate.is_absolute():
         raise SystemExit(
             f"committed storage root is not an absolute path: {candidate}; "
-            "pass --from-data explicitly"
+            "fix it or pass --from-data explicitly"
         )
     try:
         available = candidate.is_dir()
@@ -2002,6 +2023,26 @@ def _copy_private_file(src: Path, dst: Path) -> None:
         raise
 
 
+def _workshop_path_inside_source(
+    value: Any, source: Path,
+) -> tuple[Path, Path] | None:
+    """Return ``(resolved path, relative path)`` when a value is under source."""
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    try:
+        candidate = Path(stripped).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    try:
+        relative = candidate.relative_to(source)
+    except ValueError:
+        return None
+    return candidate, relative
+
+
 def _rebase_workshop_config_paths(
     config: dict[str, Any], *, source_root: Path, target_root: Path,
 ) -> dict[str, Any]:
@@ -2018,22 +2059,41 @@ def _rebase_workshop_config_paths(
         return dict(config)
     updated = dict(config)
     for field_name in WORKSHOP_CONFIG_PATH_FIELDS:
-        raw = config.get(field_name)
-        if not isinstance(raw, str):
+        resolved = _workshop_path_inside_source(config.get(field_name), source)
+        if resolved is None:
             continue
-        stripped = raw.strip()
-        if not stripped:
-            continue
-        try:
-            candidate = Path(stripped).expanduser().resolve(strict=False)
-        except (OSError, RuntimeError, ValueError):
-            continue
-        try:
-            relative = candidate.relative_to(source)
-        except ValueError:
-            continue
+        _candidate, relative = resolved
         updated[field_name] = str(target / relative)
     return updated
+
+
+def _workshop_dirs_inside_source(
+    config: dict[str, Any], *, source_root: Path,
+) -> list[tuple[Path, Path]]:
+    """Return existing configured Workshop directories under the source root."""
+    try:
+        source = source_root.expanduser().resolve(strict=False)
+    except (OSError, RuntimeError):
+        return []
+    dirs: list[tuple[Path, Path]] = []
+    seen: set[Path] = set()
+    for field_name in WORKSHOP_CONFIG_PATH_FIELDS:
+        resolved = _workshop_path_inside_source(config.get(field_name), source)
+        if resolved is None:
+            continue
+        candidate, relative = resolved
+        if relative == Path("."):
+            continue
+        try:
+            if not candidate.is_dir():
+                continue
+        except OSError:
+            continue
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        dirs.append((candidate, relative))
+    return dirs
 
 
 def _stage_profile_dir(
@@ -2074,17 +2134,12 @@ def _stage_profile_dir(
             _copy_private_file(subscriptions, data_root / "state" / "subscriptions.json")
 
         if args.copy_assets:
-            for asset_name in ASSET_DIRS:
-                src = source / asset_name
-                if not src.is_dir():
-                    continue
-                dst = (data_root / asset_name).resolve()
-                if _is_within(dst, src):
-                    raise SystemExit(f"data root must not be inside source asset dir: {src}")
-                shutil.copytree(src, dst, dirs_exist_ok=True)
             # Local Workshop models are addressed through workshop_config.json.
-            # Copy the config with model assets, but never leave it pointing at
-            # the source profile's data root (or at our temporary staging dir).
+            # Validate it before copying large assets, then copy every configured
+            # directory that lives inside the source data root; never leave the
+            # config pointing at the source profile (or at our staging dir).
+            workshop_config: dict[str, Any] | None = None
+            workshop_dirs: list[tuple[Path, Path]] = []
             workshop_config_src = source / "config" / WORKSHOP_CONFIG_NAME
             if workshop_config_src.is_file():
                 try:
@@ -2097,6 +2152,30 @@ def _stage_profile_dir(
                     raise SystemExit(
                         f"source {WORKSHOP_CONFIG_NAME} is not a JSON object: {workshop_config_src}"
                     )
+                workshop_dirs = _workshop_dirs_inside_source(
+                    workshop_config, source_root=source,
+                )
+            copied_asset_sources: list[Path] = []
+            for asset_name in ASSET_DIRS:
+                src = source / asset_name
+                if not src.is_dir():
+                    continue
+                dst = (data_root / asset_name).resolve()
+                if _is_within(dst, src):
+                    raise SystemExit(f"data root must not be inside source asset dir: {src}")
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+                copied_asset_sources.append(src.resolve())
+            if workshop_config is not None:
+                for src_dir, relative in workshop_dirs:
+                    if any(
+                        src_dir == copied or _is_within(src_dir, copied)
+                        for copied in copied_asset_sources
+                    ):
+                        continue
+                    dst = (data_root / relative).resolve()
+                    if _is_within(dst, src_dir):
+                        raise SystemExit(f"data root must not be inside source Workshop dir: {src_dir}")
+                    shutil.copytree(src_dir, dst, dirs_exist_ok=True)
                 rebased_workshop_config = _rebase_workshop_config_paths(
                     workshop_config, source_root=source, target_root=root / name / "data",
                 )
@@ -2130,7 +2209,7 @@ def _stage_profile_dir(
                 "scan_complete": True,
             })
         return staging
-    except Exception:
+    except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
@@ -3007,8 +3086,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 expected_owner_token=expected_owner_token,
             )
         except OSError as exc:
-            print(f"{name}: failed to commit ready ports: {exc}", file=sys.stderr)
-            _cleanup_failed_launch(root, name, instance_id)
+            print(
+                f"{name}: failed to commit ready ports: {exc}; the backend was left "
+                "running. Run `status` and `stop` before retrying the launch.",
+                file=sys.stderr,
+            )
             rc = 1
             continue
         if committed is None:
