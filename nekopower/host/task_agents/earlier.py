@@ -116,9 +116,10 @@ class Earlier:
 def _places(told: SaidTo) -> list[int]:
     """Return when each of what was said to a commission was said: never before what stands before it there (an answer may be put on record late).
 
-    But for what is carried along, which was said to another before.
+    But for what is carried along, which was said to another before; and what
+    waits once more for a session begun anew is written behind what was said since (``again_of``).
     """
-    own = [number for number, row in enumerate(told.rows) if "of" not in row.more]
+    own = [number for number, row in enumerate(told.rows) if "of" not in row.more and row.again_of is None]
     found = dict(zip(own, _in_order(told.filed_at, [told.said_at[number] for number in own])))
     return [found[number] if number in found else at if at is not None else told.filed_at for number, at in enumerate(told.said_at)]
 

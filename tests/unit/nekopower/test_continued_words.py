@@ -345,7 +345,7 @@ async def test_what_is_too_long_for_it_is_left_out_from_the_oldest_and_stays_not
     from config.nekopower_settings import TASK_AGENT_SAID_EARLIER_MAX_TOKENS
     from config.prompts.prompts_nekopower_brain import TASK_AGENT_SAID_EARLIER_LEFT_OUT as LEFT_OUT
 
-    first = await undone(world)
+    await undone(world)
     world.script(held("acts"))
     long = "the footer is to be blue " * (TASK_AGENT_SAID_EARLIER_MAX_TOKENS // 6 - 20)
     second = await hand_over(world, C)
@@ -868,6 +868,24 @@ async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(wo
     assert told_in([before], *ALL) == ([WORK, A, B, D] if forgot else []) and told_in([now], *ALL) == [C]
     assert ("worked on above in this conversation" in told) != forgot
     await world.read_anew()
+
+
+@runtimes(BUILTIN, ACP)
+async def test_what_one_was_told_as_it_was_taken_up_again_stands_where_it_was_said(world: World) -> None:
+    """In a session begun anew: what it had before waits once more then, by rows behind that one."""
+    first = await undone(world)
+    world.script("acts")
+    second = await hand_over(world, C)
+    await world.failed(second)
+    await world.released()
+    await forgets(world, first)
+    world.script("acts")
+    assert await world.host.tell(first, D)
+    await world.failed(first)
+    await world.released()
+    await forgets(world, first)
+    before, now = before_and_now((await goes_on(world, "and a border"))[1])
+    assert (told_in([before], *ALL), told_in([now], *ALL)) == ([*ALL], [])
 
 
 @runtimes(ACP)

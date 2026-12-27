@@ -1193,7 +1193,10 @@ async def _exercise_project_pr_delivery(
 
             assert not await host.tell(tree.commission_id, "change this while the PR is in review")
             assert not (await host.ledger.transition(tree.commission_id, "queued")).applied
-            assert not await host.ledger.has_event(tree.commission_id, "told")
+            # (Of the one it goes on with, which nobody worked on, it was told what that was given.)
+            assert [event.payload["text"] for event in await host.ledger.events(tree.commission_id) if event.type == "told"] == (
+                ["Fix the login"] if repair == "one_off_resume" else []
+            )
             assert (await host.ledger.get(tree.commission_id)).status == "blocked"
 
             for remote_pr_state in ("draft", "open", "unavailable"):
