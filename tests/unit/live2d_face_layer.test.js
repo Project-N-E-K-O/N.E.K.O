@@ -127,3 +127,46 @@ test('adapter labels expressions by prefix and skips resident ones', () => {
     assert.equal(byName.sad_cry.label.emo, 'sad');
     assert.equal(byName['常驻_衣服'], undefined);
 });
+
+// The face layer is loaded on demand from the tail of avatar-performance-stage.js
+// (templates/index.html is at its external-script ceiling).
+function runFaceLoader({ petHost = true, disabled = false, readyState = 'complete' } = {}) {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const source = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'avatar', 'avatar-performance-stage.js'), 'utf8');
+    const tail = source.slice(source.indexOf('// 表情层（static/live2d/face/）'));
+    const added = [];
+    const listeners = {};
+    const document = {
+        readyState,
+        currentScript: { src: 'http://127.0.0.1:48911/static/avatar/avatar-performance-stage.js?v=abc123' },
+        querySelector: sel => (petHost && sel.includes('pet-all') ? {} : null),
+        createElement: () => ({}),
+        addEventListener: (type, fn) => { listeners[type] = fn; },
+        head: { appendChild: el => { added.push(el); setImmediate(() => el.onload && el.onload()); } },
+    };
+    const window = { localStorage: { getItem: k => (disabled && k === 'neko.face.enabled' ? '0' : null) } };
+    vm.runInNewContext(tail, { window, document, console, encodeURIComponent });
+    return { added, listeners, window };
+}
+
+test('face loader loads adapter, engine and bridge in order on the pet page, with the page version', async () => {
+    const { added, window } = runFaceLoader();
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(added.map(s => s.src), [
+        '/static/live2d/face/neko-face-adapter.js?v=abc123',
+        '/static/live2d/face/neko-face.js?v=abc123',
+        '/static/live2d/face/neko-face-bridge.js?v=abc123',
+    ]);
+    assert.equal(window.__nekoFaceLoading, true);
+});
+
+test('face loader loads nothing on other pages or when switched off, and waits for DOMContentLoaded', async () => {
+    assert.equal(runFaceLoader({ petHost: false }).added.length, 0);
+    assert.equal(runFaceLoader({ disabled: true }).added.length, 0);
+    const early = runFaceLoader({ readyState: 'loading' });
+    assert.equal(early.added.length, 0);
+    early.listeners.DOMContentLoaded();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(early.added.length, 3);
+});
