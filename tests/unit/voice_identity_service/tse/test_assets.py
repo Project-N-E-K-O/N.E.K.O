@@ -457,6 +457,7 @@ async def test_initialization_serializes_native_validation_and_shutdown(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("wall_clock_timeouts")  # The moved clock runs the total out.
 async def test_total_timeout_retires_native_publication_before_native_call_returns(tmp_path, bundle, monkeypatch):
     entered, expired, release = threading.Event(), threading.Event(), threading.Event()
     original = assets._publish

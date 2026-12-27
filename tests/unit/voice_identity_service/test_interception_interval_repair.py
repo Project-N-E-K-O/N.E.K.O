@@ -173,6 +173,7 @@ def _finish_deadline_rig(monkeypatch, worker, *, stall):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stall", [0.0, 1.0])
+@pytest.mark.usefixtures("wall_clock_timeouts")  # jump() runs the deadline out.
 async def test_finish_deadline_includes_flush_and_fences_late_output(monkeypatch, stall):
     worker = _BlockedFlush()
     runtime, jump, _ = _finish_deadline_rig(monkeypatch, worker, stall=stall)
@@ -201,6 +202,7 @@ async def test_finish_deadline_includes_flush_and_fences_late_output(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("wall_clock_timeouts")  # jump() runs the deadline out.
 async def test_finish_reports_a_deadline_that_expired_before_the_flush(monkeypatch):
     # The finish task gets its turn after the deadline but before finish()'s
     # late timer, so its own budget check is what notices the expiry.
@@ -239,6 +241,7 @@ class _ExtractsOnFlush(_Tse):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("wall_clock_timeouts")  # jump() runs the deadline out.
 async def test_finish_withholds_audio_when_the_last_settlement_ends_after_the_deadline(monkeypatch):
     # The settlement starts in time and ends after the deadline, but before
     # finish()'s late timer. Nothing awaits after it except retirement.

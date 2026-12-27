@@ -43,7 +43,10 @@
 - 要把并发方精确送进某个窗口，可以用 `Event` 的子类，在 `clear()` / `set()` 里卡住。
 - 「协程让出控制权之前状态是否已经更新」要在 `asyncio.to_thread` 的边界上观测。在 worker 里观测，两种实现都能过。
 - 断言「读不被写阻塞」：让 worker 持锁卡住，主线程的读必须立刻返回。
-- ⚠️ 轮询等一个条件成立时，不要拿墙上时钟比时限（`while time.monotonic() < deadline`、`asyncio.timeout(n)` 里套循环）。CI 机器会整体停住几秒，醒来时时限已过，正要让条件成立的任务还没轮到，用例就误判失败。用 `tests/support/loop_waits.py`：事件循环里的简单条件用 `await wait_until(条件, 秒数)`；循环体更复杂、条件要 `await`、或者在线程里用 `time.sleep` 轮询时，用 `budget = WaitBudget(秒数)`，每轮问一次 `budget.spent()`。等一个任务结束也一样：`asyncio.wait_for(任务, 2)` 的定时器和任务剩下的几步会在醒来时一起到期，定时器先赢，改用 `await wait_finished(任务, 秒数)`；等事件用 `await wait_until(事件.is_set, 秒数)`。本来就要量真实时间的窗口（「0.3 秒内不该发生」）仍用真实时钟。
+- ⚠️ 轮询等一个条件成立时，不要在循环里自己拿时钟比时限（`while time.monotonic() < deadline`）。CI 机器会整体停住几秒，醒来时时限已过，正要让条件成立的任务还没轮到，用例就误判失败。用 `tests/support/loop_waits.py`：事件循环里的简单条件用 `await wait_until(条件, 秒数)`；循环体更复杂、条件要 `await`、或者在线程里用 `time.sleep` 轮询时，用 `budget = WaitBudget(秒数)`，每轮问一次 `budget.spent()`。本来就要量真实时间的窗口（「0.3 秒内不该发生」）仍用真实时钟。
+- 单次限时等待不用换写法，直接写 `asyncio.wait_for`、`asyncio.timeout`、`asyncio.timeout_at`、`asyncio.wait(..., timeout=)`。`tests/conftest.py` 在整个测试进程里装了 `tests/support/stall_free_timeouts.py`，测试代码和被测的产品代码都走它：时限拆成每轮 0.1 秒，每轮按实际过去的时间记账，但最多记 0.25 秒，所以机器停几秒只扣一轮；停顿刚好把剩下的扣完时，再给一轮才超时。机器没停时，到时的时刻和标准库一样。
+  - ⚠️ 测试自己拨事件循环的时钟（`monkeypatch.setattr(loop, "time", ...)`），并且指望某个时限随之到时的，要加 `@pytest.mark.usefixtures("wall_clock_timeouts")`，换回标准库按墙上时钟走的版本。不加的话，拨过去的那一段会被当成停顿，用例要么红，要么真的等满时限。只有一段需要时，用 `with stall_free_timeouts.wall_clock_timeouts():`。
+  - 管不到、停顿时照样会走的：`asyncio.sleep`、线程上的等待（`Event.wait(timeout=)`、`join(timeout=)`、`queue.get(timeout=)`）、代码自己用 `time.monotonic()` 或 `loop.time()` 算出来的期限、子进程里的一切。`plugin/tests` 有自己的 conftest，没有装，那里等任务和等事件仍用 `loop_waits` 的 `wait_finished` 和 `wait_until`。
 - ⚠️ `time.monotonic()` 在 Windows 上粒度约 15 毫秒，「先取 t0、做点事、再取 t1」经常得到 `t0 == t1`。用时间戳区分先后的判据必须另有一条不依赖时钟的硬判据（例如单调递增的代号）。
 - 测试桩里 `raise AssertionError` 表示「不该被调用」时，如果产品代码用 `try/except` 包着那个调用点，异常会被吞成默认值，和「没调用」分不开。改用计数断言。
 - 夹具里故意吞 `CancelledError` 的 handler，释放动作必须写在 `finally` 里。否则断言一失败，事件循环拆除时它继续吞，用例变成挂起，CI 上表现为超时而不是失败。
