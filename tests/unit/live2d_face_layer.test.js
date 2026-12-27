@@ -1066,3 +1066,88 @@ test('bridge review round: binding by full path, own motion vs host motion, touc
     assert.deepEqual(B.tl.taken().concat(B.tl.pending), ['好。', '好。']);
     bridge._onSpeechCancel(); B.face = null;
 });
+
+test('review round 6: cancel ends thinking, voiced turns are not silence, brackets across sentences, sulk with 再也', () => {
+    const B = bridge._B;
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, newTurn() {}, onAudio() {} };
+    const realST = globalThis.setTimeout, timers = [];
+    globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return 0; };
+    try {
+        B.face = face; B.queues.clear(); B.replays.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.waiting = []; B.silentRuns = 0; B.brStack = [];
+        // cancelled before speech: not thinking for the rest of 30 s
+        bridge._onTurnStart({ detail: { turnId: 'C1' } });
+        bridge._onSpeechCancel();
+        bridge._idleState();
+        assert.equal(face.state, 'idle');
+        // speech starts before the text turn ends: still a voiced turn
+        bridge._onTurnStart({ detail: { turnId: 'V' } });
+        bridge._onText({ detail: { turnId: 'V', text: '有声的。' } });
+        bridge._onSpeechStart({ detail: { turnId: 'V' } });
+        bridge._onSpeechEnd({ detail: { turnId: 'V' } });
+        bridge._onTurnEnd({ detail: { turnId: 'V' } });
+        timers.filter(x => x.ms === 25000).pop().fn();
+        assert.equal(B.silentRuns, 0, 'the turn was heard');
+        // a bracket opened in one sentence and closed in the next
+        B.queues.clear(); B.brStack = [];
+        bridge._onTurnStart({ detail: { turnId: 'BR' } });
+        bridge._onText({ detail: { turnId: 'BR', text: '（低头。叹气。）你好。' } });
+        const L = B.queues.get('BR');
+        assert.equal(bridge._spokenLen(L[0]) + bridge._spokenLen(L[1]), 0, 'both halves are stage directions');
+        assert.ok(bridge._spokenLen(L[2]) > 0);
+        assert.equal(bridge._spokenLen('（低头（小声））嗯。'), bridge._spokenLen('嗯。'), 'nested');
+    } finally { globalThis.setTimeout = realST; B.face = null; B.queues.clear(); B.thinkUntil = 0; B.speaking = false; B.voicedTurns.clear(); }
+    assert.ok(NekoFace.analyze({ text: '他再也不理你了。' }).dims.sulk < .5);
+    assert.ok(NekoFace.analyze({ text: '她也不想理你。' }).dims.sulk < .5);
+    assert.ok(NekoFace.analyze({ text: '再也不理你了！' }).dims.sulk >= .5);
+    assert.ok(NekoFace.analyze({ text: '才不理你。' }).dims.sulk >= .5);
+});
+
+test('review round 6: own motion bookkeeping (refused second motion, host reservation, looping motion, slow touch, playMotion result, fade merge)', async () => {
+    const B = bridge._B;
+    const st = { currentPriority: 0, reservePriority: 0 };
+    let stops = 0, nextOk = true;
+    const vals = [0, 0, 0];
+    const core = { _model: { parameters: { ids: ['A', 'B', 'C'] } }, getParameterValueByIndex: i => vals[i], getParameterDefaultValue: () => 0, setParameterValueByIndex(i, v) { vals[i] = v; } };
+    const mm = { state: st, definitions: { happy: [{ File: 'h0.motion3.json' }, { File: 'h1.motion3.json' }] }, stopAllMotions() { stops++; st.currentPriority = 0; st.reservePriority = 0; } };
+    const model = { internalModel: { motionManager: mm, coreModel: core, settings: { url: 'm.model3.json' } }, motion: () => Promise.resolve(nextOk) };
+    const m = globalThis.live2dManager = { currentModel: model, hasActiveActionMotion: () => st.currentPriority > 1, _getActiveExpressionParamIds: () => new Set() };
+    const realNow = performance.now, realFetch = globalThis.fetch; let ms = 2e7; performance.now = () => ms; globalThis.fetch = undefined;
+    try {
+        B.session = { id: 's' }; B.face = null; B.drive = null; B.fade = null; B.ownMotion = null;
+        // A plays; B is refused by the SDK: A keeps its ownership and its cleanup record
+        assert.ok(bridge._emotionMotion(m, 'happy', true));
+        const A = B.ownMotion; st.currentPriority = 2; st.currentGroup = A.group; st.currentIndex = A.index;
+        B.drive.written.add(0);
+        nextOk = false; ms += 2000;
+        assert.ok(bridge._emotionMotion(m, 'happy', true));
+        assert.equal(await B.lastResult, false, 'playMotion() gets the real result');
+        assert.equal(B.ownMotion, A); assert.ok(B.drive && B.drive.written.has(0));
+        assert.equal(bridge._hostBusy(), '', 'A is still ours');
+        // a host reservation for another motion while ours is loading is not ours
+        st.currentPriority = 0; st.reservePriority = 2; st.reservedGroup = 'Tap'; st.reservedIndex = 0; B.ownMotion = { at: ms / 1000, group: 'happy', index: 0 };
+        assert.equal(bridge._ownMotionPlaying(m), false); assert.equal(B.ownMotion, null);
+        // a looping own motion past 15 s: stopped before ownership is dropped, not handed to the host
+        st.reservePriority = 0; st.currentPriority = 2; st.currentGroup = 'happy'; st.currentIndex = 0; B.ownMotion = { at: ms / 1000 - 16, group: 'happy', index: 0 }; stops = 0;
+        assert.equal(bridge._ownMotionPlaying(m), false); assert.equal(stops, 1); assert.equal(st.currentPriority, 0);
+        // a touch reaction loading for longer than 15 s still keeps the face away
+        B.touchBusy = 1; B.touchAt = ms / 1000 - 20; assert.equal(bridge._hostBusy(), 'touch'); B.touchBusy = 0;
+        // a fade still running when the next one starts: its parameters keep easing back
+        B.drive = null; vals[0] = 4; vals[1] = 6;
+        B.fade = { model, items: [[0, 8, 0]], at: ms / 1000, dur: .6 };
+        B.drive = { model, written: new Set([1]), ids: new Set(), at: ms / 1000 - 5 };
+        st.currentPriority = 0;
+        m.isAvatarPerformanceCapabilityLocked = () => true;
+        bridge._driveOwnMotion();
+        assert.deepEqual(B.fade.items.map(x => x[0]).sort(), [0, 1], 'old parameter kept in the new fade');
+        ms += 700; bridge._driveOwnMotion();
+        assert.equal(vals[0], 0); assert.equal(vals[1], 0); assert.equal(B.fade, null);
+    } finally { performance.now = realNow; globalThis.fetch = realFetch; B.session = null; B.drive = null; B.fade = null; B.ownMotion = null; delete globalThis.live2dManager; }
+});
+
+test('a sentence without its own emotion carries the previous sentence\'s mood when there is no host label', () => {
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, hostLabel: null, hostAt: 0,
+        lastDims: Object.assign(Object.fromEntries(NekoFace.DIMS.map(k => [k, 0])), { shy: .8 }), audio: {}, cues: [], _cue() {}, _push() {} }, NekoFace.prototype);
+    self._symCues = () => {};
+    self._startSentence({ text: '好的，我查一下。', start: 0, end: 1 });
+    assert.ok(self.plan.dims.shy > .2, 'the shy mood lingers into a neutral sentence');
+});
