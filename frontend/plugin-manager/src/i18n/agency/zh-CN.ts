@@ -52,7 +52,7 @@ const messages: AgencyMessages = {
     house: '家里的',
     asks: {
       every_tool: { short: '跑命令前先问', long: '跑命令、动文件夹外面的东西前先问你' },
-      writes_and_commands: { short: '改外面的东西前先问', long: '改文件夹外面的东西、跑会改东西的命令前先问你，读文件不一定问' },
+      writes_and_commands: { short: '改外面的东西前先问', long: '改文件夹外的东西先问你' },
       none: { short: '做什么都不问', long: '做什么都不会先问你' },
       untried: { short: '还没试过', long: '我们还没试过这一种，它动手前可能不会先问你' },
     },

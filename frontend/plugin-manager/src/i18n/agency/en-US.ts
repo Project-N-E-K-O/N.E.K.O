@@ -57,8 +57,8 @@ const messages = {
   kind: {
     house: 'In-house',
     asks: {
-      every_tool: { short: 'Asks before commands', long: 'Asks you before it runs a command or touches anything outside its folder' },
-      writes_and_commands: { short: 'Asks before changes outside', long: 'Asks you before it changes anything outside its folder or runs a command that changes something. It may read files without asking' },
+      every_tool: { short: 'Asks before commands', long: 'Asks before commands and anything outside its folder' },
+      writes_and_commands: { short: 'Asks before changes outside', long: 'Asks before changes outside its folder' },
       none: { short: 'Never asks', long: 'Does everything without asking you' },
       untried: { short: 'Not tried yet', long: 'We have not tried this one yet: it may do things without asking you first' },
     },
