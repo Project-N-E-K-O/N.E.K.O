@@ -856,7 +856,7 @@ def test_init_copy_assets_invalid_workshop_config_leaves_no_staging(
     assert not (root / "profiles.json").exists()
 
 
-@pytest.mark.parametrize("bad_config", ["broken", "list", "data_root", "config", "memory"])
+@pytest.mark.parametrize("bad_config", ["broken", "list", "data_root", "config", "config_case", "memory"])
 def test_init_copy_assets_rejects_bad_workshop_config_before_stopping(
     tmp_path, monkeypatch, bad_config,
 ):
@@ -866,6 +866,7 @@ def test_init_copy_assets_rejects_bad_workshop_config_before_stopping(
         "list": "[]",
         "data_root": json.dumps({"user_mod_folder": str(source)}),
         "config": json.dumps({"user_mod_folder": str(source / "config")}),
+        "config_case": json.dumps({"user_mod_folder": str(source / "Config")}),
         "memory": json.dumps({"user_mod_folder": str(source / "memory" / "mods")}),
     }[bad_config]
     root = tmp_path / "instances"
@@ -880,16 +881,20 @@ def test_init_copy_assets_rejects_bad_workshop_config_before_stopping(
     assert _read_json(root / "profiles.json")["profiles"]["beta"]["build_id"] == before
 
 
-@pytest.mark.parametrize("relocated", [False, True])
-def test_init_force_keeps_profile_that_already_has_memory(tmp_path, monkeypatch, relocated):
+@pytest.mark.parametrize("known_from", ["profile", "policy", "manifest"])
+def test_init_force_keeps_profile_that_already_has_memory(tmp_path, monkeypatch, known_from):
     source = _make_source(tmp_path / "source-data")
     root = tmp_path / "instances"
     _init_beta(root, source)
     data = root / "beta" / "data"
-    memory_root = data
-    if relocated:
-        memory_root = tmp_path / "moved-profile"
-        policy_path = data / "state" / "storage_policy.json"
+    relocated = known_from != "profile"
+    memory_root = tmp_path / "moved-profile" if relocated else data
+    policy_path = data / "state" / "storage_policy.json"
+    if known_from == "manifest":
+        policy_path.unlink()
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
+            {"storage_selected_root": str(memory_root)}))
+    elif known_from == "policy":
         policy = _read_json(policy_path)
         policy["selected_root"] = str(memory_root)
         policy_path.write_text(json.dumps(policy), encoding="utf-8")
@@ -910,6 +915,21 @@ def test_init_force_keeps_profile_that_already_has_memory(tmp_path, monkeypatch,
     assert mi.main([*argv, "--discard-memory"]) == 0
     assert not (data / "memory").exists()
     assert recent.exists() is relocated
+
+
+def test_refuse_memory_loss_counts_a_linked_folder(tmp_path):
+    chats = tmp_path / "chats"
+    chats.mkdir()
+    (chats / "recent.json").write_text("[]", encoding="utf-8")
+    memory = tmp_path / "beta" / "data" / "memory"
+    memory.mkdir(parents=True)
+    try:
+        (memory / "BETA").symlink_to(chats, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    args = SimpleNamespace(name="beta", discard_memory=False)
+    with pytest.raises(SystemExit, match="--discard-memory"):
+        mi._refuse_memory_loss({}, tmp_path / "beta", args)
 
 
 def test_init_force_rechecks_memory_written_before_the_instance_stopped(tmp_path, monkeypatch):
@@ -2125,8 +2145,9 @@ def test_shutdown_uses_ready_record_ports_before_manifest_commit(tmp_path, monke
         _kill_quietly(sleeper)
 
 
+@pytest.mark.parametrize("port_files_locked", [False, True])
 def test_status_uses_ready_launcher_ports_before_manifest_commit(
-    tmp_path, monkeypatch, capsys,
+    tmp_path, monkeypatch, capsys, port_files_locked,
 ):
     source = _make_source(tmp_path / "source-data")
     root = tmp_path / "instances"
@@ -2152,6 +2173,17 @@ def test_status_uses_ready_launcher_ports_before_manifest_commit(
                 "USER_PLUGIN_SERVER_PORT": alt_ports["USER_PLUGIN_SERVER_PORT"],
             },
         }), encoding="utf-8")
+        journal = mi._port_handoff_journal_path(root, "beta")
+        if port_files_locked:
+            mi.write_json(journal, {
+                "name": "beta", "instance_id": "iid", "build_id": profile["build_id"],
+                "launcher_pid": sleeper.pid, "launcher_token": token, "ports": alt_ports,
+            })
+
+            def locked(_entry, _ports):
+                raise OSError("core_config is locked")
+
+            monkeypatch.setattr(mi, "_write_electron_ports", locked)
         calls = []
         monkeypatch.setattr(
             mi, "fetch_health",
@@ -2164,6 +2196,7 @@ def test_status_uses_ready_launcher_ports_before_manifest_commit(
         )
 
         assert mi.main(["--root", str(root), "status"]) == 0
+        assert journal.exists() is port_files_locked
         out = capsys.readouterr().out
         assert f"main={alt_ports['MAIN_SERVER_PORT']} running" in out
         assert alt_ports["MAIN_SERVER_PORT"] in calls

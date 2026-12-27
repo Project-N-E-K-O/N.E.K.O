@@ -2084,7 +2084,8 @@ def _workshop_dirs_inside_source(
         if resolved is None:
             continue
         candidate, relative = resolved
-        if not relative.parts or os.path.normcase(relative.parts[0]) in PRIVATE_DATA_DIRS:
+        # Lower-cased everywhere: macOS volumes are usually case-insensitive too.
+        if not relative.parts or relative.parts[0].lower() in PRIVATE_DATA_DIRS:
             raise SystemExit(
                 f"--copy-assets cannot copy {field_name}={config[field_name]!r}: that folder also "
                 "holds config or memory; move the models to their own folder first"
@@ -2226,13 +2227,16 @@ def _refuse_memory_loss(
     """A rebuild starts from empty memory; never drop existing memory silently."""
     if args.discard_memory:
         return
-    roots = [prof_dir / "data"]
-    selected = _selected_root_from_profile_policy(profile)
-    if selected is not None and selected not in roots:
-        roots.append(selected)
+    # The same places a launch may resolve the data root from, manifest cache included.
+    roots = dict.fromkeys(Path(root) for root in (
+        prof_dir / "data",
+        _selected_root_from_profile_policy(profile),
+        profile.get("storage_selected_root"),
+    ) if root)
+    # rglob does not enter linked folders, so a link counts as memory by itself.
     found = [
         root / "memory" for root in roots
-        if any(path.is_file() for path in (root / "memory").rglob("*"))
+        if any(path.is_file() or path.is_symlink() for path in (root / "memory").rglob("*"))
     ]
     if found:
         raise SystemExit(
@@ -3407,7 +3411,8 @@ def main(argv: list[str] | None = None) -> int:
     allow_live = args.command == "stop"
     _recover_pending_rebuilds(root, allow_live=allow_live)
     _recover_pending_removals(root, allow_live=allow_live)
-    _recover_pending_port_handoffs(root, allow_live=allow_live)
+    # `status` only reads; it must stay usable while the Electron files are locked.
+    _recover_pending_port_handoffs(root, allow_live=args.command in ("stop", "status"))
     rh = int(args.func(args) or 0)
     if allow_live and rh == 0:
         # The verified processes should be gone now; retry any recovery that
