@@ -24,7 +24,7 @@
     "frontend/plugin-manager/src/assets/familiars/formal/face/round-left.png": "8830e177a393e71c571c0b02ad7f6e62c66bf3cc00a3ef68fe3e8ac830f44632",
     "frontend/plugin-manager/src/assets/familiars/formal/face/round-right.png": "f6c2d6249c6725ae66d3668bb9423a6e5fe1cda31d77c2b48a82bb2754a3b598",
     "frontend/plugin-manager/src/assets/familiars/formal/face/star.png": "e6e9e6162178b31c8cc869ff98e8cdbf7bf56a6ea100cc79b32c0e138bf0fe86",
-    "frontend/plugin-manager/src/assets/familiars/formal/manifest.json": "5c9b4332f27f0e433ab71ada39ab6a34ae9f28ff363e8a46a5e2088f3785cad2",
+    "frontend/plugin-manager/src/assets/familiars/formal/manifest.json": "48af7ad369e391ac1a650e03123595cd16e1c93b6674e754ac37db5380bced78",
     "frontend/plugin-manager/src/assets/familiars/formal/papers/success.png": "d4185b54e2ba06cb06fb87a07a0696fab0da2be1aae32b16b1336938b1a0883a",
     "frontend/plugin-manager/src/assets/familiars/formal/papers/unlanded.png": "77f00451bec68b4af8bd278cc3750a53a64e9cbf9006a5332ac89a414e2cf6cf",
     "frontend/plugin-manager/src/assets/familiars/formal/props/glasses.png": "58d9f94f983ae3b7ea8d7052802ddd5c2f0995f19d8c1a94bf7baf95138f0c33",
@@ -45,7 +45,7 @@
   },
   "mirrors": {
     "frontend/plugin-manager/src/components/power/colony/figure/FamiliarFigure.vue": "490b10ac036e959602435a5526ec89b660a62b3d5d391e7f623f193b302024f7",
-    "frontend/plugin-manager/src/components/power/colony/figure/familiarMotion.css": "d74a12cfafb82fb48e64a86dec17ee09ee333b9f7f4a31db72506702b9e13752"
+    "frontend/plugin-manager/src/components/power/colony/figure/familiarMotion.css": "65700fc16e540f79cdc42dc321692f4f16d5c7c063c4031a624e5495b58dd4b2"
   },
   "frame": {
     "pad": 12,
