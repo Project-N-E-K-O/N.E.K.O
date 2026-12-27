@@ -403,6 +403,33 @@ async def test_what_brings_something_besides_is_not_asked_back(world: World) -> 
 
 
 @runtimes(BUILTIN)
+@pytest.mark.parametrize("times", [0, 1, 2])
+async def test_a_redirect_that_was_turned_away_is_shown_as_told_once_it_is_said_however_often_that_failed(world: World, times: int) -> None:
+    """A page lost it as it was refused: it is shown again as more that was said, also where its runtime was not to be reached at first."""
+    agents, failed = world.host.task_agents, []
+    commission_id = await busy(world)
+    refused = world.refuses_next("redirect")
+    runtime = agents._runtime_of(session(world))
+    steers = runtime.steer
+
+    async def not_at_first(*args: Any, **more: Any) -> None:
+        if len(failed) < times:
+            failed.append(1)
+            raise OSError("the pipe is full")
+        await steers(*args, **more)
+
+    world.monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    world.monkeypatch.setattr(runtime, "steer", not_at_first)
+    assert await agents.redirect(commission_id, C)
+    await wait_until(refused, what="that being turned away")
+    world.let_go()
+    await world.status(commission_id, "done")
+    as_said(world.heard(), C)
+    assert len(failed) == times
+    assert [event.payload["text"] for event in await world.host.ledger.events(commission_id) if event.type == "told"] == [C]
+
+
+@runtimes(BUILTIN)
 async def test_what_came_before_a_redirect_that_was_turned_away_is_heard_and_not_to_be_had_back(world: World) -> None:
     """Whether it goes with that nobody could tell as the user said it: it is not shown again as not heard. What they said after it is."""
     commission_id = await busy(world, A)

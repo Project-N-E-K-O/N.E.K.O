@@ -2546,10 +2546,16 @@ class SchedulingMixin:
         for each in words:
             each.give_to(session)
         if word.kind != "asked":
-            await self._send(
-                runtime, session, command, said_together(words), words=words, wakes=word.wakes,
-                human=any(each.spoken_now for each in words), tainted=any(each.tainted for each in words),
-            )
+            try:
+                await self._send(
+                    runtime, session, command, said_together(words), words=words, wakes=word.wakes,
+                    human=any(each.spoken_now for each in words), tainted=any(each.tainted for each in words),
+                )
+            except BaseException:
+                for each in refused:
+                    # (As it was: known as that by whoever says it again.)
+                    each.back = True
+                raise
             for each in refused:
                 # Refused as that, it is said as more of its work: what the pages show it was told, which its
                 # being refused took from there.
