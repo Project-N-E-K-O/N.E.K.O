@@ -343,6 +343,27 @@ async def test_what_is_forbidden_while_the_question_is_open_stays_forbidden(plac
     assert await place.host.task_agents._cb_permission(place.live.session_id, request) == {"allow": False, "reason": DENIED_BY_SETTINGS}
 
 
+async def test_a_yes_for_the_session_is_over_once_either_rule_was_tightened(place, monkeypatch) -> None:
+    """Also when that was undone since, as it is for a rule that stands alone."""
+    from types import SimpleNamespace
+
+    from nekopower.dsh.provider import CAPABILITIES
+
+    agents, settings = place.host.task_agents, place.host.permission_store
+    monkeypatch.setattr(agents._runtimes, "driver_for", lambda name: SimpleNamespace(capabilities=CAPABILITIES) if name == "dsh" else None)
+    for runtime in ("builtin", "dsh"):
+        for rule in ("workdir_files", "outside_read"):
+            place.answer = "session"
+            assert await place.rule(runtime, "read", place.files["memory"]) == (ASK, None), (runtime, rule)
+            place.answer = "deny"
+            assert await place.rule(runtime, "read", place.files["memory"]) == (YES, None), (runtime, rule)
+            # Another file of it was not allowed with that one.
+            assert await place.rule(runtime, "read", place.files["settings"]) == (ASK, None), (runtime, rule)
+            await settings.set_mode(rule, "deny")
+            await settings.set_mode(rule, "auto")
+            assert await place.rule(runtime, "read", place.files["memory"]) == (ASK, None), (runtime, rule)
+
+
 async def test_the_question_says_where_and_that_it_is_nekos_own(place) -> None:
     for tool, path, category in (
         ("read", place.files["memory"], "outside_read"), ("grep", place.docs, "outside_read"), ("write", place.files["settings"], "outside_write"),

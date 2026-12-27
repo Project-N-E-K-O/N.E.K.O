@@ -3349,10 +3349,21 @@ async def test_nekos_own_data_is_not_uploaded_unasked_from_a_working_directory_t
     assert await upload(memory, "session") == (False, [("outside_read", str(memory.resolve()), True, narrow)])
     assert await upload(memory, "deny") == (False, [])
     assert (await upload(settings, "deny"))[0] is True
+    # A yes for the session is over once either rule was tightened, also when that was undone since.
+    store = builtin_host.permission_store
+    assert await upload(memory, "deny") == (False, [])
+    await store.set_mode("workdir_files", "deny")
+    await store.set_mode("workdir_files", "auto")
+    assert (await upload(memory, "deny"))[0] is True
+    # Nor is a yes to a file outside one to it, where the file has become that since.
+    await builtin_host.gateway.clear_call(commission.id, "browser_upload_file", {"uid": "1_1", "filePath": str(beyond)})
+    with monkeypatch.context() as patched:
+        patched.setattr(builtin_host.paths, "memory_dir", lambda: beyond.parent)
+        result = await _call(builtin_host, grant, "browser_upload_file", {"uid": "1_1", "filePath": str(beyond)})
+    assert result["isError"] and "changed after approval" in _text(result)
     # Files of the working directory forbidden, it is not sent out either, whatever is allowed outside.
     await builtin_host.permission_store.set_mode("outside_read", "allow")
     assert await upload(settings, "once") == (False, [])
-    store = builtin_host.permission_store
     await store.set_mode("workdir_files", "deny")
     assert await upload(settings, "once") == (True, [])
     # Asked about under one of the two, and the other forbidden before it is sent: while the question

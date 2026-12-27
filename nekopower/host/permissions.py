@@ -65,7 +65,7 @@ import logging
 import os
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -811,16 +811,18 @@ class PermissionGate:
         scope: GrantScope | None = None,
         hold_once: bool = False,
         allow_on_auto: Callable[[], bool] | None = None,
-        for_good: bool = True,
+        also: tuple[str, ...] = (),
     ) -> PermissionDecision:
         """Check host-verified scope when available; older callers retain their category contract.
 
-        ``for_good`` is for a scope alone (``check_builtin``).
+        ``also`` is for a scope alone (``_under_rules``).
         """
         if scope is not None:
+            if also:
+                scope = replace(scope, resource=self._under_rules(scope.resource, also))
             return await self._check_scoped(
                 commission_id, category, key, scope, detail, hold_once,
-                allow_always=for_good and scope.provider != "dsh-stock", allow_on_auto=allow_on_auto,
+                allow_always=not also and scope.provider != "dsh-stock", allow_on_auto=allow_on_auto,
             )
         if category == "managed_delivery":
             return PermissionDecision(False, DENIED_NO_ANSWER)
@@ -934,13 +936,9 @@ class PermissionGate:
 
     async def check_builtin(
         self, commission_id: str, category: str, *, detail: dict[str, Any],
-        writes: bool, recipient: str = "", dsh: bool = False, for_good: bool = True,
+        writes: bool, recipient: str = "", dsh: bool = False, also: tuple[str, ...] = (),
     ) -> PermissionDecision:
-        """Scope built-in commands by shell and directory, files by access and resolved path.
-
-        Without ``for_good`` it is not offered to allow the whole category
-        from now on: for what is asked about as something narrower than that.
-        """
+        """Scope built-in commands by shell and directory, files by access and resolved path (and by ``also``: ``_under_rules``)."""
         work = self._work.setdefault(commission_id, object())
         mode = await self._store.mode(category)
         if self._work.get(commission_id) is not work:
@@ -977,12 +975,12 @@ class PermissionGate:
             resource = json.dumps(["write" if writes else "read", actual_path])
         if self._work.get(commission_id) is not work:
             return PermissionDecision(False, DENIED_NO_ANSWER)
-        scope = GrantScope("dsh-stock" if dsh else "builtin-runtime", resource, recipient)
-        return await self._check_scoped(commission_id, category, None, scope, detail, False, allow_always=for_good and not dsh)
+        scope = GrantScope("dsh-stock" if dsh else "builtin-runtime", self._under_rules(resource, also), recipient)
+        return await self._check_scoped(commission_id, category, None, scope, detail, False, allow_always=not also and not dsh)
 
     async def check_native(
         self, commission_id: str, category: str, *, detail: dict[str, Any],
-        stock_tool: bool = False, recipient: str = "",
+        stock_tool: bool = False, recipient: str = "", also: tuple[str, ...] = (),
     ) -> PermissionDecision:
         """The stock dsh recipe identifies its standard tools; other ACP names have no verified owner."""
         if category not in {"workdir_files", "outside_read", "outside_write", "run_command", "other"}:
@@ -992,7 +990,7 @@ class PermissionGate:
 
             return await self.check_builtin(
                 commission_id, category, detail=detail, writes=detail.get("tool") in WRITE_TOOL_NAMES,
-                dsh=True, recipient=recipient,
+                dsh=True, recipient=recipient, also=also,
             )
         live = self.current_run(commission_id)
         mode = await self._store.native_mode(category)
@@ -1244,6 +1242,16 @@ class PermissionGate:
         question.
         """
         return await self._store.mode(category, key) == "deny"
+
+    def _under_rules(self, resource: str, also: tuple[str, ...]) -> str:
+        """Return what an approval is of, for something that goes by the rules of other categories as well.
+
+        It is asked about under one of them. To allow that one for good would
+        allow all it covers, so that is not offered; and what was allowed for
+        the session is over once any of them was tightened, also when that
+        was undone since, as it is for the one it was asked under.
+        """
+        return json.dumps([resource, *(self._store.revision(category) for category in also)]) if also else resource
 
     async def strictest(self, *categories: str) -> str:
         """Return which of these the settings are strictest about as of now, the first of those that are alike."""

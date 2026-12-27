@@ -2611,6 +2611,7 @@ class CapabilityGateway:
                 upload_outside = outside
                 if outside:
                     category = "outside_read"
+                    rules: tuple[str, ...] = ()
                     if ours:
                         # As it is read: by whichever of the two the settings are stricter about, and only while neither is tightened.
                         rules = ("outside_read", "workdir_files")
@@ -2630,7 +2631,7 @@ class CapabilityGateway:
                                 "path": resolved,
                                 **({"own_data": True} if ours else {}),
                             },
-                            for_good=not ours,
+                            also=rules,
                         )
                     except BaseException:
                         self._permissions.release_grant(decision.grant_id)
@@ -2829,12 +2830,15 @@ class CapabilityGateway:
             if capability.tool_name in _UPLOAD_TOOL_NAMES:
                 raw_path = arguments.get("filePath")
                 if isinstance(raw_path, str) and raw_path.strip():
-                    current_resolved, current_outside, _ours = await self._place_of_upload(commission, raw_path)
+                    current_resolved, current_outside, ours = await self._place_of_upload(commission, raw_path)
                     target_changed = (
                         permitted.resolved_upload_path is not None
                         and current_resolved != permitted.resolved_upload_path
                     )
-                    missing_outside_grant = current_outside and permitted.extra_grant_id is None
+                    # (Allowed as any file outside, and N.E.K.O's own data by now: that was no yes to it.)
+                    missing_outside_grant = current_outside and (
+                        permitted.extra_grant_id is None or (ours and permitted.still_valid is None)
+                    )
                     if target_changed or missing_outside_grant:
                         if permitted.agreement is not None:
                             self._registry.browser_reopen_agreement_over(permitted.agreement)

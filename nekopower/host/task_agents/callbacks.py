@@ -787,11 +787,12 @@ class CallbacksMixin:
                 plugin_driver.approve_plugin(plugin_command, str(payload.get("cwd") or ""))
             return decision.to_json()
         rules = (category,)
+        also: tuple[str, ...] = ()
         if whose == "host":
             # Asked about as what lies outside, and no less than any file of
             # the working directory is: whichever the settings are stricter
             # about. A page says what it is that is there.
-            rules = (category, "workdir_files")
+            also = rules = (category, "workdir_files")
             category = await self._permissions.strictest(*rules)
             detail["own_data"] = True
         if before_check is not None:
@@ -799,9 +800,7 @@ class CallbacksMixin:
         session = self._sessions.get(session_id)
         if session is not None and not self._runtimes.live_capabilities(session.runtime_name).native_tools:
             decision = await self._permissions.check_builtin(
-                session_id, category, detail=detail, writes=writes, recipient=recipient,
-                # A yes to N.E.K.O's own data is not one to all that lies outside.
-                for_good=whose != "host",
+                session_id, category, detail=detail, writes=writes, recipient=recipient, also=also,
             )
         else:
             stock_tool = (
@@ -810,7 +809,7 @@ class CallbacksMixin:
                 and (driver := self._runtimes.driver_for(session.runtime_name)) is not None
                 and driver.capabilities.native_actions is not None
             )
-            decision = await self._permissions.check_native(session_id, category, detail=detail, stock_tool=stock_tool, recipient=recipient)
+            decision = await self._permissions.check_native(session_id, category, detail=detail, stock_tool=stock_tool, recipient=recipient, also=also)
         if len(rules) > 1 and decision.allow and any([await self._permissions.forbidden(rule) for rule in rules]):
             # Forbidden while the question was open, by the rule it was not asked under.
             decision = PermissionDecision(False, DENIED_BY_SETTINGS)
