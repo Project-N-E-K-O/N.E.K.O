@@ -780,7 +780,11 @@ class CallbacksMixin:
             before_check(*rules)
         session = self._sessions.get(session_id)
         if session is not None and not self._runtimes.live_capabilities(session.runtime_name).native_tools:
-            decision = await self._permissions.check_builtin(session_id, category, detail=detail, writes=writes, recipient=recipient)
+            decision = await self._permissions.check_builtin(
+                session_id, category, detail=detail, writes=writes, recipient=recipient,
+                # A yes to N.E.K.O's own data is not one to all that lies outside.
+                for_good=whose != "host",
+            )
         else:
             stock_tool = (
                 session is not None

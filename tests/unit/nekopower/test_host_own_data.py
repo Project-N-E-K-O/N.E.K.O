@@ -268,6 +268,16 @@ async def test_the_question_says_where_and_that_it_is_nekos_own(place) -> None:
         assert (await place.rule("claude", tool, path))[0] == ASK
         (ask,) = place.asked
         assert (ask.category, ask.detail["path"], ask.detail.get("own_data")) == (category, str(path), True)
+    # A yes to it is none to everything outside from now on: that is not offered, and not taken for one.
+    offered = {}
+    for name in ("memory", "outside"):
+        assert (await place.rule("builtin", "read", place.files[name]))[0] == ASK
+        offered[name] = place.asked[0].options
+    assert offered == {"memory": ("session", "once", "deny"), "outside": ("always", "session", "once", "deny")}
+    place.answer = "always"
+    assert (await place.rule("builtin", "read", place.files["memory"]))[0] == ASK
+    assert await place.host.permission_store.configured_mode("outside_read") == "auto"
+    place.answer = "deny"
     # Of what is merely outside it says nothing of the kind.
     assert (await place.rule("claude", "read", place.files["outside"]))[0] == ASK
     assert "own_data" not in place.asked[0].detail

@@ -930,9 +930,13 @@ class PermissionGate:
 
     async def check_builtin(
         self, commission_id: str, category: str, *, detail: dict[str, Any],
-        writes: bool, recipient: str = "", dsh: bool = False,
+        writes: bool, recipient: str = "", dsh: bool = False, for_good: bool = True,
     ) -> PermissionDecision:
-        """Scope built-in commands by shell and directory, files by access and resolved path."""
+        """Scope built-in commands by shell and directory, files by access and resolved path.
+
+        Without ``for_good`` it is not offered to allow the whole category
+        from now on: for what is asked about as something narrower than that.
+        """
         work = self._work.setdefault(commission_id, object())
         mode = await self._store.mode(category)
         if self._work.get(commission_id) is not work:
@@ -970,7 +974,7 @@ class PermissionGate:
         if self._work.get(commission_id) is not work:
             return PermissionDecision(False, DENIED_NO_ANSWER)
         scope = GrantScope("dsh-stock" if dsh else "builtin-runtime", resource, recipient)
-        return await self._check_scoped(commission_id, category, None, scope, detail, False, allow_always=not dsh)
+        return await self._check_scoped(commission_id, category, None, scope, detail, False, allow_always=for_good and not dsh)
 
     async def check_native(
         self, commission_id: str, category: str, *, detail: dict[str, Any],
