@@ -20,10 +20,11 @@ const MOTIONS = {
     angry: motionData(1, { ParamArmLA01: -9 }, true),
     Tap: motionData(1, { ParamArmLA01: 5, ParamArmRA01: -6 }),
     Preview: motionData(1, { ParamArmRA01: 7 }),
+    PreviewAll: motionData(2, { ParamBodyAngleZ: 4, ParamHandLB: 1 }, true),      // the group the host plays a chosen idle motion in
 };
 const ARMS = ['ParamArmLA01', 'ParamArmRA01'];
 
-async function createFaceFixture({ bridgeSource = read('static/live2d/face/neko-face-bridge.js') } = {}) {
+async function createFaceFixture({ idle = false, bridgeSource = read('static/live2d/face/neko-face-bridge.js') } = {}) {
     const runtime = await loadRuntime(), ctx = runtime.context;
     ctx.document.body.classList.remove = () => {};
     // Timers follow the test clock and fire between frames.
@@ -85,6 +86,13 @@ async function createFaceFixture({ bridgeSource = read('static/live2d/face/neko-
     const releaseCore = f.release;
     f.release = () => { bridge._B.face && ctx.NekoFaceBridge.detach(); m._cancelAvatarOperations(); native.destroy(); releaseCore(); };
     Object.assign(f, { ctx, bridge, B: bridge._B, m, native, coordinator: ctx.AvatarPerformance.getDefaultCoordinator() });
+    // What the main page does with an idle motion the user chose in the model manager.
+    f.chooseIdle = async (autoPicked = false) => {
+        (await native.loadMotion('PreviewAll', 0)).setIsLoop(true);
+        m._userIdleAnimations = ['PreviewAll.motion3.json']; m._userIdleAutoPicked = autoPicked;
+        await native.startMotion('PreviewAll', 0, 1);
+    };
+    if (idle) await f.chooseIdle();
     await bridge._attachNow(m, f.model, '');
     await f.frame();
     return f;

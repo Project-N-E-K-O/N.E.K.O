@@ -2,6 +2,7 @@
  *
  *  - 模型就绪（live2d-model-ready）→ 通用适配器建档（neko-face-adapter.js，结果按模型缓存）→ 挂上 NekoFace
  *  - 拿 AvatarPerformance 的 expression / motion / lookAt 锁：原来的按情绪切表情、待机动作、随机看向自动让开；
+ *    用户在模型管理里选过待机动作的，不拿 motion 锁：那个动作照常循环，表情层只管脸，头和身体的小动作叠在上面
  *    点击 / 音乐等更高优先级的表演抢走锁时表情层暂停，锁空出来再接回
  *  - 眨眼交给表情层（关掉 Live2DManager 自己的眨眼）；口型仍由主程序的口型同步负责，表情层只在它之后补「嘴微张」
  *  - 声音：读播放链上的 appState.globalAnalyser（音量 + 音高）
@@ -19,7 +20,8 @@
   };
 
   const OWNER = 'neko-face';
-  const CAPS = ['expression', 'motion', 'lookAt'];
+  const CAPS = ['expression', 'motion', 'lookAt'], CAPS_KEEP_IDLE = ['expression', 'lookAt'];
+  const IDLE_GROUP = 'PreviewAll';      // 主程序把用户选的待机动作放在这一组里播
   const TYPING_TOPIC = 'neko-face-typing';
   // 中文句末标点；英文句号要后面跟空白（中间可隔闭引号），且不是常见缩写（Mr.、e.g.）；小数 3.5 后面没有空白，本来就不切
   const SENT_END = /(?:[。！？!?…~～\n]+|(?<!\b(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|vs|etc|e\.g|i\.e|No))(?<!\.)\.+(?=["'”’」』）)]*\s))["'”’」』）)]*/g;
@@ -198,12 +200,23 @@
   }
   // 主程序自己的动作刚播完，还在把参数淡回去：这时拿锁会让它的淡出作废，参数停在半路
   function hostSettling(m) { const R = m && m._motionResidueFade; return !!(R && R.model === m.currentModel && R.fades && R.fades.size); }
+  // 用户选过待机动作吗？只有一个动作文件时主程序会自己挑它当待机，那不算用户选的
+  const idleChosen = m => !!m && Array.isArray(m._userIdleAnimations) && m._userIdleAnimations.length > 0 && m._userIdleAutoPicked !== true;
+  // 别的动作播完以后，让用户选的待机动作接着循环（主程序自己不一定会接回来）
+  function keepIdleGoing() {
+    const m = mgr(), mm = motionManagerOf(m), st = mm && mm.state, t = now();
+    if (!B.session || !B.keepIdle || !st || typeof m._playIdleMotion !== 'function') return;
+    if (Number(st.currentPriority || 0) > 1 || Number(st.reservePriority || 0) > 1 || st.currentGroup === IDLE_GROUP || st.reservedIdleGroup === IDLE_GROUP) return;
+    if (t - (B.idleTry || -99) < 2) return;
+    B.idleTry = t;
+    try { Promise.resolve(m._playIdleMotion(mm)).catch(() => {}); } catch (_) {}
+  }
   function acquire() {
     const co = coordinator(), m = mgr();
     if (!co || !m || B.session) return !!B.session;
     const ids = typeof m.getAvatarPerformanceAvatarIds === 'function' ? m.getAvatarPerformanceAvatarIds() : ['main-live2d'];
     // 优先级 1：比点击 / 教程这些短表演低，它们来了就让开
-    const s = co.acquire({ owner: OWNER, avatarId: ids[0] || 'main-live2d', capabilities: CAPS, priority: 1, onRelease: (_, reason) => letGo(s, reason !== 'preempted') });
+    const s = co.acquire({ owner: OWNER, avatarId: ids[0] || 'main-live2d', capabilities: (B.keepIdle = idleChosen(m)) ? CAPS_KEEP_IDLE : CAPS, priority: 1, onRelease: (_, reason) => letGo(s, reason !== 'preempted') });
     if (s) { B.session = s; activate(); }
     return !!s;
   }
@@ -393,11 +406,18 @@
     if (!O || O.phase !== 'play' || O.model !== model) return;
     if (foreignMotion(mm.state, O) || ownPlaying(mm.state)) return;      // 有人强行放了别的动作：hostBusy 会让开，参数那时一起交出去
     B.own = null; ownerPlaying(null);
+    B.idleTry = null; keepIdleGoing();
     startFade(m, core, new Set([...O.written, ...O.hostReset]), model, O.before);
   }
   function stepFade(core, model) {
     const F = B.fade; if (!F) return;
     if (F.model !== model) { B.fade = null; return; }
+    // 待机动作接手了的参数交给它（它自己有淡入），和主程序的规则一样
+    const m = mgr(), st = (motionManagerOf(m) || {}).state;
+    if (st && Number(st.currentPriority || 0) > 0 && typeof m._getLoadedMotionParameterIds === 'function') {
+      const drives = m._getLoadedMotionParameterIds(st.currentGroup, st.currentIndex, model);
+      if (drives && drives.size) { const ids = paramIds(core); F.items = F.items.filter(x => !drives.has(ids[x[0]])); }
+    }
     const k = Math.min(1, (now() - F.at) / FADE_S), last = k >= 1;
     for (const [i, v0, v1] of F.items) try { core.setParameterValueByIndex(i, last ? v1 : v0 + (v1 - v0) * (k * k * (3 - 2 * k))); } catch (_) {}
     if (last) { B.fade = null; if (B.face) B.face._log('motionReset', { n: F.items.length }); }
@@ -508,6 +528,7 @@
     if (im && typeof im.on === 'function') { B.ownOn = im; im.on('afterMotionUpdate', afterOwnMotion); }
     B.face = new global.NekoFace(model, Object.assign({
       deferActive: true,             // 先不碰模型：拿到表演锁才接管
+      keepIdle: () => B.keepIdle,
       getTime: () => B.tl.time(now()),
       // 开了鼠标跟随且鼠标最近 2 秒在动：眼珠让给鼠标；鼠标停着时视线归表情层（移开 / 回看）
       pointerFollow: () => !!m._mouseTrackingEnabled && now() - B.lastPointer < 2,
@@ -596,7 +617,10 @@
     if (!B.busSub) subscribeTyping();
     const busy = hostBusy();
     if (busy) release();
+    // 用户刚选了 / 刚清掉待机动作：换一种拿法（自己的动作和淡回做完再换）
+    else if (B.session && !B.own && !B.fade && idleChosen(mgr()) !== B.keepIdle) { release(); acquire(); }
     else if (!B.session && t > B.yieldUntil && t - B.lockRetry > 2 && !hostSettling(mgr())) { B.lockRetry = t; acquire(); }
+    keepIdleGoing();
     const S = global.appState || {}, an = S.globalAnalyser;
     let f = { env: 0, voiced: false, f0: 0, t };
     if (B.speaking && an && typeof an.getFloatTimeDomainData === 'function') {

@@ -359,7 +359,7 @@
       model.internalModel.on('beforeModelUpdate', this._onFinal);
     }
 
-    // 接管 / 交还。接管时：真人没有「待机动作」——停掉模型的待机循环和运行库的呼吸摆动（呼吸我们自己推），
+    // 接管 / 交还。接管时：真人没有「待机动作」——停掉模型的待机循环（用户自己选过待机动作的不停，opts.keepIdle）和运行库的呼吸摆动（呼吸我们自己推），
     // 运行库自带的眨眼也停（它在动作更新之后写眼睛，会盖掉表情层的睁闭眼），不自动看鼠标。交还时原样恢复
     setActive(on) {
       on = !!on; this.enabled = on;
@@ -373,7 +373,7 @@
       const S = this._stripped = {};
       try { S.breath = im.breath; im.breath = undefined; } catch (_) {}
       try { S.eyeBlink = im.eyeBlink; im.eyeBlink = undefined; } catch (_) {}
-      try { const mm = im.motionManager; if (mm && mm.groups) { S.idle = mm.groups.idle; mm.groups.idle = '__no_idle__'; mm.stopAllMotions(); } } catch (_) {}
+      if (!(this.opts.keepIdle && this.opts.keepIdle())) try { const mm = im.motionManager; if (mm && mm.groups) { S.idle = mm.groups.idle; mm.groups.idle = '__no_idle__'; mm.stopAllMotions(); } } catch (_) {}
       try { if (this.model.autoFocus !== undefined) { S.autoFocus = this.model.autoFocus; this.model.autoFocus = false; } } catch (_) {}
     }
     // 交还时把表情层用绝对值写过的参数（眉、眼、笑眼、嘴角、眼珠、呼吸、符号、腮红……）放回默认值。

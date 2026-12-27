@@ -2745,6 +2745,8 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             }
 
             live2dManager._userIdleAnimations = [live2dIdleAnimation];
+            // 没保存过、只是因为模型只有一个动作才用它：不算用户选的（表情层据此决定停不停它）
+            live2dManager._userIdleAutoPicked = !hasExplicitIdleAnimation;
 
             const motionInstance = motionManager.motionGroups?.[groupName]?.[motionIndex];
             if (motionInstance) {

@@ -9,8 +9,8 @@ const { createFaceFixture, motionData, MOTIONS, ARMS } = require('./fixtures/liv
 
 const ARM = 'ParamArmLA01';
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
-async function withFace(run) {
-    const f = await createFaceFixture();
+async function withFace(run, options) {
+    const f = await createFaceFixture(options);
     f.setRandom(() => .5);
     try { assert.ok(f.B.session, 'the face holds the avatar'); await run(f); } finally { f.release(); }
 }
@@ -120,6 +120,44 @@ test('a mouth the motion opened closes again, also on a model with its own mouth
     P.mouthOpen = { id: 'ParamArmRA01', i, min: f.core.getParameterMinimumValue(i), max: f.core.getParameterMaximumValue(i), def: 0 };
     assert.equal(await f.m.playMotion('sad'), true); await f.seconds(1); assert.ok(f.offset('ParamArmRA01') > 7);
     await f.seconds(3); rested(f, 'finished');
+}));
+
+// ---- an idle motion the user chose in the model manager
+
+const HAND = 'ParamHandLB';                              // only the idle motion moves it
+const idling = f => f.native.state.currentGroup === 'PreviewAll';
+const locked = (f, capability) => f.m.isAvatarPerformanceCapabilityLocked(capability);
+
+test('an idle motion the user chose keeps looping while the face does its part', () => withFace(async f => {
+    for (let i = 0; i < 12; i++) { await f.seconds(.5); assert.ok(idling(f)); assert.ok(f.offset(HAND) > .99, 'the hand follows it'); }
+    assert.ok(locked(f, 'expression') && !locked(f, 'motion'));
+    assert.ok(f.B.face.enabled && f.B.session);
+    // an emotion motion plays over it, eases back, and the idle motion goes on
+    assert.equal(await f.m.playMotion('happy'), true); await f.seconds(1);
+    assert.equal(f.playing(), 'happy'); assert.ok(f.offset(ARM) > 11);
+    let prev = f.offset(ARM), at = null;
+    for (let i = 0; i < 90; i++) { await f.frame(); assert.ok(prev - f.offset(ARM) < 2, 'no jump'); prev = f.offset(ARM); if (at === null && idling(f)) at = i; }
+    rested(f, 'finished'); assert.ok(idling(f) && f.offset(HAND) > .99);
+}, { idle: true }));
+
+for (const [who, interrupt] of Object.entries(INTERRUPTS)) test(`with a chosen idle motion, ${who} during an emotion motion: the arm comes back and the idle motion goes on`, () => withFace(async f => {
+    assert.equal(await f.m.playMotion('happy'), true); await f.seconds(1);
+    const end = interrupt(f); await f.frames(2); if (end) { await f.seconds(1); end(); }
+    await f.seconds(8);
+    rested(f, 'after'); assert.ok(f.B.session, 'the face is back'); assert.ok(idling(f), 'so is the idle motion');
+}, { idle: true }));
+
+test('an idle motion the app picked by itself is not a choice: the face stands in for it', () => withFace(async f => {
+    await f.chooseIdle(true); await f.seconds(3);
+    assert.ok(locked(f, 'motion')); assert.ok(f.B.keepIdle === false);
+}));
+
+test('choosing an idle motion, or clearing it, takes effect while the face is running', () => withFace(async f => {
+    assert.ok(locked(f, 'motion'));
+    await f.chooseIdle(); await f.seconds(3);
+    assert.ok(idling(f) && f.offset(HAND) > .99 && !locked(f, 'motion') && f.B.session);
+    f.m._userIdleAnimations = []; await f.seconds(3);
+    assert.ok(!idling(f) && locked(f, 'motion') && f.B.session);
 }));
 
 test('a file that takes 3 s to load still plays; one that takes 16 s is dropped', () => withFace(async f => {
