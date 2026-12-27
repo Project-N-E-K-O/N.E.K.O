@@ -171,7 +171,8 @@ for (const [when, last] of [['somebody is made for it', '**/console/familiars'],
 
 test('however long an answer was, what was asked stands beside it, and all of it is there once the line is opened', async ({ page }) => {
   useUp()
-  const words = '按体积排，电视单独一趟；'.repeat(12)
+  // (With something in it that has no place to break.)
+  const words = `${'按体积排，电视单独一趟；'.repeat(12)}https://example.com/${'a'.repeat(160)}`
   const journal = mock.state.journals.get('s-xiaodi')!
   const turn = journal.filter((each) => each.type === 'turn').pop()!
   const at = Math.max(...journal.map((each) => each.cursor)) + 1
@@ -186,7 +187,9 @@ test('however long an answer was, what was asked stands beside it, and all of it
   // The question is whole, and nothing stands out of the line.
   expect([question, whole]).toEqual([0, 0])
   await line.click()
-  await expect(page.locator('.turn__asked .note')).toHaveText(words)
+  const all = page.locator('.turn__asked .note')
+  await expect(all).toHaveText(words)
+  expect(await all.evaluate((each) => each.scrollWidth - each.clientWidth)).toBe(0)
 })
 
 test('an agent of another maker is not called in by an Enter: the keys stand on the button that refuses', async ({ page }) => {

@@ -56,7 +56,7 @@ function hostOf(url: string) {
 <style scoped>
 .note { margin: 0; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 /* As the user wrote it. */
-.note--said { white-space: pre-wrap; }
+.note--said { white-space: pre-wrap; overflow-wrap: anywhere; }
 .path { margin: 0 0 4px; font-family: var(--nk-font-mono); letter-spacing: 0; }
 .parts { display: grid; gap: 8px; }
 .links, .plan { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
