@@ -23,14 +23,18 @@ function mayAsk({ source, origin }: MessageEvent): boolean {
   }
 }
 
+/** Has the shell raise this window. In a browser it stays where it is. */
+export async function come(): Promise<void> {
+  try {
+    await window.nekoWindowControl?.restore?.()
+  } catch {
+    // The shell of another version: it stays where it is.
+  }
+}
+
 /** Has this window come when it is asked for, the console and the agency alike. */
 export function comeWhenAsked(): void {
-  window.addEventListener('message', async (event) => {
-    if (event.data?.type !== RESTORE_WINDOW || !mayAsk(event)) return
-    try {
-      await window.nekoWindowControl?.restore?.()
-    } catch {
-      // The shell of another version: it stays where it is.
-    }
+  window.addEventListener('message', (event) => {
+    if (event.data?.type === RESTORE_WINDOW && mayAsk(event)) void come()
   })
 }

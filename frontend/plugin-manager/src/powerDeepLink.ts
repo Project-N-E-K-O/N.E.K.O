@@ -160,10 +160,12 @@ export function resolvePowerDeepLinkLocation(rawRef: unknown): RouteLocationRaw 
  * Install the cross-origin opener bridge for NekoPower deep links:
  * 1. Announces readiness (`neko:power_dashboard_ready`) to the verified opener
  *    so `AgentHUD.openPowerWindow(ref)` learns this console's exact origin.
- * 2. Accepts `{ type: 'neko:navigate_power', ref }` only when
- *    `event.source === window.opener` and `event.origin` matches the trusted
- *    opener origin (`yui_opener_origin` / same-origin / allowlist), switching
- *    Vue Router in place without reloading.
+ * 2. Accepts `{ type: 'neko:navigate_power', ref }` by where it comes from: the
+ *    trusted opener origin (`yui_opener_origin` / same-origin / allowlist), or
+ *    another page of this machine where this one is on it. Not by
+ *    `window.opener`: the console finds the agency's window by its name and is
+ *    its opener from then on, while the main page still has its own handle.
+ *    It switches Vue Router in place without reloading.
  */
 export function initPowerDeepLinkBridge(router: Router): () => void {
   const latchedOrigin = resolveTrustedOpenerOrigin(window.location.search)
@@ -172,12 +174,12 @@ export function initPowerDeepLinkBridge(router: Router): () => void {
   const isOriginAuthorized = (origin: string): boolean => {
     const normalized = normalizeOrigin(origin)
     if (!normalized) return false
+    if (isLoopbackOrigin(normalized) && isLoopbackOrigin(window.location.origin)) return true
     if (latchedOrigin) return normalized === latchedOrigin
     return normalized === window.location.origin || allowedFallbackOrigins.has(normalized)
   }
 
   const handleMessage = (event: MessageEvent) => {
-    if (!window.opener || event.source !== window.opener) return
     if (!isOriginAuthorized(event.origin)) return
     const data = event.data as { type?: unknown; ref?: unknown } | null
     if (!data || data.type !== NAVIGATE_POWER_MESSAGE_TYPE) return
