@@ -2827,32 +2827,17 @@ class CapabilityGateway:
 
         if capability.kind == KIND_BUILTIN:
             call_args = arguments
-            if capability.tool_name in _UPLOAD_TOOL_NAMES:
-                raw_path = arguments.get("filePath")
-                if isinstance(raw_path, str) and raw_path.strip():
-                    current_resolved, current_outside, ours = await self._place_of_upload(commission, raw_path)
-                    target_changed = (
-                        permitted.resolved_upload_path is not None
-                        and current_resolved != permitted.resolved_upload_path
-                    )
+            changed: Callable[[], Awaitable[bool]] | None = None
+            if permitted.resolved_upload_path is not None:
+                call_args = {**arguments, "filePath": permitted.resolved_upload_path}
+
+                async def changed() -> bool:
+                    now, outside, ours = await self._place_of_upload(commission, str(arguments["filePath"]))
                     # (Allowed as any file outside, and N.E.K.O's own data by now: that was no yes to it.)
-                    missing_outside_grant = current_outside and (
+                    return now != permitted.resolved_upload_path or outside and (
                         permitted.extra_grant_id is None or (ours and permitted.still_valid is None)
                     )
-                    if target_changed or missing_outside_grant:
-                        if permitted.agreement is not None:
-                            self._registry.browser_reopen_agreement_over(permitted.agreement)
-                        await self._ledger.append_event(
-                            commission.id,
-                            "capability_denied",
-                            {"capability": capability.id, "reason": "upload_target_changed"},
-                        )
-                        record.status, record.reason = "denied", "upload_target_changed"
-                        return _text(
-                            "The upload file target changed after approval; nothing was uploaded.",
-                            error=True,
-                        )
-                    call_args = {**arguments, "filePath": permitted.resolved_upload_path or current_resolved}
+
             if permitted.agreement is not None:
                 try:
                     # What the user agreed to is this call opening the
@@ -2866,6 +2851,7 @@ class CapabilityGateway:
                         permitted.grant_id,
                         extra_grant_id=permitted.extra_grant_id,
                         still_valid=permitted.still_valid,
+                        changed=changed,
                         reopen_agreement=permitted.agreement,
                     )
                 finally:
@@ -2881,6 +2867,7 @@ class CapabilityGateway:
                 permitted.grant_id,
                 extra_grant_id=permitted.extra_grant_id,
                 still_valid=permitted.still_valid,
+                changed=changed,
                 require_open=permitted.reused_open_browser,
             )
 
@@ -3033,6 +3020,7 @@ class CapabilityGateway:
         *,
         extra_grant_id: str | None = None,
         still_valid: Callable[[], bool] | None = None,
+        changed: Callable[[], Awaitable[bool]] | None = None,
         reopen_agreement: Any = None,
         require_open: bool = False,
     ) -> dict[str, Any]:
@@ -3041,6 +3029,12 @@ class CapabilityGateway:
         The commission occupies the tool's group first and keeps it until its
         run ends, it waits for the user or it is over (``leases.py``). The
         enclosing host call records the device identifier and outcome.
+
+        ``changed`` tells whether the file to upload is another by now than
+        the one allowed. It is asked once the wait for the group is over. The
+        settings are looked at once more as the call's turn comes in the
+        browser's own queue, and whether a link stands where the file was as
+        the browser takes it (``file_to_upload``).
         """
         from config.nekopower_settings import GATEWAY_RESULT_MAX_TOKENS
 
@@ -3072,6 +3066,12 @@ class CapabilityGateway:
                 if current is None or current.status != "working":
                     self._leases.release(commission.id)
                     return _text("this commission is no longer under way", error=True)
+            if changed is not None and await changed():
+                await self._ledger.append_event(
+                    commission.id, "capability_denied", {"capability": capability.id, "reason": "upload_target_changed"}
+                )
+                record.status, record.reason = "denied", "upload_target_changed"
+                return _text("The upload file target changed after approval; nothing was uploaded.", error=True)
             if not grants_active():
                 record.status, record.reason = "denied", "settings"
                 return _text(DENIED_BY_SETTINGS, error=True)
