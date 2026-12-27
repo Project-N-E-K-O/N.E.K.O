@@ -154,10 +154,11 @@ async def test_one_that_goes_on_as_that_it_failed_is_about_to_be_written_is_not_
             said.append(True)
             assert await world.host.tell(commission_id, A)
             await world.at_turn(1)
+            # (Not before: one that had looked already as this was put in place would write it, and nobody would be told.)
+            disk.full = False
         return await reads(of)
 
     world.monkeypatch.setattr(ledger, "get_commission_archive", as_it_is_told)
-    disk.full = False
     await world.at_turn(1)
     await world.status(commission_id, "working")
     world.let_go()
