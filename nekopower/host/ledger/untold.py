@@ -406,11 +406,17 @@ class UntoldMixin:
                 """Whether what was said to one first was said by others that went on with it (``to_tell_carry``), and none of these is in the conversation."""
                 if item["state"] != "void" or item["reason"] != SAID_WITH_THE_NEXT_REASON or _load(item["more"]).get("of"):
                     return False
+                # (Or by a page's "try again", which gives it to a commission as its own words.)
                 by = conn.execute(
-                    "SELECT DISTINCT commission_id FROM to_tell WHERE state IN ('taken', 'acted') "
-                    "AND CASE WHEN json_valid(more) THEN json_extract(more, '$.of') END = ?", (f"{item['commission_id']}:{item['event_seq']}",),
+                    "SELECT commission_id FROM to_tell WHERE state IN ('taken', 'acted') "
+                    "AND CASE WHEN json_valid(more) THEN json_extract(more, '$.of') END = ? "
+                    "UNION SELECT events.commission_id FROM commissions JOIN events ON events.commission_id = commissions.id "
+                    "WHERE commissions.continues IS NOT NULL AND events.type = 'created' "
+                    "AND CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$._again') END = ?",
+                    (f"{item['commission_id']}:{item['event_seq']}",) * 2,
                 ).fetchall()
-                return bool(by) and not any(openings_there(each["commission_id"]) for each in by)
+                by = [each["commission_id"] for each in by if was_opened(each["commission_id"])]
+                return bool(by) and not any(map(openings_there, by))
 
             for row in [*sorted(went.values(), key=lambda each: each["number"]), itself]:
                 filed = conn.execute(

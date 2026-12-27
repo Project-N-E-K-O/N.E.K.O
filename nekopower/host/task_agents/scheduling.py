@@ -2889,10 +2889,10 @@ class SchedulingMixin:
                 # Stopped before it put out anything: its session said that it has the message that opened it, and
                 # nothing went wrong there. What comes after goes on with this one.
                 self._spawn(self._note_opened_or_later(live))
-            if live is not None and live.sent and (live.taken or not live.opening_sent):
-                # (It had begun: what was said to an earlier one before is over with it.)
-                for word in self._untold.of(commission.id):
-                    self._untold.nowhere_else(word)
+            # Where that waits with others as well, it is over there too if this one had ever begun: as the ledger has it.
+            others = {other.commission_id for word in self._untold.of(commission.id) for other in self._untold.elsewhere(word)}
+            for other in others if not self._closed else ():
+                self._spawn(self._read_untold(other))
             self._untold.forget(commission.id)
             cleanup_commission_state(self, commission.id, CleanupScope.COMMISSION_TERMINAL)
             self._prune_terminal_session_of(commission.id, commission.session_id)

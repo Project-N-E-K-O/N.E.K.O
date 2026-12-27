@@ -214,10 +214,14 @@ class Untold:
         rows = set(rows)
         self.drop([word for words in list(self._words.values()) for word in words if word.id in rows])
 
-    def nowhere_else(self, word: Word) -> None:
-        """Take out what says the same thing with other commissions (``Word.first_said``), before or since: a session has it, or the user took it back."""
+    def elsewhere(self, word: Word) -> list[Word]:
+        """Return what says the same thing with other commissions (``Word.first_said``), before or since."""
         first = word.first_said
-        self.drop([other for words in list(self._words.values()) for other in words if first and other is not word and other.first_said == first])
+        return [other for words in list(self._words.values()) for other in words if first and other is not word and other.first_said == first]
+
+    def nowhere_else(self, word: Word) -> None:
+        """Take out what says the same thing with other commissions: a session has it, or the user took it back."""
+        self.drop(self.elsewhere(word))
 
     def stand_anew(self, commission_id: str, rows: Iterable[ToTell]) -> list[Word]:
         """Have what is to be said to a commission stand as it was put down anew (``Ledger.to_tell_move`` with nothing said first); returns what a session had already, and is said again.

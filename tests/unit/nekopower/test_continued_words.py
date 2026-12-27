@@ -995,6 +995,7 @@ async def test_what_was_to_be_told_one_the_user_stops_is_said_by_nobody_else_eit
     await world.status(first, "cancelled")
     await world.released()
     assert await world.host.ledger.to_tell_waiting(second) == []
+    await wait_until(lambda: world.host.task_agents._untold.of(second) == (), what="the index having it as the ledger does")
     _starts_come_to(world, "")
     before = len(world.heard())
     world.script("acts")
@@ -1098,6 +1099,24 @@ async def test_a_copy_and_the_session_it_was_made_of_each_get_all_of_it(world: W
         await goes_on_in(place, text)
         before, now = before_and_now(re.sub(r'(earlier commission,? )".*?"', r"\1", world.heard(place)[-1]))
         assert (told_in([before], *ALL), told_in([now], *ALL)) == (before_that, said), (place == copy, text)
+
+
+@runtimes(BUILTIN)
+async def test_what_try_again_said_in_the_one_is_said_before_in_the_other(world: World) -> None:
+    first, source, ledger = await undone(world), await session_id(world), world.host.ledger
+    copy = (await world.host.fork_session(source)).id
+    shown = (await world.host.journal.page(source, before=None, limit=200))["entries"]
+    (brief,) = [each for each in shown if each["type"] == "brief" and each["text"] == B]
+    _second, told = await goes_on(world, brief=brief)
+    assert told_in([told], *ALL) == [B]
+    world.script()
+    made, _ = await ledger.create(
+        lanlan_name="Lan", title=C, dispatch_text=C, user_text=C, source="console", route="task_agent", session_id=copy, continues=first, delivery="silent",
+    )
+    await world.host.task_agents.submit(made)
+    await world.status(made.id, "done")
+    before, now = before_and_now(re.sub(r'(earlier commission,? )".*?"', r"\1", world.heard(copy)[-1]))
+    assert (told_in([before], *ALL), told_in([now], *ALL)) == ([B], [C])
 
 
 async def _states(world: World, commission_id: str) -> dict[str, str]:
