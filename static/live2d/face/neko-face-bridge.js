@@ -185,12 +185,13 @@
   }
   // 结果到了，只看它那一段说到哪了：正在说 → 脸和动作现在就用；还没说到 → 动作等它开口（B.owed），脸用 speak() 带的；
   //  已经说完 → 最近的那段补一下余味和动作，更早的不动
+  const nowTurn = () => (B.speaking || B.textOnly ? B.speakTurn : B.turnId);      // 正在说的；没在说就是最近的
   const unsaid = id => !performing(id) && (B.queues.get(id || '_') || []).length > 0;
   function giveMood(m, emotion) {
     const g = B.given = { turn: null };
     return Promise.resolve().then(() => {
       if (B.given === g) B.given = null;
-      const cur = B.speaking || B.textOnly ? B.speakTurn : B.turnId;
+      const cur = nowTurn();
       // 只读终端收到的结果没有回合号，也没有后面那个事件。分析在文字收完之后才做，所以它说的是最近收完的那段，不是刚开始的那段
       const last = B.endedTurn || B.turnId;
       if (g.turn == null && last && global.nekoTerminalControl && global.nekoTerminalControl.isReadonly()) keepMood(g.turn = last, emotion);
@@ -203,13 +204,13 @@
         if (g.turn == null && !own && B.face && B.face.knows(emotion)) keepMood(cur, emotion);
         if (B.face) B.face.hostMood(emotion, !!own);
       } catch (_) {}
-      if (!wait) { try { emotionMotion(m, emotion); } catch (_) {} }        // 不等它启动
+      if (!wait) { try { emotionMotion(m, emotion, false, g.turn); } catch (_) {} }        // 不等它启动
     });
   }
   // 每帧看一眼：正在说的这个回合还欠着动作（情绪早就到了）就现在放。不在开口那一下放：排着队的可能刚开口就被别段的声音打断
   function laterMotion() {
     const id = B.speakTurn; if (!B.session || !performing(id)) return;
-    if (B.owed.delete(id || '_')) { try { emotionMotion(mgr(), moodOf(id)); } catch (_) {} }
+    if (B.owed.delete(id || '_')) { try { emotionMotion(mgr(), moodOf(id), false, id); } catch (_) {} }
   }
   function takeQueue(id) { const k = id || '_', L = B.queues.get(k) || []; B.queues.delete(k); return L; }
 
@@ -363,7 +364,8 @@
   }
   // 情绪动作：主程序原来会按情绪放模型自带的同名动作（身体、手）；接管期间由这里放（脸仍归表情层）。
   //  不放时返回 null；放的话返回 Promise，值是动作实际有没有启动
-  function emotionMotion(m, emotion, force) {
+  //  turn：这个动作是哪个回合的（别处直接要的没有）；文件加载完时已经轮到别的回合就不放了
+  function emotionMotion(m, emotion, force, turn) {
     const model = m.currentModel, g = String(emotion || '').toLowerCase();
     if (!model || typeof model.motion !== 'function' || !g) return null;
     // 平静本来不比划；用户给它绑了动作的照放
@@ -391,9 +393,10 @@
       if (L && ((L.g === g && t - L.at < 20) || t - L.at < 6)) return null;
       if (Math.random() > .7) return null;
     }
-    const started = playOwn(m, model, group, index);
+    const started = playOwn(m, model, group, index, turn);
     if (!started) return null;
-    B.lastMotion = { g, at: t };
+    const mark = B.lastMotion = { g, at: t };
+    started.then(ok => { if (!ok && B.lastMotion === mark) B.lastMotion = L; });      // 没真放出来（被取消、文件坏了）的不算比划过
     if (B.face) B.face._log('motion', { group, index });
     return started;
   }
@@ -401,7 +404,7 @@
   // ---- 表情层自己放的情绪动作，同一时刻只有一个：B.own.phase = load（加载文件）→ start（已交给主程序，等 SDK 启动）→ play（在播）。
   //  启动、预约、取消、「旧请求不能吃掉后来者的预约」都由主程序的 playActionMotion 管，这里不另记一份；
   //  让开、换请求、超时都只有一个动作：ctl.abort()，走到哪一步都管用
-  function playOwn(m, model, group, index) {
+  function playOwn(m, model, group, index, turn) {
     const prev = B.own, sess = B.session, mm = motionManagerOf(m);
     if (!sess || !mm || typeof mm.loadMotion !== 'function' || typeof m.playActionMotion !== 'function') return null;
     if (prev && prev.phase !== 'load') return null;      // 自己的还在播：和主程序的动作槽一样，不叠新的
@@ -415,7 +418,7 @@
     // 先把文件加载好再占动作槽：加载慢时不挡宿主的动作，也不会过了很久才冒出来
     return Promise.race([Promise.resolve().then(() => mm.loadMotion(group, index)), cancelled]).then(motion => {
       clearTimeout(late);
-      if (!motion || !current() || now() - own.at > OWN_LOAD_MAX) return false;      // 电脑睡眠、页面卡住时定时器会晚到，按实际时间再核对一次
+      if (!motion || !current() || (turn != null && nowTurn() !== turn) || now() - own.at > OWN_LOAD_MAX) return false;      // 电脑睡眠、页面卡住时定时器会晚到，按实际时间再核对一次
       own.phase = 'start';
       // motion 锁是表情层自己拿着的：只在提交请求的这一下放行（playActionMotion 在第一个 await 之前查锁）。
       //  用户选了待机动作时没拿这把锁：不放行，别人拿着就和主程序自己的动作一样被挡下
@@ -650,6 +653,7 @@
       B.wrapped.pm = pm; B.wrapped.pmFn = pmFn; m.playMotion = pmFn;
     }
     if (im && typeof im.on === 'function') im.on('beforeMotionUpdate', beforeOwnMotion);      // 在表情层撤掉上一帧的叠加之后
+    joinSpeech();
     if (!hostBusy() && !hostSettling(m)) acquire();
     startLoop();
     console.log('[NekoFace] 已接管表情：' + (prof.report || []).length + ' 条档案记录');
@@ -729,8 +733,8 @@
     if (!B.speaking && !B.textOnly) B.thinkUntil = now() + THINK_MAX;
     if (B.face && !B.speaking && !B.textOnly) B.face.setState('thinking');
   }
+  // 还没有脸的时候（模型在首次建档、正在换模型）也照样记账：说完了就是说过了，不会之后再无声重演一遍
   function onSpeechStart(e) {
-    if (!B.face) return;
     B.thinkUntil = 0;
     const id = ((e && e.detail) || {}).turnId || B.turnId;
     // TTS 来得慢：这一回合的文字已经按纯文字演过（演到一半或已演完），句子放回去跟着声音重来
@@ -756,7 +760,15 @@
     const q = back ? takeQueue(id).slice(nBack) : takeQueue(id);
     B.tl.pending = (back || []).concat(q);
     B.waiting = B.waiting.filter(x => x !== id);
-    B.tl.start(now()); B.face.speak(B.tl.line, moodOf(id));
+    B.tl.start(now()); if (B.face) B.face.speak(B.tl.line, moodOf(id));
+  }
+  // 脸接上的时候已经在说了：按估计的语速跳过念完的句子，从眼前这句接着演
+  function joinSpeech() {
+    if (!B.speaking && !B.textOnly) return;
+    const T = B.tl, rest = (T.cur ? [T.cur.text] : []).concat(T.pending);
+    let gone = T.time(now()) - (T.cur ? T.cur.start : 0);
+    while (rest.length > 1 && gone > T.estimate(rest.slice(0, 1))) gone -= T.estimate([rest.shift()]);
+    T.pending = rest; T.start(now(), !!B.textOnly); B.face.speak(T.line, moodOf(B.speakTurn));
   }
   function onSpeechEnd(e) {
     if (!B.speaking) return;

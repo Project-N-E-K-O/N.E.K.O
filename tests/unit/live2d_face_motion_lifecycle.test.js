@@ -452,3 +452,23 @@ test('with a chosen idle motion the face holds no motion lock, and so keeps out 
     assert.equal(await f.m.playMotion('happy'), false); await f.frames(3); assert.ok(f.playing() !== 'happy');
     f.coordinator.release(other.id); const p = f.m.playMotion('happy'); await f.frames(3); assert.equal(await p, true); assert.equal(f.playing(), 'happy');
 }, { idle: true }));
+
+test('a motion that takes long to load does not turn up in the next reply', () => withFace(async f => {
+    f.setRandom(() => 0);
+    const t = turn(f), gate = deferred(), load = f.load; f.load = async g => { if (g === 'happy') await gate.promise; return load(g); };
+    t.say('A', PLAIN); await f.seconds(.3); await t.mood('A', 'happy'); await f.seconds(2); t.end('A');
+    t.say('B', PLAIN); await f.frames(3); gate.resolve(); await f.frames(10); assert.equal(f.playing(), null);
+    await t.mood('B', 'sad'); await f.frames(5); assert.equal(f.playing(), 'sad');
+}));
+
+test('a face that comes while she is speaking joins in; what was said before is not said again', () => withFace(async f => {
+    const t = turn(f), TEXT = ['第一句话在这里说完。', '第二句话在这里说完。', '第三句话在这里说完。', '第四句话在这里说完。'];
+    f.ctx.NekoFaceBridge.detach();
+    t.say('A', TEXT.join('')); t.done('A'); await f.seconds(4); assert.ok(f.B.face === null);
+    await f.bridge._attachNow(f.m, f.model, ''); await f.frames(3); await t.mood('A', 'sad'); await f.frames(3);
+    assert.ok(f.B.face.state === 'speaking' && t.dims().sad > .5); assert.equal(f.B.tl.cur.text, TEXT[1]);
+    await f.seconds(6); t.end('A');
+    f.ctx.NekoFaceBridge.detach(); t.say('B', PLAIN); t.done('B'); await f.seconds(3); t.end('B');      // said to its end without a face
+    await f.bridge._attachNow(f.m, f.model, '');
+    for (let i = 0; i < 60; i++) { await f.seconds(.5); assert.ok(!f.B.textOnly); }
+}));
