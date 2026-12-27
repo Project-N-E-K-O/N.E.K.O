@@ -566,12 +566,12 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
         const direction = firstCenterY <= secondCenterY ? -1 : 1;
         const upper = direction < 0 ? first : second;
         const lower = direction < 0 ? second : first;
-        if (firstCanMove && secondCanMove && lower === cat && cat.grounded && cat.vy === 0 &&
+        if (lower === cat && !cat.dragging && cat.grounded && cat.vy === 0 &&
             (upper.id === 'yarn' || upper.id === 'desktop-yarn')) {
-            // The floor or window already supports the cat. Splitting this
-            // correction would leave the ball embedded after the bounds clamp.
+            // Keep the feet on the supporting surface even while the pointer
+            // presses the ball down. Only correct the ball once it is free.
             support = cat;
-            upper.y -= overlapY;
+            if (!upper.dragging) upper.y -= overlapY;
         } else {
             if (firstCanMove) first.y += direction * getEjectDistance(first, overlapY * firstShare);
             if (secondCanMove) second.y -= direction * getEjectDistance(second, overlapY * secondShare);
@@ -585,8 +585,14 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
                     secondMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
                 second.vy = ((firstMass * firstVy + secondMass * secondVy) +
                     firstMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
-                if (support && upper.vy >= -_NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC) {
-                    upper.vy = 0;
+                if (support) {
+                    // The cat's impact still depends on mass, but its support
+                    // absorbs the downward impulse. Reflect the incoming speed
+                    // and ignore rebounds too small to rise over one slow frame.
+                    const rebound = (upper === first ? firstVy : secondVy) * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION;
+                    const restSpeed = Math.max(_NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC,
+                        0.5 * state.gravityPxPerSecond2 * (state.maxDeltaMs / 1000));
+                    upper.vy = rebound > restSpeed ? -rebound : 0;
                 }
             }
         } else if (firstCanMove) {

@@ -179,10 +179,18 @@ test('a dragged ball pressed up under the cat never lifts it off the floor', () 
   });
 });
 
-for (const mode of ['dom', 'desktop']) {
-  test(`${mode} yarn released on the cat settles until the cat walks away`, async () => {
+for (const [mode, onWindow] of [['dom', false], ['desktop', false], ['desktop', true]]) {
+  test(`${mode} yarn released on the cat settles on the ${onWindow ? 'window' : 'floor'} until the cat walks away`, async () => {
     const r = runtime();
     settleCat(r, 400);
+    if (onWindow) {
+      // Admission places the cat inside the window. Here its feet rest on the top border.
+      const rect = { x: 100, y: 500, width: 900, height: 300 };
+      r.sample(rect);
+      const feet = r.body.height * (1 - r.body.visibleInsetRatios.bottom);
+      r.context._setNekoIdleCat1PlaygroundBodyPosition(r.body, 400, rect.y - feet);
+      assert.equal(r.window.NekoDesktopWindowGravity.isDesktopSupported(r.body), true);
+    }
     Object.assign(r.body, { mass: 2, inverseMass: 0.5 });
     const shell = r.state.bodies.get('yarn').element;
     r.state.bodies.delete('yarn');
@@ -196,6 +204,8 @@ for (const mode of ['dom', 'desktop']) {
     grab(r, yarn);
     movePointer(r, r.body.x + r.body.width / 2 - yarn.width / 2 + 48, top - 5 + 48);
     await r.runFrames(240);
+    // The final drag substep can briefly press down on the cat before release.
+    if (onWindow) assert.equal(r.window.NekoDesktopWindowGravity.isDesktopSupported(r.body), true);
     assert.equal(r.context._handleNekoIdleCat1PlaygroundPointerUp(r.button, {
       type: 'pointerup', pointerId: 7, preventDefault() {},
     }), true);
@@ -203,6 +213,8 @@ for (const mode of ['dom', 'desktop']) {
     assert.equal(yarn.grounded, true);
     assert.equal(yarn.vy, 0);
     assert.equal(r.body.vy, 0);
+    assert.equal(r.body.grounded, true);
+    if (onWindow) assert.equal(r.window.NekoDesktopWindowGravity.isDesktopSupported(r.body), true);
     assert.ok(Math.abs(bounds(yarn).bottom - bounds(r.body).top) < 1e-6);
     assert.equal(r.state.phase, 'settled');
     assert.equal(r.state.frame, 0, 'resting contact stops the physics loop');
@@ -224,14 +236,30 @@ function placeYarnAboveCat(r, gap, mass = 0.65) {
   return Object.assign(yarn, { mass, inverseMass: 1 / mass });
 }
 
-test('a falling ball can still rebound from the cat before settling', async () => {
+for (const mass of [0.65, 5]) {
+  test(`a fast ball of mass ${mass} rebounds from the supported cat before settling`, async () => {
+    const r = runtime();
+    const yarn = placeYarnAboveCat(r, 5, mass);
+    yarn.vy = 900;
+    r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+    await r.runFrames(32);
+    assert.ok(yarn.vy < 0 && !yarn.grounded);
+    assert.equal(r.body.vy, 0);
+    await r.runFrames(1000);
+    assert.equal(yarn.vy, 0);
+    assert.equal(r.state.frame, 0);
+  });
+}
+
+test('gravity alone cannot keep the ball bouncing on the head at 20 fps', async () => {
   const r = runtime();
-  const yarn = placeYarnAboveCat(r, 5);
-  yarn.vy = 900;
+  const yarn = placeYarnAboveCat(r, 1);
+  // A 50 ms step adds 130 px/s. Without a rest threshold this rebounds at
+  // about 42 px/s again every frame, without ever leaving the head.
+  yarn.vy = -42;
   r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
-  await r.runFrames(32);
-  assert.ok(yarn.vy < 0 && !yarn.grounded);
-  await r.runFrames(1000);
+  for (let i = 0; i < 20; i++) await r.frame(50);
+  assert.equal(yarn.grounded, true);
   assert.equal(yarn.vy, 0);
   assert.equal(r.state.frame, 0);
 });
