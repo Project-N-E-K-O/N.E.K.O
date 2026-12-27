@@ -188,10 +188,8 @@
   animation: wait-user 5s ease-in-out infinite;
   animation-delay: var(--phase);
 }
-/* Asleep it breathes deep enough to be seen across the canvas (a familiar is 70 to 140 px there), and all that
-   goes with a breath keeps its time: the bubble fills as the body sinks, the z rise one after another. */
 .pose-sleeping .body-motion {
-  animation: sleep 4.8s ease-in-out infinite;
+  animation: sleep 5.6s cubic-bezier(0.45, 0, 0.35, 1) infinite;
   animation-delay: var(--phase);
 }
 .pose-held .body-motion {
@@ -257,11 +255,11 @@
 @keyframes sleep {
   0%,
   100% {
-    transform: scale(1.022, 0.955);
+    transform: scale(1.004, 0.992);
   }
-  42%,
-  50% {
-    transform: scale(0.988, 1.045);
+  48%,
+  55% {
+    transform: scale(0.997, 1.014);
   }
 }
 @keyframes hold-paper {
@@ -649,14 +647,8 @@
 .mark.waiting {
   animation: wait-mark 5s ease-in-out infinite;
 }
-/* It fills from its little tail (where it hangs at the nose), not from its middle. */
-.mark.sleeping {
-  transform-origin: 121px 217px !important;
-  animation: sleep-bubble 4.8s ease-in-out infinite;
-  animation-delay: var(--phase);
-}
 .mark.sleep-z {
-  animation: sleep-z 4.8s ease-in-out infinite;
+  animation: sleep-z 5.6s ease-in-out infinite;
   animation-delay: var(--phase);
 }
 .mark.z-2 {
@@ -719,16 +711,6 @@
   82%,
   90% {
     transform: translateY(-2px);
-  }
-}
-@keyframes sleep-bubble {
-  0%,
-  100% {
-    transform: scale(1.08);
-  }
-  42%,
-  50% {
-    transform: scale(0.6);
   }
 }
 @keyframes sleep-z {
