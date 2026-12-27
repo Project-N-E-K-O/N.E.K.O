@@ -84,9 +84,10 @@ function takingKept(): [string, Taking][] {
   })
 }
 const areWords = (...all: unknown[]) => all.every((each) => typeof each === 'string')
-function handingKept(): Handing | null {
+/** As the user had it when they pressed that, where they did (`over`): should nobody have been made, they find it as they wrote it. */
+function handingKept(over: ReadonlyMap<string, HandingOver>): Handing | null {
   const { session, kind, text, workdir, spent } = (kept(HANDING_KEY) ?? {}) as Partial<Handing>
-  return areWords(session, kind, text, workdir) ? { session: session!, kind: kind!, text: text!, workdir: workdir!, spent: spent && areWords(spent.id) ? spent : null } : null
+  return areWords(session, kind, text, workdir) ? { session: session!, kind: kind!, text: over.get(session!)?.text ?? text!, workdir: workdir!, spent: spent && areWords(spent.id) ? spent : null } : null
 }
 function handingOverKept(): [string, HandingOver][] {
   const all = kept(HANDING_OVER_KEY)
@@ -122,10 +123,10 @@ export const useAgencyStore = defineStore('agency', () => {
   const abilities = shallowReactive(new Map<string, KindAbilities>())
   /** Kinds in which the user has more than one sign-in: only there is it said with which one a familiar works. */
   const several = shallowReactive(new Set<string>())
-  /** Something to do that another familiar is to take over, on its way to the page where that one is summoned. It stays in this window. */
-  const handing = shallowRef<Handing | null>(handingKept())
   /** By the session it was of, what is being given to another just now: once is enough, whichever page began it. */
   const handingOver = shallowReactive(new Map<string, HandingOver>(handingOverKept()))
+  /** Something to do that another familiar is to take over, on its way to the page where that one is summoned. It stays in this window. */
+  const handing = shallowRef<Handing | null>(handingKept(handingOver))
   const journal = shallowRef<Journal | null>(null)
   /** Those answered a moment ago, kept among the waiting for that moment. */
   const held = shallowReactive(new Set<string>())

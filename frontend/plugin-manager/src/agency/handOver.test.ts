@@ -35,7 +35,7 @@ async function load() {
   await settle()
   return underWay
 }
-const begin = () => { store.handing = WORK; return handOver(store, 's-old', WORK.text, FORM) }
+const begin = (text = WORK.text) => { store.handing = WORK; return handOver(store, 's-old', text, FORM) }
 const number = () => vi.mocked(makeFamiliar).mock.calls[0]![0].request!
 /** How often one was made, and how often one was given that. */
 const times = () => [makeFamiliar, startCommission].map((each) => vi.mocked(each).mock.calls.length)
@@ -80,14 +80,14 @@ describe('loaded anew', () => {
     await load()
     expect(times()).toEqual([1, 1])
   })
-  it('before the host heard of it: nobody is made unasked, and what there is to do is there still', async () => {
+  it('before the host heard of it: nobody is made unasked, and what there is to do is there still, as the user had put it', async () => {
     vi.mocked(makeFamiliar).mockImplementationOnce(never)
-    void begin()
+    void begin('只排厨房的')
     await settle()
     vi.mocked(settleRequest).mockResolvedValue({ state: 'not_taken' })
     await load()
     expect(times()).toEqual([1, 0])
-    expect([store.handing, store.handingOver.size]).toEqual([WORK, 0])
+    expect([store.handing, store.handingOver.size]).toEqual([{ ...WORK, text: '只排厨房的' }, 0])
   })
   it('as it is given it: that is asked for once more by the same number, and nobody else is made', async () => {
     vi.mocked(startCommission).mockImplementationOnce(never)
