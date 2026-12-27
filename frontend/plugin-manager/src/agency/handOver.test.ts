@@ -35,7 +35,7 @@ async function load() {
   await settle()
   return underWay
 }
-const begin = (text = WORK.text) => { store.handing = WORK; return handOver(store, 's-old', text, FORM) }
+const begin = (text = WORK.text) => { store.handing = { ...WORK }; return handOver(store, 's-old', text, FORM) }
 const number = () => vi.mocked(makeFamiliar).mock.calls[0]![0].request!
 /** How often one was made, and how often one was given that. */
 const times = () => [makeFamiliar, startCommission].map((each) => vi.mocked(each).mock.calls.length)
@@ -88,6 +88,8 @@ describe('loaded anew', () => {
     await load()
     expect(times()).toEqual([1, 0])
     expect([store.handing, store.handingOver.size]).toEqual([{ ...WORK, text: '只排厨房的' }, 0])
+    await load()
+    expect(store.handing?.text).toBe('只排厨房的')
   })
   it('as it is given it: that is asked for once more by the same number, and nobody else is made', async () => {
     vi.mocked(startCommission).mockImplementationOnce(never)
@@ -141,8 +143,10 @@ describe('no answer came', () => {
     await vi.advanceTimersByTimeAsync(4000)
     expect([times(), store.handing, store.handingOver.size]).toEqual([[1, 0], WORK, 0])
     vi.mocked(makeFamiliar).mockRejectedValueOnce(refusal)
-    await expect(begin()).rejects.toBe(refusal)
-    expect([times(), store.handing, store.handingOver.size]).toEqual([[2, 0], WORK, 0])
+    await expect(begin('只排厨房的')).rejects.toBe(refusal)
+    await settle()
+    await load()
+    expect([times(), store.handing, store.handingOver.size]).toEqual([[2, 0], { ...WORK, text: '只排厨房的' }, 0])
   })
   it.each([['', false], [', but not where the user had it back', true]])('as it was given it: loaded anew, that is asked for once more by the same number%s', async (_but, hadBack) => {
     vi.mocked(startCommission).mockRejectedValueOnce(lost)

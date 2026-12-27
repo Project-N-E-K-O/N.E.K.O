@@ -60,6 +60,8 @@ async function carryOnWith(store: Store, mine: HandingOver) {
 /** `from`: the session it was of. Returns the one of the familiar that has it now; fails where none was made, or no answer came: it is gone on with then once the host says that one was. */
 export async function handOver(store: Store, from: string, text: string, asked: Parameters<typeof makeFamiliar>[0]): Promise<string> {
   const mine: HandingOver = { session: from, text, make: randomId(), give: randomId() }
+  // Should nobody be made after all, they find it as they wrote it, however often the window is loaded anew. (It is the same thing still.)
+  if (store.handing?.session === from) store.handing.text = text
   store.handingOver.set(from, mine)
   let session: string
   try {

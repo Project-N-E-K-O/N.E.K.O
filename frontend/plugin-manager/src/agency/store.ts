@@ -84,10 +84,9 @@ function takingKept(): [string, Taking][] {
   })
 }
 const areWords = (...all: unknown[]) => all.every((each) => typeof each === 'string')
-/** As the user had it when they pressed that, where they did (`over`): should nobody have been made, they find it as they wrote it. */
-function handingKept(over: ReadonlyMap<string, HandingOver>): Handing | null {
+function handingKept(): Handing | null {
   const { session, kind, text, workdir, spent } = (kept(HANDING_KEY) ?? {}) as Partial<Handing>
-  return areWords(session, kind, text, workdir) ? { session: session!, kind: kind!, text: over.get(session!)?.text ?? text!, workdir: workdir!, spent: spent && areWords(spent.id) ? spent : null } : null
+  return areWords(session, kind, text, workdir) ? { session: session!, kind: kind!, text: text!, workdir: workdir!, spent: spent && areWords(spent.id) ? spent : null } : null
 }
 function handingOverKept(): [string, HandingOver][] {
   const all = kept(HANDING_OVER_KEY)
@@ -126,7 +125,7 @@ export const useAgencyStore = defineStore('agency', () => {
   /** By the session it was of, what is being given to another just now: once is enough, whichever page began it. */
   const handingOver = shallowReactive(new Map<string, HandingOver>(handingOverKept()))
   /** Something to do that another familiar is to take over, on its way to the page where that one is summoned. It stays in this window. */
-  const handing = shallowRef<Handing | null>(handingKept(handingOver))
+  const handing = shallowRef<Handing | null>(handingKept())
   const journal = shallowRef<Journal | null>(null)
   /** Those answered a moment ago, kept among the waiting for that moment. */
   const held = shallowReactive(new Set<string>())
@@ -144,8 +143,11 @@ export const useAgencyStore = defineStore('agency', () => {
     keep(TAKING_KEY, all.filter((each) => each.state !== 'back').map(({ id, session, commission, given, text }) => ({ id, session, commission, given, text })))
     keep(DRAFTS_KEY, Object.fromEntries(Object.entries(drafts).filter(([, text]) => text)))
   })
-  watch(handing, (now) => keep(HANDING_KEY, now))
-  watch(() => [...handingOver.values()], (all) => keep(HANDING_OVER_KEY, all))
+  // (Together: what is to be given is as the user had it when they pressed that, `handOver.ts`.)
+  watch([handing, () => [...handingOver.values()]], ([now, all]) => {
+    keep(HANDING_KEY, now)
+    keep(HANDING_OVER_KEY, all)
+  })
   /** The sessions in which something is being taken back just now. */
   const taking = computed(() => new Set([...takings.values()].filter((each) => each.state !== 'unsure').map((each) => each.session)))
   /** What became of a question, as it was pushed: the last one of each session. */
