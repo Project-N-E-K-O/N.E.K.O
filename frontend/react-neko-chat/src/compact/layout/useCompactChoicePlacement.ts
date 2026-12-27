@@ -1,10 +1,11 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { chooseCompactChoicePlacement } from './compactSurfaceLayout';
 import { useCompactStackPlacement } from './useCompactStackPlacement';
 import type { ChatWindowSchemaProps, GalgameOption } from '../../message-schema';
-import type { DesktopCompactChoicePlacementLayout } from './desktop-layout';
+import { isDesktopCompactSurfaceLayoutActive, type DesktopCompactChoicePlacementLayout } from './desktop-layout';
 
 const COMPACT_CHOICE_PLACEMENT_HYSTERESIS = 24;
+const DESKTOP_CHOICE_LAYOUT_FALLBACK_MS = 500;
 
 type CompactChoicePlacementOptions = {
   galgameOptions: GalgameOption[];
@@ -34,11 +35,47 @@ export function useCompactChoicePlacement({
   const compactChoiceLayerRef = useRef<HTMLDivElement | null>(null);
   const compactVisitLayerRef = useRef<HTMLDivElement | null>(null);
   const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
+  const [compactChoicesSuspended, setCompactChoicesSuspended] = useState(false);
   const refreshCompactStackPlacement = useCompactStackPlacement({
     enabled: isCompactSurface,
     shellRef: compactInputShellRef,
     frameRef: compactFrameRef,
   });
+
+  // 收放期间桌面窗口沿用收起前的大小。选项留在布局里供宿主量全高，等窗口按新尺寸排好再显示。
+  useLayoutEffect(() => {
+    const shell = compactInputShellRef.current;
+    if (!compactChoiceLayerOpen || !shell) return;
+
+    let fallback: number | undefined;
+    const cancelWait = () => {
+      window.clearTimeout(fallback);
+      window.removeEventListener('neko:desktop-compact-layout-change', reveal);
+    };
+    function reveal() {
+      cancelWait();
+      setCompactChoicesSuspended(false);
+    }
+    const syncFold = () => {
+      cancelWait();
+      if (shell.hasAttribute('data-compact-yarn-rolling')) {
+        setCompactChoicesSuspended(true);
+      } else if (isDesktopCompactSurfaceLayoutActive()) {
+        window.addEventListener('neko:desktop-compact-layout-change', reveal);
+        // 宿主未回传布局时也不能让选项一直藏着。
+        fallback = window.setTimeout(reveal, DESKTOP_CHOICE_LAYOUT_FALLBACK_MS);
+      } else {
+        setCompactChoicesSuspended(false);
+      }
+    };
+    // 从毛线球恢复或中途才收到回复时，开始收放的事件已经发过了。
+    setCompactChoicesSuspended(shell.hasAttribute('data-compact-yarn-rolling'));
+    window.addEventListener('neko:compact-yarn-fold-state', syncFold);
+    return () => {
+      cancelWait();
+      window.removeEventListener('neko:compact-yarn-fold-state', syncFold);
+    };
+  }, [compactChoiceLayerOpen, compactInputShellRef]);
 
   useEffect(() => {
     if (!isCompactSurface) return;
@@ -322,6 +359,7 @@ export function useCompactChoicePlacement({
     compactChoiceLayerRef,
     compactVisitLayerRef,
     compactChoiceLayerPlacement,
+    compactChoicesSuspended,
     refreshCompactStackPlacement,
   };
 }
