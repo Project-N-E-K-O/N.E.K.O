@@ -98,7 +98,11 @@ PORT_STRIDE = 100
 PORT_KEYS = ("MAIN_SERVER_PORT", "MEMORY_SERVER_PORT", "TOOL_SERVER_PORT", "USER_PLUGIN_SERVER_PORT")
 PORT_DELTAS = {"MAIN_SERVER_PORT": 0, "MEMORY_SERVER_PORT": 1, "TOOL_SERVER_PORT": 4, "USER_PLUGIN_SERVER_PORT": 5}
 CONFIG_FILES = ("characters.json", "core_config.json", "user_preferences.json", "voice_storage.json")
-ASSET_DIRS = ("live2d", "vrm", "mmd", "pngtuber", "character_cards", "card_faces", "avatar_tools")
+ASSET_DIRS = ("live2d", "vrm", "mmd", "pngtuber", "character_cards", "card_faces", "avatar_tools", "workshop")
+WORKSHOP_CONFIG_NAME = "workshop_config.json"
+WORKSHOP_CONFIG_PATH_FIELDS = (
+    "default_workshop_folder", "user_mod_folder", "user_workshop_folder", "steam_workshop_path",
+)
 PROCESS_FIELDS = (("owner_pid", "owner_token"), ("pid", "pid_token"), ("shell_pid", "shell_token"))
 GRACEFUL_SHUTDOWN_TIMEOUT = 50.0
 OWNER_MAX_RELAUNCHES = 5
@@ -155,8 +159,7 @@ def _read_json(path: Path) -> Any:
         return json.load(fh)
 
 
-def _committed_selected_root(data_root: Path) -> Path | None:
-    """Read an absolute committed selected_root without probing its directory."""
+def _policy_selected_root_text(data_root: Path) -> str | None:
     try:
         policy = _read_json(data_root / "state" / "storage_policy.json")
     except (OSError, ValueError):
@@ -164,7 +167,13 @@ def _committed_selected_root(data_root: Path) -> Path | None:
     if not isinstance(policy, dict):
         return None
     raw = str(policy.get("selected_root") or "").strip()
-    if not raw:
+    return raw or None
+
+
+def _committed_selected_root(data_root: Path) -> Path | None:
+    """Read an absolute committed selected_root without probing its directory."""
+    raw = _policy_selected_root_text(data_root)
+    if raw is None:
         return None
     try:
         candidate = Path(raw).expanduser()
@@ -196,13 +205,34 @@ def _committed_anchor_root(data_root: Path) -> Path | None:
 
 
 def _selected_root_from_default_policy() -> Path | None:
-    candidate = _committed_selected_root(default_data_root())
-    if candidate is None:
+    raw = _policy_selected_root_text(default_data_root())
+    if raw is None:
         return None
     try:
-        return candidate if candidate.is_dir() else None
-    except OSError:
-        return None
+        candidate = Path(raw).expanduser()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SystemExit(
+            f"committed storage root is invalid: {raw!r} ({exc}); "
+            "pass --from-data explicitly"
+        ) from exc
+    if not candidate.is_absolute():
+        raise SystemExit(
+            f"committed storage root is not an absolute path: {candidate}; "
+            "pass --from-data explicitly"
+        )
+    try:
+        available = candidate.is_dir()
+    except OSError as exc:
+        raise SystemExit(
+            f"committed storage root is unavailable: {candidate} ({exc}); "
+            "restore that directory or pass --from-data explicitly"
+        ) from exc
+    if not available:
+        raise SystemExit(
+            f"committed storage root is unavailable: {candidate}; "
+            "restore that directory or pass --from-data explicitly"
+        )
+    return candidate
 
 
 def _selected_root_from_profile_policy(profile: dict[str, Any]) -> Path | None:
@@ -1972,6 +2002,40 @@ def _copy_private_file(src: Path, dst: Path) -> None:
         raise
 
 
+def _rebase_workshop_config_paths(
+    config: dict[str, Any], *, source_root: Path, target_root: Path,
+) -> dict[str, Any]:
+    """Rewrite Workshop paths inside the source data root to the target root.
+
+    External user-selected Workshop locations are kept verbatim. The target
+    must be the profile's final data directory: the staging directory is
+    renamed after the manifest commit and would leave dead paths.
+    """
+    try:
+        source = source_root.expanduser().resolve(strict=False)
+        target = target_root.expanduser().resolve(strict=False)
+    except (OSError, RuntimeError):
+        return dict(config)
+    updated = dict(config)
+    for field_name in WORKSHOP_CONFIG_PATH_FIELDS:
+        raw = config.get(field_name)
+        if not isinstance(raw, str):
+            continue
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        try:
+            candidate = Path(stripped).expanduser().resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        try:
+            relative = candidate.relative_to(source)
+        except ValueError:
+            continue
+        updated[field_name] = str(target / relative)
+    return updated
+
+
 def _stage_profile_dir(
     root: Path, name: str, source: Path, chars: dict[str, Any], uid: str | None,
     args: argparse.Namespace, *, build_id: str, subscription_source: Path,
@@ -2018,6 +2082,27 @@ def _stage_profile_dir(
                 if _is_within(dst, src):
                     raise SystemExit(f"data root must not be inside source asset dir: {src}")
                 shutil.copytree(src, dst, dirs_exist_ok=True)
+            # Local Workshop models are addressed through workshop_config.json.
+            # Copy the config with model assets, but never leave it pointing at
+            # the source profile's data root (or at our temporary staging dir).
+            workshop_config_src = source / "config" / WORKSHOP_CONFIG_NAME
+            if workshop_config_src.is_file():
+                try:
+                    workshop_config = read_json(workshop_config_src)
+                except (OSError, ValueError) as exc:
+                    raise SystemExit(
+                        f"source {WORKSHOP_CONFIG_NAME} is unreadable: {workshop_config_src} ({exc})"
+                    ) from exc
+                if not isinstance(workshop_config, dict):
+                    raise SystemExit(
+                        f"source {WORKSHOP_CONFIG_NAME} is not a JSON object: {workshop_config_src}"
+                    )
+                rebased_workshop_config = _rebase_workshop_config_paths(
+                    workshop_config, source_root=source, target_root=root / name / "data",
+                )
+                workshop_config_dst = data_root / "config" / WORKSHOP_CONFIG_NAME
+                write_json(workshop_config_dst, rebased_workshop_config)
+                _restrict_file_permissions(workshop_config_dst, 0o600)
 
         # A ready storage policy: without it the first launch waits for the
         # storage-location selection (limited mode, 409 storage_startup_blocked).
@@ -3153,7 +3238,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--from-data", default=None,
                         help="source data root (default: the everyday N.E.K.O data root, following state/storage_policy.json)")
     p_init.add_argument("--keep-roles", action="store_true", help="do not trim 猫娘 to the single role")
-    p_init.add_argument("--copy-assets", action="store_true", help="copy live2d/vrm/mmd/pngtuber/character_cards/... from the source")
+    p_init.add_argument("--copy-assets", action="store_true", help="copy live2d/vrm/mmd/pngtuber/character_cards/... and local workshop models from the source")
     p_init.add_argument("--visit-persona", default=None, help="write a reviewed visit persona with this text (needs character_uid)")
     p_init.add_argument("--port-base", type=int, default=None, help="first port of the block (default: next free at 49111+100n)")
     p_init.add_argument("--electron-config", default=None, help="core_config.txt template for the shell's userData")

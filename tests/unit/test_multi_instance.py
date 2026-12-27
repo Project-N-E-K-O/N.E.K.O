@@ -638,7 +638,9 @@ def test_profile_env_prefers_committed_policy_over_stale_manifest(tmp_path, monk
         raise PermissionError("denied")
 
     monkeypatch.setattr(Path, "is_dir", denied_is_dir)
-    assert mi._selected_root_from_default_policy() is None
+    with pytest.raises(SystemExit) as exc:
+        mi._selected_root_from_default_policy()
+    assert "committed storage root is unavailable" in str(exc.value)
     assert mi._selected_root_from_profile_policy(profile) == tmp_path / "gone"
     with pytest.raises(SystemExit) as exc:
         mi._profile_env(profile, social_base=None, livekit_dev_url=None, allow_cloudsave=False)
@@ -673,6 +675,79 @@ def test_init_default_source_follows_storage_policy(tmp_path, monkeypatch, capsy
     assert Path(profile["source_data_root"]) == moved.resolve()
     assert _read_json(Path(profile["data_root"]) / "config" / "core_config.json")["coreApi"] == "moved"
     assert str(moved.resolve()) in capsys.readouterr().out
+
+
+def test_init_refuses_unavailable_committed_source_before_stopping(tmp_path, monkeypatch):
+    stale = tmp_path / "default-data"
+    (stale / "config").mkdir(parents=True)
+    (stale / "config" / "characters.json").write_text(json.dumps({
+        "猫娘": {"BETA": {"昵称": "BETA", "_reserved": {"character_uid": UID_B}}},
+        "当前猫娘": "BETA",
+    }, ensure_ascii=False), encoding="utf-8")
+    (stale / "config" / "core_config.json").write_text(
+        json.dumps({"coreApi": "stale"}), encoding="utf-8")
+    (stale / "state").mkdir()
+    (stale / "state" / "storage_policy.json").write_text(json.dumps({
+        "first_run_completed": True,
+        "selected_root": str(tmp_path / "disconnected-drive" / "N.E.K.O"),
+    }), encoding="utf-8")
+    monkeypatch.setattr(mi, "default_data_root", lambda: stale)
+    monkeypatch.setattr(mi, "default_electron_config", lambda: None)
+
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    profile_path = root / "beta" / "data" / "config" / "core_config.json"
+    profile_path.write_text(json.dumps({"coreApi": "current"}), encoding="utf-8")
+    before = _read_json(root / "profiles.json")["profiles"]["beta"]
+    running = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(running.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
+            {"pid": running.pid, "pid_token": token}))
+        with pytest.raises(SystemExit) as exc:
+            mi.main(["--root", str(root), "init", "beta", "--role", "BETA", "--force"])
+        assert "committed storage root is unavailable" in str(exc.value)
+        assert "--from-data" in str(exc.value)
+        assert mi._alive(running.pid, token)
+        assert _read_json(root / "profiles.json")["profiles"]["beta"]["build_id"] == before["build_id"]
+        assert _read_json(profile_path)["coreApi"] == "current"
+    finally:
+        _kill_quietly(running)
+
+
+def test_init_copy_assets_copies_local_workshop_and_rebases_config(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    model_dir = source / "workshop" / "12345" / "model"
+    model_dir.mkdir(parents=True)
+    (model_dir / "avatar.vrm").write_text("model-data", encoding="utf-8")
+    external = (tmp_path / "external-workshop").resolve()
+    external.mkdir()
+    config = {
+        "user_mod_folder": str((source / "workshop").resolve()),
+        "user_workshop_folder": str((source / "workshop-cache").resolve()),
+        "default_workshop_folder": str(external),
+        "steam_workshop_path": str(external / "steamapps" / "workshop"),
+        "extra": {"keep": True},
+    }
+    (source / "config" / "workshop_config.json").write_text(
+        json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(mi, "default_electron_config", lambda: None)
+
+    root = tmp_path / "instances"
+    assert mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
+                    "--from-data", str(source), "--port-base", "49611",
+                    "--copy-assets"]) == 0
+    target = root / "beta" / "data"
+    assert (target / "workshop" / "12345" / "model" / "avatar.vrm").read_text(
+        encoding="utf-8") == "model-data"
+    assert _read_json(target / "config" / "workshop_config.json") == {
+        "user_mod_folder": str((target / "workshop").resolve()),
+        "user_workshop_folder": str((target / "workshop-cache").resolve()),
+        "default_workshop_folder": str(external),
+        "steam_workshop_path": str(external / "steamapps" / "workshop"),
+        "extra": {"keep": True},
+    }
 
 
 def test_init_copies_subscriptions_from_anchor_after_storage_move(tmp_path, monkeypatch):
