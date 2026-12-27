@@ -1056,7 +1056,7 @@ describe('a turn its sign-in stopped', () => {
     const store = useAgencyStore()
     const another = () => get(host, 'trouble-another') as HTMLButtonElement
     expect(another().disabled).toBe(false)
-    store.handingOver.add(row.id)
+    store.handingOver.set(row.id, { session: row.id, text: '', make: 'n-1', give: 'n-2' })
     await nextTick()
     expect(another().disabled).toBe(true)
     // Nor is it gone on with here meanwhile: it would be done twice.

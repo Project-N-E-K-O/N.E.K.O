@@ -258,6 +258,8 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     }
     if (request.method !== 'GET') state.calls.push({ method: request.method, path, body })
     if (state.requests.get(body.request)?.state === 'not_taken') return refuse('not_taken')
+    // Come again, it is not done again.
+    if (state.requests.has(body.request)) return json(state.requests.get(body.request))
 
     if (path === '/__mock/scene') { set(body.name); return json({ scene: state.scene }) }
     if (path === '/__mock/push') { push(body.event, body.data); return json({ sent: state.listeners.size }) }

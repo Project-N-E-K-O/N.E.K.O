@@ -1859,9 +1859,11 @@ def build_console_router(
 
         ``runtime`` is the one it is to run in and nowhere else (``GET /console/runtimes``);
         without it, it runs where new work goes. ``account`` is the one of that runtime's it
-        works with, for good; without it, the one used last there.
+        works with, for good; without it, the one used last there. ``request``: the number a page
+        gave this, to ask by it whom it made where no reply came (``/requests/{number}/settle``).
         """
         payload = payload or {}
+        number = number_of(payload)
         fields = {
             name: text_of(payload, name) or ""
             for name in ("name", "preset", "title", "duty", "description", "rules", "runtime", "account")
@@ -1873,26 +1875,30 @@ def build_console_router(
         if not isinstance(character_name, str) or not character_name.strip():
             character_name = await character() if character is not None else None
         host = await get_host()
-        try:
-            # With no preset named, one that does the work: a boss only hands work on to the others.
-            made = await host.open_session(
-                character_name or "", fields["name"], preset=fields["preset"] or "general", title=fields["title"],
-                duty=fields["duty"], description=fields["description"], workdir=workdir or None, rules=fields["rules"],
-                runtime=fields["runtime"].strip(), account=fields["account"].strip(),
-                account_unasked=payload.get("account_unasked") is True, partners=(payload or {}).get("partners"),
-            )
-        except ValueError as exc:
-            from nekopower.host.runtimes import RUNTIME_REFUSALS
 
-            if _is_coded(exc):
-                raise _coded_refusal(exc) from None
-            code = str(exc)
-            known = (
-                "no_character", "bad_name", "name_taken", "bad_preset", "not_absolute", "not_a_directory", "host_directory",
-                *RUNTIME_REFUSALS,
-            )
-            raise _refuse(400, code if code in known else "bad_name") from None
-        return {"success": True, **made}
+        async def make(**_by: Any) -> dict[str, Any]:
+            try:
+                # With no preset named, one that does the work: a boss only hands work on to the others.
+                made = await host.open_session(
+                    character_name or "", fields["name"], preset=fields["preset"] or "general", title=fields["title"],
+                    duty=fields["duty"], description=fields["description"], workdir=workdir or None, rules=fields["rules"],
+                    runtime=fields["runtime"].strip(), account=fields["account"].strip(),
+                    account_unasked=payload.get("account_unasked") is True, partners=payload.get("partners"),
+                )
+            except ValueError as exc:
+                from nekopower.host.runtimes import RUNTIME_REFUSALS
+
+                if _is_coded(exc):
+                    raise _coded_refusal(exc) from None
+                code = str(exc)
+                known = (
+                    "no_character", "bad_name", "name_taken", "bad_preset", "not_absolute", "not_a_directory", "host_directory",
+                    *RUNTIME_REFUSALS,
+                )
+                raise _refuse(400, code if code in known else "bad_name") from None
+            return {"success": True, **made}
+
+        return await once(number, make)
 
     @router.patch("/familiars/{session_id}/card")
     async def write_card(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:

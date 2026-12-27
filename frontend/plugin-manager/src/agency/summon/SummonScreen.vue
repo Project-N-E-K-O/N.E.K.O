@@ -30,7 +30,7 @@ import type { FamiliarTemplate } from '@/api/console'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
-import { refused } from '../refused'
+import { handOver } from '../handOver'
 import { kindOf } from '../kinds'
 import { useAgencyStore } from '../store'
 import { strong } from '../strong'
@@ -180,47 +180,28 @@ const DUTY_MOST = 200
 let madeOf = ''
 /** For the user to send: under whatever they wrote to it meanwhile. */
 const leave = (session: string, text: string) => { store.drafts[session] = [store.drafts[session], text].filter(Boolean).join('\n') }
-/**
- * Given it as if the user said it there, and seen through as that is: where no answer came, it stands there as not sent until the host
- * says what became of it. Refused, or not taken as the host says then, it waits in the input, where it is kept. (It may be on record all
- * the same, as stopped or failed.)
- */
-async function give(session: string, text: string) {
-  await store.say(session, text, 'start')
-  const left = store.sent.find((each) => each.session === session && each.state === 'failed')
-  if (!left) return
-  // (Not where the user had it back, or said it once more meanwhile.)
-  const back = () => { if (store.sent.some((each) => each.id === left.id && each.state === 'failed') && !store.sent.some((each) => each.first?.some((at) => at.id === left.id))) store.takeBack(left.id) }
-  if (refused(left.failure)) back()
-  else void store.whenKnown(left.request).then((later) => { if (later?.state === 'not_taken') back() })
-}
 async function make() {
   if (busy.value) return
   if (unsettled.value) return void (step.value = 'who')
   const { about, ...rest } = form
   // What it was said to be for is not lost where nobody had the rest filled in.
   const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined, ...(account.value === 'host' && !named.value ? { account_unasked: true } : {}) }
-  if (hand) store.handingOver.add(hand.session)
   const made = await during('make', async () => {
-    const one = await makeFamiliar(asked)
-    // It is here either way.
-    if (hand && about.trim()) await give(one.session_id, about.trim())
-    // What found no room in what it is there for, or was said beside that, is not lost either: it waits there as well.
-    const rest = hand || about.trim() === madeOf ? '' : about.trim()
-    if (rest && rest !== asked.duty) leave(one.session_id, rest)
+    if (hand) return handOver(store, hand.session, about.trim(), asked)
+    const { session_id: one } = await makeFamiliar(asked)
+    // What found no room in what it is there for, or was said beside that, is not lost either: it waits there.
+    const rest = about.trim() === madeOf ? '' : about.trim()
+    if (rest && rest !== asked.duty) leave(one, rest)
     await store.loadSessions()
     return one
-  }).finally(() => { if (hand) store.handingOver.delete(hand.session) })
-  if (!made) return
-  settled = true
-  // Not what was put there since, by another that could not go on.
-  if (store.handing === hand) store.handing = null
+  })
   // Whoever left meanwhile is not fetched back; it is in the list on the left.
-  if (!gone) void router.push({ name: 'AgencySession', params: { session: made.session_id } })
+  if (made && !gone) void router.push({ name: 'AgencySession', params: { session: made } })
 }
-/** Given over by a page that was left before that was over, while this one stood open for the same: there is nothing left to give. It is in the list on the left. */
-let settled = false
-watch(() => store.handing, (now) => { if (hand && now !== hand && !settled) void router.replace({ name: 'Agency' }) })
+/** Given over while this page stood open for the same, by one that was left before that was over, or before the window was loaded anew: there is nothing left to give. */
+watch(() => (hand ? store.handingOver.get(hand.session) : undefined), (now, was) => {
+  if (!now && was?.made && busy.value !== 'make') void router.replace({ name: 'AgencySession', params: { session: was.made } })
+}, { flush: 'sync' })
 function back() {
   trouble.value = ''
   if (step.value === 'who') void router.push({ name: 'Agency' })

@@ -14,7 +14,7 @@ import sessions from '../fixtures/sessions.json'
 import AccountList from '../kindpage/AccountList.vue'
 import KindPage from '../kindpage/KindPage.vue'
 import PartnerDrawer from '../partners/PartnerDrawer.vue'
-import type { Handing, Sent } from '../store'
+import type { Handing, HandingOver, Sent } from '../store'
 import { provideWords } from '../words'
 import { bestOf, metersOf, spentUntil, usable } from './accounts'
 import type { KindAccount } from './accounts'
@@ -29,9 +29,9 @@ const loadSessions = vi.hoisted(() => vi.fn(async () => true))
 /** What the host says at last of what no reply came to. */
 const whenKnown = vi.hoisted(() => vi.fn<(request: string) => Promise<{ state: string } | null>>())
 /** What is said to a familiar goes through the store, as it does from its own page; `fails`: why it did not go. */
-const said = vi.hoisted(() => vi.fn<(session: string, text: string, how: string) => Promise<void>>())
+const said = vi.hoisted(() => vi.fn<(session: string, text: string, how: string, entry?: string, request?: string) => Promise<void>>())
 let fails: unknown = null
-const held = vi.hoisted(() => ({ handing: null as null | Handing, handingOver: new Set<string>(), drafts: {} as Record<string, string>, sent: [] as Partial<Sent>[] }))
+const held = vi.hoisted(() => ({ handing: null as null | Handing, handingOver: new Map<string, HandingOver>(), drafts: {} as Record<string, string>, sent: [] as Partial<Sent>[] }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push, replace: router.replace }), useRoute: () => ({ query: router.query }) }))
 vi.mock('../store', async () => {
   const live = (await import('vue')).shallowReactive(held)
@@ -81,7 +81,7 @@ async function choose(kind: string) { document.querySelector<HTMLElement>(`.tile
 beforeEach(() => {
   vi.clearAllMocks()
   router.query = {}
-  Object.assign(held, { handing: null, handingOver: reactive(new Set()), drafts: {}, sent: [] })
+  Object.assign(held, { handing: null, handingOver: reactive(new Map()), drafts: {}, sent: [] })
   fails = null
   whenKnown.mockImplementation(() => new Promise(() => {}))
   said.mockImplementation(async (session, text) => { if (fails) held.sent.push({ id: 1, request: 'n-1', session, text, state: 'failed', failure: fails }) })
@@ -598,7 +598,7 @@ describe('summoning another to take something over', () => {
     await press('summon-make')
     // What it is to do once is not what it looks after.
     expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'codex', account: 'acc_work', workdir: 'D:/搬家', duty: '' }))
-    expect(said).toHaveBeenCalledWith('s-new', '把总表按重量排一下', 'start')
+    expect(said).toHaveBeenCalledWith('s-new', '把总表按重量排一下', 'start', undefined, expect.any(String))
     expect(held.handing).toBeNull()
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
   })
@@ -670,8 +670,9 @@ describe('summoning another to take something over', () => {
     go()
     await settle()
     expect([...held.handingOver]).toEqual([])
-    // There is nothing left to give: the page that was come back to is left, and gives it to nobody else.
-    expect(router.replace).toHaveBeenCalledWith({ name: 'Agency' })
+    // There is nothing left to give: the page that was come back to goes where the one before would have, and gives it to nobody else.
+    expect(router.push).not.toHaveBeenCalled()
+    expect(router.replace.mock.calls).toEqual([[{ name: 'AgencySession', params: { session: 's-new' } }]])
     await press('summon-make')
     expect(makeFamiliar).toHaveBeenCalledTimes(1)
   })

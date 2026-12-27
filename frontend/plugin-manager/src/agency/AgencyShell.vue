@@ -36,6 +36,7 @@ import { standAsAgency } from '@/utils/openAgency'
 import { front } from '@/utils/windowFront'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
+import { carryOn } from './handOver'
 import type { FoundPlace, SessionRow } from './journal/types'
 import { sessionOf, useOutsideStore } from './outside/store'
 import { betweenOf } from './journal/journal'
@@ -194,6 +195,7 @@ let stopWaiting: (() => void) | null = null
 let stopStanding: (() => void) | null = null
 onMounted(() => {
   void store.start()
+  carryOn(store)
   window.addEventListener('resize', fit)
   window.addEventListener('keydown', onKey)
   stopStanding = standAsAgency(goTo)
