@@ -1039,6 +1039,67 @@ async def test_in_a_copy_all_stands_as_it_was_said_though_one_of_them_is_not_amo
     assert (told_in([before], *ALL), told_in([now], *ALL)) == ([*ALL] if forgot else [], [])
 
 
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("since", [False, True], ids=["first-in-the-copy", "second-in-the-copy"])
+async def test_what_is_said_after_a_copy_was_made_is_not_in_that(world: World, since: bool) -> None:
+    """Said to the one it goes on with, in the session the copy was made of, and heard there."""
+    first, source, ledger = await undone(world), await session_id(world), world.host.ledger
+    copy = (await world.host.fork_session(source)).id
+
+    async def in_the_copy(text: str, goes_on_with: str, *turns: Any) -> tuple[str, str]:
+        world.script(*turns)
+        made, _ = await ledger.create(
+            lanlan_name="Lan", title=text, dispatch_text=text, user_text=text, source="console", route="task_agent", session_id=copy,
+            continues=goes_on_with, delivery="silent",
+        )
+        await world.host.task_agents.submit(made)
+        await world.status(made.id, "failed" if turns else "done")
+        await world.released()
+        return made.id, re.sub(r'(earlier commission,? )".*?"', r"\1", world.heard(copy)[-1])
+
+    if since:
+        first_there, told = await in_the_copy(C, first, "acts")
+        assert told_in([told], *ALL) == [B, C]
+    world.script("acts")
+    assert await world.host.tell(first, D)
+    await world.failed(first)
+    await world.released()
+    before, now = before_and_now((await in_the_copy("and a border", first_there if since else first))[1])
+    assert (told_in([before], A, C, D), told_in([now], *ALL)) == ([D], [])
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("copy_first", [False, True], ids=["the-session-first", "the-copy-first"])
+@pytest.mark.parametrize("came_to_nothing", [False, True], ids=["", "one-that-came-to-nothing-between"])
+async def test_a_copy_and_the_session_it_was_made_of_each_get_all_of_it(world: World, copy_first: bool, came_to_nothing: bool) -> None:
+    """``B`` waits as the copy is made: the one says it now, and the other that it was said."""
+    first, source, ledger = await undone(world), await session_id(world), world.host.ledger
+    copy = (await world.host.fork_session(source)).id
+    last = {source: first, copy: first}
+
+    async def goes_on_in(place: str, text: str, ends: str = "done") -> None:
+        made, _ = await ledger.create(
+            lanlan_name="Lan", title=text, dispatch_text=text, user_text=text, source="console", route="task_agent", session_id=place,
+            continues=last[place], delivery="silent",
+        )
+        last[place] = made.id
+        world.script()
+        await world.host.task_agents.submit(made)
+        await world.status(made.id, ends)
+        await world.released()
+
+    if came_to_nothing:
+        # (It was to say it there as well.)
+        _starts_come_to(world, "no-quota")
+        await goes_on_in(copy, "in two columns", "failed")
+        _starts_come_to(world, "")
+    one, other = (copy, source) if copy_first else (source, copy)
+    for place, text, before_that, said in ((one, C, [], [B, C]), (other, D, [B], [D]), (one, "and a border", [], []), (other, "and a border", [], [])):
+        await goes_on_in(place, text)
+        before, now = before_and_now(re.sub(r'(earlier commission,? )".*?"', r"\1", world.heard(place)[-1]))
+        assert (told_in([before], *ALL), told_in([now], *ALL)) == (before_that, said), (place == copy, text)
+
+
 async def _states(world: World, commission_id: str) -> dict[str, str]:
     def read(conn: Any) -> dict[str, str]:
         return {row["text"]: row["state"] for row in conn.execute("SELECT text, state FROM to_tell WHERE commission_id = ?", (commission_id,))}

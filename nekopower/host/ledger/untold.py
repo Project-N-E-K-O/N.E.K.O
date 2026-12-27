@@ -394,10 +394,29 @@ class UntoldMixin:
                 return []
             users, held = sorted(TO_TELL_BY_THE_USER), self._conversation_of(conn, str(itself["session_id"] or ""))
             along: list[SaidTo] = []
+
+            def openings_there(commission: str) -> list[tuple[int, int | None]]:
+                """The opening messages of one that are in the conversation: when each was taken, and up to when what was said there is in it."""
+                return [
+                    (at, held[place][0]) for at, place, time in self._opened(conn, "events.commission_id = ?", (commission,))
+                    if place in held and (held[place][0] is None or at <= held[place][0]) and time == held[place][1]
+                ]
+
+            def was_said_elsewhere(item: sqlite3.Row) -> bool:
+                """Whether what was said to one first was said by others that went on with it (``to_tell_carry``), and none of these is in the conversation."""
+                if item["state"] != "void" or item["reason"] != SAID_WITH_THE_NEXT_REASON or _load(item["more"]).get("of"):
+                    return False
+                by = conn.execute(
+                    "SELECT DISTINCT commission_id FROM to_tell WHERE state IN ('taken', 'acted') "
+                    "AND CASE WHEN json_valid(more) THEN json_extract(more, '$.of') END = ?", (f"{item['commission_id']}:{item['event_seq']}",),
+                ).fetchall()
+                return bool(by) and not any(openings_there(each["commission_id"]) for each in by)
+
             for row in [*sorted(went.values(), key=lambda each: each["number"]), itself]:
                 filed = conn.execute(
                     "SELECT rowid AS at, seq, payload FROM events WHERE commission_id = ? AND type = 'created' ORDER BY seq LIMIT 1", (row["id"],)
                 ).fetchone()
+                there = openings_there(row["id"])
                 said = conn.execute(
                     "SELECT to_tell.*, (SELECT events.rowid FROM events WHERE events.commission_id = to_tell.commission_id "
                     "AND events.seq = to_tell.event_seq) AS at FROM to_tell "
@@ -411,13 +430,13 @@ class UntoldMixin:
                     entry=f"{found.id}:{filed['seq'] if filed is not None else 1}",
                     again=str(_load(filed["payload"]).get("_again") or "") if filed is not None else "",
                     opened=was_opened(row["id"]),
-                    is_there=any(
-                        place in held and (held[place][0] is None or at <= held[place][0]) and time == held[place][1]
-                        for at, place, time in self._opened(conn, "events.commission_id = ?", (row["id"],))
-                    ),
+                    is_there=bool(there),
                     rows=tuple(item for item in map(_to_tell_row, said) if item is not None),
                     filed_at=int(filed["at"]) if filed is not None else 0,
                     said_at=tuple(self._first_said_at(conn, _load(each["more"]).get("of")) or each["at"] for each in said),
+                    opened_at=max((at for at, _upto in there), default=None),
+                    there_upto=None if any(upto is None for _at, upto in there) else max((upto for _at, upto in there), default=None),
+                    elsewhere=frozenset(each["id"] for each in said if was_said_elsewhere(each)),
                 ))
             return along
 

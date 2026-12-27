@@ -1411,6 +1411,12 @@ class SaidTo:
     # commission: the numbers of the events (``rowid``), not a clock's.
     filed_at: int = 0
     said_at: tuple[int | None, ...] = ()
+    # Of one that ``is_there``, by the same numbers: when that conversation last took its opening message; and, of what
+    # was said to it, up to when that is there (None: all): a copy has it as it was made.
+    opened_at: int | None = None
+    there_upto: int | None = None
+    # Which of ``rows`` were said by another that went on with this one, in a conversation that is not that one.
+    elsewhere: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

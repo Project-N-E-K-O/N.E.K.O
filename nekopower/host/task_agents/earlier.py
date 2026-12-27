@@ -61,6 +61,8 @@ class Said:
     is_its_own: bool = False
     # It was said before what the commission was given.
     is_before: bool = True
+    # The one that heard it last did so in another conversation (``SaidTo.elsewhere``).
+    is_elsewhere: bool = False
 
     @property
     def text(self) -> str:
@@ -192,7 +194,9 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
             was_told = row.state == "void" and (
                 told.opened and row.reason == COMMISSION_OVER_REASON if "of" in row.more else row.reason == SAID_WITH_THE_NEXT_REASON
             )
-            each.became(at, heard=row.state in _HAD or was_told, waits=waits)
+            has = row.state in _HAD or was_told
+            each.became(at, heard=has, waits=waits)
+            each.is_elsewhere = row.id in told.elsewhere if has else each.is_elsewhere
             if waits:
                 each.waiting.append(row.id)
             each.is_its_own = each.is_its_own or (at == itself and row.state != "void")
@@ -201,8 +205,14 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
     # commission after the other. (Of one of these alone it is the order of its rows.)
     said.sort(key=lambda each: each.at)
     words = _given(along[itself].commission) if given is not None else ()
-    # The last whose opening is in the conversation this one is worked on in: what was said before that was told with it.
-    there = max((at for at, told in enumerate(along) if told.is_there), default=-1)
+
+    def is_there(heard: Said) -> bool:
+        """Whether something that was heard is in the conversation this one is worked on in: with the one that heard it, or told with one opened there since."""
+        had, *since = along[heard.heard_with or 0:]
+        return had.is_there and not heard.is_elsewhere and (had.there_upto is None or heard.at <= had.there_upto) or any(
+            told.is_there and (told.opened_at is None or heard.at <= told.opened_at) for told in since
+        )
+
     found = Earlier()
     where = said.index(given) if given is not None else len(said)
     for at, each in enumerate(said):
@@ -220,7 +230,7 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
             continue
         each.parts = left or each.parts
         if each.heard_with is not None:
-            if each.heard_with > there:
+            if not is_there(each):
                 found.before.append(each)
         elif each.waits and given is not None:
             # (Not to one that nobody but another session, or a schedule, had filed: the user is not speaking then.)
