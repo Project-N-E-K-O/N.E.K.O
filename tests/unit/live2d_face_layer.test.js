@@ -775,3 +775,13 @@ test('switching to pointer follow while looking away puts the eyeballs back to d
     assert.ok(Math.abs(vals[0]) < 1e-6, `the saved base is back at default (${vals[0]})`);
     F.destroy();
 });
+
+test('TTS wait: long before any audio, learned from measured delays after, short once TTS is known silent', () => {
+    const B = bridge._B, keep = { s: B.sawSpeech, r: B.silentRuns, l: B.ttsLags.slice() };
+    B.sawSpeech = false; B.silentRuns = 0; assert.equal(bridge._ttsWait(), 20, 'first turn: TTS may be cold-starting');
+    B.silentRuns = 1; assert.equal(bridge._ttsWait(), 1.5);
+    B.sawSpeech = true; B.ttsLags = [1, 3]; assert.equal(bridge._ttsWait(), 5.5, 'slowest recent delay x1.5 + 1');
+    B.ttsLags = [0.2]; assert.equal(bridge._ttsWait(), 2);
+    B.ttsLags = [17]; assert.equal(bridge._ttsWait(), 8);
+    B.sawSpeech = keep.s; B.silentRuns = keep.r; B.ttsLags = keep.l;
+});

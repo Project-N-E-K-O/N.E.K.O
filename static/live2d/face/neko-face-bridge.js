@@ -113,7 +113,7 @@
     face: null, model: null, url: '', session: null, tl: new Timeline(), buf: '', turnId: null,
     speaking: false, speakTurn: null, envS: 0, fbuf: null, lastNow: 0, loop: null, gen: 0, wrapped: null, lockRetry: 0, textOnly: null,
     lastKey: -9, lastPointer: -9, yieldUntil: 0, turnGen: 0, queues: new Map(), prevBlink: null, busSub: null,
-    replays: new Map(), waiting: [], sawSpeech: false, silentRuns: 0, ownMotion: null, lastMotion: null,
+    replays: new Map(), waiting: [], turnEndAt: new Map(), ttsLags: [], sawSpeech: false, silentRuns: 0, ownMotion: null, lastMotion: null,
   };
   const YIELD_S = 4;      // 用户在角色上按下：至少让出这么久；点击效果更长时按它的时长
   const MIN_CH = [['eyeLOpen', 'eyeROpen'], ['angleX', 'angleY', 'angleZ'], ['browLY', 'browRY', 'browLA', 'browRA', 'mouthForm']];
@@ -411,6 +411,7 @@
     B.textOnly = null; B.speakTurn = null;
     if (id === B.turnId) flushText();             // 先把还没断句的文字收进这一回合的队列，再切到「在说」
     B.speaking = true; B.speakTurn = id; B.envS = 0; B.sawSpeech = true;
+    if (B.turnEndAt.has(k)) { B.ttsLags.push(Math.max(0, now() - B.turnEndAt.get(k))); B.turnEndAt.delete(k); if (B.ttsLags.length > 5) B.ttsLags.shift(); }   // 实测语音延迟
     const q = takeQueue(id).filter(x => !back || !back.includes(x));   // 被打断后放回队列的句子已经在整段里了
     B.tl.pending = (back || []).concat(q);
     B.waiting = B.waiting.filter(x => x !== id);
@@ -434,13 +435,22 @@
     if (!B.face) return;           // 正在说别的回合也要排上：定时回调里决定立即演还是排队
     // 一段时间都没出声：TTS 可能关着，按文字估计时长演完（之后真出声了会把句子放回去重来）
     const id = ((e && e.detail) || {}).turnId || B.turnId, gen = B.turnGen;
+    B.turnEndAt.set(id || '_', now()); if (B.turnEndAt.size > 6) B.turnEndAt.delete(B.turnEndAt.keys().next().value);
     setTimeout(() => {
       if (gen !== B.turnGen) return;
       const L = B.queues.get(id || '_') || [];
       if (!B.face || !L.length) { if (B.face && !B.speaking && !B.textOnly && B.face.state === 'thinking') B.face.setState('idle'); return; }
       if (B.speaking || B.textOnly) { if (!B.waiting.includes(id)) B.waiting.push(id); return; }   // 正在演别的回合：排队，演完接着演
       startTextOnly(id);
-    }, B.sawSpeech ? 8000 : B.silentRuns ? 1500 : 10000);   // TTS 常要 3~5 秒才出声（刚启动时更慢）：出过声就多等，免得先按文字演一遍再跟着声音重演；第一回合先等 10 秒，确认没声音后才缩短
+    }, ttsWait() * 1000);
+  }
+  // 回合文字到齐后等多久语音才算「没来」：
+  //   还没出过声：TTS 刚启动时很慢（实测十几秒），等 20 秒；
+  //   出过声：按最近几次「回合结束 → 出声」实测的延迟，最慢那次 ×1.5 + 1 秒（2~8 秒）；
+  //   确认 TTS 没声音（纯文字演过、语音一直没来）：1.5 秒
+  function ttsWait() {
+    if (B.sawSpeech) return Math.min(8, Math.max(2, Math.max(0, ...B.ttsLags) * 1.5 + 1));
+    return B.silentRuns ? 1.5 : 20;
   }
   function startTextOnly(id) {
     B.silentRuns = (B.silentRuns || 0) + 1;
@@ -496,7 +506,7 @@
   global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, yieldToUser, get face() { return B.face; } };
   if (typeof module !== 'undefined' && module.exports) module.exports = { splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd,
     _onText: onText, _onTurnStart: onTurnStart, _onSpeechStart: onSpeechStart, _onSpeechEnd: onSpeechEnd, _acquire: acquire, _hostBusy: hostBusy, _attachNow: attachNow, _frame: frame,
-    _mappedExpressions: mappedExpressions, _emotionMotion: emotionMotion, _activate: activate };
+    _mappedExpressions: mappedExpressions, _ttsWait: ttsWait, _emotionMotion: emotionMotion, _activate: activate };
   else if (global.requestAnimationFrame) {
     if (global.document && global.document.readyState === 'loading') global.document.addEventListener('DOMContentLoaded', install);
     else install();
