@@ -263,6 +263,8 @@ def test_whatever_is_to_be_said_comes_in_by_one_of_these():
         # (Its session begun anew by its runtime.)
         ("to_tell_move", f"{agents}/steering.py", "_say_anew"),
     }
+    # What was said to an earlier commission, for the one that goes on with it: before that one has a session, let alone an end.
+    assert _calls("to_tell_carry") == {("to_tell_carry", f"{agents}/opening.py", "_carry_along")}
     waits = {function for _call, _file, function in _calls("_landing_end_written", "_still_at_work")}
     assert {"tell", "_pass_on", "redirect", "_tell_parent"} <= waits
     # Nor does anything write the table itself.

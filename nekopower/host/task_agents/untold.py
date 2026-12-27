@@ -92,6 +92,12 @@ class Word:
     # What it says again, in another session. And whether the one it is about was told that already, and has it no more.
     again_of: int | None = None
     heard: bool = False
+    # Of what the user said to a commission this one goes on with (``earlier.py``): whether that was before what this one
+    # was given ("first") or after it ("then"). "" for all that is said to this one itself.
+    earlier: str = ""
+    # And where it was said first, by that entry of the journal; and whether that one was given it, and not told it since.
+    carried_of: str = ""
+    was_given: bool = False
     # The session it is with: sent to it, or being opened with it. And whether that one turned it away,
     # or failed over it.
     given_to: Any = None
@@ -109,7 +115,8 @@ class Word:
             row.commission_id, row.kind, row.text or "", (row.id, 0), id=row.id, tainted=row.tainted,
             from_dialogue=bool(row.more.get("from_dialogue")), noted=row.event_seq is not None, event_seq=row.event_seq,
             raw=row.more.get("raw") or {}, asked=row.more.get("asked") or {}, again_of=row.again_of, heard=row.more.get("heard") is True,
-            refused=row.refused, question_id=row.question_id or "",
+            refused=row.refused, question_id=row.question_id or "", earlier=str(row.more.get("earlier") or ""),
+            carried_of=str(row.more.get("of") or ""), was_given=row.more.get("given") is True,
         )
 
     @property
@@ -121,6 +128,11 @@ class Word:
     def spoken_now(self) -> bool:
         """Whether telling it is the user speaking: not where it only says again, to a session begun anew, what they said before."""
         return self.by_the_user and not self.heard
+
+    @property
+    def first_said(self) -> str:
+        """Where it was said first, which all that say the same for a commission and those that go on with it have in common; "" where nothing shows it."""
+        return self.carried_of or (f"{self.commission_id}:{self.event_seq}" if self.event_seq is not None else "")
 
     def answers(self, question_id: str | None) -> bool:
         """Whether it is the answer to this question; one to an earlier question, which its session did not get, is no answer to the next."""
@@ -197,6 +209,20 @@ class Untold:
                 self._words[word.commission_id] = left
             else:
                 self._words.pop(word.commission_id, None)
+
+    def settle(self, rows: Iterable[int]) -> None:
+        """Take out what waits by these rows of the ledger, whichever commissions it is of: they were settled there."""
+        rows = set(rows)
+        self.drop([word for words in list(self._words.values()) for word in words if word.id in rows])
+
+    def elsewhere(self, word: Word) -> list[Word]:
+        """Return what says the same thing with other commissions (``Word.first_said``), before or since."""
+        first = word.first_said
+        return [other for words in list(self._words.values()) for other in words if first and other is not word and other.first_said == first]
+
+    def nowhere_else(self, word: Word) -> None:
+        """Take out what says the same thing with other commissions: a session has it, or the user took it back."""
+        self.drop(self.elsewhere(word))
 
     def stand_anew(self, commission_id: str, rows: Iterable[ToTell]) -> list[Word]:
         """Have what is to be said to a commission stand as it was put down anew (``Ledger.to_tell_move`` with nothing said first); returns what a session had already, and is said again.

@@ -430,7 +430,7 @@ export const useAgencyStore = defineStore('agency', () => {
         // By its words, where what is on record has no number. Not what no reply came to: it may be the same said from elsewhere, which
         // would be stopped for this where this is in the input again. The host says what became of it.
         if (mine.state === 'back' || mine.state === 'failed') continue
-        found = said.find((brief) => !brief.request && same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
+        found = said.find((brief) => !brief.request && !brief.earlier && same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
       }
       if (found && mine.state === 'back') {
         // On record, and not heard: whether it will be, once that is gone on with, only the host can say, and what the user has in the
@@ -456,7 +456,9 @@ export const useAgencyStore = defineStore('agency', () => {
     }
     if (known.size) sent.value = sent.value.filter((each) => !known.has(each.id))
   }
-  async function say(session: string, text: string, how: Say | 'start') {
+  /** `entry`: what it says once more, as it was said there ("try again"). */
+  async function say(session: string, text: string, how: Say | 'start', entry?: string) {
+    const said = text
     const row = rows.get(session)
     let commission = row?.commission?.id
     if (how === 'aside') {
@@ -520,7 +522,7 @@ export const useAgencyStore = defineStore('agency', () => {
     sent.value = sent.value.filter((each) => (each.state !== 'back' && each.state !== 'failed') || each.session !== session || !isSame(each, text) || !each.failure || isUnsettled(each))
     try {
       if (how === 'start') {
-        const { commission_id: made, run } = await startCommission(session, text, mine.request)
+        const { commission_id: made, run } = await startCommission(session, text, mine.request, ...(entry && text === said ? [entry] : []))
         const shown = now()
         if (shown?.state === 'back') isHeard(shown, { commission_id: made, run })
         else if (shown) Object.assign(shown, { commission: made, run })
@@ -594,7 +596,7 @@ export const useAgencyStore = defineStore('agency', () => {
   const toldSince = (mine: Sent, made: string) => sent.value.filter((each) => each.to === made && !mine.had?.own.includes(each.request) && isOpen(each) && each.state !== 'back')
   /** Whether that was told more since: then it is to go on. */
   const isToldMore = (mine: Sent, made: string) => toldSince(mine, made).some((each) => each.state !== 'going' && !isUnsettled(each))
-    || (journal.value?.session === mine.session && journal.value.said().some((each) => each.commission === made && !each.unsaid && each.cursor > (mine.had?.seen ?? mine.after)
+    || (journal.value?.session === mine.session && journal.value.said().some((each) => each.commission === made && !each.unsaid && !each.earlier && each.cursor > (mine.had?.seen ?? mine.after)
       && (each.request ? each.request !== mine.request && !mine.had?.own.includes(each.request) : !isSame(mine, each.text))))
   /** As of now it is in the input again. */
   const takenBack = (mine: Sent) => Object.assign(mine, {
@@ -688,7 +690,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   /**
    * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,
-   * and nobody hears the rest either. Fails where that is not so, or nobody can say yet: then it stays where it is, and where nobody
+   * and nobody hears the rest either (but for what was said to an earlier one, which waits there as it did). Fails where that is not so, or nobody can say yet: then it stays where it is, and where nobody
    * can say, that is found out as soon as somebody can (`unsureOf`: why nobody could).
    * Once at a time in a session, whichever page of it began it, and until what is shown is of after that: what stands there still
    * could be taken back twice, and would be in the input twice.
@@ -696,7 +698,7 @@ export const useAgencyStore = defineStore('agency', () => {
   async function takeBackWaiting(session: string, entry: BriefEntry) {
     const { commission } = entry
     if (!commission || taking.value.has(session)) return
-    const words = entry.given ? journal.value?.said().filter((each) => each.commission === commission && each.turn === null) ?? [entry] : [entry]
+    const words = entry.given ? journal.value?.said().filter((each) => each.commission === commission && each.turn === null && !each.earlier) ?? [entry] : [entry]
     const before = words.some((each) => takings.has(each.id))
     const marks = words.map(({ id, given, text }) => shallowReactive<Taking>({ id, session, commission, given: given === true, text, state: 'asked', failure: undefined }))
     for (const each of marks) {

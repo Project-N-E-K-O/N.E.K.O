@@ -137,7 +137,6 @@ const messages: AgencyMessages = {
   trouble: {
     unsaid: {
       plain: 'Não ouviu **{count} frase sua** | Não ouviu **{count} frases suas**',
-      left: 'Não ouviu **{count} frase sua**; "{act}" não a inclui | Não ouviu **{count} frases suas**; "{act}" não as inclui',
       told: 'Não ouviu **{count} frase sua**; "{act}" também a diz | Não ouviu **{count} frases suas**; "{act}" também as diz',
     },
     failed: 'Não conseguiu terminar isto',

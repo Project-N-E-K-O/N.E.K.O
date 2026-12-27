@@ -143,7 +143,6 @@ const messages = {
   trouble: {
     unsaid: {
       plain: 'It did not hear **{count} thing you said** | It did not hear **{count} things you said**',
-      left: 'It did not hear **{count} thing you said**; "{act}" will not pass it on | It did not hear **{count} things you said**; "{act}" will not pass them on',
       told: 'It did not hear **{count} thing you said**; "{act}" will pass it on | It did not hear **{count} things you said**; "{act}" will pass them on',
     },
     failed: 'It did not get this done',

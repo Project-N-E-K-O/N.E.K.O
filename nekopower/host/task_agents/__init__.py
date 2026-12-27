@@ -67,6 +67,7 @@ Package layout (split from the former single-file ``nekopower/host/task_agents.p
 the import path ``nekopower.host.task_agents`` is unchanged):
 
 - ``untold``: what is said to a task agent: each text a session was sent, with what goes with it until it is taken.
+- ``earlier``: what the user said to the commissions one goes on with, for the message that opens it.
 - ``types``: module-level constants, package logger, dataclasses, types, and pure helpers.
 - ``lifecycle``: Commission-in-Manager lifecycle table, symmetric fence helpers (``ActiveSetFence``, ``RefCountFence``), and declarative commission cleanup scopes.
 - ``idle_compact``: idle-session compaction and service-session teardown (``IdleCompactMixin``).

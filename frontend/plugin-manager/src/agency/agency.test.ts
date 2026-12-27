@@ -621,8 +621,8 @@ it('what the user said and nobody heard says so once that is over, and can be sa
   const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: over('failed'), latest: true, fresh: false, onAgainSaid: again })
   const lines = () => [...host.querySelectorAll<HTMLElement>('[data-testid="brief-unsaid"]')].map((line) => line.textContent)
   expect(lines()).toEqual(['没听到', '没听到'])
-  // To try again is another thing, which begins with the first words alone: it is not to be thought that the rest goes along.
-  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到，再试一次也不会带上')
+  // To try again is another thing, which is told what this one did not hear.
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到，再试一次会一起说')
   get(host, 'turn-unsaid-back')!.click()
   expect(again.mock.calls).toEqual([[['b2 的话', 'b3 的话']]])
   useAgencyStore().sayAgain(row.id, ['b2 的话', 'b3 的话'])
@@ -662,7 +662,7 @@ it('an answer nobody heard is told as well, and what was said before it began ha
   const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: { ...row, commission: { ...row.commission!, id: 'c', status: 'failed' } }, latest: true, fresh: false, onAgainSaid: again })
   expect(host.querySelector('[data-step="ask"]')!.textContent).toContain('周五没听到')
   // "Try again" says the last of what it was told before it began: only the answer is left.
-  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到，再试一次也不会带上')
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到，再试一次会一起说')
   await set({ latest: false })
   expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到放回输入框')
   get(host, 'turn-unsaid-back')!.click()
@@ -967,6 +967,27 @@ describe('a turn its sign-in stopped', () => {
     expect(told(stopped('account_quota'), gone).words).toContain('它的账号额度用完了')
     expect(told(stopped('account_quota'), { parent_id: 's-boss' }).ways).toEqual(['trouble-act'])
   })
+  it('hands another familiar all it was told before it began, and not only what was said last', () => {
+    const base = { turn: 't', commission: 'c', at: 1, type: 'brief', from: 'user', human: true }
+    // (And nothing that the user took back.)
+    const view = { ...stopped('account_gone'), briefs: [{ ...base, id: 'c:1', cursor: 2, text: '写页面', given: true }, { ...base, id: 'c:2', cursor: 3, text: '改成蓝色', earlier: true, unsaid: true }, { ...base, id: 'c:3', cursor: 4, text: '再加个边框', earlier: true, unsaid: true, given_up: true }] } as unknown as ReturnType<typeof stopped>
+    const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true })
+    // (Nothing is left behind that is to be put back.)
+    expect(get(host, 'turn-unsaid')).toBeNull()
+    get(host, 'trouble-another')!.click()
+    expect(useAgencyStore().handing?.text).toBe('写页面\n\n改成蓝色')
+  })
+  it('does not say that trying again tells it what the user had it leave off for something else', () => {
+    const base = { turn: 't', commission: 'c', at: 1, type: 'brief', from: 'user', human: true }
+    const briefs = (more: object) => ({ ...stopped('account_quota'), briefs: [{ ...base, id: 'c:1', cursor: 2, text: '写页面', unsaid: true, ...more }, { ...base, id: 'c:2', cursor: 3, text: '改成蓝色' }] }) as unknown as ReturnType<typeof stopped>
+    const says = (view: ReturnType<typeof stopped>) => {
+      const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true })
+      const there = get(host, 'turn-unsaid') !== null
+      unmount?.()
+      return there
+    }
+    expect([says(briefs({})), says(briefs({ given_up: true }))]).toEqual([true, false])
+  })
   const carryOn = async (view: ReturnType<typeof stopped>, read: Partial<KindAccount> | null) => {
     if (read) vi.mocked(checkAccount).mockResolvedValue({ account: { id: 'acc_1', state: 'ok', quota: null, used_by: [], ...read } as KindAccount })
     else vi.mocked(checkAccount).mockRejectedValue(new Error('no answer'))
@@ -1004,6 +1025,8 @@ describe('a turn its sign-in stopped', () => {
     expect(startCommission).not.toHaveBeenCalled()
     await pressed()
     expect(startCommission).toHaveBeenCalledOnce()
+    // Said once more, and not written anew: the host is told which entry it is of.
+    expect(vi.mocked(startCommission).mock.lastCall).toEqual([row.id, '排一下', expect.any(String), 'b'])
     unmount?.()
   })
   it('that may as well be the network says so, is simply tried again, and leads to where one signs in', async () => {

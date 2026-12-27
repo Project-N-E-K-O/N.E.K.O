@@ -135,7 +135,6 @@ const messages: AgencyMessages = {
   trouble: {
     unsaid: {
       plain: '還有 **{count} 句**它沒聽到',
-      left: '還有 **{count} 句**它沒聽到，{act}也不會帶上',
       told: '還有 **{count} 句**它沒聽到，{act}會一起說',
     },
     failed: '這件事沒辦成',

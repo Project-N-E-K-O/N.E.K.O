@@ -1347,6 +1347,8 @@ class SchedulingMixin:
             opening = list(self._untold.of(commission.id))
             for word in opening:
                 word.give_to(session)
+            # With what the user said to the commissions it goes on with, those that did not get done.
+            earlier = await self._earlier_said(commission)
             gateway_spec = None
             if self._gateway is not None:
                 from config.nekopower_settings import FIRST_TURN_DEVICE_TOOLS
@@ -1364,7 +1366,10 @@ class SchedulingMixin:
                     # must not put a folded device back in the request.
                     summed_up = opened_at is not None and kept.compacted_at is not None and kept.compacted_at >= opened_at
                     # (Nor does what is said again to a session begun anew: nobody asks for it now.)
-                    follow_up = "\n".join(word.text for word in opening if word.of_the_work and not word.heard)
+                    follow_up = "\n".join([
+                        *(text for _each, text in ((await self._now_said(earlier, opening))[0] if not opened else ())),
+                        *(word.text for word in opening if word.of_the_work and not word.heard),
+                    ])
                     if not summed_up:
                         groups, browser_context = classify_device_intent(
                             commission.dispatch_text + "\n" + follow_up, browser_context=None,
@@ -1605,6 +1610,14 @@ class SchedulingMixin:
                     for word in again:
                         word.give_to(session)
                     opening = [word for word in self._untold.of(commission.id) if word in opening or word in again]
+            # What none of their sessions had is this one's to be told, once: as it is opened first. (Looked at again: some may
+            # have been said to it meanwhile, put back into the input; and which of them the session still holds is known now.)
+            left_out, earlier = False, await self._earlier_said(commission)
+            if not opened:
+                carried, left_out = await self._carry_along(commission, session, earlier, opening)
+                opening += carried
+                # Whoever went on with it, a start of it having failed before, was to say what it was given as well.
+                session.said_once_more += tuple(await self._ledger.carried_from(commission.id))
             for word in opening:
                 # An answer the user gives only now is to what another session asked, or this one before that.
                 word.asked_elsewhere = word.kind == "answer" and not there and not outside
@@ -1674,6 +1687,18 @@ class SchedulingMixin:
             related = await self._related_said(commission, kept)
             role_note = self._changes_nothing_said(commission, kept, template)
 
+            # What they had, and this one does not hold. (Not in a session of another program: that one is gone on with, or none.)
+            said_before, not_all = ([], False) if outside else await self._said_before_it(earlier, opening)
+            # Begun anew before, and nothing was opened in it since (the first message did not go out): it is the
+            # runtime's, and there is nothing in it.
+            is_empty = bool(kept.begun_anew) and await self._ledger.opened_last(session.session_id, yet=True) is None
+            left_out = left_out or not_all
+            from config.prompts.prompts_nekopower_brain import TASK_AGENT_SAID_EARLIER_LEFT_OUT
+
+            # What the user said before what it was given is told with that; what they said after it, before what they said since.
+            said_first = [word for word in opening if word.earlier == "first" and not word.heard]
+            said_after = sorted((word for word in opening if word not in said_first), key=lambda word: not word.earlier)
+
             async def worded(*, cleared: bool, back: bool = False, excerpt: str = "", past: str = "") -> str:
                 return await self._opening(
                     commission,
@@ -1683,11 +1708,13 @@ class SchedulingMixin:
                     past=past,
                     documents=documents,
                     copies=copies,
-                    space_updates="" if cleared else space_updates,
+                    # (A session that was begun anew and holds nothing yet has the brief it was begun with: what changed since is news to it.)
+                    space_updates="" if cleared and not is_empty else space_updates,
                     space_prefetch=space_prefetch,
                     related=related,
                     role_note=role_note,
                     pr_available=bool(session.pr_repository),
+                    said_first=said_first,
                 )
 
             # A session that holds nothing in the runtime that takes the
@@ -1714,18 +1741,21 @@ class SchedulingMixin:
             theirs = await self._outside_of(kept) is not None
 
             def first_message(runtime_name: str) -> tuple[list[str | Word], bool]:
-                here = begun_in == runtime_name
+                here = begun_in == runtime_name and not is_empty
                 opens = opens_in(runtime_name)
                 if theirs:
                     # A session the user began in another program: it is told what the user says, and no word of the host's.
-                    words = [commission.user_text or commission.dispatch_text] if opens else []
-                    return [*words, *opening], opens
+                    words = [*said_first, commission.user_text or commission.dispatch_text, *said_after] if opens else opening
+                    return [*words], opens
                 # Which runtime it is decides the wording, as it decides
                 # whether it is said: a commission that follows another up
                 # in a session that began in dsh and is taken by the
                 # built-in runtime finds nothing "above", and is told what
                 # came of the other instead.
-                said = anew if not here else back_at_it if there else onward
+                said: str | Word = anew if not here else back_at_it if there else onward
+                if any(word.tainted for word in said_first):
+                    # What is told with it (``said_first``) brings what was read outside: so does all of it, for what may be said along.
+                    said = Word(commission.id, "host", said, (0, 0), tainted=True)
                 asks_in = self._partners_said(partners, runtime_name)
                 session.partners_told = tuple(item.runtime for item in self._partners_in(partners, runtime_name))
                 return [
@@ -1739,7 +1769,7 @@ class SchedulingMixin:
                     *(took_over if opens else []),
                     *([asks_in] if opens and asks_in else []),
                     # (An answer from another session is worded once the runtime is ready to receive it.)
-                    *([said] if opens else []), *opening,
+                    *([said, *([TASK_AGENT_SAID_EARLIER_LEFT_OUT] if left_out else []), *said_before, *said_after] if opens else opening),
                 ], opens
 
             text, opens = first_message(runtime_name)
@@ -1874,7 +1904,7 @@ class SchedulingMixin:
                     await self._send(
                         runtime, session, "prompt", said, words=opening, opening=opens, wakes=riding, human=not nobody,
                         tells_preset=bool(told_as), repairs=session.pr_repair is not None, receipt=receipt,
-                        tainted=holds or any(word.tainted for word in opening if word.kind != "asked"),
+                        tainted=holds or any(word.tainted for word in (*opening, *said_before) if word.kind != "asked"),
                         # The brief's marks and the keys looked up ahead go down only once the runtime
                         # took the message (and not at all where it refuses it).
                         space_marks=space_fp if brief_loaded and (opens or not reused_snapshot) else None,
@@ -2856,6 +2886,14 @@ class SchedulingMixin:
             if left and commission.status == "done":
                 # Its session turned it away as often as it is sent it (``SENT_AT_MOST``).
                 logger.warning("commission %s is done; %d thing(s) said to it did not get through", commission.id, len(left))
+            if live is not None and commission.status == "cancelled" and live.opening_sent and live.taken:
+                # Stopped before it put out anything: its session said that it has the message that opened it, and
+                # nothing went wrong there. What comes after goes on with this one.
+                self._spawn(self._note_opened_or_later(live))
+            # Where that waits with others as well, it is over there too if this one had ever begun: as the ledger has it.
+            others = {other.commission_id for word in self._untold.of(commission.id) for other in self._untold.elsewhere(word)}
+            for other in others if not self._closed else ():
+                self._spawn(self._read_untold(other))
             self._untold.forget(commission.id)
             cleanup_commission_state(self, commission.id, CleanupScope.COMMISSION_TERMINAL)
             self._prune_terminal_session_of(commission.id, commission.session_id)

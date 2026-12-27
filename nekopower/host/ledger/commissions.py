@@ -391,7 +391,8 @@ class CommissionsMixin:
     # -- commissions ------------------------------------------------------
 
     def _insert(
-        self, conn: sqlite3.Connection, values: dict[str, Any], *, source_message_ref: str | None = None, request: str = ""
+        self, conn: sqlite3.Connection, values: dict[str, Any], *, source_message_ref: str | None = None, request: str = "",
+        again: str = "",
     ) -> Commission:
         reserved = {"usage_allowed", "usage_refused", "wind_up_left"} & set(values)
         if reserved:
@@ -447,7 +448,7 @@ class CommissionsMixin:
                 "UPDATE sessions SET space_tainted = 1 WHERE id = ?",
                 (str(row["session_id"]),),
             )
-        filed = {"source": row["source"], "title": row["title"], **({"_request": request} if request else {})}
+        filed = {"source": row["source"], "title": row["title"], **({"_request": request} if request else {}), **({"_again": again} if again else {})}
         try:
             _ledger_facade.call_audit.file_source(conn, row["id"], source_message_ref, now)
         except _ledger_facade.call_audit.AuditFull:
@@ -466,6 +467,7 @@ class CommissionsMixin:
         source_message_ref: str | None = None,
         events: Iterable[tuple[str, dict[str, Any]]] = (),
         request: str = "",
+        again: str = "",
         **values: Any,
     ) -> tuple[Commission, bool]:
         """File a commission. Returns ``(commission, created)``.
@@ -478,6 +480,7 @@ class CommissionsMixin:
         one that says it was filed: what is to be known of it for as long
         as it is there, whatever becomes of whoever filed it. ``request``:
         the number of the page's request it is filed for (``request_on_record``).
+        ``again``: the entry of the journal it says once more (``said_along``).
         """
         unknown = set(values) - set(_COMMISSION_COLUMNS)
         if unknown:
@@ -490,7 +493,7 @@ class CommissionsMixin:
                 existing = unless(active)
                 if existing is not None:
                     return existing, False
-            made = self._insert(conn, values, source_message_ref=source_message_ref, request=request)
+            made = self._insert(conn, values, source_message_ref=source_message_ref, request=request, again=again)
             for kind, payload in filed_with:
                 self._event(conn, made.id, kind, payload)
             return made, True
@@ -815,6 +818,7 @@ class CommissionsMixin:
         if status in FINAL_STATUSES:
             # What was said to it and it is not known to have is for nobody now. (Of one that is
             # stuck it stays: it is told once the user takes it up again.)
+            self._carried_no_further(conn, commission_id)
             self._settle_to_tell(conn, "commission_id = ?", (commission_id,), state="void", reason=COMMISSION_OVER_REASON, now=now)
         session_id = changes.get("session_id", current.session_id)
         if session_id:

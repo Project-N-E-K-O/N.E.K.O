@@ -1878,11 +1878,20 @@ TASK_AGENT_COMMISSION_CONTINUES = (
     "This follows up the earlier commission \"{title}\", worked on above in this conversation."
 )
 
-# Likewise, for a session whose record was removed since, being old: it
-# starts over, and is told what came of the earlier commission.
+# Likewise, for a session that holds nothing of the earlier commission (its record was removed
+# since, being old, or its runtime no longer had it): it starts over, and is told what came of that
+# one, and, where that was left undone, what the user said to it (``said_earlier``).
 TASK_AGENT_COMMISSION_CONTINUES_CLEARED = (
-    "This follows up an earlier commission, \"{title}\". What was said while it was worked on is no "
-    "longer kept; the files it left are where they were. What came of it then: {result}"
+    "This follows up an earlier commission, \"{title}\". The conversation it was worked on in is no "
+    "longer kept; if it was left undone, what the user said in it comes with this message. The files "
+    "it left are where they were. What came of it then: {result}"
+)
+
+# Said after that message where not all of what the user said to the earlier commissions fits in it
+# (``TASK_AGENT_SAID_EARLIER_MAX_TOKENS``).
+TASK_AGENT_SAID_EARLIER_LEFT_OUT = (
+    "The user said more than this while that was worked on. Some of it, the oldest first, is left out "
+    "here for its length: ask the user where you need it."
 )
 
 TASK_AGENT_COMMISSION_CONTINUES_IN_OTHER_SESSION = (

@@ -40,6 +40,7 @@ from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
     FINAL_STATUSES,
+    SAID_WITH_THE_NEXT_REASON,
     SESSION_ROWS_PREFIX,
     Commission,
     Transition,
@@ -1104,6 +1105,15 @@ class RuntimeEventsMixin:
             self._settle_call_soon(given.receipt, "failed")
         return given
 
+    def _note_said_once_more(self, session: _Session) -> None:
+        """What a commission was given is with its session: what that says once more is not said where it was said before as well. Nothing is awaited."""
+        rows, session.said_once_more = session.said_once_more, ()
+        if rows:
+            for row in rows:
+                self._settles.setdefault(row, ("void", SAID_WITH_THE_NEXT_REASON, None))
+            self._untold.settle(rows)
+            self._spawn(self._write_settled())
+
     def _note_what_became(self, session: _Session, event: dict[str, Any]) -> None:
         """Note what an event of a session says became of what it was sent (``what_became_of``). Nothing is awaited."""
         became = what_became_of(session, event)
@@ -1213,6 +1223,7 @@ class RuntimeEventsMixin:
             # Not on record: noted with the next event of the session.
             session.opening_sent = True
             raise
+        self._note_said_once_more(session)
         # What copies of the session finished, said with that message: left
         # among what an opening tells until it is on record as told, so that
         # it is not steered in meanwhile (``_tell_of_copies``).
