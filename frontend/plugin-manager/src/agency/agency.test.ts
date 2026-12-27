@@ -1096,6 +1096,25 @@ describe('what one that was sent out came back with', () => {
   })
 })
 
+describe('a familiar that asks about N.E.K.O\'s own data', () => {
+  const ask = (category: string, tool: string, own = true) => ({ category, options: ['once', 'deny'], detail: { tool, path: 'C:/Users/me/Documents', ...(own ? { own_data: true } : {}) } }) as unknown as BoardAsk
+  it('is said to in every language, and not that it lies outside its folder', () => {
+    for (const [locale, messages] of Object.entries(AGENCY_WORDS)) {
+      const of = (key: string) => key.split('.').reduce<unknown>((at, part) => (at as Record<string, unknown> | undefined)?.[part], messages)
+      const words = { t: (key: string, values: Record<string, unknown> = {}) => String(of(key)).replace(/\{(\w+)\}/g, (_, name: string) => String(values[name])), has: (key: string) => of(key) !== undefined }
+      const said = (one: BoardAsk) => [askTitle(one, '猫小弟', words, (key) => key, () => false), askLine(one, words, (key) => key, () => false)]
+      const read = said(ask('outside_read', 'grep')), write = said(ask('outside_write', 'write'))
+      for (const each of [...read, ...write]) expect(each, locale).toContain('N.E.K.O')
+      expect(read, locale).not.toEqual(write)
+      // Asked about by the rule for its own files, where the settings are stricter there.
+      expect(said(ask('workdir_files', 'read')), locale).toEqual(read)
+      expect(said(ask('outside_read', 'grep', false)).join(' '), locale).not.toContain('N.E.K.O')
+    }
+    // The mark is no fact to be read out.
+    expect(askFacts(ask('outside_read', 'grep'), (key) => key, () => false).map((fact) => fact.name)).toEqual([])
+  })
+})
+
 describe('an agent of another maker that is to be called in', () => {
   const ask = { category: 'open_session', options: ['always', 'session', 'once', 'deny'], detail: { runtime: 'claude-code', partner: 'Claude Code', by: '审稿猫', title: '补登录页的用例', tool: 'hand_to_partner', preset: 'worker' } } as unknown as BoardAsk
   it('is named in what is asked, and what is known of it is not listed under names of ours', () => {

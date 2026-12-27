@@ -2338,7 +2338,9 @@ class MessagingMixin:
         of a directory that holds a session's own directory would open
         the record with the rest, so such a directory is not searched
         (unless ``names_only``: listing names reads no file); the
-        directories inside it are. Nor is a directory searched that holds
+        directories inside it are. (Among the caller's own files one further
+        up is not refused here: whether it is asked about is told by
+        ``_whose_data``.) Nor is a directory searched that holds
         a record under a second name, wherever that directory is: a
         search reads through no link, but a second name is a file like
         any other to it. Reading outside working directories
@@ -2558,6 +2560,9 @@ class MessagingMixin:
             return {"allow": False, "reason": SESSION_RECORD_READ_REFUSED}
         if holds or aliased:
             return {"allow": False, "reason": SESSION_RECORD_SEARCH_REFUSED}
+        if await self._whose_data(commission_id, path, None, writes=False, names_only=names_only, skips_records=True) == "host":
+            # That a session works in a folder that holds N.E.K.O's own data does not make that what it left.
+            return None
         return PermissionDecision(True).to_json()
 
     async def commission_in_session(

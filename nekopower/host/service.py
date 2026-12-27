@@ -458,6 +458,7 @@ class NekoPowerHost:
         # gateway, through the same waiting the task agents' own questions use.
         self.gateway.set_ask_user(self.task_agents.ask_user)
         self.gateway.hand_to_partner = self.task_agents.hand_to_partner
+        self.gateway.whose_data = self.task_agents._whose_data
         if decision is None:
             decision = LexicalDecisionModel(self._decision_llm)
         self.decision = decision
