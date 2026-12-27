@@ -312,6 +312,7 @@ async def reconcile_rename(
     held, target = plan.held, plan.target
     migrated = marker.get("migrated") is True
     left_over: frozenset[str] = frozenset()
+    own_spools_only: dict[str, str | None] = {}
     if target is not None:
         try:
             retiring, queued = await read_roster_markers(config_dir, PENDING_RETIRE, PENDING_RENAME_QUEUE)
@@ -328,16 +329,19 @@ async def reconcile_rename(
             return frozenset(held) | {target}
         # A name it only passed through may still have the roster entries of the deleted character called that before:
         # they are left to that retirement, not brought along (one whose delete rolled back clears nothing and does not count).
-        # Spools know their owner: this character's own ones follow
+        # Spools know their owner, so this character's own ones follow; the others stay until the whole retirement is done,
+        # which roster_done does not say
         deleted = [item for item in retiring if (fields := _item_fields(item)) and not _is_configured(*fields, names, uid_of)
                    ] if isinstance(retiring, list) else []
-        left_over = frozenset(name for name in held if name != old and _still_retiring(deleted, {name}))
+        passed_through = [name for name in held if name != old]
+        left_over = frozenset(name for name in passed_through if _still_retiring(deleted, {name}))
+        own_spools_only = {name: uid for name in passed_through if any(item["name"] == name for item in deleted)}
         blocked, in_circle = _renames_in_the_way(plan, uid, _queued_renames(queued), names, uid_of)
         if blocked:
             # Moving in now would merge both characters' entries for good; the other rename moves its own out first
             logger.info("visit recovery: pending_rename %r -> %r waits for another rename to leave %r", old, new, target)
             if in_circle and uid is not None and not await _set_aside(
-                    config_dir, roster, marker, plan, uid, left_over):
+                    config_dir, roster, marker, plan, uid, left_over, own_spools_only):
                 return ALL_NAMES
             return WaitsForRename({*held, target})
     if (plan.forward or plan.moved) and not migrated and (marker.get("source") == CLOUDSAVE_SOURCE or len(held) > 2):
@@ -354,8 +358,7 @@ async def reconcile_rename(
             if name != target:
                 if name not in left_over:
                     await roster.rename_char(name, target)
-                await VisitSpool.rename_own_char(
-                    config_dir, name, target, own_char_uid=uid if name in left_over else None)
+                await VisitSpool.rename_own_char(config_dir, name, target, own_char_uid=own_spools_only.get(name))
     elif plan.backward and not plan.undo:
         # Transaction finalizes itself: migration occurs only after commit, leaving rollback untouched. Do not reverse migration,
         # which could wrongly attach deleted-character residue under the new name to this character
@@ -364,8 +367,7 @@ async def reconcile_rename(
         # Rename did not apply: restore sessions rewritten under the new name to the old name, including partially migrated chained names
         for name in held:
             if name != old:
-                await VisitSpool.rename_own_char(
-                    config_dir, name, old, own_char_uid=uid if name in left_over else None)
+                await VisitSpool.rename_own_char(config_dir, name, old, own_char_uid=own_spools_only.get(name))
                 if name not in left_over:
                     await roster.rename_char(name, old)
     elif plan.deleted:
@@ -381,7 +383,7 @@ async def reconcile_rename(
 
 async def _set_aside(
     config_dir: Path, roster: PeerRoster, marker: Mapping[str, Any], plan: _RenamePlan, uid: str,
-    left_over: frozenset[str],
+    left_over: frozenset[str], own_spools_only: Mapping[str, str | None],
 ) -> bool:
     """Move the entries of the rename in the slot out of a circle of names; False when the marker changed meanwhile.
 
@@ -399,8 +401,7 @@ async def _set_aside(
         if name != aside:
             if name not in left_over:
                 await roster.rename_char(name, aside)
-            await VisitSpool.rename_own_char(
-                config_dir, name, aside, own_char_uid=uid if name in left_over else None)
+            await VisitSpool.rename_own_char(config_dir, name, aside, own_char_uid=own_spools_only.get(name))
     return await replace_roster_marker(
         config_dir, PENDING_RENAME, started, {"old": aside, "new": plan.target, "uid": uid})
 

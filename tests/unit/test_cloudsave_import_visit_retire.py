@@ -1009,21 +1009,33 @@ async def test_a_failed_delete_does_not_leave_the_characters_entries_behind(tmp_
     assert machine.entries() == {1: ["H"]}
 
 
-@pytest.mark.parametrize("onward", ["A", "D"])
-async def test_only_its_own_visits_follow_from_a_name_still_being_retired(tmp_path, onward):
+@pytest.mark.parametrize("half_retired", [False, True])
+@pytest.mark.parametrize("onward", ["A", "D", "C"])
+async def test_only_its_own_visits_follow_from_a_name_still_being_retired(tmp_path, monkeypatch, onward, half_retired):
     from main_logic.visit.spool import VisitSpool
     from tests.unit.visit_memory_test_helpers import ln, make_visit, vid
 
-    machine = _Machine(tmp_path, {1: "A", 9: "B"})
-    await machine.visit(1, 9)
+    machine = _Machine(tmp_path, {1: "A", 2: "C", 9: "B"})
+    await machine.visit(1, 2, 9)
     # A transcript of the deleted 9 from before files carried a uid is found by its name alone
     legacy = tmp_path / "visit_spool" / f"{vid(2)}.jsonl"
     legacy.parent.mkdir(exist_ok=True)
     legacy.write_text(json.dumps({"v": 1, "visit_id": vid(2), "own_char": "B"}) + "\n", encoding="utf-8")
     await machine.delete(9)
+    if half_retired:
+        async def failing(cls, *_args, **_kw):
+            raise OSError("spool locked")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(VisitSpool, "retire_char", classmethod(failing))
+            assert not await machine.retire()
+        # The roster is cleared, the transcript is not
+        (item,) = json.loads((tmp_path / "visit_peers.json").read_text(encoding="utf-8"))["pending_retire"]
+        assert item["roster_done"] is True
     machine.snapshot({1: "B"})
     await make_visit(tmp_path, vid(1), [ln(1)], own_char="B", own_char_uid=machine.uid(1))
-    machine.snapshot({1: onward})
+    # Back, onward, or into a circle: 2 takes the old name while 1 takes 2's
+    machine.snapshot({1: onward, **({2: "A"} if onward == "C" else {})})
     assert await machine.reconcile() == frozenset()
     assert (await VisitSpool(tmp_path, vid(1)).read_state())["own_char"] == onward
     # Mutation: renaming every file under B takes 9's along, where its retirement no longer finds it
