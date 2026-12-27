@@ -247,8 +247,9 @@ const can = computed(() => {
 .kpage__intro h1.is-latin { letter-spacing: calc(var(--nk-ls) * .04em); white-space: nowrap; }
 .kpage__intro h1.is-long { padding-top: 14px; font-size: var(--nk-fs-2xl); }
 .kpage__state { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); white-space: nowrap; }
-.kpage__state span { margin-inline-start: 4px; color: var(--nk-ink-2); }
-.kpage__state .nk-status-dot { width: 8px; height: 8px; --d: var(--nk-dot-off); background: var(--d); box-shadow: 0 0 0 4px color-mix(in srgb, var(--d) 20%, transparent); }
+/* What is said beside how it stands gives way, as the lines below do. */
+.kpage__state span { min-width: 0; margin-inline-start: 4px; overflow: hidden; text-overflow: ellipsis; color: var(--nk-ink-2); }
+.kpage__state .nk-status-dot { flex: none; width: 8px; height: 8px; --d: var(--nk-dot-off); background: var(--d); box-shadow: 0 0 0 4px color-mix(in srgb, var(--d) 20%, transparent); }
 .kpage__state.is-ok .nk-status-dot { --d: var(--nk-dot-ok); }
 .kpage__state.is-warn .nk-status-dot { --d: var(--nk-dot-warn); }
 .kpage__state.is-warn, .kpage__state.is-warn span { color: var(--nk-warn); }
