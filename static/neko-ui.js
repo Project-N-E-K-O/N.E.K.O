@@ -40,12 +40,14 @@
  *   NekoUI.icon(name)                                     线性图标（static/avatar/avatar-ui-icons.js）
  *
  * 不用调、加载了这个文件就有的：浮动滚动条；悬停滚动（写了 text-overflow: ellipsis 又放不下的一行字，鼠标移上去滚动着看全）。
- * 悬停滚动还认两个写在 HTML 上的标记（Vue、React、原生页面都一样写，不用 window.NekoUI，控制台也能用）：
+ * 悬停滚动还认三个写在 HTML 上的标记（Vue、React、原生页面都一样写，不用 window.NekoUI，控制台也能用）：
  *   data-nk-hover-row                    写在整张卡、整行、整格上：鼠标移到它里面任何地方，里面放不下的字就滚。
  *                                        高度 96 以内的按钮、li、tr、label 等本来就算「一行」，不用写。
  *   data-nk-hover-row=".card-name"       同上，只滚选择器选中的那几段（要选中带省略号的那个元素自己）；指针落在别的放不下的字上时滚那一段。
  *   data-nk-hover-line                   写在平时折两行、放不下末尾省略的字上（-webkit-line-clamp: 2）：悬停时变成一行滚动，宽高锁住不跳，移开恢复。
  *                                        里面只放文字，不放 <br> 和块级元素。
+ *   data-nk-hover-tab                    写在一整块（一页、一个弹窗）上：里面放不下、又不在按钮和链接里的字，只用键盘的人按 Tab 也走得到，聚焦时照样滚。
+ *                                        只有这一刻真的放不下的才是停靠点，放得下了就不是。
  *
  * 工厂只管「长什么样、怎么交互」，不管业务：读写哪个设置由调用方在回调里做。
  * 返回的都是原生元素（<input>、<button>），可以照常加类名、data- 属性、事件。
@@ -2154,7 +2156,8 @@
     // 一行放不下、被省略号截断的字：鼠标移到它所在的那一行上（或者用键盘聚焦到那一行），就滚动着把后半截露出来，移开回到开头。
     // 加载了样式库的页面自动生效，不用每处各接一遍：整页只在文档上听一次指针，凡是写了
     // text-overflow: ellipsis、又真的放不下的字都算。自己已经会滚的、表格里带 show-overflow-tooltip 的不管（HOVER_SCROLL_SKIP）。
-    // 页面可以写两个标记（用法在文件头）：data-nk-hover-row 把整张卡算成「一行」；data-nk-hover-line 让平时折两行的字悬停时排成一行滚。
+    // 页面可以写三个标记（用法在文件头）：data-nk-hover-row 把整张卡算成「一行」；data-nk-hover-line 让平时折两行的字悬停时排成一行滚；
+    // data-nk-hover-tab 让一整块里放不下的字按 Tab 也走得到。
     // 喵能力控制台也跑这一段（和浮动滚动条一起切过去的），所以这里只用浏览器自己的东西和本节、上一节的函数。
     // attachMarquee 的速度、渐隐也用下面这组数。
     // 门槛是 1：省略号一出现就得滚得起来，不然那几个像素永远看不全。scrollWidth 和 clientWidth 都是整数，
@@ -2177,6 +2180,9 @@
         + '.compact-chat-choice-anchor .composer-galgame-option, .el-tooltip';
     const HOVER_SCROLL_CARD = 'data-nk-hover-row';
     const HOVER_SCROLL_LINE = 'data-nk-hover-line';
+    const HOVER_SCROLL_TAB = 'data-nk-hover-tab';
+    const HOVER_SCROLL_PRESSED = 'button, a[href], summary, label, [role="button"], [role="option"], [role="tab"], [role^="menuitem"]';
+    const HOVER_SCROLL_STOP = 'button, a[href], summary, input, select, textarea, [tabindex]';
     const hoverScroll = { host: null, byFocus: false, timer: 0, items: [], watch: null };
     const hoverScrollOurs = new WeakMap();   // 正在被我们挪滚动位置的元素 → 哪一次；它们的 scroll 事件不往外传
 
@@ -2488,6 +2494,54 @@
         hoverScroll.timer = setTimeout(() => hoverScroll.items.forEach(hoverScrollRun), HOVER_SCROLL.delayMs);
     }
 
+    // ── 只用键盘的人也走得到 ──
+    // 聚焦到一行时它本来就会滚，可是状态、说明这些字不在按钮和链接里，聚焦不到。标了 data-nk-hover-tab 的那一块里，
+    // 按下 Tab、焦点还没动的那一刻量一遍：放不下、又没有别的停靠点带着它滚的，给它一个停靠点；上一回给的先收走，所以放得下了就不再是。
+    // 到按 Tab 才量，不用一直盯着整块的尺寸和文字。
+    let hoverScrollStops = [];
+    let hoverScrollNamed = 0;
+
+    // Tab 现在走不走得到这个东西。藏着的按钮（visibility: hidden）、inert 里的、整组禁用的，都还在版面上，却走不到；只是透明的走得到
+    function hoverScrollReachable(stop) {
+        if (stop.tabIndex < 0 || stop.matches(':disabled') || stop.closest('[inert]') || !stop.getClientRects().length) return false;
+        return getComputedStyle(stop).visibility === 'visible';
+    }
+
+    // 聚焦到它那一行里别的东西（同一行的按钮）时，它是不是跟着滚
+    function hoverScrollCarried(el) {
+        const host = hoverScrollHost(el) || el;
+        return [host].concat(Array.from(host.querySelectorAll(HOVER_SCROLL_STOP))).some((stop) => {
+            if (!hoverScrollReachable(stop)) return false;
+            const own = hoverScrollHost(stop);
+            return !!own && hoverScrollFind(own).includes(el);
+        });
+    }
+
+    function hoverScrollPlaceStops() {
+        hoverScrollStops = hoverScrollStops.filter((el) => {
+            if (el === document.activeElement) return true;   // 焦点正在它上面：收走的话焦点就丢了，下一回再说
+            el.removeAttribute('tabindex');
+            el.removeAttribute('data-nk-hover-stop');
+            if (el.getAttribute('aria-labelledby') === el.id) el.removeAttribute('aria-labelledby');
+            return false;
+        });
+        document.querySelectorAll('[' + HOVER_SCROLL_TAB + '] *').forEach((el) => {
+            if (!hoverScrollClipped(el)) return;
+            // 按钮里面不能再套停靠点：高过一行的按钮要整颗都滚，写 data-nk-hover-row
+            if (el.hasAttribute('tabindex') || el.closest(HOVER_SCROLL_PRESSED + ', [aria-hidden="true"], [inert]')) return;
+            if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return;
+            if (hoverScrollCarried(el)) return;
+            el.setAttribute('tabindex', '0');
+            el.setAttribute('data-nk-hover-stop', '');
+            // 聚焦到它时读屏念的是名字，普通的字没有名字：指着它自己，念的就是全文，字换了也跟着换
+            if (!el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby')) {
+                if (!el.id) el.id = 'nk-hover-tab-' + (hoverScrollNamed += 1);
+                el.setAttribute('aria-labelledby', el.id);
+            }
+            hoverScrollStops.push(el);
+        });
+    }
+
     function installHoverScroll() {
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function' || typeof window.addEventListener !== 'function') return;
         ['scroll', 'scrollend'].forEach((type) => window.addEventListener(type, (event) => {
@@ -2513,6 +2567,9 @@
         document.addEventListener('focusout', (event) => {
             // 指针停着的那行，别处失焦不关它的事
             if (hoverScroll.byFocus && !hoverScroll.host.contains(event.relatedTarget)) hoverScrollLeave();
+        }, listen);
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) hoverScrollPlaceStops();
         }, listen);
     }
     installHoverScroll();

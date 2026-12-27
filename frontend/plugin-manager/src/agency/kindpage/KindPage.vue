@@ -1,5 +1,5 @@
 <template>
-  <div class="kpage" :class="`kpage--${place}`" data-testid="kind-page">
+  <div class="kpage" :class="`kpage--${place}`" data-nk-hover-tab data-testid="kind-page">
     <template v-if="row">
       <slot name="crumb"><button type="button" class="kpage__back" @click="router.push({ name: 'AgencySummon', query: { ...route.query, kind: row.name } })"><NekoIcon :icon="iconChevLeft" :size="16" /><span>{{ t('kinds.who.title') }}</span></button></slot>
       <section class="kpage__hero" :data-kind="row.name">

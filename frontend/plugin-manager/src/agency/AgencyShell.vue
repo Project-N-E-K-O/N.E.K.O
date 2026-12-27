@@ -1,5 +1,5 @@
 <template>
-  <div class="agency" :class="{ 'agency--strip': strip, 'is-dragging': dragging }" :style="{ '--rail-w': `${strip ? STRIP : width}px` }">
+  <div class="agency" :class="{ 'agency--strip': strip, 'is-dragging': dragging }" :style="{ '--rail-w': `${strip ? STRIP : width}px` }" data-nk-hover-tab>
     <SessionRail ref="rail" :current="current" :strip="strip" :elsewhere="route.name === 'AgencyElsewhere'" :at-usage="route.name === 'AgencyUsage'" @elsewhere="router.push({ name: 'AgencyElsewhere' })" @usage="router.push({ name: 'AgencyUsage' })" @home="router.push({ name: 'Agency' })" @open="open" @summon="summon" @console="toConsole()" />
     <!-- The edge between the two can be moved. -->
     <div
@@ -32,7 +32,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { rememberAsks } from '@/components/power/ask'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
-import type { GoesWithin } from '@/utils/openAgency'
+import { standAsAgency } from '@/utils/openAgency'
 import { front } from '@/utils/windowFront'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
@@ -191,11 +191,12 @@ function goTo(page: string) {
 
 const BOOT_SHELL = 'plugin-manager-boot-shell'
 let stopWaiting: (() => void) | null = null
+let stopStanding: (() => void) | null = null
 onMounted(() => {
   void store.start()
   window.addEventListener('resize', fit)
   window.addEventListener('keydown', onKey)
-  ;(window as GoesWithin).nekoAgencyGo = goTo
+  stopStanding = standAsAgency(goTo)
   // The picture shown before the application was there (index.html) goes once this one stands.
   stopWaiting = waitForPendingPaletteBoot(() => document.getElementById(BOOT_SHELL)?.remove())
 })
@@ -206,7 +207,7 @@ onBeforeUnmount(() => {
   if (losing) clearTimeout(losing)
   window.removeEventListener('resize', fit)
   window.removeEventListener('keydown', onKey)
-  delete (window as GoesWithin).nekoAgencyGo
+  stopStanding?.()
 })
 </script>
 

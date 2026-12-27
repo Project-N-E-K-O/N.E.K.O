@@ -684,6 +684,13 @@ async def redirect_plugin_dashboard(request: Request):
             query_params["familiar"] = familiar
         raw_tab = (request.query_params.get("tab") or "").strip()
         query_params["tab"] = raw_tab if raw_tab in _DASHBOARD_FAMILIAR_TABS else "familiars"
+    elif raw_page == "agency":
+        # The agency has a window of its own (``neko_agency``). With ``page`` alone nobody in
+        # particular was asked for: the desktop shell goes by that, and leaves an open one where it is.
+        target_url += "/agency"
+        familiar = (request.query_params.get("familiar") or "").strip()
+        if _DASHBOARD_ID_RE.match(familiar):
+            target_url += f"/s/{quote(familiar, safe='')}"
     elif raw_page == "plugin":
         plugin_id = (request.query_params.get("plugin") or "").strip()
         if _DASHBOARD_ID_RE.match(plugin_id) and not plugin_id.startswith("_"):
