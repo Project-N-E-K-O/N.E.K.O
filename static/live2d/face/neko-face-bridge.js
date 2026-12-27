@@ -492,7 +492,7 @@
         // 看图模型答得慢：先按已经认出来的启用，答完再把标签补上
         onLabelled: done => { if (B.face && B.face.prof === done && typeof B.face.refreshExps === 'function') B.face.refreshExps(); },
         // 只在这个角色还在场时说（文案说的是「这个角色」）
-        onNoImages: done => !!m.currentModel && (B.face ? B.face.prof === done : m.currentModel === model) && tellNoImages(),
+        onNoImages: done => !!m.currentModel && (B.face ? B.face.prof === done && B.model === m.currentModel : m.currentModel === model) && tellNoImages(),
         rawUpdate: typeof m._origCoreModelUpdate === 'function' ? m._origCoreModelUpdate : null,   // 不经过主程序写口型 / 睁眼 / 常驻表情的包装
       });
     } catch (e) { console.warn('[NekoFace] 建档失败，表情层不启用：', e); return; }

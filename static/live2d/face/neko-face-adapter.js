@@ -326,7 +326,7 @@
         try { const res = await fetch(opts.endpoint || '/api/live2d/label_expressions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images }) }); r = res.ok ? await res.json() : { ok: false, reason: 'HTTP ' + res.status }; }
         catch (e) { r = { ok: false, reason: (e && e.name) || 'Error' }; }
         asked++;
-        if (!r || !r.ok) { prof.report.push('✗ 截图判断失败：' + (r && r.reason)); prof.noImages = !!r && r.reason === 'image_unsupported'; return false; }
+        if (!r || !r.ok) { prof.report.push('✗ 截图判断失败：' + (r && r.reason)); if (r && r.reason === 'image_unsupported') prof.noImages = ask.refused = true; return false; }
         let J = null; try { J = JSON.parse((String(r.text).match(/\{[\s\S]*\}/) || ['{}'])[0]); } catch (_) {}
         if (!J || !Object.keys(J).length) prof.report.push('✗ 截图回复解析不了：' + String(r.text).slice(0, 160));
         const NORM = { worried: 'worry', happy: 'joy', happiness: 'joy', angry: 'anger', sadness: 'sad', surprised: 'surprise', scared: 'fear', afraid: 'fear', shocked: 'surprise', embarrassed: 'shy', tired: 'weary', sleepy: 'sleepy', playful: 'tease', love: 'affection', excited: 'excite', confused: 'doubt' };
@@ -605,7 +605,7 @@
     // 看图模型一个个答，慢的时候要几分钟：调用方给了 onLabelled 就先存一份「待重试」的、马上交出去用，答完再补标签
     const label = (prof, ask, keep = true) => {
       const done = askVision(ask, prof).then(ok => {
-        if (ok) prof.noImages = false; else tell(prof);      // 超时、断网不提
+        if (ok) prof.noImages = false; else if (ask.refused) tell(prof);      // 超时、断网不提，之前欠着的提示也留到下次
         if (keep) save(prof, !ok);
       });
       if (typeof ask !== 'function' || typeof opts.onLabelled !== 'function') return done;

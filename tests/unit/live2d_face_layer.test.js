@@ -1023,7 +1023,8 @@ test('a chat model that cannot read images is mentioned once per character; a ti
     try {
         assert.equal(await load('TimeoutError'), 0);
         onScreen = false; assert.equal(await load('image_unsupported'), 0, 'the character is not on screen when the answer comes');
-        onScreen = true; clock -= 7 * 3600 * 1000 - 1; assert.equal(await load('image_unsupported'), 1, 'said when it is back, without asking the model again');
+        onScreen = true; assert.equal(await load('TimeoutError'), 0, 'a retry that times out says nothing, and does not forget');
+        clock -= 7 * 3600 * 1000 - 1; assert.equal(await load('image_unsupported'), 1, 'said when it is back, without asking the model again');
         assert.equal(await load('image_unsupported'), 1, 'asked again hours later, but not mentioned again');
         const said = []; globalThis.t = k => (k === 'errors.EXPRESSION_MATCH_IMAGE_UNSUPPORTED' ? 'cannot read images' : k); globalThis.showStatusToast = s => said.push(s);
         bridge._tellNoImages(); assert.deepEqual(said, ['cannot read images']);
