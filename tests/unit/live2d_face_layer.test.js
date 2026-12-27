@@ -946,11 +946,15 @@ test('an expression the user bound to "calm" is shown; without one, calm only cl
     assert.deepEqual(bridge._mappedExpressions(m, { internalModel: { settings: { json: { ...refs, EmotionMapping: m.emotionMapping } } } }), { neutral: ['x1'] });
 });
 
-test('with TTS switched off in the settings the face does not wait for a voice', () => {
+test('with TTS switched off or the voice muted the face does not wait for a voice; in a call it still does', () => {
     const B = bridge._B, keep = [B.sawSpeech, B.silentRuns]; B.sawSpeech = false; B.silentRuns = 0;
     let off = true; globalThis.NekoSettingsStore = { get: k => k === 'disableTts' && off };
-    try { assert.equal(bridge._ttsWait(), 1.5); off = false; assert.equal(bridge._ttsWait(), 20); }
-    finally { delete globalThis.NekoSettingsStore; [B.sawSpeech, B.silentRuns] = keep; }
+    try { assert.equal(bridge._ttsWait(), 1.5); off = false; assert.equal(bridge._ttsWait(), 20);
+        let silent = true; globalThis.appVolume = { voice: { isSilent: () => silent } }; globalThis.appState = { isRecording: false };
+        assert.equal(bridge._ttsWait(), 1.5, 'muted: the host tells the backend to stop synthesising');
+        globalThis.appState.isRecording = true; assert.equal(bridge._ttsWait(), 20, 'the model speaks by itself in a call');
+        globalThis.appState.isRecording = false; silent = false; assert.equal(bridge._ttsWait(), 20); }
+    finally { delete globalThis.NekoSettingsStore; delete globalThis.appVolume; delete globalThis.appState; [B.sawSpeech, B.silentRuns] = keep; }
 });
 
 test('the profile is handed over before the vision model answers; its labels are added afterwards', async () => {
