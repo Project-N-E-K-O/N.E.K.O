@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nekopower.host.journal.entries import Child, Facts, Normalized, Row, normalize
+from nekopower.host.journal.entries import Child, Facts, Normalized, Row, normalize, reports_as_replies
 from nekopower.host.journal.fulltext import FIELDS, FullTexts
 from nekopower.host.outside_records import key_of
 from nekopower.outside.follow import AT, UNTIMED
@@ -142,9 +142,17 @@ def _last_row(conn: sqlite3.Connection) -> int:
 def rows_of(
     conn: sqlite3.Connection, commission_ids: list[str], upto: int | None = None, *, without: tuple[str, ...] = ()
 ) -> dict[str, list[Row]]:
-    """The rows of these commissions, by id; as far as ``upto``. Of the types ``without``, only that they are there: with nothing in them."""
+    """The rows of these commissions, by id; as far as ``upto``.
+
+    Of the types ``without``, only that they are there: with nothing in
+    them, but for the name of the tool that was called (the call of a report
+    is no step, ``entries``).
+    """
     found: dict[str, list[Row]] = {cid: [] for cid in commission_ids}
-    payload_of = f"CASE WHEN type IN ({', '.join('?' for _ in without)}) THEN NULL ELSE payload END" if without else "payload"
+    payload_of = (
+        "CASE WHEN type = 'tool_start' AND json_valid(payload) THEN json_object('tool_name', json_extract(payload, '$.tool_name')) "
+        f"WHEN type IN ({', '.join('?' for _ in without)}) THEN NULL ELSE payload END"
+    ) if without else "payload"
     for start in range(0, len(commission_ids), 400):
         some = commission_ids[start : start + 400]
         marks = ", ".join("?" for _ in some)
@@ -415,7 +423,8 @@ class Journal:
         turn ended that is newer than what the user read: done, failed or
         stuck), ``last_failed`` (the latest turn to end did not get done or
         got stuck, and is newer than what was read) and ``said`` (the
-        beginning of the last thing it said).
+        beginning of the last thing it said, or reported in place of that:
+        ``entries.reports_as_replies``).
         """
         found: dict[str, dict[str, Any]] = {}
         for session_id in dict.fromkeys(session_ids):
@@ -447,7 +456,11 @@ class Journal:
                     unread = True
                 if latest is None or _later(turn, latest):
                     latest = turn
-            reply = next((entry for entry in reversed(made.entries) if entry["type"] == "reply" and entry["text"].strip()), None)
+            reported = set(reports_as_replies(made.entries).values())
+            reply = next((
+                entry for entry in reversed(made.entries)
+                if (entry["type"] == "reply" and entry["text"].strip()) or entry["id"] in reported
+            ), None)
             if reply is not None and reply["rev"] > said_at:
                 # The last thing it said, by its row: not by which commission changed last.
                 said, said_at = " ".join(reply["text"].split())[:120], reply["rev"]

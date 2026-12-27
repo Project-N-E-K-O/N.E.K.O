@@ -29,6 +29,13 @@ describe('what a line shows', () => {
     expect(['host_model_none', 'host_model_free', 'host_model_chatgpt', 'host_model_interface', 'host_model_gemini', 'host_model_unsupported'].map((code) => accountStop(code, null))).toEqual(Array(6).fill('model'))
     expect(statusOf(row('a', { commission, state: 'waiting_user' }))).toBe('waiting')
   })
+  it('says of a sign-in that was taken away since that it is gone, whatever was the matter with it', () => {
+    const [key, gone] = [{ id: 'acc_1', name: '公司那个号', key: true }, { id: 'acc_1', name: '', gone: true }]
+    expect(accountStop('account_needs_login', key)).toBe('key')
+    expect(['account_needs_login', 'account_or_network', 'account_quota', 'account_gone'].map((code) => accountStop(code, gone))).toEqual(Array(4).fill('gone'))
+    // Nothing else has to do with it.
+    expect([accountStop('host_model_free', gone), accountStop('runtime_not_started', gone), accountStop(null, gone)]).toEqual(['model', null, null])
+  })
   it('says above its conversation what did not get done, also once the user has seen it, until something else is in hand', () => {
     const ended = (status: string, more: Partial<SessionRow> = {}) => standingOf(row('a', { commission: { ...rows[0]!.commission!, status }, ...more }))
     expect(['done', 'cancelled', 'failed', 'blocked'].map((status) => ended(status))).toEqual(['idle', 'idle', 'failed', 'stuck'])

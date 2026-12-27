@@ -31,7 +31,7 @@ const messages = {
   her: {
     house: '拿不准就选家里的，它什么都会一点',
     account: '{busy}有{who}在用，这次用{free}吧', accountPlain: '有账号正忙着，这次用闲着的吧', first: '原来那个',
-    reads: '它读文件不会先问你哦',
+    reads: '它读文件不一定先问你哦',
     away: '它还没来过，要先请它来',
     signin: '它来了，可还没登录',
     old: '它的版本太旧了，更新一下吧',
@@ -119,7 +119,7 @@ const messages = {
   /** The page of the kinds in the console: which one new work goes to first, and what there is. */
   runtime: {
     first: '新活先交给', swap: '换一种', now: '正在办的活不会换', meanwhile: '它还来不了，新活先给家里的',
-    outside: '用的是你自己登录的那份', reads: '读文件不会先问你，改东西前才问',
+    outside: '用的是你自己登录的那份', reads: '改文件夹外面的东西、跑会改东西的命令前先问你，读文件不一定问',
     comes: '随喵能力自带', version: '版本 {version}', using: '{count} 只使魔在用', fetched: '用到的时候再下载', how: '照官方的说明装好，再回来就能看见它', away: '还没请来的 {count} 种',
     limits: {
       none: '不限', hoursNone: '不限时长', messagesNone: '不限条数',

@@ -30,9 +30,11 @@ A turn runs from a ``turn_start`` row, which the host writes as a run of
 the session shows itself at work, to the ``ended`` row of that run. What was
 said to the commission while no turn was under way goes into the turn that
 follows it (it is what that turn was started with); a turn is as old as the
-first of that (``cursor``), so that it comes first. A commission that never
-got to work (its runtime could not be started) has a turn all the same,
-ended ``blocked``. What belongs to no turn has ``turn`` None.
+first of that (``cursor``), so that it comes first. What the commission was
+given is told with the time it was filed (``at``), also where it waited for
+its turn. A commission that never got to work (its runtime could not be
+started) has a turn all the same, ended ``blocked``. What belongs to no turn
+has ``turn`` None.
 
 Rows of a kind not known here are passed over, as the timeline does.
 """
@@ -201,6 +203,24 @@ def _files(value: Any) -> list[dict[str, Any]]:
     return found
 
 
+def _code_of(reason: str | None) -> str | None:
+    """The code of why a turn ended, of what the host itself puts down in one set sentence: a page has words of its own for it."""
+    from nekopower.host.ledger import HOST_ENDED_REASON
+    from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+    return {PROCESS_EXITED_ERROR: "process_exited", HOST_ENDED_REASON: "host_ended"}.get(reason or "")
+
+
+def _say_why(turn: dict[str, Any], reason: str, code: str | None = None) -> None:
+    """Put down why a turn ended, and its code: a code from before is of another reason."""
+    turn["reason"] = reason
+    code = code or _code_of(reason)
+    if code:
+        turn["code"] = code
+    else:
+        turn.pop("code", None)
+
+
 def _denied(text: str) -> bool:
     plain = text.strip().lower()
     if plain.startswith("error:"):
@@ -294,7 +314,8 @@ class _Builder:
         """The brief that tells what the commission was given, made at ``row``. Once.
 
         By the row it was filed with, whichever row it is made at: it is the
-        same one while it waits for its turn and in the turn it begins.
+        same one while it waits for its turn and in the turn it begins. It
+        was said when it was filed, also where work on it began later.
         """
         self.briefed = True
         who, human = _FROM_SOURCE.get(self.facts.source, ("host", False))
@@ -303,9 +324,12 @@ class _Builder:
         if asked and first.type == "created":
             # The run it was filed for (``Ledger.run_of``): what a page that takes it back is to stop, and none since.
             asked["run"] = first.rowid
-        return self._brief(
+        given = self._brief(
             row, who, human, self.facts.given, name=self.facts.filed_by, id_=f"{self.facts.id}:{first.seq}", given=True, **asked,
         )
+        if first.type == "created":
+            given["at"] = first.ts
+        return given
 
     def _open_turn(self, row: Row) -> dict[str, Any]:
         if self.turn is not None:
@@ -354,10 +378,8 @@ class _Builder:
             return
         turn["ended_at"] = row.ts
         turn["end"] = end
-        if reason:
-            turn["reason"] = reason
-        if code:
-            turn["code"] = code
+        if reason or code:
+            _say_why(turn, reason or "", code)
         _bump(turn, row.rowid)
         # No call of this turn is written after it.
         self.unclaimed.clear()
@@ -395,7 +417,9 @@ class _Builder:
         """
         ended = self.last_turn
         if at_work and self.turn is None and ended is not None:
-            ended.update({"end": "blocked", "reason": reason, **({"code": code} if code else {}), **more})
+            ended["end"] = "blocked"
+            _say_why(ended, reason, code)
+            ended.update(more)
             _bump(ended, row.rowid)
             return
         self._could_not_start(row, reason, code)
@@ -407,9 +431,8 @@ class _Builder:
         unstarted = self.unstarted
         if self.turn is None and unstarted is not None and unstarted is self.last_turn:
             # It ended already, before it could start: this says why.
-            unstarted["end"], unstarted["reason"] = "blocked", reason
-            if code:
-                unstarted["code"] = code
+            unstarted["end"] = "blocked"
+            _say_why(unstarted, reason, code)
             _bump(unstarted, row.rowid)
             return
         self._turn_ended_at_once(row, "blocked", reason, code)
@@ -685,7 +708,7 @@ class _Builder:
             # Its run was over, and what it came to is that it did not get done.
             last["end"] = _END_OF_STATUS[became]
             if reason:
-                last["reason"] = reason
+                _say_why(last, reason)
             _bump(last, row.rowid)
 
     def _on_runtime_unavailable(self, row: Row, payload: Mapping[str, Any]) -> None:
@@ -1029,6 +1052,52 @@ def normalize(facts: Facts, rows: Sequence[Row], children: Mapping[str, Child] |
     return builder.finish()
 
 
+def _is_step(entry: Mapping[str, Any]) -> bool:
+    """Whether an entry is a step of the work, and no word of the task agent (``isStep`` of ``turns.ts``)."""
+    kind = entry["type"]
+    return kind in ("tool", "thinking", "plan", "ask") or (kind == "notice" and entry["level"] == "error") or (
+        kind == "report" and entry["status"] == "progress"
+    )
+
+
+def reports_as_replies(entries: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Return the reports that are what a task agent said at the end of a turn, by the turn: the id of the entry.
+
+    What it reported last is that where it said nothing itself between its
+    last step before the report and the end of the turn. What it said
+    before that step is no answer: many begin with a word on what they are
+    about to do, and then only report. One that says it once more after it
+    reported (the agents of other makers do) has said it itself.
+
+    Known only once the turn is over: until then it may still say it. The
+    page, the line of a session and the search all go by this, the page in
+    code of its own (``turnView`` of
+    ``frontend/plugin-manager/src/agency/journal/turns.ts``).
+    """
+    found: dict[str, str] = {}
+    over: set[str] = set()
+    # The turns in which it said something since its last step.
+    said: set[str] = set()
+    for entry in entries:
+        turn = entry["turn"]
+        if turn is None:
+            continue
+        if entry["type"] == "turn":
+            if entry["end"] is not None:
+                over.add(turn)
+        elif _is_step(entry):
+            said.discard(turn)
+        elif entry["type"] == "reply" and entry["text"].strip():
+            said.add(turn)
+            found.pop(turn, None)
+        elif entry["type"] == "report" and entry["text"].strip():
+            if turn in said:
+                found.pop(turn, None)
+            else:
+                found[turn] = entry["id"]
+    return {turn: entry_id for turn, entry_id in found.items() if turn in over}
+
+
 def outline_of(turn: dict[str, Any], entries: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Return the outline of one turn (``TurnOutline``) from its entries."""
     brief = next((entry for entry in entries if entry["type"] == "brief" and "gone" not in entry), None)
@@ -1063,6 +1132,6 @@ def outline_of(turn: dict[str, Any], entries: Sequence[dict[str, Any]]) -> dict[
         "steps": len(steps),
         "kinds": counted,
         "failed": sum(1 for step in steps if step.get("state") == "failed"),
-        "has_reply": any(entry["type"] == "reply" for entry in entries),
+        "has_reply": any(entry["type"] == "reply" for entry in entries) or bool(reports_as_replies(entries)),
         "files_changed": len(files),
     }

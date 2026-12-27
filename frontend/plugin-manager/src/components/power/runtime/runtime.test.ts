@@ -71,7 +71,7 @@ describe('the kinds in the console', () => {
   it('say once, over the programs of others, that these read files without asking', async () => {
     show(RuntimeKinds)
     await settle()
-    expect([...document.querySelectorAll('.is-heed')].map(text)).toEqual(['读文件不会先问你，改东西前才问'])
+    expect([...document.querySelectorAll('.is-heed')].map(text)).toEqual(['改文件夹外面的东西、跑会改东西的命令前先问你，读文件不一定问'])
     expect(document.querySelector('[data-group="outside"] .is-heed')).not.toBeNull()
     unmount!()
     // One that asks about nothing is not covered by that: it says so itself.

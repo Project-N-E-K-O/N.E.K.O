@@ -69,31 +69,38 @@ async def test_what_was_said_is_found_where_the_journal_has_it_and_nothing_else_
     host = _builtin(hosts, tmp_path, ScriptedLLM([
         [think("plum thought"), say("I look for the pears."), call("glob", {"pattern": "plum*.md"}), usage(100), finish("tool_calls")],
         _report("ready", "no medlar was there"), _report("ready", "no quince was there"),
+        [say("There are no figs."), *_report("ready", "no sorb was there")],
     ]))
     done = await _over(host, await _dispatch(host, "count the apples"))
     entries = {entry["type"]: entry for entry in (await host.journal.page(done.session_id, before=None, limit=80))["entries"]}
-    for words, kind in (("apples", "brief"), ("pears", "reply")):
+    # What it said before it looked is no answer: what it reported then is what it said.
+    for words, kind in (("apples", "brief"), ("pears", "reply"), ("medlar", "report")):
         (found,) = (await host.search_journals(words))["found"]
         (place,) = found["places"]
         assert (found["session"], found["total"], found["who"]["id"], found["theirs"]) == (done.session_id, 1, done.session_id, None)
         assert {name: place[name] for name in ("commission", "entry", "turn", "cursor", "at")} == {
             "commission": done.id, "entry": entries[kind]["id"], **{name: entries[kind][name] for name in ("turn", "cursor", "at")},
         }
-        assert place["what"] == kind
-    # Neither what it thought, nor what it called a tool with; nor a report that is not shown, as it said something itself.
-    for words in ("plum", "medlar"):
-        assert (await host.search_journals(words))["found"] == [], words
+        assert place["what"] == {"report": "reply"}.get(kind, kind)
+    # Its line in the list says the same.
+    assert (await host.journal.standing([done.session_id]))[done.session_id]["said"] == "no medlar was there"
+    # Neither what it thought, nor what it called a tool with.
+    assert (await host.search_journals("plum"))["found"] == []
     # What is left out as the rows are read changes nothing of what was said.
     whole, light = await host.ledger.read(lambda conn: [
         texts_of(normalize(facts_of(conn, [done.id])[done.id], rows_of(conn, [done.id], without=without)[done.id]))
         for without in ((), search._ONLY_THERE)
     ])
-    assert whole == light and len(whole) == 2
+    assert whole == light and len(whole) == 3
     # One that said nothing itself: the report is what it said.
     quiet = await _over(host, await _dispatch(host, "look once more"))
     (report,) = [entry for entry in (await host.journal.page(quiet.session_id, before=None, limit=80))["entries"] if entry["type"] == "report"]
     (found,) = (await host.search_journals("quince"))["found"]
     assert [(place["entry"], place["what"]) for place in found["places"]] == [(report["id"], "reply")]
+    # One that said it itself as it reported: the report is not shown, nor found. (That it called for a report is no step.)
+    spoke = await _over(host, await _dispatch(host, "and once more"))
+    assert (await host.search_journals("sorb"))["found"] == [] and len((await host.search_journals("figs"))["found"]) == 1
+    assert (await host.journal.standing([spoke.session_id]))[spoke.session_id]["said"] == "There are no figs."
 
 
 async def test_words_are_found_as_a_person_looks_for_them(host):

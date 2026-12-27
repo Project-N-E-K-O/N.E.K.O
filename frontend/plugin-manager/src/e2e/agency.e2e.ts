@@ -628,7 +628,7 @@ test('of a kind of which it is not known what it can do, nothing is offered and 
   await expect(page.getByTestId('under-kind')).toBeVisible()
   await expect(page.getByTestId('under-permission')).toHaveCount(0)
   await page.unroute('**/console/runtimes')
-  await expect(page.getByTestId('under-permission')).toContainText('每一步都先问', { timeout: 8_000 })
+  await expect(page.getByTestId('under-permission')).toContainText('跑命令前先问', { timeout: 8_000 })
 })
 
 test('narrow, the rest of a large group is a press away as well', async ({ page }) => {
@@ -1886,11 +1886,15 @@ test('it has the shell bring it to the front when another window asks for it, an
 test('the console it opens is told to come to the front, also when it was there already', async ({ page }) => {
   await page.addInitScript(() => {
     const told: unknown[] = []
-    Object.assign(window, { told, open: (_url: string, name: string) => ({ focus: () => {}, postMessage: (data: unknown) => { told.push([name, data]) } }) })
+    // (Wide enough for all of it: as large as the main page opens it.)
+    Object.defineProperty(window, 'screen', { value: { width: 1920, height: 1080, availLeft: 1920, availTop: 0 } })
+    Object.assign(window, { told, open: (_url: string, name: string, size: string) => ({ focus: () => {}, postMessage: (data: unknown) => { told.push([name, size, data]) } }) })
   })
   await open(page)
   await page.getByTestId('agency-console').click()
-  expect(await page.evaluate(() => (window as unknown as { told: unknown[] }).told)).toEqual([['neko_plugin_dashboard', { type: 'neko:restore-window' }]])
+  expect(await page.evaluate(() => (window as unknown as { told: unknown[] }).told)).toEqual([
+    ['neko_plugin_dashboard', 'popup,width=1280,height=864,left=2240,top=108', { type: 'neko:restore-window' }],
+  ])
 })
 
 test('what went to another familiar leaves the conversation it was in, without loading it anew', async ({ page }) => {

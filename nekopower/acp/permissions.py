@@ -27,8 +27,10 @@ of a turn that was stopped.
 
 **What it is about** goes by the call's ``kind`` and ``locations``, and by
 the command in ``rawInput`` for one that runs a command, into the five
-categories of the host. A read or write without a location counts as one
-outside the working directory: better asked once too often. A ``think`` or
+categories of the host. A read or search that says no location is about the
+path it is given (``_place_given``: Claude Code says none of a ``Grep``); a
+read without either, and a write without a location, counts as one outside
+the working directory: better asked once too often. A ``think`` or
 ``switch_mode`` is let pass. Anything else, a ``fetch`` and a call of no
 known kind included, is ``other``, and asked about each time, whatever the
 settings allow for ``other`` without asking: it is given a reason of its
@@ -160,6 +162,20 @@ def _cwd_of(raw_input: Any, workdir: Path) -> str:
     return str(workdir)
 
 
+def _place_given(raw_input: Any, workdir: Path) -> list[str]:
+    """Return where a call reads by the ``path`` it is given, or nothing where it is given none.
+
+    Taken from where the call says it runs, as its tool takes it. An
+    address (``file://``) is no path that can be ruled on: as if none were given.
+    """
+    from nekopower.runtime.tools.base import resolve_path
+
+    path = raw_input.get("path") if isinstance(raw_input, Mapping) else None
+    if not isinstance(path, str) or not path.strip() or "://" in path:
+        return []
+    return [str(resolve_path(Path(_cwd_of(raw_input, workdir)), path))]
+
+
 def _service_call(raw_input: Any) -> tuple[str, str, Any] | None:
     """Return the service, the tool and the arguments of a call that is told as those (Codex does), or None."""
     if not isinstance(raw_input, Mapping) or set(raw_input) != {"server", "tool", "arguments"}:
@@ -268,6 +284,11 @@ def requests_of(
     touches: a call that says it is one and is given anything else, or
     names files (a path, say), is asked about as any other.
 
+    One that only reads or searches, and says no location, is asked about by
+    the path it is given (``_place_given``), as if it had said that. One that
+    writes is not, nor what a call that runs a command says it reads: what
+    these are given is not known to be all they touch.
+
     A call of a service's tool, whether it is told as one (``_service_call``)
     or by its name, is no command, whatever it is given: what the user lets
     commands do says nothing of it. Nor is code an agent calls its tools from
@@ -319,12 +340,13 @@ def requests_of(
     if kind in _READ_KINDS or kind in _WRITE_KINDS:
         writes = kind in _WRITE_KINDS
         tool = "write" if writes else ("grep" if kind == "search" else "read")
-        if not facts.locations:
+        locations = facts.locations or ([] if writes else _place_given(raw, base))
+        if not locations:
             # Where it reads or writes is not said: as if it were outside.
             requests = [PermissionRequest(tool, "outside_write" if writes else "outside_read", workdir)]
         else:
             requests = []
-            for path in dict.fromkeys(resolve_path(base, location) for location in facts.locations):
+            for path in dict.fromkeys(resolve_path(base, location) for location in locations):
                 if is_inside(path, base):
                     category = "workdir_files"
                 else:

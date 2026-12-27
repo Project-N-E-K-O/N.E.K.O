@@ -111,6 +111,28 @@ describe('a turn', () => {
     const last = turnView(id, quiet, [], null, true).pieces.pop()!
     expect(last.kind === 'reply' && last.text).toContain('没有雨')
   })
+  it('says a report also where all it said before was what it is about to do, once the turn is over; and no report that it said itself', () => {
+    let cursor = 0
+    const put = (type: string, more = {}) => ({ type, id: `x:${++cursor}`, cursor, rev: cursor, at: cursor, turn: 't', commission: 'x', ...more }) as unknown as JournalEntry
+    const [begins, looks, answers] = [put('reply', { text: '我来看一下这三个文件。' }), put('tool', { state: 'ok', ended_at: 2, tool_kind: 'read', subject: 'prices.csv', result: '' }), put('reply', { text: '最贵的是丝绸。' })]
+    const report = (text: string, status = 'done') => put('report', { status, text, artifacts: [] })
+    const ready = report('最贵的是丝绸（48）')
+    const said = (entries: JournalEntry[], end: string | null = 'done', drafts: Parameters<typeof turnView>[2] = []) =>
+      turnView('t', [{ ...put('turn', { ended_at: end && 9, end }), id: 't' } as JournalEntry, ...entries], drafts, null, true)
+        .pieces.flatMap((piece) => (piece.kind === 'reply' ? [piece.text] : []))
+    expect(said([begins, looks, ready])).toEqual(['我来看一下这三个文件。', '最贵的是丝绸（48）'])
+    // How far it got, said along the way, is a step as well.
+    expect(said([begins, report('看完两个了', 'progress'), ready])).toEqual(['我来看一下这三个文件。', '最贵的是丝绸（48）'])
+    // As the agents of other makers do: once more after it reported, or before that. Not twice, whatever it did then.
+    expect(said([begins, looks, ready, answers])).toEqual(['我来看一下这三个文件。', '最贵的是丝绸。'])
+    expect(said([looks, answers, ready])).toEqual(['最贵的是丝绸。'])
+    expect(said([looks, ready, answers, put('plan', { steps: [] })])).toEqual(['最贵的是丝绸。'])
+    // What it reported last, where there are two.
+    expect(said([looks, ready, answers, looks, report('还差一个文件', 'blocked')])).toEqual(['最贵的是丝绸。', '还差一个文件'])
+    // It is still at it: it may say it itself yet, and what is written of that meanwhile is that.
+    expect(said([begins, looks, ready], null)).toEqual(['我来看一下这三个文件。'])
+    expect(said([begins, looks, ready], null, [{ id: 'next', type: 'reply', text: '最贵', from: 0, at: 9 }])).toEqual(['我来看一下这三个文件。', '最贵'])
+  })
 })
 
 describe('the line of a process', () => {

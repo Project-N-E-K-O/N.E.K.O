@@ -31,7 +31,7 @@ const messages: KindsMessages = {
   her: {
     house: 'Em dúvida? Fique com o da casa. Ele sabe um pouco de tudo',
     account: '{who} está usando {busy}. Desta vez use {free}', accountPlain: 'Há uma conta ocupada. Use uma livre desta vez', first: 'a primeira',
-    reads: 'Ele lê arquivos sem perguntar antes',
+    reads: 'Ele pode ler arquivos sem perguntar antes',
     away: 'Ele nunca veio. Primeiro é preciso trazer',
     signin: 'Ele está aqui, mas falta o login',
     old: 'A versão dele é antiga. Hora de atualizar',
@@ -117,7 +117,7 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: 'O que é novo vai primeiro para', swap: 'Trocar', now: 'O que está em andamento não muda', meanwhile: 'Ainda não pode vir. O novo vai para o da casa',
-    outside: 'Eles usam o seu próprio login', reads: 'Leem arquivos sem perguntar e perguntam antes de mudar algo',
+    outside: 'Eles usam o seu próprio login', reads: 'Perguntam antes de mudar algo fora da pasta deles ou executar um comando que mude algo. Podem ler arquivos sem perguntar',
     comes: 'Vem com o NekoPower', version: 'Versão {version}', using: '{count} familiar usando | {count} familiares usando', fetched: 'É baixado quando for preciso', how: 'Instale pelas instruções oficiais e ele aparece aqui', away: '{count} que ainda não veio | {count} que ainda não vieram',
     limits: {
       none: 'Sem limite', hoursNone: 'Sem limite de tempo', messagesNone: 'sem limite de mensagens',

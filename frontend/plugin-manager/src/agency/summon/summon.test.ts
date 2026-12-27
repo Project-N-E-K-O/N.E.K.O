@@ -122,7 +122,7 @@ describe('one that was not seen at work yet', () => {
     await settle()
     const heeds = [...document.querySelectorAll('.stage__can .is-heed')].map((each) => each.textContent)
     expect(heeds).toContain('我们还没试过这一种，它动手前可能不会先问你')
-    expect(heeds).not.toContain('读文件不会先问你')
+    expect(heeds).not.toContain('改文件夹外面的东西、跑会改东西的命令前先问你，读文件不一定问')
     expect(document.querySelector('.nk-guide__say')!.textContent).toBe('我们还没试过这一种，它动手前可能不会先问你')
   })
 })

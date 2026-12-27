@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: 'Da casa',
     asks: {
-      every_tool: { short: 'Pergunta sempre', long: 'Pergunta a você antes de cada passo' },
-      writes_and_commands: { short: 'Pergunta antes de mudar', long: 'Lê arquivos sem perguntar' },
+      every_tool: { short: 'Pergunta antes de um comando', long: 'Pergunta a você antes de executar um comando ou mexer em algo fora da pasta dele' },
+      writes_and_commands: { short: 'Pergunta se mudar algo fora', long: 'Pergunta a você antes de mudar algo fora da pasta dele ou executar um comando que mude algo. Pode ler arquivos sem perguntar' },
       none: { short: 'Não pergunta', long: 'Faz tudo sem perguntar' },
       untried: { short: 'Ainda não testado', long: 'Ainda não testamos este tipo: ele pode agir sem perguntar antes' },
     },
@@ -168,6 +168,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: 'O “Serviço IA” usa uma assinatura do ChatGPT, que ele não pode usar',
       host_model_none: 'Ainda não há modelo no “Serviço IA”',
       host_model_unsupported: 'Ele não pode usar o modelo do “Serviço IA”',
+      process_exited: 'O programa dele parou no meio',
+      host_ended: 'O N.E.K.O foi fechado antes de isto terminar',
     },
   },
   notice: {

@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from nekopower.host.journal import kinds
-from nekopower.host.journal.entries import Child, Facts, Row, normalize
+from nekopower.host.journal.entries import Child, Facts, Row, normalize, reports_as_replies
 from nekopower.host.journal.text import head, tail, units
 
 CID = "c0ffee0000000001"
@@ -82,8 +82,67 @@ def test_what_a_commission_was_given_is_there_while_it_waits_and_is_the_same_ent
     assert (more["text"], more["turn"], "given" in more) == ("the kitchen first", None, False)
     begun = normalize(_facts(source="console", user_text="weigh them"), [*waits, Row(200, 9, 2000.0, "turn_start", {})])
     assert [(entry["id"], entry["turn"]) for entry in _by_type(begun, "brief")] == [(given["id"], begun.outlines[0]["turn"]), (more["id"], begun.outlines[0]["turn"])]
+    # Both with when they were said, not with when work on them began.
+    assert [entry["at"] for entry in _by_type(begun, "brief")] == [waits[0].ts, waits[2].ts]
+    # Where it is not on record that it was filed, nothing is known of when it was said.
+    (alone,) = _by_type(normalize(_facts(source="console", user_text="weigh them"), [Row(200, 9, 2000.0, "turn_start", {})]), "brief")
+    assert alone["at"] == 2000.0
     # Of one that is over without a turn (from before those were written), nothing is made up.
     assert not _by_type(normalize(_facts(status="done"), waits[:1]), "brief")
+
+
+def test_a_report_is_what_it_said_where_it_said_nothing_itself_since_its_last_step():
+    say = ("text", {"text": "I look at the three files."})
+    look = ("tool_start", {"tool_call_id": "a", "tool_name": "read", "args": {"file_path": "a.csv"}})
+    answer = ("text", {"text": "It is silk."})
+    calls = ("tool_start", {"tool_call_id": "r", "tool_name": "report", "args": {"status": "ready"}})
+    ready = ("report", {"status": "ready", "summary": "silk (48)"})
+    along = ("report", {"status": "progress", "summary": "two of three read"})
+    over = ("ended", {"reason": "completed"})
+
+    def told(*rows: tuple[str, dict[str, Any]]) -> list[str]:
+        made = normalize(_facts(), _rows(("turn_start", {}), *rows))
+        replies = reports_as_replies(made.entries)
+        assert set(replies) <= {turn["turn"] for turn in made.outlines} and made.outlines[0]["has_reply"] is (bool(replies) or bool(_by_type(made, "reply")))
+        return [entry["text"] for entry in made.entries if entry["id"] in replies.values()]
+
+    # A word on what it is about to do is no answer; nor is one before a step of any other kind.
+    for step in (look, ("thinking", {}), ("plan", {"steps": [{"text": "a"}]}), along, ("error", {"message": "not taken"})):
+        assert told(say, step, calls, ready, over) == ["silk (48)"], step
+    assert told(look, calls, ready, over) == ["silk (48)"]
+    # It said it itself: before it reported, or once more after that, whatever it did then.
+    assert told(say, look, answer, calls, ready, over) == []
+    assert told(say, look, calls, ready, answer, over) == []
+    assert told(look, calls, ready, answer, ("plan", {"steps": []}), over) == []
+    # What it reported last, where it reported twice; the one before that it may have said itself.
+    assert told(look, calls, ready, calls, ("report", {"status": "blocked", "summary": "no, stuck"}), over) == ["no, stuck"]
+    assert told(look, calls, ready, answer, look, calls, ("report", {"status": "ready", "summary": "linen (50)"}), over) == ["linen (50)"]
+    # A question it puts to the user is what it said as well; how far it got, said along the way, is a step.
+    assert told(say, look, ("report", {"status": "waiting", "summary": "Which list?"}), ("asked", {"question_id": "q", "kind": "report"}), over) == ["Which list?"]
+    assert told(say, look, along, over) == []
+    # Until the turn is over it may still say it itself.
+    assert told(say, look, calls, ready) == []
+
+
+def test_why_a_turn_ended_has_a_code_where_the_host_puts_it_down_in_a_sentence_of_its_own():
+    from nekopower.host.ledger import HOST_ENDED_REASON
+    from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+    def why(*rows: tuple[str, dict[str, Any]]) -> tuple[Any, ...]:
+        (turn,) = _by_type(normalize(_facts(status="failed"), _rows(("turn_start", {}), *rows)), "turn")
+        return turn["end"], turn.get("reason"), turn.get("code")
+
+    gone = ("status", {"from": "working", "to": "failed", "reason": PROCESS_EXITED_ERROR})
+    assert why(("ended", {"reason": "error", "error": PROCESS_EXITED_ERROR})) == ("failed", PROCESS_EXITED_ERROR, "process_exited")
+    assert why(gone, ("ended", {"reason": "error", "error": PROCESS_EXITED_ERROR})) == ("failed", PROCESS_EXITED_ERROR, "process_exited")
+    # Put down once its run was over.
+    assert why(("ended", {"reason": "completed"}), gone) == ("failed", PROCESS_EXITED_ERROR, "process_exited")
+    assert why(("status", {"from": "working", "to": "failed", "reason": HOST_ENDED_REASON})) == ("failed", HOST_ENDED_REASON, "host_ended")
+    # Whatever else it says is said as it is; a code goes with the reason it is of, and no other.
+    assert why(("ended", {"reason": "error", "error": "no such model"})) == ("failed", "no such model", None)
+    ended = ("ended", {"reason": "error", "error": PROCESS_EXITED_ERROR})
+    assert why(ended, ("runtime_unavailable", {"reason": "sign in", "code": "account_needs_login", "at_work": True})) == ("blocked", "sign in", "account_needs_login")
+    assert why(ended, ("runtime_unavailable", {"reason": "not there", "at_work": True})) == ("blocked", "not there", None)
 
 
 def test_what_the_user_took_back_before_it_began_leaves_nothing_in_the_journal():

@@ -57,8 +57,8 @@ const messages = {
   kind: {
     house: 'In-house',
     asks: {
-      every_tool: { short: 'Asks before every step', long: 'Asks you before every step' },
-      writes_and_commands: { short: 'Asks before changes', long: 'Reads files without asking you' },
+      every_tool: { short: 'Asks before commands', long: 'Asks you before it runs a command or touches anything outside its folder' },
+      writes_and_commands: { short: 'Asks before changes outside', long: 'Asks you before it changes anything outside its folder or runs a command that changes something. It may read files without asking' },
       none: { short: 'Never asks', long: 'Does everything without asking you' },
       untried: { short: 'Not tried yet', long: 'We have not tried this one yet: it may do things without asking you first' },
     },
@@ -174,6 +174,8 @@ const messages = {
       host_model_chatgpt: 'AI Service uses a ChatGPT subscription, which it can’t share',
       host_model_none: 'No model is set up in AI Service yet',
       host_model_unsupported: 'It can’t use the model from AI Service',
+      process_exited: 'Its program stopped partway through',
+      host_ended: 'N.E.K.O was closed before this was finished',
     },
   },
   notice: {

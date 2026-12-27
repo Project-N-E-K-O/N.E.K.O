@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: 'うちの子',
     asks: {
-      every_tool: { short: '毎回たずねる', long: 'ひとつするたびに先にたずねます' },
-      writes_and_commands: { short: '変える前にたずねる', long: 'ファイルを読むときはたずねません' },
+      every_tool: { short: 'コマンドの前にたずねる', long: 'コマンドを実行する前と、フォルダーの外に触れる前にたずねます' },
+      writes_and_commands: { short: '外を変える前にたずねる', long: 'フォルダーの外を変える前と、何かを変えるコマンドの前にたずねます。ファイルを読むときはたずねないことがあります' },
       none: { short: 'たずねない', long: '何をするにもたずねません' },
       untried: { short: 'まだ試していません', long: 'この種類はまだ試していません。たずねずに動くことがあります' },
     },
@@ -166,6 +166,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: '「AIサービス」が ChatGPT サブスクリプションのため使えません',
       host_model_none: '「AIサービス」にモデルが未設定です',
       host_model_unsupported: '「AIサービス」のモデルは使えません',
+      process_exited: 'プログラムが途中で止まりました',
+      host_ended: '終わる前に N.E.K.O が閉じられました',
     },
   },
   notice: {

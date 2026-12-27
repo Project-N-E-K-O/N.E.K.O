@@ -57,7 +57,7 @@ export interface Draft {
 const isStep = (entry: JournalEntry): boolean =>
   entry.type === 'thinking' || entry.type === 'tool' || entry.type === 'plan' || entry.type === 'ask'
   || (entry.type === 'notice' && entry.level === 'error')
-  // How it stands, said along the way. What it says at the end is among the replies already.
+  // How it stands, said along the way. What it says at the end is no step (`turnView`).
   || (entry.type === 'report' && entry.status === 'progress')
 
 /** What was changed in one turn: each file once, with everything that was added and taken away. */
@@ -99,7 +99,17 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   const briefs: BriefEntry[] = []
   const pieces: TurnPiece[] = []
   let began = false
+  const end = head ? head.end : outline?.end ?? null
+  // What it reported last, unless it said something itself between its last step before that and the end: then it is what it
+  // said. (The line of a session and the search go by the same: `reports_as_replies` of the host's `journal/entries.py`.)
+  let reported: ReportEntry | null = null
+  /** Something was said since the last step: a word on what it is about to do is no answer once it did it. */
   let said = false
+  const spoke = (text: string) => {
+    if (!text.trim()) return
+    said = true
+    reported = null
+  }
   // Somebody spoke in between: what the familiar does next starts with its own name again.
   let interrupted = false
   const speaks = (id: string, at: number) => {
@@ -107,6 +117,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     interrupted = false
   }
   const step = (entry: StepEntry) => {
+    said = false
     speaks(entry.id, entry.at)
     const last = pieces[pieces.length - 1]
     if (last?.kind === 'process') last.steps.push(entry)
@@ -140,11 +151,12 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
         last.draft ||= Boolean(more)
       }
       else pieces.push({ kind: 'reply', id: entry.id, text, draft: Boolean(more) })
-      said ||= Boolean(text.trim())
+      spoke(text)
     } else if (isStep(entry)) {
       step(withDraft(entry as StepEntry, written))
     } else if (entry.type === 'report') {
       reports.push(entry)
+      if (entry.text.trim()) reported = said ? null : entry
     } else if (entry.type === 'notice' || entry.type === 'compacted') {
       pieces.push({ kind: 'line', id: entry.id, entry })
     }
@@ -158,18 +170,17 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     if (draft.type === 'reply') {
       speaks(draft.id, draft.at)
       pieces.push({ kind: 'reply', id: draft.id, text, draft: true })
-      said ||= Boolean(text.trim())
+      spoke(text)
     } else if (draft.type === 'thinking') {
       step({ type: 'thinking', id: draft.id, cursor: Number.MAX_SAFE_INTEGER, rev: 0, at: draft.at, turn: id, commission: null, text, full: null, ended_at: null })
     }
   }
-  // One that said nothing itself but reported: the report is what it said.
-  const last = reports[reports.length - 1]
-  if (!said && last?.text.trim()) {
-    speaks(last.id, last.at)
-    pieces.push({ kind: 'reply', id: last.id, text: last.text, draft: false })
+  // Only once it is over: until then it may still say it itself, as the agents of other makers do right after they reported.
+  const answer = end === null ? null : (reported as ReportEntry | null)
+  if (answer) {
+    speaks(answer.id, answer.at)
+    pieces.push({ kind: 'reply', id: answer.id, text: answer.text, draft: false })
   }
-  const end = head ? head.end : outline?.end ?? null
   return {
     id,
     commission: head?.commission ?? entries[0]?.commission ?? outline?.commission ?? null,
