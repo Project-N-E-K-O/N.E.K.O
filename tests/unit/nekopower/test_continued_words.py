@@ -510,6 +510,13 @@ def test_the_same_words_said_again_to_a_later_one_are_said_once_and_last() -> No
     assert _found({"given": blue, "said": [(green, "taken")]}, {"given": blue, "again": "c0:1"}, {"given": D, "status": "queued"})["had"] == [blue, green]
 
 
+def test_what_was_said_once_more_and_taken_back_leaves_it_as_it_was_said_before() -> None:
+    blue, green, new = "make it blue", "make it green", {"given": D, "status": "queued"}
+    first = {"given": blue, "said": [(green, "taken")]}
+    assert _found(first, {"given": "a border", "said": [(green, "void")]}, new)["had"] == [blue, green, "a border"]
+    assert _found(first, {"given": "a border", "said": [(green, "taken")]}, new)["had"] == [blue, "a border", green]
+
+
 def test_what_merely_stands_within_other_words_is_something_else() -> None:
     new = {"given": "make the logo bigger", "status": "queued"}
     assert _found({"given": WORK, "said": [("the logo", "waiting")]}, new)["first"] == ["the logo"]

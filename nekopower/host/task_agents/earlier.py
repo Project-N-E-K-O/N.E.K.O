@@ -220,9 +220,12 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
             continue
         each.is_before = at <= where
         # Said once more since, to another one: put back into the input, or in the same words. (The same words twice to one
-        # are two things said. And of two questions answered alike, both answers were given.)
+        # are two things said. And of two questions answered alike, both answers were given. Taken back, or called off, before
+        # anybody heard it, it was not said once more.)
         since = [*(words if at <= where else ()), *(
-            part for later in said[at + 1:] if later.last != each.last and later.kind != "answer" for part in later.parts
+            part for later in said[at + 1:]
+            if later.last != each.last and later.kind != "answer" and (later.is_its_own or later.waits or later.heard_with is not None)
+            for part in later.parts
         )]
         left = tuple(part for part in each.parts if not any(_on_lines_of_its_own(part, whole) for whole in since))
         if not left and (each.kind != "answer" or each.heard_with is None):
