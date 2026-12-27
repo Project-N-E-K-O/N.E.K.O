@@ -1616,6 +1616,8 @@ class SchedulingMixin:
             if not opened:
                 carried, left_out = await self._carry_along(commission, session, earlier, opening)
                 opening += carried
+                # Whoever went on with it, a start of it having failed before, was to say what it was given as well.
+                session.said_once_more += tuple(await self._ledger.carried_from(commission.id))
             for word in opening:
                 # An answer the user gives only now is to what another session asked, or this one before that.
                 word.asked_elsewhere = word.kind == "answer" and not there and not outside
@@ -2883,6 +2885,10 @@ class SchedulingMixin:
             if left and commission.status == "done":
                 # Its session turned it away as often as it is sent it (``SENT_AT_MOST``).
                 logger.warning("commission %s is done; %d thing(s) said to it did not get through", commission.id, len(left))
+            if live is not None and live.sent and not live.opening_sent:
+                # (It had begun: what was said to an earlier one before is over with it.)
+                for word in self._untold.of(commission.id):
+                    self._untold.nowhere_else(word)
             self._untold.forget(commission.id)
             cleanup_commission_state(self, commission.id, CleanupScope.COMMISSION_TERMINAL)
             self._prune_terminal_session_of(commission.id, commission.session_id)

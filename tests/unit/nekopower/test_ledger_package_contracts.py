@@ -78,8 +78,9 @@ EXPECTED_MIXIN_BASES = (
 # 265: what is on record of a page's request, by its number (request_on_record).
 # 266: whether a commission was told more since the user took it back (_told_since).
 # 269: what the user said to the commissions one goes on with, that it is told what none of them heard, and that it is said
-# nowhere else once a session has that (said_along, to_tell_carry, _said_nowhere_else).
-EXPECTED_TOTAL_LEDGER_METHODS = 269
+# nowhere else once a session has that (said_along, to_tell_carry, _said_nowhere_else). 271: nor what it was given
+# (carried_from), nor what went with one that is over (_carried_no_further).
+EXPECTED_TOTAL_LEDGER_METHODS = 271
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all five domain submodules. Any additional

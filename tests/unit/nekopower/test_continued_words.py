@@ -608,9 +608,7 @@ async def test_what_the_user_stopped_once_it_had_begun_is_called_off_with_it(wor
     world.script(held())
     second = await hand_over(world, D)
     await world.at_turn(turns + 1)
-    if world.name != BUILTIN:
-        # (Built in, it is known to have it as its model is asked.)
-        await wait_until_opened(world, second)
+    await wait_until_opened(world, second)
     await world.host.abort(second)
     await world.released()
     _third, told = await goes_on(world, C)
@@ -782,6 +780,87 @@ async def test_each_is_heard_once_whichever_of_the_two_is_gone_on_with_first(wor
     framed, _now = before_and_now(told)
     assert told_in([told], B, C, D, "in blue") == [B, "in blue", C, *([B, "in blue"] if forgot else []), D]
     assert told_in([framed], B, "in blue") == ([B, "in blue"] if forgot else [])
+    await world.read_anew()
+
+
+def _starts_come_to(world: World, ends: str, *said: str) -> None:
+    """From here on the user says these as a start is under way, and then it comes to nothing: no quota is left, or they stop it or take it back. "": starts go through again."""
+    agents = world.host.task_agents
+    pays = getattr(agents, "pays_as_ever", agents._pay_first_request)
+
+    async def not_now(session: Any) -> bool:
+        await add(world, session.commission_id, *said)
+        if ends != "no-quota":
+            await world.host.abort(session.commission_id)
+        if ends == "taken-back":
+            await world.host.was_taken_back(session.commission_id)
+        return ends != "no-quota"
+
+    world.monkeypatch.setattr(agents, "pays_as_ever", pays, raising=False)
+    world.monkeypatch.setattr(agents, "_pay_first_request", not_now if ends else pays)
+
+
+@runtimes(BUILTIN, ACP)
+@pytest.mark.parametrize("ends", ["taken-back", "stopped", "no-quota"])
+async def test_what_the_very_first_was_given_is_there_though_the_next_came_to_nothing_too(world: World, ends: str) -> None:
+    """Nothing was ever opened in the session: each goes on with the one filed last, whatever became of that."""
+    _starts_come_to(world, "no-quota", A)
+    first = await hand_over(world, WORK)
+    await world.status(first, "failed")
+    await world.released()
+    _starts_come_to(world, ends)
+    second = await hand_over(world, C)
+    await world.status(second, "failed", "cancelled")
+    await world.released()
+    _starts_come_to(world, "")
+    third, told = await goes_on(world, D)
+    assert (await world.host.ledger.get(third)).continues == second
+    assert told_in([told], *ALL) == [WORK, A, *([C] if ends == "no-quota" else []), D]
+
+
+@runtimes(BUILTIN, ACP)
+async def test_what_one_was_given_is_said_nowhere_else_once_that_begins_after_all(world: World) -> None:
+    _starts_come_to(world, "no-quota")
+    first = await hand_over(world, WORK)
+    await world.status(first, "failed")
+    await world.released()
+    second = await hand_over(world, C)
+    await world.status(second, "failed")
+    await world.released()
+    assert [row.text for row in await world.host.ledger.to_tell_waiting(second)] == [WORK]
+    _starts_come_to(world, "")
+    world.script("acts")
+    world.acted = True
+    assert await world.host.tell(first, A)
+    await world.failed(first)
+    assert await world.host.ledger.to_tell_waiting(second) == []
+    before = len(world.heard())
+    if world.name != BUILTIN:
+        assert told_in([heard_since(world)], *ALL) == [WORK, A]
+    await world.goes_on(second, D)
+    assert told_in([heard_since(world, before)], *ALL) == [C, D]
+
+
+@runtimes(BUILTIN, ACP)
+@pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
+async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(world: World, forgot: bool) -> None:
+    """Before its agent put out anything, too: it has what it was sent."""
+    first = await undone(world)
+    turns = world.turns()
+    world.script(held())
+    second = await hand_over(world, D)
+    await world.at_turn(turns + 1)
+    await wait_until_opened(world, second)
+    await world.host.abort(second)
+    await world.released()
+    assert await world.host.ledger.to_tell_waiting(first) == []
+    if forgot:
+        await forgets(world, first)
+    third, told = await goes_on(world, C)
+    before, now = before_and_now(told)
+    assert (await world.host.ledger.get(third)).continues == second
+    assert told_in([before], *ALL) == ([WORK, A, B, D] if forgot else []) and told_in([now], *ALL) == [C]
+    assert ("worked on above in this conversation" in told) != forgot
     await world.read_anew()
 
 

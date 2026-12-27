@@ -360,20 +360,34 @@ class UntoldMixin:
             one = "SELECT rowid AS number, * FROM commissions WHERE id = ?"
             itself = conn.execute(one, (commission_id,)).fetchone()
             went: dict[str, sqlite3.Row] = {}
-            before = itself["continues"] if itself is not None else None
-            while before and before != commission_id and before not in went:
+
+            def was_opened(commission: str) -> bool:
+                return conn.execute("SELECT 1 FROM events WHERE commission_id = ? AND type = 'opened' LIMIT 1", (commission,)).fetchone() is not None
+
+            def after(commission: str, *, opened_too: bool) -> None:
+                """Those filed to go on with one, and with these: undone, or stopped once they had begun."""
+                for row in conn.execute(
+                    "SELECT rowid AS number, * FROM commissions WHERE session_id = ? AND continues = ? AND status IN ('failed', 'blocked', 'cancelled') "
+                    "AND rowid < ?", (itself["session_id"], commission, itself["number"]),
+                ).fetchall():
+                    has_begun = was_opened(row["id"])
+                    if row["id"] in went or (has_begun and not opened_too) or (row["status"] == "cancelled" and not has_begun):
+                        continue
+                    went[row["id"]] = row
+                    after(row["id"], opened_too=opened_too)
+
+            before, seen = itself["continues"] if itself is not None else None, {commission_id}
+            while before and before not in seen:
+                seen.add(before)
                 row = conn.execute(one, (before,)).fetchone()
                 if row is None:
                     break
-                for beside in conn.execute(
-                    "SELECT rowid AS number, * FROM commissions WHERE session_id = ? AND continues = ? AND status IN ('failed', 'blocked') "
-                    "AND rowid < ? AND (? OR NOT EXISTS (SELECT 1 FROM events WHERE events.commission_id = commissions.id AND events.type = 'opened'))",
-                    (itself["session_id"], before, itself["number"], row["status"] != "done"),
-                ):
-                    went.setdefault(beside["id"], beside)
-                if row["status"] != "done":
+                is_done = row["status"] == "done"
+                # (Stopped, or taken back, before its session had it, it said nothing: what was said before that is as it was.)
+                if not is_done and (row["status"] != "cancelled" or was_opened(before)):
                     went[before] = row
-                elif row["source"] not in GIVEN_BY_OTHERS:
+                after(before, opened_too=not is_done)
+                if is_done and row["source"] not in GIVEN_BY_OTHERS:
                     break
                 before = row["continues"]
             if not went:
@@ -384,7 +398,6 @@ class UntoldMixin:
                 filed = conn.execute(
                     "SELECT rowid AS at, seq, payload FROM events WHERE commission_id = ? AND type = 'created' ORDER BY seq LIMIT 1", (row["id"],)
                 ).fetchone()
-                opened = conn.execute("SELECT 1 FROM events WHERE commission_id = ? AND type = 'opened' LIMIT 1", (row["id"],)).fetchone()
                 there = conn.execute(
                     "SELECT 1 FROM events JOIN commissions ON commissions.id = events.commission_id WHERE events.commission_id = ? "
                     f"AND events.type = 'opened' AND {_OPENED_IN} IN (?, (SELECT forked_from FROM sessions WHERE id = ?)) AND {_OPENED_YET} LIMIT 1",
@@ -402,13 +415,27 @@ class UntoldMixin:
                     commission=found,
                     entry=f"{found.id}:{filed['seq'] if filed is not None else 1}",
                     again=str(_load(filed["payload"]).get("_again") or "") if filed is not None else "",
-                    opened=opened is not None,
+                    opened=was_opened(row["id"]),
                     is_there=there is not None,
                     rows=tuple(item for item in map(_to_tell_row, said) if item is not None),
                     filed_at=int(filed["at"]) if filed is not None else 0,
                     said_at=tuple(each["at"] for each in said),
                 ))
             return along
+
+        return await self.run(work)
+
+    async def carried_from(self, commission_id: str) -> list[int]:
+        """Return the rows by which what a commission was given waits to be said with others, which went on with it as its start had failed (``to_tell_carry``)."""
+
+        def work(conn: sqlite3.Connection) -> list[int]:
+            filed = conn.execute("SELECT seq FROM events WHERE commission_id = ? AND type = 'created' ORDER BY seq LIMIT 1", (commission_id,)).fetchone()
+            return [] if filed is None else [
+                int(row["id"]) for row in conn.execute(
+                    "SELECT id FROM to_tell WHERE state = 'waiting' AND CASE WHEN json_valid(more) THEN json_extract(more, '$.of') END = ?",
+                    (f"{commission_id}:{filed['seq']}",),
+                )
+            ]
 
         return await self.run(work)
 
@@ -467,6 +494,16 @@ class UntoldMixin:
             if was["event_seq"] is not None:
                 # (Shown there as what that one did not hear, whatever becomes of it.)
                 self._event(conn, was["commission_id"], "waits_no_more", {"of": [int(was["event_seq"])], "void": True})
+
+    def _carried_no_further(self, conn: sqlite3.Connection, commission_id: str) -> None:
+        """A commission is over: what was said to an earlier one, and waits with this one as well, is over with it. Where it never began, that is as it was there."""
+        if conn.execute("SELECT 1 FROM events WHERE commission_id = ? AND type = 'opened' LIMIT 1", (commission_id,)).fetchone() is None:
+            return
+        for row in conn.execute(
+            "SELECT id FROM to_tell WHERE commission_id = ? AND state = 'waiting' "
+            "AND CASE WHEN json_valid(more) THEN json_extract(more, '$.of') END IS NOT NULL", (commission_id,),
+        ).fetchall():
+            self._said_nowhere_else(conn, int(row["id"]), COMMISSION_OVER_REASON)
 
     async def take_back_said(self, commission_id: str, seq: int) -> bool:
         """Put on record that the user took back what they said to a commission in one row (``told``); False where it is none, or is not to be said any more.

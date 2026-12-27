@@ -811,6 +811,10 @@ class RuntimeEventsMixin:
                 if repair is not None:
                     await self._record_pr_repair_delivery(repair)
             await self._on_taken(session, event)
+            if taken_num is not None and session.handing_over is None:
+                # With the first of them it has the message that opens its commission: stopped before anything
+                # else shows that, it has it all the same.
+                await self._note_opened_or_later(session)
             if taken_num is not None:
                 await self._note_space_delivered(session, number=taken_num)
             return
@@ -1105,6 +1109,15 @@ class RuntimeEventsMixin:
             self._settle_call_soon(given.receipt, "failed")
         return given
 
+    def _note_said_once_more(self, session: _Session) -> None:
+        """What a commission was given is with its session: what that says once more is not said where it was said before as well. Nothing is awaited."""
+        rows, session.said_once_more = session.said_once_more, ()
+        if rows:
+            for row in rows:
+                self._settles.setdefault(row, ("void", SAID_WITH_THE_NEXT_REASON, None))
+            self._untold.settle(rows)
+            self._spawn(self._write_settled())
+
     def _note_what_became(self, session: _Session, event: dict[str, Any]) -> None:
         """Note what an event of a session says became of what it was sent (``what_became_of``). Nothing is awaited."""
         became = what_became_of(session, event)
@@ -1214,13 +1227,7 @@ class RuntimeEventsMixin:
             # Not on record: noted with the next event of the session.
             session.opening_sent = True
             raise
-        if session.said_once_more:
-            # What it was given has these in it: they are not said to the commission they were said to as well.
-            for row in session.said_once_more:
-                self._settles.setdefault(row, ("void", SAID_WITH_THE_NEXT_REASON, None))
-            self._untold.settle(session.said_once_more)
-            session.said_once_more = ()
-            self._spawn(self._write_settled())
+        self._note_said_once_more(session)
         # What copies of the session finished, said with that message: left
         # among what an opening tells until it is on record as told, so that
         # it is not steered in meanwhile (``_tell_of_copies``).

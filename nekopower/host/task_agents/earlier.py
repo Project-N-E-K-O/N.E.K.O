@@ -29,7 +29,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from nekopower.host.ledger import GIVEN_BY_OTHERS, Commission, SaidTo, ToTell
+from nekopower.host.ledger import COMMISSION_OVER_REASON, GIVEN_BY_OTHERS, Commission, SaidTo, ToTell
 from .untold import Word
 
 _HAD = frozenset({"taken", "acted"})
@@ -176,7 +176,9 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
                 said.append(each)
             known[entry] = each
             waits = row.state == "waiting" and is_undone and at != itself
-            each.became(at, heard=row.state in _HAD, waits=waits)
+            # (Carried along, it was in the message that opened this one. Stopped after that, it is as much heard as what this one was given.)
+            was_told = "of" in row.more and told.opened and row.state == "void" and row.reason == COMMISSION_OVER_REASON
+            each.became(at, heard=row.state in _HAD or was_told, waits=waits)
             if waits:
                 each.waiting.append(row.id)
             each.is_its_own = each.is_its_own or (at == itself and row.state != "void")
