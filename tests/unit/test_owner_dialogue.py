@@ -232,7 +232,7 @@ async def test_attestation_cannot_elevate_linked_accounts(identity_pool):
     assert not trust_store.trust_snapshot().is_owner_dm_account("example:b")
 
 
-@pytest.mark.parametrize("language,owner_label", [("zh-CN", "主人"), ("en", "the owner")])
+@pytest.mark.parametrize("language,owner_label", [("zh-CN", "宿主"), ("zh-TW", "宿主"), ("en", "the owner")])
 async def test_character_template_resolves_names_without_owner_profile(language, owner_label, monkeypatch):
     from utils.dialogue_persona import configured_character_persona
     import utils.config_manager as config
@@ -243,6 +243,12 @@ async def test_character_template_resolves_names_without_owner_profile(language,
     assert f"TestCat speaks to {owner_label}" in prompt
     assert "{LANLAN_NAME}" not in prompt and "{MASTER_NAME}" not in prompt
     assert '{"example": 1}' in prompt
+    assert "主人" not in prompt
+
+
+def test_recall_tool_uses_the_neutral_host_label():
+    from services.owner_dialogue.generation import _RECALL
+    assert "主人" not in str(_RECALL)
 
 
 @pytest.mark.parametrize("language", ["es", "pt"])

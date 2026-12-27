@@ -12,7 +12,7 @@ from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from .budget import budget_dialogue_messages, dialogue_context_window, dialogue_output_tokens
 
 _RECALL = {"type": "function", "function": {
-    "name": "recall_memory", "description": "查找主人与当前角色已保存的记忆。只读，不执行任务。",
+    "name": "recall_memory", "description": "查找宿主与当前角色已保存的记忆。只读，不执行任务。",
     "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
                    "required": ["query"], "additionalProperties": False}}}
 

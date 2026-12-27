@@ -21,7 +21,7 @@ async def configured_character_persona(name: str, language: str | None = None) -
     language = language or get_global_language_full()
     # No owner profile is exposed here. Resolve only the two known template
     # placeholders; JSON braces and user-authored examples remain literal.
-    owner_label = "主人" if normalize_sys_prompt_locale(language) in {"zh", "zh-TW"} else "the owner"
+    owner_label = "宿主" if normalize_sys_prompt_locale(language) in {"zh", "zh-TW"} else "the owner"
     prompt = prompt.replace("{MASTER_NAME}", owner_label).replace("{LANLAN_NAME}", name)
     with prompt_character(name):
         return build_character_dialogue_prompt(
