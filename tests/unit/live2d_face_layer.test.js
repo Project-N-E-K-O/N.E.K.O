@@ -67,16 +67,34 @@ test('Timeline learns the speaking rate from finished sentences', () => {
     assert.ok(tl.rate > before, `rate ${tl.rate} should rise above ${before}`);
 });
 
-test('engine reads sadness and surprise from plain text', () => {
-    const sad = NekoFace.analyze({ text: '唉，今天下雨了，有点难过。', start: 0, end: 2 }, null).dims;
-    assert.ok(sad.sad > sad.joy, JSON.stringify(sad));
-    const wow = NekoFace.analyze({ text: '哇！真的吗？', start: 0, end: 1 }, null).dims;
-    assert.ok(wow.surprise > 0.3, JSON.stringify(wow));
+const feelings = t => { const d = NekoFace.analyze({ text: t }).dims; return Object.fromEntries(NekoFace.DIMS.filter(k => d[k] > .05).map(k => [k, d[k]])); };
+
+test('what she says is not searched for feelings: only sounds, closing marks and stage directions count', () => {
+    // any word that can be denied is left to the host's own emotion analysis, so there is nothing to negate here
+    for (const t of ['我很开心。', '我不开心。', '我喜欢你。', '我不喜欢你。', '谁说我不喜欢你。', '有点难过。', 'I love you.', "I don't love you.", "I'm so sad.", '大好き。', '好きじゃない。', '사랑해.', '안 좋아해.', '不要走。', '最高气温三十度。'])
+        assert.deepEqual(feelings(t), {}, t);
+    const has = (t, k) => assert.ok(feelings(t)[k] > .25, `${t}: ${k} ${JSON.stringify(feelings(t))}`);
+    for (const t of ['哈哈哈，你好笨。', '好呀嘿嘿', 'hahaha, sure.', 'えへへ、いいよ。', '좋아ㅋㅋㅋ', 'Jajaja, claro.', 'хахаха']) has(t, 'amuse');
+    for (const t of ['呜呜，等等我。', 'ㅠㅠ']) has(t, 'sad');
+    for (const t of ['唉，下雨了。', 'Sigh. Fine.', 'はぁ、そう。']) has(t, 'weary');
+    for (const t of ['哼，随便你。', 'Hmph, whatever.']) has(t, 'sulk');
+    for (const t of ['哇，这么大。', 'Wow, look.', '와, 진짜.', 'えっ、そう。']) has(t, 'surprise');
+    has('嗯……我想想。', 'hesitant'); has('走吧！', 'excite'); has('去哪？', 'curious');
+    // a sound inside another word is not a sound
+    for (const t of ['她哼着歌。', '우유와 빵.', 'A lollipop.', 'The umbrella.', '음악을 듣자.']) assert.deepEqual(feelings(t), {}, t);
 });
 
-test('engine does not read "哭了我可不管" as sadness', () => {
-    const d = NekoFace.analyze({ text: '你再熬夜，哭了我可不管哦。', start: 0, end: 2 }, null).dims;
-    assert.ok(d.sad < 0.3, JSON.stringify(d));
+test('the lists hold plain words only', () => {
+    for (const S of NekoFace.SOUNDS) for (const w of [...S.words, ...S.solo]) assert.match(w, /^[\p{L}]+$/u, w);
+    for (const [words] of NekoFace.ACTIONS) for (const w of words) assert.match(w, /^[\p{L}]+$/u, w);
+});
+
+test('the host emotion leads for the whole reply and eases a little after the first sentence; sounds add to it', () => {
+    const run = [0, 1, 2, 3].map(() => NekoFace.analyze({ text: '好的。', mood: 'sad' }).dims.sad);
+    assert.ok(run[0] > run[1] && run[1] > run[2] && run[2] === run[3] && run[3] > .45, run.join(' '));
+    NekoFace.analyze({ text: '好的。' });                // another reply in between
+    const d = NekoFace.analyze({ text: '哈哈，好的。', mood: 'angry' }).dims;
+    assert.ok(d.anger > .7 && d.amuse > .5);
 });
 
 function fakeSource() {
@@ -419,10 +437,7 @@ test('English sentence ends: after an integer, before a closing quote; decimals 
     assert.deepEqual(bridge.splitSentences('3.5 apples are left').done, []);
 });
 
-test('English / Japanese / Korean text carries emotion; alphabetic text is timed by words', () => {
-    for (const t of ["I'm so sad you have to leave.", 'とても悲しいです。', '정말 슬퍼요.']) {
-        assert.ok(NekoFace.analyze({ text: t }, null).dims.sad >= .5, t);
-    }
+test('alphabetic text is timed by words', () => {
     const n = bridge.visibleLen('Sure, I can help you with that today.');
     assert.ok(n / 4.3 < 3.5, 'about 2-3 s like English TTS, not 6-7 s');
 });
@@ -694,27 +709,16 @@ test('a turn that ends while another turn is speaking waits and plays after it',
     bridge._onSpeechCancel(); B.face = null;
 });
 
-test('text rules: Korean 와 as "and", negations and 最高气温 are not emotions', () => {
-    const none = t => !NekoFace.DIMS.some(k => NekoFace.analyze({ text: t }).dims[k] > .05);
-    for (const t of ['너와 나는 친구야.', '우유와 빵을 샀어.', "I'm not happy with this.", '怒らないで。', '화나지 않았어.', '今天最高气温三十度。']) assert.ok(none(t), t);
-    const d = t => NekoFace.analyze({ text: t }).dims;
-    assert.equal(d("Don't worry, I'm here.").worry, 0);
-    assert.ok(d("Don't worry, I'm here.").gentle > .5);
-    assert.equal(d('걱정 마.').worry, 0);
-    assert.ok(d('와! 대단해').surprise > .5);
-    assert.ok(d('最高！').joy > .5);
-});
-
-test('a sentence with its own emotion is not mixed with the host label; a new turn drops the old label', () => {
-    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, lastDims: null, hostLabel: 'angry', hostAt: 4,
+test('the host emotion joins the sentence being spoken as soon as it is known; a new turn drops it', () => {
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, lastDims: null, hostLabel: null, hostAt: 0,
         audio: {}, cues: [], _cue() {}, _push() {} }, NekoFace.prototype);
     self._symCues = () => {};
-    self._startSentence({ text: '有点害羞呢', start: 0, end: 1 });
-    assert.ok(self.plan.dims.shy > .5);
-    assert.ok(self.plan.dims.anger < .05, 'the previous reply\'s anger does not leak in');
-    self.lastDims = null;                   // (the previous sentence's carry-over would count as an emotion of its own)
-    self._startSentence({ text: '好的，我查一下。', start: 0, end: 1 });
-    assert.ok(self.plan.dims.anger > .3, 'a sentence with no emotion of its own still takes the host label');
+    self._startSentence({ text: '哈哈，好的。', start: 0, end: 1 });
+    assert.ok(self.plan.dims.amuse > .5 && self.plan.dims.anger < .05);
+    self.hostMood('angry');
+    assert.ok(self.plan.dims.anger > .5 && self.plan.dims.amuse > .5, 'half way through the sentence');
+    self._startSentence({ text: '我查一下。', start: 1, end: 2 });
+    assert.ok(self.plan.dims.anger > .5);
     self.newTurn();
     assert.equal(self.hostLabel, null);
 });
@@ -896,18 +900,6 @@ test('stage directions that run over several sentences still set the mood; quote
     B.queues.clear(); B.turnId = null;
 });
 
-test('denied joy and love are not shown, questions and double negatives still are', () => {
-    const d = (t, prev) => NekoFace.analyze({ text: t }, prev).dims;
-    for (const t of ['我不开心。', '我不太高兴', '我没有很开心，真的', '这次没成功', '不可以的', "I'm not happy", "This isn't great", '널 좋아하지 않아', '안 좋아해'])
-        assert.equal(d(t).joy, 0, t);
-    for (const t of ['我不喜欢你。', '我才不会喜欢你呢', '不再爱你了', '我没那么喜欢你', '好きじゃない', '愛してない', "I don't love you", 'I never really love you', '널 사랑하지 않아', '不要抱抱', '那个人不喜欢你', '나 안 좋아해', "I do not love you", "I can't love you.", "I couldn't love you.", "I wouldn't love you", "I don't love you any more"])
-        assert.equal(d(t).affection, 0, t);
-    for (const t of ['我很开心', '你开不开心', '怎么会不开心呢', '不是不开心啦', '太好了成功了', '好厉害', '有没有很开心', '谁说我不开心', '是不是很开心']) assert.ok(d(t).joy > .3, t);
-    for (const t of ['我喜欢你', '你喜不喜欢你自己', '怎么会不喜欢你', '不是不喜欢你', '我不会不喜欢你的', '要不要抱抱', '你是不是喜欢你同桌', '大好き', 'I love you',
-        '谁不喜欢你呀', '谁说不喜欢你了？', '谁说我不喜欢你', '没有人不喜欢你', '没人不爱你', '我不得不喜欢你', '要不是喜欢你，我才不来', '미안 사랑해', '오랫동안 사랑해', 'How could I not love you?', "I can't not love you", "I couldn't love you more", 'I couldn’t love you any more than I do', '好きじゃなくて、大好きなの']) assert.ok(d(t).affection > .3, t);
-    assert.equal(d('我不开心。', { ...d('我很开心'), joy: .8 }).joy, 0, 'nor carried over from the sentence before');
-});
-
 test('neutral is what the user saved in the parameter editor, read every time; without one it is the model default', () => {
     const vals = [0, 0, 0], P = { brow: { i: 0, min: -1, max: 1, def: 0 }, smile: { i: 1, min: 0, max: 1, def: 0 }, other: { i: 2, min: -1, max: 1, def: .2 } };
     const saved = { 0: .5, 1: .3 };
@@ -1086,18 +1078,6 @@ test('a measuring step that throws half way still puts the model back and resume
     assert.deepEqual([model.x, model.y, model.scale.x, model.mask, resumed], [10, 20, 2, 'M', 1]);
 });
 
-test('turning words stay with their clause; 不但 and 不过分 are not turning words', () => {
-    const d = t => NekoFace.analyze({ text: t }).dims;
-    assert.ok(d('我想去，不过……有点怕').hesitant > .3);
-    for (const t of ['之前不开心，但现在很开心', '我不但开心还想唱歌', '这一点都不过分，我很开心']) assert.ok(d(t).joy > .5, t);
-});
-
-test('"我才不要理你" reads as sulky', () => {
-    assert.ok(NekoFace.analyze({ text: '你又迟到了，我才不要理你呢！' }).dims.sulk >= .5);
-    assert.ok(NekoFace.analyze({ text: '我不想理你了' }).dims.sulk >= .5);
-    assert.equal(NekoFace.analyze({ text: '他不理你也没关系，我陪你。' }).dims.sulk < .5, true);
-});
-
 test('typing then Enter: the face thinks until the reply comes (typing before the turn does not count), and gives up thinking after 30 s', () => {
     const B = bridge._B;
     const face = { state: 'idle', setState(s) { this.state = s; }, newTurn() {}, onAudio() {}, userKey() {} };
@@ -1162,13 +1142,7 @@ test('a host emotion after an earlier speech fades from now, and speech without 
     assert.equal(self.plan, null);
 });
 
-test('review round: bound aliases, host label vs. carried mood, negation per clause, comfort is not sulking, no pout while speaking', () => {
-    // negation only covers its own clause
-    assert.ok(NekoFace.analyze({ text: 'I was not happy before, but now I am happy.' }).dims.joy > .3);
-    assert.ok(NekoFace.analyze({ text: '我没有讨厌你。' }).dims.sulk < .5);
-    assert.ok(NekoFace.analyze({ text: '我怎么会讨厌你呢。' }).dims.sulk < .5);
-    assert.ok(NekoFace.analyze({ text: '他不想理你了。' }).dims.sulk < .5);
-    assert.ok(NekoFace.analyze({ text: '我不想理你了！' }).dims.sulk >= .5);
+test('review round: bound aliases, host label vs. carried mood, no pout while speaking', () => {
     // a new host label wins over the previous sentence's carried mood
     const self = Object.setPrototypeOf({ getTime: () => 0, clock: 10, hostLabel: 'anger', hostAt: 9, lastDims: Object.assign(Object.fromEntries(NekoFace.DIMS.map(k => [k, 0])), { shy: .8 }) }, NekoFace.prototype);
     self._startSentenceDims = null;
@@ -1241,7 +1215,7 @@ test('with TTS off, replying before the 25 s are up still adds up: the wait drop
     } finally { fresh(); B.face = null; performance.now = realNow; globalThis.setTimeout = realST; }
 });
 
-test('review round 6: cancel ends thinking, voiced turns are not silence, brackets across sentences, sulk with 再也', () => {
+test('review round 6: cancel ends thinking, voiced turns are not silence, brackets across sentences', () => {
     const B = bridge._B;
     const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, newTurn() {}, onAudio() {} };
     const realST = globalThis.setTimeout, timers = [];
@@ -1270,10 +1244,6 @@ test('review round 6: cancel ends thinking, voiced turns are not silence, bracke
         assert.ok(bridge._spokenLen(L[2]) > 0);
         assert.equal(bridge._spokenLen('（低头（小声））嗯。'), bridge._spokenLen('嗯。'), 'nested');
     } finally { globalThis.setTimeout = realST; B.face = null; B.queues.clear(); B.thinkUntil = 0; B.speaking = false; B.voicedTurns.clear(); }
-    assert.ok(NekoFace.analyze({ text: '他再也不理你了。' }).dims.sulk < .5);
-    assert.ok(NekoFace.analyze({ text: '她也不想理你。' }).dims.sulk < .5);
-    assert.ok(NekoFace.analyze({ text: '再也不理你了！' }).dims.sulk >= .5);
-    assert.ok(NekoFace.analyze({ text: '才不理你。' }).dims.sulk >= .5);
 });
 
 test('a configured touch reaction that takes longer than 15 s to load still keeps the face away', () => {

@@ -3,26 +3,25 @@
  *
  * 一句话不再对应「一种情绪 → 一组固定参数」，而是五层叠加：
  *
- *  ① 含义层  这句话里有哪些情绪成分、各多深。读语音程序给每句打的描述（"very doubtful, squinting at him"、
- *            "pouting like a spoiled girlfriend" …）+ 情绪标签 + 文字里的语气词，拆成 19 个成分，各带 0..1 的深浅。
- *            同一句「哈哈哈」，标成 delighted 是开心大笑，标成 mocking 是逗你的笑，标成 nervous 是尴尬的笑 —— 脸不一样。
+ *  ① 含义层  这句话里有哪些情绪成分、各多深。以主程序分析出的情绪为准；文字里只看笑声、哭声、叹气这类声音词、
+ *            句末标点和括号里的动作描写，补在上面。不从文字里猜「开心 / 喜欢」，也没有否定、反问规则。
  *            嘴上和心里不一致（假生气 + 撒娇、安慰时自己也难过）时，记下「被压住的那个」，后面让它漏出来。
  *  ② 深浅层  每个成分有一张「招募表」：浅的时候只动一两处（比如只有嘴角），越深招募的部位越多
  *            （眼睛 → 眉毛 → 头 → 身体 → 到顶才切大表情）。不是同一组参数放大缩小。
- *  ③ 时间层  一句话里也有起伏：成分在关键词处到达高点，之后退到余味；不同情绪起得快慢不同（惊讶 0.1 秒、难过 0.9 秒）。
+ *  ③ 时间层  一句话里也有起伏：成分在高点最深，之后退到余味；不同情绪起得快慢不同（惊讶 0.1 秒、难过 0.9 秒）。
  *            「哈哈哈」每个「哈」一下：眼睛只在笑的那一下挤成 ^ ^，头和身体跟着颠，笑完睁开、带着笑意说下去。
  *            叹气 = 先吸气抬肩，再呼气塌肩低头；深吸一口气；欲言又止 = 眼神飘开 + 抿嘴；「哼」= 扭头、下巴抬、眼睛偷偷瞟回来。
  *  ④ 细节层  一直在动的细微变化：眼皮随重音轻轻收紧、眉毛小跳（Cavé 1996：约七成和音高上扬同时）、
  *            说话时嘴角随音节小动（真人约 29 次/分）、左右眼笑意不完全对称、呼吸快慢深浅随情绪、身体慢慢换重心、
  *            被压住的情绪漏出来（Yan 2013：微表情总长 < 0.5 秒、起势 < 0.26 秒）。
- *  ⑤ 大表情  模型自带的表情文件（脸红、心心眼、哭哭 …），只在说到关键词、且那个成分真的到了高点时切。
+ *  ⑤ 大表情  模型自带的表情文件（脸红、心心眼、哭哭 …），只在那个成分真的到了高点时切。
  *
  * 头 / 眼神 / 眨眼的次数和幅度用「尺子」（真人 Seamless 21 人 + 论文 + 皮套主播）校过（标尺数据只用于调参，不随程序发布）。
  *
  * 用法（和 v1 一样）：
  *   const face = new NekoFace(live2dModel, { getTime: () => audio.currentTime, ids: { cheek: ['Param57'] } });
  *   face.setState('listening' | 'thinking' | 'speaking' | 'idle');
- *   face.speak(line)   // line.sentences = [{start,end,text,say?,mood?,weight?}]（秒，相对音频开头）
+ *   face.speak(line)   // line.sentences = [{start,end,text,mood?}]（秒，相对音频开头）
  *   face.onAudio({ env, voiced, f0, t });  face.endSpeech();  face.userKey();
  */
 (function (global) {
@@ -55,8 +54,6 @@
       w: 5.5, beat: { yaw: 2.2, pitch: 3.0, back: [0.22, 0.42], yawProb: .2 }, stressBeat: 0.6,
       yawHold: [1.6, 4.2],            // 头的左右朝向换得慢、不来回翻（快速一左一右就是摇头）
       // McClave 2000：否定 → 摇头；「全部」→ 横扫；不确定 → 小幅摇 + 歪头
-      inc: /全部|所有|一直|每次|每天|从来/g, unc: /可能|也许|大概|说不定|不一定|不知道/g,
-      shakeGap: 4,                    // 两次摇头至少隔 4 秒；一句最多一次
     },
     body: { hold: [3.5, 9], x: 1.6, z: 1.3, w: 2.2 },     // 慢慢换重心
     hop: { level: 0.6, n: [2, 3], hz: 2.4, amp: 3.2, refractory: 5 },   // 开心 / 兴奋到高点：蹦两三下
@@ -113,27 +110,6 @@
       flush: { on: 1.1, off: 5 },            // 脸红是血管反应：慢慢涌上来，退得更慢
       idle: { after: [35, 60], hold: [12, 25] },   // 很久没人理：拿出游戏机 / 鱼干，有人说话就收起来
       // 关键词：[正则, 符号, 强度, 持续秒, 需要的成分（取最大，够 0.35 才出）]
-      words: [
-        [/呜呜|好难过|想哭|哭了|伤心|难受/, 'tear', 1, 3.5, ['sad', 'weary']],
-        [/感动|谢谢你.{0,4}(一直|陪)/, 'tear', .45, 3, ['affection', 'gentle', 'joy']],
-        [/气死|可恶|生气|过分/, 'anger', 1, 2.4, ['anger', 'sulk']],
-        [/无语|又来了|服了你|真是的|完蛋|糟了/, 'gloom', .6, 2.2, ['weary', 'anger', 'sulk', 'fear', 'worry']],
-        [/最喜欢|爱你|好幸福|超喜欢|喜欢你/, 'heart', 1, 2.2, ['affection', 'joy']],
-        [/哇|好厉害|好棒|太棒了|真的吗|超级/, 'star', .85, 1.4, ['excite', 'surprise', 'joy']],
-        [/蛋糕|草莓|好吃|零食|奶茶|吃的|钱|红包|礼物/, 'money', .8, 1.4, ['excite', 'joy', 'surprise']],
-        [/晕|搞不懂|好复杂|头好痛|乱七八糟|绕/, 'swirl', .9, 1.6, ['doubt', 'surprise', 'worry', 'weary']],
-        [/略略略|吐舌/, 'tongue', 1, .7, ['tease', 'sulk']],
-        [/喵|撒娇|求求你|拜托|好不好嘛/, 'paw', 1, 2.4, ['affection', 'tease', 'shy']],
-        [/好孤单|想你了|一个人.{0,4}(怕|孤单|难过|寂寞)|抱抱/, 'doll', 1, 3.5, ['sad', 'fear', 'weary', 'worry']],
-        [/开心|陪着你|没关系的|一直在|晚安|辛苦了/, 'flower', .7, 3, ['gentle', 'joy', 'affection']],
-        [/无语|服了|呵呵|行吧/, 'speechless', .9, 1.6, ['weary', 'doubt', 'sulk', 'tease']],
-        [/比心|爱你哦|最爱你|么么/, 'heartHands', 1, 2.2, ['affection', 'joy']],
-        [/^(你好|嗨|哈喽|回来啦|你回来了|早上好|早安|拜拜|再见|晚安|下次见)/, 'wave', 1, 1.8, ['joy', 'gentle', 'affection', 'excite', 'calm']],
-        [/噗|偷笑|嘻嘻/, 'coverMouth', 1, 1.2, ['amuse', 'tease', 'shy']],
-        [/^(……|\.\.\.|呃+|嗯……|那个……)/, 'ellipsis', 1, 1.6, ['hesitant', 'doubt', 'weary', 'shy', 'sulk']],
-        [/好困|想睡|困了|zzz/, 'sleep', .7, 2.5, ['sleepy', 'weary']],
-        [/唉|好累/, 'fog', .45, 2.6, ['weary', 'sad']],
-      ],
     },
     accent: { enabled: true },        // 页面上的开关：关掉就不切大表情
     noise: { brow: 0.035, mouth: 0.03, lid: 0.025, head: 0.35 },
@@ -144,200 +120,31 @@
   const DIMS = ['joy', 'amuse', 'tease', 'affection', 'shy', 'sad', 'weary', 'sulk', 'anger', 'surprise',
     'excite', 'curious', 'doubt', 'worry', 'gentle', 'hesitant', 'calm', 'fear', 'sleepy'];
 
-  // 语音描述里的词 → 成分（按出现的都加，取大）
-  const DESC = [
-    [/laugh|giggl|chuckl/, { amuse: 1, joy: .5 }],
-    [/delight|\bhapp|joy|cheer|bright|beam|glee/, { joy: .8 }],
-    [/teas|mock|jab|cheeky|playful|smug|sarcas/, { tease: .75 }],
-    [/spoiled|girlfriend|clingy|whin|coax/, { affection: .6, sulk: .25 }],
-    [/pout|sulk|grumbl|huff|petulan/, { sulk: .9 }],
-    [/unhappy/, { sulk: .3, sad: .25 }],
-    [/angry|furious|scold|annoy|irritat|fum/, { anger: .85 }],
-    [/embarrass|shy|fluster|blush|cheeks burning|bashful|sheepish/, { shy: .9 }],
-    [/mumbl|whisper|under (?:her|his) breath/, { shy: .3, hesitant: .4 }],
-    [/\bsad|sorrow|disappoint|hurt|heartbroken|melanchol/, { sad: .8 }],
-    [/resign|weary|tired|exhaust|letting .{0,12}go|deflat/, { weary: .8 }],
-    [/trailing off/, { hesitant: .45, weary: .2 }],
-    [/hesitat|unsure|uncertain|awkward/, { hesitant: .8 }],
-    [/nervous laugh|awkward laugh/, { hesitant: .6, shy: .4 }],
-    [/doubt|squint|suspicious|skeptic|disbelie|narrow/, { doubt: .9 }],
-    [/curious|wonder|interest|intrigu/, { curious: .7 }],
-    [/asking|lilting up|question/, { curious: .3 }],
-    [/surpris|gasp|shock|astonish|startl/, { surprise: .9 }],
-    [/excit|eager|thrill|enthusias|bouncy/, { excite: .75 }],
-    [/punchy|emphatic|calling out/, { excite: .35 }],
-    [/worr|concern|anxious|uneasy/, { worry: .8 }],
-    [/caring|compassion|gentle|sooth|tender|comfort|reassur/, { gentle: .8 }],
-    [/\bcalm|relax|soft|serene/, { calm: .5 }],
-    [/scared|afraid|fear|frighten|terrif/, { fear: .85 }],
-    [/sleepy|drowsy|yawn/, { sleepy: .85 }],
-    [/affection|loving|sweet|fond|adoring/, { affection: .7 }],
-    [/proud|triumph|confident/, { joy: .5, excite: .3 }],
-    [/roll(?:ing|s)? (?:her |his )?eyes|eye.?roll|dry|unimpressed|deadpan|flat/, { doubt: .45, weary: .3, tease: .4 }],
-    [/genuine|sincere|heartfelt|impressed/, { joy: .3 }],
-  ];
-  // 主程序情绪标签（drama3 约 70 个）→ 成分
-  const LABEL = {};
-  const L = (dims, labels) => labels.split(/\s+/).forEach(l => { LABEL[l] = dims; });
-  L({ joy: .7 }, 'happy bright satisfied grateful relieved optimistic hopeful praising cheering cute_proud proud confident');
-  L({ amuse: .8, joy: .5 }, 'laughing chuckling');
-  L({ excite: .8, joy: .4 }, 'excited eager shouting hysterical');
-  L({ excite: .5, joy: .5 }, 'calling');
-  L({ tease: .7, joy: .3 }, 'playful teasing cute_meow onee');
-  L({ affection: .6, tease: .3 }, 'cute_beg');
-  L({ tease: .6, doubt: .3 }, 'sarcastic');
-  L({ shy: .8 }, 'shy ashamed');
-  L({ affection: .7, shy: .3 }, 'intimate close');
-  L({ gentle: .6, affection: .4 }, 'tender moved nostalgic');
-  L({ gentle: .7, worry: .2 }, 'caring comforting sympathetic');
-  L({ calm: .5 }, 'calm relaxed nonchalant natural mild');
-  L({ calm: .3, excite: .2 }, 'earnest determined');
-  L({ curious: .7 }, 'curious');
-  L({ sad: .7 }, 'sad depressed regretful crying pessimistic low');
-  L({ sad: .5, weary: .3 }, 'disappointed');
-  L({ weary: .8, sad: .3 }, 'resigned sighing');
-  L({ sad: .4, shy: .3 }, 'apologetic');
-  L({ sad: .5, weary: .3 }, 'lonely');
-  L({ worry: .7 }, 'worried anxious nervous tense');
-  L({ doubt: .7, hesitant: .3 }, 'uncertain doubtful confused');
-  L({ sulk: .8 }, 'sulky complaining cross');
-  L({ sulk: .5, sad: .3 }, 'envious jealous');
-  L({ anger: .8 }, 'angry scolding');
-  L({ sulk: .55, weary: .3, anger: .3 }, 'frustrated');   // 「烦」多半是嗔怪，不是真生气
-  L({ anger: .5, doubt: .3 }, 'disdainful disgusted');
-  L({ surprise: .9 }, 'surprised');
-  L({ fear: .8 }, 'afraid scared danger panting');
-  L({ sleepy: .8 }, 'sleepy bored');
-  // v1 的情绪类名也认（调试 ?pose= 用）
-  L({ joy: .8 }, 'happy'); L({ excite: .8, joy: .4 }, 'excited'); L({ gentle: .7, affection: .3 }, 'tender');
-  L({ weary: .5, sad: .5 }, 'lonely');
+  // 情绪以主程序的分析结果为准（每轮回复后由模型给出 happy / sad / angry / surprised，平静不出表情）→ 成分
+  const LABEL = {
+    happy: { joy: .75 }, sad: { sad: .75 }, angry: { anger: .8 }, surprised: { surprise: .9 },
+    shy: { shy: .8 },        // 主程序不会给，模型作者的动作分组里有
+  };
 
-  // 文字里的语气词 → 成分（只在描述没给出这类成分时补）
-  const TEXT = [
-    [/哈哈|嘿嘿|嘻嘻|呵呵/, { amuse: .7, joy: .4 }],
-    [/哼/, { sulk: .6 }],
-    [/(?<![他她它](?:再也|已经|也|都|就|又|还)?)(才不|不想|不要|再也不)(要)?理你|(?<![他她它](?:再也|已经|也|都|就|又|还)?)不理你了|(你|人家)又迟到|(?<!没有|没|不|会|哪有)讨厌你|不跟你(玩|好)了/, { sulk: .75 }],
-    [/^(唉|哎)/, { weary: .6, sad: .3 }],
-    [/笨蛋|傻瓜|小笨/, { tease: .5, affection: .4 }],
-    [/不好意思|害羞|讨厌啦|人家/, { shy: .6 }],
-    [/没关系|别担心|不要紧|陪着你|别太?自责|别难过|别伤心/, { gentle: .6 }],
-    [/真的吗|真的[？?]/, { surprise: .4 }],
-    [/……\s*$|不过……|可是……/, { hesitant: .4 }],
-    [/^(嗯|唔)/, { hesitant: .35, calm: .2 }],
-    [/[！!]/, { excite: .3 }],
-    [/[？?]\s*$/, { curious: .3 }],
-    [/好累|累死/, { weary: .6 }],
-    [/是不是.{0,4}累|辛苦|早点睡|要注意|熬夜|又不睡|不好好吃饭|着凉|感冒|发烧|手心.{0,4}(热|凉|冰)|多穿点|别累着/, { worry: .55, gentle: .45 }],
-    [/不错|太好了|好棒|开心|成功|真棒|厉害|最爽|好爽|可以的|干得漂亮/, { joy: .55 }],
-    [/没做出来|还是没|可惜|失败|没赶上/, { sad: .35, weary: .25 }],
-    [/对不起|抱歉/, { sad: .4, shy: .3 }],
-    // 常用情绪词（不靠语音标签也能认出来；任何模型、任何对话都走这里）
-    [/难过|伤心|好难受|心疼|委屈|失落|好想哭|想哭|心里.{0,2}(堵|酸)/, { sad: .65 }],
-    [/呜+|哭了|要哭|哭哭|眼泪|泪/, { sad: .7 }],
-    [/孤单|寂寞|一个人.{0,4}(好|很)?(怕|难过|无聊)|想你/, { sad: .45, affection: .3 }],
-    [/害怕|好怕|吓死|吓到|可怕|恐怖|不敢/, { fear: .65, worry: .3 }],
-    [/担心|放心不下|怎么办|别出事|小心点/, { worry: .6 }],
-    [/生气|气死|烦死|讨厌死|可恶|滚|闭嘴/, { anger: .65 }],
-    [/不理我|不要我|别走|丢下我/, { sad: .55, sulk: .25 }],
-    [/哇|天哪|居然|竟然|不会吧|什么[？?！!]/, { surprise: .55 }],
-    [/好耶|太棒|超开心|好开心|好高兴|耶[！!]/, { joy: .75, excite: .5 }],
-    [/喜欢你|爱你|最爱|么么|抱抱|亲亲/, { affection: .7, shy: .25 }],
-    [/脸红|好羞|羞死|不要看/, { shy: .7 }],
-    [/好困|想睡|困了|哈欠|晚安/, { sleepy: .55 }],
-    [/好奇|为什么|怎么会|是什么/, { curious: .45 }],
-    [/真的假的|才怪|骗人|是吗[？?]/, { doubt: .5 }],
-    [/无聊|没意思|随便吧|算了/, { weary: .45 }],
-    [/嘿嘿嘿|坏笑|偷笑|逗你/, { tease: .6 }],
-    [/哭了我可不管|哭了别找我|有你好看|看我怎么收拾|等着瞧/, { tease: .6, affection: .2 }],
-    [/不准|不许/, { sulk: .35, affection: .3 }],
-    [/^乖|乖[。，！]|别紧张|别怕|没事的|不怕不怕/, { gentle: .6, affection: .3 }],
-    [/^我在[。！呢]?$|我在呢|我陪着你|有我在|我一直都在/, { gentle: .6, affection: .45 }],
-    [/别蒙我|别糊弄|糊弄我|别骗我|骗我/, { doubt: .5, sulk: .3 }],
-    [/(?<![你我他她就])行吧|那我不问了|随你吧?/, { weary: .45, sulk: .25 }],   // 「我就说你行吧」是夸，不是无奈
-    [/凑过来|过来[吧点]|贴贴/, { affection: .6, tease: .3 }],
-    [/你都得|给我(听|看|记)|必须/, { tease: .4, sulk: .2 }],
-    [/记住了|以后也只能|只能是我/, { affection: .45, tease: .3 }],
-    // English
-    [/\b(ha){2,}\b|\bhehe\b|\blol\b|\blmao\b/i, { amuse: .7, joy: .4 }],
-    [/\b(so |really |very )?(happy|glad|great|awesome|wonderful|yay|amazing)\b/i, { joy: .6 }],
-    [/\b(sad|upset|heartbroken|miss you|lonely|cry(ing)?|tears)\b/i, { sad: .65 }],
-    [/\b(sorry|apologi[sz]e)\b/i, { sad: .4, shy: .3 }],
-    [/\b(angry|mad|furious|annoying|annoyed|shut up|hate)\b/i, { anger: .6 }],
-    [/\b(scared|afraid|terrified|frightened|creepy)\b/i, { fear: .65, worry: .3 }],
-    [/\b(worried|worry|careful|be safe|take care)\b/i, { worry: .55, gentle: .3 }],
-    [/\b(wow|whoa|what\?!|no way|really\?|seriously\?)\b/i, { surprise: .55 }],
-    [/\b(love you|adore|hugs?|kiss(es)?)\b/i, { affection: .7, shy: .25 }],
-    [/\b(embarrass(ed|ing)|blush(ing)?|shy)\b/i, { shy: .65 }],
-    [/\b(sleepy|tired|exhausted|good ?night|yawn)\b/i, { sleepy: .5, weary: .3 }],
-    [/\b(don'?t worry|it'?s okay|it'?s ok|i'?m here|it'?s alright)\b/i, { gentle: .6, affection: .3 }],
-    [/\b(hmm+|well\.\.\.|um+|uh+)\b/i, { hesitant: .4 }],
-    [/\b(boring|whatever|fine\.)/i, { weary: .45 }],
-    [/\b(why|how come|i wonder|curious)\b/i, { curious: .4 }],
-    // 日本語
-    [/(笑|ふふ|えへへ|あはは|くすくす|ww+$)/, { amuse: .6, joy: .4 }],
-    [/(嬉しい|うれしい|楽しい|たのしい|やった|最高(?![\u4e00-\u9fff])|よかった)/, { joy: .6 }],   // 「最高气温」不算
-    [/(悲しい|かなしい|寂しい|さびしい|泣き|涙|つらい|辛い)/, { sad: .65 }],
-    [/(ごめん|すみません|申し訳)/, { sad: .4, shy: .3 }],
-    [/(怒|むかつく|うるさい|ムカ|許さない)/, { anger: .6 }],
-    [/(怖い|こわい|恐い|やばい)/, { fear: .6, worry: .3 }],
-    [/(心配|大丈夫[？?]|気をつけて)/, { worry: .55, gentle: .3 }],
-    [/(えっ|えぇ|まさか|本当[？?]|ほんと[？?]|すごい)/, { surprise: .55 }],
-    [/(好き|大好き|愛して)/, { affection: .7, shy: .25 }],
-    [/(恥ずかしい|はずかしい|照れ)/, { shy: .65 }],
-    [/(眠い|ねむい|おやすみ|疲れ)/, { sleepy: .5, weary: .3 }],
-    [/(大丈夫だよ|安心して|そばにいる)/, { gentle: .6, affection: .3 }],
-    // 한국어
-    [/(ㅋㅋ+|ㅎㅎ+|하하|헤헤)/, { amuse: .7, joy: .4 }],
-    [/(기뻐|기쁘|행복|좋아|신나|최고)/, { joy: .6 }],
-    [/(슬퍼|슬프|외로|울고|눈물|속상)/, { sad: .65 }],
-    [/(미안|죄송)/, { sad: .4, shy: .3 }],
-    [/(화나|짜증|열받|싫어)/, { anger: .6 }],
-    [/(무서|겁나)/, { fear: .6, worry: .3 }],
-    [/(걱정|조심해)/, { worry: .55, gentle: .3 }],
-    [/(?:^|[\s"'“])와+(?=[\s!?.,~…！？]|$)|와{2,}|헐|진짜[？?]|정말[？?]|대박/, { surprise: .55 }],   // 「와」也是「和」：只认句首 / 单独喊出来的
-    [/(사랑해|좋아해)/, { affection: .7, shy: .25 }],
-    [/(부끄러|창피)/, { shy: .65 }],
-    [/(졸려|피곤|잘 자)/, { sleepy: .5, weary: .3 }],
-    [/(괜찮아|걱정 마|내가 있잖아)/, { gentle: .6, affection: .3 }],
-  ];
-  // 文字明确说了反话的：把对应成分去掉（「哭了我可不管」不是难过）
-  const TEXT_NOT = [[/哭了我可不管|哭了别找我|才不会哭|哭什么哭/, ['sad']], [/不(生气|气)了|没生气/, ['anger']], [/不怕|别怕/, ['fear']],
-    [/\bnot (sad|upset)\b|\bdon'?t (be sad|cry)\b/i, ['sad']], [/\bnot (angry|mad)\b/i, ['anger']], [/\bdon'?t be (scared|afraid)\b|\bnot (scared|afraid)\b/i, ['fear']],
-    [/\bnot (?:so |very |really |too )?(happy|glad|great|amazing)\b/i, ['joy']], [/\b(don'?t|do not|no need to|nothing to) worry\b/i, ['worry']],
-    [/怒らない|怒ってない|怒ってません|怒らないで/, ['anger']], [/心配しないで|心配ない|心配いらない/, ['worry']],
-    [/걱정\s?마|걱정하지\s?마|걱정\s?없/, ['worry']], [/화나지\s?않|화\s?안\s?나/, ['anger']], [/(?<![가-힣])안\s?좋아|좋지\s?않/, ['joy']],
-    // 开心 / 喜欢的否定。「开不开心」「是不是喜欢你」是问句，「怎么会不喜欢你」「谁不喜欢你」是反话，
-    //  「不得不」「要不是」是固定说法，都不算否定。韩文的「안」要在词头（미안、동안 末尾的不是）
-    [/(?<![开高有是能会谁]|怎么|哪有|谁说|谁说我|不得|没人|没有人|要(?=不是))[不没](?:太|很|是|有|怎么|那么)*(?:开心|高兴)|不太棒|(?<!厉害)不厉害|(?<!有)[不没]有?成功|(?<!可)不可以的/, ['joy', 'excite']],
-    [/(?<![喜爱有是能会谁]|怎么|哪有|谁说|谁说我|不得|没人|没有人|要(?=不是))[不没](?:太|很|是|有|怎么|那么|再|会|想|能|敢)*(?:喜欢|爱)你/, ['affection', 'shy']],
-    [/(?<!要|想)不(?:要|想)(?:你)?(?:抱抱|亲亲|贴贴)/, ['affection']],
-    [/(?:(?<!\bcould)n['’]t|n['’]t(?!\s+(?:love|adore)\s+you\s+(?:any\s+)?more\b)|(?<!n['’]t\s+|\b(?:how|why)\s+(?:can|could|would|should)\s+\w+\s+)\bnot|\bnever)\s+(?:really\s+|even\s+|actually\s+)?(?:love|adore)\b/i, ['affection', 'shy']], [/n['’]t\s+(?:so\s+|very\s+|really\s+)?(?:happy|glad|great)\b/i, ['joy']],
-    [/好き(?:じゃ|では)(?:ない|なく|なかった|あり)|愛して(?:い)?(?:ない|ません)/, ['affection', 'shy']],
-    [/(?:사랑|좋아)하지\s?않|(?<![가-힣])안\s?(?:사랑|좋아)해/, ['joy', 'affection', 'shy']]];
-  // 括号里的动作描写（模型回复里常有：（猫耳耷拉下来，声音发颤））→ 当作描述，和语音标签同等可信
-  const STAGE = [
-    [/耷拉|垂下|低下头|低头|声音发颤|哽咽|红了眼|眼眶|抽泣|吸鼻子/, { sad: .7 }],
-    [/发抖|缩成一团|往后缩|躲到|吓得/, { fear: .7 }],
-    [/揪着|攥紧|咬着?嘴唇|别过脸|扭过头/, { hesitant: .4, sulk: .3 }],
-    [/脸红|耳尖红|红着脸|捂脸|害羞/, { shy: .75 }],
-    [/鼓起腮帮|嘟嘴|哼了一声|叉腰/, { sulk: .7 }],
-    [/眯眼笑|笑出声|笑得|咯咯笑|捂嘴笑/, { amuse: .7, joy: .5 }],
-    [/眼睛一亮|眼睛发光|蹦起来|跳起来|摇尾巴|尾巴摇/, { excite: .7, joy: .5 }],
-    [/歪头|眨眨眼|凑近|盯着/, { curious: .5 }],
-    [/蹭|抱住|靠在|依偎|贴贴/, { affection: .7, gentle: .3 }],
-    [/叹气|叹了口气|揉眼睛|打哈欠/, { weary: .5, sleepy: .2 }],
-    [/瞪|咬牙|握拳|炸毛/, { anger: .65 }],
-    [/愣住|僵住|瞪大眼|吓了一跳/, { surprise: .7 }],
-    [/轻轻|温柔|摸摸|拍拍/, { gentle: .6 }],
-    [/埋在|颈窝|缠得|搂住|圈住|抱紧|按在你心口|握住你|往怀里/, { affection: .75 }],
-    [/声音发闷|指尖轻颤|轻颤|微微发抖/, { shy: .4, hesitant: .35 }],
-    [/尾巴晃得更欢|尾巴晃得快|尾巴摇得|晃得更欢|尾巴竖/, { excite: .55, joy: .5 }],
-    [/占有欲|醋/, { affection: .5, sulk: .35 }],
-    [/眼尾泛红|眼角泛红/, { shy: .5, affection: .3 }],
-    [/舒展开|松了口气|放松下来|笑了笑/, { calm: .55, gentle: .35 }],
-    [/刮你|捏你|揉你|弹你|戳你|轻刮/, { tease: .55, affection: .4 }],
-    [/尾巴尖(轻轻)?(晃|扫)/, { affection: .25, calm: .25 }],
-  ];
+  // 文字只当补充，而且只收「不会被否定」的：笑声、哭声、叹气这类声音词，和句末标点。
+  //  「开心」「喜欢你」这类能在前面加「不」的词一律不收 —— 不需要、也不许在这里写否定 / 反问的规则。要加词先想能不能被否定。
+  //  solo：语气词要自己站着才算（「哼」算，「哼着歌」不算；「와」算，「우유와」不算）
+  const SOUNDS = [
+    { kind: 'laugh', dims: { amuse: .7, joy: .4 }, words: '哈哈 嘿嘿 嘻嘻 呵呵 ふふ えへへ あはは くすくす ㅋㅋ ㅎㅎ 하하 헤헤', solo: 'haha hehe lol хаха хехе jaja jeje kkk rsrs' },
+    { kind: 'cry', dims: { sad: .6 }, words: '呜呜 嗚嗚 ぐすん しくしく ㅠㅠ ㅜㅜ 흑흑' },
+    { kind: 'sigh', dims: { weary: .5, sad: .2 }, solo: '唉 哎 はぁ はあ 하아 에휴 sigh ugh эх' },
+    { kind: 'huff', dims: { sulk: .6 }, solo: '哼 ふん 흥 hmph' },
+    { kind: 'startle', dims: { surprise: .5 }, solo: '哇 诶 欸 咦 わあ えっ 와 헐 wow whoa ого uau guau' },
+    { kind: 'cheer', dims: { joy: .5, excite: .5 }, solo: '耶 好耶 わーい 야호 yay ура' },
+    { kind: 'hesitate', dims: { hesitant: .35 }, solo: '嗯 唔 呃 えっと うーん 음 hmm um эм' },
+  ].map(x => ({ kind: x.kind, dims: x.dims, words: (x.words || '').split(' ').filter(Boolean), solo: (x.solo || '').split(' ').filter(Boolean) }));
+  // 括号里的动作描写（模型自己写的「（低头）」「（叹气）」）：只在括号里找
+  const ACTIONS = [
+    ['低头 低下头 耷拉 垂下 哽咽 抽泣', { sad: .7 }], ['叹气 叹了口气 打哈欠 揉眼睛', { weary: .5 }], ['脸红 红着脸 捂脸', { shy: .75 }],
+    ['鼓起腮帮 嘟嘴 叉腰', { sulk: .7 }], ['笑出声 捂嘴笑 眯眼笑', { amuse: .7, joy: .5 }], ['眼睛一亮 跳起来 蹦起来 摇尾巴', { excite: .7, joy: .5 }],
+    ['歪头 眨眨眼 凑近', { curious: .5 }], ['抱住 依偎 靠在 贴贴', { affection: .7, gentle: .3 }], ['发抖 缩成一团', { fear: .7 }],
+    ['炸毛 咬牙', { anger: .65 }], ['愣住 吓了一跳 瞪大眼', { surprise: .7 }],
+  ].map(([w, dims]) => [w.split(' '), dims]);
   // 嘴上 / 心里不一致：显出来的 → 被压住、会漏出来的
   const MASK = [
     [d => d.sulk > .3 && (d.affection > .2 || d.tease > .2), 'joy'],          // 假生气，其实在撒娇
@@ -460,122 +267,50 @@
   }
 
   // ================================================================== 读一句话 → 计划
-  const _descRun = { key: null, n: 0 };
+  // 声音词在一串连着的字母 / 汉字里的位置。整串只由这个词的字组成才算站着（哈哈哈、hahaha、嗯嗯）
+  const madeOf = (run, w) => run.startsWith(w) && [...run].every(c => w.includes(c));
+  function findSound(S, run) {
+    if (S.solo.some(w => madeOf(run, w))) return [0, run.length];
+    for (const w of S.words) {
+      const i = run.indexOf(w); if (i < 0) continue;
+      let j = i + w.length; while (j < run.length && w.includes(run[j])) j++;
+      return [i, j - i];
+    }
+    return null;
+  }
+  const _labelRun = { key: null, n: 0 };
   function analyze(s, prevDims) {
-    const say = String(s.say || ''), text = clean(s.text);
-    const desc = (say.match(/\[([^\]]+)\]/g) || []).map(x => x.slice(1, -1).toLowerCase()).join(', ');
-    // 三路来源分开算：语音标签（drama3 按整段随机挑的，最不可靠）/ 括号里的动作描写 / 文字本身
-    const dd = zeroDims();
-    for (const [rx, add] of DESC) if (rx.test(desc)) addDims(dd, add);
-    const lab = LABEL[s.mood];
-    if (lab) addDims(dd, lab, clamp(0.55 + 0.3 * (s.weight || 0), 0.4, 1.1));
-    const sd = zeroDims();
+    const raw = String(s.text || ''), text = clean(raw), ev = [], own = zeroDims();
+    for (const m of text.toLowerCase().matchAll(/\p{L}+/gu)) for (const S of SOUNDS) {
+      const hit = findSound(S, m[0]); if (!hit) continue;
+      addDims(own, S.dims);
+      if (!ev.some(e => e.kind === S.kind)) ev.push({ kind: S.kind, i: m.index + hit[0], n: Math.min(6, hit[1]) });
+    }
     // 动作描写：一句里成对的括号，或者桥接标出来的旁白段（括号跨了好几句，每句单独看不成对）
-    const stage = ((say + ' ' + String(s.text || '')).match(/\uE000[^\uE001]*\uE001|[（(][^）)]{2,40}[）)]/g) || []).join(' ');
-    if (stage) for (const [rx, add] of STAGE) if (rx.test(stage)) addDims(sd, add);
-    // 按分句读文字：否定只管它自己那一句（「之前不开心，但现在很开心」后半句的开心不被抹掉）
-    const textDims = zeroDims(), negAt = {}, posAt = {};
-    //  中文的转折词留在后半句里（「不过……」要靠它认出犹豫）；「不但」「不过分」不是转折，不切
-    String(text || '').split(/[,，、;；]|\bbut\b|\bhowever\b|(?<!不)(?=但)|(?=可是|不过(?!分))|でも|けど|하지만/i).forEach((c, ci) => {
-      if (!c.trim()) return;
-      const cd = zeroDims();
-      for (const [rx, add] of TEXT) if (rx.test(c)) addDims(cd, add);
-      for (const [rx, ks] of TEXT_NOT) if (rx.test(c)) for (const k of ks) { cd[k] = 0; negAt[k] = ci; }
-      for (const k of DIMS) if (cd[k] > 0) { textDims[k] = Math.max(textDims[k], cd[k]); posAt[k] = ci; }
-    });
-    // 同一个标签连着用在好几句上（drama3 一段只打一次）：第二句起标签只信一半、再往后更少
-    const key = (s.mood || '') + '|' + desc.split(',').slice(0, 2).join(',').replace(/\b(very|a little|slightly|really)\b/g, '').trim();   // 后半截是随机挑的修饰，不算
-    if (key === _descRun.key) _descRun.n++; else { _descRun.key = key; _descRun.n = 0; }
-    let wDesc = _descRun.n === 0 ? 1 : _descRun.n === 1 ? .55 : .35;
-    // 文字自己有明确情绪、而且和标签正负相反：信文字
-    const val = x => (x.joy + x.amuse + x.affection + x.excite + x.gentle + x.tease * .5) - (x.sad + x.anger + x.fear + x.worry + x.sulk * .7 + x.weary * .6);
-    const tMax = Math.max(...DIMS.map(k => textDims[k])), sMax = Math.max(...DIMS.map(k => sd[k]));
-    if (tMax >= .5 && val(textDims) * val(dd) < 0) wDesc *= .35;
-    if (sMax >= .5) wDesc *= .7;                  // 有动作描写就以描写为主
-    const d = zeroDims();
-    for (const k of DIMS) d[k] = Math.max(dd[k] * wDesc, sd[k], textDims[k]);
-    const denied = k => k in negAt && !(posAt[k] > negAt[k]);         // 被否定、后面也没再说回来
-    for (const k in negAt) if (denied(k)) d[k] = 0;                    // 标签 / 描写给的这项也去掉
-    if (textDims.worry >= .5 || textDims.gentle >= .5) d.anger = Math.min(d.anger, .3);   // 心疼的唠叨不是生气
-    const fromDesc = DIMS.some(k => dd[k] > 0);
-    // 程度词
-    let gain = 1;
-    if (/\bvery\b|extremely|so much|really/.test(desc)) gain = 1.15;
-    if (/a little|slightly|a bit|faint/.test(desc)) gain = 0.6;
-    for (const k of DIMS) d[k] = clamp(d[k] * gain, 0, 1);
-    // 笑的种类：尴尬的笑、讽刺的笑里「好笑 / 开心」是假的，压下去
+    const acts = (raw.match(/\uE000[^\uE001]*\uE001|[（(][^）)]{2,40}[）)]/g) || []).join(' ');
+    if (acts) for (const [words, dims] of ACTIONS) if (words.some(w => acts.includes(w))) addDims(own, dims);
+    // 句末标点
+    const last = text.trimEnd().slice(-1);
+    if (last === '！' || last === '!') addDims(own, { excite: .3 });
+    if (last === '？' || last === '?') addDims(own, { curious: .3 });
+    for (let k = text.indexOf('……'); k >= 0; k = text.indexOf('……', k + 2)) { addDims(own, { hesitant: .4 }); ev.push({ kind: 'hesitate', i: k }); }
+
+    // 主程序的情绪一整轮就一个：第一句最足，往后略收，别一直绷着同一张脸
+    const d = zeroDims(), lab = LABEL[s.mood];
+    if (lab) {
+      if (s.mood === _labelRun.key) _labelRun.n++; else { _labelRun.key = s.mood; _labelRun.n = 0; }
+      addDims(d, lab, [1, .85, .7][Math.min(2, _labelRun.n)]);
+    } else _labelRun.key = null;
+    addDims(d, own);
+    // 笑的种类：尴尬的笑里「好笑 / 开心」是假的，压下去
     if (d.hesitant > .5 || d.shy > .6) { d.amuse *= .45; d.joy *= .6; }
-    if (d.tease > .5 && (d.doubt > .3 || d.weary > .25)) { d.amuse *= .6; d.joy *= .5; }
     // 什么都没读出来：接上一句的余味
-    const empty = !DIMS.some(k => d[k] > 0.05);
-    if (empty && prevDims) for (const k of DIMS) d[k] = denied(k) ? 0 : prevDims[k] * 0.6;
+    if (prevDims && !DIMS.some(k => d[k] > 0.05)) for (const k of DIMS) d[k] = prevDims[k] * 0.6;
     // 被压住的情绪
     let leak = null;
     for (const [test, what] of MASK) if (test(d)) { leak = what; break; }
-    // 事件
-    const ev = [];
-    const lower = say.toLowerCase();
-    const laughRx = /(哈|嘿|嘻|呵){2,}/g; let m;
-    while ((m = laughRx.exec(text))) ev.push({ kind: 'laugh', i: m.index, n: m[0].length });
-    if (!ev.length && /\[laughs?\]|\[giggles?\]|\[chuckles?\]/.test(lower)) ev.push({ kind: 'laugh', i: 0, n: 3 });
-    if (/\[sighs?\]/.test(lower) || /^(唉|哎)/.test(text)) ev.push({ kind: 'sigh', i: 0 });
-    if (/\[takes a deep breath\]|\[deep breath\]|\[inhales?\]/.test(lower)) ev.push({ kind: 'inhale', i: 0 });
-    if (/\[hesitates?\]/.test(lower) || /^(嗯|唔)……/.test(text)) ev.push({ kind: 'hesitate', i: 0 });
-    let k2 = text.indexOf('……'); while (k2 >= 0) { ev.push({ kind: 'hesitate', i: k2 }); k2 = text.indexOf('……', k2 + 2); }
-    if (/^(诶|欸|咦|啊)/.test(text)) ev.push({ kind: 'startle', i: 0 });
-    if (/roll(?:ing|s)? (?:her |his )?eyes|eye.?roll|sarcas/.test(desc)) ev.push({ kind: 'eyeroll', i: Math.max(0, text.length - 4) });
-    const hm = text.indexOf('哼'); if (hm >= 0) ev.push({ kind: 'huff', i: hm });
-    const em = say.match(/<emphasis>([^<]+)<\/emphasis>/); if (em && text.indexOf(em[1]) >= 0) ev.push({ kind: 'emph', i: text.indexOf(em[1]) });
-    // 高点：第一个有分量的事件或关键词；没有就句子前 30%
-    const keyIdx = ev.length ? Math.min(...ev.map(e => e.i)) : Math.floor(text.length * 0.3);
-    return { dims: d, leak, ev, apexIdx: keyIdx, desc };
-  }
-
-  // ================================================================== 摇头：只在真的否定 / 拒绝 / 不信的时候，按场合分种类
-  //   「不」字大多不是否定动作：不好意思、不错、不过、不管、好不好、是不是、对不起、看不懂、特别、别人……
-  const SHAKE_EXCLUDE = new RegExp([
-    '不错', '不好意思', '不过', '不管', '不论', '不然', '不如', '不久', '不断', '不少', '不仅', '不得了', '了不起', '不禁', '忍不住',
-    '舍不得', '对不起', '差不多', '不得不', '不停', '来不及', '不一定', '不知道', '不客气', '不用谢', '没关系', '没事', '没问题',
-    '好不好', '是不是', '对不对', '要不要', '能不能', '会不会', '行不行', '可不可以', '有没有', '想不想', '去不去', '吃不吃',
-    '特别', '别人', '分别', '区别', '告别', '别的', '级别', '性别',
-    '[看听吃睡想做走跑说记找拿写算猜认买]不[到懂下着完了起见清住动出过]', '[看听吃睡想做走跑说记找拿写算猜认买]得[到懂下着完了起见清住动出过]',
-  ].join('|'), 'g');
-  const SHAKE_RULES = [   // [正则, 类别]；按顺序，一句只取第一个
-    [/才(没|不)|不是啦|不是的|没有啦|哪有|胡说|不对不对|才怪/, 'deny'],
-    [/不要|不行|不可以|不准|不许|不用了|算了|别(这样|闹|碰|过来|看|说了|乱)/, 'refuse'],
-    [/天哪|天啊|不会吧|怎么可能|真是的|受不了|服了|拿你没办法/, 'exasperate'],
-    [/不是|没有|不对|不会/, 'plain'],
-  ];
-  const COMFORT = /别(担心|怕|哭|难过|在意|着急)|不用(担心|怕|着急)|不会的|没事的|不怕/;
-  function planShake(text, d, ev) {
-    text = clean(text);
-    if (COMFORT.test(text)) return null;                                 // 安慰人：点头 / 歪头，不摇
-    if ((ev || []).some(e => e.kind === 'huff')) return null;            // 「哼」已经扭头了
-    const masked = text.replace(SHAKE_EXCLUDE, m => '　'.repeat(m.length));
-    let hit = null;
-    for (const [rx, kind] of SHAKE_RULES) { const m = rx.exec(masked); if (m) { hit = { kind, i: m.index, word: m[0] }; break; } }
-    if (!hit) return null;
-    const rhetorical = /[？?]\s*$/.test(text) && /吗|呢|吧/.test(text);    // 反问：「你不是说好八点回来吗？」—— 歪头，不摇
-    const sadish = Math.max(d.sad, d.weary) > .45 && d.sad + d.weary > d.anger + d.sulk + d.tease;
-    let k = hit.kind;
-    if (k === 'plain') {
-      if (rhetorical || sadish || d.gentle > .5 || d.affection > .5) return null;    // 难过地说「没做出来」、温柔地说话：不摇
-      if (Math.random() > .4) return null;                               // 平常的「不是…是…」只偶尔带一下
-    }
-    if (k === 'deny' && rhetorical) return null;
-    if (k === 'exasperate' && (d.sad > .5 || Math.max(d.weary, d.amuse, d.sulk, d.anger, d.tease) < .3)) return null;   // 惊喜的「天哪」不摇，无奈 / 好笑 / 不满才摇
-    // 种类 → 摇法（幅度°、频率、来回几次、附带的脸）
-    let style;
-    if (k === 'refuse' && sadish) style = { name: 'plead', amp: 2.2, hz: 1.6, cyc: 1, ch: { browA: .4, gazeY: -.15 } };         // 难过地「不要走」：慢、小
-    else if ((k === 'deny' || k === 'refuse') && d.shy > .35) style = { name: 'shyDeny', amp: 3, hz: 3.4, cyc: 2, ch: { headY: -2.5, gazeY: -.3, eyeOpen: -.2, cheek: .3 } };   // 「不是啦」：快、小、低头
-    else if ((k === 'refuse' || k === 'deny') && d.tease > .4 && d.tease >= d.sulk) style = { name: 'tease', amp: 3.5, hz: 2.8, cyc: 1.5, ch: { headZ: 4, mouthForm: .3 } };
-    else if ((k === 'deny' || k === 'refuse') && (d.sulk > .35 || d.anger > .35)) style = { name: d.anger > .6 ? 'firm' : 'sulkDeny', amp: d.anger > .6 ? 5.5 : 4.5, hz: d.anger > .6 ? 2.2 : 2.5, cyc: 1.5, ch: { headY: 3, eyeOpen: -.1 } };
-    else if (k === 'exasperate') style = { name: 'exasperate', amp: 3.5, hz: 1.5, cyc: 1.5, ch: { eyeOpen: -.35, browA: .2, mouthForm: d.amuse + d.joy > .4 ? .25 : -.1 } };   // 「真是的」：慢慢摇、半闭眼
-    else if (k === 'deny' || k === 'refuse') style = { name: k, amp: 3.5, hz: 2.6, cyc: 1.5, ch: {} };
-    else style = { name: 'plain', amp: 2, hz: 2.6, cyc: .75, ch: {} };   // 纠正：半个小摇
-    const lvl = Math.max(d.anger, d.sulk, d.shy, d.tease, d.amuse, d.weary, .4);
-    style.amp *= .75 + .4 * lvl;
-    return Object.assign({ i: hit.i, word: hit.word, kind: k }, style);
+    // 高点：第一个声音词；没有就句子前 30%
+    return { dims: d, leak, ev, apexIdx: ev.length ? Math.min(...ev.map(e => e.i)) : Math.floor(text.length * 0.3) };
   }
 
   // ================================================================== 主体
@@ -952,8 +687,8 @@
       if (!LABEL[label] && !(this.mapExps || {})[label]) return;
       this.hostLabel = label; this.hostAt = this.clock; this._log('hostMood', { label });
       if (!LABEL[label]) { if (this.state === 'idle') this._linger(label); return; }   // 只有用户绑定的表情，没有对应成分：直接挂表情
-      if (this.state === 'speaking' && this.plan && !DIMS.some(k => this.plan.dims[k] > .05)) {
-        const d = zeroDims(); addDims(d, LABEL[label], .7); for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
+      if (this.state === 'speaking' && this.plan) {      // 说到一半才算出来：从这一句起就用上
+        const d = Object.assign(zeroDims(), this.plan.dims); addDims(d, LABEL[label], .85);
         this.plan.dims = d; this.lastDims = d;
       } else if (this.state !== 'speaking') {
         const d = zeroDims(); addDims(d, LABEL[label], .7); for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
@@ -1089,14 +824,9 @@
 
     // ---------------------------------------------------------------- 句子 → 计划（含义 + 时间）
     _startSentence(s) {
-      // 句子本身读不出情绪时，才用主程序最近给的情绪标签（20 秒内）兜底；句子自己有情绪就不掺
-      const host = this.hostLabel && this.clock - this.hostAt < 20 && !s.mood ? this.hostLabel : null;
-      const run = { key: _descRun.key, n: _descRun.n };
-      let P = analyze(s, null);                              // 先看句子自己有没有情绪（不带上一句的余味）
-      if (!DIMS.some(k => P.dims[k] > .05)) {
-        _descRun.key = run.key; _descRun.n = run.n;          // 第二次分析同一句：别让「同一标签连用」的计数多算一次
-        P = host ? analyze(Object.assign({}, s, { mood: host, weight: .4 }), this.lastDims) : analyze(s, this.lastDims);
-      }
+      // 主程序给这一轮的情绪为主，文字里的声音词和标点补在上面；还没算出来（回复刚开始）时只有后者
+      const mood = s.mood || (this.hostLabel && this.clock - this.hostAt < 90 ? this.hostLabel : null);
+      const P = analyze(Object.assign({}, s, { mood }), this.lastDims);
       this.plan = Object.assign(P, { s, apexAt: timeAt(s, P.apexIdx) });
       this.lastDims = P.dims;
       this.audio.firstInSent = true;
@@ -1113,12 +843,9 @@
         const at = timeAt(s, e.i);
         if (e.kind === 'laugh') this._planLaugh(s, e, P.dims);
         else if (e.kind === 'sigh') this._cue(at - 0.55, () => this._sigh());
-        else if (e.kind === 'inhale') this._cue(at - 0.6, () => this._inhale());
         else if (e.kind === 'hesitate') this._cue(at, () => this._hesitate(e.i === 0 ? rnd(.6, 1) : rnd(.5, .9)));
         else if (e.kind === 'startle') this._cue(at - 0.05, () => this._startle());
         else if (e.kind === 'huff') this._cue(at - 0.05, () => this._huff());
-        else if (e.kind === 'eyeroll') this._cue(at, () => this._eyeroll());
-        else if (e.kind === 'emph') this._cue(at - 0.05, () => { this._flash(1.2); this._push({ kind: 'widen', a: .08, h: .2, r: .3, ch: { eyeOpen: .2 } }); });
       }
       // 漏情：句子后半段，0.3~0.45 秒
       if (P.leak && LEAK[P.leak]) {
@@ -1127,7 +854,6 @@
       }
       // 问句句尾：歪头 + 挑眉
       if (/[？?]\s*$/.test(s.text)) this._cue(s.end - 0.35, () => this._tilt(Math.random() < .5 ? -1 : 1));
-      this._headCues(s);
       this._symCues(s, P);
     }
     _cue(at, fn) { this.cues.push({ at, fn }); }
@@ -1164,10 +890,6 @@
       this._push({ kind: 'sighOut', a: .4, h: .5, r: .9, t0off: .45, ch: { bodyY: -1.8, headY: -5, eyeOpen: -.25, breath: -.5, browA: .3 } });
       this._log('sigh');
     }
-    _inhale() {
-      this._push({ kind: 'inhaleBig', a: .45, h: .15, r: .4, ch: { bodyY: 1.6, headY: 2, browY: .3, eyeOpen: .1, breath: .7 } });
-      this._log('inhale');
-    }
     _hesitate(dur) {   // 欲言又止：眼神往上 / 旁边飘，抿嘴，眉心一紧，歪一点头
       const side = Math.random() < .5 ? -1 : 1;
       this.gaze.tx = side * rnd(.35, .55); this.gaze.ty = rnd(.1, .3); this.gaze.glanceUntil = this.clock + dur;
@@ -1176,13 +898,6 @@
       this._log('hesitate');
     }
     _startle() { this._push({ kind: 'startle', a: .06, h: .14, r: .35, ch: { eyeOpen: .3, browY: .5, headY: 2, bodyY: .6 } }); this._log('startle'); }
-    _eyeroll() {   // 翻白眼：眼珠往上一圈、眼皮半垂、头微微一偏
-      const side = Math.random() < .5 ? -1 : 1, g = this.gaze;
-      g.tx = side * .35; g.ty = .75; g.glanceUntil = this.clock + .55;
-      this._push({ kind: 'eyeroll', a: .15, h: .35, r: .3, ch: { eyeOpen: -.2, headZ: side * 3, headY: 1.5, browY: .15 } });
-      this._pop('speechless', .9, null, .9); this._pop('halfLid', .8, null, 1.2);
-      this._log('eyeroll');
-    }
     _huff() {      // 「哼」：扭头、下巴抬、眼睛偷偷瞟回来
       const side = Math.random() < .5 ? -1 : 1;
       this._push({ kind: 'huff', a: .18, h: 1.1, r: .7, ch: { headX: side * 10, headY: 4, gazeX: -side * .35, cheek: .35, eyeOpen: -.15 } });
@@ -1237,29 +952,6 @@
       else { H.tx += sgn * B.yaw * rnd(.6, 1.2); }          // 偶尔往一边带，不弹回（弹回就是半个摇头）
       this._log('beat');
     }
-    _headCues(s) {
-      const Cf = CFG.head, P = this.plan, d = (P && P.dims) || zeroDims(), text = clean(s.text);
-      // 摇头：按意思和场合
-      const sh = planShake(text, d, P && P.ev);
-      if (sh && this.clock - (this._lastShake || -99) > Cf.shakeGap) {
-        this._lastShake = this.clock + 1;
-        this._cue(timeAt(s, sh.i) - .08, () => {
-          if (this.state !== 'speaking') return;
-          const dur = sh.cyc / sh.hz;
-          this._push({ kind: 'shake', osc: sh.hz * rnd(.92, 1.08), a: .06, h: Math.max(.05, dur - .2), r: .2, ch: { headX: sh.amp * rnd(.85, 1.1) } });
-          if (Object.keys(sh.ch).length) this._push({ kind: 'shakeFace', a: .1, h: dur, r: .35, ch: sh.ch });
-          if (sh.name === 'shyDeny') this._pop('squeeze', 1, null, dur, .06, .3);
-          if (sh.name === 'exasperate') this._pop('speechless', .9, null, dur + .5);
-          this._lastShake = this.clock; this._log('shake', { style: sh.name, word: sh.word });
-        });
-      }
-      const calm = Math.max(d.sad, d.weary) < .45;
-      // 「全部 / 一直 / 每次」：头往一边带过去一下（单向，不来回）
-      const one = (rx, fn, prob) => { rx.lastIndex = 0; const m = rx.exec(text); if (m && Math.random() < prob) this._cue(timeAt(s, m.index) - .08, fn); };
-      if (!sh && calm) one(Cf.inc, () => { this._push({ kind: 'sweep', a: .35, h: .3, r: .6, ch: { headX: (Math.random() < .5 ? -1 : 1) * rnd(2.5, 4) } }); this._log('sweep'); }, 0.35);
-      // 「可能 / 也许 / 不知道」：歪头 + 眉一挑，不摇
-      if (!sh) one(Cf.unc, () => { this._tilt(Math.random() < .5 ? -1 : 1); this._push({ kind: 'unsure', a: .2, h: .5, r: .4, ch: { mouthForm: -.15, browA: .2 } }); this._log('unsure'); }, 0.6);
-    }
     // ---------------------------------------------------------------- ⑥ 符号层
     _pop(name, amp, at, hold, a, r) {    // 符号冒一下：at 是语音时间；a / r 不给就用这个符号的 on / off
       if (name === 'wave') name = this.P.s_waveR && (!this.P.s_waveL || Math.random() < .6) ? 'waveR' : 'waveL';
@@ -1278,19 +970,10 @@
       d = d || this.dim;
       return (d.joy + d.excite + d.amuse * .7 + d.affection * .7 + d.curious * .4) - (d.fear + d.anger + d.sad + d.sulk * .7 + d.worry * .7 + d.weary * .5);
     }
-    _symCues(s, P) {   // 一句话里：关键词处冒对应符号；高点处按成分冒；惊讶按好坏分开
-      const d = P.dims, text = clean(s.text), Sy = CFG.sym;
-      let used = 0;
-      for (const [rx, name, amp, dur, need] of Sy.words) {
-        rx.lastIndex = 0; const m = rx.exec(text); if (!m) continue;
-        const lvl = Math.max(...need.map(k => d[k] || 0));
-        if (lvl < .35) continue;
-        this._pop(name, amp * clamp(.55 + .5 * lvl, .5, 1), timeAt(s, m.index) - .08, dur * (.7 + .4 * lvl));
-        if (++used >= 2) break;            // 一句最多两个，多了就闹
-      }
+    _symCues(s, P) {   // 一句话的高点处按成分冒符号；惊讶按好坏分开
+      const d = P.dims;
       const apex = P.apexAt != null ? P.apexAt : timeAt(s, P.apexIdx);
-      // 高点：没有关键词也按成分冒（只在够深时）
-      if (!used) {
+      {      // 只在够深时
         if (d.affection > .75 && d.affection >= d.shy) this._pop('heart', (d.affection - .5) * 2, apex, 1.2);
         else if (d.excite > .7 || (d.surprise > .6 && this._valence(d) > .3)) this._pop('star', .5 + .4 * Math.max(d.excite, d.surprise), apex, .9);
         else if (d.doubt > .55 && d.surprise > .45) this._pop('swirl', .7, apex, 1.0);
@@ -1305,9 +988,6 @@
         else if (v < -.3) { this._pop('gloom', .5, at + .05, .5, .08, .9); this._pop('panic', 1, at, .7); this._pop('sweat', .8, at + .1, 1.2); this._cue(at, () => this._push({ kind: 'puff', a: .06, h: .5, r: .8, ch: { tailPuff: .8, earBack: .5 } })); }
         else this._cue(at, () => this._push({ kind: 'puff', a: .06, h: .3, r: .6, ch: { tailPuff: .5, earUp: .6 } }));
       }
-      // 逗人的句子：句尾吐一下舌头
-      if (d.tease > .55 && d.sad < .3 && /(啦|呀|笨蛋|嘛|略)[。！!~～]?\s*$/.test(text) && Math.random() < .6)
-        this._cue(s.end - .2, () => { this._pop('tongue', 1, null, .5); this._push({ kind: 'bleh', a: .1, h: .45, r: .2, ch: { mouthOpen: .3, headZ: 4, eyeOpen: -.25 } }); });
       // 生气：重音上怒筋跳一下（漫画里那种一鼓一鼓）
       this._veinThrob = d.anger > .4 || d.sulk > .5;
     }
@@ -1639,6 +1319,6 @@
     }
   }
 
-  NekoFace.CFG = CFG; NekoFace.RECIPE = RECIPE; NekoFace.DIMS = DIMS; NekoFace.IDS = IDS; NekoFace.SIGN = SIGN; NekoFace.analyze = analyze; NekoFace.planShake = planShake;
+  NekoFace.CFG = CFG; NekoFace.RECIPE = RECIPE; NekoFace.DIMS = DIMS; NekoFace.IDS = IDS; NekoFace.SIGN = SIGN; NekoFace.analyze = analyze; NekoFace.SOUNDS = SOUNDS; NekoFace.ACTIONS = ACTIONS;
   global.NekoFace = NekoFace;
 })(typeof window !== 'undefined' ? window : globalThis);
