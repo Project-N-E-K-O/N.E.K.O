@@ -1746,7 +1746,10 @@ class SchedulingMixin:
                 # in a session that began in dsh and is taken by the
                 # built-in runtime finds nothing "above", and is told what
                 # came of the other instead.
-                said = anew if not here else back_at_it if there else onward
+                said: str | Word = anew if not here else back_at_it if there else onward
+                if any(word.tainted for word in said_first):
+                    # What is told with it (``said_first``) brings what was read outside: so does all of it, for what may be said along.
+                    said = Word(commission.id, "host", said, (0, 0), tainted=True)
                 asks_in = self._partners_said(partners, runtime_name)
                 session.partners_told = tuple(item.runtime for item in self._partners_in(partners, runtime_name))
                 return [

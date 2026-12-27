@@ -22,6 +22,7 @@ of it. What an agent was told is read from the agent's side (``untold_world.py``
 from __future__ import annotations
 
 import re
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -301,6 +302,10 @@ async def test_one_begun_anew_once_more_is_told_all_of_it_again(world: World) ->
 
 @runtimes(ACP)
 async def test_an_answer_nobody_heard_comes_with_what_was_asked(world: World) -> None:
+    from nekopower.host.task_agents.untold import Word
+
+    # (Its session read something outside: so may what it asks.)
+    await world.host.ledger.update_session(await session_id(world), space_tainted=1)
     world.script("asks")
     first = await hand_over(world, WORK)
     await world.at_rest(first)
@@ -316,10 +321,21 @@ async def test_an_answer_nobody_heard_comes_with_what_was_asked(world: World) ->
     await world.open()
     await world.status(first, "failed")
     await forgets(world, first)
+    agents, said = world.host.task_agents, []
+    delivers = agents._answer_delivery
+
+    @asynccontextmanager
+    async def noted(session: Any, parts: Any) -> Any:
+        async with delivers(session, parts) as render:
+            yield lambda texts: said.append(list(texts)) or render(texts)
+
+    world.monkeypatch.setattr(agents, "_answer_delivery", noted)
     _second, told = await goes_on(world, D)
     before, now = before_and_now(told)
     assert f"You asked: Which colour?\nThe user answered: {A}\n\n{D}" in now
     assert told_in([before], *ALL) == [WORK] and told_in([now], *ALL) == [A, D]
+    # That it is of outside is seen by what decides which answers of others may go along, though it is told with the work itself.
+    assert [part.tainted for part in said[0] if isinstance(part, Word) and D in part.text] == [True]
 
 
 @runtimes(ACP)
@@ -397,15 +413,33 @@ async def test_what_was_said_while_it_waited_for_a_place_comes_last_on_the_page_
     assert [entry["text"] for entry in entries if entry["commission"] == second and entry["type"] == "brief"] == expected
 
 
+@pytest.mark.parametrize("earlier", ["first", "then"])
+@pytest.mark.parametrize("began", [False, True], ids=["being-set-up", "began"])
+def test_what_is_carried_along_stands_before_what_was_said_meanwhile(earlier: str, began: bool) -> None:
+    from nekopower.host.journal.entries import Facts, Row, normalize
+
+    rows = [("created", {"source": "console"}), ("told", {"text": C, "queued": True, "_waits": True}),
+            ("told", {"text": B, "queued": True, "_waits": True, "_earlier": earlier}), *([("turn_start", {})] if began else [])]
+    facts = Facts(id="c", source="console", dispatch_text=D, user_text=D, status="working")
+    made = normalize(facts, [Row(rowid=at, seq=at, ts=float(at), type=kind, payload=payload) for at, (kind, payload) in enumerate(rows, start=10)])
+    assert [entry["text"] for entry in made.entries if entry["type"] == "brief"] == ([B, D, C] if earlier == "first" else [D, B, C])
+
+
 def test_a_question_takes_its_room_with_the_answer() -> None:
     from config.nekopower_settings import TASK_AGENT_ASKED_BEFORE_MAX_TOKENS, TASK_AGENT_SAID_EARLIER_MAX_TOKENS
-    from nekopower.host.task_agents.earlier import room_beside
+    from nekopower.host.task_agents.earlier import Said, room_beside, within
     from nekopower.host.task_agents.untold import Word
+    from utils.tokenize import count_tokens
 
     answer = Word("c", "answer", "yes", (1, 0), asked={"question": "which of them " * 1000}, earlier="first")
     room, alone = room_beside([answer, Word("c", "said", "all else is its own " * 1000, (2, 0))])
     assert not alone and room <= TASK_AGENT_SAID_EARLIER_MAX_TOKENS - TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
     assert room_beside([]) == (TASK_AGENT_SAID_EARLIER_MAX_TOKENS, True)
+    # Also where the answer itself has to be cut.
+    (told,) = _along({"given": WORK, "said": [("a long answer " * 1000, "taken", "answer")]})
+    told.rows[0].more["asked"] = answer.asked
+    ((_each, text),), left_out = within([Said("c0:2", "answer", told.rows[0].text, 0.0, 0, told.rows[0], heard=True)], 2400, cuts=True)
+    assert left_out and 0 < count_tokens(text) <= TASK_AGENT_SAID_EARLIER_MAX_TOKENS - TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
 
 
 def _along(*told: dict[str, Any]) -> list[Any]:

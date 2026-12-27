@@ -343,17 +343,24 @@ class _Builder:
         ]
         if not self.briefed:
             said.append(self._given(row))
+        self._stand_as_said(said, turn["cursor"])
+        for entry in said:
+            entry["turn"] = turn_id
+            _bump(entry, row.rowid)
+        return turn
+
+    def _stand_as_said(self, entries: Sequence[dict[str, Any]], at: int) -> None:
+        """Have what a commission is told as it begins stand in the order it was said, from the row ``at`` on.
+
+        What it was given, and what is carried along, may be of later rows than what was said to it while it waited.
+        """
 
         def place(entry: dict[str, Any]) -> int:
             return 1 if entry.get("given") else self.carried.get(entry["id"], 3)
 
-        for rank, entry in enumerate(sorted(said, key=lambda entry: (place(entry), entry["cursor"]))):
-            entry["turn"] = turn_id
-            # (Its first words may be of later rows than what was said to it while it waited: they stand where the turn does.)
-            entry["cursor"] = max(entry["cursor"], turn["cursor"]) if place(entry) == 3 else turn["cursor"]
-            _bump(entry, row.rowid)
+        for rank, entry in enumerate(sorted(entries, key=lambda entry: (place(entry), entry["cursor"]))):
+            entry["cursor"] = max(entry["cursor"], at) if place(entry) == 3 else at
             self.ranks[entry["id"]] = rank
-        return turn
 
     def _close_turn(self, row: Row, end: str, reason: str | None, code: str | None = None) -> None:
         turn = self.turn
@@ -1020,6 +1027,9 @@ class _Builder:
             # (Put on record once nobody waited for it any more: for no while, as far as that says.)
             self.open_ask.update(state="withdrawn", ended_at=self.open_ask["at"])
             _bump(self.open_ask, self.left_waiting)
+        if self.carried and self.waiting:
+            # (No turn began with these yet.)
+            self._stand_as_said(self.waiting, min(entry["cursor"] for entry in self.waiting))
         for entry in self.entries if self.moved else ():
             # A page of the session it went to never read any of it: all of it is as new as that.
             _bump(entry, self.moved)

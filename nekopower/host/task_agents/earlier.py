@@ -200,9 +200,11 @@ def within(said: Iterable[Said], room: int, *, cuts: bool = False) -> tuple[list
     kept: list[tuple[Said, str]] = []
     said = list(said)
     for each in reversed(said):
-        needs = _needs(each.kind, each.text, (each.row.more.get("asked") or {}) if each.row is not None else {})
+        asked = (each.row.more.get("asked") or {}) if each.row is not None else {}
+        needs = _needs(each.kind, each.text, asked)
         if needs > room:
-            cut = truncate_to_tokens(each.text, room) if cuts and not kept else ""
+            # (What was asked is said with an answer all the same.)
+            cut = truncate_to_tokens(each.text, room - _needs(each.kind, "", asked)) if cuts and not kept else ""
             return [*([(each, cut)] if cut else []), *reversed(kept)], True
         kept.append((each, each.text))
         room -= needs
