@@ -154,6 +154,7 @@ from .schema import (  # noqa: F401
     CARD_SELF_WRITTEN,
     CARD_FIELDS,
     SOURCES,
+    GIVEN_BY_OTHERS,
     ROUTES,
     MESSAGE_KINDS,
     MESSAGE_STATUSES,

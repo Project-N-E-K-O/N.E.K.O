@@ -482,6 +482,8 @@ class _Builder:
         # ``unheard``: the task agent has none of it yet, and may never have, should the user take it back.
         entry = self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""), **_asked_by(payload))
         if payload.get("_earlier"):
+            # ``earlier``: said to an earlier commission, and to this one with what it was given; the user said nothing just then.
+            entry["earlier"] = True
             self.carried[entry["id"]] = 0 if payload["_earlier"] == "first" else 2
         if payload.get("_waits") is True:
             self.waits.add(entry["id"])
@@ -1050,7 +1052,9 @@ def normalize(facts: Facts, rows: Sequence[Row], children: Mapping[str, Child] |
 
 def outline_of(turn: dict[str, Any], entries: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Return the outline of one turn (``TurnOutline``) from its entries."""
-    brief = next((entry for entry in entries if entry["type"] == "brief" and "gone" not in entry), None)
+    briefs = [entry for entry in entries if entry["type"] == "brief" and "gone" not in entry]
+    # What it was given, and not what was said before that and is told with it.
+    brief = next((entry for entry in briefs if entry.get("given")), briefs[0] if briefs else None)
     steps = [entry for entry in entries if entry["type"] in ("tool", "thinking", "plan", "ask")]
     counted: dict[str, int] = {}
     subjects: set[tuple[str, str]] = set()

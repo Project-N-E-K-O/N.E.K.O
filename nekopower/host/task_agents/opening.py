@@ -457,31 +457,27 @@ class OpeningMixin:
     async def _carry_along(self, commission: Commission, session: _Session, earlier: Earlier, opening: Sequence[Word]) -> tuple[list[Word], bool]:
         """Have a commission be told what the user said to those it goes on with and no session had; returns that, and whether some was left out.
 
-        It is on record as said to this one from then on (``Ledger.to_tell_carry``), and waits,
-        is taken, or is said once more like all the rest of what is said to it, should its
-        start come to nothing. What does not fit, whole, in the message that opens it
-        (``TASK_AGENT_SAID_EARLIER_MAX_TOKENS``) stays where it was said, and is shown there as not heard.
-        Raises as ``_moved_to`` does.
+        It is on record as said to this one as well (``Ledger.to_tell_carry``), and waits,
+        is taken, or is said once more like all the rest of what is said to it. Where it was said
+        it waits too, until a session has it from here: should this start come to nothing, it is as it was.
+        What does not fit, whole, in the message that opens it (``TASK_AGENT_SAID_EARLIER_MAX_TOKENS``)
+        stays there alone. Raises as ``_moved_to`` does.
         """
-        if not earlier.now and not earlier.over:
+        session.said_once_more = tuple(earlier.over)
+        if not earlier.now:
             return [], False
         # (Counting tokens takes a while: off the loop.)
         kept, is_left_out = await asyncio.to_thread(lambda: within(earlier.now, room_beside(opening)[0]))
         if not await self._write_settled():
             raise RuntimeError("what became of what was said to it could not be put on record")
-        rows, over = await self._ledger.to_tell_carry(
-            commission.id,
-            [(each.waiting, each.shown(), each.carried()) for each, _text in kept],
-            earlier.over,
-        )
-        self._untold.settle(over)
+        rows = await self._ledger.to_tell_carry(commission.id, [(each.shown(), each.carried()) for each, _text in kept])
         words = [self._untold.add(Word.of(row)) for row in rows]
         for word in words:
             word.give_to(session)
         return words, is_left_out
 
     async def _said_before_it(self, earlier: Earlier, opening: Sequence[Word]) -> tuple[list[Word], bool]:
-        """Return what the user said to the commissions one goes on with and their sessions had, for a session that holds nothing of it; and whether some is left out.
+        """Return what the user said to the commissions one goes on with, was heard, and is not in its session's conversation; and whether some is left out.
 
         In what the words carried along (``_carry_along``) leave of the same room.
         """

@@ -209,6 +209,8 @@ CARD_FIELDS: tuple[str, ...] = ("title", "duty", "summary")
 # (``ask_session``); a commission under the one that asked.
 # "console": filed by the user for one session, in the agency (``NekoPowerHost.commission_in_session``).
 SOURCES: tuple[str, ...] = ("dispatch", "promised", "task_agent", "session", "ask", "cron", "console")
+# What these commissions were given is not the user's words, nor said for them: another session, a schedule, or whoever started them wrote it.
+GIVEN_BY_OTHERS: frozenset[str] = frozenset({"task_agent", "session", "ask", "cron"})
 ROUTES: tuple[str, ...] = ("plugin", "task_agent")
 
 # "note": what a task agent wrote to another session. "done": the host
@@ -251,7 +253,7 @@ _WAITS_NO_MORE = (
 )
 # Why what a commission asked to be woken for is dropped with it.
 COMMISSION_OVER_REASON = "its commission is over"
-# Why what the user said to a commission is said there no more: the one that goes on with it says it (``to_tell_carry``).
+# Why what the user said to a commission is said there no more: the one that goes on with it said it (``to_tell_carry``).
 SAID_WITH_THE_NEXT_REASON = "said with the commission that goes on with this one"
 
 # Why a commission left unfinished by an earlier host process failed.
@@ -1397,8 +1399,10 @@ class SaidTo:
     # them); and the one of an earlier commission that this says once more, for a page's "try again" ("" for none).
     entry: str
     again: str
-    # A session took its opening message.
+    # A session took its opening message; and the one that the commission going on is worked on in did, or the one that is a
+    # copy of, and has it yet: what was said to this one is in that conversation.
     opened: bool
+    is_there: bool
     # All they said to it since, whatever became of that, in the order it was said.
     rows: tuple[ToTell, ...]
 

@@ -145,7 +145,7 @@ export function taskOf(journal: Journal, commission: string, made: readonly Arti
   const views = turns.map((turn) => turn.view.value)
   const last = views[views.length - 1]!
   return {
-    told: briefs[0]?.text.trim() ?? '',
+    told: (briefs.find((brief) => brief.given) ?? briefs[0])?.text.trim() ?? '',
     ...planOf(turns.flatMap(boundOf)),
     acts: turns.reduce((sum, turn) => sum + actsOf(turn), 0),
     from: views[0]!.at || null,

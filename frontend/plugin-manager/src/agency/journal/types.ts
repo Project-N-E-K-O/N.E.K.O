@@ -171,6 +171,8 @@ export interface BriefEntry extends EntryBase {
   name?: string
   /** What the commission was given, not something said to it since. */
   given?: boolean
+  /** The user said it to an earlier commission, which did not hear it, and it was told this one with what that was given: they said nothing just then. */
+  earlier?: boolean
   /** The user said it, and the familiar does not have it yet: it can be taken back. */
   unheard?: boolean
   /** The user said it, and what it was said to is over or stuck without its familiar having it. Gone on with, it is told it, and this is taken away. */

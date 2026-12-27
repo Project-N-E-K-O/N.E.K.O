@@ -93,6 +93,8 @@ class Word:
     # Of what the user said to a commission this one goes on with (``earlier.py``): whether that was before what this one
     # was given ("first") or after it ("then"). "" for all that is said to this one itself.
     earlier: str = ""
+    # And the rows that wait with it there: once a session has it, it is said there no more.
+    repeats: tuple[int, ...] = ()
     # The session it is with: sent to it, or being opened with it. And whether that one turned it away,
     # or failed over it.
     given_to: Any = None
@@ -111,6 +113,7 @@ class Word:
             from_dialogue=bool(row.more.get("from_dialogue")), noted=row.event_seq is not None, event_seq=row.event_seq,
             raw=row.more.get("raw") or {}, asked=row.more.get("asked") or {}, again_of=row.again_of, heard=row.more.get("heard") is True,
             refused=row.refused, question_id=row.question_id or "", earlier=str(row.more.get("earlier") or ""),
+            repeats=tuple(row.more.get("rows") or ()),
         )
 
     @property

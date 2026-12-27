@@ -29,11 +29,9 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from nekopower.host.ledger import SaidTo, ToTell
+from nekopower.host.ledger import GIVEN_BY_OTHERS, Commission, SaidTo, ToTell
 from .untold import Word
 
-# What these commissions were given is not the user's words: another session, a schedule, or whoever started them wrote it.
-_GIVEN_BY_OTHERS = frozenset({"session", "ask", "cron", "task_agent"})
 _HAD = frozenset({"taken", "acted"})
 
 
@@ -44,7 +42,8 @@ class Said:
     # The entry of the journal that shows it first: what it is known by.
     entry: str
     kind: str
-    text: str
+    # What was said; of a commission she handed over, how she put it, and the user's own words.
+    parts: tuple[str, ...]
     created_at: float
     # Which of the commissions it was said to last, by their order.
     last: int
@@ -61,13 +60,23 @@ class Said:
     # It was said before what the commission was given.
     is_before: bool = True
 
+    @property
+    def text(self) -> str:
+        """It as a task agent is told it."""
+        if len(self.parts) < 2:
+            return "".join(self.parts)
+        from config.prompts.prompts_nekopower_brain import TASK_AGENT_COMMISSION_TEMPLATE
+
+        task, words = self.parts
+        return TASK_AGENT_COMMISSION_TEMPLATE.format(commission_id=self.entry.rpartition(":")[0], dispatch_text=task, user_text=words)
+
     def became(self, at: int, *, heard: bool, waits: bool) -> None:
         self.last, self.heard, self.waits = at, self.heard or heard, waits
 
     def shown(self) -> str:
-        """The words a page shows: an answer is told the task agent as its runtime reads answers."""
+        """The user's words, for a page: an answer is told the task agent as its runtime reads answers."""
         raw = (self.row.more.get("raw") or {}) if self.row is not None else {}
-        return str((raw.get("shown") or {}).get("said") or self.text)
+        return str((raw.get("shown") or {}).get("said") or self.parts[-1])
 
     def again(self) -> Word:
         """Return it as it is said once more, to a session that holds nothing of it."""
@@ -85,7 +94,7 @@ class Said:
         return {
             # (To leave what it was at for this: there is nothing it is at any more.)
             "kind": "answer" if self.kind == "answer" else "said", "text": self.text, "created_at": self.created_at,
-            "more": {**more, "of": self.entry, "earlier": "first" if self.is_before else "then"},
+            "more": {**more, "of": self.entry, "earlier": "first" if self.is_before else "then", "rows": list(self.waiting)},
             **({"tainted": row.tainted, "question_id": row.question_id, "again_of": row.id} if row is not None else {}),
         }
 
@@ -96,10 +105,19 @@ class Earlier:
 
     # What none of the sessions had: to be said as the user's words of now.
     now: list[Said] = field(default_factory=list)
-    # What one of them had.
+    # What one of them had, and is not in the conversation this one is worked on in.
     before: list[Said] = field(default_factory=list)
     # The rows of what is said already with what the commission was given, or was told since.
     over: list[int] = field(default_factory=list)
+
+
+def _given(commission: Commission) -> tuple[str, ...]:
+    """Return what a commission was given: the user's words; and before them how she put it, where she handed it over."""
+    task, words = commission.dispatch_text, commission.user_text
+    if commission.source == "console":
+        # (As ``dispatch_text`` they are cut short.)
+        return (words or task,)
+    return (task,) if not words or _on_lines_of_its_own(words, task) else (words,) if _on_lines_of_its_own(task, words) else (task, words)
 
 
 def _on_lines_of_its_own(text: str, whole: str) -> bool:
@@ -123,10 +141,10 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
     for at, told in enumerate(along):
         commission = told.commission
         is_undone = commission.status in ("failed", "blocked")
-        if commission.parent_id is None and commission.source not in _GIVEN_BY_OTHERS:
+        if commission.parent_id is None and commission.source not in GIVEN_BY_OTHERS:
             each = known.get(told.again)
             if each is None:
-                each = Said(told.entry, "said", commission.user_text or commission.dispatch_text, commission.created_at, at)
+                each = Said(told.entry, "said", _given(commission), commission.created_at, at)
                 said.append(each)
             known[told.entry] = each
             if at == itself:
@@ -139,7 +157,7 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
             entry = f"{commission.id}:{row.event_seq}" if row.event_seq is not None else f"{commission.id}/{row.id}"
             each = known.get(str(row.more.get("of") or "")) or known.get(entry)
             if each is None:
-                each = Said(entry, row.kind, str(row.text), row.created_at, at, row)
+                each = Said(entry, row.kind, (str(row.text),), row.created_at, at, row)
                 said.append(each)
             known[entry] = each
             waits = row.state == "waiting" and is_undone and at != itself
@@ -148,8 +166,9 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
                 each.waiting.append(row.id)
             each.is_its_own = each.is_its_own or at == itself
 
-    told_now = along[itself].commission
-    words = (told_now.user_text, told_now.dispatch_text) if given is not None else ()
+    words = _given(along[itself].commission) if given is not None else ()
+    # The last whose opening is in the conversation this one is worked on in: what was said before that was told with it.
+    there = max((at for at, told in enumerate(along) if told.is_there), default=-1)
     found = Earlier()
     where = said.index(given) if given is not None else len(said)
     for at, each in enumerate(said):
@@ -158,13 +177,17 @@ def said_earlier(along: Sequence[SaidTo]) -> Earlier:
         each.is_before = at <= where
         # Said once more since, to a later one: put back into the input, or in the same words. (The same words twice to one
         # are two things said. And of two questions answered alike, both answers were given.)
-        is_repeated = (at <= where and any(_on_lines_of_its_own(each.text, whole) for whole in words)) or any(
-            later.last > each.last and later.kind != "answer" and _on_lines_of_its_own(each.text, later.text) for later in said[at + 1:]
-        )
-        if is_repeated and not (each.kind == "answer" and each.heard):
+        since = [*(words if at <= where else ()), *(
+            part for later in said[at + 1:] if later.last > each.last and later.kind != "answer" for part in later.parts
+        )]
+        left = tuple(part for part in each.parts if not any(_on_lines_of_its_own(part, whole) for whole in since))
+        if not left and not (each.kind == "answer" and each.heard):
             found.over += each.waiting
-        elif each.heard:
-            found.before.append(each)
+            continue
+        each.parts = left or each.parts
+        if each.heard:
+            if each.last > there:
+                found.before.append(each)
         elif each.waits and given is not None:
             # (Not to one that nobody but another session, or a schedule, had filed: the user is not speaking then.)
             found.now.append(each)

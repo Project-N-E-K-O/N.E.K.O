@@ -21,6 +21,7 @@ of it. What an agent was told is read from the agent's side (``untold_world.py``
 
 from __future__ import annotations
 
+import asyncio
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -28,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit.nekopower.host_fakes import wait_until
 from tests.unit.nekopower.untold_world import ACP, BUILTIN, DSH, OUTSIDE, World, held, told_in
 
 pytestmark = pytest.mark.integration_serial
@@ -123,7 +125,7 @@ async def goes_on(
     if not text:
         brief = brief or await last_brief(world)
         said = {"text": brief["text"], "again": brief["id"]}
-    before = len(world.heard()) if world.models or world.name != BUILTIN else 0
+    before = 0 if world.name == BUILTIN else len(world.heard())
     world.script(*turns)
     commission_id = await hand_over(world, **said)
     await world.status(commission_id, ends)
@@ -389,7 +391,8 @@ async def test_a_note_of_another_session_does_not_speak_for_the_user(world: Worl
     from nekopower.host.task_agents.earlier import said_earlier
 
     found = said_earlier(await world.host.ledger.said_along(note.id))
-    assert (found.now, found.over) == ([], []) and [each.text for each in found.before] == [WORK, A]
+    # (Nor what is in the conversation as it is.)
+    assert (found.now, found.over, found.before) == ([], [], [])
 
 
 @runtimes(ACP)
@@ -443,7 +446,7 @@ def test_a_question_takes_its_room_with_the_answer() -> None:
     # Also where the answer itself has to be cut.
     (told,) = _along({"given": WORK, "said": [("a long answer " * 1000, "taken", "answer")]})
     told.rows[0].more["asked"] = answer.asked
-    ((_each, text),), left_out = within([Said("c0:2", "answer", told.rows[0].text, 0.0, 0, told.rows[0], heard=True)], 2400, cuts=True)
+    ((_each, text),), left_out = within([Said("c0:2", "answer", (str(told.rows[0].text),), 0.0, 0, told.rows[0], heard=True)], 2400, cuts=True)
     assert left_out and 0 < count_tokens(text) <= TASK_AGENT_SAID_EARLIER_MAX_TOKENS - TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
 
 
@@ -463,10 +466,10 @@ def _along(*told: dict[str, Any]) -> list[Any]:
                 event_seq=place, state=state, reason="", session_id="s", created_at=0.0, settled_at=None, refused=0,
             ))
         commission: Any = SimpleNamespace(
-            id=f"c{at}", source="console", parent_id=None, user_text=one["given"], dispatch_text=one["given"], created_at=0.0,
-            status=one.get("status", "failed"),
+            id=f"c{at}", source=one.get("source", "console"), parent_id=None, user_text=one["given"], dispatch_text=one.get("task", one["given"]),
+            created_at=0.0, status=one.get("status", "failed"),
         )
-        along.append(SaidTo(commission, f"c{at}:1", one.get("again", ""), one.get("opened", True), tuple(rows)))
+        along.append(SaidTo(commission, f"c{at}:1", one.get("again", ""), one.get("opened", True), one.get("is_there", False), tuple(rows)))
     return along
 
 
@@ -512,6 +515,162 @@ def test_what_the_user_called_off_is_not_said_after_all() -> None:
     assert _found({"given": WORK, "opened": False, "said": [(A, "waiting")]}, new)["first"] == [WORK, A]
     # One that is under way again says its own.
     assert _found({"given": WORK, "said": [(A, "waiting")], "status": "working"}, new)["first"] == []
+
+
+def test_what_the_conversation_holds_is_not_said_again_and_all_else_is() -> None:
+    new = {"given": D, "status": "queued"}
+    first, second = {"given": WORK, "said": [(A, "taken")]}, {"given": C}
+    assert _found({**first, "is_there": True}, new)["had"] == []
+    # Begun anew for the second, which was told the first with it.
+    assert _found(first, {**second, "is_there": True}, new)["had"] == []
+    # Worked on in a copy, or in another session, or begun anew and never opened: whatever is in the conversation, that is not.
+    assert _found(first, second, new)["had"] == [WORK, A, C]
+
+
+def test_what_she_handed_over_is_said_with_the_task_and_not_by_the_words_that_led_to_it_alone() -> None:
+    task, words = "convert the May report to PDF", "yes, do that one too"
+    handed = {"given": words, "task": task, "source": "dispatch", "status": "failed"}
+    both = f"Commission c0\n{task}\nWhat the user said: {words}"
+    new = {"given": D, "status": "queued"}
+    assert _found(handed, new)["had"] == [both]
+    assert _found({**handed, "opened": False}, new)["first"] == [both]
+    # A page's "try again" says the task: only their words are left to say.
+    assert _found(handed, {"given": task, "again": "c0:1", "status": "queued"})["had"] == [words]
+    assert _found({**handed, "given": task}, new)["had"] == [task]
+
+
+def test_an_outline_tells_of_what_was_given_and_not_of_what_was_said_before_that() -> None:
+    from nekopower.host.journal.entries import Facts, Row, normalize
+
+    rows = [("created", {"source": "console"}), ("told", {"text": B, "queued": True, "_waits": True, "_earlier": "first"}), ("turn_start", {})]
+    facts = Facts(id="c", source="console", dispatch_text=D, user_text=D, status="working")
+    made = normalize(facts, [Row(rowid=at, seq=at, ts=float(at), type=kind, payload=payload) for at, (kind, payload) in enumerate(rows, start=10)])
+    assert [outline["brief"] for outline in made.outlines] == [D]
+    assert [entry.get("earlier") for entry in made.entries if entry["type"] == "brief"] == [True, None]
+
+
+@runtimes(BUILTIN, ACP)
+@pytest.mark.parametrize("ends", ["taken-back", "switched-off", "stopped", "no-quota", "host-gone"])
+async def test_what_one_was_to_be_told_waits_where_it_was_where_that_comes_to_nothing_before_it_is(world: World, ends: str) -> None:
+    """The user goes on with it once more: it is said then, once, whatever became of the one in between."""
+    first = await undone(world)
+    agents, host = world.host.task_agents, world.host
+    pays, on = agents._pay_first_request, True
+    # (What is on the user's page as they hand it over: all that is said to it since is news to them.)
+    seen = await host.ledger.run(lambda conn: conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0]) + 1
+
+    async def meanwhile(session: Any) -> bool:
+        nonlocal on
+        assert [word.text for word in agents._untold.of(session.commission_id)] == [B]
+        if ends == "taken-back":
+            await host.abort(session.commission_id, unless_told_since=(seen, ()))
+            await host.was_taken_back(session.commission_id)
+        elif ends == "stopped":
+            await host.abort(session.commission_id)
+        elif ends == "switched-off":
+            on = False
+        elif ends == "host-gone":
+            await host.ledger.close()
+        return ends not in ("no-quota", "host-gone")
+
+    world.monkeypatch.setattr(host, "_agency_takes_work", lambda: on)
+    world.monkeypatch.setattr(agents, "_pay_first_request", meanwhile)
+    handed = asyncio.ensure_future(hand_over(world, D))
+    done, _ = await asyncio.wait([handed], timeout=30)
+    assert done
+    if ends == "host-gone":
+        assert handed.exception() is not None
+        await host.shutdown()
+        await world.open()
+    else:
+        assert (handed.exception() is not None) == (ends == "switched-off")
+        await world.released()
+        world.monkeypatch.setattr(agents, "_pay_first_request", pays)
+        on = True
+        await world.read_anew()
+    assert [row.text for row in await world.host.ledger.to_tell_waiting(first)] == [B]
+    _third, told = await goes_on(world, C)
+    assert told_in([told], *ALL) == ([B, D, C] if ends in ("no-quota", "host-gone") else [B, C])
+    assert await world.host.ledger.to_tell_waiting(first) == []
+    await world.read_anew()
+
+
+@runtimes(BUILTIN, ACP)
+async def test_what_the_user_stopped_once_it_had_begun_is_called_off_with_it(world: World) -> None:
+    await undone(world)
+    turns = world.turns()
+    world.script(held())
+    second = await hand_over(world, D)
+    await world.at_turn(turns + 1)
+    if world.name != BUILTIN:
+        # (Built in, it is known to have it as its model is asked.)
+        await wait_until_opened(world, second)
+    await world.host.abort(second)
+    await world.released()
+    _third, told = await goes_on(world, C)
+    assert told_in([told], *ALL) == [C]
+
+
+async def wait_until_opened(world: World, commission_id: str) -> None:
+    async def opened() -> bool:
+        return any(event.type == "opened" for event in await world.host.ledger.events(commission_id))
+
+    await wait_until(opened, what="its opening being on record")
+
+
+@runtimes(BUILTIN, ACP)
+async def test_a_commission_filed_for_a_note_does_not_stand_in_the_way(world: World) -> None:
+    first = await undone(world)
+    note, _made = await world.host.ledger.create(
+        lanlan_name="Lan", title="a note", dispatch_text="a note", source="session", route="task_agent",
+        session_id=await session_id(world), continues=first, status="done",
+    )
+    await world.host.ledger.append_event(note.id, "opened", {"session_id": await session_id(world)})
+    third, told = await goes_on(world, D)
+    assert (await world.host.ledger.get(third)).continues == note.id
+    assert told_in([told], *ALL) == [B, D]
+
+
+@runtimes(BUILTIN, ACP)
+@pytest.mark.parametrize("ends", ["no-quota", "stopped"])
+async def test_a_session_begun_anew_that_was_told_nothing_holds_nothing(world: World, ends: str) -> None:
+    first = await undone(world)
+    await forgets(world, first)
+    agents = world.host.task_agents
+    pays = agents._pay_first_request
+
+    async def not_now(session: Any) -> bool:
+        if ends == "stopped":
+            await world.host.abort(session.commission_id)
+        return ends == "stopped"
+
+    world.monkeypatch.setattr(agents, "_pay_first_request", not_now)
+    second = await hand_over(world, C)
+    await world.status(second, "failed", "cancelled")
+    await world.released()
+    world.monkeypatch.setattr(agents, "_pay_first_request", pays)
+    _third, told = await goes_on(world, D)
+    before, now = before_and_now(told)
+    assert told_in([before], *ALL) == [WORK, A]
+    assert told_in([now], *ALL) == ([B, C, D] if ends == "no-quota" else [B, D])
+    assert "worked on above in this conversation" not in told and "The conversation it was worked on in is no longer kept" in told
+
+
+@runtimes(ACP)
+async def test_one_passed_by_as_the_one_before_it_was_taken_up_again_is_heard_too(world: World) -> None:
+    first = await undone(world)
+    world.script(held("acts"))
+    second = await hand_over(world, C)
+    await wait_until_opened(world, second)
+    await add(world, second, "in capitals")
+    world.let_go()
+    await world.failed(second)
+    world.script("acts")
+    assert await world.host.tell(first, D)
+    await world.failed(first)
+    third, told = await goes_on(world, "and a border")
+    assert (await world.host.ledger.get(third)).continues == first
+    assert told_in([told], "in capitals", "and a border", *ALL) == ["in capitals", "and a border"]
 
 
 async def _states(world: World, commission_id: str) -> dict[str, str]:

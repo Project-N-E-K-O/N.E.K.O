@@ -421,6 +421,10 @@ describe('what it handed over', () => {
     const report = (cursor: number, status: string) => ({ id: `r${cursor}`, type: 'report', turn: 'u1', at: 1, cursor, status, text: '', artifacts: [] }) as unknown as JournalEntry
     const journal = { turns: { value: [{ id: 'u1', outline: { value: { commission: 'c1' } }, entries: { value: [turn('u1', 0, 9), report(3, 'progress'), report(7, 'done'), report(8, 'progress')] }, loaded: { value: true }, view: { value: { briefs: [], at: 0, endedAt: 9 } } }] } } as unknown as Journal
     expect([taskOf(journal, 'c1', made.value)!, taskOf(journal, 'c1')!].map((task) => [task.made.length, task.madeAt])).toEqual([[1, 7], [0, 0]])
+    // What it was given, and not what was said to an earlier one before that; of one whose beginning is not here, the first there is.
+    const { view } = journal.turns.value[0]!
+    const told = (...briefs: object[]) => { Object.assign(view.value, { briefs }); return taskOf(journal, 'c1')!.told }
+    expect([told({ text: '留着标志', earlier: true }, { text: '用绿色', given: true }), told({ text: '改成蓝的' }), told()]).toEqual(['用绿色', '改成蓝的', ''])
   })
 })
 

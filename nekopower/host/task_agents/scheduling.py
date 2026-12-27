@@ -1611,10 +1611,10 @@ class SchedulingMixin:
                         word.give_to(session)
                     opening = [word for word in self._untold.of(commission.id) if word in opening or word in again]
             # What none of their sessions had is this one's to be told, once: as it is opened first. (Looked at again: some may
-            # have been said to it meanwhile, put back into the input.)
-            left_out = False
-            if commission.continues and not opened:
-                carried, left_out = await self._carry_along(commission, session, await self._earlier_said(commission), opening)
+            # have been said to it meanwhile, put back into the input; and which of them the session still holds is known now.)
+            left_out, earlier = False, await self._earlier_said(commission)
+            if not opened:
+                carried, left_out = await self._carry_along(commission, session, earlier, opening)
                 opening += carried
             for word in opening:
                 # An answer the user gives only now is to what another session asked, or this one before that.
@@ -1685,8 +1685,11 @@ class SchedulingMixin:
             related = await self._related_said(commission, kept)
             role_note = self._changes_nothing_said(commission, kept, template)
 
-            # What they had, where this one holds none of it. (Not in a session of another program: that one is gone on with, or none.)
-            said_before, not_all = ([], False) if begun_in == runtime_name or outside else await self._said_before_it(earlier, opening)
+            # What they had, and this one does not hold. (Not in a session of another program: that one is gone on with, or none.)
+            said_before, not_all = ([], False) if outside else await self._said_before_it(earlier, opening)
+            # Begun anew before, and nothing was opened in it since (the first message did not go out): it is the
+            # runtime's, and there is nothing in it.
+            is_empty = bool(kept.begun_anew) and await self._ledger.opened_last(session.session_id, yet=True) is None
             left_out = left_out or not_all
             from config.prompts.prompts_nekopower_brain import TASK_AGENT_SAID_EARLIER_LEFT_OUT
 
@@ -1735,7 +1738,7 @@ class SchedulingMixin:
             theirs = await self._outside_of(kept) is not None
 
             def first_message(runtime_name: str) -> tuple[list[str | Word], bool]:
-                here = begun_in == runtime_name
+                here = begun_in == runtime_name and not is_empty
                 opens = opens_in(runtime_name)
                 if theirs:
                     # A session the user began in another program: it is told what the user says, and no word of the host's.

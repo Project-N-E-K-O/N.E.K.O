@@ -40,6 +40,7 @@ from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
     FINAL_STATUSES,
+    SAID_WITH_THE_NEXT_REASON,
     SESSION_ROWS_PREFIX,
     Commission,
     Transition,
@@ -1211,6 +1212,13 @@ class RuntimeEventsMixin:
             # Not on record: noted with the next event of the session.
             session.opening_sent = True
             raise
+        if session.said_once_more:
+            # What it was given has these in it: they are not said to the commission they were said to as well.
+            for row in session.said_once_more:
+                self._settles.setdefault(row, ("void", SAID_WITH_THE_NEXT_REASON, None))
+            self._untold.settle(session.said_once_more)
+            session.said_once_more = ()
+            self._spawn(self._write_settled())
         # What copies of the session finished, said with that message: left
         # among what an opening tells until it is on record as told, so that
         # it is not steered in meanwhile (``_tell_of_copies``).
