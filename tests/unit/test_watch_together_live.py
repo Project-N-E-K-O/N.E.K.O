@@ -172,8 +172,11 @@ def scene(monkeypatch):
     from utils import game_route_state
     inbox = live.LiveInbox()
     state = {'game_route_active': True, 'session_id': 's', _TAKEOVER_CALLBACK_INBOX_KEY: inbox}
-    monkeypatch.setattr(game_route_state, '_get_active_game_route_state',
-                        lambda name, game: state if (name, game) == ('Lan', 'watch-together') else None)
+    # Fill the table, never replace the lookup itself: a real role runtime installed under this
+    # fixture may import install_game for the first time, and its from-import would keep the
+    # stand-in for the rest of the process.
+    key = game_route_state._route_state_key('Lan', 'watch-together')
+    monkeypatch.setattr(game_route_state, '_game_route_states', {key: state})
     monkeypatch.setattr(runtime, '_sdk_route_instance_error', lambda _state, _data: None)
     manager = SimpleNamespace(user_language='en', _user_language_explicit=True)
     monkeypatch.setattr(shared_state, 'get_session_manager', lambda: {'Lan': manager})
