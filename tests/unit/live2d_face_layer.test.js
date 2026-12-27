@@ -449,6 +449,7 @@ test('two turns keep their own sentences; a late TTS start gets the already-show
     assert.equal(B.tl.line.sentences[0].text, '第二回合的话。');
     bridge._onSpeechEnd({ detail: { turnId: 'B' } });
     // one-sentence reply whose audio arrives 2 s after the text
+    B.sawSpeech = false; B.silentRuns = 1;   // TTS already found silent once: the short fallback wait applies
     bridge._onTurnStart({ detail: { turnId: 'C' } });
     bridge._onText({ detail: { turnId: 'C', text: '只有一句。' } });
     bridge._onTurnEnd({ detail: { turnId: 'C' } });
@@ -539,6 +540,17 @@ test('speech arriving after the text-only run has finished still gets the senten
     const B = bridge._B;
     const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; } };
     B.face = face; B.queues.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.waiting = [];
+    // once audio has been heard this session, a turn end waits longer for slow TTS instead of acting the text out first
+    B.sawSpeech = true;
+    bridge._onTurnStart({ detail: { turnId: 'W' } });
+    bridge._onText({ detail: { turnId: 'W', text: '慢一点的语音。' } });
+    bridge._onTurnEnd({ detail: { turnId: 'W' } });
+    await new Promise(r => setTimeout(r, 1600));
+    assert.equal(B.textOnly, null);
+    bridge._onSpeechStart({ detail: { turnId: 'W' } });
+    assert.equal(B.tl.line.sentences[0] && B.tl.line.sentences[0].text, '慢一点的语音。');
+    bridge._onSpeechEnd({ detail: { turnId: 'W' } });
+    B.sawSpeech = false;
     bridge._onTurnStart({ detail: { turnId: 'E' } });
     bridge._onText({ detail: { turnId: 'E', text: '一句话。' } });
     bridge._onTurnEnd({ detail: { turnId: 'E' } });
@@ -549,6 +561,7 @@ test('speech arriving after the text-only run has finished still gets the senten
     bridge._onSpeechStart({ detail: { turnId: 'E' } });
     assert.equal(B.tl.line.sentences[0] && B.tl.line.sentences[0].text, '一句话。');
     bridge._onSpeechEnd({ detail: { turnId: 'E' } });
+    B.sawSpeech = false; B.silentRuns = 1;   // F / G below simulate TTS being off
     // F plays text-only; G's turn ends meanwhile and must play right after F
     bridge._onTurnStart({ detail: { turnId: 'F' } });
     bridge._onText({ detail: { turnId: 'F', text: '第一段。' } });
@@ -568,4 +581,197 @@ test('speech arriving after the text-only run has finished still gets the senten
     assert.equal(B.tl.line.sentences[0].text, '第二段。');
     bridge._onSpeechCancel(); B.face = null; B.loop = null;
     delete globalThis.nekoFramePacing; delete globalThis.appState;
+});
+
+// ---- parity with the host's old expression system
+
+test('emotion bindings from the model manager map to expression names; the resident set is left out', () => {
+    const model = { internalModel: { settings: { json: { FileReferences: { Expressions: [
+        { Name: 'smile_big', File: 'expressions/smile_big.exp3.json' }, { Name: 'cry', File: 'exp\\cry.exp3.json' }, { Name: 'glasses', File: 'expressions/glasses.exp3.json' }] } } } } };
+    const m = { getEmotionMapping: () => ({ expressions: { Happy: ['expressions/smile_big.exp3.json'], sad: ['cry.exp3.json', 'missing.exp3.json'], 常驻: ['expressions/glasses.exp3.json'] } }) };
+    assert.deepEqual(bridge._mappedExpressions(m, model), { happy: ['smile_big'], sad: ['cry'] });
+});
+
+test('while the face holds the lock, setEmotion still plays the model\'s own emotion motion and calls onApplied; that motion does not count as a host action', async () => {
+    const B = bridge._B;
+    class FakeFace { constructor() { this.moods = []; this.logs = []; } setActive() {} hostMood(l) { this.moods.push(l); } _log(k) { this.logs.push(k); } destroy() {} }
+    globalThis.NekoFace = FakeFace;
+    globalThis.NekoAdapter = { profile: async () => ({ report: [] }), toFaceOpts: () => ({ ids: { eyeLOpen: ['E'], angleX: ['A'], mouthForm: ['M'] } }) };
+    globalThis.AvatarPerformance = { getDefaultCoordinator: () => ({ acquire: () => ({ id: 'sm' }), release() {} }) };
+    const played = [], state = { currentPriority: 0, reservePriority: 0 };
+    const model = { internalModel: { motionManager: { definitions: { Happy: [{ File: 'm/h1.motion3.json' }], Idle: [{}] }, state } },
+        motion(g, i, p) { played.push([g, i, p]); state.currentPriority = p; return Promise.resolve(true); } };
+    const m = globalThis.live2dManager = { currentModel: model, setEmotion: async () => 'host', _applyTemporaryPoseOverride() {},
+        hasActiveActionMotion: () => state.currentPriority > 1 };
+    await bridge._attachNow(m, model, '');
+    B.lastMotion = null;
+    const rnd = Math.random; Math.random = () => 0;
+    let applied = null;
+    assert.equal(await m.setEmotion('happy', { onApplied: v => { applied = v; } }), true);
+    Math.random = rnd;
+    assert.deepEqual(played, [['Happy', 0, 2]]);
+    assert.equal(applied, true);
+    assert.equal(bridge._hostBusy(), '', 'our own emotion motion does not make the face step aside');
+    B.ownMotion = null;
+    assert.equal(bridge._hostBusy(), 'action', 'someone else\'s motion still does');
+    state.currentPriority = 0;
+    globalThis.NekoFaceBridge.detach();
+    globalThis.NekoFace = NekoFace;
+    delete globalThis.NekoAdapter; delete globalThis.AvatarPerformance; delete globalThis.live2dManager;
+});
+
+test('the tutorial makes the face step aside; taking the lock back clears a leftover host expression; host fallback breath is skipped while held', async () => {
+    const B = bridge._B;
+    globalThis.live2dManager = { hasActiveActionMotion: () => false };
+    globalThis.nekoYuiGuideFaceForwardLock = true;
+    assert.equal(bridge._hostBusy(), 'tutorial');
+    delete globalThis.nekoYuiGuideFaceForwardLock;
+    globalThis.isNekoHomeTutorialInteractionLocked = () => true;
+    assert.equal(bridge._hostBusy(), 'tutorial');
+    delete globalThis.isNekoHomeTutorialInteractionLocked;
+    // an expression the host switched on while the face had stepped aside (music / after a click) is faded out on taking the lock back
+    let cleared = 0, faded = 0, breaths = 0;
+    globalThis.live2dManager = { hasActiveTransientExpression: () => true, smoothResetToInitialState: () => { faded++; return Promise.resolve(); }, clearExpression: () => { cleared++; return Promise.resolve(); } };
+    const keep = B.face; B.face = null;
+    bridge._activate();
+    assert.equal(faded, 1); assert.equal(cleared, 0);
+    globalThis.live2dManager.hasActiveTransientExpression = () => false;
+    bridge._activate();
+    assert.equal(faded, 1, 'nothing left over: nothing to fade');
+    B.face = keep;
+    class FakeFace { setActive() {} hostMood() {} destroy() {} }
+    globalThis.NekoFace = FakeFace;
+    globalThis.NekoAdapter = { profile: async () => ({ report: [] }), toFaceOpts: () => ({ ids: { eyeLOpen: ['E'], angleX: ['A'], mouthForm: ['M'] } }) };
+    globalThis.AvatarPerformance = { getDefaultCoordinator: () => ({ acquire: () => ({ id: 'sb' }), release() {} }) };
+    const model = {}, orig = function () { breaths++; };
+    const m = globalThis.live2dManager = { currentModel: model, setEmotion: async () => 'host', _applyTemporaryPoseOverride() {}, _updateRuntimeBreath: orig };
+    await bridge._attachNow(m, model, '');
+    m._updateRuntimeBreath(0.016);
+    assert.equal(breaths, 0, 'the face drives breathing while it holds the lock');
+    globalThis.NekoFaceBridge.detach();
+    assert.equal(m._updateRuntimeBreath, orig);
+    globalThis.NekoFace = NekoFace;
+    delete globalThis.NekoAdapter; delete globalThis.AvatarPerformance; delete globalThis.live2dManager;
+});
+
+test('bound expressions win; the host emotion lingers as a big expression after speaking', () => {
+    const P = (id) => ({ i: 0, id, min: -1, max: 1, def: 0 });
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 50, state: 'idle', events: [], mood: {}, speechEnd: null, bigLast: -99, bigOn: null,
+        bigExps: [{ name: 'auto_smile', emo: 'joy', deg: .7, ps: [P('a')] }],
+        mapExps: { happy: [{ name: 'user_smile', emo: 'happy', deg: .8, ps: [P('b')], mapped: true }], wink: [{ name: 'user_wink', emo: 'wink', deg: .8, ps: [P('c')], mapped: true }] },
+        prof: null, _push() {}, _nod() {}, setState(s) { this.state = s; } }, NekoFace.prototype);
+    const d = {}; for (const k of ['joy', 'amuse', 'sad', 'surprise', 'anger', 'fear', 'worry', 'weary', 'doubt', 'affection', 'tease', 'excite', 'sulk', 'shy', 'curious', 'gentle', 'calm', 'hesitant', 'sleepy']) d[k] = 0;
+    d.joy = .9;
+    self._bigExprCue(d, 1, {});
+    assert.equal(self.bigOn.X.name, 'user_smile', 'the user\'s binding for happy comes first');
+    self.bigOn = null; self.bigLast = -99; self.state = 'speaking'; self.plan = null;
+    self.hostMood('sad');
+    self.state = 'speaking'; self.endSpeech();
+    assert.equal(self.bigOn, null, 'no sad expression on this model: nothing to linger with');
+    self.hostMood('happy'); self.state = 'speaking'; self.clock += 10; self.endSpeech();
+    assert.equal(self.bigOn && self.bigOn.X.name, 'user_smile');
+    assert.ok(self.bigOn.h >= 4, 'it stays a few seconds');
+    self.bigOn = null; self.bigLast = -99; self.state = 'idle';
+    self.hostMood('wink');
+    assert.equal(self.bigOn && self.bigOn.X.name, 'user_wink', 'a label we do not know still shows the bound expression');
+});
+
+// ---- review round 4 (wehos / bots)
+
+test('a turn whose text-only run is cut by another turn\'s speech is put back and resumed; its late audio still gets the whole text once', async () => {
+    const B = bridge._B;
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, newTurn() {} };
+    B.face = face; B.queues.clear(); B.replays.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.waiting = []; B.sawSpeech = false; B.silentRuns = 1;
+    bridge._onTurnStart({ detail: { turnId: 'A' } });
+    bridge._onText({ detail: { turnId: 'A', text: '甲一。甲二。甲三。' } });
+    bridge._onTurnEnd({ detail: { turnId: 'A' } });
+    await new Promise(r => setTimeout(r, 1600));
+    assert.ok(B.textOnly && B.speakTurn === 'A');
+    bridge._onTurnStart({ detail: { turnId: 'B' } });
+    bridge._onText({ detail: { turnId: 'B', text: '乙一。' } });
+    bridge._onSpeechStart({ detail: { turnId: 'B' } });
+    assert.deepEqual(B.tl.line.sentences.map(x => x.text), ['乙一。']);
+    assert.deepEqual(B.waiting, ['A'], 'A goes back in line');
+    assert.deepEqual(B.queues.get('A'), ['甲一。', '甲二。', '甲三。'], 'with the sentences it had not finished');
+    bridge._onSpeechEnd({ detail: { turnId: 'B' } });
+    assert.ok(B.textOnly && B.speakTurn === 'A', 'A resumes after B');
+    bridge._onSpeechStart({ detail: { turnId: 'A' } });
+    assert.deepEqual([B.tl.line.sentences[0].text, ...B.tl.pending], ['甲一。', '甲二。', '甲三。'], 'A\'s late audio gets its text once, no duplicates');
+    bridge._onSpeechCancel(); B.face = null;
+});
+
+test('a turn that ends while another turn is speaking waits and plays after it', async () => {
+    const B = bridge._B;
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; }, newTurn() {} };
+    B.face = face; B.queues.clear(); B.replays.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.waiting = []; B.sawSpeech = false; B.silentRuns = 1;
+    bridge._onTurnStart({ detail: { turnId: 'P' } });
+    bridge._onText({ detail: { turnId: 'P', text: '先说的。' } });
+    bridge._onSpeechStart({ detail: { turnId: 'P' } });
+    B.sawSpeech = false;                    // keep the short fallback wait for this test
+    bridge._onTurnStart({ detail: { turnId: 'Q' } });
+    bridge._onText({ detail: { turnId: 'Q', text: '后到的。' } });
+    bridge._onTurnEnd({ detail: { turnId: 'Q' } });
+    await new Promise(r => setTimeout(r, 1600));
+    assert.deepEqual(B.waiting, ['Q']);
+    bridge._onSpeechEnd({ detail: { turnId: 'P' } });
+    assert.ok(B.textOnly && B.speakTurn === 'Q');
+    bridge._onSpeechCancel(); B.face = null;
+});
+
+test('text rules: Korean 와 as "and", negations and 最高气温 are not emotions', () => {
+    const none = t => !NekoFace.DIMS.some(k => NekoFace.analyze({ text: t }).dims[k] > .05);
+    for (const t of ['너와 나는 친구야.', '우유와 빵을 샀어.', "I'm not happy with this.", '怒らないで。', '화나지 않았어.', '今天最高气温三十度。']) assert.ok(none(t), t);
+    const d = t => NekoFace.analyze({ text: t }).dims;
+    assert.equal(d("Don't worry, I'm here.").worry, 0);
+    assert.ok(d("Don't worry, I'm here.").gentle > .5);
+    assert.equal(d('걱정 마.').worry, 0);
+    assert.ok(d('와! 대단해').surprise > .5);
+    assert.ok(d('最高！').joy > .5);
+});
+
+test('a sentence with its own emotion is not mixed with the host label; a new turn drops the old label', () => {
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, lastDims: null, hostLabel: 'angry', hostAt: 4,
+        audio: {}, cues: [], _cue() {}, _push() {} }, NekoFace.prototype);
+    self._symCues = () => {};
+    self._startSentence({ text: '有点害羞呢', start: 0, end: 1 });
+    assert.ok(self.plan.dims.shy > .5);
+    assert.ok(self.plan.dims.anger < .05, 'the previous reply\'s anger does not leak in');
+    self.lastDims = null;                   // (the previous sentence's carry-over would count as an emotion of its own)
+    self._startSentence({ text: '好的，我查一下。', start: 0, end: 1 });
+    assert.ok(self.plan.dims.anger > .3, 'a sentence with no emotion of its own still takes the host label');
+    self.newTurn();
+    assert.equal(self.hostLabel, null);
+});
+
+test('names: nekomimi / catear / LEar / foxtail / LTail are ears and tails; 头晕 / 眼晕 / 目眩 are dizzy, 红晕 is not', () => {
+    const phys = ['nekomimi', 'catear', 'LEar', 'REar', 'foxtail', 'LTail'];
+    const prof = adapter.analyzeStatic({ params: [{ id: 'P1', name: '头晕' }, ...phys.map((g, i) => ({ id: 'X' + i, name: 'x' + i }))],
+        physics: phys.map((g, i) => ({ name: g, in: ['ParamAngleX'], out: ['X' + i] })), expressions: [] });
+    assert.deepEqual(prof.ears.map(e => e.id).sort(), ['X0', 'X1', 'X2', 'X3']);
+    assert.deepEqual(prof.tails.flatMap(t => t.segs.map(x => x.id)).sort(), ['X4', 'X5']);
+    assert.equal(prof.sym.swirl && prof.sym.swirl.id, 'P1');
+    const src = { params: [{ id: 'ParamEyeLOpen', name: '', def: 1 }, { id: 'ParamBrowLY', name: '', def: 0 }], physics: [],
+        expressions: ['头晕', '眼晕', '目眩', '红晕'].map((n, i) => ({ name: n, params: [['ParamEyeLOpen', .5 + i * .1, 'Multiply'], ['ParamBrowLY', .2 + i * .1, 'Add']] })) };
+    const labels = adapter.classifyExps(src, adapter.analyzeStatic(src)).map(x => x.label && x.label.emo);
+    assert.deepEqual(labels, ['dizzy', 'dizzy', 'dizzy', null]);
+});
+
+test('switching to pointer follow while looking away puts the eyeballs back to default first (multi-frame, with save / load)', () => {
+    const ids = ['EX', 'EY', 'EL', 'ER', 'AX', 'AY', 'AZ', 'MF'], def = i => (i === 2 || i === 3 ? 1 : 0), vals = {}, saved = {};
+    ids.forEach((id, i) => { vals[i] = saved[i] = def(i); });
+    const core = { getParameterIndex: id => ids.indexOf(id), getParameterMinimumValue: i => (i >= 4 && i <= 6 ? -30 : i === 2 || i === 3 ? 0 : -1),
+        getParameterMaximumValue: i => (i >= 4 && i <= 6 ? 30 : 1), getParameterDefaultValue: def,
+        getParameterValueByIndex: i => vals[i], setParameterValueByIndex: (i, v) => { vals[i] = v; }, addParameterValueByIndex: (i, v) => { vals[i] += v; } };
+    const H = {}, model = { internalModel: { coreModel: core, on: (e, f) => { H[e] = f; }, motionManager: { groups: {}, stopAllMotions() {} } }, autoFocus: false };
+    let follow = false;
+    const F = new NekoFace(model, { ids: { eyeBallX: ['EX'], eyeBallY: ['EY'], eyeLOpen: ['EL'], eyeROpen: ['ER'], angleX: ['AX'], angleY: ['AY'], angleZ: ['AZ'], mouthForm: ['MF'] }, pointerFollow: () => follow });
+    const frame = () => { Object.assign(vals, saved); H.beforeMotionUpdate(); H.afterMotionUpdate(); Object.assign(saved, vals); };
+    for (let i = 0; i < 20; i++) frame();
+    for (let i = 0; i < 3; i++) { F.gaze.x = F.gaze.tx = -.3; frame(); }
+    assert.ok(saved[0] < -.2, 'the face wrote the eyes to one side and the runtime saved it');
+    follow = true;
+    for (let i = 0; i < 60; i++) frame();
+    Object.assign(vals, saved); H.beforeMotionUpdate();
+    assert.ok(Math.abs(vals[0]) < 1e-6, `the saved base is back at default (${vals[0]})`);
+    F.destroy();
 });

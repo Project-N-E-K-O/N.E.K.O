@@ -64,7 +64,7 @@
     // 猫耳（物理算完再加：Blue cat 实测 Param38/45 竖起、41/44 负 = 压平、正 = 往前垂、39/46 往后转）
     ear: { twitchEvery: { idle: [5, 12], listening: [2.5, 6], speaking: [6, 14], thinking: [4, 9] } },
     // 尾巴：9 节旋转，按节延迟形成波浪
-    bigExp: { min: .65, gap: 12, a: .25, hold: [1.2, 2.6], r: .7 },   // 模型自带大表情：多深才放、间隔、起 / 停 / 落（秒）
+    bigExp: { min: .65, gap: 12, a: .25, hold: [1.2, 2.6], r: .7, linger: { gap: 4, w: .7, hold: [4, 6.5], r: 2.2 } },   // linger：说完后的情绪余味（挂几秒、慢慢落）   // 模型自带大表情：多深才放、间隔、起 / 停 / 落（秒）
     tail: { segs: 9, phase: 0.55, baseHz: 0.3, baseAmp: 0.14, physDamp: 0.45 },    // physDamp 只用在通用适配器
     breath: { rate: 0.27, depth: 0.5 },                   // 次/秒；情绪会改
     micro: { idleEvery: [2, 5.5], listenEvery: [1.4, 3.6], dur: [0.25, 0.45] },     // 空闲 / 倾听时的自发微表情；漏情 0.3~0.45 秒
@@ -219,7 +219,7 @@
     [/^(唉|哎)/, { weary: .6, sad: .3 }],
     [/笨蛋|傻瓜|小笨/, { tease: .5, affection: .4 }],
     [/不好意思|害羞|讨厌啦|人家/, { shy: .6 }],
-    [/没关系|别担心|不要紧|陪着你/, { gentle: .6 }],
+    [/没关系|别担心|不要紧|陪着你|别太?自责|别难过|别伤心/, { gentle: .6 }],
     [/真的吗|真的[？?]/, { surprise: .4 }],
     [/……\s*$|不过……|可是……/, { hesitant: .4 }],
     [/^(嗯|唔)/, { hesitant: .35, calm: .2 }],
@@ -227,7 +227,7 @@
     [/[？?]\s*$/, { curious: .3 }],
     [/好累|累死/, { weary: .6 }],
     [/是不是.{0,4}累|辛苦|早点睡|要注意|熬夜|又不睡|不好好吃饭|着凉|感冒|发烧|手心.{0,4}(热|凉|冰)|多穿点|别累着/, { worry: .55, gentle: .45 }],
-    [/不错|太好了|好棒|开心|成功/, { joy: .55 }],
+    [/不错|太好了|好棒|开心|成功|真棒|厉害|最爽|好爽|可以的|干得漂亮/, { joy: .55 }],
     [/没做出来|还是没|可惜|失败|没赶上/, { sad: .35, weary: .25 }],
     [/对不起|抱歉/, { sad: .4, shy: .3 }],
     // 常用情绪词（不靠语音标签也能认出来；任何模型、任何对话都走这里）
@@ -252,7 +252,7 @@
     [/^乖|乖[。，！]|别紧张|别怕|没事的|不怕不怕/, { gentle: .6, affection: .3 }],
     [/^我在[。！呢]?$|我在呢|我陪着你|有我在|我一直都在/, { gentle: .6, affection: .45 }],
     [/别蒙我|别糊弄|糊弄我|别骗我|骗我/, { doubt: .5, sulk: .3 }],
-    [/行吧|那我不问了|随你吧?/, { weary: .45, sulk: .25 }],
+    [/(?<![你我他她就])行吧|那我不问了|随你吧?/, { weary: .45, sulk: .25 }],   // 「我就说你行吧」是夸，不是无奈
     [/凑过来|过来[吧点]|贴贴/, { affection: .6, tease: .3 }],
     [/你都得|给我(听|看|记)|必须/, { tease: .4, sulk: .2 }],
     [/记住了|以后也只能|只能是我/, { affection: .45, tease: .3 }],
@@ -274,7 +274,7 @@
     [/\b(why|how come|i wonder|curious)\b/i, { curious: .4 }],
     // 日本語
     [/(笑|ふふ|えへへ|あはは|くすくす|ww+$)/, { amuse: .6, joy: .4 }],
-    [/(嬉しい|うれしい|楽しい|たのしい|やった|最高|よかった)/, { joy: .6 }],
+    [/(嬉しい|うれしい|楽しい|たのしい|やった|最高(?![\u4e00-\u9fff])|よかった)/, { joy: .6 }],   // 「最高气温」不算
     [/(悲しい|かなしい|寂しい|さびしい|泣き|涙|つらい|辛い)/, { sad: .65 }],
     [/(ごめん|すみません|申し訳)/, { sad: .4, shy: .3 }],
     [/(怒|むかつく|うるさい|ムカ|許さない)/, { anger: .6 }],
@@ -293,7 +293,7 @@
     [/(화나|짜증|열받|싫어)/, { anger: .6 }],
     [/(무서|겁나)/, { fear: .6, worry: .3 }],
     [/(걱정|조심해)/, { worry: .55, gentle: .3 }],
-    [/(와+|헐|진짜[？?]|정말[？?]|대박)/, { surprise: .55 }],
+    [/(?:^|[\s"'“])와+(?=[\s!?.,~…！？]|$)|와{2,}|헐|진짜[？?]|정말[？?]|대박/, { surprise: .55 }],   // 「와」也是「和」：只认句首 / 单独喊出来的
     [/(사랑해|좋아해)/, { affection: .7, shy: .25 }],
     [/(부끄러|창피)/, { shy: .65 }],
     [/(졸려|피곤|잘 자)/, { sleepy: .5, weary: .3 }],
@@ -301,7 +301,10 @@
   ];
   // 文字明确说了反话的：把对应成分去掉（「哭了我可不管」不是难过）
   const TEXT_NOT = [[/哭了我可不管|哭了别找我|才不会哭|哭什么哭/, ['sad']], [/不(生气|气)了|没生气/, ['anger']], [/不怕|别怕/, ['fear']],
-    [/\bnot (sad|upset)\b|\bdon'?t (be sad|cry)\b/i, ['sad']], [/\bnot (angry|mad)\b/i, ['anger']], [/\bdon'?t be (scared|afraid)\b|\bnot (scared|afraid)\b/i, ['fear']]];
+    [/\bnot (sad|upset)\b|\bdon'?t (be sad|cry)\b/i, ['sad']], [/\bnot (angry|mad)\b/i, ['anger']], [/\bdon'?t be (scared|afraid)\b|\bnot (scared|afraid)\b/i, ['fear']],
+    [/\bnot (?:so |very |really |too )?(happy|glad|great|amazing)\b/i, ['joy']], [/\b(don'?t|do not|no need to|nothing to) worry\b/i, ['worry']],
+    [/怒らない|怒ってない|怒ってません|怒らないで/, ['anger']], [/心配しないで|心配ない|心配いらない/, ['worry']],
+    [/걱정\s?마|걱정하지\s?마|걱정\s?없/, ['worry']], [/화나지\s?않|화\s?안\s?나/, ['anger']], [/안\s?좋아|좋지\s?않/, ['joy']]];
   // 括号里的动作描写（模型回复里常有：（猫耳耷拉下来，声音发颤））→ 当作描述，和语音标签同等可信
   const STAGE = [
     [/耷拉|垂下|低下头|低头|声音发颤|哽咽|红了眼|眼眶|抽泣|吸鼻子/, { sad: .7 }],
@@ -681,6 +684,18 @@
         const ps = X.params.map(([id, v, b]) => { const r = res(id); return r && { ...r, v: +v, b: b || 'Add' }; }).filter(Boolean);
         if (ps.length) this.bigExps.push({ name: X.name, emo: X.label.emo, deg: X.label.deg || .7, gesture: X.kind === 'gesture', ps });
       }
+      // 用户在模型管理里给情绪绑定的表情（{ happy: [表情名…] }）：认得出参数的都收下，不管我们自己有没有给它打上标签
+      this.mapExps = {};
+      const MX = this.opts.mapExps || {};
+      if (pr && pr.exps) for (const g in MX) {
+        const names = new Set((MX[g] || []).map(String)), L = [];
+        for (const X of pr.exps) {
+          if (!names.has(String(X.name)) || X.kind === 'costume' || X.params.some(([id]) => blockedIds.has(id))) continue;
+          const ps = X.params.map(([id, v, b]) => { const r = res(id); return r && { ...r, v: +v, b: b || 'Add' }; }).filter(Boolean);
+          if (ps.length) L.push({ name: X.name, emo: g, deg: .8, ps, mapped: true });
+        }
+        if (L.length) this.mapExps[String(g).toLowerCase()] = L;
+      }
       this.bigOn = null; this.bigLast = -99;
       // 配套动画参数：范围决定动法
       this.anims = [];
@@ -733,6 +748,9 @@
     _bigExprCue(d, apex, s) {   // 情绪够深（≥ .65）、离上次 ≥ 12 秒才放；一次一个；手势表情只配对应的情绪
       if (this.clock - this.bigLast < CFG.bigExp.gap) return;
       let dom = null, dv = 0; for (const k of DIMS) if (d[k] > dv) { dv = d[k]; dom = k; }
+      // 用户自己绑定的表情最优先
+      const mg = this._authorGroup(dom), ml = mg && (this.mapExps || {})[mg];
+      if (ml && dv >= CFG.bigExp.min) { this._startBig(ml[Math.floor(Math.random() * ml.length)], apex, dv); return; }
       // 模型作者在情绪动作里配好的组合（星星眼 + 齿口 + 捂嘴……）：按作者的用法出
       const au = this.prof && this.prof.author;
       if (au && dv >= CFG.bigExp.min) {
@@ -749,10 +767,30 @@
       const want = alias[dom] || [dom];
       const cands = this.bigExps.filter(X => want.includes(X.emo) && dv >= CFG.bigExp.min + (X.deg - .7) * .3);
       if (!cands.length) return;
-      const X = cands[Math.floor(Math.random() * cands.length)], B = CFG.bigExp;
-      const w = clamp(.55 + (dv - B.min) * 1.3, .55, 1);
-      this.bigOn = { X, at: this.clock + (apex - this.getTime()) - B.a * .5, a: B.a, h: B.hold[0] + (B.hold[1] - B.hold[0]) * dv, r: B.r, w };   // 用一直往前走的时钟：说完话语音时间归零也能淡出
-      this.bigLast = this.clock; this._log('expr:' + X.name, { emo: X.emo, w: +w.toFixed(2) });
+      this._startBig(cands[Math.floor(Math.random() * cands.length)], apex, dv);
+    }
+    _startBig(X, apex, dv, hold) {
+      const B = CFG.bigExp, w = clamp(.55 + (dv - B.min) * 1.3, .55, 1);
+      this.bigOn = { X, at: this.clock + (apex - this.getTime()) - B.a * .5, a: B.a, h: hold || B.hold[0] + (B.hold[1] - B.hold[0]) * dv, r: B.r, w };   // 用一直往前走的时钟：说完话语音时间归零也能淡出
+      this.bigLast = this.clock; this._log('expr:' + X.name, { emo: X.emo, w: +w.toFixed(2), mapped: !!X.mapped });
+    }
+    // 情绪余味：主程序给的情绪（回合的情绪分析）在说完 / 没在说话时用模型自己的大表情挂几秒再慢慢落下（原来的表情系统会一直挂到下一次情绪）
+    _linger(label) {
+      if (!label || this.clock - this.bigLast < CFG.bigExp.linger.gap || (this.bigOn && this.clock < this.bigOn.at + this.bigOn.a + this.bigOn.h)) return;
+      const g = String(label).toLowerCase(), B = CFG.bigExp;
+      let L = (this.mapExps || {})[g];
+      if (!L) {
+        const d = LABEL[g]; if (!d) return;
+        let dom = null, dv = 0; for (const k in d) if (d[k] > dv) { dv = d[k]; dom = k; }
+        const alias = { amuse: ['joy', 'amuse'], joy: ['joy', 'amuse'], affection: ['affection', 'joy'], worry: ['worry', 'fear'], fear: ['fear', 'worry'], weary: ['weary', 'doubt'], doubt: ['doubt', 'weary'] };
+        const want = alias[dom] || [dom];
+        L = (this.bigExps || []).filter(X => want.includes(X.emo) && !X.gesture && X.deg <= .85);    // 余味用不夸张的那几套
+      }
+      if (!L || !L.length) return;
+      const X = L[Math.floor(Math.random() * L.length)];
+      this._startBig(X, this.getTime() + .35, B.linger.w, rnd(B.linger.hold[0], B.linger.hold[1]));
+      this.bigOn.w = B.linger.w; this.bigOn.r = B.linger.r; this.bigOn.at = this.clock + .35 - B.a * .5;
+      this._log('linger', { label: g, name: X.name });
     }
     _writeBig() {
       const O = this.bigOn; if (!O) return;
@@ -861,8 +899,9 @@
     hostMood(label) {
       label = String(label || '').toLowerCase();
       if (label === 'neutral' || label === 'calm' || label === 'normal') { this.hostLabel = null; this._log('hostMood', { label }); return; }   // 平静：清掉之前的兜底情绪
-      if (!LABEL[label]) return;
+      if (!LABEL[label] && !(this.mapExps || {})[label]) return;
       this.hostLabel = label; this.hostAt = this.clock; this._log('hostMood', { label });
+      if (!LABEL[label]) { if (this.state === 'idle') this._linger(label); return; }   // 只有用户绑定的表情，没有对应成分：直接挂表情
       if (this.state === 'speaking' && this.plan && !DIMS.some(k => this.plan.dims[k] > .05)) {
         const d = zeroDims(); addDims(d, LABEL[label], .7); for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
         this.plan.dims = d; this.lastDims = d;
@@ -870,8 +909,11 @@
         const d = zeroDims(); addDims(d, LABEL[label], .7); for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
         this.lastDims = d; if (this.speechEnd == null) this.speechEnd = this.clock;
         for (const k of DIMS) this.mood[k] = Math.max(this.mood[k] || 0, d[k] * .6);
+        if (this.state === 'idle') this._linger(label);       // 在想 / 在听的时候先不挂，等说完再挂
       }
     }
+    // 新的一个回合：上一回合的情绪标签不再兜底
+    newTurn() { this.hostLabel = null; }
     speak(line) {
       this.line = line; this.sentIdx = -1; this.speechEnd = null; this.cues = [];
       Object.assign(this.audio, { meanEnv: 0, nEnv: 0, f0s: [] });
@@ -879,6 +921,7 @@
     }
     endSpeech() {
       this.speechEnd = this.clock; this.setState('idle'); this._log('end');
+      if (this.hostLabel && this.clock - (this.hostAt || -99) < 90) this._linger(this.hostLabel);
       // 说完之后的那一下：问句 → 看着你等回答；闹别扭 → 扭开头再偷瞄回来；难过 → 眼神落下、呼一口气
       const P = this.plan, d = (P && P.dims) || zeroDims(), txt = P ? clean(P.s.text) : '';
       if (/[？?]\s*$/.test(txt)) {
@@ -961,9 +1004,14 @@
 
     // ---------------------------------------------------------------- 句子 → 计划（含义 + 时间）
     _startSentence(s) {
-      // 句子本身读不出情绪时，用主程序最近给的情绪标签（20 秒内）兜底
-      const host = this.hostLabel && this.clock - this.hostAt < 20 ? this.hostLabel : null;
-      const P = analyze(host && !s.mood ? Object.assign({}, s, { mood: host, weight: .4 }) : s, this.lastDims);
+      // 句子本身读不出情绪时，才用主程序最近给的情绪标签（20 秒内）兜底；句子自己有情绪就不掺
+      const host = this.hostLabel && this.clock - this.hostAt < 20 && !s.mood ? this.hostLabel : null;
+      const run = { key: _descRun.key, n: _descRun.n };
+      let P = analyze(s, this.lastDims);
+      if (host && !DIMS.some(k => P.dims[k] > .05)) {
+        _descRun.key = run.key; _descRun.n = run.n;          // 第二次分析同一句：别让「同一标签连用」的计数多算一次
+        P = analyze(Object.assign({}, s, { mood: host, weight: .4 }), this.lastDims);
+      }
       this.plan = Object.assign(P, { s, apexAt: timeAt(s, P.apexIdx) });
       this.lastDims = P.dims;
       this.audio.firstInSent = true;
@@ -1406,8 +1454,10 @@
       if (this.P.mouthUp && this.P.mouthDown) { this._set01('mouthUp', Math.max(0, mfv)); this._set01('mouthDown', Math.max(0, -mfv)); }   // 嘴角上扬 / 下垂分成两个参数的模型
       this._mouthBias = clamp(C.mouthOpen, 0, 0.6);
       if (this.opts.pointerFollow && this.opts.pointerFollow()) {     // 宿主开了鼠标跟随：眼珠让给它，只叠一点我们的视线
+        // 刚切过来：我们之前直接写的眼珠值已经被运行库存成了底值，先放回默认，不然鼠标跟随会一直叠在偏的那一侧
+        if (!this._ptrFollow) { this._ptrFollow = true; this._setN('eyeBallX', 0); this._setN('eyeBallY', 0); }
         for (const [k, v] of [['eyeBallX', g.x], ['eyeBallY', g.y]]) { const p = this.P[k]; if (p) this._addDeg(k, v * .3 * (p.max - p.min) / 2); }   // 记下加的量，下一帧先减回去，不会越叠越多
-      } else { this._setN('eyeBallX', g.x); this._setN('eyeBallY', g.y); }
+      } else { this._ptrFollow = false; this._setN('eyeBallX', g.x); this._setN('eyeBallY', g.y); }
       this._symTick(t, dt, C, lid, sq);
       const H = this.hm, en = clamp(1 + C.energy, 0.35, 1.8);
       const yd = this.nz.yd(t) * (this.state === 'speaking' ? CFG.drift.yaw.talk : CFG.drift.yaw.quiet);

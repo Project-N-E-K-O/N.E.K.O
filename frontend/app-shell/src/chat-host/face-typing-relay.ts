@@ -1,7 +1,7 @@
 // 表情层（static/live2d/face）只在主窗口运行；桌面版的输入框在单独的聊天窗口（/chat）。
 // 这里在聊天窗口里把「正在输入」经跨窗口总线发给主窗口，让角色进入倾听。只发信号，不带文字内容；限频。
 export const FACE_TYPING_TOPIC = 'neko-face-typing';
-const MIN_GAP_MS = 600;
+const MIN_GAP_MS = 200;   // 要明显小于表情引擎判「停顿」的 0.6 秒（CFG.listen.pauseGap），否则匀速打字也会被当成停下
 
 interface TypingBus {
     publish(topic: string, payload: unknown, options?: { targetScope?: string }): unknown;

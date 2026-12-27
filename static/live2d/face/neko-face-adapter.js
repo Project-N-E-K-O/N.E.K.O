@@ -35,7 +35,7 @@
     ['tear',    'eye',  /流泪|眼泪|^泪$|^涙$|涙(?!目)|哭哭|^cry|tears?\b/i],
     ['heart',   'eye',  /心心眼|爱心眼|愛心眼|ハート|heart.?eye|^爱心$|^heart$/i],
     ['star',    'eye',  /星星眼|キラ|亮晶晶|sparkl|star.?eye|^星星$/i],
-    ['swirl',   'eye',  /眩晕|^晕\d*$|晕晕|晕眼|ぐるぐる|spiral|dizzy|蚊香/i],       // 「红晕」是脸红，不是晕眼
+    ['swirl',   'eye',  /(?<![红紅腮])晕|(?<![红紅腮])暈|眩|ぐるぐる|spiral|dizzy|蚊香/i],       // 晕 / 眩都算（头晕、眼晕、目眩），只排除「红晕、腮晕」这类脸红
     ['money',   'eye',  /打米|钱眼|money|\$/i],
     ['squeeze', 'lid',  /[＞>]\s*[＜<]|xx眼|＞＜/],
     ['halfLid', 'lid',  /半睁眼|半睁|ジト目|jito|half.?lid/i],
@@ -72,10 +72,11 @@
   const BLOCK_RX = /发情|色色|nsfw|脱|内衣|胸|乳|裸|水印|watermark|帽子|头饰|发型|髪型|髪色|色変更|明るさ|服色|靴|袜|靴下|丈|長さ|变小|钢板|小胸|^\\$|开关.*(衣|服|帽)|衣服|服装切|costume|outfit|color/i;
 
   // 英文按单词认（驼峰也拆开）：CatEar、Ear_L 算；Heart、Tear、Beard 里的 ear 不算；双马尾不是尾巴
-  const words = s => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  // 拆词：驼峰（catEar）和连续大写后跟词（LEar → L Ear）都拆开
+  const words = s => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
   const hasWord = (s, W) => words(s).some(w => W.includes(w));
-  const EAR_SET_RX = { test: s => /耳|みみ|猫儿/.test(s) || hasWord(s, ['ear', 'ears', 'mimi']) }, EAR_NOT_RX = /耳饰|耳飾|耳環|耳环|耳坠|耳墜|ピアス|earring|耳机|イヤホン|headphone/i;
-  const TAIL_SET_RX = { test: s => /尾|しっぽ|シッポ/.test(s) || hasWord(s, ['tail', 'tails', 'sippo']) }, TAIL_NOT_RX = /马尾|馬尾|ポニー|ponytail|twin.?tail|pig.?tail|ツインテ|双马尾|雙馬尾|髪|发|髮|蝴蝶结|リボン|ribbon/i;
+  const EAR_SET_RX = { test: s => /耳|みみ|猫儿/.test(s) || hasWord(s, ['ear', 'ears', 'mimi', 'nekomimi', 'catear', 'catears', 'foxear', 'foxears', 'dogear', 'bunnyear', 'rabbitear']) }, EAR_NOT_RX = /耳饰|耳飾|耳環|耳环|耳坠|耳墜|ピアス|earring|耳机|イヤホン|headphone/i;
+  const TAIL_SET_RX = { test: s => /尾|しっぽ|シッポ/.test(s) || hasWord(s, ['tail', 'tails', 'sippo', 'shippo', 'foxtail', 'cattail', 'dogtail']) }, TAIL_NOT_RX = /马尾|馬尾|ポニー|ponytail|twin.?tail|pig.?tail|ツインテ|双马尾|雙馬尾|髪|发|髮|蝴蝶结|リボン|ribbon/i;
   const NOT_EAR_OUT_RX = /眼|目|eye|瞳|眉|口|嘴|mouth/i;
   const LEFT_RX = /左|\bL\b|_L\b|L\d*$|hidari|left/i, RIGHT_RX = /右|\bR\b|_R\b|R\d*$|migi|right/i;
 
@@ -187,7 +188,7 @@
     [/哭|泣|涙|泪|cry|tear|sad|悲|难过|かなし/i, 'sad'], [/生气|怒|angry|anger|おこ|ぷんぷん/i, 'anger'],
     [/嘟嘴|pout|ぷく/i, 'sulk'], [/惊|驚|びっくり|surpris|shock|吃惊/i, 'surprise'], [/害怕|怖|fear|scare|こわ/i, 'fear'],
     [/脸红|害羞|照れ|blush|shy|赤面/i, 'shy'], [/无语|wuyu|^wy$|呆れ|speechless|ジト/i, 'weary'], [/白眼|^by$|嫌|disgust/i, 'weary'],
-    [/眩晕|^晕|晕晕|晕眼|yyy|ぐるぐる|dizzy|spiral/i, 'dizzy'], [/半睁|bzy|眠|睡|sleep|ねむ/i, 'sleepy'], [/慌|焦|panic|あせ|汗|sweat/i, 'worry'],
+    [/(?<![红紅腮])[晕暈]|眩|yyy|ぐるぐる|dizzy|spiral/i, 'dizzy'], [/半睁|bzy|眠|睡|sleep|ねむ/i, 'sleepy'], [/慌|焦|panic|あせ|汗|sweat/i, 'worry'],
     [/舌|tongue|べー|略/i, 'tease'], [/笑|开心|嬉|喜|happy|joy|smile|にこ|わら/i, 'joy'], [/＞＜|><|xx/i, 'amuse'],
     [/比心|bx|捂嘴|swz|挥手|hs$|手势|hand|手$/i, 'gesture'],
   ];
@@ -559,10 +560,10 @@
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型缓存）
   async function profile(app, model, modelUrl, opts = {}) {
     const key = 'nekoAdapter:' + modelUrl, fp = fingerprint(model);
-    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 4, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
+    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 5, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
     if (!opts.fresh) {
       let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
-      if (c && c.v === 4 && c.fp === fp) {
+      if (c && c.v === 5 && c.fp === fp) {
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
         if (c.pendingVision && app && opts.vision !== false && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
           const prof = c.prof;
