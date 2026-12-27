@@ -5,7 +5,7 @@ import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeFamiliar, settleRequest } from '@/api/console'
 import { carryOn, handOver } from './handOver'
-import { startCommission } from './journal/client'
+import { getSessions, startCommission } from './journal/client'
 import { useAgencyStore } from './store'
 import type { Handing } from './store'
 
@@ -58,6 +58,7 @@ it('is made and given that, each by a number of its own, and is over then', asyn
   expect(vi.mocked(startCommission).mock.calls[0]![2]).not.toBe(number())
   expect([store.handing, store.handingOver.size]).toEqual([null, 0])
   // Nothing of it is left to be gone on with.
+  await settle()
   expect([await load(), store.handing]).toEqual([false, null])
   expect(times()).toEqual([1, 1])
 })
@@ -154,5 +155,17 @@ describe('no answer came', () => {
     const [first, again] = vi.mocked(startCommission).mock.calls
     expect(again).toEqual(hadBack ? undefined : first)
     expect([{ ...store.drafts }, store.handingOver.size]).toEqual([hadBack ? { 's-new': WORK.text } : {}, 0])
+  })
+  it.each([['on its way', false], ['while the list was read still', true]])('as it was given it, and the user had it back at once, %s: loaded anew, nothing is sent', async (_when, isBack) => {
+    vi.mocked(settleRequest).mockRejectedValue(lost)
+    vi.mocked(startCommission).mockImplementationOnce(isBack ? () => Promise.reject(lost) : never)
+    vi.mocked(getSessions).mockImplementationOnce(never)
+    void begin()
+    await settle()
+    expect(store.sent.map((each) => each.state)).toEqual([isBack ? 'failed' : 'going'])
+    store.takeBack(store.sent[0]!.id)
+    await settle()
+    await load()
+    expect([{ ...store.drafts }, times(), store.handing, store.handingOver.size]).toEqual([{ 's-new': WORK.text }, [1, 1], null, 0])
   })
 })

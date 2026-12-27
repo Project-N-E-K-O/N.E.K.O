@@ -84,7 +84,7 @@ beforeEach(() => {
   Object.assign(held, { handing: null, handingOver: reactive(new Map()), drafts: {}, sent: [] })
   fails = null
   whenKnown.mockImplementation(() => new Promise(() => {}))
-  said.mockImplementation(async (session, text) => { if (fails) held.sent.push({ id: 1, request: 'n-1', session, text, state: 'failed', failure: fails }) })
+  said.mockImplementation(async (session, text, _how, _entry, request) => { if (fails) held.sent.push({ id: 1, request, session, text, state: 'failed', failure: fails }) })
   vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS })
   vi.mocked(readKind).mockImplementation(async (name) => rowOf(name))
   vi.mocked(listAccounts).mockImplementation(async (name) => ({ accounts: ACCOUNTS[name] ?? [], default: 'own' }))
@@ -631,7 +631,7 @@ describe('summoning another to take something over', () => {
       await settle()
       await filled()
       await press('summon-make')
-      expect(whenKnown).toHaveBeenLastCalledWith('n-1')
+      expect(whenKnown).toHaveBeenLastCalledWith(said.mock.calls[said.mock.calls.length - 1]![4])
       // (The page is left by then: they are at the new one.)
       unmount!()
       since()
