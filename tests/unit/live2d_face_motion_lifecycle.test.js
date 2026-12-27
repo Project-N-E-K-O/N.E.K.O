@@ -369,3 +369,20 @@ test('on a read-only terminal, where results come without a turn, they belong to
     await f.seconds(6); assert.ok(t.dims().joy > .4 && t.dims().sad === 0, 'A keeps its own');
     t.end('A'); t.speak('B'); await f.seconds(.5); assert.ok(t.dims().sad > .5 && t.dims().joy === 0, 'B has its own');
 }));
+
+test('speech without text does not keep the face of the reply before', () => withFace(async f => {
+    const t = turn(f);
+    t.say('A', PLAIN); await f.seconds(.3); await t.mood('A', 'angry'); await f.seconds(2); t.end('A'); await f.seconds(3);
+    assert.ok(f.B.face.dim.anger > .3, 'still fading');
+    t.start('B'); t.speak('B'); await f.seconds(8); assert.ok(f.B.speaking && f.B.face.dim.anger < .02, String(f.B.face.dim.anger));
+}));
+
+test('a request its caller has already withdrawn is refused; one that is taken plays on after the caller is done with it', () => withFace(async f => {
+    f.setRandom(() => 0);
+    const gone = new f.ctx.AbortController(); gone.abort();
+    assert.deepEqual([await f.m.setEmotion('sad', { isCurrent: () => false }), await f.m.setEmotion('sad', { signal: gone.signal })], [false, false]);
+    assert.ok(f.B.own === null && f.B.face.hostLabel == null);
+    let pending = true; const gate = deferred(), load = f.load; f.load = async g => { await gate.promise; return load(g); };
+    assert.equal(await f.m.setEmotion('happy', { isCurrent: () => pending }), true); pending = false;
+    await f.seconds(1); gate.resolve(); await f.frames(5); assert.equal(f.playing(), 'happy');
+}));

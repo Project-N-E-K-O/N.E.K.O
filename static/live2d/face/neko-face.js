@@ -739,7 +739,7 @@
     // label：要说的这个回合的情绪（还没算出来就没有）。上一段话的情绪和余味都到此为止，不带进来
     speak(line, label) {
       this.line = line; this.sentIdx = -1; this.speechEnd = null; this.cues = []; this.plan = null;   // 没有文字的语音不重演上一条回复
-      this.lastDims = null; this.moodRun = null; this.turnMood(label);
+      this.lastDims = null; this.dimTarget = zeroDims(); this.moodRun = null; this.turnMood(label);
       Object.assign(this.audio, { meanEnv: 0, nEnv: 0, f0s: [] });
       this.setState('speaking');
     }

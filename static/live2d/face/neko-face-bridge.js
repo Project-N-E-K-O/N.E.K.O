@@ -587,6 +587,8 @@
     if (typeof emo === 'function') {
       const emoFn = function (emotion, options) {
         if (B.session && B.face && B.model === this.currentModel && !(options && options.performanceSession)) {
+          // 递进来时就已经作废的不收，和主程序一样。收下就算办成（马上答复），之后调用方的 isCurrent 会变，不能再拿来判断动作要不要放
+          if (options && ((typeof options.isCurrent === 'function' && !options.isCurrent()) || (options.signal && options.signal.aborted))) return Promise.resolve(false);
           const given = giveMood(emotion);
           try { emotionMotion(this, emotion); } catch (_) {}        // 不等它启动
           if (options && typeof options.onApplied === 'function') { try { options.onApplied(true); } catch (_) {} }
