@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: 'De casa',
     asks: {
-      every_tool: { short: 'Pregunta antes de un comando', long: 'Pregunta antes de comandos y de salir de su carpeta' },
-      writes_and_commands: { short: 'Pregunta si cambia algo fuera', long: 'Pregunta antes de cambiar algo fuera de su carpeta' },
+      every_tool: { short: 'Pregunta antes de un comando', long: 'Pregunta: comandos u otra carpeta' },
+      writes_and_commands: { short: 'Pregunta si cambia algo fuera', long: 'En su carpeta puede no preguntar' },
       none: { short: 'No pregunta', long: 'Lo hace todo sin preguntarte' },
       untried: { short: 'Aún sin probar', long: 'Aún no hemos probado este tipo: puede actuar sin preguntarte antes' },
     },

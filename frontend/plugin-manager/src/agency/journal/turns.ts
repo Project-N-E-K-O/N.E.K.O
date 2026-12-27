@@ -57,7 +57,7 @@ export interface Draft {
 const isStep = (entry: JournalEntry): boolean =>
   entry.type === 'thinking' || entry.type === 'tool' || entry.type === 'plan' || entry.type === 'ask'
   || (entry.type === 'notice' && entry.level === 'error')
-  // How it stands, said along the way. What it says at the end is no step (`turnView`).
+  // How it stands, said along the way. What it says at the end is among what it said (`turnView`).
   || (entry.type === 'report' && entry.status === 'progress')
 
 /** What was changed in one turn: each file once, with everything that was added and taken away. */
@@ -100,14 +100,13 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   const pieces: TurnPiece[] = []
   let began = false
   const end = head ? head.end : outline?.end ?? null
-  // What it reported last, unless it said something itself between its last step before that and the end: then it is what it
-  // said. (The line of a session and the search go by the same: `reports_as_replies` of the host's `journal/entries.py`.)
+  // What it reported last, where it said nothing itself after that: it is what it said. Not where its last words before it are the
+  // same word for word. (The line of a session and the search go by this too: `reports_as_replies` of the host's `journal/entries.py`.)
   let reported: ReportEntry | null = null
-  /** Something was said since the last step: a word on what it is about to do is no answer once it did it. */
-  let said = false
+  let said = ''
   const spoke = (text: string) => {
     if (!text.trim()) return
-    said = true
+    said = text.trim()
     reported = null
   }
   // Somebody spoke in between: what the familiar does next starts with its own name again.
@@ -117,7 +116,6 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     interrupted = false
   }
   const step = (entry: StepEntry) => {
-    said = false
     speaks(entry.id, entry.at)
     const last = pieces[pieces.length - 1]
     if (last?.kind === 'process') last.steps.push(entry)
@@ -156,7 +154,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
       step(withDraft(entry as StepEntry, written))
     } else if (entry.type === 'report') {
       reports.push(entry)
-      if (entry.text.trim()) reported = said ? null : entry
+      if (entry.text.trim()) reported = said === entry.text.trim() ? null : entry
     } else if (entry.type === 'notice' || entry.type === 'compacted') {
       pieces.push({ kind: 'line', id: entry.id, entry })
     }

@@ -1056,22 +1056,15 @@ def normalize(facts: Facts, rows: Sequence[Row], children: Mapping[str, Child] |
     return builder.finish()
 
 
-def _is_step(entry: Mapping[str, Any]) -> bool:
-    """Whether an entry is a step of the work, and no word of the task agent (``isStep`` of ``turns.ts``)."""
-    kind = entry["type"]
-    return kind in ("tool", "thinking", "plan", "ask") or (kind == "notice" and entry["level"] == "error") or (
-        kind == "report" and entry["status"] == "progress"
-    )
-
-
 def reports_as_replies(entries: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     """Return the reports that are what a task agent said at the end of a turn, by the turn: the id of the entry.
 
-    What it reported last is that where it said nothing itself between its
-    last step before the report and the end of the turn. What it said
-    before that step is no answer: many begin with a word on what they are
-    about to do, and then only report. One that says it once more after it
-    reported (the agents of other makers do) has said it itself.
+    What it reported last is that where it said nothing itself after it.
+    What it said before is no answer, however shortly before: many say what
+    they are about to do, or that they are done, and then only report. Only
+    where its last words before it are the report word for word is it not
+    shown once more. One that says it again after it reported (the agents
+    of other makers do) has said it itself.
 
     Known only once the turn is over: until then it may still say it. The
     page, the line of a session and the search all go by this, the page in
@@ -1080,22 +1073,19 @@ def reports_as_replies(entries: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     """
     found: dict[str, str] = {}
     over: set[str] = set()
-    # The turns in which it said something since its last step.
-    said: set[str] = set()
+    # By turn, what it said last.
+    said: dict[str, str] = {}
     for entry in entries:
-        turn = entry["turn"]
+        turn, kind = entry["turn"], entry["type"]
         if turn is None:
             continue
-        if entry["type"] == "turn":
-            if entry["end"] is not None:
-                over.add(turn)
-        elif _is_step(entry):
-            said.discard(turn)
-        elif entry["type"] == "reply" and entry["text"].strip():
-            said.add(turn)
+        if kind == "turn" and entry["end"] is not None:
+            over.add(turn)
+        elif kind == "reply" and entry["text"].strip():
+            said[turn] = entry["text"].strip()
             found.pop(turn, None)
-        elif entry["type"] == "report" and entry["text"].strip():
-            if turn in said:
+        elif kind == "report" and entry["status"] != "progress" and entry["text"].strip():
+            if said.get(turn) == entry["text"].strip():
                 found.pop(turn, None)
             else:
                 found[turn] = entry["id"]

@@ -142,17 +142,9 @@ def _last_row(conn: sqlite3.Connection) -> int:
 def rows_of(
     conn: sqlite3.Connection, commission_ids: list[str], upto: int | None = None, *, without: tuple[str, ...] = ()
 ) -> dict[str, list[Row]]:
-    """The rows of these commissions, by id; as far as ``upto``.
-
-    Of the types ``without``, only that they are there: with nothing in
-    them, but for the name of the tool that was called (the call of a report
-    is no step, ``entries``).
-    """
+    """The rows of these commissions, by id; as far as ``upto``. Of the types ``without``, only that they are there: with nothing in them."""
     found: dict[str, list[Row]] = {cid: [] for cid in commission_ids}
-    payload_of = (
-        "CASE WHEN type = 'tool_start' AND json_valid(payload) THEN json_object('tool_name', json_extract(payload, '$.tool_name')) "
-        f"WHEN type IN ({', '.join('?' for _ in without)}) THEN NULL ELSE payload END"
-    ) if without else "payload"
+    payload_of = f"CASE WHEN type IN ({', '.join('?' for _ in without)}) THEN NULL ELSE payload END" if without else "payload"
     for start in range(0, len(commission_ids), 400):
         some = commission_ids[start : start + 400]
         marks = ", ".join("?" for _ in some)

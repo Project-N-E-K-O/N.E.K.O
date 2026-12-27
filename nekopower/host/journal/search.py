@@ -90,7 +90,7 @@ _SCHEMA = (
     "CREATE VIRTUAL TABLE words USING fts5(text, content='', tokenize='unicode61 remove_diacritics 2')",
 )
 
-# Rows of which only that they are there counts (a reply ends with one): what is in them is not read, but for which tool was called.
+# Rows of which only that they are there counts (a reply ends with one): what is in them is not read.
 _ONLY_THERE: tuple[str, ...] = ("tool_start", "tool_update", "tool_end", "thinking_end", "usage", "context", "work", "plan")
 
 # (Without what the full-text index takes for a mark: the kana's dots and hyphen, and what stands for a voiced sound alone.)
@@ -255,9 +255,8 @@ def _plan(conn: sqlite3.Connection, upto: int, ends: str, theirs: Sequence[str])
 def texts_of(made: Normalized) -> list[_Text]:
     """What was said among the entries of a commission: by the user or whoever gave it, and by the task agent.
 
-    What it reported is what it said only where it said nothing itself at
-    the end of its turn (``reports_as_replies``); any other report is not
-    shown as said.
+    What it reported is what it said only where it did not say it itself
+    (``reports_as_replies``); any other report is not shown as said.
     """
     found = []
     reported = set(reports_as_replies(made.entries).values())

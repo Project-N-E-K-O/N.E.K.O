@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: '우리 집',
     asks: {
-      every_tool: { short: '명령 전에 물어봄', long: '명령 전과 폴더 밖을 건드리기 전에 먼저 물어봐요' },
-      writes_and_commands: { short: '폴더 밖을 바꾸기 전에 물어봄', long: '폴더 밖을 바꾸기 전에 먼저 물어봐요' },
+      every_tool: { short: '명령 전에 물어봄', long: '명령과 폴더 밖은 먼저 물어봐요' },
+      writes_and_commands: { short: '폴더 밖을 바꾸기 전에 물어봄', long: '폴더 안 읽기·수정은 안 묻기도 해요' },
       none: { short: '묻지 않음', long: '무엇을 하든 먼저 묻지 않아요' },
       untried: { short: '아직 써 보지 않음', long: '이 종류는 아직 써 보지 않았어요. 먼저 묻지 않고 움직일 수 있어요' },
     },

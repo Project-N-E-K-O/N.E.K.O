@@ -69,11 +69,11 @@ async def test_what_was_said_is_found_where_the_journal_has_it_and_nothing_else_
     host = _builtin(hosts, tmp_path, ScriptedLLM([
         [think("plum thought"), say("I look for the pears."), call("glob", {"pattern": "plum*.md"}), usage(100), finish("tool_calls")],
         _report("ready", "no medlar was there"), _report("ready", "no quince was there"),
-        [say("There are no figs."), *_report("ready", "no sorb was there")],
+        [say("I am through."), *_report("ready", "no sorb was there")], [say("There are no figs."), *_report("ready", "There are no figs.")],
     ]))
     done = await _over(host, await _dispatch(host, "count the apples"))
     entries = {entry["type"]: entry for entry in (await host.journal.page(done.session_id, before=None, limit=80))["entries"]}
-    # What it said before it looked is no answer: what it reported then is what it said.
+    # What it said before is no answer: what it reported then is what it said.
     for words, kind in (("apples", "brief"), ("pears", "reply"), ("medlar", "report")):
         (found,) = (await host.search_journals(words))["found"]
         (place,) = found["places"]
@@ -97,10 +97,13 @@ async def test_what_was_said_is_found_where_the_journal_has_it_and_nothing_else_
     (report,) = [entry for entry in (await host.journal.page(quiet.session_id, before=None, limit=80))["entries"] if entry["type"] == "report"]
     (found,) = (await host.search_journals("quince"))["found"]
     assert [(place["entry"], place["what"]) for place in found["places"]] == [(report["id"], "reply")]
-    # One that said it itself as it reported: the report is not shown, nor found. (That it called for a report is no step.)
-    spoke = await _over(host, await _dispatch(host, "and once more"))
-    assert (await host.search_journals("sorb"))["found"] == [] and len((await host.search_journals("figs"))["found"]) == 1
-    assert (await host.journal.standing([spoke.session_id]))[spoke.session_id]["said"] == "There are no figs."
+    # So it is of one that said it was through as it reported; of one that said the same word for word, it is there once.
+    through = await _over(host, await _dispatch(host, "and once more"))
+    assert [found["session"] for found in (await host.search_journals("sorb"))["found"]] == [through.session_id]
+    assert (await host.journal.standing([through.session_id]))[through.session_id]["said"] == "no sorb was there"
+    twice = await _over(host, await _dispatch(host, "and a last time"))
+    (found,) = (await host.search_journals("figs"))["found"]
+    assert (found["session"], found["total"]) == (twice.session_id, 1)
 
 
 async def test_words_are_found_as_a_person_looks_for_them(host):

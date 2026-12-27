@@ -58,7 +58,8 @@ describe('a turn', () => {
 
   it('splits the process where the user put in a word, and lists each kind of entry somewhere', () => {
     const turn = view(entriesOf(builtin), 'c-5')
-    expect(turn.pieces.map((piece) => piece.kind)).toEqual(['process', 'brief', 'who', 'process', 'reply'])
+    // (It answered, and reported that in other words.)
+    expect(turn.pieces.map((piece) => piece.kind)).toEqual(['process', 'brief', 'who', 'process', 'reply', 'reply'])
     const first = turn.pieces[0]!
     expect(first.kind === 'process' && first.steps.map((step) => step.type)).toEqual([
       'thinking', 'plan', 'tool', 'tool', 'notice', 'tool', 'tool', 'ask', 'tool', 'tool',
@@ -71,7 +72,7 @@ describe('a turn', () => {
     const at = mine.findIndex((entry, index) => index > 1 && entry.type === 'brief')
     const word = mine[at]!
     const twice = [...mine.slice(0, at + 1), { ...word, id: 'again', cursor: word.cursor + 0.5 }, ...mine.slice(at + 1)]
-    expect(turnView(id, twice, [], null, true).pieces.map((piece) => piece.kind)).toEqual(['process', 'brief', 'brief', 'who', 'process', 'reply'])
+    expect(turnView(id, twice, [], null, true).pieces.map((piece) => piece.kind)).toEqual(['process', 'brief', 'brief', 'who', 'process', 'reply', 'reply'])
     // Not heard yet: nobody goes on.
     expect(turnView(id, mine.slice(0, at + 1), [], null, true).pieces.map((piece) => piece.kind)).toEqual(['process', 'brief'])
     const writing = turnView(id, mine.slice(0, at + 1), [{ id: 'next', type: 'reply', text: '有雨', from: 0, at: 9 }], null, true).pieces.slice(2)
@@ -111,24 +112,27 @@ describe('a turn', () => {
     const last = turnView(id, quiet, [], null, true).pieces.pop()!
     expect(last.kind === 'reply' && last.text).toContain('没有雨')
   })
-  it('says a report also where all it said before was what it is about to do, once the turn is over; and no report that it said itself', () => {
+  it('says a report whatever it said before that, once the turn is over; and not where it said it itself', () => {
     let cursor = 0
     const put = (type: string, more = {}) => ({ type, id: `x:${++cursor}`, cursor, rev: cursor, at: cursor, turn: 't', commission: 'x', ...more }) as unknown as JournalEntry
-    const [begins, looks, answers] = [put('reply', { text: '我来看一下这三个文件。' }), put('tool', { state: 'ok', ended_at: 2, tool_kind: 'read', subject: 'prices.csv', result: '' }), put('reply', { text: '最贵的是丝绸。' })]
+    const [begins, looks, through, answers] = [put('reply', { text: '我来看一下这三个文件。' }), put('tool', { state: 'ok', ended_at: 2, tool_kind: 'read', subject: 'prices.csv', result: '' }), put('reply', { text: '我看完了。' }), put('reply', { text: '最贵的是丝绸。' })]
     const report = (text: string, status = 'done') => put('report', { status, text, artifacts: [] })
     const ready = report('最贵的是丝绸（48）')
     const said = (entries: JournalEntry[], end: string | null = 'done', drafts: Parameters<typeof turnView>[2] = []) =>
       turnView('t', [{ ...put('turn', { ended_at: end && 9, end }), id: 't' } as JournalEntry, ...entries], drafts, null, true)
         .pieces.flatMap((piece) => (piece.kind === 'reply' ? [piece.text] : []))
     expect(said([begins, looks, ready])).toEqual(['我来看一下这三个文件。', '最贵的是丝绸（48）'])
-    // How far it got, said along the way, is a step as well.
-    expect(said([begins, report('看完两个了', 'progress'), ready])).toEqual(['我来看一下这三个文件。', '最贵的是丝绸（48）'])
-    // As the agents of other makers do: once more after it reported, or before that. Not twice, whatever it did then.
+    // Right before it reports, too, and also where that is an answer already, in other words.
+    expect(said([looks, through, ready])).toEqual(['我看完了。', '最贵的是丝绸（48）'])
+    expect(said([looks, answers, ready])).toEqual(['最贵的是丝绸。', '最贵的是丝绸（48）'])
+    // The same word for word is there once.
+    expect(said([looks, put('reply', { text: '\n最贵的是丝绸（48） ' }), ready])).toHaveLength(1)
+    // As the agents of other makers do: once more after it reported. Not twice, whatever it did then.
     expect(said([begins, looks, ready, answers])).toEqual(['我来看一下这三个文件。', '最贵的是丝绸。'])
-    expect(said([looks, answers, ready])).toEqual(['最贵的是丝绸。'])
     expect(said([looks, ready, answers, put('plan', { steps: [] })])).toEqual(['最贵的是丝绸。'])
-    // What it reported last, where there are two.
+    // What it reported last, where there are two; how far it got, said along the way, is a step.
     expect(said([looks, ready, answers, looks, report('还差一个文件', 'blocked')])).toEqual(['最贵的是丝绸。', '还差一个文件'])
+    expect(said([begins, report('看完两个了', 'progress')])).toEqual(['我来看一下这三个文件。'])
     // It is still at it: it may say it itself yet, and what is written of that meanwhile is that.
     expect(said([begins, looks, ready], null)).toEqual(['我来看一下这三个文件。'])
     expect(said([begins, looks, ready], null, [{ id: 'next', type: 'reply', text: '最贵', from: 0, at: 9 }])).toEqual(['我来看一下这三个文件。', '最贵'])

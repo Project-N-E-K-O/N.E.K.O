@@ -91,35 +91,38 @@ def test_what_a_commission_was_given_is_there_while_it_waits_and_is_the_same_ent
     assert not _by_type(normalize(_facts(status="done"), waits[:1]), "brief")
 
 
-def test_a_report_is_what_it_said_where_it_said_nothing_itself_since_its_last_step():
+def test_a_report_is_what_it_said_where_it_said_nothing_itself_after_it():
     say = ("text", {"text": "I look at the three files."})
     look = ("tool_start", {"tool_call_id": "a", "tool_name": "read", "args": {"file_path": "a.csv"}})
+    done = ("text", {"text": "I am through."})
     answer = ("text", {"text": "It is silk."})
     calls = ("tool_start", {"tool_call_id": "r", "tool_name": "report", "args": {"status": "ready"}})
     ready = ("report", {"status": "ready", "summary": "silk (48)"})
-    along = ("report", {"status": "progress", "summary": "two of three read"})
     over = ("ended", {"reason": "completed"})
 
     def told(*rows: tuple[str, dict[str, Any]]) -> list[str]:
         made = normalize(_facts(), _rows(("turn_start", {}), *rows))
         replies = reports_as_replies(made.entries)
-        assert set(replies) <= {turn["turn"] for turn in made.outlines} and made.outlines[0]["has_reply"] is (bool(replies) or bool(_by_type(made, "reply")))
+        assert made.outlines[0]["has_reply"] is (bool(replies) or bool(_by_type(made, "reply")))
         return [entry["text"] for entry in made.entries if entry["id"] in replies.values()]
 
-    # A word on what it is about to do is no answer; nor is one before a step of any other kind.
-    for step in (look, ("thinking", {}), ("plan", {"steps": [{"text": "a"}]}), along, ("error", {"message": "not taken"})):
-        assert told(say, step, calls, ready, over) == ["silk (48)"], step
-    assert told(look, calls, ready, over) == ["silk (48)"]
-    # It said it itself: before it reported, or once more after that, whatever it did then.
-    assert told(say, look, answer, calls, ready, over) == []
+    # Whatever it said before: what it is about to do, that it is through, right before it reports; or nothing.
+    for before in ((look,), (say, look), (say, look, done), (done,), (look, answer)):
+        assert told(*before, calls, ready, over) == ["silk (48)"], before
+    # But the same word for word, but for the blanks around it, right before that; not so where it said something else since.
+    same = ("text", {"text": "\n silk (48) \n"})
+    assert told(look, same, calls, ready, over) == []
+    assert told(same, look, calls, ready, over) == []
+    assert told(same, look, done, calls, ready, over) == ["silk (48)"]
+    # It said it itself after it reported, whatever it did then.
     assert told(say, look, calls, ready, answer, over) == []
     assert told(look, calls, ready, answer, ("plan", {"steps": []}), over) == []
     # What it reported last, where it reported twice; the one before that it may have said itself.
     assert told(look, calls, ready, calls, ("report", {"status": "blocked", "summary": "no, stuck"}), over) == ["no, stuck"]
-    assert told(look, calls, ready, answer, look, calls, ("report", {"status": "ready", "summary": "linen (50)"}), over) == ["linen (50)"]
-    # A question it puts to the user is what it said as well; how far it got, said along the way, is a step.
+    assert told(look, calls, ready, answer, calls, ("report", {"status": "ready", "summary": "linen (50)"}), over) == ["linen (50)"]
+    # A question it puts to the user is what it said as well; how far it got, said along the way, is not.
     assert told(say, look, ("report", {"status": "waiting", "summary": "Which list?"}), ("asked", {"question_id": "q", "kind": "report"}), over) == ["Which list?"]
-    assert told(say, look, along, over) == []
+    assert told(say, look, ("report", {"status": "progress", "summary": "two of three read"}), over) == []
     # Until the turn is over it may still say it itself.
     assert told(say, look, calls, ready) == []
 
