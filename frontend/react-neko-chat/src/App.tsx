@@ -1457,9 +1457,19 @@ function CompactChatApp(props: CompactChatAppProps) {
     compactPointerGuardRef.current?.guardSoft();
   }, []);
 
+  const compactChoicesSuspended = compactCollapsing || compactChoiceLayoutPending;
+  const previousCompactChoicesSuspendedRef = useRef(false);
+  useLayoutEffect(() => {
+    const resumed = previousCompactChoicesSuspendedRef.current && !compactChoicesSuspended;
+    previousCompactChoicesSuspendedRef.current = compactChoicesSuspended;
+    // 移除 inert 不改变尺寸，布局回传和超时恢复都要让宿主重算点击区域。
+    if (resumed && compactChoiceLayerOpen) {
+      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+    }
+  }, [compactChoiceLayerOpen, compactChoicesSuspended]);
+
   // 选项冒出来：鼠标底下可能换成了选项。和选项按钮自己的可点条件一致：加载占位、加载中的旧选项、
   // 输入框禁用时（比如在录音）都是灰的，变成能点的那一刻也算冒出来
-  const compactChoicesSuspended = compactCollapsing || compactChoiceLayoutPending;
   const compactChoicesDisabled = composerDisabled || compactChoicesSuspended;
   const compactChoicesClickable = compactChoiceLayerOpen
     && !compactChoicesDisabled
