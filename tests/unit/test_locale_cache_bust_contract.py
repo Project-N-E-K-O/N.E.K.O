@@ -1031,6 +1031,12 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-24-acp-theater-cast-merge",
         "2026-12-25-visit-data-refusal-copy",
         "2026-12-27-theater-cast-hopscotch-merge",
+        "2026-12-24-memory-nebula",
+        "2026-12-25-memory-nebula-merge",
+        "2026-12-26-memory-nebula-hopscotch-merge",
+        "2026-12-26-memory-nebula-settings-merge",
+        "2026-12-27-memory-nebula-theater-merge",
+        "2026-12-27-visit-data-refusal-theater-cast-merge",
     }
 )
 
@@ -1043,7 +1049,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "ec2d1a0e35eec688df8ab3f458e03f77823ae8bad3fdb1a95d06b63c9ec55137"
+LOCALE_KEY_SIGNATURE = "4eacf9fea901191419f54b948ce9261bb5150de0997319e506fc9e9e29dae0a1"
 
 
 _BUMP_INSTRUCTIONS = (
