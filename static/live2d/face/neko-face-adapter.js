@@ -409,13 +409,13 @@
     const cdi = await get(fr.DisplayInfo), phys = await get(fr.Physics);
     const core = model.internalModel.coreModel, n = core.getParameterCount ? core.getParameterCount() : core._model.parameters.count;
     const coreIds = core._model ? Array.from(core._model.parameters.ids) : [];
-    const names = safe(() => new Map(((cdi || {}).Parameters || []).map(p => [p.Id, p.Name])), new Map());
+    const names = safe(() => new Map(((cdi || {}).Parameters || []).map(p => [p.Id, String(p.Name || '')])), new Map());
     const params = (coreIds.length ? coreIds : [...names.keys()]).map((id, i) => {
       const q = { id, name: names.get(id) || '' };
       if (coreIds.length) try { q.def = core.getParameterDefaultValue(i); } catch (_) {}
       return q;
     });
-    const dict = safe(() => new Map((((phys || {}).Meta || {}).PhysicsDictionary || []).map(d => [d.Id, d.Name])), new Map());
+    const dict = safe(() => new Map((((phys || {}).Meta || {}).PhysicsDictionary || []).map(d => [d.Id, String(d.Name || '')])), new Map());
     const physics = safe(() => ((phys || {}).PhysicsSettings || []).flatMap(s => safe(() => [{ name: dict.get(s.Id) || s.Id, in: (s.Input || []).map(i => i.Source.Id), out: (s.Output || []).map(o => o.Destination.Id) }], [])), []);
     const expressions = [];
     for (const e of fr.Expressions || []) { const d = await get(e && e.File); if (d) safe(() => expressions.push({ name: e.Name, params: (d.Parameters || []).map(p => [p.Id, p.Value, p.Blend || 'Add']) })); }

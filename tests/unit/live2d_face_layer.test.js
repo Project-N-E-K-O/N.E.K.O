@@ -938,6 +938,16 @@ test('swapping one motion file for another in the same group rebuilds the profil
     assert.equal(adapter.fingerprint(model('a.motion3.json')), adapter.fingerprint(model('a.motion3.json')));
 });
 
+test('a display name that is not text does not switch the layer off', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async u => ({ ok: true, json: async () => (u.endsWith('cdi3.json') ? { Parameters: [{ Id: 'ParamAngleX', Name: 123 }, { Id: 'Tear1', Name: 'Tears' }] } : { Meta: { PhysicsDictionary: [{ Id: 'P1', Name: 7 }] }, PhysicsSettings: [{ Id: 'P1', Input: [], Output: [{ Destination: { Id: 'Tear1' } }] }] }) });
+    const ids = ['ParamAngleX', 'Tear1'], core = { getParameterCount: () => 2, getParameterDefaultValue: () => 0, getParameterValueByIndex: () => 0, _model: { parameters: { count: 2, ids } } };
+    try {
+        const prof = await adapter.profile(null, { internalModel: { coreModel: core, settings: { json: { FileReferences: { DisplayInfo: 'a.cdi3.json', Physics: 'a.physics3.json' } } } } }, 'm/x.model3.json', { fresh: true });
+        assert.deepEqual([prof.ids.angleX, Object.keys(prof.sym)], [['ParamAngleX'], ['tear']]);
+    } finally { globalThis.fetch = realFetch; }
+});
+
 test('a hostile parameter name does not stall the page', () => {
     const t = process.hrtime.bigint();
     adapter.analyzeStatic({ params: [{ id: 'X', name: 'Flower' + '1'.repeat(5000) + 'X' }, { id: 'Y', name: 'Star' + '_'.repeat(5000) }, { id: 'Z', name: 'Flower' + '_'.repeat(5000) + 'X' }], physics: [], expressions: [] });
