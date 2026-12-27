@@ -261,7 +261,7 @@
       if (B.wrapped.rndFn && m.triggerRandomEmotion === B.wrapped.rndFn) m.triggerRandomEmotion = B.wrapped.rnd;
       if (B.wrapped.pmFn && m.playMotion === B.wrapped.pmFn) m.playMotion = B.wrapped.pm;
     }
-    if (B.driveOn) { try { B.driveOn.im.off('beforeMotionUpdate', B.driveOn.fn); } catch (_) {} B.driveOn = null; }
+    if (B.ownOn) { try { B.ownOn.off('beforeMotionUpdate', beforeOwnMotion); B.ownOn.off('afterMotionUpdate', afterOwnMotion); } catch (_) {} B.ownOn = null; }
     B.wrapped = null;
     stopLoop();
   }
@@ -349,7 +349,7 @@
       finally { m._avatarPerformanceBypassLocks = bypass; }
     }).then(ok => {
       if (ok !== true || !current()) return over();
-      own.phase = 'play'; own.at = now();
+      own.phase = 'play'; own.at = now(); ownerPlaying(true);
       // 动作文件里声明的参数：播完按这份淡回。上一段没淡完的参数，这个动作也要写的就交给它
       try { for (const id of (m._getLoadedMotionParameterIds(group, index, model) || [])) { const i = paramIndex(model, id); if (i >= 0) own.written.add(i); } } catch (_) {}
       if (B.fade) B.fade.items = B.fade.items.filter(x => !own.written.has(x[0]));
@@ -362,42 +362,31 @@
   // 不用 getParameterIndex：Cubism 4 会给不存在的 ID 分配一个虚拟序号
   const paramIndex = (model, id) => Array.prototype.indexOf.call(paramIds(model.internalModel.coreModel), id);
 
-  // 每帧动作更新之前（beforeMotionUpdate）：
-  //  · 自己的动作在播 → 调 SDK 原本的更新推进它（主程序包装过的更新在 motion 锁被占时整段跳过），同时记下它写了哪些参数
-  //  · 播完 / 超时 → 这些参数在约 0.6 秒里淡回主程序的复位值（表情占着的不动），和主程序自己播完动作的收尾一致；
-  //    不做的话没有待机动作兜底，会停在最后一帧，下个动作带着上一个的「残影」
+  // 在播的动作由主程序包装过的更新照常推进（_motionLockOwnerPlaying 放行，用户存过的参数也照常叠加），这里只看着它收尾：
+  //  · 更新之前：记下它碰的参数此刻的值，超时的停掉
+  //  · 更新之后、表情层叠加之前：播完了 → 这些参数在约 0.6 秒里淡回主程序的复位值（表情占着的不动），
+  //    和主程序自己播完动作的收尾一致；不做的话没有待机动作兜底，会停在最后一帧，下个动作带着上一个的「残影」。
+  //    淡回必须写在更新之后：主程序在更新里会把用户存过的参数写回保存值
   //  · 没握锁（让开了）→ 什么都不做，参数已经交给主程序
-  function driveOwnMotion() {
-    const m = mgr(), model = m && m.currentModel;
-    if (!B.session || !model) return;
-    const im = model.internalModel, core = im && im.coreModel, mm = im && im.motionManager;
-    if (!core || !mm) return;
+  const ownPlaying = st => Number((st && st.currentPriority) || 0) > 1;
+  const ownerPlaying = on => { const m = mgr(); if (m) m._motionLockOwnerPlaying = on; };
+  function beforeOwnMotion() {
+    const O = B.own, m = mgr(), mm = motionManagerOf(m);
+    if (!B.session || !O || O.phase !== 'play' || O.model !== m.currentModel || !mm || foreignMotion(mm.state, O) || !ownPlaying(mm.state)) return;
+    // 主程序在动作结束的那一下会直接写回一部分参数：结束时从这里记的值开始淡，不跟着跳一下
+    const core = O.model.internalModel.coreModel;
+    O.before = new Map([...O.written, ...O.hostReset].map(i => [i, core.getParameterValueByIndex(i)]));
+    if (now() - O.at > OWN_PLAY_MAX) O.ctl.abort();      // 循环动作 SDK 不会自己结束
+  }
+  function afterOwnMotion() {
+    const m = mgr(), model = m && m.currentModel, mm = motionManagerOf(m), core = model && model.internalModel.coreModel;
+    if (!B.session || !mm || !core) return;
     stepFade(core, model);
     const O = B.own;
     if (!O || O.phase !== 'play' || O.model !== model) return;
-    const st = mm.state || {};
-    if (foreignMotion(st, O)) return;                    // 有人强行放了别的动作：hostBusy 会让开，参数那时一起交出去
-    const playing = () => Number(st.currentPriority || 0) > 1;
-    // 先记住这一帧之前的值：结束时从这里开始淡，不跟着主程序的直接写回跳一下
-    const before = playing() ? new Map([...O.written, ...O.hostReset].map(i => [i, core.getParameterValueByIndex(i)])) : null;
-    if (playing() && now() - O.at > OWN_PLAY_MAX) O.ctl.abort();      // 循环动作 SDK 不会自己结束
-    else if (playing()) {
-      // 只在主程序的包装真会跳过这一帧时才自己推进：包装装着（口型覆盖装上后才有）、motion 锁被占、也没有别人有意暂停动作。
-      // 包装不在时 SDK 自己会推进，再推一次动作就走双倍速
-      const upd = typeof m._origMotionManagerUpdate === 'function' && Object.prototype.hasOwnProperty.call(mm, 'update') ? m._origMotionManagerUpdate : null;
-      let skipped = false;
-      try { skipped = !m._temporaryMotionSuspendToken && typeof m.isAvatarPerformanceCapabilityLocked === 'function' && m.isAvatarPerformanceCapabilityLocked('motion'); } catch (_) {}
-      if (upd && skipped) {
-        const set = core.setParameterValueByIndex, had = Object.prototype.hasOwnProperty.call(core, 'setParameterValueByIndex');
-        if (typeof set === 'function') core.setParameterValueByIndex = function (i) { O.written.add(i); return set.apply(this, arguments); };
-        // 和运行库自己调用时一样：时间按秒（Live2DModel.elapsedTime 是毫秒）
-        try { upd(core, (model.elapsedTime != null ? model.elapsedTime : performance.now()) / 1000); } catch (_) {}
-        finally { if (had) core.setParameterValueByIndex = set; else delete core.setParameterValueByIndex; }
-      }
-    }
-    if (playing()) return;
-    B.own = null;
-    startFade(m, core, new Set([...O.written, ...O.hostReset]), model, before);
+    if (foreignMotion(mm.state, O) || ownPlaying(mm.state)) return;      // 有人强行放了别的动作：hostBusy 会让开，参数那时一起交出去
+    B.own = null; ownerPlaying(false);
+    startFade(m, core, new Set([...O.written, ...O.hostReset]), model, O.before);
   }
   function stepFade(core, model) {
     const F = B.fade; if (!F) return;
@@ -435,7 +424,7 @@
   // 因为新的持有者一拿到锁，主程序的淡出就作废了
   function handBackMotion(smooth) {
     const O = B.own, F = B.fade, m = mgr();
-    B.own = null; B.fade = null;
+    B.own = null; B.fade = null; ownerPlaying(false);
     if (O) O.ctl.abort();
     const model = O && O.phase === 'play' ? O.model : F && F.model;
     if (!model || !m || m.currentModel !== model || model.destroyed) return;
@@ -495,6 +484,9 @@
     if (miss.length) { console.log('[NekoFace] 这个模型认出的通道不够（缺 ' + miss.map(g => g[0]).join(' / ') + '），表情层不接管'); return; }
     B.model = model;
     opts.mapExps = mappedExpressions(m, model);
+    // 顺序要紧：收尾写的是底值，要赶在表情层（下面构造时挂上）往上叠加之前
+    const im = model.internalModel;
+    if (im && typeof im.on === 'function') { B.ownOn = im; im.on('afterMotionUpdate', afterOwnMotion); }
     B.face = new global.NekoFace(model, Object.assign({
       deferActive: true,             // 先不碰模型：拿到表演锁才接管
       getTime: () => B.tl.time(now()),
@@ -560,9 +552,7 @@
       };
       B.wrapped.pm = pm; B.wrapped.pmFn = pmFn; m.playMotion = pmFn;
     }
-    // 自己的情绪动作逐帧推进 / 收尾（主程序包装的动作更新在锁被占时整段跳过）
-    const im = model.internalModel;
-    if (im && typeof im.on === 'function') { B.driveOn = { im, fn: driveOwnMotion }; im.on('beforeMotionUpdate', driveOwnMotion); }
+    if (im && typeof im.on === 'function') im.on('beforeMotionUpdate', beforeOwnMotion);      // 在表情层撤掉上一帧的叠加之后
     if (!hostBusy() && !hostSettling(m)) acquire();
     startLoop();
     console.log('[NekoFace] 已接管表情：' + (prof.report || []).length + ' 条档案记录');
@@ -580,6 +570,8 @@
   function frame() {
     B.loop = null;
     const F = B.face; if (!F) return;
+    // 模型被卸掉了（切到 VRM 这类别的模型）：整层收掉，不再每帧空跑；换回 Live2D 时由 live2d-model-ready 重新接
+    if (B.model && (!mgr() || mgr().currentModel !== B.model)) { detach(); return; }
     B.loop = schedule();
     const t = now(), dt = Math.min(.1, Math.max(0, t - (B.lastNow || t))); B.lastNow = t;
     if (!B.busSub) subscribeTyping();
@@ -769,7 +761,7 @@
   }
 
   global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, yieldToUser, get face() { return B.face; } };
-  if (typeof module !== 'undefined' && module.exports) module.exports = { _spokenLen: spokenLen, _pushSentence: pushSentence, _attach: attach, _idleState: idleState, _driveOwnMotion: driveOwnMotion, splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd,
+  if (typeof module !== 'undefined' && module.exports) module.exports = { _spokenLen: spokenLen, _pushSentence: pushSentence, _attach: attach, _idleState: idleState, splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd,
     _onText: onText, _onTurnStart: onTurnStart, _onSpeechStart: onSpeechStart, _onSpeechEnd: onSpeechEnd, _acquire: acquire, _hostBusy: hostBusy, _attachNow: attachNow, _frame: frame,
     _mappedExpressions: mappedExpressions, _ttsWait: ttsWait, _emotionMotion: emotionMotion, _activate: activate };
   else if (global.requestAnimationFrame) {

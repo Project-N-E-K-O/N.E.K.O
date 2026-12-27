@@ -213,7 +213,9 @@
     for (const e of (src.expressions || []).slice().sort((a, b) => pri(a) - pri(b))) {
       const nm = String(e.name || ''), raw = nm.replace(/^(neutral)_/i, ''), pre = (nm.match(/^(happy|sad|angry|surprised)_/i) || [])[1];
       if (/^(常驻|idle)/i.test(nm)) continue;                                      // 换装开关，不碰
-      const P = e.params.filter(([, v, b]) => (b || 'Add') === 'Multiply' ? Math.abs(v - 1) > 1e-4 : Math.abs(v) > 1e-4);
+      // 没有作用的参数不算：Add 0、Multiply 1；Overwrite 0 只有默认值也是 0 时才算没作用（闭眼就是 Overwrite 0）
+      const isEye = id => role[id] && role[id][0] === 'face' && /^eye[LR]Open/.test(role[id][1]);
+      const P = e.params.filter(([id, v, b]) => b === 'Multiply' ? Math.abs(v - 1) > 1e-4 : Math.abs(v) > 1e-4 || (b === 'Overwrite' && Math.abs(v - defOf(id, isEye(id) ? 'eyeOpen' : '')) > 1e-4));
       if (!P.length) continue;
       const key = JSON.stringify(P.map(([id, v, b]) => [id, +(+v).toFixed(3), b || 'Add']).sort());
       if (sig.has(key)) { const Y = sig.get(key); if (!Y.label && /^(happy|sad|angry|surprised)_/i.test(nm)) Y.alias = nm; Y.aliases = (Y.aliases || []).concat(nm); continue; }   // 主程序复制出来的同内容表情
@@ -586,10 +588,10 @@
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型缓存）
   async function profile(app, model, modelUrl, opts = {}) {
     const key = 'nekoAdapter:' + modelUrl, fp = fingerprint(model);
-    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 7, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
+    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 8, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
     if (!opts.fresh) {
       let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
-      if (c && c.v === 7 && c.fp === fp) {
+      if (c && c.v === 8 && c.fp === fp) {
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
         if (c.pendingVision && app && opts.vision !== false && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
           const prof = c.prof;

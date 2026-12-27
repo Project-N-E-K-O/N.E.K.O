@@ -353,7 +353,7 @@ test('a model with too few recognised channels is not taken over; a good one rou
     const model = {}, orig = async () => 'host';
     const m = globalThis.live2dManager = { currentModel: model, setEmotion: orig, _applyTemporaryPoseOverride() {} };
     await bridge._attachNow(m, model, '');
-    assert.equal(B.face, null, 'no eyes / head / brows: leave the model to the host');
+    assert.ok(B.face === null, 'no eyes / head / brows: leave the model to the host');
     assert.equal(made.length, 0);
     ids = { eyeLOpen: ['PARAM_EYE_L_OPEN'], angleX: ['PARAM_ANGLE_X'], mouthForm: ['PARAM_MOUTH_FORM'] };
     await bridge._attachNow(m, model, '');
@@ -916,6 +916,13 @@ test('neutral is what the user saved in the parameter editor, read every time; w
     f._setN('brow', 1); f._set01('smile', 1); assert.deepEqual(vals.slice(0, 2), [1, 1], 'the full range is still reachable');
     f._setN('brow', -1); assert.equal(vals[0], -1);
     saved[0] = -.25; f._setN('brow', 0); assert.equal(vals[0], -.25, 'edited while running');
+});
+
+test('an expression that closes the eyes by overwriting them with 0 is a real expression', () => {
+    const src = { params: [{ id: 'ParamEyeLOpen', name: '左眼 开闭', def: 1 }, { id: 'ParamEyeROpen', name: '右眼 开闭', def: 1 }, { id: 'ParamCheek', name: '腮红', def: 0 }], physics: [],
+        expressions: [{ name: 'exp_9', params: [['ParamEyeLOpen', 0, 'Overwrite'], ['ParamEyeROpen', 0, 'Overwrite']] }, { name: 'exp_10', params: [['ParamCheek', 0, 'Overwrite']] }] };
+    const exps = adapter.classifyExps(src, adapter.analyzeStatic(src));
+    assert.deepEqual(exps.map(x => x.name), ['exp_9'], 'overwriting with the default changes nothing');
 });
 
 test('an expression the user bound to an emotion is used even if it flips a costume switch', () => {

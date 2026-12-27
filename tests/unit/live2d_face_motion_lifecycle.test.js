@@ -62,7 +62,7 @@ for (const [phase, start] of Object.entries(PHASES)) for (const [who, interrupt]
         const n = f.starts.length;
         const end = interrupt(f);
         await f.frames(2);
-        assert.equal(f.B.session, null, 'the face let go');
+        assert.ok(f.B.session === null, 'the face let go');
         if (gate) { gate.resolve(); assert.equal(await p, false); }
         await f.seconds(1.5);
         assert.equal(f.playing(), null); assert.equal(f.starts.length, n);
@@ -165,14 +165,14 @@ test('a motion that never ends is stopped after 15 s without letting go of the a
     await f.seconds(.3); assert.equal(f.playing(), null);
     assert.ok(f.offset(ARM) > 1, 'eases back, no jump');
     await f.seconds(1); rested(f, 'stopped');
-    assert.equal(f.B.session, session);
+    assert.ok(f.B.session === session, 'never let go');
 }));
 
 test('a motion someone forces in is left alone, and its pose is cleaned up before the face returns', () => withFace(async f => {
     await f.m.playMotion('happy'); await f.seconds(.5);
     assert.equal(await f.native.startMotion('Preview', 0, 3), true);
     await f.frames(2);
-    assert.equal(f.B.session, null);
+    assert.ok(f.B.session === null);
     await f.seconds(.8);
     assert.equal(f.playing(), 'Preview');
     await f.seconds(6);
@@ -185,6 +185,31 @@ test('the face waits for the host to finish easing its own motion back before ta
     for (let i = 0; i < 60 && !f.B.session; i++) await f.frame();
     assert.ok(f.B.session, 'the face is back');
     rested(f, 'the host\'s motion');
+}));
+
+for (const saved of [4, 0]) test(`an arm the user saved at ${saved} still follows the emotion motion, offset by what they saved, and eases back to it`, () => withFace(async f => {
+    f.apply({ [ARM]: saved }); f.m.installMouthOverride();
+    const arm = () => f.core.getParameterValueByIndex(f.core.getParameterIndex(ARM));
+    await f.seconds(.5); assert.ok(Math.abs(arm() - saved) < .01);
+    assert.equal(await f.m.playMotion('happy'), true);
+    await f.seconds(1); assert.ok(Math.abs(arm() - (12 + saved)) < .01, `with the motion: ${arm()}`);
+    let prev = arm();
+    for (let i = 0; i < 60; i++) { await f.frame(); assert.ok(Math.abs(arm() - prev) < 2, `no jump (${prev} -> ${arm()})`); prev = arm(); }
+    assert.ok(Math.abs(arm() - saved) < .01, `back at the saved value: ${arm()}`);
+    assert.equal(await f.m.playMotion('happy'), true); await f.seconds(1);
+    f.bridge._yieldToUser(); await f.seconds(1);
+    assert.ok(Math.abs(arm() - saved) < .01, `interrupted: ${arm()}`);
+}));
+
+test('switching to another kind of avatar takes the whole layer down', () => withFace(async f => {
+    f.m.playMotion('happy'); await f.seconds(.5);
+    f.m.currentModel = null;
+    await f.frames(2);
+    // Compared as booleans: printing the whole layer on a failure would eat all memory.
+    assert.deepEqual([f.B.face === null, f.B.session === null, f.B.loop === null], [true, true, true], 'face, session, loop');
+    assert.equal(f.m._motionLockOwnerPlaying, false);
+    assert.equal(f.coordinator.sessions.size, 0);
+    f.m.currentModel = f.model;
 }));
 
 test('a brow the user saved in the parameter editor stays where they put it while the face is in charge', () => withFace(async f => {
