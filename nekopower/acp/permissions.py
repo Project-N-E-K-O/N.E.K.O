@@ -151,23 +151,31 @@ def command_of(raw_input: Any) -> str | None:
     return None
 
 
-def _cwd_of(raw_input: Any, workdir: Path) -> str:
+def _cwd_said(raw_input: Any) -> str | None:
+    """Return the directory a call says it runs in, as it says it, or None where it says none."""
     if isinstance(raw_input, Mapping):
         for key in ("cwd", "workdir", "working_directory"):
             value = raw_input.get(key)
             if isinstance(value, str) and value.strip():
-                from nekopower.runtime.tools.base import resolve_path
+                return value
+    return None
 
-                return str(resolve_path(workdir, value))
-    return str(workdir)
+
+def _cwd_of(raw_input: Any, workdir: Path) -> str:
+    said = _cwd_said(raw_input)
+    if said is None:
+        return str(workdir)
+    from nekopower.runtime.tools.base import resolve_path
+
+    return str(resolve_path(workdir, said))
 
 
 def _place_given(raw_input: Any, workdir: Path) -> list[str]:
     """Return where a call reads by the ``path`` it is given, or nothing where it is given none.
 
     Nothing either where it is not certain which place its tool takes that
-    for: an address (``file://``), a path from a directory of the call's own,
-    or one that goes back (``..``) out of a link, which leads beside the link
+    for: an address (``file://``), a path from a directory the call names
+    itself (whichever that is), or one that goes back (``..``) out of a link, which leads beside the link
     or beside what it links to.
     """
     from nekopower.runtime.tools.base import resolve_path
@@ -176,7 +184,7 @@ def _place_given(raw_input: Any, workdir: Path) -> list[str]:
     if not isinstance(path, str) or not path.strip() or "://" in path:
         return []
     given = os.path.expanduser(path.strip())
-    if not os.path.isabs(given) and _cwd_of(raw_input, workdir) != str(workdir):
+    if not os.path.isabs(given) and _cwd_said(raw_input) is not None:
         return []
     place = resolve_path(workdir, path)
     if os.path.realpath(os.path.join(workdir, given)) != os.path.realpath(place):

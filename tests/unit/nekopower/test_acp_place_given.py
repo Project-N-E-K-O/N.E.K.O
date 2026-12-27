@@ -57,9 +57,12 @@ def test_a_read_or_a_search_that_says_no_location_is_about_the_path_it_is_given(
         (str(tmp_path / "work-old"), outside, tmp_path / "work-old"),
     ):
         assert _asked(work, kind, {"path": given, "pattern": "x"}) == [(category, str(path), default)], given
-    # Where the call says it runs somewhere else, a path from there is not known; a whole one is.
-    assert _asked(work, kind, {"path": "notes", "cwd": str(beside)}) == [("outside_read", None, "ask")]
-    assert _asked(work, kind, {"path": str(work / "notes"), "cwd": str(beside)}) == [("workdir_files", str(work / "notes"), "allow")]
+    # Where the call names a directory it runs in, a path from there is not known, whichever way that is written; a whole one is.
+    for name in ("cwd", "workdir", "working_directory"):
+        for runs in (beside, work, work / "link" / "..", "."):
+            assert _asked(work, kind, {"path": "notes", name: str(runs)}) == [("outside_read", None, "ask")], (name, runs)
+        assert _asked(work, kind, {"path": str(work / "notes"), name: str(beside)}) == [("workdir_files", str(work / "notes"), "allow")]
+        assert _asked(work, kind, {"path": str(beside), name: str(work)}) == [("outside_read", str(beside), "ask")]
 
 
 def test_a_path_back_out_of_a_link_is_let_by_only_where_it_leads_inside(tmp_path: Path) -> None:
