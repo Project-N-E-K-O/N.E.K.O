@@ -8199,10 +8199,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const savedAnimUrl = mmdAnimationSelect ? mmdAnimationSelect.value : '';
                     const savedIsPlaying = isMmdAnimationPlaying;
                     
-                    if (await loadMMDAnimations({refreshIdle:true}) === false) return;
+                    const refreshed = await loadMMDAnimations({refreshIdle:true});
 
-                    // 恢复选择状态
-                    if (mmdAnimationSelect) {
+                    // A superseded refresh must still report the completed upload.
+                    if (refreshed !== false && mmdAnimationSelect) {
                         // 优先选择新上传的动画，否则恢复之前的选择
                         const newOption = findUploadedMMDAnimationOption(mmdAnimationSelect.options, result);
                         
@@ -8226,7 +8226,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     
                     // 恢复播放状态
-                    isMmdAnimationPlaying = savedIsPlaying;
+                    if (refreshed !== false) isMmdAnimationPlaying = savedIsPlaying;
                     
                     showStatus(t('live2d.mmdAnimation.uploadSuccess', 'VMD动画 {{name}} 上传成功', { name: result.filename || file.name }), 2000);
                 } else {

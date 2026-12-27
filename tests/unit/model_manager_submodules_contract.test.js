@@ -427,6 +427,7 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     const fetchCalls = [];
     let modelListReloaded = 0;
     let animListReloaded = 0;
+    let superseded = false;
 
     win.mmdManager = {
         currentAnimationUrl: '/user_vmd/dance.vmd',
@@ -477,6 +478,11 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
         loadMMDModels: async () => { modelListReloaded += 1; },
         loadMMDAnimations: async () => {
             animListReloaded += 1;
+            if (superseded) {
+                mmdAnimationSelect.value = '/user_vmd/new.vmd';
+                mmdAnimationSelect.options = [{value:'/user_vmd/dance.vmd'}, {value:mmdAnimationSelect.value}];
+                return false;
+            }
             mmdAnimationSelect.options = [];
         },
         resetMmdPlaybackState: () => { resetPlaybackCount += 1; },
@@ -527,7 +533,18 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
         checkbox.dispatchEvent({ type: 'change' });
     }
     await modals.deleteSelectedMMDModels();
+    // The write already completed when a newer upload supersedes this refresh.
+    superseded = true;
+    mmdAnimationSelect.value = '/user_vmd/dance.vmd';
+    const notices = statusCalls.length;
+    const resets = resetPlaybackCount;
+    let focusCleanup;
+    focusCtrl.syncDeleteModalFocusAfterConfirm = modal => { focusCleanup = modal; };
     await modals.deleteSelectedMMDAnimations();
+    assert.equal(statusCalls.length, notices + 1);
+    assert.equal(mmdAnimationSelect.value, '/user_vmd/new.vmd');
+    assert.equal(resetPlaybackCount, resets);
+    assert.equal(focusCleanup, deleteMmdAnimModal);
     assert.equal(modelListReloaded, 2);
     assert.equal(animListReloaded, 2);
     for (const status of statusCalls.slice(-2)) {

@@ -1243,6 +1243,8 @@ test('fingerprint change on the last restore check schedules only one final refr
         await new Promise(resolve=>setImmediate(resolve));
     }
     assert.deepEqual(cards, [0,8]);
+    assert.equal(ctx.isCloudsaveRestorePending('A','known'),false);
+    assert.equal(timers.length,0);
 });
 
 for (const slow of ['roles','list','current_catgirl','card-faces','card-metas']) {
@@ -3293,15 +3295,36 @@ test('incomplete MMD save leaves a retained idle edit dirty until the catalog re
         + section('// An unavailable catalog is not', 'if (error?.writeUnconfirmed)').split('} catch (error) {')[0]
         + '})()',ctx);
     const owner=ctx.mmdIdleOwner;
-    const result=await submit();
+    const previous={live3d:'cat.pmx',mmdIdleAnimation:'["wait01.vmd"]'};
+    ctx.window._savedModelSnapshot=previous;
+    let click, result;
+    Object.assign(ctx,{
+        currentModelType:'live3d',currentLive3dSubType:'mmd',currentModelInfo:{path:'cat.pmx'},
+        vrmModelSelect:{value:'cat.pmx'},userModelSelectionGeneration:1,
+        modelDisplaySwitchGeneration:1,live2dModelLoadGeneration:0,savingInProgress:false,
+        savePositionBtn:{disabled:false,addEventListener(event,fn){assert.equal(event,'click');click=fn;}},
+        modelSaveBlocked:()=>false,isVrmUploadPreview:()=>false,modelSelectionChanged:()=>false,
+        restorePendingParameterEditorSaveState:async()=>false,clearPendingParameterEditorSaveState(){},
+        captureModelManagerSaveContext:input=>({...input,characterName:'B'}),
+        isModelManagerSaveContextCurrent:()=>true,recordModelManagerSave(){},notifyModelManagerCardSaved(){},
+        saveModelToCharacter:async()=>{result=await submit();return result;},
+        console:{...ctx.console,error:(_,error)=>{throw error;}}
+    });
+    vm.runInContext(section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'),ctx);
+    await click();
     assert.deepEqual(writes[0],modelOnly);
     assert.equal(result.status,'partial');
     assert.equal(result.details.submittedSettings.mmdIdleAnimation,undefined);
     assert.equal(ctx.mmdIdleOwner,owner);
     assert.equal(ctx.window.hasUnsavedChanges,true);
+    assert.equal(ctx.window._savedModelSnapshot,previous);
+    assert.equal(ctx.window._savedModelSnapshot.mmdIdleAnimation,'["wait01.vmd"]');
     idle.dataset.catalogFailed='false';
-    assert.equal((await submit()).status,'ok');
+    await click();
+    assert.equal(result.status,'ok');
     assert.deepEqual(writes[2],{...modelOnly,mmd_idle_animation:[]});
+    assert.equal(ctx.window.hasUnsavedChanges,false);
+    assert.equal(ctx.window._savedModelSnapshot.mmdIdleAnimation,'[]');
 });
 
 test('failed MMD idle refresh retains the draft without saving unverified paths', async t => {

@@ -395,10 +395,10 @@
             selectedDeleteMMDAnimations.clear();
             updateConfirmDeleteMMDAnimationButton();
             await loadMMDUserAnimations();
-            if (await loadMMDAnimations() === false) return;
+            const refreshed = await loadMMDAnimations();
 
-            // 检查之前选择的动画是否还存在
-            if (mmdAnimationSelect && previousAnimUrl) {
+            // A newer catalog owns the selection, but this delete still needs a result.
+            if (refreshed !== false && mmdAnimationSelect && previousAnimUrl) {
                 const optionExists = Array.from(mmdAnimationSelect.options).some(opt => opt.value === previousAnimUrl);
                 if (optionExists) {
                     // 动画仍然存在，恢复选择

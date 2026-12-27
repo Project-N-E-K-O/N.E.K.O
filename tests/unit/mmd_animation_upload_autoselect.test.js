@@ -161,6 +161,7 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
     let listPayload = listBefore;
     let changeHandler = null;
     const buttonTextUpdates = [];
+    const notices = [];
     const sandbox = {
         RequestHelper: { fetchJson: async () => listPayload },
         document: { createElement: () => new FakeOption() },
@@ -172,7 +173,7 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
             listPayload = listAfter;
             return { json: async () => uploadResponse };
         },
-        showStatus() {},
+        showStatus(message) { notices.push(message); },
         setControlsDisabled() {},
         mmdAnimations: [],
         mmdAnimationSelect: select,
@@ -211,12 +212,29 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
     return {
         select,
         buttonTextUpdates,
+        notices,
         playButton: sandbox.playMmdAnimationBtn,
         get uploadOwner() { return sandbox.mmdMotionSelection?.owner; },
         loadInitialList: () => sandbox.helpers.loadMMDAnimations(),
         upload: filename => changeHandler({ target: { files: [{ name: filename }] } }),
     };
 }
+
+test('superseded VMD upload refresh still reports success without changing selection', async () => {
+    let finish;
+    const page = loadVmdUploadHandler({
+        listBefore: { success: true, animations: [] },
+        listAfter: new Promise(resolve => { finish = resolve; }),
+        uploadResponse: uploadResult('new.vmd'),
+    });
+    const upload = page.upload('new.vmd');
+    await new Promise(resolve => setImmediate(resolve));
+    const newer = page.loadInitialList();
+    finish({ success: true, animations: [listEntry('/user_mmd/animation', 'new.vmd')] });
+    await Promise.all([upload, newer]);
+    assert.equal(page.uploadOwner, undefined);
+    assert.match(page.notices.at(-1), /上传成功/);
+});
 
 for (const filename of NAMES) {
     test(`upload handler selects the uploaded VMD "${filename}"`, async () => {
