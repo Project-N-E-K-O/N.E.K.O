@@ -115,6 +115,13 @@ test('a blush the motion switched on goes off again when it ends', () => withFac
     assert.ok(f.offset('ParamCheek') < .05, `left at ${f.offset('ParamCheek')}`);
 }));
 
+test('a mouth the motion opened closes again, also on a model with its own mouth parameter', () => withFace(async f => {
+    const P = f.B.face.P, i = f.core.getParameterIndex('ParamArmRA01');      // stands in for a parameter the host's lip sync does not know
+    P.mouthOpen = { id: 'ParamArmRA01', i, min: f.core.getParameterMinimumValue(i), max: f.core.getParameterMaximumValue(i), def: 0 };
+    assert.equal(await f.m.playMotion('sad'), true); await f.seconds(1); assert.ok(f.offset('ParamArmRA01') > 7);
+    await f.seconds(3); rested(f, 'finished');
+}));
+
 test('a file that takes 3 s to load still plays; one that takes 16 s is dropped', () => withFace(async f => {
     for (const [secs, plays] of [[3, true], [16, false]]) {
         const gate = deferred(); f.load = async g => { await gate.promise; return f.runtime.sdk.Motion.create(MOTIONS[g]); };
