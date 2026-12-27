@@ -343,24 +343,18 @@ class _Builder:
         ]
         if not self.briefed:
             said.append(self._given(row))
-        self._stand_as_said(said, turn["cursor"])
-        for entry in said:
+        for rank, entry in enumerate(self._as_said(said)):
             entry["turn"] = turn_id
+            # (What it was given, and what is carried along, may be of later rows than what was said to it while it waited.)
+            is_first = entry.get("given") or entry["id"] in self.carried
+            entry["cursor"] = turn["cursor"] if is_first else max(entry["cursor"], turn["cursor"])
             _bump(entry, row.rowid)
+            self.ranks[entry["id"]] = rank
         return turn
 
-    def _stand_as_said(self, entries: Sequence[dict[str, Any]], at: int) -> None:
-        """Have what a commission is told as it begins stand in the order it was said, from the row ``at`` on.
-
-        What it was given, and what is carried along, may be of later rows than what was said to it while it waited.
-        """
-
-        def place(entry: dict[str, Any]) -> int:
-            return 1 if entry.get("given") else self.carried.get(entry["id"], 3)
-
-        for rank, entry in enumerate(sorted(entries, key=lambda entry: (place(entry), entry["cursor"]))):
-            entry["cursor"] = max(entry["cursor"], at) if place(entry) == 3 else at
-            self.ranks[entry["id"]] = rank
+    def _as_said(self, entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Return what a commission is told as it begins in the order it was said, whenever it was put down."""
+        return sorted(entries, key=lambda entry: (1 if entry.get("given") else self.carried.get(entry["id"], 3), entry["cursor"]))
 
     def _close_turn(self, row: Row, end: str, reason: str | None, code: str | None = None) -> None:
         turn = self.turn
@@ -1027,9 +1021,15 @@ class _Builder:
             # (Put on record once nobody waited for it any more: for no while, as far as that says.)
             self.open_ask.update(state="withdrawn", ended_at=self.open_ask["at"])
             _bump(self.open_ask, self.left_waiting)
-        if self.carried and self.waiting:
-            # (No turn began with these yet.)
-            self._stand_as_said(self.waiting, min(entry["cursor"] for entry in self.waiting))
+        carried = [entry["rev"] for entry in self.waiting if entry["id"] in self.carried]
+        if carried:
+            # No turn began with these yet: each stands for itself on a page, which goes by their rows alone. So they
+            # change places among those rows, and a page that has one where it stood is told.
+            rows = sorted(entry["cursor"] for entry in self.waiting)
+            for entry, at in zip(self._as_said(self.waiting), rows):
+                if entry["cursor"] != at:
+                    entry["cursor"] = at
+                    _bump(entry, max(carried))
         for entry in self.entries if self.moved else ():
             # A page of the session it went to never read any of it: all of it is as new as that.
             _bump(entry, self.moved)

@@ -423,6 +423,11 @@ def test_what_is_carried_along_stands_before_what_was_said_meanwhile(earlier: st
     facts = Facts(id="c", source="console", dispatch_text=D, user_text=D, status="working")
     made = normalize(facts, [Row(rowid=at, seq=at, ts=float(at), type=kind, payload=payload) for at, (kind, payload) in enumerate(rows, start=10)])
     assert [entry["text"] for entry in made.entries if entry["type"] == "brief"] == ([B, D, C] if earlier == "first" else [D, B, C])
+    if not began:
+        # A page that looks on puts each where its row says, and is told of every one that stands elsewhere now.
+        briefs = [entry for entry in made.entries if entry["type"] == "brief"]
+        assert len({entry["cursor"] for entry in briefs}) == 3
+        assert all(entry["rev"] >= 12 for entry in briefs)
 
 
 def test_a_question_takes_its_room_with_the_answer() -> None:

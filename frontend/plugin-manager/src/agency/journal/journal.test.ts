@@ -24,6 +24,22 @@ const view = (entries: JournalEntry[], commission: string) => {
   return turnView(id, mine, [], null, true)
 }
 
+it('what is carried along from an earlier commission stands where the host puts it, also on a page that looks on', () => {
+  const journal = openJournal('s')
+  const brief = (id: string, cursor: number, rev: number, turn: string | null = null) => ({ type: 'brief', id, cursor, rev, at: 1, turn, commission: 'c', from: 'user', human: true, text: id }) as JournalEntry
+  const shown = () => journal.turns.value.flatMap((turn) => turn.entries.value.filter((entry) => entry.type === 'brief').map((entry) => entry.id))
+  journal.put(brief('new', 10, 12))
+  journal.put(brief('meanwhile', 11, 11))
+  expect(shown()).toEqual(['new', 'meanwhile'])
+  // Said before both, and put down after them: they change places.
+  for (const entry of [brief('earlier', 10, 12), brief('new', 11, 13), brief('meanwhile', 12, 13)]) journal.put(entry)
+  expect(shown()).toEqual(['earlier', 'new', 'meanwhile'])
+  journal.put({ type: 'turn', id: 't', cursor: 10, rev: 14, at: 1, turn: 't', commission: 'c', ended_at: null, end: null, usage: { requests: 0, tokens: 0 } } as unknown as JournalEntry)
+  for (const entry of [brief('earlier', 10, 14, 't'), brief('new', 10, 14, 't'), brief('meanwhile', 11, 14, 't')]) journal.put(entry)
+  expect(shown()).toEqual(['earlier', 'new', 'meanwhile'])
+  journal.close()
+})
+
 describe('a turn', () => {
   it('gathers what lies between two replies into one process, and keeps the replies out of it', () => {
     const turn = view(entriesOf(dsh), 'c-1')
