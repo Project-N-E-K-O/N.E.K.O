@@ -7,6 +7,7 @@ import http.client
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -507,6 +508,53 @@ def test_owner_helper_keeps_launcher_alive_and_stop_kills_it(tmp_path):
             token = mi._proc_start_token(launcher_pid)
             if token:
                 mi._terminate(launcher_pid, token, group=False)
+
+
+def test_launcher_stops_when_only_the_owner_is_killed(tmp_path):
+    """A venv's python.exe on Windows sits between the owner and launcher.py."""
+    root = tmp_path / "instances"
+    ready = tmp_path / "ready.txt"
+    fired = tmp_path / "fired.txt"
+    (tmp_path / "launcher.py").write_text(
+        "import os, pathlib, sys, threading\n"
+        f"sys.path.insert(0, {str(mi.REPO_ROOT)!r})\n"
+        "from utils import parent_guard\n"
+        "gone = threading.Event()\n"
+        "guard = parent_guard.install(lambda mechanism: gone.set(), poll_interval=0.2)\n"
+        f"pathlib.Path({str(ready)!r}).write_text(str(guard.parent_pid))\n"
+        "if gone.wait(60):\n"
+        f"    pathlib.Path({str(fired)!r}).write_text('1')\n",
+        encoding="utf-8",
+    )
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "ports": mi.ports_for_base(49611),
+        "data_root": str(tmp_path / "data"), "runtime_dir": str(tmp_path / "runtime"),
+        "user_data_dir": str(tmp_path / "userdata"),
+    }}})
+    code = (
+        "import sys, pathlib, types\n"
+        f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+        "import multi_instance as mi\n"
+        f"mi.REPO_ROOT = pathlib.Path({str(tmp_path)!r})\n"
+        "args = types.SimpleNamespace(root="
+        f"{str(root)!r}, name='beta', python=sys.executable, social_base=None, "
+        "livekit_dev_url=None, allow_cloudsave=False)\n"
+        "raise SystemExit(mi.cmd_owner(args))\n"
+    )
+    owner = subprocess.Popen([sys.executable, "-c", code])
+    profile: dict = {}
+    try:
+        assert _wait_for(lambda: ready.is_file() and bool(ready.read_text()), timeout=20)
+        profile = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert ready.read_text() == str(profile["owner_pid"])
+        # Not _terminate(): on Windows it takes the whole tree down.
+        os.kill(profile["owner_pid"], signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+        assert _wait_for(fired.is_file, timeout=15)
+        assert _wait_for(lambda: not mi._alive(profile["pid"], profile["pid_token"]), timeout=15)
+    finally:
+        _kill_quietly(owner)
+        if profile.get("pid"):
+            mi._terminate(profile["pid"], profile["pid_token"], group=False)
 
 
 # ── Review round 2: macOS token, proxy, storage source, safety, readiness ───
@@ -1895,7 +1943,8 @@ def test_owner_relaunches_launcher_after_storage_restart(tmp_path):
         "    raise SystemExit(0)\n"
         f"pathlib.Path({str(tmp_path / 'env.json')!r}).write_text(json.dumps({{"
         "'selected': os.environ.get('NEKO_STORAGE_SELECTED_ROOT'), "
-        "'anchor': os.environ.get('NEKO_STORAGE_ANCHOR_ROOT')}), encoding='utf-8')\n"
+        "'anchor': os.environ.get('NEKO_STORAGE_ANCHOR_ROOT'), "
+        "'owner_pid': os.environ.get('NEKO_OWNER_PID')}), encoding='utf-8')\n"
         "time.sleep(120)\n",
         encoding="utf-8",
     )
@@ -1944,6 +1993,7 @@ def test_owner_relaunches_launcher_after_storage_restart(tmp_path):
         env_info = _read_json(env_file)
         assert Path(env_info["selected"]).resolve() == moved.resolve()
         assert Path(env_info["anchor"]).resolve() == data_root.resolve()
+        assert env_info["owner_pid"] == str(second["owner_pid"])
         assert _read_json(root / "profiles.json")["profiles"]["beta"][
             "storage_selected_root"] == str(moved)
         assert mi._shutdown_profile(dict(second), root) is True

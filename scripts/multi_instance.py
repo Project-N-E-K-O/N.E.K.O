@@ -2822,6 +2822,10 @@ def cmd_owner(args: argparse.Namespace) -> int:
     relaunches = 0
     while True:
         state = {"relaunch": False, "layout": None}
+        # The interpreter may put a wrapper between us and launcher.py (a Windows
+        # venv's python.exe does). Without our pid the launcher would watch that
+        # wrapper, and outlive us if we are killed alone.
+        env["NEKO_OWNER_PID"] = str(os.getpid())
         try:
             child = subprocess.Popen(
                 [_backend_python(args.python or None), "launcher.py"],
