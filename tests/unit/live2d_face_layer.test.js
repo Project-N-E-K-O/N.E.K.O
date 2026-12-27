@@ -902,9 +902,9 @@ test('denied joy and love are not shown, questions and double negatives still ar
         assert.equal(d(t).joy, 0, t);
     for (const t of ['我不喜欢你。', '我才不会喜欢你呢', '不再爱你了', '我没那么喜欢你', '好きじゃない', '愛してない', "I don't love you", 'I never really love you', '널 사랑하지 않아', '不要抱抱', '那个人不喜欢你', '나 안 좋아해', "I do not love you", "I can't love you.", "I couldn't love you.", "I wouldn't love you", "I don't love you any more"])
         assert.equal(d(t).affection, 0, t);
-    for (const t of ['我很开心', '你开不开心', '怎么会不开心呢', '不是不开心啦', '太好了成功了', '好厉害', '有没有很开心', '是不是很开心']) assert.ok(d(t).joy > .3, t);
+    for (const t of ['我很开心', '你开不开心', '怎么会不开心呢', '不是不开心啦', '太好了成功了', '好厉害', '有没有很开心', '谁说我不开心', '是不是很开心']) assert.ok(d(t).joy > .3, t);
     for (const t of ['我喜欢你', '你喜不喜欢你自己', '怎么会不喜欢你', '不是不喜欢你', '我不会不喜欢你的', '要不要抱抱', '你是不是喜欢你同桌', '大好き', 'I love you',
-        '谁不喜欢你呀', '没有人不喜欢你', '没人不爱你', '我不得不喜欢你', '要不是喜欢你，我才不来', '미안 사랑해', '오랫동안 사랑해', 'How could I not love you?', "I can't not love you", "I couldn't love you more", 'I couldn’t love you any more than I do', '好きじゃなくて、大好きなの']) assert.ok(d(t).affection > .3, t);
+        '谁不喜欢你呀', '谁说不喜欢你了？', '谁说我不喜欢你', '没有人不喜欢你', '没人不爱你', '我不得不喜欢你', '要不是喜欢你，我才不来', '미안 사랑해', '오랫동안 사랑해', 'How could I not love you?', "I can't not love you", "I couldn't love you more", 'I couldn’t love you any more than I do', '好きじゃなくて、大好きなの']) assert.ok(d(t).affection > .3, t);
     assert.equal(d('我不开心。', { ...d('我很开心'), joy: .8 }).joy, 0, 'nor carried over from the sentence before');
 });
 
