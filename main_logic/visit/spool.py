@@ -1652,7 +1652,9 @@ class VisitSpool:
         )
 
     @classmethod
-    def _rename_own_char_sync(cls, config_dir: Path, old: str, new: str) -> list[str]:
+    def _rename_own_char_sync(
+        cls, config_dir: Path, old: str, new: str, own_char_uid: str | None = None,
+    ) -> list[str]:
         spool_dir = _spool_dir(config_dir)
         renamed = []
 
@@ -1671,6 +1673,8 @@ class VisitSpool:
             # Rename is transactional: never silently skip unreadable visits or pending_rename clears while
             # they remain under nonexistent old names. Process available visits, then raise for retained markers/reconciliation.
             try:
+                if own_char_uid is not None and cls._owner_of(spool_dir, visit_id)[0] != own_char_uid:
+                    continue
                 with path_lock(jsonl):
                     try:
                         changed |= _rewrite_header(jsonl, fix_header, strict=True)
@@ -1705,13 +1709,18 @@ class VisitSpool:
         return renamed
 
     @classmethod
-    async def rename_own_char(cls, config_dir: str | Path, old: str, new: str) -> list[str]:
+    async def rename_own_char(
+        cls, config_dir: str | Path, old: str, new: str, *, own_char_uid: str | None = None,
+    ) -> list[str]:
         """Rewrite ``own_char`` from ``old`` to ``new`` in every spool header and ``state.json``.
 
         Visits whose ``.jsonl`` is already gone are found through
         ``state.json.own_char``. Visits already carrying ``new`` are skipped,
         so the call is idempotent and safe to rerun from startup
-        reconciliation (and to run as ``new -> old`` for a rollback). Returns
+        reconciliation (and to run as ``new -> old`` for a rollback). With
+        ``own_char_uid`` only that character's visits follow: other files
+        under ``old`` (those without a uid among them) wait there for the
+        retirement of a deleted character. Returns
         the visit ids that changed. Visits of other characters still being
         written are left alone; one of the renamed character still being
         written raises :class:`SpoolBusy` after every other visit is handled,
@@ -1721,7 +1730,7 @@ class VisitSpool:
         """
         if not old or not new or old == new:
             return []
-        return await asyncio.to_thread(cls._rename_own_char_sync, Path(config_dir), old, new)
+        return await asyncio.to_thread(cls._rename_own_char_sync, Path(config_dir), old, new, own_char_uid)
 
     @classmethod
     def _find_visits_sync(
