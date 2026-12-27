@@ -1617,6 +1617,19 @@ async def test_renaming_a_character_whose_marker_uses_a_third_name_reports_two_d
     assert "pending_rename" not in data and not data.get("pending_rename_queue")
 
 
+async def test_renaming_the_holder_of_a_handed_over_name_names_the_two_characters_in_conflict(env):
+    cm, _path, config_dir = env
+    await _seed(cm, config_dir)
+    # Current was called Old, was renamed to Other and is stuck there; Old now belongs to the character being renamed.
+    marker = {"old": "Old", "new": "Other", "uid": _uid(cm, "Current"), "handed_over": ["Old"], "chained": ["Current"]}
+    await set_roster_marker(config_dir, "pending_rename", marker)
+    status, body = await _rename(cm, "Old", "Fresh")
+    assert status == 409
+    # Naming Old would have the user delete a character for nothing: the marker would stay ambiguous
+    _assert_ambiguous_refusal(body, "Current", "Other")
+    assert _peers(config_dir)["pending_rename"] == marker
+
+
 async def test_renaming_into_a_name_in_a_permanently_ambiguous_marker_reports_both_names(env):
     cm, _config_dir, marker = await _ambiguous_free_name(env)
     status, body = await _rename(cm, "Old", "Gone")

@@ -1352,7 +1352,8 @@ async def test_renaming_the_fresh_holder_stays_refused_when_the_handing_rename_i
     # Rename would migrate uid A's entries under A too: still reject it (deletion remains allowed), naming the ambiguous pair.
     with pytest.raises(lc.RenamePendingElsewhere) as caught:
         await lc.begin_rename(tmp_path, "A", "D", CHAR_UID_B, names=set(uid_of), uid_of=uid_of)
-    assert caught.value.ambiguous == frozenset({"A", "B", "C"})
+    # Deleting A would settle nothing (its name was handed over): only the original character, now C, and B's holder are named
+    assert caught.value.ambiguous == frozenset({"B", "C"})
     assert _peers(tmp_path)["pending_rename"] == handed
 
 

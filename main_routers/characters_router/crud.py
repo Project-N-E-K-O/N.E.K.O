@@ -1798,9 +1798,13 @@ async def _rename_catgirl_serialized(old_name: str, new_name: str, *, sync_commi
             logger.warning("改名前写串门迁移标记失败，已阻止改名: %s -> %s: %r", old_name, new_name, exc)
             ambiguous = getattr(exc, "ambiguous", None) or frozenset()
             if ambiguous:
-                # With neither name in the marker, it belongs to this character under a third name: name the
-                # character as it is called now, since the marker's own names may no longer exist to be deleted
-                name = new_name if new_name in ambiguous and old_name not in ambiguous else old_name
+                if old_name in ambiguous:
+                    name = old_name
+                elif new_name in ambiguous:
+                    name = new_name
+                else:
+                    # Neither is one of the two characters in conflict (this one merely took over a handed-over name)
+                    name = await visit_hooks.ambiguous_other_name(_config_manager, "", ambiguous)
                 return await _visit_name_ambiguous_refusal(_config_manager, name, ambiguous)
             return _visit_busy_refusal()
         visit_settled = True

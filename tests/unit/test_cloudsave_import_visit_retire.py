@@ -358,6 +358,37 @@ async def test_a_snapshot_rename_queues_behind_a_parked_marker_in_an_empty_slot(
     assert await roster.get_char_entry(PEER_X, "D") is None
 
 
+async def test_a_rename_chained_onto_a_name_a_parked_marker_holds_runs_after_it(tmp_path):
+    from main_logic.visit.subjects import add_roster_marker_item, set_roster_marker
+    from tests.unit.visit_memory_test_helpers import PEER_X, PEER_Y, TAG_Y
+
+    config_dir = tmp_path
+    uid_x, uid_y, uid_z = "a" * 32, "b" * 32, "c" * 32
+    roster = await seed_roster(config_dir, own_char="B")
+    await seed_roster(config_dir, peer_uid=PEER_Y, tag=TAG_Y, own_char="E")
+    # Y left B for C and waits for the old C's retirement; its entries are still under B, now Z's name
+    waiting = {"old": "B", "new": "C", "uid": uid_y, "source": "cloudsave", "handed_over": ["B"]}
+    await set_roster_marker(config_dir, "pending_rename", waiting)
+    await add_roster_marker_item(config_dir, "pending_retire", lc.retire_item("C", "d" * 32))
+    uid_of = {"C": uid_y, "B": uid_z, "E": uid_x}
+    # The unrelated X parks that marker, commits its rename, and the process dies before migrating
+    assert await lc.begin_rename(config_dir, "E", "F", uid_x, names=set(uid_of), uid_of=uid_of) is not None
+    # Next launch: the snapshot moves Z out of B and X into it
+    record = removed_characters_recorder(SimpleNamespace(config_dir=str(config_dir)))
+    record([], frozenset(), [{"old": "B", "new": "D", "uid": uid_z, "handed_over": ["B"]},
+                             {"old": "F", "new": "B", "uid": uid_x}])
+    peers = json.loads((config_dir / "visit_peers.json").read_text(encoding="utf-8"))
+    assert peers["pending_rename"] == waiting
+    after = {"C": uid_y, "D": uid_z, "B": uid_x}
+    assert await lc.reconcile_renames(config_dir, set(after), after)
+    # Nothing may move into B while Y's entries are there (mutation: chaining in place must fail)
+    assert await roster.get_char_entry(PEER_Y, "B") is None and await roster.get_char_entry(PEER_X, "B") is not None
+    await lc.replay_retires(config_dir, _names_loader(set(after), after), retire_persona=None)
+    assert await lc.reconcile_renames(config_dir, set(after), after) == frozenset()
+    assert await roster.get_char_entry(PEER_X, "C") is not None and await roster.get_char_entry(PEER_Y, "C") is None
+    assert await roster.get_char_entry(PEER_Y, "B") is not None and await roster.get_char_entry(PEER_X, "B") is None
+
+
 async def test_a_snapshot_renaming_two_characters_migrates_both(tmp_path):
     from tests.unit.visit_memory_test_helpers import PEER_X, PEER_Y, TAG_Y
 
