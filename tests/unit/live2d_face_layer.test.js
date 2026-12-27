@@ -511,3 +511,60 @@ test('the host emotion fills sentences the text says nothing about', () => {
     self.hostMood('sad');
     assert.ok(self.plan.dims.sad > .3);
 });
+
+// ---- review round 3 (bots)
+
+test('speech starting before the sentence end keeps the unfinished text; neutral clears the host fallback', () => {
+    const B = bridge._B;
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() {}, endSpeech() {} };
+    B.face = face; B.queues.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = '';
+    bridge._onTurnStart({ detail: { turnId: 'D' } });
+    bridge._onText({ detail: { turnId: 'D', text: '还没说完的半句' } });
+    bridge._onSpeechStart({ detail: { turnId: 'D' } });
+    assert.equal(B.tl.line.sentences[0].text, '还没说完的半句');
+    bridge._onSpeechCancel(); B.face = null;
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'idle', events: [], mood: {}, speechEnd: null }, NekoFace.prototype);
+    self.hostMood('happy'); assert.equal(self.hostLabel, 'happy');
+    self.hostMood('neutral'); assert.equal(self.hostLabel, null);
+});
+
+test('scripts outside CJK / Latin still get a length (Greek, Arabic, Thai)', () => {
+    assert.ok(bridge.visibleLen('Καλημέρα σας, τι κάνετε σήμερα;') >= 6);
+    assert.ok(bridge.visibleLen('مرحبا كيف حالك اليوم') >= 5);
+    assert.ok(bridge.visibleLen('สวัสดีครับวันนี้เป็นอย่างไรบ้าง') >= 8);
+});
+
+test('speech arriving after the text-only run has finished still gets the sentences; a queued turn plays after the current one', async () => {
+    const B = bridge._B;
+    const face = { state: 'idle', setState(s) { this.state = s; }, speak() { this.state = 'speaking'; }, endSpeech() { this.state = 'idle'; } };
+    B.face = face; B.queues.clear(); B.turnId = null; B.speaking = false; B.textOnly = null; B.buf = ''; B.waiting = [];
+    bridge._onTurnStart({ detail: { turnId: 'E' } });
+    bridge._onText({ detail: { turnId: 'E', text: '一句话。' } });
+    bridge._onTurnEnd({ detail: { turnId: 'E' } });
+    await new Promise(r => setTimeout(r, 1600));
+    assert.ok(B.textOnly);
+    // the text-only run ends (frame() would do this), then the audio finally starts
+    B.textOnly = null; B.tl.active = false; B.speakTurn = null;
+    bridge._onSpeechStart({ detail: { turnId: 'E' } });
+    assert.equal(B.tl.line.sentences[0] && B.tl.line.sentences[0].text, '一句话。');
+    bridge._onSpeechEnd({ detail: { turnId: 'E' } });
+    // F plays text-only; G's turn ends meanwhile and must play right after F
+    bridge._onTurnStart({ detail: { turnId: 'F' } });
+    bridge._onText({ detail: { turnId: 'F', text: '第一段。' } });
+    bridge._onTurnEnd({ detail: { turnId: 'F' } });
+    await new Promise(r => setTimeout(r, 1600));
+    bridge._onTurnStart({ detail: { turnId: 'G' } });
+    bridge._onText({ detail: { turnId: 'G', text: '第二段。' } });
+    bridge._onTurnEnd({ detail: { turnId: 'G' } });
+    await new Promise(r => setTimeout(r, 1600));
+    assert.deepEqual(B.waiting, ['G']);
+    B.textOnly = 1;                                  // force F's deadline into the past
+    globalThis.nekoFramePacing = { requestPacedFrame: () => () => {} };
+    globalThis.appState = {};
+    face.onAudio = () => {};
+    bridge._frame();
+    assert.equal(B.speakTurn, 'G');
+    assert.equal(B.tl.line.sentences[0].text, '第二段。');
+    bridge._onSpeechCancel(); B.face = null; B.loop = null;
+    delete globalThis.nekoFramePacing; delete globalThis.appState;
+});

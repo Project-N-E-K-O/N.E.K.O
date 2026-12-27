@@ -41,8 +41,12 @@
     s = String(s || '');
     const han = (s.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
     const kana = (s.match(/[\u3040-\u30ff]/g) || []).length, hangul = (s.match(/[\uac00-\ud7af]/g) || []).length;
-    const words = (s.match(/[A-Za-z\u00c0-\u024f\u0400-\u04ff]+(?:'[A-Za-z]+)?/g) || []).length, nums = (s.match(/\d+(?:[.,]\d+)?/g) || []).length;
-    return han + kana * .6 + hangul * .8 + words * 1.5 + nums * 1.5;
+    const WORD = /[A-Za-z\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff]+(?:'[A-Za-z]+)?/g, NUM = /\d+(?:[.,]\d+)?/g;
+    const words = (s.match(WORD) || []).length, nums = (s.match(NUM) || []).length;
+    // 其它文字（阿拉伯文、泰文……）：按字母数粗估，不让长句被估成最短时长
+    const rest = s.replace(/[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g, '').replace(WORD, '').replace(NUM, '');
+    const other = (rest.match(/\p{L}/gu) || []).length;
+    return han + kana * .6 + hangul * .8 + words * 1.5 + nums * 1.5 + other * .4;
   };
 
   // ------------------------------------------------------------ 句子时间轴：句间停顿 + 估计时长
@@ -109,6 +113,7 @@
     face: null, model: null, url: '', session: null, tl: new Timeline(), buf: '', turnId: null,
     speaking: false, speakTurn: null, envS: 0, fbuf: null, lastNow: 0, loop: null, gen: 0, wrapped: null, lockRetry: 0, textOnly: null,
     lastKey: -9, lastPointer: -9, yieldUntil: 0, turnGen: 0, queues: new Map(), prevBlink: null, busSub: null,
+    replay: null, waiting: [],
   };
   const YIELD_S = 4;      // 用户在角色上按下：至少让出这么久；点击效果更长时按它的时长
   const MIN_CH = [['eyeLOpen', 'eyeROpen'], ['angleX', 'angleY', 'angleZ'], ['browLY', 'browRY', 'browLA', 'browRA', 'mouthForm']];
@@ -291,7 +296,7 @@
     if (B.speaking) { B.tl.step(t, dt, an ? f.voiced : true); F.onAudio(f); }
     else if (B.textOnly) {                       // 没有声音（TTS 关着）：按估计时长走完文字
       B.tl.step(t, dt, false);
-      if (!B.tl.cur && !B.tl.pending.length || t > B.textOnly) { B.textOnly = null; B.tl.active = false; B.speakTurn = null; F.endSpeech(); }
+      if (!B.tl.cur && !B.tl.pending.length || t > B.textOnly) { B.textOnly = null; B.tl.active = false; B.speakTurn = null; F.endSpeech(); startWaiting(); }
     } else {
       const userTalk = S.userRecentSpeechTime && (Date.now() - S.userRecentSpeechTime) < 900;
       const typing = t - B.lastKey < 2.5;
@@ -319,12 +324,15 @@
   function onSpeechStart(e) {
     if (!B.face) return;
     const id = ((e && e.detail) || {}).turnId || B.turnId;
-    // 纯文字演出中途真的出声了（TTS 来得慢）：已经演过的句子放回去，跟着声音重来
-    const back = B.textOnly && (B.speakTurn || '_') === (id || '_') ? B.tl.taken().concat(B.tl.pending) : null;
-    B.textOnly = null; B.speaking = true; B.speakTurn = id; B.envS = 0;
-    if (id === B.turnId) flushText();
-    B.tl.pending = back || takeQueue(id);
-    if (back) B.queues.delete(id || '_');
+    // TTS 来得慢：这一回合的文字已经按纯文字演过（演到一半或已演完），句子放回去跟着声音重来
+    const same = (B.speakTurn || '_') === (id || '_');
+    const back = B.textOnly && same ? B.tl.taken().concat(B.tl.pending)
+      : B.replay && (B.replay.id || '_') === (id || '_') ? B.replay.list.slice() : null;
+    B.textOnly = null; B.replay = null; B.speakTurn = null;
+    if (id === B.turnId) flushText();             // 先把还没断句的文字收进这一回合的队列，再切到「在说」
+    B.speaking = true; B.speakTurn = id; B.envS = 0;
+    B.tl.pending = (back || []).concat(takeQueue(id));
+    B.waiting = B.waiting.filter(x => x !== id);
     B.tl.start(now()); B.face.speak(B.tl.line);
   }
   function onSpeechEnd(e) {
@@ -333,10 +341,11 @@
     if (id && B.speakTurn && id !== B.speakTurn) return;        // 别的回合的结束事件
     B.speaking = false; B.tl.active = false; B.tl.pending = []; B.queues.delete(B.speakTurn || '_'); B.speakTurn = null;
     if (B.face) B.face.endSpeech();
+    startWaiting();
   }
   function onSpeechCancel() {     // 用户打断：有声的、纯文字的、还没开始的都停
     const busy = B.speaking || B.textOnly || (B.face && (B.face.state === 'speaking' || B.face.state === 'thinking'));
-    B.turnGen++; B.speaking = false; B.textOnly = null; B.speakTurn = null; B.tl.active = false; B.tl.pending = []; B.buf = ''; B.queues.clear();
+    B.turnGen++; B.speaking = false; B.textOnly = null; B.speakTurn = null; B.tl.active = false; B.tl.pending = []; B.buf = ''; B.queues.clear(); B.replay = null; B.waiting = [];
     if (B.face && busy) B.face.endSpeech();
   }
   function onTurnEnd(e) {
@@ -347,11 +356,22 @@
     setTimeout(() => {
       if (gen !== B.turnGen) return;
       const L = B.queues.get(id || '_') || [];
-      if (!B.face || B.speaking || B.textOnly || !L.length) { if (B.face && !B.speaking && !B.textOnly && B.face.state === 'thinking') B.face.setState('idle'); return; }
-      B.tl.pending = takeQueue(id); B.speakTurn = id;
-      B.textOnly = now() + Math.min(60, B.tl.estimate(B.tl.pending) + 1);
-      B.tl.start(now(), true); B.face.speak(B.tl.line);
+      if (!B.face || !L.length) { if (B.face && !B.speaking && !B.textOnly && B.face.state === 'thinking') B.face.setState('idle'); return; }
+      if (B.speaking || B.textOnly) { if (!B.waiting.includes(id)) B.waiting.push(id); return; }   // 正在演别的回合：排队，演完接着演
+      startTextOnly(id);
     }, 1500);
+  }
+  function startTextOnly(id) {
+    B.tl.pending = takeQueue(id); B.speakTurn = id;
+    B.replay = { id, list: B.tl.pending.slice() };       // 演完之后语音才到，也能把句子拿回来
+    B.textOnly = now() + Math.min(60, B.tl.estimate(B.tl.pending) + 1);
+    B.tl.start(now(), true); B.face.speak(B.tl.line);
+  }
+  function startWaiting() {
+    while (B.waiting.length && B.face && !B.speaking && !B.textOnly) {
+      const id = B.waiting.shift();
+      if ((B.queues.get(id || '_') || []).length) { startTextOnly(id); return; }
+    }
   }
   function typed() { B.lastKey = now(); if (B.face) B.face.userKey(); }
   function onInput(e) {

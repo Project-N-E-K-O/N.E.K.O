@@ -586,11 +586,12 @@
       // 宿主拿到表演锁之后才接管（opts.deferActive）；独立页面直接接管
       this._active = false;
       if (!opts.deferActive) this.setActive(true); else this.enabled = false;
-      this._onBefore = () => this._undoAdds();
-      this._onUpdate = () => {
+      // 动作更新之前：撤销上一帧的叠加量；交还后要放回默认值的参数也在这里写（之后新持有者的动作会盖上去）
+      this._onBefore = () => {
         if (this._pendingReset) { const R = this._pendingReset; this._pendingReset = null; for (const [i, v] of R) this.core.setParameterValueByIndex(i, v); }
-        this._tick();
+        this._undoAdds();
       };
+      this._onUpdate = () => this._tick();
       this._onFinal = () => {      // 物理算完之后：耳朵、尾巴的姿势和摆动；符号层；嘴微张和口型同步取大的
         if (this.enabled && this._post) this._writePost();
         if (this.enabled && this._symOut) this._writeSym();
@@ -621,7 +622,7 @@
     }
     // 交还时把表情层用绝对值写过的参数（眉、眼、笑眼、嘴角、眼珠、呼吸、符号、腮红……）放回默认值。
     //  运行库在动作更新之后保存参数并每帧恢复，不放回的话角色会停在最后一刻的表情上。
-    //  下一帧的 afterMotionUpdate 里写（那时写的值会被保存），写完就不再碰
+    //  下一帧的 beforeMotionUpdate 里写：新持有者的动作随后更新，会盖在默认值上
     _resetWritten() {
       const ids = new Set();
       for (const k in this.P) { const p = this.P[k]; if (p && p.i != null && !/^(angle|body)/.test(k)) ids.add(p.i); }
@@ -858,7 +859,9 @@
     }
     // 主程序自己算出的情绪（任何语言都有）：没读出情绪的句子用它兜底；没在说话时直接作为余味
     hostMood(label) {
-      label = String(label || '').toLowerCase(); if (!LABEL[label]) return;
+      label = String(label || '').toLowerCase();
+      if (label === 'neutral' || label === 'calm' || label === 'normal') { this.hostLabel = null; this._log('hostMood', { label }); return; }   // 平静：清掉之前的兜底情绪
+      if (!LABEL[label]) return;
       this.hostLabel = label; this.hostAt = this.clock; this._log('hostMood', { label });
       if (this.state === 'speaking' && this.plan && !DIMS.some(k => this.plan.dims[k] > .05)) {
         const d = zeroDims(); addDims(d, LABEL[label], .7); for (const k of DIMS) d[k] = clamp(d[k], 0, 1);
