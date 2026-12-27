@@ -41,7 +41,7 @@
     ['tearful', 'eye',  either(/涙目|泪眼|泪光|うるうる/, ['teary', 'tearful'])],
     ['tear',    'eye',  either(/流泪|眼泪|^泪$|^涙$|涙(?!目)|哭哭/, ['cry', 'crying', 'tear', 'tears'])],
     ['heart',   'eye',  /心心眼|爱心眼|愛心眼|ハート|heart.?eye|^爱心$|^heart$/i],
-    ['star',    'eye',  /星星眼|キラ|亮晶晶|star.?eyes?\b|sparkl(?:e|es|ing|y)\b|^星星$/i],
+    ['star',    'eye',  either(/星星眼|キラ|亮晶晶|star.?eye|^星星$/i, ['sparkle', 'sparkles', 'sparkling', 'sparkly'])],
     ['swirl',   'eye',  /(?<![红紅腮])晕|(?<![红紅腮])暈|眩|ぐるぐる|spiral|dizzy|蚊香/i],       // 晕 / 眩都算（头晕、眼晕、目眩），只排除「红晕、腮晕」这类脸红
     ['money',   'eye',  /打米|钱眼|money|\$/i],
     ['squeeze', 'lid',  /[＞>]\s*[＜<]|xx眼|＞＜/],
@@ -52,7 +52,7 @@
     ['sweat',   'face', either(/汗/, ['sweat', 'sweats', 'sweating', 'sweatdrop', 'sweatdrops'])],
     ['ellipsis', 'face', /省略号|点点点|^…+$|^\.{3}$|ellipsis/i],
     ['anger',   'face', either(/^生气$|怒|青筋|angry.?mark|井字/i, ['anger'])],
-    ['flower',  'face', /花花|^flowers?\s*\d*$/i],
+    ['flower',  'face', /花花|^flowers?(?:[\s_]*(?:l|r|left|right|\d+))*$/i],
     ['fog',     'face', either(/^雾$|雾气/, ['mist', 'fog', 'foggy'])],
     ['sleep',   'face', either(/^睡觉$|^睡眠|zzz/i, ['sleep', 'sleeping', 'sleepy', 'asleep'])],
     ['pout',    'mouth', either(/嘟嘴|cheek.?puff|^puff$/i, ['pout', 'pouting'])],
@@ -566,6 +566,7 @@
     return h.toString(36);
   }
   const VISION_RETRY_MS = 6 * 3600 * 1000;
+  const asking = new Map();      // 看图模型还没答完的档案：切走再切回同一个模型时接着用同一份，答案到了才补得上
   // 校准 / 截图会临时挪动模型、改参数：宿主界面上先停掉渲染（rAF 的 ticker 和定时器驱动都停），量完恢复，用户看不到闪动
   async function held(app, model, opts, fn) {
     const ticker = opts.pauseTicker && app && app.ticker, wasOn = !opts.pause && ticker && ticker.started;
@@ -598,10 +599,12 @@
       const done = askVision(ask, prof).then(ok => { if (keep) save(prof, !ok); });
       if (typeof ask !== 'function' || typeof opts.onLabelled !== 'function') return done;
       if (keep) save(prof, true);
-      done.then(() => opts.onLabelled(prof)).catch(() => {});
+      const run = { fp, prof }; asking.set(key, run);
+      done.then(() => { if (asking.get(key) === run) asking.delete(key); opts.onLabelled(prof); }).catch(() => {});
       return null;
     };
     if (!opts.fresh) {
+      const run = asking.get(key); if (run && run.fp === fp) return run.prof;
       let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
       if (c && c.v === 9 && c.fp === fp) {
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图

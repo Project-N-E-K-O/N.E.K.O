@@ -927,11 +927,11 @@ test('an expression that closes the eyes by overwriting them with 0 is a real ex
 });
 
 test('English names count as whole words: a sweater is not sweat, crystal is not crying, and clothes are never driven', () => {
-    const names = ['Sweater', 'Crystal', 'Sleepwear', 'Mistletoe', 'Danger Sign', 'Flower Crown', 'Puff Sleeve', 'Dynamic Hair', 'Huge Bow'];
+    const names = ['Sweater', 'Crystal', 'Sleepwear', 'Mistletoe', 'Danger Sign', 'Flower Crown', 'Sparkling Dress', 'Puff Sleeve', 'Dynamic Hair', 'Huge Bow'];
     const prof = adapter.analyzeStatic({ params: names.map((name, i) => ({ id: 'P' + i, name })), physics: [], expressions: [] });
     assert.deepEqual([Object.keys(prof.sym), Object.keys(prof.gestures), Object.keys(prof.props)], [[], [], []]);
     for (const n of ['Sweater', 'Sleepwear', 'Flower Crown']) assert.ok(prof.blocked.includes(n), n);
-    const want = { Sweat: 'sweat', SweatDrop: 'sweat', Cry: 'tear', Tears: 'tear', TearL: 'tear', Sleeping: 'sleep', Fog: 'fog', Anger: 'anger', Teary: 'tearful', CheekPuff: 'pout', Flower: 'flower', Sparkle: 'star', 汗: 'sweat', 泪: 'tear' };
+    const want = { Sweat: 'sweat', SweatDrop: 'sweat', Cry: 'tear', Tears: 'tear', TearL: 'tear', Sleeping: 'sleep', Fog: 'fog', Anger: 'anger', Teary: 'tearful', CheekPuff: 'pout', Flower: 'flower', Sparkle: 'star', Sparkle_L: 'star', StarEyeL: 'star', Flower_L: 'flower', FlowerR: 'flower', 汗: 'sweat', 泪: 'tear' };
     for (const [name, role] of Object.entries(want)) assert.deepEqual(Object.keys(adapter.analyzeStatic({ params: [{ id: 'X', name }], physics: [], expressions: [] }).sym), [role], name);
 });
 
@@ -952,7 +952,7 @@ test('with TTS switched off or the voice muted the face does not wait for a voic
     try { assert.equal(bridge._ttsWait(), 1.5); off = false; assert.equal(bridge._ttsWait(), 20);
         let silent = true; globalThis.appVolume = { voice: { isSilent: () => silent } }; globalThis.appState = { isRecording: false };
         assert.equal(bridge._ttsWait(), 1.5, 'muted: the host tells the backend to stop synthesising');
-        globalThis.appState.isRecording = true; assert.equal(bridge._ttsWait(), 20, 'the model speaks by itself in a call');
+        globalThis.appState.isRecording = true; assert.equal(bridge._ttsWait(), 20, 'the model speaks by itself in a call'); off = true; assert.equal(bridge._ttsWait(), 20, 'also with TTS switched off'); off = false;
         globalThis.appState.isRecording = false; silent = false; assert.equal(bridge._ttsWait(), 20); }
     finally { delete globalThis.NekoSettingsStore; delete globalThis.appVolume; delete globalThis.appState; [B.sawSpeech, B.silentRuns] = keep; }
 });
@@ -973,6 +973,7 @@ test('the profile is handed over before the vision model answers; its labels are
         const got = await adapter.profile(app, model, 'm', { onLabelled: p => { labelled = p; } });
         assert.equal(labelled, null); assert.equal(got.exps[0].label, null);
         assert.equal(JSON.parse(store['nekoAdapter:m']).pendingVision, true, 'closing the app now means asking again later');
+        assert.ok(await adapter.profile(app, model, 'm', { onLabelled() {} }) === got, 'switching away and back while it is still answering keeps the same profile');
         answer(); await new Promise(r => setTimeout(r, 5));
         assert.ok(labelled === got); assert.equal(got.exps[0].label.emo, 'shy');
         assert.equal(JSON.parse(store['nekoAdapter:m']).pendingVision, false);

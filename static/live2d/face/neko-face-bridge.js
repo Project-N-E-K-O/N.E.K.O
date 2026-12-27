@@ -718,7 +718,7 @@
     // 用户关了语音播报，或者静音 / 音量拖到 0（主程序会让后端停掉合成）：语音不会来。语音通话里模型自己的声音不走合成，不算
     try {
       const V = global.appVolume && global.appVolume.voice, call = !!(global.appState && global.appState.isRecording);
-      if ((global.NekoSettingsStore && global.NekoSettingsStore.get('disableTts') === true) || (!call && V && V.isSilent() === true)) return 1.5;
+      if (!call && ((global.NekoSettingsStore && global.NekoSettingsStore.get('disableTts') === true) || (V && V.isSilent() === true))) return 1.5;
     } catch (_) {}
     if (B.silentRuns) return 1.5;
     if (B.sawSpeech) return B.ttsLags.length ? Math.min(8, Math.max(2, Math.max(...B.ttsLags) * 1.5 + 1)) : 8;   // 出过声但还没量到延迟（先出声后结束回合）：保守等 8 秒
