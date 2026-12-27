@@ -177,6 +177,10 @@ export interface BriefEntry extends EntryBase {
   unsaid?: boolean
   /** The user took it back. It is only told to a page that has it: nothing of it is shown. */
   gone?: boolean
+  /** The number of the request of a page that it came with. */
+  request?: string
+  /** Of what a request handed over: the run of the commission that began with it, whichever is under way by now. */
+  run?: number
   text: string
 }
 export interface ReplyEntry extends EntryBase { type: 'reply'; text: string }
@@ -400,5 +404,5 @@ export interface KindListing {
   capabilities: KindAbilities
   last_error: string | null
   /** How many sign-ins the user has in it; null for the kinds that go by the host's own models. */
-  accounts?: { count: number } | null
+  accounts?: { count: number; host?: { code: string | null } } | null
 }

@@ -123,10 +123,12 @@ async def setup(tmp_path, monkeypatch, *, genre="scifi", review=True, mode="on",
     return runtime, current, accept, calls
 
 
-async def turn(runtime, current, key, message, source="freeform"):
+async def turn(runtime, current, key, message, source="freeform", binding=None):
+    # 同一回合会改用按 id 解析出的绑定，投影文本随之使用该绑定的名字；需要超长名字的用例必须显式传入。
+    confirmed_binding = _binding() if binding is None else binding
     return await wf.execute_numeric_v2_turn(config_manager=object(), runtime=runtime, current=current,
         turn=TurnRequestV2(key, current.session.revision, message, source),
-        ensure_current_binding=lambda _: _binding())
+        ensure_current_binding=lambda _: confirmed_binding)
 
 
 @pytest.mark.asyncio
@@ -718,7 +720,8 @@ async def test_projected_silent_choice_overflow_is_explicit_and_rolls_back(tmp_p
     binding = {**_binding(), "catgirl_name": "longname " * 160}
     runtime, current, _, _ = await setup(tmp_path, monkeypatch, binding=binding, silent_choice=choice)
     with pytest.raises(NumericV2RuntimeError, match="numeric_silent_choice_input_too_long"):
-        await turn(runtime, current, "overflow", "重新邀请" if source == "reinvite" else "接下来呢？", source)
+        await turn(runtime, current, "overflow", "重新邀请" if source == "reinvite" else "接下来呢？", source,
+                   binding=binding)
     assert await runtime.restore_session("silent") == current
 
 

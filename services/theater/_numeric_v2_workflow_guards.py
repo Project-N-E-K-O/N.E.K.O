@@ -397,13 +397,23 @@ async def generate_validated_opening(
     _wf.trace_event("opening.context", session_id=session_id, story_id=engine.story_id,
                 package_hash=engine.compiled.package_hash, package_revision=engine.story["meta"]["revision"],
                 actor_budget_profile=actor_budget_profile)
-    actor = _wf.NumericV2Actor(config_manager)
+    actor = _wf.NumericV2Actor(
+        config_manager,
+        catgirl_name=str(catgirl_binding.get("catgirl_name") or ""),
+        character_id=str(catgirl_binding.get("character_id") or ""),
+    )
+    # Read the card and its persona supplements under the same lifecycle lock so a
+    # concurrent rename cannot move the memory directory between the two reads.
+    # Release before any model request can start.
+    async with _wf.character_config_mutation_lock:
+        opening_profile = actor._character_profile()
     opening_options = await _wf.aload_theater_module_options()
     opening = await actor.generate_opening(
         engine=engine,
         actor_budget_profile=actor_budget_profile,
         # Opening waits for Actor narrative once; leave recommendation completion to later turns, avoiding another serial model wait before performance starts.
         allow_suggestion_fill=False,
+        character_profile=opening_profile,
     )
     _wf.trace_event("opening.candidate", attempt=1, performance=opening)
     start_node = engine.nodes[str(engine.story["start_node_id"])]
@@ -452,6 +462,7 @@ async def generate_validated_opening(
                 engine=engine,
                 actor_budget_profile=actor_budget_profile,
                 allow_suggestion_fill=False,
+                character_profile=opening_profile,
                 retry_hint=(
                     "上一版正文或推荐没有遵守 opening_only_boundaries。"
                     "只保留开场已授权的可见事实，不得提前交付后续阶段内容，也不得提出离幕行动。"

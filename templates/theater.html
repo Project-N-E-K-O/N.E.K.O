@@ -67,6 +67,13 @@
                         <button type="button" class="theater-icon-action nk-btn nk-btn--secondary nk-btn--sm" id="theater-import-btn" data-i18n="theater.importStory">导入剧本</button>
                     </div>
                     <input id="theater-import-input" type="file" accept="application/json,.json" hidden>
+                    <!-- 选角开关默认关闭；打开并选择后，演绎、进度和档案都归属所选角色（#4548）。
+                         放在详情区外：没有任何可选剧本时也要能关闭选角或回到当前角色继续管理记忆。 -->
+                    <div class="theater-cast-field" id="theater-cast-field">
+                        <label class="theater-cast-toggle" for="theater-cast-toggle"><input type="checkbox" id="theater-cast-toggle" disabled><span data-i18n="theater.castToggle">指定登台角色</span></label>
+                        <select id="theater-cast-select" data-i18n-aria="theater.castLabel" aria-label="登台角色" disabled hidden></select>
+                        <div class="theater-cast-error" id="theater-cast-error" role="alert" hidden><span id="theater-cast-error-text" data-i18n="theater.castOptionsLoadFailed">登台角色设置读取失败，请重试。</span><button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" id="theater-cast-retry-btn" data-i18n="theater.castOptionsRetry" hidden>重试读取</button></div>
+                    </div>
                 </div>
                 <div class="theater-story-list" id="theater-story-list" role="listbox" aria-label="选择小剧场故事" data-i18n-aria="theater.storyListAria"></div>
                 <div class="theater-empty-state" id="theater-empty-state" hidden>
@@ -76,6 +83,7 @@
                 </div>
             </aside>
             <section class="theater-story-detail" aria-labelledby="theater-detail-title">
+                <div class="theater-inline-feedback" id="theater-inline-feedback" role="status" aria-live="polite" hidden></div>
                 <div class="theater-detail-placeholder" id="theater-detail-placeholder"><p data-i18n="theater.selectStoryHint">从左侧选择剧本，查看前情与角色身份。</p></div>
                 <div class="theater-detail-content" id="theater-detail-content" hidden>
                     <header class="theater-hero">
@@ -95,7 +103,6 @@
                             <button type="button" class="theater-secondary theater-danger nk-btn nk-btn--danger nk-btn--sm" id="theater-delete-btn" data-i18n="theater.deleteStory">删除剧本</button>
                         </div>
                     </header>
-                    <div class="theater-inline-feedback" id="theater-inline-feedback" role="status" aria-live="polite" hidden></div>
                     <section class="theater-dossier-card">
                         <article class="theater-intro-card theater-intro-background"><h2 data-i18n="theater.storyIntroKicker">故事前情</h2><p id="theater-detail-background"></p></article>
                         <div class="theater-role-grid">

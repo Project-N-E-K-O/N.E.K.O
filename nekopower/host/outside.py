@@ -228,6 +228,7 @@ class OutsideSessions:
         return Place(
             kind=kind, account=account, command=tuple(found.command), environment=environment,
             home=self._home(way, environment), version=found.version,
+            program=(*found.command, *sorted(found.env.items())),
         )
 
     async def _accounts(self, kind: str, way: Way) -> list[str]:

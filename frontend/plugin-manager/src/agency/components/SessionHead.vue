@@ -45,8 +45,8 @@ const words = useWords()
 const { t } = words
 const now = useNow()
 const store = useAgencyStore()
-/** Which of the user's sign-ins it works with, where they have several of its kind. */
-const account = computed(() => (props.row?.account && !props.row.account.gone && store.several.has(props.row.runtime) ? signInName(props.row.account, words) : ''))
+/** Which of the user's sign-ins it works with, where they have several of its kind; that it uses the model set up with us, in any case. */
+const account = computed(() => (props.row?.account && !props.row.account.gone && (props.row.account.id === 'host' || store.several.has(props.row.runtime)) ? signInName(props.row.account, words) : ''))
 const overview = useOverview()
 const kind = computed(() => kindOf(props.row?.runtime ?? 'builtin'))
 const status = computed(() => (props.row ? standingOf(props.row) : 'idle'))

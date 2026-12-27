@@ -124,9 +124,25 @@
   --nk-font: "Noto Sans JP", "Source Han Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans SC", sans-serif;
   --nk-font-display: "Noto Serif JP", "Source Han Serif JP", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif SC", serif;
 }
+/* Curly quotes for English, as in the app’s static/css/neko-ui.css (section 10): Noto SC draws them as wide as
+ * a Chinese character unless asked for its proportional set. */
+@font-face {
+  font-family: "Neko Latin Quotes";
+  src: local("Noto Sans SC"), local("NotoSansSC-Regular"), local("Source Han Sans SC"), local("SourceHanSansSC-Regular"), local("Segoe UI"), local("Helvetica Neue"), local("Arial"), local("Roboto"), local("Liberation Sans"), local("DejaVu Sans");
+  font-weight: 100 900;
+  font-feature-settings: "pwid";
+  unicode-range: U+2018-2019, U+201C-201D;
+}
+@font-face {
+  font-family: "Neko Latin Quotes Serif";
+  src: local("Noto Serif SC"), local("NotoSerifSC-Regular"), local("Source Han Serif SC"), local("SourceHanSerifSC-Regular"), local("Georgia"), local("Times New Roman"), local("Liberation Serif"), local("DejaVu Serif");
+  font-weight: 100 900;
+  font-feature-settings: "pwid";
+  unicode-range: U+2018-2019, U+201C-201D;
+}
 .VPHome:lang(en), .VPHome [lang="en"], .Layout:has(.VPHome) .VPNav:lang(en) {
-  --nk-font: "Source Sans 3", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
-  --nk-font-display: "Source Serif 4", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
+  --nk-font: "Source Sans 3", "Neko Latin Quotes", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
+  --nk-font-display: "Source Serif 4", "Neko Latin Quotes Serif", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
   --nk-ls: .22;
   --nk-fw-title: 300;
   --nk-fw-title-strong: 400;

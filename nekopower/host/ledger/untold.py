@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from nekopower.host import ledger as _ledger_facade  # noqa: F401 - what a test patches is read through it, as in the other modules
@@ -105,6 +105,64 @@ class UntoldMixin:
             return self._to_tell(conn, commission_id, kind, text, event_seq=seq, tainted=tainted, more=more, again_of=again_of, **settled)
 
         return await self.run(work)
+
+    async def request_on_record(self, number: str, *, commission_id: str | None = None) -> dict[str, Any] | None:
+        """Return what is on record of a page's request by its number (``PageRequests``); None for nothing.
+
+        Said to ``commission_id``; without, the work the user handed over
+        with it in the agency, whichever session has it by now.
+        ``commission_id``, how that stands
+        (``status``, ``started_at``), the ``run`` it was filed for (as
+        ``run_of``; None of what was said), and whether what was said was to
+        be told nobody after all (``void``: each time it was to be, where it
+        went on in another session since).
+        """
+        if commission_id is not None:
+            of, kinds, args = "commissions.id = ?", "('told', 'taken_back', 'redirected')", (commission_id,)
+        else:
+            # (That it was filed is the first row of each.)
+            of, kinds, args = "commissions.source = 'console' AND events.seq = 1", "('created')", ()
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute(
+                "SELECT commissions.id AS commission_id, commissions.status, commissions.started_at, "
+                "CASE WHEN events.type = 'created' THEN events.rowid END AS run, COALESCE((SELECT MIN(to_tell.state = 'void') FROM to_tell "
+                "WHERE to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq), 0) AS void "
+                "FROM commissions JOIN events ON events.commission_id = commissions.id "
+                f"WHERE {of} AND events.type IN {kinds} "
+                "AND CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$._request') END = ? "
+                "LIMIT 1",
+                (*args, number),
+            ).fetchone()
+            return None if row is None else dict(row)
+
+        return await self.run(work)
+
+    def _told_since(self, conn: sqlite3.Connection, commission_id: str, seen: int, own: Collection[str]) -> bool:
+        """Return whether a commission was told more by the user, or given an answer, than they knew of as they took it back.
+
+        ``seen``: the last row of ``events`` that was on their page then;
+        ``own``: the numbers of what they had said from that page by then
+        and was not on it yet. Not what nobody is to be told after all.
+        Within a transaction: asked as what was taken back is stopped
+        (``Ledger.transition``'s ``unless_told_since``).
+        """
+        rows = conn.execute(
+            "SELECT CASE WHEN json_valid(payload) THEN json_extract(payload, '$._request') END AS number FROM events "
+            "WHERE commission_id = ? AND type IN ('told', 'redirected', 'answered', 'tool_answered') AND rowid > ? "
+            "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.human') END IS NOT 0 "
+            "AND COALESCE((SELECT MIN(to_tell.state = 'void') FROM to_tell "
+            "WHERE to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq), 0) = 0",
+            (commission_id, seen),
+        ).fetchall()
+        known = set(own)
+        if any(row["number"] is None or row["number"] not in known for row in rows):
+            return True
+        # Answered this moment, and not shown as that yet: the tool that asked may be the one to take it (``to_tell_answer``).
+        return conn.execute(
+            "SELECT 1 FROM to_tell WHERE commission_id = ? AND kind = 'answer' AND text IS NOT NULL AND event_seq IS NULL AND state = 'waiting' LIMIT 1",
+            (commission_id,),
+        ).fetchone() is not None
 
     async def unheard(self, commission_id: str) -> list[int]:
         """Return the rows (``told``) of what the user said to a commission under way that its task agent is still to hear.
@@ -421,10 +479,19 @@ class UntoldMixin:
             for row_id, times in (refused or {}).items():
                 conn.execute("UPDATE to_tell SET refused = MAX(refused, ?) WHERE id = ?", (times, row_id))
             for row_id, (state, reason, session_id) in settled.items():
+                row = conn.execute("SELECT commission_id, event_seq, state, kind FROM to_tell WHERE id = ? AND event_seq IS NOT NULL", (row_id,)).fetchone()
                 self._settle_to_tell(conn, "id = ?", (row_id,), state=state, reason=reason, session_id=session_id, now=now)
-                row = conn.execute("SELECT commission_id, event_seq FROM to_tell WHERE id = ? AND event_seq IS NOT NULL", (row_id,)).fetchone()
-                if row is not None:
-                    self._waits_no_more(conn, row["commission_id"], [int(row["event_seq"])])
+                if row is None:
+                    continue
+                of = (row["commission_id"], int(row["event_seq"]))
+                if state == "void" and row["state"] == "waiting" and row["kind"] in TO_TELL_BY_THE_USER and conn.execute(
+                    "SELECT 1 FROM to_tell WHERE commission_id = ? AND event_seq = ? AND state != 'void' LIMIT 1", of
+                ).fetchone() is None:
+                    # Else it would stand in the journal as if it had been heard. (Each time it was to be told: it may have been once before.
+                    # Of what another task agent said to it there is nothing for the user to have back.)
+                    self._event(conn, of[0], "waits_no_more", {"of": [of[1]], "void": True})
+                else:
+                    self._waits_no_more(conn, of[0], [of[1]])
 
         await self.run(work)
 

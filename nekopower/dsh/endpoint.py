@@ -12,14 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The driver's listener on the loopback address, for its dsh processes.
+"""A driver's listener on the loopback address, for its processes: those of dsh, or of a kind driven over ACP.
 
 One listener, three services:
 
 * ``/model/v1/chat/completions`` - the model endpoint dsh is configured
   with (``forward.py``). Guarded by a token per dsh process, which that
   process is given in its environment as the "key" of its provider and
-  which stops working when the process is gone.
+  which stops working when the process is gone. ``/model/v1/messages`` is the
+  same for a program that speaks Anthropic's Messages.
 * ``/tools/mcp`` - the host's own tools as an MCP service
   (``host_tools.py``). Guarded by a token per session, which says whose
   call it is and stops working when the session is closed.
@@ -48,7 +49,7 @@ import secrets
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from nekopower.dsh.forward import ModelForwarder, respond_json
+from nekopower.dsh.forward import CHAT, MESSAGES, ModelForwarder, respond_json
 from nekopower.dsh.host_tools import HostTools
 from nekopower.dsh.plugin_command import parse_request, render_answer
 from nekopower.dsh.profile import PLUGINS_PASS_VARIABLE, PLUGINS_URL_VARIABLE
@@ -57,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 MODEL_PREFIX = "/model/v1"
 MODEL_PATH = f"{MODEL_PREFIX}/chat/completions"
+MESSAGES_PATH = f"{MODEL_PREFIX}/messages"
 DEVICE_PATH = f"{MODEL_PREFIX}/device-tools"
 TOOLS_PATH = "/tools/mcp"
 OUTPUT_PATH = "/internal/retained-output"
@@ -274,7 +276,7 @@ class LocalEndpoint:
             return
         headers = {key.decode("latin-1").lower(): value.decode("latin-1") for key, value in scope.get("headers", [])}
         path = scope.get("path")
-        if path not in (MODEL_PATH, TOOLS_PATH, DEVICE_PATH, OUTPUT_PATH, PLUGINS_PATH):
+        if path not in (MODEL_PATH, MESSAGES_PATH, TOOLS_PATH, DEVICE_PATH, OUTPUT_PATH, PLUGINS_PATH):
             await respond_json(send, 404, {"error": "not found"})
             return
         if scope.get("method") != "POST":
@@ -329,8 +331,9 @@ class LocalEndpoint:
                 return
             await respond_json(send, 200, result)
             return
-        if path in (MODEL_PATH, DEVICE_PATH):
-            process = self._process_of(token)
+        if path in (MODEL_PATH, MESSAGES_PATH, DEVICE_PATH):
+            # (A program that speaks Messages may show it the way that has.)
+            process = self._process_of(token or (headers.get("x-api-key") if path == MESSAGES_PATH else None))
             if process is None:
                 await respond_json(send, 401, {"error": {"message": "unknown or missing token", "type": "invalid_api_key"}})
                 return
@@ -365,7 +368,9 @@ class LocalEndpoint:
                     await respond_json(send, 404, {"error": "not found"})
                     return
                 # A model name stands for a session of the process that asks, and of no other.
-                await self._forwarder.serve(process, body, receive, send)
+                await self._forwarder.serve(
+                    process, body, receive, send, interface=MESSAGES if path == MESSAGES_PATH else CHAT, asked=headers,
+                )
             return
         session_id = self._session_of(token)
         if session_id is None:

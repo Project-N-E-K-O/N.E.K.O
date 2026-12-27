@@ -90,7 +90,13 @@ def create_chat_llm(
             non-ephemeral non-system message (including assistant/tool turns).
         **kw: Forwarded to the selected client class.
     """
-    from config.providers import get_cache_kwargs, get_extra_body, is_kimi_code_dialect
+    from config.providers import (
+        API_PROTOCOL_ANTHROPIC,
+        KIMI_CODE_USER_AGENT,
+        get_cache_kwargs,
+        get_extra_body,
+        is_kimi_code_dialect,
+    )
 
     if provider_type == "chatgpt":
         from .chatgpt_client import ChatChatGPT
@@ -114,7 +120,10 @@ def create_chat_llm(
     cache_kw = get_cache_kwargs(api_protocol, model=model)
 
     if extra_body is _SENTINEL:
-        resolved = get_extra_body(model, api_protocol)
+        # A manual slot on an Anthropic-compatible gateway picks the Messages API client by
+        # provider type alone (dialect ""); it still needs that protocol's body.
+        body_dialect = (api_protocol or API_PROTOCOL_ANTHROPIC) if is_anthropic else api_protocol
+        resolved = get_extra_body(model, body_dialect)
         extra_body = resolved or None
 
     if is_anthropic:
@@ -123,7 +132,7 @@ def create_chat_llm(
         default_headers = dict(cache_default_headers)
         default_headers.update(dict(kw.pop("default_headers", {}) or {}))
         if is_kimi_code_dialect(api_protocol):
-            default_headers.setdefault("User-Agent", "claude-code/0.1.0")
+            default_headers.setdefault("User-Agent", KIMI_CODE_USER_AGENT)
             merged_kw = {**cache_kw, **kw}
         else:
             # Native Anthropic and custom Anthropic-protocol gateways default

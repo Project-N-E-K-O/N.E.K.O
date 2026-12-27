@@ -26,7 +26,7 @@
             </div>
           </dl>
           <DshRemove v-if="row.name === 'dsh' && row.installed" :row="row" @gone="look" />
-          <ManagedKind v-else-if="row.managed" :key="`${row.name} ${row.version}`" :row="row" :name="name" @changed="look" />
+          <ManagedKind v-else-if="row.managed || row.installation?.install?.adapter" :key="`${row.name} ${row.version} ${row.installation?.install?.adapter} ${row.installation?.install?.update}`" :row="row" :name="name" @changed="look" />
         </section>
       </section>
       <div class="kpage__low">
@@ -62,7 +62,7 @@ import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
 import { kindOf } from '../kinds'
-import { useAccounts } from '../summon/accounts'
+import { hostAmiss, useAccounts } from '../summon/accounts'
 import type { KindAccount } from '../summon/accounts'
 import BringIn from '../summon/BringIn.vue'
 import { aboutOf } from '../summon/catalog'
@@ -146,7 +146,9 @@ function stale() {
 }
 /** Whether it can come goes by its accounts: once one holds where none did, or none where one did, it is read anew. What is on the page stays until then. */
 let restated = 0
-watch(accounts, async (now) => {
+watch(accounts, async (all) => {
+  // (The model set up with us that cannot be used just now is none that holds.)
+  const now = all.filter((each) => !hostAmiss(each))
   // What was asked for before the accounts changed once more says nothing of them.
   const mine = ++restated
   const name = props.kind
@@ -206,7 +208,7 @@ const facts = computed(() => {
   const help = installation?.install_help
   const all = [
     // Told only where it could be either.
-    { id: 'by', name: t('kinds.fetch.by'), value: row.value!.installed && row.value!.installable ? t(row.value!.managed ? 'kinds.fetch.ours' : 'kinds.fetch.yours') : '' },
+    { id: 'by', name: t('kinds.fetch.by'), value: row.value!.installed && row.value!.installable ? t(row.value!.managed ? (installation?.install?.adapter ? 'kinds.fetch.byDesktop' : 'kinds.fetch.ours') : 'kinds.fetch.yours') : '' },
     { id: 'version', name: t('kinds.page.version'), value: version ?? problem?.have },
     { id: 'needs', name: t('kinds.page.needs'), value: problem?.need },
     { id: 'use', name: t('kinds.page.inUse'), value: sessions ? n('kinds.page.familiars', sessions) : '' },

@@ -473,7 +473,7 @@ describe('what is asked', () => {
   it('waits for what the user says as long as the host may take to read what came before it', async () => {
     const real = await vi.importActual<typeof import('../journal/client')>('../journal/client')
     vi.mocked(request.request).mockResolvedValueOnce({ commission_id: 'c' })
-    await real.startCommission('o-1', 'go on')
+    await real.startCommission('o-1', 'go on', 'n-1')
     expect(vi.mocked(request.request).mock.calls[0]![0].timeout).toBeGreaterThanOrEqual(150_000)
   })
 })
