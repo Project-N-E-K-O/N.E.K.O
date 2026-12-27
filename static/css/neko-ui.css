@@ -2727,7 +2727,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
    晴窗：底换成两层，下面是点亮的渐变、宽度跟着 --nk-wash 从 0 铺到满，上面是最前面那道柔光。
    星辉：--nk-wash 一直是 1（一下就亮），过曝和散开的金光跟着 --nk-flare 走。
    开关、勾选格、档位的圆各有自己的写法（见各自那一节），不走这一条 */
-.is-just-lit:not(.nk-track > button, .nk-switch, .nk-pawmark, .nk-switch-shim) {
+.is-just-lit:not(.nk-track > button, .nk-switch, .nk-pawmark, .nk-switch-shim, .nk-starswitch__star) {
   background-image: linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a) * 100%), transparent), transparent), var(--nk-lit) !important;
   background-repeat: no-repeat !important;
   background-size: var(--nk-wash-front-w) 100%, calc(var(--nk-wash) * 100%) 100% !important;
