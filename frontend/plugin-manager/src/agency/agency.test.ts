@@ -995,6 +995,11 @@ describe('a turn its sign-in stopped', () => {
     const { host: shown } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: true, fresh: false })
     expect(shown.querySelector('[data-step="ask"]')!.textContent).toBe('问了你用什么颜色？要绿的')
     expect(shown.querySelectorAll('[data-testid="brief"]')).toHaveLength(1)
+    // Not heard, and got done without it: what was asked and answered has no way back beside it, and has it below as where it was asked.
+    expect(get(shown, 'turn-unsaid')).toBeNull()
+    journal.put({ ...briefs[1], rev: 2, unsaid: true } as unknown as JournalEntry)
+    await nextTick()
+    expect(get(shown, 'turn-unsaid')!.textContent).toBe('还有 1 句它没听到放回输入框')
     journal.close()
   })
   it('does not say that trying again tells it what the user had it leave off for something else, and has the way back for that', () => {

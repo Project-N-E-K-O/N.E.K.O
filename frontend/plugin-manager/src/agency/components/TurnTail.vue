@@ -139,7 +139,7 @@ const trouble = computed((): Trouble | null => {
 const ways = computed(() => (props.latest && !props.row.archived ? trouble.value?.acts ?? [] : []))
 /**
  * What the user said, or answered, and it does not have. The last it was told before it began is left out only where a way on below says it once
- * more; to hand it to another familiar says all of that. Where there is no card, what was said has the way back beside itself. `lost`: nobody
+ * more; to hand it to another familiar says all of that. Where there is no card, what was said has the way back beside itself, and an answer has it here. `lost`: nobody
  * is to be told it any more, so that no way on takes it along.
  */
 const unheard = computed(() => {
@@ -147,7 +147,7 @@ const unheard = computed(() => {
   const again = ways.value.some((each) => each.id === 'act' && trouble.value!.kind !== 'stuck')
   const all = !again && ways.value.some((each) => each.id === 'another')
   const later = pieces.flatMap((piece): (BriefEntry | AskEntry)[] => (piece.kind === 'brief' ? (trouble.value ? [piece.entry] : []) : piece.kind === 'process' ? piece.steps.filter((step) => step.type === 'ask') : []))
-  return [...(!trouble.value ? [] : all ? briefs.filter((each) => each.given_up) : again ? briefs.filter((each) => each !== last.value) : briefs), ...later].filter((entry) => entry.unsaid)
+  return [...(!trouble.value ? briefs.filter((each) => each.asked) : all ? briefs.filter((each) => each.given_up) : again ? briefs.filter((each) => each !== last.value) : briefs), ...later].filter((entry) => entry.unsaid)
     .map((entry) => ({ text: (entry.type === 'ask' ? entry.answer : entry.text) ?? '', lost: entry.given_up === true })).filter(({ text }) => text && !store.isSaidSince(props.view.id, text))
 })
 /**
