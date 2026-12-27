@@ -1435,6 +1435,21 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         requires_header=False,
         token_limit_field="max_tokens",
     ),
+    # HaryAI lists models under the vendors' own ids, so its default, deepseek-flash, resolves to
+    # the registered DeepSeek entry without a router row. The cap field and the memory body are
+    # the "deepseek" row's, because every slot defaults to that model. Not measured on this host
+    # (no paid request was sent): whether thinking:{type:disabled} brings reasoning tokens to 0,
+    # which of max_tokens / max_completion_tokens caps thinking + answer, and reasoning_effort=low.
+    "haryai": CacheProviderConfig(
+        provider_id="haryai",
+        memory_thinking_extra_body=EXTRA_BODY_DEEPSEEK_MEMORY_THINKING,
+        name="HaryAI",
+        base_url="https://api.haryai.com/v1",
+        base_url_pattern="api.haryai.com",
+        cache_mode="upstream",
+        requires_header=False,
+        token_limit_field="max_tokens",
+    ),
     "anthropic": CacheProviderConfig(
         provider_id="anthropic",
         name="Anthropic Claude",
@@ -1480,6 +1495,7 @@ DIALECT_CACHE_PROVIDER: dict[str, str] = {
     "ark_coding_plan": "doubao",
     "opencode_go": "opencode_go",
     "hopscotch": "hopscotch",
+    "haryai": "haryai",
     "claude": "anthropic",
     API_PROTOCOL_ANTHROPIC: "anthropic",
 }

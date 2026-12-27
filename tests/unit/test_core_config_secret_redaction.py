@@ -26,6 +26,7 @@ _ASSIST_API_KEY_FIELDS = (
     'assistApiKeyWorldrouter',
     'assistApiKeyNodecode',
     'assistApiKeyHopscotch',
+    'assistApiKeyHaryai',
 )
 
 _MODEL_TYPES = (
@@ -286,6 +287,7 @@ def test_opper_readback_uses_only_its_dedicated_key(
     ('worldrouter', 'assistApiKeyWorldrouter'),
     ('nodecode', 'assistApiKeyNodecode'),
     ('hopscotch', 'assistApiKeyHopscotch'),
+    ('haryai', 'assistApiKeyHaryai'),
 ])
 @pytest.mark.parametrize('use_dedicated_key', [False, True])
 def test_assist_only_gateway_readback_uses_only_its_dedicated_key(
@@ -528,6 +530,7 @@ def test_placeholder_promotes_same_provider_key_when_core_key_is_empty(
     ('worldrouter', 'assistApiKeyWorldrouter', 'https://inference-api.worldrouter.ai/v1', 'claude-sonnet-5-5:value-lite'),
     ('nodecode', 'assistApiKeyNodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'),
     ('hopscotch', 'assistApiKeyHopscotch', 'https://api.hopscotchlabs.ai/v1', 'z-ai/glm-5.3-flash'),
+    ('haryai', 'assistApiKeyHaryai', 'https://api.haryai.com/v1', 'deepseek-flash'),
 ])
 def test_assist_only_gateway_key_survives_save_and_placeholder_resave(
     config_manager,
