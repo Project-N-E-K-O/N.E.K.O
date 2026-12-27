@@ -110,6 +110,16 @@ describe('the window of the agency', () => {
       expect(open.mock.lastCall![0]).toMatch(/agency\/s\/one$/)
     })
 
+    it('is opened once where nobody has it open, however often it is pressed before that is known', async () => {
+      const there = agencyWindow()
+      open.mockReturnValue(there as unknown as Window)
+      agency.openAgency()
+      agency.openAgency()
+      await settle()
+      expect(open.mock.calls.map((call) => String(call[0]).replace(/^.*agency/, '@'))).toEqual(['@'])
+      expect(there.focus).toHaveBeenCalledTimes(2)
+    })
+
     it('goes there and comes to the front by itself on the desktop, with no window opened for it', async () => {
       Object.assign(window, { nekoWindowControl: { restore } })
       const go = vi.fn()

@@ -13,11 +13,6 @@ export type GoesWithin = { nekoAgencyGo?: (page: string) => void }
 let opened: Window | null = null
 /** With `session`: that familiar's conversation. Without: whatever the window shows, or the colony in a new one. */
 export function openAgency(session?: string): void {
-  // Opened by its name again it would be loaded anew: one that is there only comes to the front.
-  if (!session && opened && !opened.closed) {
-    front(opened)
-    return
-  }
   show(session ? `/s/${encodeURIComponent(session)}` : '')
 }
 /**
@@ -83,17 +78,26 @@ async function reached(page: string): Promise<boolean> {
     return true
   }
   // In a browser only who has hold of a window raises it. By its name and with no address it is found and not loaded anew.
-  opened = window.open('', AGENCY_WINDOW, features())
-  if (page) return went(page)
-  if (!goes(opened)) return false
+  const there = window.open('', AGENCY_WINDOW, features())
+  if (!goes(there)) return false
+  opened = there
+  if (!page) front(there!)
+  return !page || went(page)
+}
+
+const holds = () => Boolean(opened && !opened.closed)
+/** Nobody in particular was asked for: opened by its name again it would be loaded anew, and one that is there only comes to the front. */
+function onlyFronts(page: string): boolean {
+  if (page || !holds()) return false
   front(opened!)
   return true
 }
 
 function show(page: string): void {
-  if (went(page)) return
-  if ((opened && !opened.closed) || !locks()) return openAt(page)
-  void reached(page).catch(() => false).then((was) => { if (!was) openAt(page) })
+  if (onlyFronts(page) || went(page)) return
+  if (holds() || !locks()) return openAt(page)
+  // (Pressed twice, it is there by the time the second is answered.)
+  void reached(page).catch(() => false).then((was) => { if (!was && !onlyFronts(page)) openAt(page) })
 }
 
 function features(): string {
