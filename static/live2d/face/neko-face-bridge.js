@@ -460,7 +460,9 @@
   // 有表情要靠看图认、聊天模型却看不了图：直接在界面上告诉用户
   function tellNoImages() {
     const key = 'errors.EXPRESSION_MATCH_IMAGE_UNSUPPORTED', text = typeof global.t === 'function' ? global.t(key) : '';
-    if (text && text !== key && typeof global.showStatusToast === 'function') global.showStatusToast(text, 9000);
+    if (!text || text === key || typeof global.showStatusToast !== 'function') return false;
+    global.showStatusToast(text, 9000);
+    return true;
   }
   // 建档时停掉主界面的渲染：rAF 的 ticker 或定时器驱动（低帧率 / 空闲时），量完原样恢复。
   // 量的中途模型被换掉：主程序卸载时自己重启过渲染，切到别的模型类型时又停掉，这时不能再替它开
@@ -489,7 +491,8 @@
         pauseTicker: true, pause: hp.pause, resume: hp.resume,
         // 看图模型答得慢：先按已经认出来的启用，答完再把标签补上
         onLabelled: done => { if (B.face && B.face.prof === done && typeof B.face.refreshExps === 'function') B.face.refreshExps(); },
-        onNoImages: tellNoImages,
+        // 只在这个角色还在场时说（文案说的是「这个角色」）
+        onNoImages: done => !!m.currentModel && (B.face ? B.face.prof === done : m.currentModel === model) && tellNoImages(),
         rawUpdate: typeof m._origCoreModelUpdate === 'function' ? m._origCoreModelUpdate : null,   // 不经过主程序写口型 / 睁眼 / 常驻表情的包装
       });
     } catch (e) { console.warn('[NekoFace] 建档失败，表情层不启用：', e); return; }

@@ -278,8 +278,8 @@
     }
     return null;
   }
-  const _labelRun = { key: null, n: 0 };
-  function analyze(s, prevDims) {
+  // nth：主程序这一轮的情绪已经用在第几句上（0 起）
+  function analyze(s, prevDims, nth = 0) {
     const raw = String(s.text || ''), text = clean(raw), ev = [], own = zeroDims();
     for (const m of text.toLowerCase().matchAll(/\p{L}+/gu)) for (const S of SOUNDS) {
       const hit = findSound(S, m[0]); if (!hit) continue;
@@ -298,9 +298,8 @@
     // 主程序的情绪一整轮就一个：第一句最足，往后略收，别一直绷着同一张脸
     const d = zeroDims(), lab = LABEL[s.mood];
     if (lab) {
-      if (s.mood === _labelRun.key) _labelRun.n++; else { _labelRun.key = s.mood; _labelRun.n = 0; }
-      addDims(d, lab, [1, .85, .7][Math.min(2, _labelRun.n)]);
-    } else _labelRun.key = null;
+      addDims(d, lab, [1, .85, .7][Math.min(2, nth)]);
+    }
     addDims(d, own);
     // 笑的种类：尴尬的笑里「好笑 / 开心」是假的，压下去
     if (d.hesitant > .5 || d.shy > .6) { d.amuse *= .45; d.joy *= .6; }
@@ -733,7 +732,7 @@
       this._log('poke', { kind, n: P.length, combo: combo ? combo.join('+') : '' });
     }
     // 新的一个回合：上一回合的情绪标签不再兜底
-    newTurn() { this.hostLabel = null; }
+    newTurn() { this.hostLabel = null; this.moodRun = null; }
     speak(line) {
       this.line = line; this.sentIdx = -1; this.speechEnd = null; this.cues = []; this.plan = null;   // 没有文字的语音不重演上一条回复
       Object.assign(this.audio, { meanEnv: 0, nEnv: 0, f0s: [] });
@@ -826,7 +825,8 @@
     _startSentence(s) {
       // 主程序给这一轮的情绪为主，文字里的声音词和标点补在上面；还没算出来（回复刚开始）时只有后者
       const mood = s.mood || (this.hostLabel && this.clock - this.hostAt < 90 ? this.hostLabel : null);
-      const P = analyze(Object.assign({}, s, { mood }), this.lastDims);
+      const R = this.moodRun && this.moodRun.mood === mood ? this.moodRun : (this.moodRun = { mood, n: 0 });
+      const P = analyze(Object.assign({}, s, { mood }), this.lastDims, R.n++);
       this.plan = Object.assign(P, { s, apexAt: timeAt(s, P.apexIdx) });
       this.lastDims = P.dims;
       this.audio.firstInSent = true;

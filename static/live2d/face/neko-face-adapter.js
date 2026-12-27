@@ -37,7 +37,7 @@
   // Star Eye 后面不能再连着别的字母（Star Eyeliner 是化妆），Flower 后面只许跟左右 / 编号（Flower Crown、Flower耳饰 是头饰）；大小写、连写不论。
   //  名字来自模型文件，长度没有上限：先截短再匹配
   const short = t => String(t || '').slice(0, 80);
-  const starEye = t => /star[\s_-]?eyes?(?=(?:l|r|left|right)?(?![a-z]))/i.test(short(t));
+  const starEye = t => /star[\s_-]*eyes?(?=(?:l|r|left|right)?(?![a-z]))/i.test(short(t));
   const flowerOnly = t => /^flowers?[\s_\d-]*(?:l|r|left|right)?[\s_\d-]*$/i.test(short(t));
 
   // ------------------------------------------------------------ 符号 / 大表情（按显示名认，中 / 日 / 英）
@@ -405,26 +405,27 @@
       if (!r.ok) { if (r.status >= 500) partial = true; return null; }
       try { return await r.json(); } catch (e) { if (!e || e.name !== 'SyntaxError') partial = true; return null; }
     };
+    const safe = (fn, otherwise) => { try { return fn(); } catch (_) { return otherwise; } };      // JSON 没错、结构不对的文件：同样只丢它自己
     const cdi = await get(fr.DisplayInfo), phys = await get(fr.Physics);
     const core = model.internalModel.coreModel, n = core.getParameterCount ? core.getParameterCount() : core._model.parameters.count;
     const coreIds = core._model ? Array.from(core._model.parameters.ids) : [];
-    const names = new Map(((cdi || {}).Parameters || []).map(p => [p.Id, p.Name]));
+    const names = safe(() => new Map(((cdi || {}).Parameters || []).map(p => [p.Id, p.Name])), new Map());
     const params = (coreIds.length ? coreIds : [...names.keys()]).map((id, i) => {
       const q = { id, name: names.get(id) || '' };
       if (coreIds.length) try { q.def = core.getParameterDefaultValue(i); } catch (_) {}
       return q;
     });
-    const dict = new Map((((phys || {}).Meta || {}).PhysicsDictionary || []).map(d => [d.Id, d.Name]));
-    const physics = ((phys || {}).PhysicsSettings || []).map(s => ({ name: dict.get(s.Id) || s.Id, in: (s.Input || []).map(i => i.Source.Id), out: (s.Output || []).map(o => o.Destination.Id) }));
+    const dict = safe(() => new Map((((phys || {}).Meta || {}).PhysicsDictionary || []).map(d => [d.Id, d.Name])), new Map());
+    const physics = safe(() => ((phys || {}).PhysicsSettings || []).flatMap(s => safe(() => [{ name: dict.get(s.Id) || s.Id, in: (s.Input || []).map(i => i.Source.Id), out: (s.Output || []).map(o => o.Destination.Id) }], [])), []);
     const expressions = [];
-    for (const e of fr.Expressions || []) { const d = await get(e.File); if (d) expressions.push({ name: e.Name, params: (d.Parameters || []).map(p => [p.Id, p.Value, p.Blend || 'Add']) }); }
+    for (const e of fr.Expressions || []) { const d = await get(e && e.File); if (d) safe(() => expressions.push({ name: e.Name, params: (d.Parameters || []).map(p => [p.Id, p.Value, p.Blend || 'Add']) })); }
     const motions = [];
     if (opts.motions !== false) {
       const todo = [];
       for (const g in fr.Motions || {}) if (normGroup(g)) for (const it of fr.Motions[g] || []) if (it && it.File && todo.length < 80) todo.push([g, it.File]);
       for (let i = 0; i < todo.length; i += 8) {
         const got = await Promise.all(todo.slice(i, i + 8).map(([, f]) => get(f)));
-        got.forEach((d, j) => { if (d) motions.push(Object.assign({ group: todo[i + j][0] }, motionSummary(d))); });
+        got.forEach((d, j) => { if (d) safe(() => motions.push(Object.assign({ group: todo[i + j][0] }, motionSummary(d)))); });
       }
     }
     return { params, physics, expressions, motions, n, partial };
@@ -598,15 +599,14 @@
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型缓存）
   async function profile(app, model, modelUrl, opts = {}) {
     const key = 'nekoAdapter:' + modelUrl, fp = fingerprint(model);
-    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 9, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
+    const save = (prof, pending, at = Date.now()) => { try { localStorage.setItem(key, JSON.stringify({ v: 9, fp, prof, pendingVision: !!pending, visionAt: at })); } catch (_) {} };
+    // 聊天模型看不了图：每个角色只告诉用户一次，真显示出来才算（记在档案里）。答案到的时候已经切走了，就等这个角色再上场时说
+    const tell = prof => { if (prof.noImages && !prof.toldNoImages && typeof opts.onNoImages === 'function') prof.toldNoImages = opts.onNoImages(prof) === true; return !!prof.toldNoImages; };
     // 看图模型一个个答，慢的时候要几分钟：调用方给了 onLabelled 就先存一份「待重试」的、马上交出去用，答完再补标签
     const label = (prof, ask, keep = true) => {
       const done = askVision(ask, prof).then(ok => {
-        // 聊天模型看不了图：每个角色只告诉用户一次（记在档案里，重试再失败也不再提）。超时、断网不提
-        const tell = !ok && prof.noImages && !prof.toldNoImages && typeof opts.onNoImages === 'function';
-        if (tell) prof.toldNoImages = true;
+        if (ok) prof.noImages = false; else tell(prof);      // 超时、断网不提
         if (keep) save(prof, !ok);
-        if (tell) opts.onNoImages();
       });
       if (typeof ask !== 'function' || typeof opts.onLabelled !== 'function') return done;
       if (keep) save(prof, true);
@@ -625,6 +625,7 @@
           await label(prof, ask);
           return prof;
         }
+        if (c.prof.noImages && !c.prof.toldNoImages && tell(c.prof)) save(c.prof, c.pendingVision, c.visionAt);
         return c.prof;
       }
     }

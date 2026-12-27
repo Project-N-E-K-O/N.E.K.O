@@ -90,9 +90,14 @@ test('the lists hold plain words only', () => {
 });
 
 test('the host emotion leads for the whole reply and eases a little after the first sentence; sounds add to it', () => {
-    const run = [0, 1, 2, 3].map(() => NekoFace.analyze({ text: '好的。', mood: 'sad' }).dims.sad);
+    const self = Object.setPrototypeOf({ getTime: () => 0, clock: 5, state: 'speaking', events: [], mood: {}, lastDims: null, audio: {}, cues: [], _cue() {}, _push() {} }, NekoFace.prototype);
+    self._symCues = () => {};
+    const say = () => { self._startSentence({ text: '好的。', start: 0, end: 1 }); return self.plan.dims.sad; };
+    self.hostLabel = 'sad'; self.hostAt = 5;
+    const run = [say(), say(), say(), say()];
     assert.ok(run[0] > run[1] && run[1] > run[2] && run[2] === run[3] && run[3] > .45, run.join(' '));
-    NekoFace.analyze({ text: '好的。' });                // another reply in between
+    self.newTurn(); self.hostLabel = 'sad'; self.lastDims = null;
+    assert.equal(say(), run[0], 'the same emotion in the next reply starts at full strength again');
     const d = NekoFace.analyze({ text: '哈哈，好的。', mood: 'angry' }).dims;
     assert.ok(d.anger > .7 && d.amuse > .5);
 });
@@ -923,7 +928,7 @@ test('English names count as whole words: a sweater is not sweat, crystal is not
     const prof = adapter.analyzeStatic({ params: names.map((name, i) => ({ id: 'P' + i, name })), physics: [], expressions: [] });
     assert.deepEqual([Object.keys(prof.sym), Object.keys(prof.gestures), Object.keys(prof.props)], [[], [], []]);
     for (const n of ['Sweater', 'Sleepwear', 'Flower Crown']) assert.ok(prof.blocked.includes(n), n);
-    const want = { Sweat: 'sweat', SweatDrop: 'sweat', Cry: 'tear', Tears: 'tear', TearL: 'tear', Sleeping: 'sleep', Fog: 'fog', Anger: 'anger', Teary: 'tearful', CheekPuff: 'pout', Flower: 'flower', Sparkle: 'star', Sparkle_L: 'star', StarEyeL: 'star', Star_Eye: 'star', stareyes: 'star', STAREYEL: 'star', stareyel: 'star', stareyeright: 'star', 'StarEye开关': 'star', FLOWERL: 'flower', flowerright: 'flower', Flower_1_L: 'flower', 'Flower 12': 'flower', Flower_L: 'flower', FlowerR: 'flower', 汗: 'sweat', 泪: 'tear' };
+    const want = { Sweat: 'sweat', SweatDrop: 'sweat', Cry: 'tear', Tears: 'tear', TearL: 'tear', Sleeping: 'sleep', Fog: 'fog', Anger: 'anger', Teary: 'tearful', CheekPuff: 'pout', Flower: 'flower', Sparkle: 'star', Sparkle_L: 'star', StarEyeL: 'star', Star_Eye: 'star', stareyes: 'star', 'Star  Eye': 'star', Star__Eye: 'star', STAREYEL: 'star', stareyel: 'star', stareyeright: 'star', 'StarEye开关': 'star', FLOWERL: 'flower', flowerright: 'flower', Flower_1_L: 'flower', 'Flower 12': 'flower', Flower_L: 'flower', FlowerR: 'flower', 汗: 'sweat', 泪: 'tear' };
     for (const [name, role] of Object.entries(want)) assert.deepEqual(Object.keys(adapter.analyzeStatic({ params: [{ id: 'X', name }], physics: [], expressions: [] }).sym), [role], name);
 });
 
@@ -1012,12 +1017,13 @@ test('a chat model that cannot read images is mentioned once per character; a ti
     const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,AA' });
     globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
     const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };
-    let reason, told = 0;
+    let reason, told = 0, onScreen = true;
     globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: false, reason }) });
-    const load = async r => { reason = r; clock += 7 * 3600 * 1000; await adapter.profile(app, model, 'm', { onNoImages: () => { told++; } }); return told; };
+    const load = async r => { reason = r; clock += 7 * 3600 * 1000; await adapter.profile(app, model, 'm', { onNoImages: () => { if (onScreen) told++; return onScreen; } }); return told; };
     try {
         assert.equal(await load('TimeoutError'), 0);
-        assert.equal(await load('image_unsupported'), 1);
+        onScreen = false; assert.equal(await load('image_unsupported'), 0, 'the character is not on screen when the answer comes');
+        onScreen = true; clock -= 7 * 3600 * 1000 - 1; assert.equal(await load('image_unsupported'), 1, 'said when it is back, without asking the model again');
         assert.equal(await load('image_unsupported'), 1, 'asked again hours later, but not mentioned again');
         const said = []; globalThis.t = k => (k === 'errors.EXPRESSION_MATCH_IMAGE_UNSUPPORTED' ? 'cannot read images' : k); globalThis.showStatusToast = s => said.push(s);
         bridge._tellNoImages(); assert.deepEqual(said, ['cannot read images']);
@@ -1060,6 +1066,10 @@ test('one broken expression file is skipped; a server hiccup keeps the profile o
     try {
         let src = await adapter.loadSource(model, 'm/x.model3.json');
         assert.deepEqual(src.expressions.map(e => e.name), ['ok']); assert.equal(src.partial, false);
+        for (const Parameters of [{}, [null], 5]) {
+            files['bad.exp3.json'] = { ok: true, json: async () => ({ Parameters }) };
+            assert.deepEqual((await adapter.loadSource(model, 'm/x.model3.json')).expressions.map(e => e.name), ['ok'], 'valid JSON of the wrong shape');
+        }
         files['bad.exp3.json'] = { ok: false, status: 404 };
         assert.equal((await adapter.loadSource(model, 'm/x.model3.json')).partial, false, 'a missing file stays missing');
         files['bad.exp3.json'] = { ok: true, json: async () => { throw new TypeError('network error'); } };
