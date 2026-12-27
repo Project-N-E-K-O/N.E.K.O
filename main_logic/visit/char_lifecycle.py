@@ -68,7 +68,9 @@ from main_logic.visit.subjects import (
     add_roster_marker_item,
     add_roster_marker_item_sync,
     clear_roster_marker,
+    park_roster_marker,
     promote_roster_marker,
+    promote_roster_marker_sync,
     prune_roster_marker_items,
     read_roster_marker,
     read_roster_marker_sync,
@@ -78,6 +80,7 @@ from main_logic.visit.subjects import (
     replace_roster_marker,
     replace_roster_marker_sync,
     rotate_roster_marker,
+    rotate_roster_marker_sync,
     set_roster_marker_sync,
     remove_roster_marker_item,
     set_roster_marker,
@@ -100,7 +103,17 @@ LoadNames = Callable[[], Awaitable[tuple[set[str], dict[str, str] | None]]]
 
 
 class RenamePendingElsewhere(RuntimeError):
-    """An earlier rename's marker is still unreconciled, so a new rename cannot write its own."""
+    """An earlier rename's marker is still unreconciled, so a new rename cannot write its own.
+
+    ``ambiguous`` carries the two characters a permanently ambiguous rename is
+    stuck between (see :func:`conflicting_characters`) when deleting one of
+    them is needed; it is empty while retrying later can still settle the
+    earlier rename.
+    """
+
+    def __init__(self, message: str = "", *, ambiguous: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.ambiguous = tuple(ambiguous)
 
 
 def _may_exist(path: Path) -> bool:
@@ -321,8 +334,8 @@ async def drop_malformed_queued_renames(config_dir: str | Path) -> None:
 
 async def reconcile_renames(
     config_dir: Path, names: set[str], uid_of: dict[str, str] | None = None,
-    reconcile: Callable[[], Awaitable[Any]] | None = None, pending_groups: list[frozenset[str]] | None = None,
-    drop_deleted: bool = True,
+    reconcile: Callable[[], Awaitable[Any]] | None = None,
+    pending_markers: list[tuple[Any, frozenset[str]]] | None = None, drop_deleted: bool = True,
 ) -> Any:
     """:func:`reconcile_rename` for the slot and every queued rename; return the names still unsettled.
 
@@ -337,8 +350,9 @@ async def reconcile_renames(
     all settled), or ``ALL_NAMES`` when the roster is unreadable.
     ``reconcile`` (startup recovery: under the character's lifecycle guard)
     replaces the plain :func:`reconcile_rename` of the slot.
-    ``pending_groups`` (optional) receives the names of each rename still
-    pending, one set per rename. ``drop_deleted=False`` skips dropping the
+    ``pending_markers`` (optional) receives each still-pending marker paired
+    with its names, for callers that must tell which rename blocks them.
+    ``drop_deleted=False`` skips dropping the
     deleted characters' queued renames (startup recovery already did it
     under the character-config lock, with a fresher map).
     """
@@ -375,8 +389,8 @@ async def reconcile_renames(
             if not unsettled:
                 continue
             pending |= unsettled
-            if pending_groups is not None:
-                pending_groups.append(unsettled)
+            if pending_markers is not None:
+                pending_markers.append((marker, unsettled))
         # Still pending due to permanent ambiguity/retirement: move to queue tail so other characters reconcile normally
         if await rotate_roster_marker(config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE, marker) is None:
             break
@@ -394,6 +408,27 @@ def _handed_over_names(marker: Any) -> frozenset[str]:
     return frozenset(name for name in names if isinstance(name, str) and name)
 
 
+def conflicting_characters(marker: Any, held: frozenset[str], uid_of: Mapping[str, str] | None) -> tuple[str, str]:
+    """The two characters to choose between for the ambiguous rename ``marker``: the renamed one, then who took its name.
+
+    Named as they are called now, so both can be found and deleted. The names
+    the marker holds (``held``, what :func:`reconcile_rename` returned) do not
+    say that: some may belong to nobody any more, or were handed over to a
+    character whose deletion settles nothing. Deleting the renamed character
+    always settles it; when several took a name, the next refusal names the
+    next one. Without a uid to go by, the marker's own two names.
+    """
+    names = [name for name in rename_marker_names(marker) or () if name in held] or sorted(held)
+    uid = marker.get("uid") if isinstance(marker, dict) else None
+    if uid and uid_of:
+        handed = _handed_over_names(marker)
+        renamed = [name for name, value in uid_of.items() if value == uid]
+        taken = [name for name in names if name not in handed and uid_of.get(name) not in (None, uid)]
+        if renamed and taken:
+            return renamed[0], taken[0]
+    return names[0], names[-1]
+
+
 async def begin_rename(
     config_dir: str | Path, old: str, new: str, character_uid: str | None, *,
     names: set[str], uid_of: dict[str, str] | None,
@@ -403,10 +438,17 @@ async def begin_rename(
     Runs inside the rename transaction (under the character-config lock),
     with ``names`` / ``uid_of`` read from the config before the rename. An
     earlier marker is reconciled first, and the whole queue when this
-    character has a queued rename or ``old`` was handed over to it by another
-    character's pending rename; when it cannot be (ambiguous, unreadable
-    spools, this character's own or the handing rename still pending)
-    :class:`RenamePendingElsewhere` is raised and nothing is written. An unreadable roster raises :class:`RosterCorruptError`.
+    character has a queued rename, another marker holds ``old`` or ``new``,
+    or ``old`` was handed over to it by another character's pending rename;
+    an unrelated permanently ambiguous marker is parked at the head of the
+    queue so it does not block this rename and keeps its order ahead of any
+    dependent queued renames. When an earlier marker involving this rename
+    is permanently ambiguous,
+    :class:`RenamePendingElsewhere` carries its names in ``ambiguous``; when
+    reconciliation cannot complete (unreadable spools, this character's own
+    queued rename still pending, or a retirement still running)
+    :class:`RenamePendingElsewhere` is raised without ``ambiguous`` and
+    nothing is written. An unreadable roster raises :class:`RosterCorruptError`.
     """
     config_dir = Path(config_dir)
     if not await has_visit_data(config_dir):
@@ -416,37 +458,94 @@ async def begin_rename(
     async def current() -> tuple[set[str], dict[str, str] | None]:
         return names, uid_of
 
-    if await _settle_handed_over(config_dir, old, character_uid, current):
+    handed_over = await _settle_handed_over(config_dir, old, character_uid, current)
+    if handed_over:
         # Rename handing over the old name is permanently ambiguous; migrating would take the original character's remaining entries, so await resolution
         # Character deletion remains available; see begin_retire
-        raise RenamePendingElsewhere("another character's rename still owns this name's visit data")
-    # This character has another queued cloud-import rename; reconciling the head does not complete that entry.
-    # Reconcile the whole queue first; if still pending, reject this rename, or the old two-name marker fails to reserve the new name
-    if await _own_rename_pending(config_dir, old, character_uid, queued_only=True):
+        raise RenamePendingElsewhere(
+            "another character's rename still owns this name's visit data", ambiguous=handed_over,
+        )
+
+    async def raise_if_blocked(pending_markers: list[tuple[Any, frozenset[str]]]) -> None:
+        for pending_marker, group in pending_markers:
+            if old in group or new in group or _rename_names_of(pending_marker, old, character_uid):
+                if await names_retiring(config_dir, group):
+                    raise RenamePendingElsewhere("an earlier rename's visit data is still waiting for retirement")
+                # Permanent ambiguity (another character occupies the other name): retries cannot resolve it; one character must be deleted
+                raise RenamePendingElsewhere(
+                    "an earlier rename is permanently ambiguous",
+                    ambiguous=conflicting_characters(pending_marker, group, uid_of),
+                )
+
+    async def names_held() -> bool:
+        return await is_name_renaming(config_dir, old) or await is_name_renaming(config_dir, new)
+
+    # This character has another queued cloud-import rename, or an earlier marker holds old/new in the queue
+    # (including a parked ambiguous marker): reconciling the head alone does not settle that entry. Reconcile the
+    # whole queue first; if still pending, reject this rename, or the names stay intertwined with another
+    # character's entries. A slot marker holding old/new is handled by the per-slot reconciliation below, so an
+    # unrelated failing queued marker does not block this rename.
+    if await _own_rename_pending(config_dir, old, character_uid, queued_only=True) or await _queued_names_held(config_dir, old, new):
+        pending_markers: list[tuple[Any, frozenset[str]]] = []
         try:
-            await reconcile_renames(config_dir, names, uid_of)
+            unsettled = await reconcile_renames(
+                config_dir, names, uid_of, pending_markers=pending_markers,
+            )
         except Exception as exc:  # noqa: BLE001 - reject rename on incomplete reconciliation and leave markers for startup recovery
             logger.warning("visit rename: queued rename of %r not reconciled: %r", old, exc)
             raise RenamePendingElsewhere("this character's queued rename is still being migrated") from exc
-        if await _own_rename_pending(config_dir, old, character_uid, queued_only=False):
+        if not isinstance(unsettled, frozenset):
+            raise RenamePendingElsewhere("this character's queued rename is still being migrated")
+        await raise_if_blocked(pending_markers)
+        if (await _own_rename_pending(config_dir, old, character_uid, queued_only=False)
+                or await names_held()):
             raise RenamePendingElsewhere("this character's queued rename is still being migrated")
     marker: dict[str, str] = {"old": old, "new": new}
     if character_uid:
         marker["uid"] = character_uid
-    for attempt in range(2):
+    for attempt in range(3):
         written, _existing = await set_roster_marker(config_dir, PENDING_RENAME, marker)
         if written:
             return marker
-        if attempt:
+        if attempt == 2:
             break
-        # Previous rename migration failed/crashed; one marker slot exists, so reconcile it with current configuration first
-        try:
-            unsettled = await reconcile_rename(config_dir, names, uid_of)
-        except Exception as exc:  # noqa: BLE001 - reject rename on incomplete reconciliation; retain markers for startup recovery
-            logger.warning("visit rename: earlier pending_rename not reconciled: %r", exc)
-            break
-        if unsettled != frozenset():
-            break
+        # Previous rename migration failed/crashed or left a permanently ambiguous marker; reconcile first.
+        # When old/new is held by a queued marker, reconcile the whole queue; otherwise touch only the blocking
+        # slot so a failing unrelated queued marker does not block this rename.
+        if await _queued_names_held(config_dir, old, new):
+            pending_markers = []
+            try:
+                unsettled = await reconcile_renames(
+                    config_dir, names, uid_of, pending_markers=pending_markers,
+                )
+            except Exception as exc:  # noqa: BLE001 - reject rename on incomplete reconciliation; retain markers for startup recovery
+                logger.warning("visit rename: earlier pending_rename not reconciled: %r", exc)
+                break
+            if not isinstance(unsettled, frozenset):
+                break
+            await raise_if_blocked(pending_markers)
+            slot = await read_roster_marker(config_dir, PENDING_RENAME)
+            if slot is None:
+                continue
+            if not any(unresolved == slot for unresolved, _group in pending_markers):
+                continue
+        else:
+            try:
+                unsettled = await reconcile_rename(config_dir, names, uid_of)
+            except Exception as exc:  # noqa: BLE001 - reject rename on incomplete reconciliation; retain markers for startup recovery
+                logger.warning("visit rename: earlier pending_rename not reconciled: %r", exc)
+                break
+            if not isinstance(unsettled, frozenset):
+                break
+            if not unsettled:
+                continue
+            slot = await read_roster_marker(config_dir, PENDING_RENAME)
+            if slot is None:
+                continue
+            await raise_if_blocked([(slot, unsettled)])
+        # An unrelated marker that stays pending (permanent ambiguity or waiting for retirement) steps aside to the queue head
+        if not await park_roster_marker(config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE, slot):
+            continue
     raise RenamePendingElsewhere("an earlier rename's visit data is still being migrated")
 
 
@@ -541,7 +640,7 @@ async def begin_retire(
     keep_entries = False
     if load_names is not None:
         # Cloud import just handed this name to the character while the original owner's rename is pending; name-based retirement would delete the original owner's entries
-        keep_entries = await _settle_handed_over(config_dir, name, character_uid, load_names)
+        keep_entries = bool(await _settle_handed_over(config_dir, name, character_uid, load_names))
         others = await _settle_own_rename(config_dir, name, character_uid, load_names)
     for other in others:
         await add_roster_marker_item(config_dir, PENDING_RETIRE, retire_item(other, character_uid))
@@ -747,33 +846,34 @@ async def _handed_over_pending(config_dir: Path, name: str, character_uid: str |
 
 async def _settle_handed_over(
     config_dir: Path, name: str, character_uid: str | None, load_names: LoadNames,
-) -> bool:
+) -> tuple[str, str] | None:
     """Reconcile the renames that handed ``name`` over before it is renamed or deleted.
 
     A cloudsave import gave ``name`` to this character while another
     character's rename still owns the entries under it: retiring or moving
     them by name would destroy or carry off that character's data. Returns
-    True when that rename stays ambiguous for good (the entries must stay
-    under ``name``, which the rename keeps holding); raises
+    ``None`` when no handed-over rename remains pending, or the two characters
+    the rename that stays ambiguous for good is stuck between (the entries must
+    stay under ``name``, which the rename keeps holding); raises
     :class:`RenamePendingElsewhere` while it can still settle (unreadable
     spools, waiting for a retirement or for another rename).
     """
     if not await _handed_over_pending(config_dir, name, character_uid):
-        return False
-    groups: list[frozenset[str]] = []
+        return None
+    pending_markers: list[tuple[Any, frozenset[str]]] = []
     try:
         names, uid_of = await load_names()
-        unsettled = await reconcile_renames(config_dir, names, uid_of, pending_groups=groups)
+        unsettled = await reconcile_renames(config_dir, names, uid_of, pending_markers=pending_markers)
     except Exception as exc:  # noqa: BLE001 - reject on incomplete reconciliation; retain markers for startup recovery
         logger.warning("visit lifecycle: rename handing %r over not reconciled: %r", name, exc)
         raise RenamePendingElsewhere("another character's rename still owns this name's visit data") from exc
     if not await _handed_over_pending(config_dir, name, character_uid):
-        return False
-    held = next((group for group in groups if name in group), None) if isinstance(unsettled, frozenset) else None
-    if held is not None and not await names_retiring(config_dir, held):
+        return None
+    marker, held = next((item for item in pending_markers if name in item[1]), (None, None))
+    if isinstance(unsettled, frozenset) and held is not None and not await names_retiring(config_dir, held):
         # The rename handing over this name is permanently ambiguous and cannot finish; blocking would make the receiving character permanently undeletable
         logger.warning("visit lifecycle: rename handing %r over is ambiguous; its entries stay under the name", name)
-        return True
+        return conflicting_characters(marker, held, uid_of)
     raise RenamePendingElsewhere("another character's rename still owns this name's visit data")
 
 
@@ -806,7 +906,7 @@ async def handover_blocks_visit(
     try:
         # True means ambiguity and still blocks: deleting the other-name occupant resolves it, and reconciliation migrates every entry under this name,
         # including visits written by its interim occupant, back to the original character
-        return await _settle_handed_over(Path(config_dir), name, character_uid, load_names)
+        return bool(await _settle_handed_over(Path(config_dir), name, character_uid, load_names))
     except RenamePendingElsewhere:
         return True
     except RosterCorruptError:
@@ -818,6 +918,16 @@ async def _own_rename_pending(config_dir: Path, name: str, character_uid: str | 
     slot, queued = await read_roster_markers(config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE)
     markers = [*_queued_renames(queued)] if queued_only else [slot, *_queued_renames(queued)]
     return any(_rename_names_of(item, name, character_uid) for item in markers)
+
+
+async def _queued_names_held(config_dir: Path, *names: str) -> bool:
+    """Whether any queued rename marker holds one of ``names`` (unreadable roster: False)."""
+    try:
+        _slot, queued = await read_roster_markers(config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE)
+    except RosterCorruptError:
+        return False
+    wanted = set(names)
+    return any(wanted & set(rename_marker_names(item) or ()) for item in _queued_renames(queued))
 
 
 def _rename_names_of(marker: Any, name: str, character_uid: str | None) -> tuple[str, ...]:
@@ -894,6 +1004,9 @@ def record_renamed_characters_sync(config_dir: str | Path, renamed: Iterable[Map
     by :func:`record_handed_over_names_sync`.
     """
     config_dir = Path(config_dir)
+    # A parked marker must run first: put the queue head back into the empty slot before recording, or a
+    # new marker would take the empty slot ahead of it and reverse the rename order
+    promote_roster_marker_sync(config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE)
     written = 0
     for entry in renamed:
         old, new, uid = entry.get("old"), entry.get("new"), entry.get("uid")
@@ -922,7 +1035,12 @@ def record_renamed_characters_sync(config_dir: str | Path, renamed: Iterable[Map
             if handed:
                 value["handed_over"] = sorted(handed)
             if value != existing:
-                written += bool(replace_roster_marker_sync(config_dir, PENDING_RENAME, existing, value))
+                key = PENDING_RENAME
+                if _steps_behind_queue(config_dir, existing, new) and rotate_roster_marker_sync(
+                        config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE, existing) is not None:
+                    # An older rename (a parked one) still has entries under the new name: it must move them out first
+                    key = PENDING_RENAME_QUEUE
+                written += bool(replace_roster_marker_sync(config_dir, key, existing, value))
             logger.info("visit rename: cloudsave renamed %r to %r on top of pending %r; recovery chains it",
                         old, new, existing)
         else:
@@ -930,6 +1048,17 @@ def record_renamed_characters_sync(config_dir: str | Path, renamed: Iterable[Map
             written += bool(add_roster_marker_item_sync(config_dir, PENDING_RENAME_QUEUE, marker))
             logger.info("visit rename: cloudsave renamed %r to %r queued behind pending %r", old, new, existing)
     return written
+
+
+def _steps_behind_queue(config_dir: Path, slot: Any, new: str) -> bool:
+    """Whether the rename in the slot, chained on to ``new``, must run after the queue.
+
+    True when a queued rename holds ``new`` and none shares a name the slot
+    already holds (one that does waits for the slot to vacate it).
+    """
+    _slot, queued = read_roster_markers_sync(config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE)
+    held = {name for item in _queued_renames(queued) for name in rename_marker_names(item) or ()}
+    return new in held and held.isdisjoint(rename_marker_names(slot) or ())
 
 
 def record_handed_over_names_sync(
