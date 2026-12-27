@@ -117,9 +117,10 @@ class Earlier:
     along: Sequence[SaidTo] = ()
 
     def leave_out(self, entries: Collection[str]) -> None:
-        """Some of ``now`` is not said after all, for want of room: what that says once more is as it was before."""
-        again = said_earlier(self.along, entries)
-        self.before, self.over = again.before, again.over
+        """Some of ``now`` is not said after all, for want of room, say: what that says once more is as it was before."""
+        if entries:
+            again = said_earlier(self.along, entries)
+            self.before, self.over = again.before, again.over
 
 
 def _places(told: SaidTo) -> list[int]:

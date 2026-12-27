@@ -901,6 +901,25 @@ async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(wo
     await world.read_anew()
 
 
+@runtimes(ACP)
+async def test_what_the_ledger_does_not_have_it_say_stands_for_nothing(world: World) -> None:
+    """The one that was given it has been taken up again itself, just now."""
+    first = await undone(world)
+    _starts_come_to(world, "no-quota")
+    second = await hand_over(world, f"{B}\nand so on")
+    await world.status(second, "failed")
+    await world.released()
+    _starts_come_to(world, "")
+
+    async def takes_none(_commission_id: str, _said: Any) -> list[Any]:
+        return []
+
+    world.monkeypatch.setattr(world.host.ledger, "to_tell_carry", takes_none)
+    _third, told = await goes_on(world, D)
+    assert told_in([told], B, D) == [D]
+    assert [row.text for row in await world.host.ledger.to_tell_waiting(first)] == [B]
+
+
 @runtimes(BUILTIN, ACP)
 async def test_what_one_that_got_done_said_for_another_is_still_that_ones(world: World) -> None:
     """The very first is taken up again itself after that, and its session holds nothing any more: those passed by are told of with all that was said to them."""
