@@ -4,67 +4,77 @@
  * So how far that has come is kept (`handingOver`), each request with its number, and it is gone on with once the window stands again.
  * By its number the host does each of them once, however often it comes, and says what became of it.
  */
-import { makeFamiliar, whatBecameOf } from '@/api/console'
+import { watch } from 'vue'
+import { makeFamiliar } from '@/api/console'
 import { randomId } from '@/utils/randomId'
 import { refused } from './refused'
-import type { HandingOver, useAgencyStore } from './store'
+import type { HandingOver, Sent, useAgencyStore } from './store'
 
 type Store = ReturnType<typeof useAgencyStore>
 
-/** Its session. Where no reply came it may be here all the same: the host is asked, for as long as somebody would wait for that. */
-async function made(asked: Parameters<typeof makeFamiliar>[0], request: string): Promise<string> {
-  try {
-    return (await makeFamiliar({ ...asked, request })).session_id
-  } catch (failure) {
-    const what = refused(failure) ? null : await whatBecameOf(request)
-    if (what?.session_id) return what.session_id
-    throw failure
-  }
-}
-/**
- * Given it as if the user said it there, and seen through as that is: where no answer came, it stands there as not sent until the host
- * says what became of it. Refused, or not taken as the host says then, it waits in the input, where it is kept. (It may be on record all
- * the same, as stopped or failed.)
- */
-async function give(store: Store, session: string, { text, give: request }: HandingOver) {
+/** Given it as if the user said it there. Refused, it waits in the input, where it is kept. Returns what stands there as not sent, where no answer came. */
+async function give(store: Store, session: string, { text, give: request }: HandingOver): Promise<Sent | null> {
   await store.say(session, text, 'start', undefined, request)
   const left = store.sent.find((each) => each.session === session && each.state === 'failed')
-  if (!left) return
-  // (Not where the user had it back, or said it once more meanwhile.)
-  const back = () => { if (store.sent.some((each) => each.id === left.id && each.state === 'failed') && !store.sent.some((each) => each.first?.some((at) => at.id === left.id))) store.takeBack(left.id) }
-  if (refused(left.failure)) back()
-  else void store.whenKnown(left.request).then((later) => { if (later?.state === 'not_taken') back() })
+  if (!left) return null
+  if (!refused(left.failure)) return left
+  store.takeBack(left.id)
+  return null
 }
-/** It is here: from now on all there is to do is to give it that. */
-async function goOn(store: Store, mine: HandingOver, session: string) {
+/** It is here (`session`): all there is to do from now on is to give it that. */
+async function goOn(store: Store, mine: HandingOver, session: string): Promise<Sent | null> {
   store.handingOver.set(mine.session, { ...mine, made: session })
-  if (mine.text) await give(store, session, mine)
+  const left = mine.text ? await give(store, session, mine) : null
   await store.loadSessions()
   // Not what was put there since, by another that could not go on.
   if (store.handing?.session === mine.session) store.handing = null
+  return left
+}
+/**
+ * Seen through as what the user says is: what no answer came to stands there as not sent until the host says what became of it. Not taken, it
+ * waits in the input. (It may be on record all the same, as stopped or failed.) Until then the window sends it once more where it is loaded
+ * anew, but not once the user had it back, or said it once more.
+ */
+function known(store: Store, left: Sent): Promise<void> {
+  const stands = () => store.sent.some((each) => each.id === left.id && each.state === 'failed') && !store.sent.some((each) => each.first?.some((at) => at.id === left.id))
+  return new Promise<void>((done) => {
+    const stop = watch(stands, (still) => { if (!still) done() }, { flush: 'sync' })
+    void store.whenKnown(left.request).then((later) => {
+      if (later?.state === 'not_taken' && stands()) store.takeBack(left.id)
+      stop()
+      done()
+    })
+  })
+}
+async function end(store: Store, mine: HandingOver, left: Sent | null) {
+  if (left) await known(store, left)
+  store.handingOver.delete(mine.session)
+}
+/** Whoever is made for it is not known: the host is asked, for as long as it takes. Where nobody was, what there is to do is on the page still where one is summoned for it, and it is for the user to press that again. */
+async function carryOnWith(store: Store, mine: HandingOver) {
+  const session = mine.made ?? (await store.whenKnown(mine.make))?.session_id
+  await end(store, mine, session ? await goOn(store, mine, session) : null)
 }
 
-/** `from`: the session it was of. Returns the one of the familiar that has it now; fails where none was made. */
+/** `from`: the session it was of. Returns the one of the familiar that has it now; fails where none was made, or no answer came: it is gone on with then once the host says that one was. */
 export async function handOver(store: Store, from: string, text: string, asked: Parameters<typeof makeFamiliar>[0]): Promise<string> {
   const mine: HandingOver = { session: from, text, make: randomId(), give: randomId() }
   store.handingOver.set(from, mine)
+  let session: string
   try {
-    const session = await made(asked, mine.make)
-    await goOn(store, mine, session)
-    return session
-  } finally {
-    store.handingOver.delete(from)
+    session = (await makeFamiliar({ ...asked, request: mine.make })).session_id
+  } catch (failure) {
+    void (refused(failure) ? end(store, mine, null) : carryOnWith(store, mine))
+    throw failure
   }
+  void end(store, mine, await goOn(store, mine, session))
+  return session
 }
-/**
- * What was under way as the window was loaded anew. Where nobody was made, nobody is: what there is to do is on the page still where one is
- * summoned for it, and it is for the user to press that again.
- */
+/** What was under way as the window was loaded anew. */
 export function carryOn(store: Store) {
   for (const { cut, ...mine } of [...store.handingOver.values()]) {
     if (!cut) continue
     store.handingOver.set(mine.session, mine)
-    const known = mine.made ? Promise.resolve(mine.made) : store.whenKnown(mine.make).then((what) => what?.session_id)
-    void known.then((session) => (session ? goOn(store, mine, session) : undefined)).finally(() => store.handingOver.delete(mine.session))
+    void carryOnWith(store, mine)
   }
 }

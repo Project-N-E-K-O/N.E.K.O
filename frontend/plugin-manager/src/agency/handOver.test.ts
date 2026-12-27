@@ -3,8 +3,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { makeFamiliar, settleRequest, whatBecameOf } from '@/api/console'
-import type { Settled } from '@/api/console'
+import { makeFamiliar, settleRequest } from '@/api/console'
 import { carryOn, handOver } from './handOver'
 import { startCommission } from './journal/client'
 import { useAgencyStore } from './store'
@@ -14,7 +13,7 @@ vi.mock('./journal/client', () => ({
   getSessions: vi.fn(async () => ({ sessions: [], next: null, cursor: 0 })), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })),
   startCommission: vi.fn(), openStream: vi.fn(() => ({ close: vi.fn(), last: () => '' })),
 }))
-vi.mock('@/api/console', async (load) => ({ ...(await load<typeof import('@/api/console')>()), makeFamiliar: vi.fn(), settleRequest: vi.fn(), whatBecameOf: vi.fn() }))
+vi.mock('@/api/console', async (load) => ({ ...(await load<typeof import('@/api/console')>()), makeFamiliar: vi.fn(), settleRequest: vi.fn() }))
 
 const WORK: Handing = { session: 's-old', kind: 'codex', text: '把总表按重量排一下', workdir: 'D:/搬家', spent: { id: 'acc_spare', at: null, since: 1 } }
 const FORM = { name: '接手的', title: '', preset: 'general', duty: '', description: '', rules: '' }
@@ -119,15 +118,41 @@ describe('loaded anew', () => {
   })
 })
 
-it('no answer came as somebody was made: the host is asked, and that one is given it', async () => {
-  const known = async (what: Settled | null) => {
-    vi.mocked(makeFamiliar).mockRejectedValueOnce(new Error('timeout'))
-    vi.mocked(whatBecameOf).mockResolvedValueOnce(what)
-    return begin().catch((failure: Error) => failure.message)
-  }
-  expect(await known({ state: 'taken', session_id: 's-new' })).toBe('s-new')
-  expect(whatBecameOf).toHaveBeenCalledWith(number())
-  // Not made, or nobody can say: why is said, and it can be pressed again.
-  expect([await known({ state: 'not_taken' }), await known(null)]).toEqual(['timeout', 'timeout'])
-  expect([times(), store.handing, store.handingOver.size]).toEqual([[3, 1], WORK, 0])
+describe('no answer came', () => {
+  const lost = new Error('timeout')
+  const taken = { state: 'taken', session_id: 's-new' } as const
+  it.each([['', false], [', and the window was loaded anew since', true]])('as somebody was made: that is said, and it is gone on with once the host says who%s', async (_when, anew) => {
+    vi.mocked(makeFamiliar).mockRejectedValueOnce(lost)
+    vi.mocked(settleRequest).mockRejectedValue(lost)
+    await expect(begin()).rejects.toBe(lost)
+    // For however long nobody can say: it is not to be begun once more.
+    await vi.advanceTimersByTimeAsync(30_000)
+    if (anew) await load()
+    expect([times(), store.handing, store.handingOver.has('s-old')]).toEqual([[1, 0], WORK, true])
+    vi.mocked(settleRequest).mockResolvedValue(taken)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect([times(), vi.mocked(startCommission).mock.calls[0]![0], store.handing, store.handingOver.size]).toEqual([[1, 1], 's-new', null, 0])
+  })
+  it('and nobody was made, or that was refused: it can be pressed again', async () => {
+    vi.mocked(makeFamiliar).mockRejectedValueOnce(lost)
+    vi.mocked(settleRequest).mockResolvedValue({ state: 'not_taken' })
+    await expect(begin()).rejects.toBe(lost)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect([times(), store.handing, store.handingOver.size]).toEqual([[1, 0], WORK, 0])
+    vi.mocked(makeFamiliar).mockRejectedValueOnce(refusal)
+    await expect(begin()).rejects.toBe(refusal)
+    expect([times(), store.handing, store.handingOver.size]).toEqual([[2, 0], WORK, 0])
+  })
+  it.each([['', false], [', but not where the user had it back', true]])('as it was given it: loaded anew, that is asked for once more by the same number%s', async (_but, hadBack) => {
+    vi.mocked(startCommission).mockRejectedValueOnce(lost)
+    vi.mocked(settleRequest).mockRejectedValue(lost)
+    expect(await begin()).toBe('s-new')
+    expect([store.handing, store.handingOver.has('s-old'), store.sent.map((each) => each.state)]).toEqual([null, true, ['failed']])
+    if (hadBack) store.takeBack(store.sent[0]!.id)
+    await settle()
+    await load()
+    const [first, again] = vi.mocked(startCommission).mock.calls
+    expect(again).toEqual(hadBack ? undefined : first)
+    expect([{ ...store.drafts }, store.handingOver.size]).toEqual([hadBack ? { 's-new': WORK.text } : {}, 0])
+  })
 })

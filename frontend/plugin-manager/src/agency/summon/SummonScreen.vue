@@ -198,9 +198,10 @@ async function make() {
   // Whoever left meanwhile is not fetched back; it is in the list on the left.
   if (made && !gone) void router.push({ name: 'AgencySession', params: { session: made } })
 }
-/** Given over while this page stood open for the same, by one that was left before that was over, or before the window was loaded anew: there is nothing left to give. */
-watch(() => (hand ? store.handingOver.get(hand.session) : undefined), (now, was) => {
-  if (!now && was?.made && busy.value !== 'make') void router.replace({ name: 'AgencySession', params: { session: was.made } })
+/** Given over while this page stood open for the same, by one that was left before that was over, or as the host said late that one was made: there is nothing left to give. */
+watch(() => store.handing, (now) => {
+  const made = hand && now !== hand && busy.value !== 'make' ? store.handingOver.get(hand.session)?.made : null
+  if (made) void router.replace({ name: 'AgencySession', params: { session: made } })
 }, { flush: 'sync' })
 function back() {
   trouble.value = ''
