@@ -1321,6 +1321,31 @@ async def test_owner_memo_granted_again_during_the_refusal_asks_for_a_retry(env,
     assert (await _key_record(request.idempotency_key))["state"] == "pending"
 
 
+async def test_time_index_cleanup_finishes_before_a_cancelled_caller_moves_on(monkeypatch):
+    import threading
+    from memory.timeindex import TimeIndexedMemory
+
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    def slow_delete(*_):
+        started.set()
+        assert release.wait(10)
+        finished.set()
+    tim = object.__new__(TimeIndexedMemory)
+    monkeypatch.setattr(tim, "delete_conversation_strict", slow_delete)
+    cleanup = asyncio.create_task(tim.adelete_conversation_strict("batch", NAME))
+    try:
+        assert await asyncio.to_thread(started.wait, 10)
+        cleanup.cancel()
+        await asyncio.wait({cleanup}, timeout=0.2)
+        # Still holding the caller, and with it the caller's key and settle locks.
+        assert not cleanup.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await cleanup
+    assert finished.is_set()
+
+
 async def test_time_index_strict_batch_cleanup_is_scoped_and_retryable(tmp_path, monkeypatch):
     import threading
     from sqlalchemy import create_engine, text

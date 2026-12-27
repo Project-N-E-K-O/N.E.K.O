@@ -24,6 +24,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from config import TIME_ORIGINAL_TABLE_NAME, TIME_COMPRESSED_TABLE_NAME
 from memory.stop_names import collect_stop_names, strip_stop_names
+from utils.asyncio_executor import to_thread_through_cancellation
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from utils.config_manager import get_config_manager
 from utils.logger_config import get_module_logger
@@ -1216,7 +1217,9 @@ class TimeIndexedMemory:
                 )
 
     async def adelete_conversation_strict(self, event_id, character_name) -> None:
-        await asyncio.to_thread(self.delete_conversation_strict, event_id, character_name)
+        # A delete left running after a cancelled caller let go of its locks
+        # could remove rows the next attempt has already confirmed.
+        await to_thread_through_cancellation(self.delete_conversation_strict, event_id, character_name)
 
     def has_conversation(self, event_id, character_name) -> bool:
         """Whether rows of ``event_id`` exist in the original table (strict: raises when unreadable).
