@@ -201,7 +201,11 @@ async function make() {
 /** Given over while this page stood open for the same, by one that was left before that was over, or as the host said late that one was made: there is nothing left to give. */
 watch(() => store.handing, (now) => {
   const made = hand && now !== hand && busy.value !== 'make' ? store.handingOver.get(hand.session)?.made : null
-  if (made) void router.replace({ name: 'AgencySession', params: { session: made } })
+  if (!made) return
+  // It was given that as it was when that was pressed (`handOver`): what they made of it since is for them to send.
+  const since = form.about.trim()
+  if (since && since !== hand!.text) leave(made, since)
+  void router.replace({ name: 'AgencySession', params: { session: made } })
 }, { flush: 'sync' })
 function back() {
   trouble.value = ''

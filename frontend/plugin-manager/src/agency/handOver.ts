@@ -4,7 +4,7 @@
  * So how far that has come is kept (`handingOver`), each request with its number, and it is gone on with once the window stands again.
  * By its number the host does each of them once, however often it comes, and says what became of it.
  */
-import { watch } from 'vue'
+import { effectScope, watch } from 'vue'
 import { makeFamiliar } from '@/api/console'
 import { randomId } from '@/utils/randomId'
 import { refused } from './refused'
@@ -29,11 +29,13 @@ async function goOn(store: Store, mine: HandingOver, session: string, given = ()
   const saying = text ? store.say(session, text, 'start', undefined, request) : null
   let over = () => {}
   const isOver = new Promise<void>((done) => { over = done })
-  const stop = watch(() => isOpen(store, request), (still) => {
+  // (Of no page: whichever it is begun from may be left before that.)
+  const watching = effectScope(true)
+  watching.run(() => watch(() => isOpen(store, request), (still) => {
     if (still) return
     store.handingOver.set(from, { ...mine, made: session, text: '' })
     over()
-  }, { flush: 'sync', immediate: true })
+  }, { flush: 'sync', immediate: true }))
   await saying
   const left = store.sent.find((each) => each.request === request && each.state === 'failed')
   const back = () => {
@@ -47,7 +49,7 @@ async function goOn(store: Store, mine: HandingOver, session: string, given = ()
   if (store.handing?.session === from) store.handing = null
   given()
   await isOver
-  stop()
+  watching.stop()
   store.handingOver.delete(from)
 }
 /** Whoever is made for it is not known: the host is asked, for as long as it takes. Where nobody was, what there is to do is on the page still where one is summoned for it, and it is for the user to press that again. */

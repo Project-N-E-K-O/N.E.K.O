@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /** What one familiar could not go on with is on its way to another, and the window is loaded anew. */
 import { createPinia, setActivePinia } from 'pinia'
-import { nextTick } from 'vue'
+import { effectScope, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeFamiliar, settleRequest } from '@/api/console'
 import { carryOn, handOver } from './handOver'
@@ -100,6 +100,19 @@ describe('loaded anew', () => {
     expect(again).toEqual(first)
     expect([times(), store.handing, store.handingOver.size]).toEqual([[1, 2], null, 0])
     expect(settleRequest).not.toHaveBeenCalled()
+  })
+  it('as it is given it, by a page that is left before the answer: it is over all the same once that is there', async () => {
+    let answer!: (made: { commission_id: string }) => void
+    vi.mocked(startCommission).mockImplementationOnce(never).mockImplementationOnce(() => new Promise((done) => { answer = done }))
+    void begin()
+    await settle()
+    const page = effectScope()
+    await page.run(load)
+    page.stop()
+    expect(store.handingOver.has('s-old')).toBe(true)
+    answer({ commission_id: 'c-new' })
+    await settle()
+    expect(store.handingOver.size).toBe(0)
   })
   it('as it is given it, and refused: it waits in the input', async () => {
     vi.mocked(startCommission).mockImplementationOnce(never).mockRejectedValueOnce(refusal)
