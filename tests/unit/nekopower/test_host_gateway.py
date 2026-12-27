@@ -3299,6 +3299,58 @@ async def test_browser_upload_file_checks_outside_read_only_for_files_outside_wo
     assert builtin_host.provider.calls[-1][2]["filePath"] == str(outside.resolve())
 
 
+async def test_nekos_own_data_is_not_uploaded_unasked_from_a_working_directory_that_holds_it(
+    builtin_host, tmp_path, monkeypatch
+):
+    upload_def = {
+        "name": "browser_upload_file",
+        "description": "Upload a file.",
+        "parameters": {
+            "type": "object",
+            "properties": {"uid": {"type": "string"}, "filePath": {"type": "string"}},
+            "required": ["uid", "filePath"],
+        },
+    }
+    builtin_host.provider.definitions["browser_upload_file"] = (BUILTIN_GROUP_BROWSER, upload_def, False)
+    builtin_host.registry.invalidate()
+    await builtin_host.permission_store.set_mode("browser", "allow")
+    docs = tmp_path / "docs"
+    data = docs / "N.E.K.O"
+    monkeypatch.setattr(builtin_host.paths, "data_root", lambda: data)
+    monkeypatch.setattr(builtin_host.paths, "memory_dir", lambda: data / "memory")
+    plain, memory, settings, left, beyond = (
+        docs / "a.txt", data / "memory" / "Lan" / "facts.json", data / "config" / "core.json",
+        data / "left" / "1.txt", tmp_path / "b.txt",
+    )
+    for path in (plain, memory, settings, left, beyond):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    await builtin_host.ledger.create_session(name="other", lanlan_name="Lan", kind="single", workdir=str(left.parent))
+    commission = await _commission(builtin_host, workdir=str(docs))
+    grant = _grant(builtin_host, commission)
+
+    async def upload(path: Any, answer: str) -> tuple[bool, list[tuple[Any, ...]]]:
+        asker = Asker(answer)
+        builtin_host.permissions.set_asker(asker)
+        result = await _call(builtin_host, grant, "browser_upload_file", {"uid": "1_1", "filePath": str(path)})
+        return result["isError"], [
+            (ask.category, ask.detail["path"], ask.detail.get("own_data"), ask.options) for _cid, ask in asker.asked
+        ]
+
+    assert await upload(plain, "deny") == (False, [])
+    narrow = ("session", "once", "deny")
+    # What another session left there is read unasked, but not sent out: nor is it from any other working directory.
+    for path in (memory, settings, left):
+        assert await upload(path, "deny") == (True, [("outside_read", str(path.resolve()), True, narrow)])
+    assert len(builtin_host.provider.calls) == 1
+    # A yes to files outside is none to it, and a yes to one file of it is none to another.
+    assert await upload(beyond, "session") == (False, [("outside_read", str(beyond.resolve()), None, ("always", *narrow))])
+    assert await upload(beyond, "deny") == (False, [])
+    assert await upload(memory, "session") == (False, [("outside_read", str(memory.resolve()), True, narrow)])
+    assert await upload(memory, "deny") == (False, [])
+    assert (await upload(settings, "deny"))[0] is True
+
+
 async def test_browser_upload_file_rejects_target_changed_between_approval_and_execution(
     builtin_host, tmp_path, monkeypatch
 ):

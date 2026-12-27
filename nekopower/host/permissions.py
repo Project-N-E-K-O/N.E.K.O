@@ -811,12 +811,16 @@ class PermissionGate:
         scope: GrantScope | None = None,
         hold_once: bool = False,
         allow_on_auto: Callable[[], bool] | None = None,
+        for_good: bool = True,
     ) -> PermissionDecision:
-        """Check host-verified scope when available; older callers retain their category contract."""
+        """Check host-verified scope when available; older callers retain their category contract.
+
+        ``for_good`` is for a scope alone (``check_builtin``).
+        """
         if scope is not None:
             return await self._check_scoped(
                 commission_id, category, key, scope, detail, hold_once,
-                allow_always=scope.provider != "dsh-stock", allow_on_auto=allow_on_auto,
+                allow_always=for_good and scope.provider != "dsh-stock", allow_on_auto=allow_on_auto,
             )
         if category == "managed_delivery":
             return PermissionDecision(False, DENIED_NO_ANSWER)

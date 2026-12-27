@@ -1025,6 +1025,9 @@ class CapabilityGateway:
         # Hands a part of a commission to a partner of its session (``TaskAgentManager.hand_to_partner``);
         # set by the host. None: no such call is taken.
         self.hand_to_partner: PartnerStarter | None = None
+        # Tells N.E.K.O's own data in a working directory that holds it (``TaskAgentManager._whose_data``);
+        # set by the host. None: a working directory is taken to hold none.
+        self.whose_data: Callable[..., Awaitable[str | None]] | None = None
         self._by_commission: dict[str, Grant] = {}
         self._server: Any = None
         self._serve_task: asyncio.Task[None] | None = None
@@ -2562,6 +2565,19 @@ class CapabilityGateway:
             cleared.expiry.cancel()
         return cleared
 
+    async def _place_of_upload(self, commission: Commission, raw_path: str) -> tuple[str, bool, bool]:
+        """Return what ``_resolve_upload_path`` does of a file to upload, and whether it is N.E.K.O's own data.
+
+        Such data counts as outside a working directory that holds it: all
+        of the data root does, what a session left there too, as it is for
+        any other working directory.
+        """
+        resolved, outside = await asyncio.to_thread(_resolve_upload_path, raw_path, commission.workdir)
+        ours = self.whose_data is not None and await self.whose_data(
+            commission.id, resolved, commission.workdir, writes=False, skips_records=True
+        ) is not None
+        return resolved, outside or ours, ours
+
     async def _permit(
         self, commission: Commission, capability: Capability, arguments: dict[str, Any] | None = None
     ) -> _Cleared:
@@ -2588,7 +2604,7 @@ class CapabilityGateway:
         if capability.kind == KIND_BUILTIN and capability.tool_name in _UPLOAD_TOOL_NAMES and arguments:
             raw_path = arguments.get("filePath")
             if isinstance(raw_path, str) and raw_path.strip():
-                resolved, outside = await asyncio.to_thread(_resolve_upload_path, raw_path, commission.workdir)
+                resolved, outside, ours = await self._place_of_upload(commission, raw_path)
                 resolved_upload_path = resolved
                 upload_outside = outside
                 if outside:
@@ -2596,14 +2612,17 @@ class CapabilityGateway:
                         upload_decision = await self._permissions.check(
                             commission.id,
                             "outside_read",
-                            scope=GrantScope(capability.kind, capability.group or capability.id),
+                            # A yes to N.E.K.O's own data is one to that file, and none to another is one to it.
+                            scope=GrantScope(capability.kind, resolved if ours else capability.group or capability.id),
                             hold_once=True,
                             detail={
                                 "tool": capability.tool_name,
                                 "capability": capability.id,
                                 "title": capability.title,
                                 "path": resolved,
+                                **({"own_data": True} if ours else {}),
                             },
+                            for_good=not ours,
                         )
                     except BaseException:
                         self._permissions.release_grant(decision.grant_id)
@@ -2800,9 +2819,7 @@ class CapabilityGateway:
             if capability.tool_name in _UPLOAD_TOOL_NAMES:
                 raw_path = arguments.get("filePath")
                 if isinstance(raw_path, str) and raw_path.strip():
-                    current_resolved, current_outside = await asyncio.to_thread(
-                        _resolve_upload_path, raw_path, commission.workdir
-                    )
+                    current_resolved, current_outside, _ours = await self._place_of_upload(commission, raw_path)
                     target_changed = (
                         permitted.resolved_upload_path is not None
                         and current_resolved != permitted.resolved_upload_path
