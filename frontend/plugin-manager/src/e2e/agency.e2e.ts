@@ -76,7 +76,7 @@ async function notStopped(page: Page, more: Record<string, unknown> = {}) {
   })
 }
 const stops = () => mock.state.calls.filter((call) => call.path.endsWith('/stop')).map((call) => call.path)
-const answers = () => mock.state.calls.filter((call) => call.path.endsWith('/answer')).map((call) => call.body)
+const answers = () => mock.state.calls.filter((call) => call.path.endsWith('/answer')).map((call) => ({ ...call.body, request: undefined }))
 
 test('one thing from being told to being done: the steps, a question, the answer, the reply', async ({ page }) => {
   const errors: string[] = []
@@ -1049,6 +1049,112 @@ test('refused and to be stopped: it says so when it did not stop, and can be sto
   await expect.poll(stops).toEqual(['/console/commissions/c-2/stop'])
 })
 
+/** The host does what it is asked, once, and the reply to that is lost on its way. */
+async function lost(page: Page, path: string) {
+  await page.route(path, async (route) => { await route.fetch(); await route.abort() }, { times: 1 })
+}
+
+for (const [scene, path] of [['working', '/tell'], ['idle', '/commissions']] as const) {
+  test(`what the host has, though its reply was lost, is said once, and not said to have gone nowhere: ${path}`, async ({ page }) => {
+    mock.set(scene)
+    await open(page)
+    await lost(page, `**${path}`)
+    const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith(path))
+    await field(page).fill('先称厨房')
+    await field(page).press('Enter')
+    await failed
+    const said = page.getByTestId('brief').filter({ hasText: '先称厨房' })
+    await expect(said).toHaveCount(1)
+    await expect(page.locator('.stream__lost')).toHaveCount(0)
+    await expect(said).toHaveCount(1)
+    expect(mock.state.calls.filter((call) => call.path.endsWith(path))).toHaveLength(1)
+  })
+}
+
+test('refused and to be stopped, with the reply lost: it was this page, and it says that it did not stop', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const elsewhere = await elsewhereSaid(page)
+  mock.state.unstoppable = true
+  await lost(page, '**/answer')
+  await page.getByTestId('ask-more').click()
+  await page.locator('[data-answer="stop"]').click()
+  await expect(card(page)).toHaveCount(0)
+  await expect(page.locator('.heed')).toContainText('没能让它停下')
+  expect(await elsewhere()).toBe(false)
+  expect(answers()).toHaveLength(1)
+})
+
+test('the same where nobody can say for a while: it is said once somebody can', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const elsewhere = await elsewhereSaid(page)
+  mock.state.unstoppable = true
+  // As whoever stands before the host says that nothing came back from it.
+  await page.route('**/answer', async (route) => { await route.fetch(); await route.fulfill({ status: 502, json: { detail: { code: 'agent_unreachable' } } }) }, { times: 1 })
+  let tries = 0
+  await page.route('**/settle', (route) => ((tries += 1) <= 4 ? route.abort() : route.continue()))
+  await page.getByTestId('ask-more').click()
+  await page.locator('[data-answer="stop"]').click()
+  await expect(card(page)).toHaveCount(0)
+  await expect(page.locator('.heed')).toContainText('没能让它停下', { timeout: 15_000 })
+  expect(await elsewhere()).toBe(false)
+  expect(tries).toBeGreaterThan(4)
+})
+
+test('answered twice, with the first reply lost: that it did not stop is said, whichever is heard of first', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const elsewhere = await elsewhereSaid(page)
+  mock.state.unstoppable = true
+  const numbers: string[] = []
+  let online = false
+  await page.route('**/console/**', (route) => (online ? route.continue() : route.abort()))
+  for (const each of mock.state.listeners) each.response.destroy()
+  // The first gets through, and its reply does not; the second does not get there at all.
+  await page.route('**/answer', async (route) => {
+    numbers.push(route.request().postDataJSON().request)
+    if (numbers.length === 1) await route.fetch()
+    await route.abort()
+  })
+  await page.route('**/settle', async (route) => {
+    if (!online) return route.abort()
+    // Of the second first.
+    if (route.request().url().includes(numbers[0]!)) await new Promise((next) => setTimeout(next, 600))
+    return route.continue()
+  })
+  await page.getByTestId('ask-more').click()
+  for (let time = 0; time < 2; time += 1) {
+    await page.locator('[data-answer="stop"]').click()
+    await expect.poll(() => numbers.length).toBe(time + 1)
+    await expect(page.getByTestId('ask-main')).toBeEnabled({ timeout: 12_000 })
+  }
+  online = true
+  await expect(page.locator('.heed')).toContainText('没能让它停下', { timeout: 12_000 })
+  expect(await elsewhere()).toBe(false)
+})
+
+test('an answer that is known to have arrived late does not take away that it could not be stopped since', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  await asksWhich(page)
+  let online = false
+  await page.route('**/console/**', (route) => (online ? route.continue() : route.abort()))
+  for (const each of mock.state.listeners) each.response.destroy()
+  await page.route('**/answer', async (route) => { await route.fetch(); await route.abort() })
+  await card(page).locator('[data-option="厨房"]').click()
+  await page.getByTestId('ask-main').click()
+  await expect(page.getByTestId('ask-main')).toBeEnabled({ timeout: 12_000 })
+  await page.getByTestId('ask-stop').click()
+  await expect(page.locator('.heed')).toBeVisible()
+  const why = await page.locator('.heed').innerText()
+  const settled = page.waitForResponse('**/settle')
+  online = true
+  await settled
+  await expect(card(page)).toHaveCount(0)
+  await expect(page.locator('.heed')).toHaveText(why)
+})
+
 /** Whether it was said, for however short a while, that a question was answered elsewhere. */
 async function elsewhereSaid(page: Page) {
   await page.evaluate(() => {
@@ -1671,7 +1777,7 @@ for (const [run, told] of [[12, true], [9, false]] as const) {
     const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/take-back'))
     answer()
     await failed
-    expect(asked).toEqual([{ run }])
+    expect(asked).toEqual([{ run, seen: expect.any(Number), own: expect.any(Array) }])
     // The page has it by then, and has drawn what comes of it.
     await page.evaluate(() => new Promise((done) => setTimeout(() => requestAnimationFrame(done), 50)))
     await expect(page.locator('.heed')).toHaveCount(told ? 1 : 0)
@@ -1760,10 +1866,10 @@ test('a file that was handed over opens beside the conversation, with all the he
   await expect(page.getByTestId('overview')).not.toHaveAttribute('data-panel')
 })
 
-test('minimized, it has the shell bring it back when another window asks for it, and nobody else', async ({ page }) => {
+test('it has the shell bring it to the front when another window asks for it, and nobody else', async ({ page }) => {
   await page.addInitScript(() => {
     const back: number[] = []
-    Object.assign(window, { back, nekoWindowControl: { restoreIfMinimized: () => { back.push(1) } } })
+    Object.assign(window, { back, nekoWindowControl: { restore: () => { back.push(1) } } })
   })
   await open(page)
   const told = (data: unknown, from?: string) => page.evaluate(async ([data, from]) => {
@@ -1771,10 +1877,20 @@ test('minimized, it has the shell bring it back when another window asks for it,
     await new Promise(requestAnimationFrame)
     return (window as unknown as { back: number[] }).back.length
   }, [data, from])
-  expect(await told({ type: 'neko:restore-window-if-minimized' }, 'http://elsewhere.test')).toBe(0)
+  expect(await told({ type: 'neko:restore-window' }, 'http://elsewhere.test')).toBe(0)
   expect(await told({ type: 'something-else' })).toBe(0)
   expect(await told(null)).toBe(0)
-  expect(await told({ type: 'neko:restore-window-if-minimized' })).toBe(1)
+  expect(await told({ type: 'neko:restore-window' })).toBe(1)
+})
+
+test('the console it opens is told to come to the front, also when it was there already', async ({ page }) => {
+  await page.addInitScript(() => {
+    const told: unknown[] = []
+    Object.assign(window, { told, open: (_url: string, name: string) => ({ focus: () => {}, postMessage: (data: unknown) => { told.push([name, data]) } }) })
+  })
+  await open(page)
+  await page.getByTestId('agency-console').click()
+  expect(await page.evaluate(() => (window as unknown as { told: unknown[] }).told)).toEqual([['neko_plugin_dashboard', { type: 'neko:restore-window' }]])
 })
 
 test('what went to another familiar leaves the conversation it was in, without loading it anew', async ({ page }) => {
@@ -1816,7 +1932,7 @@ test('words taken back while nothing is heard of them: what the host made of the
   expect(stops()).toEqual([])
   const made = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
   go()
-  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/take-back'))).toEqual([{ method: 'POST', path: `/console/commissions/${made.id}/take-back`, body: { run: made.run } }])
+  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/take-back'))).toEqual([{ method: 'POST', path: `/console/commissions/${made.id}/take-back`, body: { run: made.run, seen: expect.any(Number), own: expect.any(Array) } }])
   await expect(field(page)).toHaveValue('把厨房再称一遍')
 })
 

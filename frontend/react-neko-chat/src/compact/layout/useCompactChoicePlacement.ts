@@ -51,16 +51,6 @@ export function useCompactChoicePlacement({
     const gap = 16;
     let frameId: number | null = null;
 
-    const syncChoiceLayerSurfaceVars = (
-      surfaceRect: { left: number; top: number; width: number; height: number },
-      layerNode: HTMLElement,
-    ) => {
-      layerNode.style.setProperty('--compact-choice-surface-left', `${surfaceRect.left}px`);
-      layerNode.style.setProperty('--compact-choice-surface-top', `${surfaceRect.top}px`);
-      layerNode.style.setProperty('--compact-choice-surface-width', `${Math.max(1, surfaceRect.width)}px`);
-      layerNode.style.setProperty('--compact-choice-surface-height', `${Math.max(1, surfaceRect.height)}px`);
-    };
-
     const getDesktopCompactLayout = (event?: Event) => {
       const eventDetail = event instanceof CustomEvent ? event.detail : null;
       if (eventDetail && typeof eventDetail === 'object') {
@@ -87,23 +77,7 @@ export function useCompactChoicePlacement({
       ) {
         return null;
       }
-      return {
-        left,
-        top,
-        right: left + width,
-        bottom: top + height,
-        width,
-        height,
-      };
-    };
-
-    const syncChoiceLayerSurfaceVarsFromDesktopLayout = (layout?: DesktopCompactChoicePlacementLayout | null) => {
-      const nextLayerNode = compactChoiceLayerRef.current;
-      if (!nextLayerNode) return false;
-      const surfaceRect = getDesktopLayoutSurfaceRect(layout ?? getDesktopCompactLayout());
-      if (!surfaceRect) return false;
-      syncChoiceLayerSurfaceVars(surfaceRect, nextLayerNode);
-      return true;
+      return { left, top, width, height };
     };
 
     const getDesktopPlacementSpace = (surfaceRect: { top: number; height: number }) => {
@@ -140,44 +114,50 @@ export function useCompactChoicePlacement({
       };
     };
 
-    // 选项贴着玻璃：玻璃往下长了（附件）就贴着玻璃的底边；在上方时要让开上沿那行小字。
-    // 挂着的按钮和选项抢同一侧时，按钮贴着条（它们连在毛线球上），选项排在按钮外面
-    const unionWithGlass = (rect: { left: number; top: number; width: number; height: number }) => {
+    // 拖动时立即跟随聊天条，下一帧再判断上下位置。两次都要让开附件、工具栏和上沿的小字。
+    const syncChoiceLayerSurfaceVars = (layout?: DesktopCompactChoicePlacementLayout | null) => {
+      const nextShellNode = compactInputShellRef.current;
+      const layerNode = compactChoiceLayerRef.current;
+      if (!nextShellNode || !layerNode) return null;
+
+      const shellRect = nextShellNode.getBoundingClientRect();
+      const desktopRect = getDesktopLayoutSurfaceRect(layout);
+      const rect = desktopRect ?? shellRect;
       let top = rect.top;
       let bottom = rect.top + rect.height;
+      // 桌面布局可能先于 DOM 更新。宿主按底边对齐，先把条内各部分的实测坐标移到同一底边。
+      const offsetY = desktopRect && shellRect.height > 0 ? bottom - shellRect.bottom : 0;
       const frameRect = compactFrameRef.current?.getBoundingClientRect();
       if (frameRect && frameRect.height > 0) {
-        top = Math.min(top, frameRect.top);
-        bottom = Math.max(bottom, frameRect.bottom);
+        top = Math.min(top, frameRect.top + offsetY);
+        bottom = Math.max(bottom, frameRect.bottom + offsetY);
       }
-      const hangers = compactInputShellRef.current
-        ?.querySelector<HTMLElement>('.compact-input-tool-drawer[data-compact-input-tool-drawer-open="true"]');
+      const hangers = nextShellNode.querySelector<HTMLElement>('.compact-input-tool-drawer[data-compact-input-tool-drawer-open="true"]');
       const hangersRect = hangers?.getBoundingClientRect();
       const hangDown = hangers?.getAttribute('data-compact-input-tool-drawer-direction') === 'down';
       if (hangersRect && hangersRect.height > 0) {
-        if (hangDown) bottom = Math.max(bottom, hangersRect.bottom);
-        else top = Math.min(top, hangersRect.top);
+        if (hangDown) bottom = Math.max(bottom, hangersRect.bottom + offsetY);
+        else top = Math.min(top, hangersRect.top + offsetY);
       }
-      compactChoiceLayerRef.current?.toggleAttribute('data-compact-choice-beside-buttons', hangDown);
       const speechNode = compactSpeechRef.current;
       if (speechNode?.getAttribute('data-speech-position') === 'ticker') {
         const labelRect = speechNode.querySelector('.compact-chat-speech-label')?.getBoundingClientRect();
-        if (labelRect && labelRect.height > 0) top = Math.min(top, labelRect.top);
+        if (labelRect && labelRect.height > 0) top = Math.min(top, labelRect.top + offsetY);
       }
-      return { left: rect.left, top, width: rect.width, height: bottom - top, right: rect.left + rect.width, bottom };
+      layerNode.toggleAttribute('data-compact-choice-beside-buttons', hangDown);
+      layerNode.style.setProperty('--compact-choice-surface-left', `${rect.left}px`);
+      layerNode.style.setProperty('--compact-choice-surface-top', `${top}px`);
+      layerNode.style.setProperty('--compact-choice-surface-width', `${Math.max(1, rect.width)}px`);
+      layerNode.style.setProperty('--compact-choice-surface-height', `${Math.max(1, bottom - top)}px`);
+      return { layerNode, surfaceRect: { top, bottom, height: bottom - top } };
     };
 
     const updatePlacement = (desktopLayoutOverride?: DesktopCompactChoicePlacementLayout | null) => {
-      const nextShellNode = compactInputShellRef.current;
-      const nextLayerNode = compactChoiceLayerRef.current;
-      if (!nextShellNode || !nextLayerNode) return;
-
       const desktopLayout = desktopLayoutOverride ?? getDesktopCompactLayout();
+      const anchor = syncChoiceLayerSurfaceVars(desktopLayout);
+      if (!anchor) return;
+      const { layerNode: nextLayerNode, surfaceRect } = anchor;
       const desktopForcedPlacement = desktopLayout?.compactChoicePlacement;
-      const shellRect = nextShellNode.getBoundingClientRect();
-      const desktopLayoutSurfaceRect = getDesktopLayoutSurfaceRect(desktopLayout);
-      const surfaceRect = unionWithGlass(desktopLayoutSurfaceRect ?? shellRect);
-      syncChoiceLayerSurfaceVars(surfaceRect, nextLayerNode);
       const layerRect = nextLayerNode.getBoundingClientRect();
       const layerHeight = Math.max(layerRect.height, nextLayerNode.scrollHeight);
       const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
@@ -246,17 +226,23 @@ export function useCompactChoicePlacement({
       schedulePlacementUpdate();
     };
 
-    syncChoiceLayerSurfaceVarsFromDesktopLayout();
+    syncChoiceLayerSurfaceVars(getDesktopCompactLayout());
     schedulePlacementUpdate();
 
     const visualViewport = window.visualViewport;
+    const handleCompactSurfaceLayoutChange = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail?.dragging && !getDesktopCompactLayout()) {
+        syncChoiceLayerSurfaceVars();
+      }
+      schedulePlacementUpdate();
+    };
     const handleDesktopCompactLayoutChange = (event: Event) => {
       const layout = getDesktopCompactLayout(event);
-      syncChoiceLayerSurfaceVarsFromDesktopLayout(layout);
+      syncChoiceLayerSurfaceVars(layout);
       schedulePlacementUpdateWithDesktopLayout(layout);
     };
     window.addEventListener('resize', schedulePlacementUpdate);
-    window.addEventListener('neko:compact-surface-layout-change', schedulePlacementUpdate);
+    window.addEventListener('neko:compact-surface-layout-change', handleCompactSurfaceLayoutChange);
     window.addEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);
     visualViewport?.addEventListener('resize', schedulePlacementUpdate);
     visualViewport?.addEventListener('scroll', schedulePlacementUpdate);
@@ -286,7 +272,7 @@ export function useCompactChoicePlacement({
         window.cancelAnimationFrame(frameId);
       }
       window.removeEventListener('resize', schedulePlacementUpdate);
-      window.removeEventListener('neko:compact-surface-layout-change', schedulePlacementUpdate);
+      window.removeEventListener('neko:compact-surface-layout-change', handleCompactSurfaceLayoutChange);
       window.removeEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);
       visualViewport?.removeEventListener('resize', schedulePlacementUpdate);
       visualViewport?.removeEventListener('scroll', schedulePlacementUpdate);

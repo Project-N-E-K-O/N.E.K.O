@@ -327,6 +327,7 @@ class SteeringMixin:
         kind: str | None = None,
         allow_queue: bool = True,
         seen_question: Any = _NOT_SAID,
+        request: str = "",
     ) -> bool:
         """Say a sentence to a commission's task agent. Returns whether it is said, or will be.
 
@@ -350,7 +351,9 @@ class SteeringMixin:
         is. Where its status was written just then, behind the back of the
         stop, it is stopped instead. With ``allow_queue=False``, a wake that
         cannot take up an ended commission immediately is left to its caller to retry.
+        ``request``: the number of the page's request, on record with it.
         """
+        by = {"_request": request} if request else {}
         kind = kind or ("said" if human else "note")
         while True:
             if self._closed:
@@ -391,8 +394,10 @@ class SteeringMixin:
                     await self._back_from_copy(commission)
                     if still_wanted is not None and not still_wanted():
                         return False
-                    word = await self._put_down(commission_id, kind, text, noted=("told", self._told_as(kind, text, resumed=True)))
-                    return word is not None and await self._take_up_with(commission, word, still_wanted, allow_queue)
+                    word = await self._put_down(commission_id, kind, text, noted=("told", self._told_as(kind, text, resumed=True, **by)))
+                    return word is not None and await self._or_not_at_all(
+                        word, request, await self._take_up_with(commission, word, still_wanted, allow_queue)
+                    )
                 # A taking up that was called off (everything was stopped after it began) gives up once
                 # it gets to look, and what it was to bring goes with it: this is said once that is through.
                 await asyncio.wait([called_off])
@@ -421,8 +426,15 @@ class SteeringMixin:
             more = {"queued": True}
         else:
             more = {"resumed": True} if session is None else {}
-        word = await self._put_down(commission_id, kind, text, noted=("told", self._told_as(kind, text, **more)))
-        return word is not None and await self._pass_on(word, still_wanted, allow_queue)
+        word = await self._put_down(commission_id, kind, text, noted=("told", self._told_as(kind, text, **more, **by)))
+        return word is not None and await self._or_not_at_all(word, request, await self._pass_on(word, still_wanted, allow_queue))
+
+    async def _or_not_at_all(self, word: Word, request: str, taken: bool) -> bool:
+        """Have a sentence of a page's request that was not taken told with nothing later either: the page says so, and it is said again there."""
+        if request and not taken:
+            words = [each for each in self._untold.of(word.commission_id) if each is word or each.again_of == word.id]
+            await self._not_told_after_all(words, "it was not taken, and the page was told so")
+        return taken
 
     @staticmethod
     def _told_as(kind: str, text: str, **more: Any) -> dict[str, Any]:
@@ -1107,8 +1119,9 @@ class SteeringMixin:
         text: str,
         *,
         spare_background_jobs: bool = True,
+        request: str = "",
     ) -> bool:
-        """Soft-interrupt a working task agent and redirect it in the same hot session (LOOP-16)."""
+        """Soft-interrupt a working task agent and redirect it in the same hot session (LOOP-16). ``request``: as for ``tell``."""
         if self._closed or not text.strip():
             return False
         session = self._sessions.get(commission_id)
@@ -1128,7 +1141,9 @@ class SteeringMixin:
                 commission_id,
                 "redirect",
                 text,
-                noted=("redirected", {"text": text, "spare_background_jobs": spare_background_jobs, "serial": serial}),
+                noted=("redirected", {
+                    "text": text, "spare_background_jobs": spare_background_jobs, "serial": serial, **({"_request": request} if request else {}),
+                }),
             )
         except Exception:  # noqa: BLE001 - what cannot be put on record is not said
             logger.warning("recording soft redirect for commission %s failed", commission_id, exc_info=True)

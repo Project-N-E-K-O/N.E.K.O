@@ -90,7 +90,7 @@ class Third:
     async def status(self) -> dict[str, Any]:
         return {"version": "1"}
 
-    async def install(self, stop: Any, on_progress: Any = None) -> None:
+    async def install(self, stop: Any, on_progress: Any = None, *, desktop: bool = False) -> None:
         async def work() -> None:
             self.is_installed = True
 

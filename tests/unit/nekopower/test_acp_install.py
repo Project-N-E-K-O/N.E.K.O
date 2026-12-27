@@ -347,7 +347,8 @@ async def test_a_package_that_leads_out_of_itself_or_lacks_its_program_is_not_pu
 async def test_one_that_is_not_made_for_this_computer_is_not_offered(tmp_path: Path, maker: Maker) -> None:
     programs = AgentPrograms(tmp_path, releases=maker.releases, node=maker.node, transport=httpx.MockTransport(maker), tag=lambda: None)
     assert programs.state(PLAIN) == {
-        "can": False, "version": "3.1.0", "download_bytes": None, "unpacked_bytes": None, "installed": None, "update": False, "doing": None,
+        "can": False, "version": "3.1.0", "download_bytes": None, "unpacked_bytes": None, "desktop": None,
+        "installed": None, "adapter": False, "update": False, "doing": None,
     }
     with pytest.raises(AcpUnavailable) as refused:
         await programs.install(PLAIN)
@@ -652,8 +653,8 @@ class _Host:
             raise LookupError(name)
         return self.driver.install_state()
 
-    async def install_runtime(self, name: str, on_progress: Any = None) -> dict[str, Any]:
-        await self.driver.install(_idle, on_progress)
+    async def install_runtime(self, name: str, on_progress: Any = None, *, desktop: bool = False) -> dict[str, Any]:
+        await self.driver.install(_idle, on_progress, desktop=desktop)
         return await self.runtime_status(name)
 
     async def uninstall_runtime(self, name: str, *, purge: bool = False) -> dict[str, Any]:
@@ -680,9 +681,9 @@ async def console(tmp_path: Path, maker: Maker):
         yield client
 
 
-async def _until(client: httpx.AsyncClient, what: Any) -> dict[str, Any]:
+async def _until(client: httpx.AsyncClient, what: Any, name: str = "plain") -> dict[str, Any]:
     async with asyncio.timeout(20):
-        while not what(told := (await client.get("/console/runtimes/plain/install")).json()):
+        while not what(told := (await client.get(f"/console/runtimes/{name}/install")).json()):
             await asyncio.sleep(0.01)
     return told
 
@@ -731,7 +732,7 @@ async def test_a_page_that_asks_as_it_gets_there_is_not_told_that_nothing_happen
             await go_on.wait()
             yield data
 
-    async def install(self: _Host, name: str, on_progress: Any = None) -> None:
+    async def install(self: _Host, name: str, on_progress: Any = None, **_how: Any) -> None:
         await self.driver.install(_idle, on_progress)
         over.set()
 

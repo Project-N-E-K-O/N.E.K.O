@@ -4107,6 +4107,8 @@ function openPluginApiSettingsInApp(event) {
     if (openedWindow) {
         window._openedWindows = window._openedWindows || {};
         window._openedWindows[windowName] = openedWindow;
+        // 桌面端里 focus() 叫不动别的窗口，靠这条消息让它自己到前面来；控制台和本页不同源。
+        try { openedWindow.postMessage({ type: 'neko:restore-window' }, '*'); } catch (_) {}
         try { openedWindow.focus(); } catch (_) {}
     }
     return false;

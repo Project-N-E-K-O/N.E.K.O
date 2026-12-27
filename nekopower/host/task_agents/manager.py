@@ -251,6 +251,8 @@ class TaskAgentManager(
         )
         # Reads on a session the user has in another program before a task agent goes on in it (``OutsideSessions.ready``).
         self.outside_ready: Callable[[str], Awaitable[None]] | None = None
+        # Which account of a runtime a session works with that was made for none (``FamiliarAccounts.default``).
+        self.default_account_of: Callable[[str], Awaitable[str]] | None = None
         self._enabled = enabled
         self._max_concurrent = max_concurrent
         self._lessons: LessonSink = lessons or space or LedgerLessonSink(ledger)

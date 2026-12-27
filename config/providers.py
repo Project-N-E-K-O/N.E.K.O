@@ -196,12 +196,15 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "glm-5v-turbo": EXTRA_BODY_CLAUDE,
     "glm-5.1": EXTRA_BODY_CLAUDE,
     "glm-5.2": EXTRA_BODY_CLAUDE,
-    # GLM Coding Plan defaults; family dialect, not yet tested with a real plan key.
-    "glm-5.3": EXTRA_BODY_CLAUDE,
-    "glm-5.4": EXTRA_BODY_CLAUDE,
-    # glm-5.3-flash always thinks: thinking.type=disabled returns 400 code 1210
-    # ("始终思考，不支持关闭思考；请使用 low、high 或 max", observed 2026-11-22).
-    # reasoning_effort=low is the floor, for ordinary and focused turns alike.
+    # GLM-5.3 / 5.4 / 5.3-Flash always think: thinking.type accepts only enabled, and
+    # reasoning_effort takes low / high / max, default max (Z.ai chat completion reference,
+    # read 2026-12-26). reasoning_effort=low is the floor, for ordinary and focused turns alike.
+    # thinking.type=disabled returns 400: native glm-5.3-flash with code 1210
+    # ("始终思考，不支持关闭思考；请使用 low、high 或 max", observed 2026-11-22), glm-5.3
+    # through Hopscotch (observed 2026-12-26). Native glm-5.3 / glm-5.4 and the GLM Coding
+    # Plan endpoint, which defaults to both, follow the docs; not tested with a real key.
+    "glm-5.3": EXTRA_BODY_STEP_LOW,
+    "glm-5.4": EXTRA_BODY_STEP_LOW,
     "glm-5.3-flash": EXTRA_BODY_STEP_LOW,
     # Kimi family.
     "kimi-k2-0905-preview": EXTRA_BODY_CLAUDE,
@@ -339,6 +342,24 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
 }
 
 
+# Custom slots on the anthropic protocol: model -> (regular, focus) body where the registered
+# one does not work. The Messages API client has no reasoning_effort field and drops it, so
+# GLM-5.3 / 5.4 would run at their default max. Zhipu's Anthropic-compatible endpoint takes the
+# thinking block instead and runs disabled as low (GLM Coding Plan docs for GLM-5.4, read
+# 2026-12-26; not tested with a real key):
+# https://docs.bigmodel.cn/cn/coding-plan/latest-model.md
+ANTHROPIC_PROTOCOL_EXTRA_BODY: dict[str, tuple[dict, dict]] = {
+    "glm-5.3": (EXTRA_BODY_CLAUDE, EXTRA_BODY_CLAUDE_THINKING),
+    "glm-5.4": (EXTRA_BODY_CLAUDE, EXTRA_BODY_CLAUDE_THINKING),
+}
+
+
+def _anthropic_protocol_forms(model: str, dialect: str | None) -> tuple[dict, dict] | None:
+    if normalize_api_dialect(dialect) != API_PROTOCOL_ANTHROPIC:
+        return None
+    return ANTHROPIC_PROTOCOL_EXTRA_BODY.get(model)
+
+
 def get_extra_body(model: str, dialect: str | None = None) -> dict | None:
     """Return the extra_body config for the given model name.
 
@@ -352,6 +373,9 @@ def get_extra_body(model: str, dialect: str | None = None) -> dict | None:
     """
     if not model:
         return None
+    forms = _anthropic_protocol_forms(model, dialect)
+    if forms:
+        return forms[0]
     return MODELS_EXTRA_BODY_MAP.get(resolve_router_model(model, dialect), {})
 
 
@@ -410,7 +434,8 @@ def focus_extra_body(model: str, dialect: str | None = None) -> dict | None:
       - reasoning_effort: none|minimal -> low           (OpenAI native; the
         floor differs per model, low is the one both generations accept. Chat
         Completions requests with tools go back to none: ``chat_tools_extra_body``)
-      - reasoning_effort: low kept (cannot disable)     (Step flash / step-5-preview)
+      - reasoning_effort: low kept (cannot disable)     (Step flash / step-5-preview /
+        GLM-5.3 and 5.4; a router row with a higher focus effort sends that one)
 
     Provider extras that are NOT thinking knobs (e.g. ``step-2-mini``'s built-in
     ``web_search`` tools, MiniMax's reasoning_split, or Step's always-low
@@ -418,7 +443,18 @@ def focus_extra_body(model: str, dialect: str | None = None) -> dict | None:
     Returns ``None`` when the model has no registered extra_body."""
     if not model:
         return None
-    enabled = MODELS_FOCUS_EXTRA_BODY_MAP.get(resolve_router_model(model, dialect))
+    forms = _anthropic_protocol_forms(model, dialect)
+    if forms:
+        return copy.deepcopy(forms[1])
+    upstream = resolve_router_model(model, dialect)
+    enabled = MODELS_FOCUS_EXTRA_BODY_MAP.get(upstream)
+    if enabled and enabled == MODELS_EXTRA_BODY_MAP[upstream]:
+        # One body for both modes: rewrite_router_reasoning could not tell a Focus turn
+        # from a regular one, so the router row's own focus effort is applied here.
+        config = router_reasoning_config(dialect)
+        efforts = config.efforts.get(model) if config else None
+        if efforts and efforts[0] != efforts[1]:
+            return {"reasoning_effort": efforts[1]}
     # deepcopy: enabled is a shared module-level constant, possibly nested
     # (Gemini's thinking_config); a caller mutating the result must not poison
     # the registry. Cheap — focus_extra_body runs once per focus turn.
@@ -659,8 +695,8 @@ _WORLDROUTER_REASONING = RouterReasoningConfig(
 #     9-18 s on a plain chat question). thinking:{type:disabled} and reasoning_effort=none return
 #     400; reasoning:{effort:none} is ignored. Top-level reasoning_effort=low is the floor: 1-8
 #     on chat and JSON extraction, 20-180 on logic / arithmetic; high gives 50-65 on arithmetic.
-#   - glm-5.3 is registered with the thinking block, so the effort table replaces both of its
-#     forms; glm-5.3-flash is registered with reasoning_effort=low, which passes through as is.
+#   - Both are registered with reasoning_effort=low, which passes through as is; the effort
+#     table raises Focus turns of glm-5.3 to high.
 #   - Tools work with reasoning_effort low and high (finish_reason tool_calls).
 #   - z-ai/glm-5.1 and z-ai/glm-5.2 accept the registered GLM forms: thinking:{type:disabled}
 #     gives 0, thinking:{type:enabled} 120-400.
@@ -841,6 +877,8 @@ def normalize_api_dialect(value: Any) -> str:
 # custom ``anthropic`` protocol, and Kimi Code (assist provider and plan).
 ANTHROPIC_OFFICIAL_DIALECTS: frozenset[str] = frozenset({"claude", API_PROTOCOL_ANTHROPIC})
 KIMI_CODE_DIALECT = "kimi_code"
+# Kimi Code answers only its coding client; see the AstrBot / LingChat implementations.
+KIMI_CODE_USER_AGENT = "claude-code/0.1.0"
 ANTHROPIC_MESSAGES_DIALECTS: frozenset[str] = ANTHROPIC_OFFICIAL_DIALECTS | {KIMI_CODE_DIALECT}
 
 
@@ -962,18 +1000,25 @@ EXTRA_BODY_SILICON_MEMORY_THINKING = {"enable_thinking": True, "thinking_budget"
 # accepts the field without error (observed 2026-11-22).
 # Documentation: https://platform.kimi.com/docs/guide/use-reasoning-effort
 EXTRA_BODY_KIMI_MEMORY_THINKING = {"reasoning_effort": "low"}
+# GLM Coding Plan: its models (GLM-5.4 / 5.3 / 5.3-Flash) always think, at max unless told
+# otherwise; plan requests take low as low (docs read 2026-12-27, not tested with a real key).
+# https://docs.bigmodel.cn/cn/guide/capabilities/thinking.md
+EXTRA_BODY_GLM_PLAN_MEMORY_THINKING = {"reasoning_effort": "low"}
 
 
 def memory_thinking_extra_body(dialect: str | None, output_cap: int) -> dict | None:
     """extra_body for a memory call that deliberately keeps thinking on.
 
-    Resolved per request dialect (see ``CacheProviderConfig.memory_thinking_extra_body``).
+    Resolved per request dialect (see ``DIALECT_MEMORY_THINKING_EXTRA_BODY``, then
+    ``CacheProviderConfig.memory_thinking_extra_body``).
     ``None`` means "send no extra_body" (the model's native thinking), which is
     what those call sites did before. A ``thinking_budget`` is clamped to half
     of ``output_cap`` so the answer keeps room when the request falls back to
     a smaller cap on endpoints where the cap bounds thinking + answer."""
-    provider = resolve_cache_provider(dialect)
-    body = provider.memory_thinking_extra_body if provider is not None else None
+    body = DIALECT_MEMORY_THINKING_EXTRA_BODY.get(normalize_api_dialect(dialect))
+    if body is None:
+        provider = resolve_cache_provider(dialect)
+        body = provider.memory_thinking_extra_body if provider is not None else None
     if not body:
         return None
     body = copy.deepcopy(body)
@@ -1444,6 +1489,13 @@ DIALECT_CACHE_PROVIDER: dict[str, str] = {
 # body-level cache_control: the custom ``dashscope`` protocol may front a relay
 # (relays never got the body flag before, and an unknown gateway may reject it).
 DIALECTS_WITHOUT_BODY_CACHE: frozenset[str] = frozenset({API_PROTOCOL_DASHSCOPE})
+
+# Dialects whose memory-thinking body differs from their row's. The GLM Coding Plan shares the
+# ``glm`` row, which also serves pay-as-you-go models below GLM-5.2 (memory default
+# glm-4.7-flash) that have no documented reasoning_effort.
+DIALECT_MEMORY_THINKING_EXTRA_BODY: dict[str, dict] = {
+    "glm_coding_plan": EXTRA_BODY_GLM_PLAN_MEMORY_THINKING,
+}
 
 
 def resolve_cache_provider(dialect: str | None) -> CacheProviderConfig | None:

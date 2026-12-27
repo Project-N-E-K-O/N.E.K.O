@@ -1854,6 +1854,8 @@ TREE_STATES_WAITING: frozenset[str] = frozenset({"held", "unlanded"})
 WAITS_IN_TREE_REFUSAL = "its changes wait in a worktree for the user"
 # Why a move meant for one run of a commission is refused once that is not its run (``Ledger.transition``'s ``only_run``).
 ANOTHER_RUN_REFUSAL = "another run of it than the one that was meant"
+# Why a stop of what the user took back is refused where they told it more after that (``unless_told_since``).
+TOLD_SINCE_REFUSAL = "it was told more after it was taken back"
 
 
 @dataclass(frozen=True, slots=True)

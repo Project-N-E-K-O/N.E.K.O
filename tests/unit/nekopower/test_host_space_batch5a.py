@@ -46,7 +46,15 @@ from nekopower.runtime.protocol import ModelConfig, TaskAgentSpec
 from nekopower.runtime.session import TaskAgentSession
 from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
-from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status, to_be_said
+from tests.unit.nekopower.host_fakes import (
+    FakeDecisionLLM,
+    fake_model,
+    make_host,
+    scripted_runtime,
+    to_be_said,
+    wait_status,
+    wait_until,
+)
 
 TOKEN = "batch5a-console-token"
 HEADERS = {TOKEN_HEADER: TOKEN}
@@ -1567,7 +1575,14 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
     try:
         r = await host.dispatch("parent work", lanlan_name="Lan", lang="en")
         parent = await wait_status(host, r.commission_id, "done")
-        await host.task_agents.settle()
+        # The commission is done as it reports, before its run ends and its session closes. ``settle``
+        # does not wait for what that session has yet to say, and its end would be taken for the end of
+        # the stand-in put in its place below, which would be thrown out of the table for it.
+        agents = host.task_agents
+        await wait_until(
+            lambda: parent.id not in agents._sessions and parent.session_id not in agents._held_by,
+            what="the parent's own session being let go",
+        )
         # Permission-denied web_fetch (tool_start + tool_end(is_error=True)) must NOT taint commission.
         from nekopower.host.task_agents.types import _Session
         from nekopower.host.task_agents.untold import Given
