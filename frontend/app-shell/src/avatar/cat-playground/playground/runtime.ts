@@ -870,6 +870,8 @@ export function _stepNekoIdleCat1PlaygroundPhysics(button?: any, now?: any) {
             return;
         }
         _updateNekoIdleCat1PlaygroundBodyBounds(body);
+        const supportedAboveFloor = body.grounded && body.vy === 0 && body.y < body.floorY - 0.5;
+        const onCat = supportedAboveFloor && (body.id === 'yarn' || body.id === 'desktop-yarn');
         if (!_shouldNekoIdleCat1PlaygroundBodySettleRotation(body)) {
             _stepNekoIdleCat1PlaygroundBodyRotation(body, dt);
         }
@@ -877,19 +879,17 @@ export function _stepNekoIdleCat1PlaygroundPhysics(button?: any, now?: any) {
         const windowPhysics = body.id === 'cat' && window.NekoDesktopWindowGravity?.stepBody(button, body, now);
         if (linearActive && !windowPhysics) {
             const previous: any = { x: body.x, y: body.y };
-            // A desktop cat can be grounded above the floor on a window edge.
-            // Integrating gravity during a slide would turn resting contact into
-            // a bounce and switch to a taller airborne hull inside the window.
-            const slidingOnWindow = body.id === 'cat' && body.grounded && body.vy === 0 &&
-                body.y < body.floorY - 0.5 && window.NekoDesktopWindowGravity?.isDesktopSupported?.(body);
+            // Gravity during a slide would turn resting contact into a bounce.
+            const slidingOnSupport = onCat || (supportedAboveFloor && body.id === 'cat' &&
+                window.NekoDesktopWindowGravity?.isDesktopSupported?.(body));
             if (body.grounded &&
                 Math.abs(body.vx) <= _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_STOP_VELOCITY_PX_PER_SEC &&
-                (slidingOnWindow || body.y >= body.floorY - 0.5)) {
+                (slidingOnSupport || body.y >= body.floorY - 0.5)) {
                 body.vx = 0;
                 body.vy = 0;
-                if (!slidingOnWindow) body.y = body.floorY;
+                if (!slidingOnSupport) body.y = body.floorY;
             } else {
-                if (!slidingOnWindow) body.vy += state.gravityPxPerSecond2 * dt;
+                if (!slidingOnSupport) body.vy += state.gravityPxPerSecond2 * dt;
                 body.x += body.vx * dt;
                 body.y += body.vy * dt;
                 const customGroundDamping = body.grounded &&
@@ -965,12 +965,12 @@ export function _stepNekoIdleCat1PlaygroundPhysics(button?: any, now?: any) {
                         );
                     }
                 } else {
-                    body.grounded = false;
+                    body.grounded = onCat;
                 }
             }
             if (body.id === 'cat') {
                 window.NekoDesktopWindowGravity?.collideDesktopBody?.(button, body, dt, previous);
-                if (slidingOnWindow && body.vy === 0) {
+                if (slidingOnSupport && body.vy === 0) {
                     body.grounded = window.NekoDesktopWindowGravity.isDesktopSupported(body);
                     if (!body.grounded && body.visibleInsetRatios && body.x !== previous.x) {
                         // Pair collisions can reverse vx before the airborne pose is applied.
@@ -979,6 +979,14 @@ export function _stepNekoIdleCat1PlaygroundPhysics(button?: any, now?: any) {
                 }
             }
             _setNekoIdleCat1PlaygroundBodyPosition(body, body.x, body.y, { force: body.grounded || body.desktop });
+        }
+        if (onCat) {
+            // Recheck after rolling and when a walk or pose change wakes physics.
+            const cat = state.bodies.get('cat');
+            const head = cat?.grounded && !cat.dragging && _getNekoIdleCat1PlaygroundBodyCollisionRect(cat);
+            const ball = _getNekoIdleCat1PlaygroundBodyCollisionRect(body);
+            body.grounded = !!head && !!ball && ball.right > head.left && ball.left < head.right &&
+                Math.abs(ball.bottom - head.top) <= 0.5;
         }
         _stepNekoIdleCat1PlaygroundBodyRestRotation(body, dt);
         if (!body.grounded) allGrounded = false;

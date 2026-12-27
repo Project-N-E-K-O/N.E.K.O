@@ -11,6 +11,8 @@ import {
     _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_EJECT_MAX_PX,
     _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_MIN_VELOCITY_PX_PER_SEC,
     _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_SPEED_FACTOR,
+    _NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC,
+    _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_STOP_VELOCITY_PX_PER_SEC,
     _NEKO_IDLE_CAT1_PLAYGROUND_MAX_ANGULAR_VELOCITY_RAD_PER_SEC,
     _NEKO_IDLE_CAT1_PLAYGROUND_MAX_BODY_MASS,
     _NEKO_IDLE_CAT1_PLAYGROUND_MIN_BODY_MASS,
@@ -525,6 +527,7 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
         ? distance
         : Math.min(distance, dragEjectMaxPx);
 
+    let support = null;
     if (overlapX <= overlapY) {
         const direction = firstCenterX <= secondCenterX ? -1 : 1;
         if (firstCanMove) first.x += direction * getEjectDistance(first, overlapX * firstShare);
@@ -561,15 +564,31 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
         }
     } else {
         const direction = firstCenterY <= secondCenterY ? -1 : 1;
-        if (firstCanMove) first.y += direction * getEjectDistance(first, overlapY * firstShare);
-        if (secondCanMove) second.y -= direction * getEjectDistance(second, overlapY * secondShare);
+        const upper = direction < 0 ? first : second;
+        const lower = direction < 0 ? second : first;
+        if (firstCanMove && secondCanMove && lower === cat && cat.grounded && cat.vy === 0 &&
+            (upper.id === 'yarn' || upper.id === 'desktop-yarn')) {
+            // The floor or window already supports the cat. Splitting this
+            // correction would leave the ball embedded after the bounds clamp.
+            support = cat;
+            upper.y -= overlapY;
+        } else {
+            if (firstCanMove) first.y += direction * getEjectDistance(first, overlapY * firstShare);
+            if (secondCanMove) second.y -= direction * getEjectDistance(second, overlapY * secondShare);
+        }
         const firstVy = first.vy;
         const secondVy = second.vy;
         if (firstCanMove && secondCanMove) {
-            first.vy = ((firstMass * firstVy + secondMass * secondVy) -
-                secondMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
-            second.vy = ((firstMass * firstVy + secondMass * secondVy) +
-                firstMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
+            // A throw away from the head only needs positional correction.
+            if (!support || upper.vy > 0) {
+                first.vy = ((firstMass * firstVy + secondMass * secondVy) -
+                    secondMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
+                second.vy = ((firstMass * firstVy + secondMass * secondVy) +
+                    firstMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
+                if (support && upper.vy >= -_NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC) {
+                    upper.vy = 0;
+                }
+            }
         } else if (firstCanMove) {
             first.vy = direction * getDragPushSpeed(first, secondMass, firstMass);
         } else if (secondCanMove) {
@@ -593,11 +612,17 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
                 Math.abs(second.vy - secondVy), impactAt
             );
         }
+        // Report the mass-based impact before the floor absorbs it.
+        if (support) support.vy = 0;
     }
 
     [first, second].forEach((body?: any) => {
-        if (body.dragging) return;
+        if (body.dragging || body === support) return;
         _clampNekoIdleCat1PlaygroundBodyToBounds(body);
+        if (support && body.vy === 0) {
+            body.grounded = true;
+            if (Math.abs(body.vx) <= _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_STOP_VELOCITY_PX_PER_SEC) body.vx = 0;
+        }
         if (publish) {
             _setNekoIdleCat1PlaygroundBodyPosition(body, body.x, body.y, { force: body.desktop });
         } else if (touchedBodies) {
