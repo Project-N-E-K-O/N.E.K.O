@@ -848,6 +848,7 @@ function CompactChatApp(props: CompactChatAppProps) {
     localAvatarToolCatalog,
     avatarToolRuntime,
     avatarToolManagerOpen,
+    hasAvatarToolManagerAnchor: avatarToolManagerAnchorRect !== null,
     setAvatarToolManagerOpen,
     compactInputShellRef,
     compactInputToolToggleRef,
