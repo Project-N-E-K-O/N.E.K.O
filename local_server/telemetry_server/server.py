@@ -50,7 +50,7 @@ from pydantic import BaseModel
 
 from models import TelemetrySubmission, SubmitResponse, model_to_dict, model_to_json, model_from_json
 from security import verify_signature, verify_timestamp, RateLimiter, DEFAULT_HMAC_SECRET
-from storage import TelemetryStorage, normalize_steam_id, normalize_device_hw
+from storage import TelemetryStorage, normalize_steam_id, normalize_device_hw, normalize_install_source
 
 # ---------------------------------------------------------------------------
 # Configuration.
@@ -257,6 +257,7 @@ async def submit_telemetry(request: Request):
             locale=submission.payload.locale,
             timezone=submission.payload.timezone,
             distribution=submission.payload.distribution,
+            install_source=normalize_install_source(submission.payload.install_source),
             steam_user_id=steam_user_id,
             device_hw=device_hw,
             instruments=instruments_dict,

@@ -74,6 +74,7 @@ from .telemetry import (
     _get_device_hw,
     _get_legacy_device_id,
     _get_telemetry_branch,
+    _get_telemetry_install_source,
     _get_telemetry_locale,
     _get_telemetry_metadata,
     _get_telemetry_timezone,

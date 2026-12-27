@@ -72,7 +72,7 @@ The repository README states that telemetry is enabled by default and collects o
 
 - model and call type;
 - token, request, and error counts;
-- application version, experiment information, locale, timezone, and distribution;
+- application version, experiment information, locale, timezone, distribution, and whether N.E.K.O.-Launcher started the app;
 - a pseudonymous device identifier and, in applicable Steam environments, a Steam numeric ID.
 
 It states that raw conversation text, voice, images, API keys, email addresses, and phone numbers are not telemetry payloads. The implementation and the README must remain synchronized.

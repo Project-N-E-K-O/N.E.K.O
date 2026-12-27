@@ -422,3 +422,26 @@ def test_denylist_normalizes_steam_user_id_argument_in_store_event(store):
         "SELECT payload FROM events WHERE device_id = 'deviceARGLEADZERO2'"
     ).fetchone()
     assert json.loads(ev_row["payload"])["steam_user_id"] == ""
+
+
+def test_install_source_is_allowlisted_and_sticky(store):
+    from storage import normalize_install_source
+
+    assert normalize_install_source("launcher") == "launcher"
+    for raw in ("", None, 1, "Launcher", "C:/Users/someone"):
+        assert normalize_install_source(raw) == ""
+
+    def report(install_source):
+        store.store_event(
+            device_id="d" * 16, app_version="1.0", payload_json="{}", daily_stats={},
+            distribution="release", install_source=install_source,
+        )
+
+    def stored():
+        return store._get_conn().execute("SELECT install_source FROM devices").fetchone()[0]
+
+    report("")
+    assert stored() == ""
+    report("launcher")
+    report("")  # Started from a plain shortcut afterwards.
+    assert stored() == "launcher"

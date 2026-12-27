@@ -226,6 +226,8 @@ class TelemetryEvent(BaseModel):
     timezone: str = Field(default="unknown", max_length=64)
     # Distribution: steam (Steam launch) / release (direct compiled launch) / source (source execution) / unknown.
     distribution: str = Field(default="unknown", max_length=32)
+    # "launcher" when N.E.K.O.-Launcher started the app, otherwise empty (also for older clients).
+    install_source: str = Field(default="", max_length=32)
     # Steam64 user ID as string to avoid u64 precision loss in JavaScript and other consumers. Set only when
     # Steamworks SDK initializes and Users.GetSteamID succeeds; otherwise leave an empty string.
     # max_length=24 leaves headroom for 20-digit u64 decimals while blocking abnormally long strings.

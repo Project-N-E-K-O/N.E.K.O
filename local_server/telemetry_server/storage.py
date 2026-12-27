@@ -193,6 +193,11 @@ def normalize_device_hw(raw) -> str:
     return ""
 
 
+def normalize_install_source(raw) -> str:
+    """Allowlist install_source at public ingest; anything unknown becomes ''."""
+    return raw if raw == "launcher" else ""
+
+
 class TelemetryStorage:
     """Thread-safe SQLite telemetry storage."""
 
@@ -402,6 +407,7 @@ class TelemetryStorage:
                 ("distribution", "unknown"),
                 ("steam_user_id", ""),
                 ("device_hw", ""),
+                ("install_source", ""),
             )
             for col_name, default in _new_cols:
                 if col_name in existing_cols:
@@ -432,6 +438,7 @@ class TelemetryStorage:
                     branch: str = "unknown", locale: str = "unknown",
                     timezone: str = "unknown", distribution: str = "unknown",
                     steam_user_id: str = "", device_hw: str = "",
+                    install_source: str = "",
                     instruments: dict | None = None):
         today_date = date.today()
         today = today_date.isoformat()
@@ -552,9 +559,9 @@ class TelemetryStorage:
             # downstream JOIN ID. Both sentinel types preserve known values,
             # leaving history unchanged for sentinel inputs.
             conn.execute("""
-                INSERT INTO devices (device_id, app_version, branch, locale, timezone, distribution, steam_user_id, device_hw,
+                INSERT INTO devices (device_id, app_version, branch, locale, timezone, distribution, steam_user_id, device_hw, install_source,
                                      first_seen, last_seen, event_count)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
                         strftime('%Y-%m-%dT%H:%M:%f+08:00', 'now', '+8 hours'),
                         strftime('%Y-%m-%dT%H:%M:%f+08:00', 'now', '+8 hours'), 1)
                 ON CONFLICT(device_id) DO UPDATE SET
@@ -564,6 +571,8 @@ class TelemetryStorage:
                     timezone      = CASE WHEN excluded.timezone      = 'unknown' THEN devices.timezone      ELSE excluded.timezone      END,
                     distribution  = CASE WHEN excluded.distribution  = 'unknown' THEN devices.distribution  ELSE excluded.distribution  END,
                     steam_user_id = CASE WHEN excluded.steam_user_id = ''        THEN devices.steam_user_id ELSE excluded.steam_user_id END,
+                    -- Sticky: a later start from a plain shortcut reports ''.
+                    install_source = CASE WHEN excluded.install_source = '' THEN devices.install_source ELSE excluded.install_source END,
                     -- device_hw 硬件静态：空 sentinel 不覆写；且"退化" profile（含更多
                     -- unknown 段，多半是某次 psutil/cpu 检测临时失败）不得覆盖已知更完整
                     -- 的 profile —— 用 'unknown' 出现次数（length diff）粗比，incoming 更
@@ -577,7 +586,7 @@ class TelemetryStorage:
                         ELSE excluded.device_hw END,
                     last_seen = strftime('%Y-%m-%dT%H:%M:%f+08:00', 'now', '+8 hours'),
                     event_count = event_count + 1
-            """, (device_id, app_version, branch, locale, timezone, distribution, steam_user_id, device_hw))
+            """, (device_id, app_version, branch, locale, timezone, distribution, steam_user_id, device_hw, install_source))
 
             # Accumulate instruments in the same transaction; failure rolls back the whole batch,
             # preventing partially persisted daily_stats after instrument failures.
