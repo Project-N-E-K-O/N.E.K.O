@@ -900,10 +900,11 @@ test('denied joy and love are not shown, questions and double negatives still ar
     const d = (t, prev) => NekoFace.analyze({ text: t }, prev).dims;
     for (const t of ['我不开心。', '我不太高兴', '我没有很开心，真的', '这次没成功', '不可以的', "I'm not happy", "This isn't great", '널 좋아하지 않아', '안 좋아해'])
         assert.equal(d(t).joy, 0, t);
-    for (const t of ['我不喜欢你。', '我才不会喜欢你呢', '不再爱你了', '我没那么喜欢你', '好きじゃない', '愛してない', "I don't love you", 'I never really love you', '널 사랑하지 않아', '不要抱抱'])
+    for (const t of ['我不喜欢你。', '我才不会喜欢你呢', '不再爱你了', '我没那么喜欢你', '好きじゃない', '愛してない', "I don't love you", 'I never really love you', '널 사랑하지 않아', '不要抱抱', '那个人不喜欢你', '나 안 좋아해', "I do not love you"])
         assert.equal(d(t).affection, 0, t);
     for (const t of ['我很开心', '你开不开心', '怎么会不开心呢', '不是不开心啦', '太好了成功了', '好厉害', '有没有很开心', '是不是很开心']) assert.ok(d(t).joy > .3, t);
-    for (const t of ['我喜欢你', '你喜不喜欢你自己', '怎么会不喜欢你', '不是不喜欢你', '我不会不喜欢你的', '要不要抱抱', '你是不是喜欢你同桌', '大好き', 'I love you']) assert.ok(d(t).affection > .3, t);
+    for (const t of ['我喜欢你', '你喜不喜欢你自己', '怎么会不喜欢你', '不是不喜欢你', '我不会不喜欢你的', '要不要抱抱', '你是不是喜欢你同桌', '大好き', 'I love you',
+        '谁不喜欢你呀', '没有人不喜欢你', '没人不爱你', '我不得不喜欢你', '要不是喜欢你，我才不来', '미안 사랑해', '오랫동안 사랑해', 'How could I not love you?', "I can't not love you", "I couldn't love you more", '好きじゃなくて、大好きなの']) assert.ok(d(t).affection > .3, t);
     assert.equal(d('我不开心。', { ...d('我很开心'), joy: .8 }).joy, 0, 'nor carried over from the sentence before');
 });
 
@@ -923,6 +924,19 @@ test('an expression that closes the eyes by overwriting them with 0 is a real ex
         expressions: [{ name: 'exp_9', params: [['ParamEyeLOpen', 0, 'Overwrite'], ['ParamEyeROpen', 0, 'Overwrite']] }, { name: 'exp_10', params: [['ParamCheek', 0, 'Overwrite']] }] };
     const exps = adapter.classifyExps(src, adapter.analyzeStatic(src));
     assert.deepEqual(exps.map(x => x.name), ['exp_9'], 'overwriting with the default changes nothing');
+});
+
+test('an expression the user bound shows exactly the values in its file, while speaking and while it lingers; the layer\'s own pick stays softer', () => {
+    for (const mapped of [true, false]) for (const how of ['speaking', 'lingering']) {
+        let v = 0;
+        const X = { name: 'hat', emo: 'happy', deg: .7, mapped, ps: [{ i: 0, v: 1, b: 'Add', min: 0, max: 1 }] };
+        const f = Object.setPrototypeOf({ clock: 100, bigLast: 0, bigOn: null, events: [], getTime: () => 0, mapExps: mapped ? { happy: [X] } : {}, bigExps: mapped ? [] : [{ ...X, emo: 'joy' }],
+            core: { getParameterValueByIndex: () => 0, setParameterValueByIndex(i, x) { v = x; } } }, NekoFace.prototype);
+        if (how === 'speaking') f._startBig(X, 0, .7); else f._linger('happy');
+        assert.ok(f.bigOn, how);
+        f.clock = f.bigOn.at + f.bigOn.a + f.bigOn.h / 2; f._writeBig();
+        if (mapped) assert.equal(v, 1, how); else assert.ok(v > .4 && v < .9, `${how}: ${v}`);
+    }
 });
 
 test('an expression the user bound to an emotion is used even if it flips a costume switch', () => {

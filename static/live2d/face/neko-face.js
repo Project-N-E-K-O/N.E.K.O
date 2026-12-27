@@ -305,14 +305,15 @@
     [/\bnot (sad|upset)\b|\bdon'?t (be sad|cry)\b/i, ['sad']], [/\bnot (angry|mad)\b/i, ['anger']], [/\bdon'?t be (scared|afraid)\b|\bnot (scared|afraid)\b/i, ['fear']],
     [/\bnot (?:so |very |really |too )?(happy|glad|great|amazing)\b/i, ['joy']], [/\b(don'?t|do not|no need to|nothing to) worry\b/i, ['worry']],
     [/怒らない|怒ってない|怒ってません|怒らないで/, ['anger']], [/心配しないで|心配ない|心配いらない/, ['worry']],
-    [/걱정\s?마|걱정하지\s?마|걱정\s?없/, ['worry']], [/화나지\s?않|화\s?안\s?나/, ['anger']], [/안\s?좋아|좋지\s?않/, ['joy']],
-    // 开心 / 喜欢的否定。「开不开心」「是不是喜欢你」是问句，「怎么会不喜欢你」「不是不喜欢你」是反话，都不算否定
-    [/(?<![开高有是能会]|怎么|哪有)[不没](?:太|很|是|有|怎么|那么)*(?:开心|高兴)|不太棒|(?<!厉害)不厉害|(?<!有)[不没]有?成功|(?<!可)不可以的/, ['joy', 'excite']],
-    [/(?<![喜爱有是能会]|怎么|哪有|谁说|谁说我)[不没](?:太|很|是|有|怎么|那么|再|会|想|能|敢)*(?:喜欢|爱)你/, ['affection', 'shy']],
+    [/걱정\s?마|걱정하지\s?마|걱정\s?없/, ['worry']], [/화나지\s?않|화\s?안\s?나/, ['anger']], [/(?<![가-힣])안\s?좋아|좋지\s?않/, ['joy']],
+    // 开心 / 喜欢的否定。「开不开心」「是不是喜欢你」是问句，「怎么会不喜欢你」「谁不喜欢你」是反话，
+    //  「不得不」「要不是」是固定说法，都不算否定。韩文的「안」要在词头（미안、동안 末尾的不是）
+    [/(?<![开高有是能会谁]|怎么|哪有|不得|没人|没有人|要(?=不是))[不没](?:太|很|是|有|怎么|那么)*(?:开心|高兴)|不太棒|(?<!厉害)不厉害|(?<!有)[不没]有?成功|(?<!可)不可以的/, ['joy', 'excite']],
+    [/(?<![喜爱有是能会谁]|怎么|哪有|谁说我|不得|没人|没有人|要(?=不是))[不没](?:太|很|是|有|怎么|那么|再|会|想|能|敢)*(?:喜欢|爱)你/, ['affection', 'shy']],
     [/(?<!要|想)不(?:要|想)(?:你)?(?:抱抱|亲亲|贴贴)/, ['affection']],
-    [/(?:n['’]t|\bnot|\bnever)\s+(?:really\s+|even\s+|actually\s+)?(?:love|adore)\b/i, ['affection', 'shy']], [/n['’]t\s+(?:so\s+|very\s+|really\s+)?(?:happy|glad|great)\b/i, ['joy']],
+    [/(?:(?<!\b(?:ca|could|would))n['’]t|(?<!n['’]t\s+|\b(?:how|why)\s+(?:can|could|would|should)\s+\w+\s+)\bnot|\bnever)\s+(?:really\s+|even\s+|actually\s+)?(?:love|adore)\b/i, ['affection', 'shy']], [/n['’]t\s+(?:so\s+|very\s+|really\s+)?(?:happy|glad|great)\b/i, ['joy']],
     [/好き(?:じゃ|では)(?:ない|なく|なかった|あり)|愛して(?:い)?(?:ない|ません)/, ['affection', 'shy']],
-    [/(?:사랑|좋아)하지\s?않|안\s?(?:사랑|좋아)해/, ['joy', 'affection', 'shy']]];
+    [/(?:사랑|좋아)하지\s?않|(?<![가-힣])안\s?(?:사랑|좋아)해/, ['joy', 'affection', 'shy']]];
   // 括号里的动作描写（模型回复里常有：（猫耳耷拉下来，声音发颤））→ 当作描述，和语音标签同等可信
   const STAGE = [
     [/耷拉|垂下|低下头|低头|声音发颤|哽咽|红了眼|眼眶|抽泣|吸鼻子/, { sad: .7 }],
@@ -475,7 +476,7 @@
     // 按分句读文字：否定只管它自己那一句（「之前不开心，但现在很开心」后半句的开心不被抹掉）
     const textDims = zeroDims(), negAt = {}, posAt = {};
     //  中文的转折词留在后半句里（「不过……」要靠它认出犹豫）；「不但」「不过分」不是转折，不切
-    String(text || '').split(/[,，;；]|\bbut\b|\bhowever\b|(?<!不)(?=但)|(?=可是|不过(?!分))|でも|けど|하지만/i).forEach((c, ci) => {
+    String(text || '').split(/[,，、;；]|\bbut\b|\bhowever\b|(?<!不)(?=但)|(?=可是|不过(?!分))|でも|けど|하지만/i).forEach((c, ci) => {
       if (!c.trim()) return;
       const cd = zeroDims();
       for (const [rx, add] of TEXT) if (rx.test(c)) addDims(cd, add);
@@ -801,7 +802,7 @@
       this._startBig(cands[Math.floor(Math.random() * cands.length)], apex, dv);
     }
     _startBig(X, apex, dv, hold) {
-      const B = CFG.bigExp, w = clamp(.55 + (dv - B.min) * 1.3, .55, 1);
+      const B = CFG.bigExp, w = X.mapped ? 1 : clamp(.55 + (dv - B.min) * 1.3, .55, 1);      // 用户自己绑定的照文件里的值完整显示：帽子、眼镜这类开关只开七成会半透明
       this.bigOn = { X, at: this.clock + (apex - this.getTime()) - B.a * .5, a: B.a, h: hold || B.hold[0] + (B.hold[1] - B.hold[0]) * dv, r: B.r, w };   // 用一直往前走的时钟：说完话语音时间归零也能淡出
       this.bigLast = this.clock; this._log('expr:' + X.name, { emo: X.emo, w: +w.toFixed(2), mapped: !!X.mapped });
     }
@@ -829,7 +830,7 @@
       }
       const X = L[Math.floor(Math.random() * L.length)];
       this._startBig(X, this.getTime() + .35, B.linger.w, rnd(B.linger.hold[0], B.linger.hold[1]));
-      this.bigOn.w = B.linger.w; this.bigOn.r = B.linger.r; this.bigOn.at = this.clock + .35 - B.a * .5;
+      this.bigOn.w = X.mapped ? 1 : B.linger.w; this.bigOn.r = B.linger.r; this.bigOn.at = this.clock + .35 - B.a * .5;
       this._log('linger', { label: g, name: X.name });
     }
     _writeBig() {
