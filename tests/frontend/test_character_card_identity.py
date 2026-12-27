@@ -552,6 +552,68 @@ def test_unidentified_card_cannot_delete_and_successful_delete_leaves_file(page:
     ]
 
 
+def test_delete_visit_refusal_uses_the_translated_message_key(page: Page):
+    def fail_delete(route):
+        request = route.request
+        path = urlparse(request.url).path
+        if request.method == "GET" and path == "/api/characters":
+            roster = deepcopy(MOCK_CHARACTERS)
+            roster["猫娘"]["星野"]["_reserved"] = {"character_uid": "a" * 32}
+            route.fulfill(json=roster)
+            return True
+        if request.method == "POST" and path == CHECKED_DELETE:
+            route.fulfill(status=409, json={
+                "success": False,
+                "error_code": "VISIT_DATA_BUSY",
+                "message_key": "character.visitDataBusy",
+                "message_params": {},
+                "message": "Visit data under this name is still being sorted out.",
+                "error": "Visit data under this name is still being sorted out.",
+            })
+            return True
+        return False
+
+    _mount_character_card_manager(page, api_handler=fail_delete)
+    page.locator(".chara-card-item").filter(has_text="星野").locator(".delete-btn").click()
+    page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
+    notice = page.locator(".ccm-modal-dialog:visible")
+    expect(notice.locator(".ccm-modal-desc")).to_contain_text("串门数据")
+    expect(notice.locator(".ccm-modal-desc")).not_to_contain_text("Visit data under this name")
+
+
+def test_temporary_create_visit_refusal_is_shown_with_translated_copy(page: Page):
+    def fail_create(route):
+        request = route.request
+        path = urlparse(request.url).path
+        if request.method == "POST" and path == "/api/characters/catgirl":
+            route.fulfill(status=409, json={
+                "success": False,
+                "error_code": "VISIT_DATA_AMBIGUOUS",
+                "message_key": "character.visitDataAmbiguous",
+                "message_params": {"first": "旧名", "second": "别名"},
+                "message": 'An unfinished rename between "旧名" and "别名" left their visit data impossible to separate.',
+                "error": 'An unfinished rename between "旧名" and "别名" left their visit data impossible to separate.',
+            })
+            return True
+        if path == "/api/characters/card-faces":
+            route.fulfill(json={"success": True, "names": ["A"]})
+            return True
+        return False
+
+    _mount_character_card_manager(page, api_handler=fail_create)
+    page.locator(".chara-add-btn").click()
+    page.locator('#catgirl-panel-wrapper form [name="档案名"]').fill("A")
+    page.evaluate("""() => {
+        const form = document.querySelector('#catgirl-panel-wrapper form');
+        window.openOrFocusWindow = () => { throw new Error('model manager must not open'); };
+        window.creating = openModelManagerForCharacterForm(form);
+    }""")
+    notice = page.locator(".modal-overlay .modal-body")
+    expect(notice).to_contain_text("请先删除这两个角色中的一个")
+    expect(notice).to_contain_text("旧名")
+    expect(notice).not_to_contain_text("An unfinished rename")
+    page.locator(".modal-overlay .modal-btn-primary").click()
+
 def test_rollback_keeps_each_temporary_creation_receipt(page: Page):
     writes = _mount_cards(page, creations=[
         {"character_name": "临时甲(1)", "character_uid": "a" * 32},

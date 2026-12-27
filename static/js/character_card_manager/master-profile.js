@@ -26,7 +26,9 @@ async function tellMasterSaveFailed(resp) {
     if (_masterSaveFailureShown) return;
     _masterSaveFailureShown = true;
     try {
-        const reason = (await resp?.json().catch(() => null))?.error;
+        const payload = await resp?.json().catch(() => null);
+        const reason = payload && (payload.message_key || payload.error_code)
+            ? characterApiErrorMessage(payload, '') : (payload?.error || '');
         const failed = window.t ? window.t('character.saveMasterError') : '保存我的档案失败';
         await tellMasterProfileProblem(reason ? `${failed}: ${reason}` : failed);
     } finally {
@@ -431,7 +433,8 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
         const failed = form._cardPanelClosed || form.inert || !form.isConnected
             ? (window.t ? window.t('character.saveFailed') : '保存失败')
             : (window.t ? window.t('character.autoSaveFailed') : '自动保存失败，请手动保存后再关闭页面');
-        tellCardSaveProblem(catgirlName, result?.error ? `${failed}\n${result.error}` : failed);
+        const reason = result && (result.message_key || result.error_code) ? characterApiErrorMessage(result, '') : (result?.error || '');
+        tellCardSaveProblem(catgirlName, reason ? `${failed}\n${reason}` : failed);
         return;
     }
     panelSave.accept(result);
@@ -560,7 +563,7 @@ async function renameMaster() {
             showMessage(window.t ? window.t('character.renameSuccess') : '重命名成功', 'success');
             await loadMasterProfile();
         } else {
-            tellMasterProfileProblem(result.error || (window.t ? window.t('character.renameFailed') : '重命名失败'));
+            tellMasterProfileProblem(characterApiErrorMessage(result, window.t ? window.t('character.renameFailed') : '重命名失败'));
         }
     } catch (e) {
         const errorMessage = e.message || String(e);
