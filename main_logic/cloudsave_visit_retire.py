@@ -36,7 +36,7 @@ def removed_characters_recorder(
 
     ``pending_retire`` items for the removed characters, then a
     ``pending_rename`` for a character the snapshot renamed, then the names
-    handed to new characters on the pending renames still holding them.
+    handed to other characters on the pending renames still holding them.
 
     ``None`` for a config object without a real ``config_dir`` (``str`` /
     ``Path``; the application's ``ConfigManager`` always has one): it has no
@@ -76,7 +76,7 @@ def removed_characters_recorder(
             failure = failure or exc
         try:
             # Finally mark transferred names, checking both newly written rename markers and earlier unreconciled ones
-            recorded += record_handed_over_names_sync(config_dir, fresh_names, [*removed, *replaced])
+            recorded += record_handed_over_names_sync(config_dir, fresh_names, [*removed, *replaced], renamed)
         except Exception as exc:  # noqa: BLE001
             failure = failure or exc
         if failure is not None:
