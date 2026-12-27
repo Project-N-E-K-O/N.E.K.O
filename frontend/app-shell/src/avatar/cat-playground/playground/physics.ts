@@ -566,10 +566,11 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
         const direction = firstCenterY <= secondCenterY ? -1 : 1;
         const upper = direction < 0 ? first : second;
         const lower = direction < 0 ? second : first;
-        if (lower === cat && !cat.dragging && cat.grounded && cat.vy === 0 &&
+        if (lower === cat && state.draggingBodyId !== 'cat' && cat.grounded && cat.vy === 0 &&
             (upper.id === 'yarn' || upper.id === 'desktop-yarn')) {
             // Keep the feet on the supporting surface even while the pointer
             // presses the ball down. Only correct the ball once it is free.
+            // A cat that is pressed but not yet dragged still stands there.
             support = cat;
             if (!upper.dragging) upper.y -= overlapY;
         } else {
@@ -578,27 +579,27 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
         }
         const firstVy = first.vy;
         const secondVy = second.vy;
-        if (firstCanMove && secondCanMove) {
-            // A throw away from the head only needs positional correction.
-            if (!support || upper.vy > 0) {
-                first.vy = ((firstMass * firstVy + secondMass * secondVy) -
-                    secondMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
-                second.vy = ((firstMass * firstVy + secondMass * secondVy) +
-                    firstMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
-                if (support) {
-                    // The cat's impact still depends on mass, but its support
-                    // absorbs the downward impulse. Reflect the incoming speed
-                    // and ignore rebounds too small to rise over one slow frame.
-                    const rebound = (upper === first ? firstVy : secondVy) * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION;
-                    const restSpeed = Math.max(_NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC,
-                        0.5 * state.gravityPxPerSecond2 * (state.maxDeltaMs / 1000));
-                    upper.vy = rebound > restSpeed ? -rebound : 0;
-                }
-            }
-        } else if (firstCanMove) {
+        const upperVy = upper.vy;
+        const landsOnSupport = !!support && !upper.dragging;
+        // A throw away from the head only needs positional correction.
+        if (firstCanMove && secondCanMove && (!support || upperVy > 0)) {
+            first.vy = ((firstMass * firstVy + secondMass * secondVy) -
+                secondMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
+            second.vy = ((firstMass * firstVy + secondMass * secondVy) +
+                firstMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
+        } else if (firstCanMove && !landsOnSupport) {
             first.vy = direction * getDragPushSpeed(first, secondMass, firstMass);
-        } else if (secondCanMove) {
+        } else if (secondCanMove && !landsOnSupport) {
             second.vy = -direction * getDragPushSpeed(second, firstMass, secondMass);
+        }
+        if (landsOnSupport && upperVy > 0) {
+            // The cat's impact still depends on mass, but its support
+            // absorbs the downward impulse. Reflect the incoming speed
+            // and ignore rebounds too small to rise over one slow frame.
+            const rebound = upperVy * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION;
+            const restSpeed = Math.max(_NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC,
+                0.5 * state.gravityPxPerSecond2 * (state.maxDeltaMs / 1000));
+            upper.vy = rebound > restSpeed ? -rebound : 0;
         }
         recordImpact('vy', direction, firstVy, secondVy);
         const impactAt = Number.isFinite(resolveOptions.impactAt)

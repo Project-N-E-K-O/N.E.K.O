@@ -259,6 +259,36 @@ test('a resting ball follows the walking pose until the cat walks out from under
   assert.equal(r.state.frame, 0);
 });
 
+for (const landing of ['before', 'during']) {
+  test(`a ball that lands ${landing} the press rests on a held cat until the cat is dragged away`, async () => {
+    const r = runtime();
+    const yarn = placeYarnAboveCat(r, landing === 'before' ? -1 : 120);
+    if (landing === 'before') {
+      // Interrupt a real walk: its lower pose is what wakes the contact.
+      r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+      await r.runFrames(400);
+      assert.equal(requestMove(r), true);
+      await r.enter();
+      await r.runFrames(500);
+      assert.equal(yarn.grounded, true);
+    }
+    grab(r, r.body);
+    r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+    await r.runFrames(landing === 'before' ? 16 : 1500);
+    const bounds = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect;
+    for (let i = 0; i < 120; i++) {
+      await r.frame();
+      assert.equal(yarn.vy, 0, `held frame ${i}`);
+      assert.equal(yarn.grounded, true, `held frame ${i}`);
+      assert.ok(Math.abs(bounds(yarn).bottom - bounds(r.body).top) <= 0.5, `held frame ${i}`);
+    }
+    assert.equal(r.body.dragging, true, 'the cat was held the whole time');
+    movePointer(r, r.body.x + 48 + 300, r.body.y + 48);
+    await r.runFrames(2000);
+    assert.equal(yarn.y, yarn.floorY, 'a real drag takes the support away');
+  });
+}
+
 for (const [x, width] of [[400, 1200], [0, 1200], [0, 120]]) {
   test(`a ball with no headroom above a window falls clear at x=${x}, width=${width}`, async () => {
     const r = runtime();

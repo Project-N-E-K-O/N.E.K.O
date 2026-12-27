@@ -982,8 +982,10 @@ export function _stepNekoIdleCat1PlaygroundPhysics(button?: any, now?: any) {
         }
         if (onCat) {
             // Recheck after rolling and when a walk or pose change wakes physics.
+            // Pressing the cat without dragging it leaves its head in place.
             const cat = state.bodies.get('cat');
-            const head = cat?.grounded && !cat.dragging && _getNekoIdleCat1PlaygroundBodyCollisionRect(cat);
+            const head = cat?.grounded && state.draggingBodyId !== 'cat' &&
+                _getNekoIdleCat1PlaygroundBodyCollisionRect(cat);
             const ball = _getNekoIdleCat1PlaygroundBodyCollisionRect(body);
             const overHead = !!head && !!ball && ball.right > head.left && ball.left < head.right;
             const gap = overHead ? head.top - ball.bottom : 0;
