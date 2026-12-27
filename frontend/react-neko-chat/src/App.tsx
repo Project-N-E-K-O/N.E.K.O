@@ -676,6 +676,10 @@ type CompactChatAppProps = ChatWindowProps & {
   captionManagedByStore?: boolean;
 };
 
+function refreshCompactChoiceGeometry() {
+  window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+}
+
 function CompactChatApp(props: CompactChatAppProps) {
   const {
     audioMessageControl,
@@ -1464,7 +1468,7 @@ function CompactChatApp(props: CompactChatAppProps) {
     previousCompactChoicesSuspendedRef.current = compactChoicesSuspended;
     // 移除 inert 不改变尺寸，布局回传和超时恢复都要让宿主重算点击区域。
     if (resumed && compactChoiceLayerOpen) {
-      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+      refreshCompactChoiceGeometry();
     }
   }, [compactChoiceLayerOpen, compactChoicesSuspended]);
 
@@ -2007,6 +2011,10 @@ function CompactChatApp(props: CompactChatAppProps) {
       data-compact-no-drag={isCompactSurface ? 'true' : undefined}
       data-choice-layer-open={compactChoiceLayerOpen ? 'true' : 'false'}
       {...(compactChoicesSuspended ? { inert: '' } : {})}
+      onAnimationEnd={isCompactSurface ? (event) => {
+        // 入场位移不会触发 ResizeObserver，动画结束后再量一次最终点击区域。
+        if (event.animationName === 'compact-choice-in') refreshCompactChoiceGeometry();
+      } : undefined}
       data-chat-surface-mode={chatSurfaceMode}
       data-compact-choice-placement={isCompactSurface ? compactChoiceLayerPlacement : undefined}
     >

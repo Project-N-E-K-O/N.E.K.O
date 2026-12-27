@@ -31,18 +31,33 @@ it.each(['layout', 'timeout'])('reserves desktop space for inert choices and res
     view.rerender(<App chatSurfaceMode="compact" {...props} />);
     const option = document.querySelector('.compact-chat-choice-anchor .composer-galgame-option')!;
     const rect = { left: 30, top: 120, width: 420, height: 50, right: 450, bottom: 170 };
-    vi.spyOn(option, 'getBoundingClientRect').mockReturnValue(new DOMRect(rect.left, rect.top, rect.width, rect.height));
+    const finalRect = new DOMRect(rect.left, rect.top, rect.width, rect.height);
+    const measure = vi.spyOn(option, 'getBoundingClientRect').mockReturnValue(finalRect);
     await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
     expect(host.__nekoCompactInteractionGeometry).toMatchObject({
       surfaceUnion: rect, extraIslandNativeRects: [rect],
       extraIslandItems: [{ kind: 'choice', hitRect: null, interactive: false }],
       surfaceHitRects: [], extraIslandHitRects: [],
     });
+    // Releasing inert starts compact-choice-in. The first measurement is still shifted toward the bar.
+    const startRect = new DOMRect(rect.left, rect.top - 11.2, rect.width, rect.height);
+    measure.mockReturnValue(startRect);
     if (resume === 'layout') {
       act(() => { window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change')); });
     } else {
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     }
+    expect(host.__nekoCompactInteractionGeometry).toMatchObject({
+      extraIslandItems: [{ kind: 'choice', hitRect: { top: startRect.top }, interactive: true }],
+    });
+    measure.mockReturnValue(finalRect);
+    const finish = (animationName: string) => {
+      const event = Object.assign(new Event('animationend', { bubbles: true }), { animationName });
+      act(() => { option.dispatchEvent(event); });
+    };
+    finish('nk-breathe');
+    expect(host.__nekoCompactInteractionGeometry).toMatchObject({ surfaceHitRects: [{ top: startRect.top }] });
+    finish('compact-choice-in');
     expect(host.__nekoCompactInteractionGeometry).toMatchObject({
       surfaceUnion: rect, extraIslandNativeRects: [rect],
       extraIslandItems: [{ kind: 'choice', hitRect: rect, interactive: true }],

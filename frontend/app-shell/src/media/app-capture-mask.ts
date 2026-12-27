@@ -881,7 +881,7 @@ export function init(): void {
                 childList: true,
                 attributes: true,
                 characterData: true,
-                attributeFilter: ['class', 'style', 'hidden', MASK_ATTRIBUTE]
+                attributeFilter: ['class', 'style', 'hidden', 'inert', MASK_ATTRIBUTE]
             });
         }
         win.addEventListener('resize', schedule);
