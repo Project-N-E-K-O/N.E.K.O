@@ -502,3 +502,26 @@ test('a reply shown without sound ends with its face; if its sound comes after a
     await f.bridge._attachNow(f.m, f.model, ''); await f.seconds(3); assert.ok(f.B.face.dim.joy < .05, 'two minutes later');
     t.say('D', PLAIN); await f.seconds(3); t.end('D'); for (let i = 0; i < 40; i++) { await f.seconds(.5); assert.ok(!f.B.textOnly); }
 }));
+
+test('a reply the user broke off does not move the body any more, even if its motion was still loading', () => withFace(async f => {
+    f.setRandom(() => 0);
+    const t = turn(f), gate = deferred(), load = f.load; f.load = async g => { await gate.promise; return load(g); };
+    t.start('A'); t.text('A', PLAIN); t.done('A'); await t.mood('A', 'happy'); t.speak('A'); await f.frames(3); assert.equal(f.B.own.phase, 'load');
+    f.bridge._onSpeechCancel(); await f.frames(2); gate.resolve(); await f.frames(5);
+    assert.ok(f.playing() === null && f.B.own === null); await f.m.setEmotion('sad'); await f.frames(5); assert.equal(f.playing(), 'sad', 'what comes later is not held back');
+}));
+
+test('sentences that came while a reply was shown without sound are there when its sound comes', () => withFace(async f => {
+    const t = turn(f), TEXT = ['第一句话在这里说完。', '第二句话在这里说完。', '第三句话在这里说完。'];
+    f.B.sawSpeech = true; f.B.ttsLags = [0]; t.start('A'); t.text('A', TEXT[0] + TEXT[1]); t.done('A'); await f.seconds(3.5); assert.ok(f.B.textOnly);
+    t.text('A', TEXT[2]); f.ctx.NekoFaceBridge.detach(); await f.bridge._attachNow(f.m, f.model, ''); t.speak('A');
+    assert.deepEqual([f.B.tl.cur.text, ...f.B.tl.pending], TEXT);
+}));
+
+test('joining in the middle of a sentence does not catch up on its nods and bounces all at once', () => withFace(async f => {
+    const t = turn(f), LAUGH = '哈哈哈哈哈，今天真的是太开心了，所以想和你多说几句。';
+    t.say('A', LAUGH); await f.frames(2); const all = f.B.face.cues.length; assert.ok(all > 3); t.end('A');
+    f.ctx.NekoFaceBridge.detach(); t.say('B', LAUGH); await f.seconds(2); await f.bridge._attachNow(f.m, f.model, ''); await f.frames(2);
+    assert.ok(f.B.tl.cur.text === LAUGH && f.B.face.joined > 1.5 && f.B.face.cues.length < all && f.B.face.cues.every(c => c.at >= f.B.face.joined));
+    t.end('B'); t.say('C', '唉，' + PLAIN); await f.frames(2); assert.ok(f.B.face.joined === 0 && f.B.face.cues.some(c => c.at < 0), 'from the start: a sigh begins before its word');
+}));

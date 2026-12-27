@@ -168,7 +168,7 @@
     if (!text) return;
     text = balanceStage(text);
     if (spokenLen(text) > 0) { B.spokenTurns.add(id || '_'); if (B.spokenTurns.size > 8) B.spokenTurns.delete(B.spokenTurns.values().next().value); }
-    if (performing(id)) B.tl.push(text);   // 正在演这一回合：直接接到时间轴后面
+    if (performing(id)) { B.tl.push(text); const all = B.textOnly && B.replays.get(id || '_'); if (all) all.push(text); }   // 正在演这一回合：直接接到时间轴后面
     else queue(id).push(text);
   }
   const performing = id => !!(B.speaking || B.textOnly) && (id || '_') === (B.speakTurn || '_');
@@ -412,9 +412,10 @@
     if (prev && prev.phase !== 'load') return null;      // 自己的还在播：和主程序的动作槽一样，不叠新的
     if (prev) prev.ctl.abort();                          // 前一个文件还没加载完：以新的为准
     const own = B.own = { model, group, index, phase: 'load', at: now(), ctl: new AbortController(), written: new Set(), hostReset: [] };
-    // 启动之前（等文件、等带声音的动作开始出声）还要看是不是仍轮到这个回合；已经在播的不因为换了回合而中断
+    // 启动之前（等文件、等带声音的动作开始出声）还要看是不是仍轮到这个回合、有没有被用户打断；已经在播的不因此中断
+    const gen = B.turnGen;
     const current = () => B.own === own && B.session === sess && m.currentModel === model && !own.ctl.signal.aborted
-      && (turn == null || own.phase === 'play' || nowTurn() === turn);
+      && (turn == null || own.phase === 'play' || (gen === B.turnGen && nowTurn() === turn));
     const over = () => { if (B.own === own) B.own = null; return false; };
     // 运行库加载文件没有超时：到点或被取消就立刻答复调用方，晚到的文件只留在运行库的缓存里
     const cancelled = new Promise(resolve => own.ctl.signal.addEventListener('abort', () => resolve(null), { once: true }));

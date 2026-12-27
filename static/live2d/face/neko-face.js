@@ -749,6 +749,7 @@
     speak(line, label) {
       this.line = line; this.sentIdx = -1; this.speechEnd = null; this.cues = []; this.plan = null;   // 没有文字的语音不重演上一条回复
       this.lastDims = null; this.moodRun = null; this.turnMood(label); this._restFace();
+      const at = this.getTime(); this.joined = at > .1 ? at : 0;      // 说到一半才接上：这之前该做的点头、颠动已经过去了
       Object.assign(this.audio, { meanEnv: 0, nEnv: 0, f0s: [] });
       this.setState('speaking');
     }
@@ -870,7 +871,7 @@
       if (/[？?]\s*$/.test(s.text)) this._cue(s.end - 0.35, () => this._tilt(Math.random() < .5 ? -1 : 1));
       this._symCues(s, P);
     }
-    _cue(at, fn) { this.cues.push({ at, fn }); }
+    _cue(at, fn) { if (!this.joined || at >= this.joined) this.cues.push({ at, fn }); }
     _runCues() {
       const now = this.getTime();
       for (const c of this.cues) if (!c.done && now >= c.at) { c.done = true; try { c.fn(); } catch (_) {} }
