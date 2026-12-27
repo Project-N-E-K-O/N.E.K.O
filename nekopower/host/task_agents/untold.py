@@ -45,6 +45,8 @@ from nekopower.host.ledger import TO_TELL_BY_THE_USER, ToTell
 if TYPE_CHECKING:
     from nekopower.host import call_audit
 
+# What a session hears while it waits for the user's answer to what it reported: only what it had asked others for. The rest waits for that.
+HEARD_BEFORE_THE_ANSWER = frozenset({"child", "asked", "host"})
 # How often a session is sent the same thing at the most. Turned away, it is sent once more before
 # the commission is done there; turned away again, it is not sent forever.
 SENT_AT_MOST = 2
@@ -261,7 +263,17 @@ class Given:
 
     def is_only(self, word: Word) -> bool:
         """Whether it may still be refused, and brings this and nothing whatever besides."""
-        bare = Given(self.serial, words=(word,))
+        return self._is(Given(self.serial, words=(word,)))
+
+    @property
+    def waits_for_the_answer(self) -> bool:
+        """Whether it is to wait where the session comes to stand at a question it put to the user, and can: it may still be refused, and
+        brings one thing that is not ``HEARD_BEFORE_THE_ANSWER``, or what wake requests do, and nothing whatever besides."""
+        if self.wakes:
+            return self._is(Given(self.serial, wakes=self.wakes))
+        return len(self.words) == 1 and self.is_only(self.words[0]) and self.words[0].kind not in HEARD_BEFORE_THE_ANSWER
+
+    def _is(self, bare: "Given") -> bool:
         return all(getattr(self, each.name) == getattr(bare, each.name) for each in fields(self))
 
 
