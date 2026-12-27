@@ -332,6 +332,18 @@ class HostPaths:
             return data_root() / "nekopower"
         return Path(source() if callable(source) else source)
 
+    def data_root(self) -> Path:
+        """Return the user's data root, which ``root`` lies in: settings, characters and what they remember are there too."""
+        return data_root() if self._root is None else self.root().parent
+
+    def memory_dir(self) -> Path:
+        """Return where what the characters remember is kept, which no task agent is given."""
+        if self._root is not None:
+            return self.data_root() / "memory"
+        from utils.config_manager import get_config_manager
+
+        return Path(get_config_manager(migrate=False).memory_dir)
+
     def ledger_db(self) -> Path:
         return self.root() / "ledger.db"
 

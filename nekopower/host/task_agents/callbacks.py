@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from nekopower.host.ledger import Commission
-from nekopower.runtime.permissions import is_inside
+from nekopower.runtime.permissions import is_inside, lies_within, real_path
 from nekopower.host.permissions import (
     CHOICES,
     DENIED_BY_SETTINGS,
@@ -443,11 +443,11 @@ class CallbacksMixin:
         delivery_rule = self._permissions.current_rules(commission, "managed_delivery")
         action_rule = self._permissions.current_rules(commission, effective_category)
 
-        def bind_action_rule(category):
+        def bind_action_rule(*categories):
             # Path and session ownership checks may yield before the gate
-            # decides which rule actually governs this action.
+            # decides which rules actually govern this action.
             nonlocal action_rule
-            action_rule = self._permissions.current_rules(commission, category)
+            action_rule = self._permissions.current_rules(commission, *categories)
 
         grants = []
         origins = payload.get("origins", [])
@@ -542,6 +542,72 @@ class CallbacksMixin:
         await self._pause_for_landing(session_id)
         return ruled
 
+    async def _whose_data(
+        self, commission_id: str, path: str, workdir: str | None,
+        *, writes: bool, names_only: bool = False, skips_records: bool = False,
+    ) -> str | None:
+        """Tell what of N.E.K.O's own data a path is, for one that lies in a folder a task agent works in.
+
+        A folder the user has task agents work in may hold the data root: a
+        session of another program that is gone on with works where it was
+        begun, and the data may be moved into a folder later. What lies in
+        the data root is no less the characters' memory, the user's settings
+        and the sessions' records for that. Returns
+
+        - ``host`` for such data: anything where the characters' memory is
+          kept; anything in the data root that no session has as its place;
+          and a directory whose files would be read that holds one of the
+          two, or another session's own directory (where the runtime's
+          search does not leave out their records by itself,
+          ``skips_records``);
+        - ``session`` for what lies in the place of a session in the data
+          root (where it works, or what it kept), or among the sessions'
+          own directories elsewhere: read as what any session left is
+          (``_rule_on_other_session``);
+        - None for everything else. So it is for whatever lies in the data
+          root where the working directory (``workdir``) does not hold that:
+          by default a task agent works in there, and so does one that
+          writes a plugin. Without a ``workdir`` it is taken to hold it.
+        """
+
+        def look() -> tuple[str | None, str]:
+            memory, data = real_path(self._paths.memory_dir()), real_path(self._paths.data_root())
+            target = real_path(path)
+            if lies_within(target, memory):
+                return "host", target
+            read_through = not writes and not names_only and os.path.isdir(target)
+            if read_through and (lies_within(memory, target) or lies_within(data, target)):
+                return "host", target
+            if lies_within(target, data) and (not workdir or lies_within(data, real_path(workdir))):
+                # (Nothing is written there for being a session's place: that is only read as what it left.)
+                return "host" if writes else "session", target
+            return "records" if read_through and not skips_records else None, target
+
+        found, target = await asyncio.to_thread(look)
+        if found is None or found == "host":
+            return found
+        places = await self._ledger.session_places()
+        if found == "session":
+            places.extend(await self._tree_places())
+        own = self._session_of.get(commission_id, commission_id)
+
+        def tell() -> str | None:
+            if found == "records":
+                # (Many sessions are kept beside one another: each directory of them is looked at once.)
+                beside = [real_path(each) for each in {Path(kept).parent for session, _work, kept in places if kept and session != own}]
+                if any(lies_within(each, target) for each in beside):
+                    return "host"
+                return "session" if any(lies_within(target, each) for each in beside) else None
+            roots = [real_path(self._paths.data_root()), real_path(self._paths.root())]
+            for place in {place for _session, *both in places for place in both if place}:
+                place = real_path(place)
+                # One that works in a folder that holds the data root, or all the host keeps, has not left what is in there.
+                if lies_within(target, place) and not any(lies_within(root, place) for root in roots):
+                    return "session"
+            return "host"
+
+        return await asyncio.to_thread(tell)
+
     async def _rule_on_permission(
         self, session_id: str, payload: dict[str, Any], *, audit=None, recipient="", label="", grants=None, before_check=None,
     ) -> dict[str, Any]:
@@ -562,6 +628,23 @@ class CallbacksMixin:
             return await self._rule_on_host_tool(session_id, payload)
         path = payload.get("path")
         writes = payload.get("tool") in WRITE_TOOL_NAMES
+        whose = None
+        if category == "workdir_files" and isinstance(path, str) and path and payload.get("own_output") is not True:
+            # That the working directory holds N.E.K.O's own data does not
+            # make that the files a task agent works on: it is asked about
+            # as what lies outside is.
+            runs_in = self._sessions.get(session_id)
+            whose = await self._whose_data(
+                session_id,
+                path,
+                payload.get("workdir"),
+                writes=writes,
+                names_only=payload.get("tool") == "glob",
+                # (The built-in search does: ``runtime.session_space.OthersRecords``.)
+                skips_records=runs_in is not None and not self._runtimes.live_capabilities(runs_in.runtime_name).native_tools,
+            )
+            if whose == "host":
+                category = "outside_write" if writes else "outside_read"
         in_space = False
         # A path outside the working directory, or one a tool is about to
         # write: the space may lie inside a working directory that is one of
@@ -584,6 +667,7 @@ class CallbacksMixin:
             # What was kept for task agents is read like the files a task
             # agent works on: nobody is asked.
             category = "workdir_files"
+            whose = None
         if (writes or category == "outside_write") and self._asked_in_to_read(session_id):
             # Its runtime has tools of its own to write with, and was told to leave them alone.
             from config.prompts.prompts_nekopower_partners import PARTNER_WRITE_REFUSED
@@ -613,7 +697,7 @@ class CallbacksMixin:
                 # read as ever, with nothing asked.
                 or (
                     category == "workdir_files"
-                    and (payload.get("tool") == "grep" or await asyncio.to_thread(_may_be_a_record, path))
+                    and (payload.get("tool") == "grep" or whose is not None or await asyncio.to_thread(_may_be_a_record, path))
                 )
             )
         ):
@@ -631,7 +715,8 @@ class CallbacksMixin:
                 # Among the files the commission works on. Other sessions may
                 # work in the same folder: that makes nothing in it another
                 # session's, and no setting about reading elsewhere applies.
-                inside=category == "workdir_files",
+                # (N.E.K.O's own data in there is asked about below.)
+                inside=category == "workdir_files" or whose == "host",
             )
             if ruled is not None:
                 return ruled
@@ -683,8 +768,16 @@ class CallbacksMixin:
             if decision.allow:
                 plugin_driver.approve_plugin(plugin_command, str(payload.get("cwd") or ""))
             return decision.to_json()
+        rules = (category,)
+        if whose == "host":
+            # Asked about as what lies outside, and no less than any file of
+            # the working directory is: whichever the settings are stricter
+            # about. A page says what it is that is there.
+            rules = (category, "workdir_files")
+            category = await self._permissions.strictest(*rules)
+            detail["own_data"] = True
         if before_check is not None:
-            before_check(category)
+            before_check(*rules)
         session = self._sessions.get(session_id)
         if session is not None and not self._runtimes.live_capabilities(session.runtime_name).native_tools:
             decision = await self._permissions.check_builtin(session_id, category, detail=detail, writes=writes, recipient=recipient)
@@ -696,6 +789,9 @@ class CallbacksMixin:
                 and driver.capabilities.native_actions is not None
             )
             decision = await self._permissions.check_native(session_id, category, detail=detail, stock_tool=stock_tool, recipient=recipient)
+        if len(rules) > 1 and decision.allow and any([await self._permissions.forbidden(rule) for rule in rules]):
+            # Forbidden while the question was open, by the rule it was not asked under.
+            decision = PermissionDecision(False, DENIED_BY_SETTINGS)
         if grants is not None and decision.grant_id:
             grants.append(decision.grant_id)
         if audit is not None:
@@ -1410,7 +1506,7 @@ class CallbacksMixin:
             reread_managed = not await self._permissions.forbidden("managed_delivery")
             reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
             reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
-            checked_paths: list[tuple[str, bool]] = []
+            checked_paths: list[tuple[str, bool, bool]] = []
             workdir_raw = self._session_workdirs.get(commission.id) or commission.workdir
             workdir_path = Path(workdir_raw) if workdir_raw else None
             space_root_path = self._paths.space().root if self._space is not None else None
@@ -1422,17 +1518,19 @@ class CallbacksMixin:
                     in_space = bool(space_root_path is not None and is_inside(item_path, space_root_path))
                     inside = bool(workdir_path is not None and is_inside(item_path, workdir_path))
                     is_workdir_cat = in_space or inside
-                    if is_workdir_cat:
-                        if not reread_workdir:
-                            continue
-                    elif not reread_outside:
+                    # N.E.K.O's own data in the working directory is read as what lies outside is, too.
+                    is_outside_cat = not is_workdir_cat or (
+                        not in_space
+                        and await self._whose_data(commission.id, item, workdir_raw, writes=False, skips_records=True) == "host"
+                    )
+                    if (is_workdir_cat and not reread_workdir) or (is_outside_cat and not reread_outside):
                         continue
                     ruled = await self._rule_on_other_session(
                         commission.id, item, writes=False, names_only=False, inside=is_workdir_cat
                     )
                     if ruled is not None and not ruled.get("allow", False):
                         continue
-                    checked_paths.append((item, is_workdir_cat))
+                    checked_paths.append((item, is_workdir_cat, is_outside_cat))
             # Re-verify live permissions and tightening revisions after async session-record
             # lookups so settings tightened mid-loop cannot slip stale decisions through.
             reread_managed = not await self._permissions.forbidden("managed_delivery")
@@ -1449,8 +1547,8 @@ class CallbacksMixin:
                     reread_outside = False
             allowed_paths = [
                 item
-                for item, is_workdir_cat in checked_paths
-                if reread_managed and (reread_workdir if is_workdir_cat else reread_outside)
+                for item, is_workdir_cat, is_outside_cat in checked_paths
+                if reread_managed and (reread_workdir or not is_workdir_cat) and (reread_outside or not is_outside_cat)
             ]
             return {
                 "allowed_paths": allowed_paths,

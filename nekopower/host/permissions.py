@@ -1237,6 +1237,11 @@ class PermissionGate:
         """
         return await self._store.mode(category, key) == "deny"
 
+    async def strictest(self, *categories: str) -> str:
+        """Return which of these the settings are strictest about as of now, the first of those that are alike."""
+        ranks = [_MODE_RANK[await self._store.mode(category)] for category in categories]
+        return categories[ranks.index(min(ranks))]
+
     async def ask_each_time(
         self,
         commission_id: str,
