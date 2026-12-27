@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: 'Домашний',
     asks: {
-      every_tool: { short: 'Спрашивает всегда', long: 'Спрашивает перед каждым шагом' },
-      writes_and_commands: { short: 'Спрашивает перед правками', long: 'Читает файлы, не спрашивая' },
+      every_tool: { short: 'Спрашивает перед командами', long: 'Спросит о командах и вне папки' },
+      writes_and_commands: { short: 'Спрашивает о правках вне папки', long: 'В своей папке может не спросить' },
       none: { short: 'Не спрашивает', long: 'Делает всё, не спрашивая' },
       untried: { short: 'Ещё не проверено', long: 'Мы ещё не проверяли этот вид: он может действовать, не спросив вас' },
     },
@@ -167,6 +167,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: 'В «ИИ-сервисе» подписка ChatGPT — ему она недоступна',
       host_model_none: 'В «ИИ-сервисе» ещё нет модели',
       host_model_unsupported: 'Модель из «ИИ-сервиса» ему недоступна',
+      process_exited: 'Его программа оборвалась на полпути',
+      host_ended: 'N.E.K.O закрылся раньше, чем это было закончено',
     },
   },
   notice: {

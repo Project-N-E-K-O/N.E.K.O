@@ -87,7 +87,8 @@ interface Trouble { kind: string; what: string; why: string; how: string; acts: 
  */
 const stopped = computed(() => {
   const from = stuck.value ?? (props.view.end === 'blocked' ? props.view : null)
-  const stop = accountStop(from?.code, props.row.account)
+  // That its sign-in is gone by now is said where it stands so, and not of what stopped it back then.
+  const stop = accountStop(from?.code, stuck.value ? props.row.account : { ...props.row.account!, gone: false })
   return from && stop ? { stop, code: from.code, kind: stuck.value?.wanted ?? props.row.runtime, account: from.account ?? null, back: from.resets_at ?? null } : null
 })
 /** When it stopped, not when it began: it may well have been told in between that there was something left. */

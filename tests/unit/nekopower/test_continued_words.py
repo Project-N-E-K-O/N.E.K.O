@@ -422,10 +422,13 @@ def test_what_is_carried_along_stands_before_what_was_said_meanwhile(earlier: st
     from nekopower.host.journal.entries import Facts, Row, normalize
 
     rows = [("created", {"source": "console"}), ("told", {"text": C, "queued": True, "_waits": True}),
-            ("told", {"text": B, "queued": True, "_waits": True, "_earlier": earlier}), *([("turn_start", {})] if began else [])]
+            ("told", {"text": B, "queued": True, "_waits": True, "_earlier": earlier, "_said_at": 3.0}), *([("turn_start", {})] if began else [])]
     facts = Facts(id="c", source="console", dispatch_text=D, user_text=D, status="working")
     made = normalize(facts, [Row(rowid=at, seq=at, ts=float(at), type=kind, payload=payload) for at, (kind, payload) in enumerate(rows, start=10)])
     assert [entry["text"] for entry in made.entries if entry["type"] == "brief"] == ([B, D, C] if earlier == "first" else [D, B, C])
+    # Each with when it was said; the turn is not as old as what was said to another.
+    assert {entry["text"]: entry["at"] for entry in made.entries if entry["type"] == "brief"} == {D: 10.0, C: 11.0, B: 3.0}
+    assert [entry["at"] for entry in made.entries if entry["type"] == "turn"] == ([11.0] if began else [])
     if not began:
         # A page that looks on puts each where its row says, and is told of every one that stands elsewhere now.
         briefs = [entry for entry in made.entries if entry["type"] == "brief"]

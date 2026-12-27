@@ -161,6 +161,8 @@ export interface TurnEntry extends EntryBase, AccountStop {
   /** The same by its code, where it has one (`trouble.why` of the words): the page says it in its own words then. */
   code?: string | null
   usage?: TurnUsage
+  /** What it was for is over, as `end` says, and its run is at work still: it may have a word to say yet. */
+  running?: boolean
 }
 export interface BriefEntry extends EntryBase {
   type: 'brief'
@@ -309,6 +311,8 @@ export interface TurnOutline {
   failed: number
   has_reply: boolean
   files_changed: number
+  /** As of a turn (`TurnEntry`). */
+  running?: boolean
 }
 
 /** `between`: what belongs to no turn (`turn` null), whole. */

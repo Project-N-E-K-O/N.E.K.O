@@ -31,7 +31,7 @@ const messages: KindsMessages = {
   her: {
     house: '잘 모르겠으면 우리 집 아이로 해요. 뭐든 조금씩 할 줄 알아요',
     account: '{busy} 계정은 {who} 쪽에서 쓰고 있어요. 이번엔 {free} 계정으로 해요', accountPlain: '바쁜 계정이 있어요. 이번엔 비어 있는 걸로 해요', first: '원래',
-    reads: '파일을 읽을 때는 먼저 묻지 않아요',
+    reads: '파일을 읽을 때는 먼저 묻지 않을 수도 있어요',
     away: '아직 온 적이 없어요. 먼저 데려와야 해요',
     signin: '와 있는데 아직 로그인을 안 했어요',
     old: '버전이 너무 낮아요. 업데이트해 볼까요',
@@ -117,7 +117,7 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: '새 일을 먼저 맡길 곳', swap: '바꾸기', now: '하고 있는 일은 그대로예요', meanwhile: '아직 못 와요. 새 일은 우리 집 아이가 할게요',
-    outside: '직접 로그인한 것을 써요', reads: '파일은 묻지 않고 읽고, 바꾸기 전에만 물어봐요',
+    outside: '직접 로그인한 것을 써요', reads: '폴더 밖을 바꾸거나 무언가를 바꾸는 명령을 실행하기 전에 물어봐요. 파일을 읽을 때는 묻지 않을 수 있어요',
     comes: '냥파워에 들어 있어요', version: '버전 {version}', using: '사역마 {count}마리가 쓰는 중', fetched: '필요할 때 내려받아요', how: '공식 안내대로 설치하면 여기에 나타나요', away: '아직 안 온 {count}종',
     limits: {
       none: '제한 없음', hoursNone: '시간 제한 없음', messagesNone: '개수 제한 없음',
