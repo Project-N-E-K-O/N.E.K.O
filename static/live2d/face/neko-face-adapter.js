@@ -281,8 +281,11 @@
   }
 
   // 截图问模型：参照脸 + 每次 3 个表情；只问名字和内容都认不出来的；结果跟着档案缓存（一个模型只问一次）
+  //  一个模型总共最多问这么多个（8 次），再多的记下「不问」，重试时也不补上来：表情特别多的模型不会停很久、也不会一直问下去
+  const VISION_MAX_EXPS = 24;
   async function labelExpsByVision(app, model, prof, opts = {}) {
-    const todo = prof.exps.filter(x => !x.label && x.kind !== 'costume');
+    const open = prof.exps.filter(x => !x.label && x.kind !== 'costume' && !x.unasked), todo = open.slice(0, VISION_MAX_EXPS);
+    if (open.length > todo.length) { for (const X of open.slice(VISION_MAX_EXPS)) X.unasked = true; prof.report.push(`认不出的表情有 ${open.length} 个，只截图问前 ${VISION_MAX_EXPS} 个`); }
     if (!todo.length) return 0;
     const core = model.internalModel.coreModel, ids = Array.from(core._model.parameters.ids), n = ids.length;
     const def = ids.map((_, i) => core.getParameterDefaultValue(i)), saved = ids.map((_, i) => core.getParameterValueByIndex(i));

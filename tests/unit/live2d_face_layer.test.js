@@ -1024,6 +1024,25 @@ test('the profile is handed over before the vision model answers; its labels are
     } finally { globalThis.fetch = realFetch; delete globalThis.localStorage; delete globalThis.PIXI; delete globalThis.document; }
 });
 
+test('a model with very many unknown expressions asks about 24 of them in all, retries included', async () => {
+    const realFetch = globalThis.fetch, core = { getParameterCount: () => 1, getParameterValueByIndex: () => 0, setParameterValueByIndex() {}, getParameterDefaultValue: () => 0, update() {}, _model: { parameters: { count: 1, ids: ['A'] } } };
+    const P2 = () => ({ x: 1, y: 1, set() {} }), model = { x: 0, y: 0, scale: P2(), anchor: P2(), mask: null, internalModel: { width: 10, height: 10, coreModel: core } };
+    let shots = 0; const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => { shots++; return 'data:image/jpeg;base64,AA'; } });
+    globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
+    const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };
+    let calls = 0, failAt = 3; const one = { emotion: 'shy', intensity: .8 };
+    globalThis.fetch = async () => (++calls === failAt ? { ok: false, status: 504 } : { ok: true, json: async () => ({ ok: true, text: JSON.stringify({ E1: one, E2: one, E3: one }) }) });
+    const prof = { exps: Array.from({ length: 40 }, (_, i) => ({ name: 'e' + i, kind: 'face', label: null, params: [['A', 1, 'Add']] })), report: [], ids: {} };
+    try {
+        assert.equal(await adapter.labelExpsByVision(app, model, prof), false, 'the third question times out');
+        assert.deepEqual([calls, shots], [3, 25], '24 expressions and the reference face');
+        const kept = JSON.parse(JSON.stringify(prof));      // the way the cached profile comes back
+        assert.equal(await adapter.labelExpsByVision(app, model, kept), 6);
+        assert.deepEqual([calls, kept.exps.filter(x => x.label).length, kept.exps.findIndex(x => !x.label)], [9, 24, 24]);
+        assert.equal(await adapter.labelExpsByVision(app, model, kept), 0); assert.equal(calls, 9, 'nothing more is asked');
+    } finally { globalThis.fetch = realFetch; delete globalThis.PIXI; delete globalThis.document; }
+});
+
 test('a chat model that cannot read images is mentioned once per character; a timeout is not', async () => {
     const store = {}; globalThis.localStorage = { getItem: k => store[k] ?? null, setItem(k, v) { store[k] = v; } };
     const realFetch = globalThis.fetch, realNow = Date.now; let clock = 1e12; Date.now = () => clock;
