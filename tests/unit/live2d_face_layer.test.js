@@ -926,6 +926,57 @@ test('an expression that closes the eyes by overwriting them with 0 is a real ex
     assert.deepEqual(exps.map(x => x.name), ['exp_9'], 'overwriting with the default changes nothing');
 });
 
+test('English names count as whole words: a sweater is not sweat, crystal is not crying, and clothes are never driven', () => {
+    const names = ['Sweater', 'Crystal', 'Sleepwear', 'Mistletoe', 'Danger Sign', 'Flower Crown', 'Puff Sleeve', 'Dynamic Hair', 'Huge Bow'];
+    const prof = adapter.analyzeStatic({ params: names.map((name, i) => ({ id: 'P' + i, name })), physics: [], expressions: [] });
+    assert.deepEqual([Object.keys(prof.sym), Object.keys(prof.gestures), Object.keys(prof.props)], [[], [], []]);
+    for (const n of ['Sweater', 'Sleepwear', 'Flower Crown']) assert.ok(prof.blocked.includes(n), n);
+    const want = { Sweat: 'sweat', SweatDrop: 'sweat', Cry: 'tear', Tears: 'tear', TearL: 'tear', Sleeping: 'sleep', Fog: 'fog', Anger: 'anger', Teary: 'tearful', CheekPuff: 'pout', Flower: 'flower', Sparkle: 'star', 汗: 'sweat', 泪: 'tear' };
+    for (const [name, role] of Object.entries(want)) assert.deepEqual(Object.keys(adapter.analyzeStatic({ params: [{ id: 'X', name }], physics: [], expressions: [] }).sym), [role], name);
+});
+
+test('an expression the user bound to "calm" is shown; without one, calm only clears the last emotion', () => {
+    const X = { name: 'soft', emo: 'neutral', deg: .8, mapped: true, ps: [{ i: 0, v: 1, b: 'Add', min: 0, max: 1 }] };
+    const face = mapExps => Object.setPrototypeOf({ clock: 100, bigLast: 0, bigOn: null, events: [], getTime: () => 0, state: 'idle', hostLabel: 'happy', mapExps, bigExps: [] }, NekoFace.prototype);
+    const a = face({ neutral: [X] }); a.hostMood('neutral'); assert.equal(a.bigOn.X.name, 'soft'); assert.equal(a.hostLabel, 'neutral');
+    const b = face({}); b.hostMood('neutral'); assert.equal(b.bigOn, null); assert.equal(b.hostLabel, null);
+    // names nobody sorted all end up under "calm" until the user saves the mapping page: that is not a choice
+    const refs = { FileReferences: { Expressions: [{ Name: 'x1', File: 'x1.exp3.json' }] } }, m = { emotionMapping: { expressions: { neutral: ['x1.exp3.json'] } } };
+    assert.deepEqual(bridge._mappedExpressions(m, { internalModel: { settings: { json: refs } } }), {});
+    assert.deepEqual(bridge._mappedExpressions(m, { internalModel: { settings: { json: { ...refs, EmotionMapping: m.emotionMapping } } } }), { neutral: ['x1'] });
+});
+
+test('with TTS switched off in the settings the face does not wait for a voice', () => {
+    const B = bridge._B, keep = [B.sawSpeech, B.silentRuns]; B.sawSpeech = false; B.silentRuns = 0;
+    let off = true; globalThis.NekoSettingsStore = { get: k => k === 'disableTts' && off };
+    try { assert.equal(bridge._ttsWait(), 1.5); off = false; assert.equal(bridge._ttsWait(), 20); }
+    finally { delete globalThis.NekoSettingsStore; [B.sawSpeech, B.silentRuns] = keep; }
+});
+
+test('the profile is handed over before the vision model answers; its labels are added afterwards', async () => {
+    const store = {}; globalThis.localStorage = { getItem: k => store[k] ?? null, setItem(k, v) { store[k] = v; } };
+    const realFetch = globalThis.fetch, prof = { exps: [{ name: 'e1', kind: 'face', label: null, params: [['A', 1, 'Add']] }], report: [], ids: {} };
+    const core = { getParameterCount: () => 1, getParameterValueByIndex: () => 0, setParameterValueByIndex() {}, getParameterDefaultValue: () => 0, update() {}, _model: { parameters: { count: 1, ids: ['A'] } } };
+    const P2 = () => ({ x: 1, y: 1, set() {} }), json = { FileReferences: {} };
+    const model = { x: 0, y: 0, scale: P2(), anchor: P2(), mask: null, internalModel: { width: 10, height: 10, coreModel: core, settings: { json } } };
+    store['nekoAdapter:m'] = JSON.stringify({ v: 9, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
+    const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,AA' });
+    globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
+    const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };
+    let answer; globalThis.fetch = () => new Promise(r => { answer = () => r({ ok: true, json: async () => ({ ok: true, text: '{"E1":{"emotion":"shy","intensity":0.8}}' }) }); });
+    try {
+        let labelled = null;
+        const got = await adapter.profile(app, model, 'm', { onLabelled: p => { labelled = p; } });
+        assert.equal(labelled, null); assert.equal(got.exps[0].label, null);
+        assert.equal(JSON.parse(store['nekoAdapter:m']).pendingVision, true, 'closing the app now means asking again later');
+        answer(); await new Promise(r => setTimeout(r, 5));
+        assert.ok(labelled === got); assert.equal(got.exps[0].label.emo, 'shy');
+        assert.equal(JSON.parse(store['nekoAdapter:m']).pendingVision, false);
+        const f = Object.setPrototypeOf({ prof: got, opts: {}, core: { getParameterIndex: () => 0, getParameterMinimumValue: () => 0, getParameterMaximumValue: () => 1, getParameterDefaultValue: () => 0 }, bigOn: 'kept' }, NekoFace.prototype);
+        f.refreshExps(); assert.deepEqual([f.bigExps.map(x => x.emo), f.bigOn], [['shy'], 'kept']);
+    } finally { globalThis.fetch = realFetch; delete globalThis.localStorage; delete globalThis.PIXI; delete globalThis.document; }
+});
+
 test('an expression the user bound shows exactly the values in its file, while speaking and while it lingers; the layer\'s own pick stays softer', () => {
     for (const mapped of [true, false]) for (const how of ['speaking', 'lingering']) {
         let v = 0;

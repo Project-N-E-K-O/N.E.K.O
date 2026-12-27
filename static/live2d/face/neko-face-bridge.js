@@ -280,11 +280,14 @@
     const b = base(want), hits = list.map((x, j) => base(fileOf(x)) === b ? j : -1).filter(j => j >= 0);
     return hits.length === 1 ? hits[0] : -1;
   }
+  // 用户在情绪管理页存过映射（没存过时主程序按名字自动推，名字认不出的全归到「平静」，那不是用户选的）
+  const mappingSaved = model => { const S = model && model.internalModel && model.internalModel.settings; return !!(S && S.json && S.json.EmotionMapping); };
+  const CALM = /^(neutral|calm|normal)$/i;
   function mappedExpressions(m, model) {
     const map = (typeof m.getEmotionMapping === 'function' ? m.getEmotionMapping() : m.emotionMapping) || {};
     const E = map.expressions || {}, out = {}, list = (modelRefs(model).Expressions || []).filter(e => e && e.File);
     for (const g in E) {
-      if (g === '常驻' || !Array.isArray(E[g])) continue;
+      if (g === '常驻' || !Array.isArray(E[g]) || (CALM.test(g) && !mappingSaved(model))) continue;
       const names = E[g].map(f => { const i = findByFile(list, e => e.File, f); return i >= 0 ? list[i].Name : null; }).filter(Boolean);
       if (names.length) out[g.toLowerCase()] = names;
     }
@@ -294,11 +297,15 @@
   //  不放时返回 null；放的话返回 Promise，值是动作实际有没有启动
   function emotionMotion(m, emotion, force) {
     const model = m.currentModel, g = String(emotion || '').toLowerCase();
-    if (!model || typeof model.motion !== 'function' || !g || (!force && /^(neutral|calm|normal)$/.test(g))) return null;
+    if (!model || typeof model.motion !== 'function' || !g) return null;
+    // 平静本来不比划；用户给它绑了动作的照放
+    const bound = ((typeof m.getEmotionMapping === 'function' ? m.getEmotionMapping() : m.emotionMapping) || {}).motions || {};
+    const calmBound = CALM.test(g) && mappingSaved(model) && [].concat(bound[emotion] || bound[g] || []).length > 0;
+    if (!force && CALM.test(g) && !calmBound) return null;
     const mm = model.internalModel && model.internalModel.motionManager, defs = (mm && mm.definitions) || {};
     let group = null, index = -1;
     const names = Object.keys(defs), hit = names.find(n => n.toLowerCase() === g);
-    if (hit && (defs[hit] || []).length) { group = hit; index = Math.floor(Math.random() * defs[hit].length); }
+    if (hit && (defs[hit] || []).length && !(calmBound && !force)) { group = hit; index = Math.floor(Math.random() * defs[hit].length); }
     else {
       const map = (typeof m.getEmotionMapping === 'function' ? m.getEmotionMapping() : m.emotionMapping) || {};
       const files = (map.motions || {})[emotion] || (map.motions || {})[g] || [];
@@ -474,6 +481,8 @@
       const hp = hostPause(m, model);
       prof = await global.NekoAdapter.profile(m.pixi_app || null, model, String(url || ''), {
         pauseTicker: true, pause: hp.pause, resume: hp.resume,
+        // 看图模型答得慢：先按已经认出来的启用，答完再把标签补上
+        onLabelled: done => { if (B.face && B.face.prof === done && typeof B.face.refreshExps === 'function') B.face.refreshExps(); },
         rawUpdate: typeof m._origCoreModelUpdate === 'function' ? m._origCoreModelUpdate : null,   // 不经过主程序写口型 / 睁眼 / 常驻表情的包装
       });
     } catch (e) { console.warn('[NekoFace] 建档失败，表情层不启用：', e); return; }
@@ -706,6 +715,7 @@
   //   出过声：按最近几次「回合结束 → 出声」实测的延迟，最慢那次 ×1.5 + 1 秒（2~8 秒）；
   //   确认 TTS 没声音（回合结束后累计 25 秒语音都没来）：1.5 秒
   function ttsWait() {
+    try { if (global.NekoSettingsStore && global.NekoSettingsStore.get('disableTts') === true) return 1.5; } catch (_) {}      // 用户在设置里关了 TTS
     if (B.silentRuns) return 1.5;
     if (B.sawSpeech) return B.ttsLags.length ? Math.min(8, Math.max(2, Math.max(...B.ttsLags) * 1.5 + 1)) : 8;   // 出过声但还没量到延迟（先出声后结束回合）：保守等 8 秒
     return 20;
@@ -760,7 +770,7 @@
     }
   }
 
-  global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, yieldToUser, get face() { return B.face; } };
+  global.NekoFaceBridge = { splitSentences, Timeline, visibleLen, attach, detach, yieldToUser, get face() { return B.face; }, get holding() { return !!B.session; } };
   if (typeof module !== 'undefined' && module.exports) module.exports = { _spokenLen: spokenLen, _pushSentence: pushSentence, _attach: attach, _idleState: idleState, splitSentences, Timeline, visibleLen, _B: B, _yieldToUser: yieldToUser, _onSpeechCancel: onSpeechCancel, _onTurnEnd: onTurnEnd,
     _onText: onText, _onTurnStart: onTurnStart, _onSpeechStart: onSpeechStart, _onSpeechEnd: onSpeechEnd, _acquire: acquire, _hostBusy: hostBusy, _attachNow: attachNow, _frame: frame,
     _mappedExpressions: mappedExpressions, _ttsWait: ttsWait, _emotionMotion: emotionMotion, _activate: activate };

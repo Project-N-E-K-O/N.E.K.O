@@ -697,6 +697,26 @@
         if (pr.sym && pr.sym.blush) { const r = res(pr.sym.blush.id); if (r) P.cheek = r; }
       }
       this.P = P;
+      this._resolveExps(res);
+      this.bigOn = null; this.bigLast = -99;
+      // 配套动画参数：范围决定动法
+      this.anims = [];
+      if (pr && pr.anims) for (const a of pr.anims) {
+        const r = res(a.id); if (!r || (!P['s_' + a.for])) continue;
+        const span = r.max - r.min, mode = a.for === 'sweat' && r.max > 2 ? 'drip' : span >= 90 ? 'spin' : r.min < 0 ? (a.for === 'coverMouth' ? 'pose' : 'osc') : 'seq';
+        this.anims.push(Object.assign(r, { for: a.for, mode, t0: null, ph: Math.random() }));
+      }
+      this._animOut = [];
+      this._coverPose = 1;
+      this._idleMomentAt = null;
+    }
+    // 看图模型的回答晚到了：标签补在同一份档案上，只重算用哪些整套表情，不碰正在演的
+    refreshExps() {
+      const c = this.core;
+      this._resolveExps(id => { const i = c.getParameterIndex(id); return i >= 0 ? { id, i, min: c.getParameterMinimumValue(i), max: c.getParameterMaximumValue(i), def: c.getParameterDefaultValue(i) } : null; });
+    }
+    _resolveExps(res) {
+      const pr = this.prof;
       // 通用适配器：模型自带的大表情（打好情绪标签、而且符号层没有逐个参数驱动的）→ 情绪高峰时整套淡入
       this.bigExps = [];
       const blockedIds = new Set((pr && pr.blockedIds) || []);
@@ -718,17 +738,6 @@
         }
         if (L.length) this.mapExps[String(g).toLowerCase()] = L;
       }
-      this.bigOn = null; this.bigLast = -99;
-      // 配套动画参数：范围决定动法
-      this.anims = [];
-      if (pr && pr.anims) for (const a of pr.anims) {
-        const r = res(a.id); if (!r || (!P['s_' + a.for])) continue;
-        const span = r.max - r.min, mode = a.for === 'sweat' && r.max > 2 ? 'drip' : span >= 90 ? 'spin' : r.min < 0 ? (a.for === 'coverMouth' ? 'pose' : 'osc') : 'seq';
-        this.anims.push(Object.assign(r, { for: a.for, mode, t0: null, ph: Math.random() }));
-      }
-      this._animOut = [];
-      this._coverPose = 1;
-      this._idleMomentAt = null;
     }
     // 中性值：用户在参数编辑器里存过的值（宿主经 opts.neutral 给，随时可能改），没存过就是模型默认值
     _neutral(p) {
@@ -939,7 +948,7 @@
     // 主程序自己算出的情绪（任何语言都有）：没读出情绪的句子用它兜底；没在说话时直接作为余味
     hostMood(label) {
       label = String(label || '').toLowerCase();
-      if (label === 'neutral' || label === 'calm' || label === 'normal') { this.hostLabel = null; this._log('hostMood', { label }); return; }   // 平静：清掉之前的兜底情绪
+      if (/^(neutral|calm|normal)$/.test(label) && !(this.mapExps || {})[label]) { this.hostLabel = null; this._log('hostMood', { label }); return; }   // 平静：清掉之前的兜底情绪；用户给平静绑了表情的照挂
       if (!LABEL[label] && !(this.mapExps || {})[label]) return;
       this.hostLabel = label; this.hostAt = this.clock; this._log('hostMood', { label });
       if (!LABEL[label]) { if (this.state === 'idle') this._linger(label); return; }   // 只有用户绑定的表情，没有对应成分：直接挂表情

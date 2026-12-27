@@ -28,13 +28,20 @@
     bodyY: /前倾后仰|前傾|body.?upper/i,
   };
 
+  // 英文按单词认（驼峰也拆开）：CatEar、Ear_L 算；Heart、Tear、Beard 里的 ear 不算；双马尾不是尾巴
+  // 拆词：驼峰（catEar）和连续大写后跟词（LEar → L Ear）都拆开
+  const words = s => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  const hasWord = (s, W) => words(s).some(w => W.includes(w));
+  // 正则认中文 / 日文和固定写法，英文单词按整词认：Sweater 不是汗，Crystal 不是哭，Mistletoe 不是雾
+  const either = (rx, W) => ({ test: t => rx.test(t) || hasWord(t, W) });
+
   // ------------------------------------------------------------ 符号 / 大表情（按显示名认，中 / 日 / 英）
   //  kind: 'eye' 眼睛上的符号（同时只亮一个）；'face' 脸上；'mouth' 嘴型变体；'lid' 眼型变体
   const SYM_RX = [
-    ['tearful', 'eye',  /涙目|泪眼|泪光|うるうる|teary|tearful/i],
-    ['tear',    'eye',  /流泪|眼泪|^泪$|^涙$|涙(?!目)|哭哭|^cry|tears?\b/i],
+    ['tearful', 'eye',  either(/涙目|泪眼|泪光|うるうる/, ['teary', 'tearful'])],
+    ['tear',    'eye',  either(/流泪|眼泪|^泪$|^涙$|涙(?!目)|哭哭/, ['cry', 'crying', 'tear', 'tears'])],
     ['heart',   'eye',  /心心眼|爱心眼|愛心眼|ハート|heart.?eye|^爱心$|^heart$/i],
-    ['star',    'eye',  /星星眼|キラ|亮晶晶|sparkl|star.?eye|^星星$/i],
+    ['star',    'eye',  /星星眼|キラ|亮晶晶|star.?eyes?\b|sparkl(?:e|es|ing|y)\b|^星星$/i],
     ['swirl',   'eye',  /(?<![红紅腮])晕|(?<![红紅腮])暈|眩|ぐるぐる|spiral|dizzy|蚊香/i],       // 晕 / 眩都算（头晕、眼晕、目眩），只排除「红晕、腮晕」这类脸红
     ['money',   'eye',  /打米|钱眼|money|\$/i],
     ['squeeze', 'lid',  /[＞>]\s*[＜<]|xx眼|＞＜/],
@@ -42,16 +49,16 @@
     ['blush',   'face', /脸红|臉紅|照れ|赤面|頬染|blush|红晕|紅暈|泛红|shy.?cheek/i],
     ['gloom',   'face', /脸黑|臉黑|青ざめ|黑线|pale.?face|gloom/i],
     ['speechless', 'face', /无语|無語|呆れ/i],
-    ['sweat',   'face', /汗|sweat/i],
+    ['sweat',   'face', either(/汗/, ['sweat', 'sweats', 'sweating', 'sweatdrop', 'sweatdrops'])],
     ['ellipsis', 'face', /省略号|点点点|^…+$|^\.{3}$|ellipsis/i],
-    ['anger',   'face', /^生气$|怒|青筋|anger|angry.?mark|井字/i],
-    ['flower',  'face', /花花|^flower/i],
-    ['fog',     'face', /^雾$|雾气|mist|fog/i],
-    ['sleep',   'face', /^睡觉$|^睡眠|sleep|zzz/i],
-    ['pout',    'mouth', /嘟嘴|PUFF|CheekPuff|pout/i],
+    ['anger',   'face', either(/^生气$|怒|青筋|angry.?mark|井字/i, ['anger'])],
+    ['flower',  'face', /花花|^flowers?\s*\d*$/i],
+    ['fog',     'face', either(/^雾$|雾气/, ['mist', 'fog', 'foggy'])],
+    ['sleep',   'face', either(/^睡觉$|^睡眠|zzz/i, ['sleep', 'sleeping', 'sleepy', 'asleep'])],
+    ['pout',    'mouth', either(/嘟嘴|cheek.?puff|^puff$/i, ['pout', 'pouting'])],
     ['tongue',  'mouth', /吐舌|舌头|tongue|^OUT$/i],
     ['teeth',   'mouth', /齿口|牙齿|^牙$|teeth/i],
-    ['panic',   'mouth', /慌张嘴|あわあわ|panic/i],
+    ['panic',   'mouth', either(/慌张嘴|あわあわ/, ['panic'])],
   ];
   // 手势 / 道具（换手图层：过门槛才换）
   const GEST_RX = [
@@ -60,21 +67,18 @@
     ['coverMouth', /捂嘴|口元|cover.?mouth/i],
     ['waveR',      /右.?挥手|wave.?r|右手.?挥/i],
     ['waveL',      /左.?挥手|wave.?l|左手.?挥/i],
-    ['doll',       /抱娃娃|抱猫|抱.?玩偶|hug/i],
+    ['doll',       either(/抱娃娃|抱猫|抱.?玩偶/, ['hug', 'hugging'])],
   ];
   // 配套动画参数（名字带「动画」）：跟着对应的符号 / 手势动（晕眼转圈、汗滴滑落、省略号一个个冒、挥手摆动、捂嘴的手）
   //  怎么动由范围决定：≥ 90 → 转圈（度）；有负值 → 来回摆；0..N → 往前推
   const ANIM_RX = /动画|anim/i;
   const ANIM_FOR = [['swirl', /晕/], ['sweat', /汗/], ['ellipsis', /省略|…/], ['waveR', /右.*(摆手|挥手)|(摆手|挥手).*右|wave.?r/i],
     ['waveL', /左.*(摆手|挥手)|(摆手|挥手).*左|wave.?l/i], ['coverMouth', /捂嘴|cover/i], ['star', /星/], ['heart', /心/], ['tear', /泪|涙|tear/i]];
-  const PROP_RX = [['game', /游戏机|game/i], ['snack', /鱼干|雪糕|冰淇淋|零食|snack|ice.?cream/i], ['mic', /麦克风|mic/i]];
+  const PROP_RX = [['game', /游戏机|game/i], ['snack', /鱼干|雪糕|冰淇淋|零食|snack|ice.?cream/i], ['mic', either(/麦克风/, ['mic', 'microphone'])]];
   // 不碰：成人向、换装 / 发型 / 颜色、水印、常驻开关
   const BLOCK_RX = /发情|色色|nsfw|脱|内衣|胸|乳|裸|水印|watermark|帽子|头饰|发型|髪型|髪色|色変更|明るさ|服色|靴|袜|靴下|丈|長さ|变小|钢板|小胸|^\\$|开关.*(衣|服|帽)|衣服|服装切|costume|outfit|color/i;
+  const CLOTHES = ['sweater', 'sleepwear', 'pajamas', 'pyjamas', 'dress', 'skirt', 'shirt', 'coat', 'jacket', 'hoodie', 'clothes', 'clothing', 'hat', 'crown', 'hairpin', 'ribbon', 'scarf', 'gloves'];
 
-  // 英文按单词认（驼峰也拆开）：CatEar、Ear_L 算；Heart、Tear、Beard 里的 ear 不算；双马尾不是尾巴
-  // 拆词：驼峰（catEar）和连续大写后跟词（LEar → L Ear）都拆开
-  const words = s => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
-  const hasWord = (s, W) => words(s).some(w => W.includes(w));
   const EAR_SET_RX = { test: s => /耳|みみ|猫儿/.test(s) || hasWord(s, ['ear', 'ears', 'mimi', 'nekomimi', 'catear', 'catears', 'foxear', 'foxears', 'dogear', 'bunnyear', 'rabbitear']) }, EAR_NOT_RX = /耳饰|耳飾|耳環|耳环|耳坠|耳墜|ピアス|earring|耳机|イヤホン|headphone/i;
   const TAIL_SET_RX = { test: s => /尾|しっぽ|シッポ/.test(s) || hasWord(s, ['tail', 'tails', 'sippo', 'shippo', 'foxtail', 'cattail', 'dogtail']) }, TAIL_NOT_RX = /马尾|馬尾|ポニー|ponytail|twin.?tail|pig.?tail|ツインテ|双马尾|雙馬尾|髪|发|髮|蝴蝶结|リボン|ribbon/i;
   const NOT_EAR_OUT_RX = /眼|目|eye|瞳|眉|口|嘴|mouth/i;
@@ -95,7 +99,7 @@
     const isStdLike = id => STDSET.has(id) || /^Param(Eye|Brow|Mouth|Angle|Body|Cheek|Breath)/.test(id);
     const persistent = new Set();
     for (const e of src.expressions || []) if (/^(常驻|idle)/i.test(e.name || '')) for (const [id] of e.params) if (!isStdLike(id)) persistent.add(id);
-    const blocked = id => !isStdLike(id) && (BLOCK_RX.test(name(id)) || persistent.has(id));
+    const blocked = id => !isStdLike(id) && (BLOCK_RX.test(name(id)) || hasWord(name(id), CLOTHES) || persistent.has(id));
 
     for (const [role, cands] of Object.entries(STD)) { const id = cands.find(c => byId.has(c)); if (id) { ids[role] = [id]; used.add(id); } }
     for (const [role, rx] of Object.entries(STD_BY_NAME)) {
@@ -588,15 +592,23 @@
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型缓存）
   async function profile(app, model, modelUrl, opts = {}) {
     const key = 'nekoAdapter:' + modelUrl, fp = fingerprint(model);
-    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 8, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
+    const save = (prof, pending) => { try { localStorage.setItem(key, JSON.stringify({ v: 9, fp, prof, pendingVision: !!pending, visionAt: Date.now() })); } catch (_) {} };
+    // 看图模型一个个答，慢的时候要几分钟：调用方给了 onLabelled 就先存一份「待重试」的、马上交出去用，答完再补标签
+    const label = (prof, ask, keep = true) => {
+      const done = askVision(ask, prof).then(ok => { if (keep) save(prof, !ok); });
+      if (typeof ask !== 'function' || typeof opts.onLabelled !== 'function') return done;
+      if (keep) save(prof, true);
+      done.then(() => opts.onLabelled(prof)).catch(() => {});
+      return null;
+    };
     if (!opts.fresh) {
       let c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) {}
-      if (c && c.v === 8 && c.fp === fp) {
+      if (c && c.v === 9 && c.fp === fp) {
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
         if (c.pendingVision && app && opts.vision !== false && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
           const prof = c.prof;
           const ask = await held(app, model, opts, () => labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true })));
-          save(prof, !(await askVision(ask, prof)));
+          await label(prof, ask);
           return prof;
         }
         return c.prof;
@@ -616,9 +628,8 @@
       if (app && opts.vision !== false && !src.partial) ask = await labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true }));   // 档案不会留下来，就不去问看图模型
     };
     if (app) await held(app, model, opts, run); else await run();
-    const ok = await askVision(ask, prof);
     for (const X of prof.exps) prof.report.push(`表情「${X.name}」→ ${X.label ? X.label.emo + '（' + X.label.src + (X.label.what ? '：' + X.label.what : '') + '）' : X.blocked ? '连着被屏蔽的参数，不用' : '没认出来'}${X.covered ? ' · 已由符号层驱动' : ''}`);
-    if (!src.partial) save(prof, !ok);
+    await label(prof, ask, !src.partial);
     return prof;
   }
 

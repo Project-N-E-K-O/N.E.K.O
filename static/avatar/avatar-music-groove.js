@@ -238,12 +238,19 @@
         try { return !!window.nekoGalStage?.state?.()?.began; } catch (_) { return false; }
     }
 
+    // The face layer keeps the motion lock nearly all the time, but it only adds
+    // small head and body offsets of its own: swaying on top of it is fine.
+    function lockedAway(manager) {
+        if (typeof manager._allowsAvatarOperation !== 'function' || manager._allowsAvatarOperation({}, 'motion')) return false;
+        return !(manager === window.live2dManager && window.NekoFaceBridge?.holding === true);
+    }
+
     function allowedGate(manager) {
         if (suppressors.size > 0 || window.isInTutorial === true || theaterOnStage()) return 0;
         if (manager._isDraggingModel || manager.isDragging || manager.interaction?.isDragging || manager._goodbyeClicked) return 0;
         if (manager.animationModule?.isPaused || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return 0;
         try {
-            if (typeof manager._allowsAvatarOperation === 'function' && !manager._allowsAvatarOperation({}, 'motion')) return 0;
+            if (lockedAway(manager)) return 0;
         } catch (_) { return 0; }
         return speaking > 0 ? 0.35 : 1;
     }

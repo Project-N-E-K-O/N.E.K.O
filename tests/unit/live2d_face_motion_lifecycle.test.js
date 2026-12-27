@@ -91,6 +91,22 @@ test('an own request let go while the SDK is starting it does not eat the host\'
     await f.seconds(8); rested(f, 'after the host motion');
 }));
 
+test('a motion the user bound to "calm" plays; an unsaved, guessed mapping does not', () => withFace(async f => {
+    f.setRandom(() => 0);
+    delete f.native.settings.json.EmotionMapping;
+    f.m.emotionMapping = { expressions: {}, motions: { neutral: ['happy.motion3.json'] } };
+    await f.m.setEmotion('neutral'); await f.frames(3);
+    assert.equal(f.playing(), null);
+    f.native.settings.json.EmotionMapping = f.m.emotionMapping;
+    await f.m.setEmotion('neutral'); await f.frames(3);
+    assert.equal(f.playing(), 'happy');
+}));
+
+test('the face says when it holds the avatar (the music sway goes by it)', () => withFace(async f => {
+    assert.equal(f.ctx.NekoFaceBridge.holding, true);
+    f.bridge._yieldToUser(); assert.equal(f.ctx.NekoFaceBridge.holding, false);
+}));
+
 test('a file that takes 3 s to load still plays; one that takes 16 s is dropped', () => withFace(async f => {
     for (const [secs, plays] of [[3, true], [16, false]]) {
         const gate = deferred(); f.load = async g => { await gate.promise; return f.runtime.sdk.Motion.create(MOTIONS[g]); };
