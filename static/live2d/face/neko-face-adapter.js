@@ -34,9 +34,11 @@
   const hasWord = (s, W) => words(s).some(w => W.includes(w));
   // 正则认中文 / 日文和固定写法，英文单词按整词认：Sweater 不是汗，Crystal 不是哭，Mistletoe 不是雾
   const either = (rx, W) => ({ test: t => rx.test(t) || hasWord(t, W) });
-  // Star Eye 相邻才算（Star Eyeliner 是化妆）；Flower 后面只许跟左右 / 编号（Flower Crown 是头饰）
-  const starEye = t => { const w = words(t); return w.some((x, i) => /^stareyes?$/.test(x) || (x === 'star' && /^eyes?$/.test(w[i + 1] || ''))); };
-  const flowerOnly = t => { const w = words(t); return /^flowers?$/.test(w[0] || '') && w.slice(1).every(x => ['l', 'r', 'left', 'right'].includes(x)); };
+  // Star Eye 后面不能再连着别的字母（Star Eyeliner 是化妆），Flower 后面只许跟左右 / 编号（Flower Crown、Flower耳饰 是头饰）；大小写、连写不论。
+  //  名字来自模型文件，长度没有上限：先截短再匹配
+  const short = t => String(t || '').slice(0, 80);
+  const starEye = t => /star[\s_-]?eyes?(?=(?:l|r|left|right)?(?![a-z]))/i.test(short(t));
+  const flowerOnly = t => /^flowers?[\s_\d-]*(?:l|r|left|right)?[\s_\d-]*$/i.test(short(t));
 
   // ------------------------------------------------------------ 符号 / 大表情（按显示名认，中 / 日 / 英）
   //  kind: 'eye' 眼睛上的符号（同时只亮一个）；'face' 脸上；'mouth' 嘴型变体；'lid' 眼型变体

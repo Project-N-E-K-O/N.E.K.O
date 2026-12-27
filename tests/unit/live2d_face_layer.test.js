@@ -927,17 +927,17 @@ test('an expression that closes the eyes by overwriting them with 0 is a real ex
 });
 
 test('English names count as whole words: a sweater is not sweat, crystal is not crying, and clothes are never driven', () => {
-    const names = ['Sweater', 'Crystal', 'Sleepwear', 'Mistletoe', 'Danger Sign', 'Flower Crown', 'Sparkling Dress', 'Star Eyeliner', 'Star Eyelash', 'Puff Sleeve', 'Dynamic Hair', 'Huge Bow'];
+    const names = ['Sweater', 'Crystal', 'Sleepwear', 'Mistletoe', 'Danger Sign', 'Flower Crown', 'Sparkling Dress', 'Star Eyeliner', 'Star Eyelash', 'STAREYELASH', 'Flower耳饰', 'Flowerイヤリング', 'Puff Sleeve', 'Dynamic Hair', 'Huge Bow'];
     const prof = adapter.analyzeStatic({ params: names.map((name, i) => ({ id: 'P' + i, name })), physics: [], expressions: [] });
     assert.deepEqual([Object.keys(prof.sym), Object.keys(prof.gestures), Object.keys(prof.props)], [[], [], []]);
     for (const n of ['Sweater', 'Sleepwear', 'Flower Crown']) assert.ok(prof.blocked.includes(n), n);
-    const want = { Sweat: 'sweat', SweatDrop: 'sweat', Cry: 'tear', Tears: 'tear', TearL: 'tear', Sleeping: 'sleep', Fog: 'fog', Anger: 'anger', Teary: 'tearful', CheekPuff: 'pout', Flower: 'flower', Sparkle: 'star', Sparkle_L: 'star', StarEyeL: 'star', Star_Eye: 'star', stareyes: 'star', 'Flower 12': 'flower', Flower_L: 'flower', FlowerR: 'flower', 汗: 'sweat', 泪: 'tear' };
+    const want = { Sweat: 'sweat', SweatDrop: 'sweat', Cry: 'tear', Tears: 'tear', TearL: 'tear', Sleeping: 'sleep', Fog: 'fog', Anger: 'anger', Teary: 'tearful', CheekPuff: 'pout', Flower: 'flower', Sparkle: 'star', Sparkle_L: 'star', StarEyeL: 'star', Star_Eye: 'star', stareyes: 'star', STAREYEL: 'star', stareyel: 'star', stareyeright: 'star', 'StarEye开关': 'star', FLOWERL: 'flower', flowerright: 'flower', Flower_1_L: 'flower', 'Flower 12': 'flower', Flower_L: 'flower', FlowerR: 'flower', 汗: 'sweat', 泪: 'tear' };
     for (const [name, role] of Object.entries(want)) assert.deepEqual(Object.keys(adapter.analyzeStatic({ params: [{ id: 'X', name }], physics: [], expressions: [] }).sym), [role], name);
 });
 
 test('a hostile parameter name does not stall the page', () => {
     const t = process.hrtime.bigint();
-    adapter.analyzeStatic({ params: [{ id: 'X', name: 'Flower' + '1'.repeat(5000) + 'X' }, { id: 'Y', name: 'Star' + '_'.repeat(5000) }], physics: [], expressions: [] });
+    adapter.analyzeStatic({ params: [{ id: 'X', name: 'Flower' + '1'.repeat(5000) + 'X' }, { id: 'Y', name: 'Star' + '_'.repeat(5000) }, { id: 'Z', name: 'Flower' + '_'.repeat(5000) + 'X' }], physics: [], expressions: [] });
     assert.ok(Number(process.hrtime.bigint() - t) / 1e6 < 500);
 });
 
