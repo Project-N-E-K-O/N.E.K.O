@@ -135,7 +135,6 @@ const messages: AgencyMessages = {
   trouble: {
     unsaid: {
       plain: '못 들은 말이 **{count}개** 있어요',
-      left: '못 들은 말이 **{count}개** 있어요. “{act}”를 눌러도 전해지지 않아요',
       told: '못 들은 말이 **{count}개** 있어요. “{act}”를 누르면 함께 전해져요',
     },
     failed: '이 일은 끝내지 못했어요',

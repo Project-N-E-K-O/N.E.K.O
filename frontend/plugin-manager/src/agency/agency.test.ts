@@ -621,8 +621,8 @@ it('what the user said and nobody heard says so once that is over, and can be sa
   const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: over('failed'), latest: true, fresh: false, onAgainSaid: again })
   const lines = () => [...host.querySelectorAll<HTMLElement>('[data-testid="brief-unsaid"]')].map((line) => line.textContent)
   expect(lines()).toEqual(['没听到', '没听到'])
-  // To try again is another thing, which begins with the first words alone: it is not to be thought that the rest goes along.
-  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到，再试一次也不会带上')
+  // To try again is another thing, which is told what this one did not hear.
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到，再试一次会一起说')
   get(host, 'turn-unsaid-back')!.click()
   expect(again.mock.calls).toEqual([[['b2 的话', 'b3 的话']]])
   useAgencyStore().sayAgain(row.id, ['b2 的话', 'b3 的话'])
@@ -662,7 +662,7 @@ it('an answer nobody heard is told as well, and what was said before it began ha
   const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: { ...row, commission: { ...row.commission!, id: 'c', status: 'failed' } }, latest: true, fresh: false, onAgainSaid: again })
   expect(host.querySelector('[data-step="ask"]')!.textContent).toContain('周五没听到')
   // "Try again" says the last of what it was told before it began: only the answer is left.
-  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到，再试一次也不会带上')
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到，再试一次会一起说')
   await set({ latest: false })
   expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到放回输入框')
   get(host, 'turn-unsaid-back')!.click()
@@ -986,6 +986,8 @@ describe('a turn its sign-in stopped', () => {
     expect(startCommission).not.toHaveBeenCalled()
     await pressed()
     expect(startCommission).toHaveBeenCalledOnce()
+    // Said once more, and not written anew: the host is told which entry it is of.
+    expect(vi.mocked(startCommission).mock.lastCall).toEqual([row.id, '排一下', expect.any(String), 'b'])
     unmount?.()
   })
   it('that may as well be the network says so, is simply tried again, and leads to where one signs in', async () => {

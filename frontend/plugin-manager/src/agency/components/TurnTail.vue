@@ -78,7 +78,8 @@ const stuck = computed(() => {
 })
 /** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
 const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : notTakenUp(code) || reason)
-const asked = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
+const last = computed(() => props.view.briefs[props.view.briefs.length - 1])
+const asked = computed(() => last.value?.text.trim() ?? '')
 interface Trouble { kind: string; what: string; why: string; how: string; acts: { id: 'act' | 'signin' | 'another' | 'house'; word: string; main?: boolean }[] }
 /**
  * Its sign-in stands in the way: what of it, and the ways on. All of them are the user's to take, and
@@ -140,13 +141,13 @@ const unsaid = computed(() => {
   return [...(!trouble.value ? [] : again ? briefs.slice(0, -1) : briefs), ...later].filter((entry) => entry.unsaid).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter((text) => text && !store.isSaidSince(props.view.id, text))
 })
 /**
- * Whether the way on that stands below takes it along: what is given to one of the house goes on as the same thing, the other ways begin another
- * one. Only where there is no other way on than that there is nothing to put back.
+ * Whether the way on that stands below takes it along: what is given to one of the house goes on as the same thing, and what is tried again
+ * is told all that was not heard; what is handed to another familiar is not. Only where the house is the one way on there is nothing to put back.
  */
 const unsaidWay = computed(() => {
   const house = ways.value.find((each) => each.id === 'house' || (each.id === 'act' && trouble.value!.kind === 'stuck'))
   const act = house ?? ways.value.find((each) => each.id === 'act')
-  return { way: house ? 'told' : act ? 'left' : 'plain', act: act?.word ?? '', back: !house || ways.value.length > 1 }
+  return { way: act ? 'told' : 'plain', act: act?.word ?? '', back: !house || ways.value.length > 1 }
 })
 const busy = ref(false)
 const said = ref('')
@@ -190,7 +191,7 @@ async function act(what: Trouble['acts'][number]['id']) {
       await useBuiltin(props.view.commission ?? '')
       if (!store.live) await store.loadSessions()
     } else {
-      await store.say(row.id, asked.value, 'start')
+      await store.say(row.id, asked.value, 'start', last.value?.id)
     }
   } catch (failure) {
     said.value = describeConsoleError(failure, tt, te)

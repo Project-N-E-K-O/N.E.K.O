@@ -1584,16 +1584,21 @@ def build_console_router(
         would work on is too full (on record as failed); ``too_long`` for more than
         it is given whole (``AGENCY_COMMISSION_TEXT_MAX_TOKENS``; nothing is filed).
         ``run`` is the run that begins with this, for a stop that means this
-        one however late the page hears of it.
+        one however late the page hears of it. ``again``: the id of the entry the text
+        is of, where it is not written anew but said once more ("try again"): what was
+        said after it then still comes after it.
         """
         text = text_of(payload or {}, "text", required=True)
         if not text.strip():
             raise _refuse(400, "bad_text", field="text")
+        again = text_of(payload, "again") or ""
+        if len(again) > 128:
+            raise _refuse(400, "bad_text", field="again")
         host = await get_host()
 
         async def handed(**by: Any) -> dict[str, Any]:
             try:
-                commission_id = await host.commission_in_session(session_id, text, character=character, **by)
+                commission_id = await host.commission_in_session(session_id, text, character=character, again=again, **by)
             except LookupError:
                 raise _refuse(404, "no_session") from None
             except ValueError as exc:

@@ -1604,14 +1604,14 @@ async def test_what_it_is_about_is_said_where_the_first_message_to_a_session_beg
 
 @runtimes(BUILTIN, DSH, ACP)
 async def test_what_was_said_to_one_commission_is_said_again_where_the_session_was_begun_anew_for_another(world: World) -> None:
-    """Both are of the one session. The other is told only what is its own; and going on with that again, there is nothing more to say."""
+    """Both are of the one session. The other goes on with it, and is told what the user said to it as said before (``test_continued_words.py``); taken up again itself, it is told that as its own."""
     commission_id = await _took_and_failed(world, A)
     before = 0 if world.name == BUILTIN else len(world.heard())
     world.script()
     other = await world.host.commission_in_session((await world.host.ledger.get(commission_id)).session_id, "list the pages")
     await world.status(other, "done")
     await world.released()
-    assert told_in(world.heard()[before:], A) == []
+    assert told_in(world.heard()[before:], A) == [A]
     world.script("fails")
     await world.host.tell(commission_id, B)
     await world.failed(commission_id)
@@ -1619,7 +1619,7 @@ async def test_what_was_said_to_one_commission_is_said_again_where_the_session_w
     said = "\n".join(world.heard()[before:])
     assert said.index("list the pages") < said.index(WORK) < said.index(A)
     # (What was in the turn that failed may be said once more: built in, it is known to be there.)
-    assert told_in([said], A, B, "go on")[-1] == "go on" and told_in([said], A) == [A]
+    assert told_in([said], A, B, "go on")[-1] == "go on" and told_in([said], A) == [A, A]
 
 
 @runtimes(ACP)

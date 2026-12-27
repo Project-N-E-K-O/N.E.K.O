@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
 from nekopower.host import ledger as _ledger_facade  # noqa: F401 - what a test patches is read through it, as in the other modules
@@ -38,14 +38,17 @@ from .schema import (
     COMMISSION_OVER_REASON,
     ENDED_STATUSES,
     FINAL_STATUSES,
+    SAID_WITH_THE_NEXT_REASON,
     TO_TELL_BY_THE_USER,
     TO_TELL_KINDS,
     TO_TELL_STATES,
     Commission,
+    SaidTo,
     ToTell,
     _OPENED_IN,
     _TO_TELL_KEPT_UNTIL_TAKEN,
     _WAITS_NO_MORE,
+    _commission,
     _dump,
     _load,
     _to_tell_row,
@@ -332,6 +335,107 @@ class UntoldMixin:
                     again_of=row.id, event_seq=row.event_seq, refused=row.refused, created_at=row.created_at,
                 ))
             return moved
+
+        return await self.run(work)
+
+    async def said_along(self, commission_id: str) -> list[SaidTo]:
+        """Return what the user said to the commissions one goes on with, back to one that got done, the first filed first, and then to itself; empty where it goes on with none.
+
+        By ``continues``. With those that were filed to go on with the same
+        one and came to nothing before a session took them (their start
+        failed): what comes after goes on with the one the session is at
+        (``opened_last``), and what was said to them is as little heard.
+        Which was filed first is told by their rows, not by a clock.
+        """
+
+        def work(conn: sqlite3.Connection) -> list[SaidTo]:
+            one = "SELECT rowid AS number, * FROM commissions WHERE id = ?"
+            itself = conn.execute(one, (commission_id,)).fetchone()
+            went: dict[str, sqlite3.Row] = {}
+            before = itself["continues"] if itself is not None else None
+            while before and before != commission_id and before not in went:
+                row = conn.execute(one, (before,)).fetchone()
+                if row is None or row["status"] == "done":
+                    break
+                went[before] = row
+                for beside in conn.execute(
+                    "SELECT rowid AS number, * FROM commissions WHERE session_id = ? AND continues = ? AND status IN ('failed', 'blocked') "
+                    "AND rowid < ? AND NOT EXISTS (SELECT 1 FROM events WHERE events.commission_id = commissions.id AND events.type = 'opened')",
+                    (itself["session_id"], before, itself["number"]),
+                ):
+                    went.setdefault(beside["id"], beside)
+                before = row["continues"]
+            if not went:
+                return []
+            users = sorted(TO_TELL_BY_THE_USER)
+            along: list[SaidTo] = []
+            for row in [*sorted(went.values(), key=lambda each: each["number"]), itself]:
+                filed = conn.execute(
+                    "SELECT seq, payload FROM events WHERE commission_id = ? AND type = 'created' ORDER BY seq LIMIT 1", (row["id"],)
+                ).fetchone()
+                opened = conn.execute("SELECT 1 FROM events WHERE commission_id = ? AND type = 'opened' LIMIT 1", (row["id"],)).fetchone()
+                said = conn.execute(
+                    f"SELECT * FROM to_tell WHERE commission_id = ? AND kind IN ({', '.join('?' for _ in users)}) "
+                    "AND COALESCE(text, '') != '' ORDER BY id",
+                    (row["id"], *users),
+                ).fetchall()
+                found = _commission(row)
+                assert found is not None
+                along.append(SaidTo(
+                    commission=found,
+                    entry=f"{found.id}:{filed['seq'] if filed is not None else 1}",
+                    again=str(_load(filed["payload"]).get("_again") or "") if filed is not None else "",
+                    opened=opened is not None,
+                    rows=tuple(item for item in map(_to_tell_row, said) if item is not None),
+                ))
+            return along
+
+        return await self.run(work)
+
+    async def to_tell_carry(
+        self, commission_id: str, said: Iterable[tuple[Sequence[int], str, dict[str, Any]]], over: Collection[int] = (),
+    ) -> tuple[list[ToTell], list[int]]:
+        """Have a commission be told what the user said to those it goes on with and none of their sessions had.
+
+        Each of ``said`` is the rows that wait with it there (none for what such a
+        commission was given and nobody took), the words a page shows, and the
+        columns of the row it gets here. Those rows, and the ones that are
+        ``over`` (what it was given says them already), are void then: said
+        with this one, they are not said there as well, should that be taken up again.
+        In one transaction. Returns the rows written, and those that wait no more.
+
+        Left out is what waits there no longer: it was said, or taken back, or
+        that commission is under way again and says it itself. Nothing is
+        written for a commission that is over by now.
+        """
+        said, over = list(said), list(over)
+
+        def work(conn: sqlite3.Connection) -> tuple[list[ToTell], list[int]]:
+            stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            if stands is None or stands["status"] in FINAL_STATUSES:
+                return [], []
+            rows = [*over, *(row for waiting, _shown, _values in said for row in waiting)]
+            wait = {
+                int(row["id"]) for row in conn.execute(
+                    "SELECT to_tell.id FROM to_tell JOIN commissions ON commissions.id = to_tell.commission_id "
+                    f"WHERE to_tell.id IN ({', '.join('?' for _ in rows)}) AND to_tell.state = 'waiting' "
+                    "AND commissions.status IN ('failed', 'blocked')",
+                    rows,
+                )
+            }
+            written: list[ToTell] = []
+            for waiting, shown, values in said:
+                if waiting and not wait.intersection(waiting):
+                    continue
+                seq = self._event(conn, commission_id, "told", {
+                    # (It is no sign that a session is at work: none has it yet.)
+                    "text": shown, "queued": True, **({"_waits": True} if values["kind"] == "said" else {}),
+                    **({"_before": True} if values["more"].get("earlier") == "first" else {}),
+                })
+                written.append(self._to_tell(conn, commission_id, event_seq=seq, **values))
+            for row in wait:
+                self._settle_to_tell(conn, "id = ?", (row,), state="void", reason=SAID_WITH_THE_NEXT_REASON, now=self._clock())
+            return written, sorted(wait)
 
         return await self.run(work)
 

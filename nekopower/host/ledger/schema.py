@@ -157,7 +157,7 @@ JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
 # rows are of what the user said and it was not told, and what was handed over with it; of an answer:
 # the question it is to; of what the user said: that it is still to be heard). Left out by ``Ledger.events`` likewise.
 JOURNAL_ONLY_PAYLOAD_KEYS: frozenset[str] = frozenset(
-    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold", "_question", "_made", "_waits"}
+    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold", "_question", "_made", "_waits", "_again", "_before"}
 )
 # What the rows of a session itself are put under, in place of a commission (``events.commission_id``):
 # that it changed (``session_changed``), a summary of it made while no commission was under way, and
@@ -251,6 +251,8 @@ _WAITS_NO_MORE = (
 )
 # Why what a commission asked to be woken for is dropped with it.
 COMMISSION_OVER_REASON = "its commission is over"
+# Why what the user said to a commission is said there no more: the one that goes on with it says it (``to_tell_carry``).
+SAID_WITH_THE_NEXT_REASON = "said with the commission that goes on with this one"
 
 # Why a commission left unfinished by an earlier host process failed.
 HOST_ENDED_REASON = "the host process ended before this finished"
@@ -1384,6 +1386,21 @@ class ToTell:
     settled_at: float | None
     # How often a runtime turned it away, in whichever session.
     refused: int
+
+
+@dataclass(frozen=True, slots=True)
+class SaidTo:
+    """What the user said to one commission, for one that goes on with it (``Ledger.said_along``)."""
+
+    commission: Commission
+    # The entry of the journal that shows what it was given (``<commission>:<seq>``, as the journal names
+    # them); and the one of an earlier commission that this says once more, for a page's "try again" ("" for none).
+    entry: str
+    again: str
+    # A session took its opening message.
+    opened: bool
+    # All they said to it since, whatever became of that, in the order it was said.
+    rows: tuple[ToTell, ...]
 
 
 @dataclass(frozen=True, slots=True)

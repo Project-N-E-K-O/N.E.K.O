@@ -1,0 +1,417 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""What the user said to a commission that did not get done is there for the one that goes on with it: each of it once.
+
+What the earlier one's session never had is said as the user's words of now;
+what it had is said as said before, and only to a session that holds nothing
+of it. What an agent was told is read from the agent's side (``untold_world.py``).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.unit.nekopower.untold_world import ACP, BUILTIN, DSH, OUTSIDE, World, held, told_in
+
+pytestmark = pytest.mark.integration_serial
+
+WORK, A, B, C, D = "write the menu, one line only", "make it three lines", "keep the logo", "mind the margins", "in green"
+ALL = (WORK, A, B, C, D)
+
+
+@pytest.fixture
+async def world(request: Any, tmp_path: Path, monkeypatch: Any) -> Any:
+    made = World(request.param, tmp_path, monkeypatch)
+    await made.open()
+    yield made
+    await made.aclose()
+
+
+def runtimes(*names: str) -> Any:
+    return pytest.mark.parametrize("world", names or (BUILTIN, DSH, ACP), indirect=True)
+
+
+async def session_id(world: World) -> str:
+    if world.name == OUTSIDE:
+        return await world._theirs()
+    if not await world.host.ledger.sessions_named("Shop site"):
+        await world.host.open_session("Lan", "Shop site", runtime={ACP: "fake"}.get(world.name, world.name))
+    (session,) = await world.host.ledger.sessions_named("Shop site")
+    return session.id
+
+
+async def hand_over(world: World, text: str, **more: str) -> str:
+    return await world.host.commission_in_session(await session_id(world), text, **more)
+
+
+async def add(world: World, commission_id: str, *said: str) -> None:
+    for text in said:
+        assert await world.host.tell(commission_id, text), text
+
+
+async def undone(world: World, how: str = "acts") -> str:
+    """One that had the work and ``A``, and ends by ``how`` with ``B`` waiting; returns its id."""
+    world.script(held())
+    commission_id = await hand_over(world, WORK)
+    await world.at_turn(1)
+    await add(world, commission_id, A)
+    # (It acts on what it has before anything goes wrong: that is known to be with it.)
+    world.let_go_to(held("acts" if how != "goes_away" else how))
+    await world.at_turn(2)
+    await add(world, commission_id, B)
+    world.acted = True
+    if how == "host":
+        await world.went_away(cleanly=False)
+        await world.open()
+        # (What waits for it is read from the ledger where it is next looked for.)
+        await world.status(commission_id, "failed")
+        return commission_id
+    if how == "stopped":
+        await world.host.abort(commission_id)
+        await world.status(commission_id, "cancelled")
+        await world.released()
+        return commission_id
+    world.let_go()
+    await world.failed(commission_id)
+    return commission_id
+
+
+async def last_brief(world: World) -> dict[str, Any]:
+    """What a page's "try again" says once more: the last of what the latest turn began with."""
+    entries = (await world.host.journal.page(await session_id(world), before=None, limit=200))["entries"]
+    turn = [entry for entry in entries if entry["type"] == "turn"][-1]["id"]
+    briefs: list[dict[str, Any]] = []
+    for entry in entries:
+        if entry["turn"] == turn and entry["type"] == "brief":
+            briefs.append(entry)
+        elif entry["turn"] == turn and entry["type"] != "turn":
+            break
+    return briefs[-1]
+
+
+def heard_since(world: World, before: int = 0) -> str:
+    """What the agent was told since it had heard so many messages, but for what names an earlier commission: its title is how what it was given begins."""
+    # (Built in, the conversation holds the messages before it as well.)
+    heard = world.heard()[-1:] if world.name == BUILTIN else world.heard()[before:]
+    told = re.sub(r'(earlier commission,? )".*?"', r"\1", "\n".join(heard))
+    framed = re.compile(r"[^\n]*you have worked before.*?(=+ [0-9a-f]{16} =+).*?\1", re.S)
+    return framed.sub("", told)
+
+
+async def goes_on(
+    world: World, text: str = "", *, brief: dict[str, Any] | None = None, turns: tuple[Any, ...] = (), ends: str = "done",
+) -> tuple[str, str]:
+    """One that goes on with it, by what the user wrote or by "try again"; returns its id, and what its session was told."""
+    said = {"text": text}
+    if not text:
+        brief = brief or await last_brief(world)
+        said = {"text": brief["text"], "again": brief["id"]}
+    before = len(world.heard()) if world.models or world.name != BUILTIN else 0
+    world.script(*turns)
+    commission_id = await hand_over(world, **said)
+    await world.status(commission_id, ends)
+    if ends != "done":
+        await world.released()
+    return commission_id, heard_since(world, before)
+
+
+async def forgets(world: World, commission_id: str) -> None:
+    await world.begins_anew(commission_id)
+    if world.name == BUILTIN:
+        world.models.clear()
+
+
+def before_and_now(told: str) -> tuple[str, str]:
+    """What it was told as said before, and all the rest."""
+    found = re.search(r"said then and not now.*?^(=+ [0-9a-f]{16} =+)$(.*?)^\1$", told, re.M | re.S)
+    return (found[2], told[:found.start()] + told[found.end():]) if found else ("", told)
+
+
+@runtimes()
+@pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
+@pytest.mark.parametrize("how", ["acts", "goes_away", "host", "stopped"])
+@pytest.mark.parametrize("typed", [False, True], ids=["try-again", "typed"])
+async def test_each_thing_the_user_said_is_there_once(world: World, how: str, forgot: bool, typed: bool) -> None:
+    if how == "goes_away" and world.name == BUILTIN:
+        pytest.skip("it has no process of its own to lose")
+    if how == "stopped" and not typed:
+        pytest.skip("a page has no such button for what the user stopped")
+    first = await undone(world, how)
+    rows = await _states(world, first)
+    if forgot:
+        await forgets(world, first)
+    again = "" if typed else (await last_brief(world))["text"]
+    second, told = await goes_on(world, D if typed else "")
+    before, now = before_and_now(told)
+    given = D if typed else again
+    had = [WORK, *(text for text in (A, B) if rows[text] in ("taken", "acted"))]
+    waited = [text for text in (A, B) if rows[text] == "waiting"]
+    assert B not in had and (how != "stopped" or not waited)
+    # Its own words, and those nobody heard: now, once, in the order they were said.
+    assert told_in([now], *ALL) == [text for text in ALL if text == given or text in waited]
+    # What the earlier one had: as said before, once, and only to a session that holds nothing of it.
+    assert told_in([before], *ALL) == ([text for text in had if text != given] if forgot else [])
+    assert (await world.host.ledger.get(second)).continues == first
+    await world.read_anew()
+
+
+@runtimes()
+@pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
+@pytest.mark.parametrize("began", [False, True], ids=["never-began", "began"])
+async def test_what_was_said_to_the_first_is_there_though_the_second_did_not_get_done_either(world: World, began: bool, forgot: bool) -> None:
+    first = await undone(world)
+    agents = world.host.task_agents
+    if began:
+        second, _told = await goes_on(world, C, turns=("acts",), ends="failed")
+    else:
+        pays = agents._pay_first_request
+
+        async def nothing_left(_session: Any) -> bool:
+            return False
+
+        world.monkeypatch.setattr(agents, "_pay_first_request", nothing_left)
+        second, told = await goes_on(world, C, ends="failed")
+        assert world.name == BUILTIN or told_in([told], *ALL) == []
+        world.monkeypatch.setattr(agents, "_pay_first_request", pays)
+        # (That one never got to its session: the next goes on with the first by name.)
+        assert [row.text for row in await world.host.ledger.to_tell_unsaid(second)] == [B]
+    if forgot:
+        await forgets(world, first)
+    third, told = await goes_on(world, D)
+    assert (await world.host.ledger.get(third)).continues == (second if began else first)
+    before, now = before_and_now(told)
+    assert told_in([now], *ALL) == ([D] if began else [B, C, D])
+    assert told_in([before], *ALL) == ([] if not forgot else [WORK, A, B, C] if began else [WORK, A])
+    # Once it got done, that is the end of it: nothing of all this is said to what comes after.
+    fourth, told = await goes_on(world, "and a new one")
+    assert told_in([told], *ALL) == [] and (await world.host.ledger.get(fourth)).continues == third
+
+
+@runtimes(ACP)
+@pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
+async def test_what_changed_it_comes_after_what_is_said_once_more(world: World, forgot: bool) -> None:
+    """Where the latest turn began with the work itself, that is what "try again" says: what was said later is no older for that."""
+    world.script(held("acts"))
+    first = await hand_over(world, WORK)
+    await world.at_turn(1)
+    await add(world, first, A, B)
+    world.acted = True
+    world.let_go()
+    await world.failed(first)
+    entries = (await world.host.journal.page(await session_id(world), before=None, limit=200))["entries"]
+    if forgot:
+        await forgets(world, first)
+    _second, told = await goes_on(world, brief=next(entry for entry in entries if entry["type"] == "brief" and entry["text"] == WORK))
+    assert told_in([told], *ALL) == [WORK, A, B]
+    page = await world.host.journal.page(await session_id(world), before=None, limit=200)
+    last = [entry for entry in page["entries"] if entry["type"] == "turn"][-1]["id"]
+    assert [entry["text"] for entry in page["entries"] if entry["turn"] == last and entry["type"] == "brief"] == [WORK, A, B]
+
+
+@runtimes(ACP, OUTSIDE)
+async def test_what_the_user_wrote_anew_is_said_last_also_on_the_page(world: World) -> None:
+    await undone(world)
+    second, told = await goes_on(world, WORK)
+    assert told_in([told], *ALL) == [B, WORK]
+    # (One the user began in another program is told what they say, and no word of the host's.)
+    assert world.name != OUTSIDE or told == f"{B}\n\n{WORK}"
+    entries = (await world.host.journal.page(await session_id(world), before=None, limit=200))["entries"]
+    briefs = [entry for entry in entries if entry["commission"] == second and entry["type"] == "brief"]
+    assert [entry["text"] for entry in briefs] == [B, WORK]
+    assert not any(entry.get("unheard") or entry.get("unsaid") for entry in briefs)
+
+
+@runtimes(BUILTIN, ACP)
+@pytest.mark.parametrize("queued", [False, True], ids=["as-it-is-given", "while-it-waits"])
+async def test_what_the_user_put_back_into_the_input_is_not_said_twice(world: World, queued: bool) -> None:
+    await undone(world)
+    if not queued:
+        _second, told = await goes_on(world, f"{B}\n{D}")
+        assert told_in([told], *ALL) == [B, D]
+        return
+    world.full()
+    before = len(world.heard())
+    second = await hand_over(world, D)
+    await add(world, second, B)
+    world.script()
+    world.room()
+    await world.status(second, "done")
+    assert told_in([heard_since(world, before)], *ALL) == [D, B]
+
+
+@runtimes(ACP)
+async def test_what_goes_on_with_another_says_it_and_not_that_one_as_well(world: World) -> None:
+    """Taken up again itself after all, it is told what is new, and not what its session had from the other."""
+    first = await undone(world)
+    await goes_on(world, C, turns=("acts",), ends="failed")
+    before = len(world.heard())
+    await world.goes_on(first, D)
+    assert told_in(world.heard()[before:], A, B, C, D) == [D]
+
+
+@runtimes()
+async def test_one_begun_anew_once_more_is_told_all_of_it_again(world: World) -> None:
+    """The same commission, taken up in yet another session: with what the one before it was told."""
+    first = await undone(world)
+    second, _told = await goes_on(world, C, turns=("acts",), ends="failed")
+    await forgets(world, first)
+    before = 0 if world.name == BUILTIN else len(world.heard())
+    await world.goes_on(second, D)
+    framed, now = before_and_now(heard_since(world, before))
+    assert told_in([framed], *ALL) == [WORK, A, B] and told_in([now], *ALL) == [C, D]
+
+
+@runtimes(ACP)
+async def test_an_answer_nobody_heard_comes_with_what_was_asked(world: World) -> None:
+    world.script("asks")
+    first = await hand_over(world, WORK)
+    await world.at_rest(first)
+    await world.status(first, "waiting_user")
+    (session,) = world.host.task_agents._sessions.values()
+
+    async def on_its_way(*_args: Any, **_more: Any) -> None:
+        """It never gets there."""
+
+    world.monkeypatch.setattr(world.host.task_agents._runtime_of(session), "prompt", on_its_way)
+    assert await world.host.answer(first, A)
+    await world.went_away(cleanly=False)
+    await world.open()
+    await world.status(first, "failed")
+    await forgets(world, first)
+    _second, told = await goes_on(world, D)
+    before, now = before_and_now(told)
+    assert f"You asked: Which colour?\nThe user answered: {A}\n\n{D}" in now
+    assert told_in([before], *ALL) == [WORK] and told_in([now], *ALL) == [A, D]
+
+
+@runtimes(ACP)
+async def test_what_is_too_long_for_it_is_left_out_from_the_oldest_and_stays_not_heard(world: World) -> None:
+    from config.nekopower_settings import TASK_AGENT_SAID_EARLIER_MAX_TOKENS
+    from config.prompts.prompts_nekopower_brain import TASK_AGENT_SAID_EARLIER_LEFT_OUT as LEFT_OUT
+
+    first = await undone(world)
+    world.script(held("acts"))
+    long = "the footer is to be blue " * (TASK_AGENT_SAID_EARLIER_MAX_TOKENS // 6 - 20)
+    second = await hand_over(world, C)
+    before = world.turns()
+    await world.at_turn(before)
+    await add(world, second, B + " as it is", long.strip())
+    world.let_go()
+    await world.failed(second)
+    _third, told = await goes_on(world, D)
+    assert LEFT_OUT not in told and told.count(long.strip()) == 1 and B + " as it is" in told
+    # Of three as long, the last is what there is room for.
+    world.script(held("acts"))
+    fourth = await hand_over(world, C)
+    await world.at_turn(world.turns())
+    await add(world, fourth, "one " + long.strip(), "two " + long.strip())
+    world.let_go()
+    await world.failed(fourth)
+    fifth, told = await goes_on(world, D)
+    assert LEFT_OUT in told and "two the footer" in told and "one the footer" not in told
+    assert [row.text[:3] for row in await world.host.ledger.to_tell_waiting(fourth)] == ["one"]
+    assert (await world.host.ledger.get(fifth)).status == "done"
+
+
+@runtimes(BUILTIN)
+async def test_a_note_of_another_session_does_not_speak_for_the_user(world: World) -> None:
+    """What nobody heard waits for the user to go on with it: a commission filed for somebody else's words is not told it as theirs."""
+    first = await undone(world)
+    note, _made = await world.host.ledger.create(
+        lanlan_name="Lan", title="a note", dispatch_text="a note", source="session", route="task_agent",
+        session_id=await session_id(world), continues=first,
+    )
+    from nekopower.host.task_agents.earlier import said_earlier
+
+    found = said_earlier(await world.host.ledger.said_along(note.id))
+    assert (found.now, found.over) == ([], []) and [each.text for each in found.before] == [WORK, A]
+
+
+def _along(*told: dict[str, Any]) -> list[Any]:
+    """Commissions as the ledger has them, the last being the one that goes on with the others; of each what was said to it, and what became of that."""
+    from types import SimpleNamespace
+
+    from nekopower.host.ledger import SaidTo, ToTell
+
+    number, along = 0, []
+    for at, one in enumerate(told):
+        rows = []
+        for place, (text, state, *more) in enumerate(one.get("said", ()), start=2):
+            number += 1
+            rows.append(ToTell(
+                id=number, commission_id=f"c{at}", kind=(more or ["said"])[0], text=text, tainted=False, more={}, question_id=None, again_of=None,
+                event_seq=place, state=state, reason="", session_id="s", created_at=0.0, settled_at=None, refused=0,
+            ))
+        commission: Any = SimpleNamespace(
+            id=f"c{at}", source="console", parent_id=None, user_text=one["given"], dispatch_text=one["given"], created_at=0.0,
+            status=one.get("status", "failed"),
+        )
+        along.append(SaidTo(commission, f"c{at}:1", one.get("again", ""), one.get("opened", True), tuple(rows)))
+    return along
+
+
+def _found(*told: dict[str, Any]) -> dict[str, list[str]]:
+    from nekopower.host.task_agents.earlier import said_earlier
+
+    found = said_earlier(_along(*told))
+    return {
+        "had": [each.text for each in found.before], "first": [each.text for each in found.now if each.is_before],
+        "then": [each.text for each in found.now if not each.is_before], "over": found.over,  # type: ignore[dict-item]
+    }
+
+
+def test_the_same_words_said_again_to_a_later_one_are_said_once_and_last() -> None:
+    blue, green = "make it blue", "make it green"
+    # They changed their mind and back: what they said last is what they want.
+    assert _found({"given": blue, "said": [(green, "taken")]}, {"given": blue, "status": "queued"})["had"] == [green]
+    assert _found({"given": WORK, "said": [(blue, "taken"), (green, "taken"), (blue, "taken")]}, {"given": D, "status": "queued"})["had"] == [
+        WORK, blue, green, blue,
+    ]
+    # Said once more by a page's button they are no later than they were.
+    again = {"given": blue, "again": "c0:1", "status": "queued"}
+    assert _found({"given": blue, "said": [(green, "waiting")]}, again) == {"had": [], "first": [], "then": [green], "over": []}
+    assert _found({"given": blue, "said": [(green, "taken")]}, {"given": blue, "again": "c0:1"}, {"given": D, "status": "queued"})["had"] == [blue, green]
+
+
+def test_what_merely_stands_within_other_words_is_something_else() -> None:
+    new = {"given": "make the logo bigger", "status": "queued"}
+    assert _found({"given": WORK, "said": [("the logo", "waiting")]}, new)["first"] == ["the logo"]
+    assert _found({"given": WORK, "said": [("the logo", "waiting")]}, {"given": "bigger\nthe logo", "status": "queued"}) == {
+        "had": [WORK], "first": [], "then": [], "over": [1],
+    }
+    # Two questions answered alike were both answered.
+    yes = {"given": WORK, "said": [("yes", "taken", "answer")]}
+    assert _found(yes, {"given": "yes", "said": [("yes", "taken", "answer")]}, new)["had"] == [WORK, "yes", "yes", "yes"]
+
+
+def test_what_the_user_called_off_is_not_said_after_all() -> None:
+    new = {"given": D, "status": "queued"}
+    assert _found({"given": WORK, "said": [(A, "taken"), (B, "void")], "status": "cancelled"}, new) == {"had": [WORK, A], "first": [], "then": [], "over": []}
+    assert _found({"given": WORK, "opened": False, "status": "cancelled"}, new)["first"] == []
+    # What nobody took of one whose start failed is said; so is what it was given itself.
+    assert _found({"given": WORK, "opened": False, "said": [(A, "waiting")]}, new)["first"] == [WORK, A]
+    # One that is under way again says its own.
+    assert _found({"given": WORK, "said": [(A, "waiting")], "status": "working"}, new)["first"] == []
+
+
+async def _states(world: World, commission_id: str) -> dict[str, str]:
+    def read(conn: Any) -> dict[str, str]:
+        return {row["text"]: row["state"] for row in conn.execute("SELECT text, state FROM to_tell WHERE commission_id = ?", (commission_id,))}
+
+    return await world.host.ledger.run(read)

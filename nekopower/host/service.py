@@ -1258,6 +1258,7 @@ class NekoPowerHost:
 
     async def commission_in_session(
         self, session_id: str, text: str, *, character: Callable[[], Awaitable[str | None]] | None = None, request: str = "",
+        again: str = "",
     ) -> str:
         """File what the user said in the agency as a commission of one session, and start it. Returns its id.
 
@@ -1277,7 +1278,8 @@ class NekoPowerHost:
         One the user began in another program becomes a session of the host's
         own with this (``OutsideSessions.before_work``, with the codes it
         refuses it with), ``character``'s. ``request``: the number of the
-        page's request, on record with the commission.
+        page's request, on record with the commission; ``again``: the entry of the
+        journal it says once more, by its id, where a page tries again what did not get done.
         """
         self._first_use()
         if not self._agency_takes_work():
@@ -1306,7 +1308,7 @@ class NekoPowerHost:
 
         try:
             commission_id = await self.task_agents.commission_in_session(
-                session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work, request=request,
+                session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work, request=request, again=again,
             )
         except ValueError as refused:
             if str(refused) == "not_taking_work" and not self._agency_takes_work():

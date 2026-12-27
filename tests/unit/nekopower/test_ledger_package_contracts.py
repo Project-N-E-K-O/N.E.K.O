@@ -77,7 +77,8 @@ EXPECTED_MIXIN_BASES = (
 # 264: a commission with which run of it that is and since which row it stands so, read as one (get_as_of).
 # 265: what is on record of a page's request, by its number (request_on_record).
 # 266: whether a commission was told more since the user took it back (_told_since).
-EXPECTED_TOTAL_LEDGER_METHODS = 266
+# 268: what the user said to the commissions one goes on with, and that it is told what none of them heard (said_along, to_tell_carry).
+EXPECTED_TOTAL_LEDGER_METHODS = 268
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all five domain submodules. Any additional

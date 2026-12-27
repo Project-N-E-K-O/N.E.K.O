@@ -248,6 +248,8 @@ class _Builder:
         self.unsaid: set[str] = set()
         # Those of them nobody is to be told any more, whatever becomes of the commission.
         self.given_up: set[str] = set()
+        # What the user said before what the commission was given, to one it goes on with that did not hear it (``said_along``).
+        self.before: set[str] = set()
         # What the user said and is still to be heard, by the ledger: shown so (``unheard``) while somebody is about to hear it.
         self.waits: set[str] = set()
         # The question an answer is shown with, by what the answer's own entry would be called.
@@ -331,16 +333,17 @@ class _Builder:
         waiting, self.waiting = self.waiting, []
         redirects, self.redirects = self.redirects, []
         # It begins with what the commission was given, where it was not told that yet, and then with
-        # what was said to it since, in the order it was said. All of it as of this row: a page that
+        # what was said to it since, in the order it was said (and before that, with what was said before it). All of it as of this row: a page that
         # looks on is told of it at once and in this order.
         said = [
             *waiting,
             *(self._brief(each, "user", True, str(each.payload.get("text") or ""), **_asked_by(each.payload)) for each in redirects),
         ]
-        begins = sorted(said, key=lambda entry: entry["cursor"])
+        begins = sorted(said, key=lambda entry: (entry["id"] not in self.before, entry["cursor"]))
         if not self.briefed:
-            begins.insert(0, self._given(row))
-            begins[0]["cursor"] = turn["cursor"]
+            given = self._given(row)
+            given["cursor"] = turn["cursor"]
+            begins.insert(sum(entry["id"] in self.before for entry in begins), given)
         for rank, entry in enumerate(begins):
             entry["turn"] = turn_id
             entry["cursor"] = max(entry["cursor"], turn["cursor"])
@@ -473,6 +476,8 @@ class _Builder:
         human = payload.get("human") is not False
         # ``unheard``: the task agent has none of it yet, and may never have, should the user take it back.
         entry = self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""), **_asked_by(payload))
+        if payload.get("_before") is True:
+            self.before.add(entry["id"])
         if payload.get("_waits") is True:
             self.waits.add(entry["id"])
             entry["unheard"] = True

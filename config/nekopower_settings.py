@@ -686,6 +686,11 @@ TASK_AGENT_ASKED_BEFORE_MAX_TOKENS = 800
 """How much of a question the user answered is said again with the answer, to a session begun anew
 in place of the one that had asked (``Word.heard``): with what was offered, where it was a choice."""
 
+TASK_AGENT_SAID_EARLIER_MAX_TOKENS = 2400
+"""How much of what the user said to the commissions one goes on with, those left undone, is said in the
+message that opens it (``said_earlier``): what none of their sessions had, and, to a session that holds
+nothing of them, what those had. The latest of it, whole sentences; the task agent is told where some is left out."""
+
 CARD_TITLE_MAX_TOKENS = 16
 """Cap on the title on a session's card (a short name for what it is to the
 user; some 12 tokens are asked for)."""

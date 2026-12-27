@@ -456,7 +456,9 @@ export const useAgencyStore = defineStore('agency', () => {
     }
     if (known.size) sent.value = sent.value.filter((each) => !known.has(each.id))
   }
-  async function say(session: string, text: string, how: Say | 'start') {
+  /** `entry`: what it says once more, as it was said there ("try again"). */
+  async function say(session: string, text: string, how: Say | 'start', entry?: string) {
+    const said = text
     const row = rows.get(session)
     let commission = row?.commission?.id
     if (how === 'aside') {
@@ -520,7 +522,7 @@ export const useAgencyStore = defineStore('agency', () => {
     sent.value = sent.value.filter((each) => (each.state !== 'back' && each.state !== 'failed') || each.session !== session || !isSame(each, text) || !each.failure || isUnsettled(each))
     try {
       if (how === 'start') {
-        const { commission_id: made, run } = await startCommission(session, text, mine.request)
+        const { commission_id: made, run } = await startCommission(session, text, mine.request, ...(entry && text === said ? [entry] : []))
         const shown = now()
         if (shown?.state === 'back') isHeard(shown, { commission_id: made, run })
         else if (shown) Object.assign(shown, { commission: made, run })

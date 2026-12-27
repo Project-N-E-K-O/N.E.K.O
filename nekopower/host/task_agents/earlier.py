@@ -1,0 +1,194 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""What the user said to the commissions one goes on with, for the message that opens it.
+
+A commission that did not get done is gone on with by one of its own
+(``Commission.continues``). ``said_earlier`` puts together, from what the
+ledger has of them (``Ledger.said_along``), each thing the user said to those,
+once, whichever of them it was said to and however often it was passed on:
+what none of their sessions had is said to this one as the user's words of
+now, what they had is said to a session that holds none of it as said before
+(``Word.heard``). Nothing is read or written here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from nekopower.host.ledger import SaidTo, ToTell
+from .untold import Word
+
+# What these commissions were given is not the user's words: another session, a schedule, or whoever started them wrote it.
+_GIVEN_BY_OTHERS = frozenset({"session", "ask", "cron", "task_agent"})
+_HAD = frozenset({"taken", "acted"})
+
+
+@dataclass(slots=True, eq=False)
+class Said:
+    """One thing the user said, wherever along the commissions it was passed on since."""
+
+    # The entry of the journal that shows it first: what it is known by.
+    entry: str
+    kind: str
+    text: str
+    created_at: float
+    # Which of the commissions it was said to last, by their order.
+    last: int
+    # As it was put down first; None for what a commission was given.
+    row: ToTell | None = None
+    # A session had it. And whether, by what became of it last, it is still to be said; not where the user
+    # stopped what it was said to, or took it back.
+    heard: bool = False
+    waits: bool = False
+    # Its rows that wait, with commissions that are over.
+    waiting: list[int] = field(default_factory=list)
+    # It is among what was said to the commission itself.
+    is_its_own: bool = False
+    # It was said before what the commission was given.
+    is_before: bool = True
+
+    def became(self, at: int, *, heard: bool, waits: bool) -> None:
+        self.last, self.heard, self.waits = at, self.heard or heard, waits
+
+    def shown(self) -> str:
+        """The words a page shows: an answer is told the task agent as its runtime reads answers."""
+        raw = (self.row.more.get("raw") or {}) if self.row is not None else {}
+        return str((raw.get("shown") or {}).get("said") or self.text)
+
+    def again(self) -> Word:
+        """Return it as it is said once more, to a session that holds nothing of it."""
+        if self.row is not None:
+            word = Word.of(self.row)
+            word.heard = True
+            return word
+        return Word(self.entry.rpartition(":")[0], self.kind, self.text, (0, 0), heard=True)
+
+    def carried(self, text: str) -> dict[str, Any]:
+        """Return the columns of the row by which another commission is told it (``Ledger.to_tell_carry``)."""
+        row, more = self.row, {}
+        if row is not None:
+            more = {name: value for name, value in row.more.items() if name in ("raw", "asked")}
+        return {
+            # (To leave what it was at for this: there is nothing it is at any more.)
+            "kind": "answer" if self.kind == "answer" else "said", "text": text, "created_at": self.created_at,
+            "more": {**more, "of": self.entry, "earlier": "first" if self.is_before else "then"},
+            **({"tainted": row.tainted, "question_id": row.question_id, "again_of": row.id} if row is not None else {}),
+        }
+
+
+@dataclass(slots=True)
+class Earlier:
+    """What ``said_earlier`` found, each in the order it was said."""
+
+    # What none of the sessions had: to be said as the user's words of now.
+    now: list[Said] = field(default_factory=list)
+    # What one of them had.
+    before: list[Said] = field(default_factory=list)
+    # The rows of what is said already with what the commission was given, or was told since.
+    over: list[int] = field(default_factory=list)
+
+
+def _on_lines_of_its_own(text: str, whole: str) -> bool:
+    """Whether a text holds all of another on lines of its own, as a page puts back into the input what was not heard."""
+    return f"\n{text.strip()}\n" in f"\n{whole.strip()}\n"
+
+
+def said_earlier(along: Sequence[SaidTo]) -> Earlier:
+    """Return what of the user's words the last of these commissions is to be told, those before it being the ones it goes on with.
+
+    A page's "try again" files one with words that were said before
+    (``SaidTo.again``): they stand where they were first said, what came after
+    them being what they were changed by. What the user wrote anew was said last.
+    """
+    if not along:
+        return Earlier()
+    said: list[Said] = []
+    known: dict[str, Said] = {}
+    given: Said | None = None
+    itself = len(along) - 1
+    for at, told in enumerate(along):
+        commission = told.commission
+        is_undone = commission.status in ("failed", "blocked")
+        if commission.parent_id is None and commission.source not in _GIVEN_BY_OTHERS:
+            each = known.get(told.again)
+            if each is None:
+                each = Said(told.entry, "said", commission.user_text or commission.dispatch_text, commission.created_at, at)
+                said.append(each)
+            known[told.entry] = each
+            if at == itself:
+                given = each
+            else:
+                # (That it was opened may not have got on record: what it had says so too.)
+                has = told.opened or any(row.state in _HAD for row in told.rows)
+                each.became(at, heard=has, waits=is_undone and not has)
+        for row in told.rows:
+            entry = f"{commission.id}:{row.event_seq}" if row.event_seq is not None else f"{commission.id}/{row.id}"
+            each = known.get(str(row.more.get("of") or "")) or known.get(entry)
+            if each is None:
+                each = Said(entry, row.kind, str(row.text), row.created_at, at, row)
+                said.append(each)
+            known[entry] = each
+            waits = row.state == "waiting" and is_undone and at != itself
+            each.became(at, heard=row.state in _HAD, waits=waits)
+            if waits:
+                each.waiting.append(row.id)
+            each.is_its_own = each.is_its_own or at == itself
+
+    told_now = along[itself].commission
+    words = (told_now.user_text, told_now.dispatch_text) if given is not None else ()
+    found = Earlier()
+    where = said.index(given) if given is not None else len(said)
+    for at, each in enumerate(said):
+        if each.is_its_own:
+            continue
+        each.is_before = at <= where
+        # Said once more since, to a later one: put back into the input, or in the same words. (The same words twice to one
+        # are two things said. And of two questions answered alike, both answers were given.)
+        is_repeated = (at <= where and any(_on_lines_of_its_own(each.text, whole) for whole in words)) or any(
+            later.last > each.last and later.kind != "answer" and _on_lines_of_its_own(each.text, later.text) for later in said[at + 1:]
+        )
+        if is_repeated and not (each.kind == "answer" and each.heard):
+            found.over += each.waiting
+        elif each.heard:
+            found.before.append(each)
+        elif each.waits and given is not None:
+            # (Not to one that nobody but another session, or a schedule, had filed: the user is not speaking then.)
+            found.now.append(each)
+    return found
+
+
+def within(said: Iterable[Said], room: int, *, alone: bool) -> tuple[list[tuple[Said, str]], bool]:
+    """Return the latest of these that fit in ``room`` tokens, in their order, each with its text; and whether some is left out.
+
+    Whole ones; but where ``alone`` (nothing else is said along with them)
+    even the last does not fit, as much of that as does. An answer is
+    counted with what was asked.
+    """
+    from utils.tokenize import count_tokens, truncate_to_tokens
+    from .types import asked_in_words
+
+    kept: list[tuple[Said, str]] = []
+    said = list(said)
+    for each in reversed(said):
+        asked = asked_in_words(each.row.more.get("asked") or {}) if each.kind == "answer" and each.row is not None else ""
+        needs = count_tokens(each.text) + (count_tokens(asked) if asked else 0)
+        if needs > room:
+            cut = truncate_to_tokens(each.text, room) if alone and not kept and room > 0 else ""
+            return [*([(each, cut)] if cut else []), *reversed(kept)], True
+        kept.append((each, each.text))
+        room -= needs
+    return kept[::-1], False

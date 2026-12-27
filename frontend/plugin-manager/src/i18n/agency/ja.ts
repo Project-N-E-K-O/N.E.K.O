@@ -135,7 +135,6 @@ const messages: AgencyMessages = {
   trouble: {
     unsaid: {
       plain: '聞いていない言葉が **{count} 件**あります',
-      left: '聞いていない言葉が **{count} 件**あります。「{act}」でも伝わりません',
       told: '聞いていない言葉が **{count} 件**あります。「{act}」で一緒に伝わります',
     },
     failed: 'この用事はできませんでした',
