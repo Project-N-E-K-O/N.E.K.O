@@ -1,5 +1,6 @@
 /** A familiar of another program, from being picked to being given its first task, against the same stand-in for the host as `agency.e2e.ts`. */
 import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { createMock } from '../../scripts/agency-mock.mjs'
 
 let mock: ReturnType<typeof createMock>
@@ -168,6 +169,39 @@ for (const [when, last] of [['somebody is made for it', '**/console/familiars'],
     expect(briefs.map((each) => each.text)).toEqual([words])
   })
 }
+
+/** An answer that was carried along, in the line it is shown in with what was asked; and by how much each stands out of its place. */
+async function answered(page: Page, asked: string, text: string, more = {}) {
+  useUp()
+  const journal = mock.state.journals.get('s-xiaodi')!
+  const turn = journal.filter((each) => each.type === 'turn').pop()!
+  const at = Math.max(...journal.map((each) => each.cursor)) + 1
+  journal.push({ type: 'brief', id: `${turn.commission}:${at}`, cursor: at, rev: at, at: turn.at, turn: turn.id, commission: turn.commission, from: 'user', human: true, earlier: true, asked, text, ...more })
+  await page.goto(`${origin}/ui/agency/s/s-xiaodi`)
+  const line = page.locator('.turn__asked .step__line')
+  await expect(line).toContainText(asked)
+  const cut = await line.evaluate((each) => {
+    const by = (one: Element) => one.scrollWidth - one.clientWidth
+    return { question: by(each.querySelector('.step__what')!), answer: by(each.querySelector('.step__end > span')!), line: by(each) }
+  })
+  return { line, cut }
+}
+test('however long an answer was, what was asked stands beside it, and all of it is there once the line is opened', async ({ page }) => {
+  // (With something in it that has no place to break.)
+  const words = `${'按体积排，电视单独一趟；'.repeat(12)}https://example.com/${'a'.repeat(160)}`
+  const { line, cut } = await answered(page, '一样重的时候按什么排？', words)
+  expect(cut).toEqual({ question: 0, answer: expect.any(Number), line: 0 })
+  expect(cut.answer).toBeGreaterThan(0)
+  await line.click()
+  const all = page.locator('.turn__asked .note')
+  await expect(all).toHaveText(words)
+  expect(await all.evaluate((each) => each.scrollWidth - each.clientWidth)).toBe(0)
+})
+test('however long what was asked is, a short answer stands beside it whole', async ({ page }) => {
+  const { cut } = await answered(page, '跑这条命令之前要不要先备份一份总表？'.repeat(12), '可以，先备份', { unsaid: true })
+  expect(cut).toEqual({ question: expect.any(Number), answer: 0, line: 0 })
+  expect(cut.question).toBeGreaterThan(0)
+})
 
 test('an agent of another maker is not called in by an Enter: the keys stand on the button that refuses', async ({ page }) => {
   mock.set('asking')
