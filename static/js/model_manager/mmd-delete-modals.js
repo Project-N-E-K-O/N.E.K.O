@@ -397,8 +397,8 @@
             await loadMMDUserAnimations();
             const refreshed = await loadMMDAnimations();
 
-            // A newer catalog owns the selection, but this delete still needs a result.
-            if (refreshed !== false && mmdAnimationSelect && previousAnimUrl) {
+            // Only a successful, current catalog can establish that a motion is missing.
+            if (refreshed === 'ready' && mmdAnimationSelect && previousAnimUrl) {
                 const optionExists = Array.from(mmdAnimationSelect.options).some(opt => opt.value === previousAnimUrl);
                 if (optionExists) {
                     // 动画仍然存在，恢复选择

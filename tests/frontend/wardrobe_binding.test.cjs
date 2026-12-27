@@ -3228,6 +3228,35 @@ test('MMD idle refresh cannot restore deleted files from a slower model request'
     assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd']});
 });
 
+test('MMD catalog failure cannot be cleared by an older idle request', async t => {
+    const {ctx,document}=mmdMotionFixture(t);
+    let finish;
+    ctx.RequestHelper.fetchJson=()=>new Promise(resolve=>{finish=resolve;});
+    const older=ctx.loadMmdIdleAnimationOptions({keepSelection:()=>true});
+    ctx.RequestHelper.fetchJson=async()=>{throw new Error('offline');};
+    assert.equal(await ctx.loadMMDAnimations({refreshIdle:true}),'failed');
+    finish({success:true,animations:['removed.vmd']});
+    assert.equal(await older,false);
+    assert.equal(document.querySelector('#mmd-idle-animation-multiselect').dataset.catalogFailed,'true');
+    assert.equal(document.querySelector('input[value="removed.vmd"]'),null);
+});
+
+test('MMD catalog distinguishes failed refreshes from a valid empty list', async t => {
+    const {ctx,document}=mmdMotionFixture(t);
+    const idle=document.querySelector('#mmd-idle-animation-multiselect');
+    for (const result of [new Error('offline'),{success:false,animations:[]},{success:true}]) {
+        ctx.RequestHelper.fetchJson=async()=>{
+            if (result instanceof Error) throw result;
+            return result;
+        };
+        assert.equal(await ctx.loadMMDAnimations({refreshIdle:true}),'failed');
+        assert.equal(idle.dataset.catalogFailed,'true');
+    }
+    ctx.RequestHelper.fetchJson=async()=>({success:true,animations:[]});
+    assert.equal(await ctx.loadMMDAnimations({refreshIdle:true}),'ready');
+    assert.equal(idle.dataset.catalogFailed,'false');
+});
+
 for (const failure of [false,true]) {
     test('MMD catalog generation rejects stale '+(failure?'failure':'success')+' after a file change',async t=>{
         const {ctx,document,save,modelOnly,recover}=mmdMotionFixture(t);
@@ -3245,7 +3274,7 @@ for (const failure of [false,true]) {
         document.querySelectorAll('input')[1].click();
         ctx.mmdAnimationSelect.value='new.vmd';
         finish();
-        assert.equal(await old,false);
+        assert.equal(await old,'stale');
         assert.equal(ctx.mmdAnimationSelect.value,'new.vmd');
         assert.equal(document.querySelector('#mmd-idle-animation-multiselect').dataset.catalogFailed,'false');
         assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd','new.vmd']});

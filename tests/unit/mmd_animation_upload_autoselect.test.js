@@ -233,6 +233,9 @@ test('superseded VMD upload refresh still reports success without changing selec
     finish({ success: true, animations: [listEntry('/user_mmd/animation', 'new.vmd')] });
     await Promise.all([upload, newer]);
     assert.equal(page.uploadOwner, undefined);
+    assert.equal(page.select.value, '');
+    assert.equal(page.playButton.disabled, true);
+    assert.ok(page.buttonTextUpdates.every(value => value === ''));
     assert.match(page.notices.at(-1), /上传成功/);
 });
 

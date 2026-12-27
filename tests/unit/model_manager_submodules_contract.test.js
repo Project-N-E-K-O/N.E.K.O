@@ -427,7 +427,7 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     const fetchCalls = [];
     let modelListReloaded = 0;
     let animListReloaded = 0;
-    let superseded = false;
+    let refreshStatus = 'ready';
 
     win.mmdManager = {
         currentAnimationUrl: '/user_vmd/dance.vmd',
@@ -478,12 +478,13 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
         loadMMDModels: async () => { modelListReloaded += 1; },
         loadMMDAnimations: async () => {
             animListReloaded += 1;
-            if (superseded) {
+            if (refreshStatus === 'stale') {
                 mmdAnimationSelect.value = '/user_vmd/new.vmd';
                 mmdAnimationSelect.options = [{value:'/user_vmd/dance.vmd'}, {value:mmdAnimationSelect.value}];
-                return false;
+            } else {
+                mmdAnimationSelect.options = [];
             }
-            mmdAnimationSelect.options = [];
+            return refreshStatus;
         },
         resetMmdPlaybackState: () => { resetPlaybackCount += 1; },
     });
@@ -523,6 +524,21 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     assert.equal(animListReloaded, 1);
     assert.ok(statusCalls.length >= 2);
 
+    // A failed refresh cannot prove that an unrelated playing file disappeared.
+    refreshStatus = 'failed';
+    mmdAnimationSelect.value = '/user_vmd/keep.vmd';
+    win.mmdManager.currentAnimationUrl = mmdAnimationSelect.value;
+    playMmdAnimationBtn.disabled = false;
+    const resetsBeforeFailure = resetPlaybackCount;
+    const retryCheckbox = mmdUserAnimList.children[0].children[0];
+    retryCheckbox.checked = true;
+    retryCheckbox.dispatchEvent({ type: 'change' });
+    await modals.deleteSelectedMMDAnimations();
+    assert.equal(stoppedCount, 1);
+    assert.equal(resetPlaybackCount, resetsBeforeFailure);
+    assert.equal(playMmdAnimationBtn.disabled, false);
+    assert.equal(statusCalls.at(-1).tone, 'ok');
+
     const fetchJson = requestHelper.fetchJson;
     requestHelper.fetchJson = async (url, opts) => {
         if (opts?.method === 'DELETE') throw Object.assign(new Error('lost reply'), { writeUnconfirmed: true });
@@ -534,7 +550,7 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     }
     await modals.deleteSelectedMMDModels();
     // The write already completed when a newer upload supersedes this refresh.
-    superseded = true;
+    refreshStatus = 'stale';
     mmdAnimationSelect.value = '/user_vmd/dance.vmd';
     const notices = statusCalls.length;
     const resets = resetPlaybackCount;
@@ -546,7 +562,7 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     assert.equal(resetPlaybackCount, resets);
     assert.equal(focusCleanup, deleteMmdAnimModal);
     assert.equal(modelListReloaded, 2);
-    assert.equal(animListReloaded, 2);
+    assert.equal(animListReloaded, 3);
     for (const status of statusCalls.slice(-2)) {
         assert.equal(status.tone, 'warning');
         assert.match(status.msg, /1.*未确认/);

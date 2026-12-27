@@ -5143,19 +5143,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         const stale = () => loadMMDAnimations.latest !== request || isSuperseded?.();
         try {
             const data = await RequestHelper.fetchJson('/api/model/mmd/animations');
-            if (stale()) return false;
-            mmdAnimations = (data.success && Array.isArray(data.animations)) ? data.animations : [];
+            if (stale()) return 'stale';
+            if (!data?.success || !Array.isArray(data.animations)) throw new Error('Invalid MMD animation list');
+            mmdAnimations = data.animations;
             // Upload and deletion already fetched the catalog. Reuse that exact
             // list without adopting defaults or changing the edited character.
             if (refreshIdle) {
                 const before = getSelectedIdleAnimations('mmd-idle-animation-multiselect');
                 const ready = await loadMmdIdleAnimationOptions({catalog:data, keepSelection:()=>true, isSuperseded:stale});
-                if (stale()) return false;
+                if (stale()) return 'stale';
                 if (ready && before.length !== getSelectedIdleAnimations('mmd-idle-animation-multiselect').length) {
                     applyMmdIdleSelection();
                 }
             }
-            if (!mmdAnimationSelect) return;
+            if (!mmdAnimationSelect) return 'failed';
 
             mmdAnimationSelect.innerHTML = `<option value="">${t('live2d.mmdAnimation.selectAnimation', '选择VMD动画')}</option>`;
             const noMotionOption = document.createElement('option');
@@ -5179,10 +5180,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (mmdAnimationSelectBtn) mmdAnimationSelectBtn.disabled = false;
             updateMMDAnimationDropdown();
             updateMMDAnimationSelectButtonText();
+            return 'ready';
         } catch (error) {
-            if (stale()) return false;
+            if (stale()) return 'stale';
             console.error('加载MMD动画列表失败:', error);
             if (refreshIdle) {
+                // An older idle request cannot certify the catalog after a file change.
+                const pending = loadMmdIdleAnimationOptions._pending;
+                if (pending) pending.catalog = {success:false};
                 const idle = document.getElementById('mmd-idle-animation-multiselect');
                 if (idle) idle.dataset.catalogFailed = 'true';
             }
@@ -5191,6 +5196,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             updateMMDAnimationDropdown();
             updateMMDAnimationSelectButtonText();
+            return 'failed';
         }
     }
 
@@ -6159,8 +6165,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function initializeMmdAnimations(isSuperseded) {
         const keepSelection = () => hasMmdIdleDraft(window._modelManagerCharacterName);
-        await loadMMDAnimations({isSuperseded});
-        if (isSuperseded()) return;
+        const refreshed = await loadMMDAnimations({isSuperseded});
+        if (refreshed === 'stale' || isSuperseded()) return;
         const ready = await loadMmdIdleAnimationOptions({keepSelection, isSuperseded});
         if (!ready || isSuperseded() || keepSelection()) return;
         await restoreMmdIdleAnimation(isSuperseded);
@@ -8202,7 +8208,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const refreshed = await loadMMDAnimations({refreshIdle:true});
 
                     // A superseded refresh must still report the completed upload.
-                    if (refreshed !== false && mmdAnimationSelect) {
+                    if (refreshed === 'ready' && mmdAnimationSelect) {
                         // 优先选择新上传的动画，否则恢复之前的选择
                         const newOption = findUploadedMMDAnimationOption(mmdAnimationSelect.options, result);
                         
@@ -8226,7 +8232,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     
                     // 恢复播放状态
-                    if (refreshed !== false) isMmdAnimationPlaying = savedIsPlaying;
+                    if (refreshed === 'ready') isMmdAnimationPlaying = savedIsPlaying;
                     
                     showStatus(t('live2d.mmdAnimation.uploadSuccess', 'VMD动画 {{name}} 上传成功', { name: result.filename || file.name }), 2000);
                 } else {
