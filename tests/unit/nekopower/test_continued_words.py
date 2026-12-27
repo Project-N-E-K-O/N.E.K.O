@@ -914,6 +914,58 @@ async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(wo
     await world.read_anew()
 
 
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("forgot", [False, True], ids=["remembers", "forgot"])
+async def test_what_went_out_is_with_its_session_too_where_that_is_heard_of_only_after_the_stop(world: World, forgot: bool) -> None:
+    """The model is asked before what it is asked is in the transcript, and only then the session says that it has it."""
+    from nekopower.runtime.session import SessionRecorder
+
+    first = await undone(world)
+    agents, turns, appends = world.host.task_agents, world.turns(), SessionRecorder._append
+
+    def is_stopped() -> bool:
+        return any(each.stands is not None and each.stands.status == "cancelled" for each in agents._sessions.values())
+
+    async def once_stopped(recorder: Any, entry: Any) -> None:
+        await wait_until(is_stopped, timeout=30, what="the stop being on record")
+        await appends(recorder, entry)
+
+    world.monkeypatch.setattr(SessionRecorder, "_append", once_stopped)
+    world.script(held())
+    second = await hand_over(world, D)
+    await world.at_turn(turns + 1)
+    assert agents._sessions[second].taken == 0
+    await world.host.abort(second)
+    await world.released()
+    world.monkeypatch.setattr(SessionRecorder, "_append", appends)
+    assert await world.host.ledger.to_tell_waiting(first) == []
+    await world.read_anew()
+    if forgot:
+        await forgets(world, first)
+    third, told = await goes_on(world, C)
+    before, now = before_and_now(told)
+    assert (await world.host.ledger.get(third)).continues == second
+    assert told_in([before], *ALL) == ([WORK, A, B, D] if forgot else []) and told_in([now], *ALL) == [C]
+    assert told_in(world.heard(), B) == [B]
+
+
+@runtimes(DSH, ACP)
+async def test_what_an_agent_may_never_have_come_to_as_it_was_stopped_is_said_after_all(world: World) -> None:
+    """An agent of another maker answers a turn it was stopped in, also where it had not begun it: that is no sign that it has what it was given."""
+    first = await undone(world)
+    turns = world.turns()
+    world.script(held("cannot_reach"))
+    second = await hand_over(world, D)
+    await world.at_turn(turns + 1)
+    await world.host.abort(second)
+    await world.released()
+    assert not any(event.type == "opened" for event in await world.host.ledger.events(second))
+    assert [row.text for row in await world.host.ledger.to_tell_waiting(first)] == [B]
+    third, told = await goes_on(world, C)
+    assert (await world.host.ledger.get(third)).continues == first
+    assert told_in([told], *ALL) == [B, C]
+
+
 @runtimes(BUILTIN, ACP)
 @pytest.mark.parametrize("typed", [False, True], ids=["try-again", "typed"])
 async def test_what_nobody_began_is_taken_along_whatever_its_length(world: World, typed: bool) -> None:
