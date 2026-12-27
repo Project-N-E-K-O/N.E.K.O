@@ -201,13 +201,22 @@ for (const saved of [4, 0]) test(`an arm the user saved at ${saved} still follow
     assert.ok(Math.abs(arm() - saved) < .01, `interrupted: ${arm()}`);
 }));
 
+test('a motion on the old model does not let the next model\'s motions past the lock', () => withFace(async f => {
+    await f.m.playMotion('happy'); await f.frames(2);
+    let ran = 0; const next = { internalModel: { coreModel: f.core, motionManager: { update() { ran++; }, state: {} } } };
+    f.m.currentModel = next; f.m.installMouthOverride();      // swapped in; the face has not seen a frame yet
+    next.internalModel.motionManager.update(f.core, 1);
+    assert.equal(ran, 0);
+    f.m.currentModel = f.model;
+}));
+
 test('switching to another kind of avatar takes the whole layer down', () => withFace(async f => {
     f.m.playMotion('happy'); await f.seconds(.5);
     f.m.currentModel = null;
     await f.frames(2);
     // Compared as booleans: printing the whole layer on a failure would eat all memory.
     assert.deepEqual([f.B.face === null, f.B.session === null, f.B.loop === null], [true, true, true], 'face, session, loop');
-    assert.equal(f.m._motionLockOwnerPlaying, false);
+    assert.ok(f.m._motionLockOwnerPlaying === null);
     assert.equal(f.coordinator.sessions.size, 0);
     f.m.currentModel = f.model;
 }));

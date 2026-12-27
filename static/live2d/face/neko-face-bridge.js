@@ -349,7 +349,7 @@
       finally { m._avatarPerformanceBypassLocks = bypass; }
     }).then(ok => {
       if (ok !== true || !current()) return over();
-      own.phase = 'play'; own.at = now(); ownerPlaying(true);
+      own.phase = 'play'; own.at = now(); ownerPlaying(model);
       // 动作文件里声明的参数：播完按这份淡回。上一段没淡完的参数，这个动作也要写的就交给它
       try { for (const id of (m._getLoadedMotionParameterIds(group, index, model) || [])) { const i = paramIndex(model, id); if (i >= 0) own.written.add(i); } } catch (_) {}
       if (B.fade) B.fade.items = B.fade.items.filter(x => !own.written.has(x[0]));
@@ -369,7 +369,7 @@
   //    淡回必须写在更新之后：主程序在更新里会把用户存过的参数写回保存值
   //  · 没握锁（让开了）→ 什么都不做，参数已经交给主程序
   const ownPlaying = st => Number((st && st.currentPriority) || 0) > 1;
-  const ownerPlaying = on => { const m = mgr(); if (m) m._motionLockOwnerPlaying = on; };
+  const ownerPlaying = model => { const m = mgr(); if (m) m._motionLockOwnerPlaying = model; };
   function beforeOwnMotion() {
     const O = B.own, m = mgr(), mm = motionManagerOf(m);
     if (!B.session || !O || O.phase !== 'play' || O.model !== m.currentModel || !mm || foreignMotion(mm.state, O) || !ownPlaying(mm.state)) return;
@@ -385,7 +385,7 @@
     const O = B.own;
     if (!O || O.phase !== 'play' || O.model !== model) return;
     if (foreignMotion(mm.state, O) || ownPlaying(mm.state)) return;      // 有人强行放了别的动作：hostBusy 会让开，参数那时一起交出去
-    B.own = null; ownerPlaying(false);
+    B.own = null; ownerPlaying(null);
     startFade(m, core, new Set([...O.written, ...O.hostReset]), model, O.before);
   }
   function stepFade(core, model) {
@@ -424,7 +424,7 @@
   // 因为新的持有者一拿到锁，主程序的淡出就作废了
   function handBackMotion(smooth) {
     const O = B.own, F = B.fade, m = mgr();
-    B.own = null; B.fade = null; ownerPlaying(false);
+    B.own = null; B.fade = null; ownerPlaying(null);
     if (O) O.ctl.abort();
     const model = O && O.phase === 'play' ? O.model : F && F.model;
     if (!model || !m || m.currentModel !== model || model.destroyed) return;
