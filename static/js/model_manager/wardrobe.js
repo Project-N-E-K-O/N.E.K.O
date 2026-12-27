@@ -1525,7 +1525,9 @@
     };
     function openCards(create = false) {
         if (window.resumeWardrobeCards()) return;
-        if (switching || window.wardrobeSaving?.() || document.querySelector('#wardrobe-cards')) return;
+        if (switching || window.wardrobeSaving?.()) return;
+        const existing = document.querySelector('#wardrobe-cards');
+        if (existing) return existing.reopenForRestore?.(create);
         const dialog = document.createElement('dialog');
         dialog.id = 'wardrobe-cards';
         dialog.classList.add('nk-surface-enter');
@@ -1541,10 +1543,15 @@
         label.textContent = title;
         const frame = document.createElement('iframe');
         frame.id = 'wardrobe-card-frame';
-        if (!create && activeGroup?.card) frame.dataset.linkedCard = activeGroup.card;
+        function setLinkedCard() {
+            delete frame.dataset.positioned;
+            if (!create && activeGroup?.card) frame.dataset.linkedCard = activeGroup.card;
+            else delete frame.dataset.linkedCard;
+        }
+        setLinkedCard();
         frame.title = title;
         frame.src = '/character_card_manager';
-        const previous = new Set(Object.keys(roster));
+        let previous = new Set(Object.keys(roster));
         let selected = '';
         frame.addEventListener('wardrobe-selection', event => {
             const { name, renamedFrom } = event.detail;
@@ -1614,21 +1621,58 @@
             }
             frame.contentDocument?.addEventListener('click', () => { label.textContent = title; });
         });
+        // A timed-out download can still finish after both dialogs close.
+        // Keep the same frame (and its per-card retry guards) until the last
+        // bounded verification settles. Never tear down an editor reopened meanwhile.
+        const checks = new Set();
+        frame.refreshRestoredWardrobe = () => {
+            if (dialog.reopenForRestore) refreshBindings();
+        };
+        frame.trackRestoreCheck = check => {
+            checks.add(check);
+            check.then(() => {
+                checks.delete(check);
+                if (!dialog.reopenForRestore) return;
+                if (!checks.size) dialog.remove();
+                refreshBindings();
+            });
+        };
+        function reopenForRestore(startCreate) {
+            delete dialog.reopenForRestore;
+            create = startCreate;
+            selected = '';
+            previous = new Set(Object.keys(roster));
+            leaving = false;
+            label.textContent = title;
+            setLinkedCard();
+            dialog.classList.remove('nk-surface-leave');
+            dialog.showModal();
+            if (create) frame.contentDocument?.querySelector('.chara-add-btn')?.click();
+            else frame.focus();
+        }
         dialog.onclose = async () => {
             if (suspendedCards || dialog.open) return;
-            dialog.remove();
+            if (checks.size) dialog.reopenForRestore = reopenForRestore;
+            else dialog.remove();
             try {
                 if (create) {
+                    const before = previous;
+                    const generation = ++portraitGeneration;
                     const data = await RequestHelper.fetchJson('/api/characters');
-                    roster = data['猫娘'] || {};
-                    const added = Object.keys(roster).filter(name => !previous.has(name));
+                    // A reopened dialog owns a new selection. A late create
+                    // read must not overwrite a more recent restore refresh.
+                    if (before !== previous) return;
+                    if (generation === portraitGeneration) {
+                        roster = data['猫娘'] || {};
+                    }
+                    const added = Object.keys(roster).filter(name => !before.has(name));
                     sync();
                     showBinding(added.length === 1 ? added[0] : '');
                 } else await characters(selected, previous);
             } catch (error) {
                 console.warn('Character refresh failed', error);
             }
-            manage.focus({preventScroll:true});
+            if (!dialog.open) manage.focus({preventScroll:true});
         };
         dialog.showModal();
     }

@@ -75,6 +75,9 @@ async function verifyCloudsaveRestore(name, key, ticket) {
                 if (item && (sawPendingApply ||
                     (item.local_fingerprint && item.local_fingerprint !== previousFingerprint))) {
                     refreshAfterRestoreCheck(name);
+                    // A normalized restore may not match the cloud fingerprint
+                    // for several minutes. Publish the observed change now too.
+                    globalThis.window?.frameElement?.refreshRestoredWardrobe?.();
                     sawPendingApply = false;
                     previousFingerprint = item.local_fingerprint;
                 }
@@ -97,8 +100,12 @@ function checkEmbeddedRestore(data) {
     const key = JSON.stringify([name, data.restoreId]);
     if (pendingRestoreChecks.has(key)) return;
     pendingRestoreChecks.set(key, data);
-    verifyCloudsaveRestore(name, key, data)
+    const check = verifyCloudsaveRestore(name, key, data)
         .catch(e => console.warn('Cloudsave refresh failed:', e));
+    // Only the direct wardrobe host needs to retain this frame. Never pass
+    // restore credentials or start a second check in the parent.
+    const frame = globalThis.window?.frameElement;
+    if (frame?.id === 'wardrobe-card-frame') frame.trackRestoreCheck?.(check);
 }
 
 function handleCloudsaveCharacterSync(data) {

@@ -1142,6 +1142,68 @@ test('embedded character cards cannot shut down the app on unload',()=>{
     }
 });
 
+test('closing wardrobe cards keeps restore checks alive and refreshes after late completion', async t => {
+    const {createRequire} = require('node:module');
+    const {JSDOM} = createRequire(path.resolve(__dirname,'../../frontend/react-neko-chat/package.json'))('jsdom');
+    const dom = new JSDOM('<button id="manage"></button>', {url:'http://localhost/model_manager'});
+    t.after(()=>dom.window.close());
+    const {window} = dom, {document} = window;
+    const source = file => fs.readFileSync(path.join(__dirname,'../../static/js',file),'utf8');
+    const wardrobe = source('model_manager/wardrobe.js');
+    const sync = source('character_card_manager/sync-and-legacy-memory.js');
+    const timers=[], reads=[], refreshes=[];
+    window.NekoUI={createEars:()=>document.createElement('span'),playLeave:(_,done)=>done()};
+    window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+    window.HTMLDialogElement.prototype.close=function(){this.open=false;this.onclose();};
+    const manage=document.getElementById('manage');
+    const refresh = async () => refreshes.push(reads.length);
+    const ctx={window,document,manage,tr:key=>key,switching:false,activeGroup:null,roster:{},
+        characters:refresh,refreshBindings:refresh,console};
+    vm.runInNewContext(wardrobe.slice(wardrobe.indexOf('let suspendedCards ='),wardrobe.indexOf('const list = panel.querySelector',wardrobe.indexOf('function openCards('))),ctx);
+    manage.click();
+    const dialog=document.querySelector('#wardrobe-cards');
+    const frame=dialog.querySelector('iframe');
+    const child={window:frame.contentWindow,console,AbortSignal,setTimeout:fn=>timers.push(fn),
+        hasUnsavedNewCatgirlDraft:()=>false,loadCharacterCards:async()=>{},
+        fetch:async url=>{
+            assert.ok(frame.isConnected);
+            reads.push(url);
+            return {ok:true,json:async()=>({download_in_progress:reads.length===1,
+                local_summary:{character_uid:'uid'},item:{cloud_fingerprint:'new',
+                    relation_state:reads.length===2 ? 'diverged' : 'matched'}})};
+        }};
+    vm.runInNewContext(sync.slice(0,sync.indexOf('(function initCloudsaveSync()')),child);
+    const tick=async()=>{ timers.shift()(); await new Promise(resolve=>setImmediate(resolve)); };
+    const ticket={character_name:'A',expectedUid:'uid',expectedFingerprint:'new'};
+    child.checkEmbeddedRestore({...ticket,restoreId:'one'});
+    dialog.querySelector('button').click();
+    assert.equal(dialog.open,false);
+    assert.equal(frame.isConnected,true);
+    assert.deepEqual(refreshes,[0]);
+    await tick();
+    await tick();
+    assert.deepEqual(refreshes,[0,2]);
+    assert.equal(frame.isConnected,true);
+    manage.click();
+    assert.equal(document.querySelector('#wardrobe-card-frame'),frame);
+    assert.equal(dialog.open,true);
+    assert.equal(child.isCloudsaveRestorePending('A','uid'),true);
+    child.checkEmbeddedRestore({...ticket,character_name:'B',restoreId:'two'});
+    await tick();
+    assert.equal(dialog.open,true);
+    assert.equal(frame.isConnected,true);
+    dialog.querySelector('button').click();
+    assert.equal(frame.isConnected,true);
+    await tick();
+    assert.deepEqual(refreshes,[0,2,3,4]);
+    assert.equal(frame.isConnected,false);
+    assert.equal(document.querySelector('#wardrobe-cards'),null);
+    assert.equal(timers.length,0);
+    manage.click();
+    document.querySelector('#wardrobe-cards button').click();
+    assert.equal(document.querySelector('#wardrobe-cards'),null);
+});
+
 test('card list rechecks a slow restore after the cloud iframe closes and deduplicates sync events', async () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/character_card_manager/sync-and-legacy-memory.js'), 'utf8');
     const timers = [], reads = [], cards = [];
