@@ -302,7 +302,7 @@ N.E.K.O. **enables token-usage telemetry by default**. It sends no conversation 
 | LLM token usage (prompt / cached / completion) | Conversation content, text, voice, images |
 | Model name and call type (conversation / memory, etc.) | User name, API keys, GitHub ID |
 | Call and error counts | IP address, location, MAC, hardware serials |
-| App version, A/B branch, locale, time zone, distribution channel (source / release / steam) | File paths, cookies, browser fingerprints |
+| App version, A/B branch, locale, time zone, distribution channel (source / release / steam), whether N.E.K.O.-Launcher started the app | File paths, cookies, browser fingerprints |
 | Pseudonymous device ID (see note below) | Any other PII that can identify a person (apart from the Steam64 ID below) |
 | Device hardware profile: OS, CPU architecture, RAM tier, CPU tier | |
 | Usage metrics: feature-use counts, latency and session-length histograms, error classes, coarse settings state (on / off, bucketed intervals) and avatar type | |

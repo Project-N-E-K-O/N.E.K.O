@@ -12,6 +12,8 @@ export interface AgencyMock {
     cursor: number
     listeners: Set<{ response: ServerResponse; sessions: string[]; visible: boolean }>
     calls: { method: string; path: string; body: Loose }[]
+    /** Whether what is refused and to be stopped goes on all the same. */
+    unstoppable: boolean
     /** What there is to see of a file that was handed over, by its id; the PDFs' own bytes; whose directories were asked for. */
     files: Map<string, Loose>
     pdf: string | Uint8Array

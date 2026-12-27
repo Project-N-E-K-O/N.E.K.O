@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: '家裡的',
     asks: {
-      every_tool: { short: '每一步都先問', long: '每一步都先問你' },
-      writes_and_commands: { short: '改東西前先問', long: '讀檔案不會先問你' },
+      every_tool: { short: '跑指令前先問', long: '跑指令、動資料夾外的東西先問你' },
+      writes_and_commands: { short: '改外面的東西前先問', long: '資料夾裡的讀寫不一定先問' },
       none: { short: '做什麼都不問', long: '做什麼都不會先問你' },
       untried: { short: '還沒試過', long: '我們還沒試過這一種，它動手前可能不會先問你' },
     },
@@ -135,7 +135,6 @@ const messages: AgencyMessages = {
   trouble: {
     unsaid: {
       plain: '還有 **{count} 句**它沒聽到',
-      left: '還有 **{count} 句**它沒聽到，{act}也不會帶上',
       told: '還有 **{count} 句**它沒聽到，{act}會一起說',
     },
     failed: '這件事沒辦成',
@@ -155,6 +154,7 @@ const messages: AgencyMessages = {
       runtime_uncounted: '它不會數請求次數，而這種職能要限次數',
       runtime_version_unknown: '它沒說自己是哪個版本',
       runtime_node_too_old: '電腦上的 Node.js 太舊了，它跑不起來',
+      runtime_desktop_gone: '它用的是桌面版裡的程式，現在用不上了',
       account_needs_login: '它的帳號要重新登入',
       account_or_network: '它需要登入，或者連不上網路',
       account_gone: '它的帳號已經刪了',
@@ -165,6 +165,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: '「AI 服務」裡用的是 ChatGPT 訂閱，給不了它',
       host_model_none: '「AI 服務」裡還沒設定模型',
       host_model_unsupported: '它用不了「AI 服務」裡的模型',
+      process_exited: '它的程式中途斷掉了',
+      host_ended: '還沒做完，N.E.K.O 就關掉了',
     },
   },
   notice: {
@@ -190,6 +192,8 @@ const messages: AgencyMessages = {
       run_command: '{name}想跑一條指令',
       outside_read: '{name}想看它資料夾外面的東西',
       outside_write: '{name}想改它資料夾外面的東西',
+      own_read: '{name}想看的地方裡有 N.E.K.O 的資料',
+      own_write: '{name}想改 N.E.K.O 的資料',
       workdir_files: '{name}想改一個檔案',
       browser: '{name}想用瀏覽器',
       keyboard_mouse: '{name}想用鍵盤和滑鼠',
@@ -201,6 +205,8 @@ const messages: AgencyMessages = {
       run_command: '想跑一條指令',
       outside_read: '想看資料夾外面的東西',
       outside_write: '想改資料夾外面的東西',
+      own_read: '會看到 N.E.K.O 的資料',
+      own_write: '想改 N.E.K.O 的資料',
       workdir_files: '想改一個檔案',
       browser: '想用瀏覽器',
       keyboard_mouse: '想用鍵盤和滑鼠',

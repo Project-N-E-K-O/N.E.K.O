@@ -124,6 +124,9 @@ async def test_work_is_handed_in_the_agency_and_read_back_through_the_routes(age
     assert (await client.get("/console/sessions/nobody/journal", headers=HEADERS)).json()["detail"]["code"] == "no_session"
     assert (await client.post(f"/console/sessions/{sid}/read", json={"cursor": "x"}, headers=HEADERS)).status_code == 400
     assert (await client.post(f"/console/sessions/{sid}/commissions", json={"text": " "}, headers=HEADERS)).status_code == 400
+    # (The entry it says once more is named by its id, or not at all.)
+    for again in (7, "c" * 129):
+        assert (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "x", "again": again}, headers=HEADERS)).status_code == 400
     missing = await client.get(
         f"/console/sessions/{sid}/journal/content", params={"commission": cid, "seq": 1, "field": "result"}, headers=HEADERS
     )
@@ -271,6 +274,8 @@ async def test_a_stop_that_names_a_run_leaves_the_one_that_began_while_it_was_on
     sid = await _session(client)
     cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
     await wait_status(host, cid, "working")
+    # (Its start reads the ledger as well: it is through once its model is asked.)
+    await wait_until(lambda: llm.requests, what="its model being asked")
     run = await host.run_of(cid)
     closed = _closed_task_agents(host, monkeypatch)
     get, raced = host.brain._ledger.get, False
@@ -494,7 +499,7 @@ async def test_a_stop_whose_cancel_the_plugin_server_did_not_take_is_not_said_to
         await wait_status(host, cid, "working")
         working.append(cid)
 
-    async def not_taken(commission_id: str, *, reason: str, notify: bool, run: int | None) -> Any:
+    async def not_taken(commission_id: str, *, reason: str, notify: bool, run: int | None, **_more: Any) -> Any:
         moved = await host.ledger.transition(commission_id, "cancelled", reason=reason)
         return moved.commission, True, _CancelNotTaken("the plugin server did not take the cancel of every run")
 

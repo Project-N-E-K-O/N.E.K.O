@@ -172,6 +172,12 @@
   pointer-events: none;
 }
 
+/* 从毛线球展开时条是刚挂上来的：把手直接藏着，不从「看得见」淡下去，
+   不然条还没放出来，上沿先闪一下这根把手（和 compact-yarn-fold.css 里字、把手的处理一样）。 */
+.app-shell:has(.compact-chat-surface-shell[data-compact-yarn-from-ball]) .compact-history-visibility-handle.is-collapsing {
+  transition: none;
+}
+
 /* 上方的东西（历史把手不算）要让开上沿那行小字：它只在打字、她又正在说时出现 */
 @media (prefers-reduced-motion: reduce) {
   .compact-history-visibility-handle,
@@ -287,6 +293,15 @@ body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-g
 
 body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option.is-placeholder .composer-galgame-option-label {
   opacity: .5;
+}
+
+/* 毛线球收放时仍要量到选项，显示时才开始入场动画。 */
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][inert] {
+  opacity: 0;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][inert] .composer-galgame-option {
+  animation: none;
 }
 
 /* 鼠标没动之前（选项刚冒出来）：没有悬停反应 */

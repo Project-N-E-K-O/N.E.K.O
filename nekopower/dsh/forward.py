@@ -148,6 +148,8 @@ class Route:
     model: ModelConfig
     # Who is told what they used, where it is not the forwarder's own listener.
     on_usage: UsageListener | None = None
+    # Whether no answer may be longer than a familiar's model writes at once (``_no_longer_than_set``).
+    held: bool = True
 
 
 def _text_of(content: Any) -> str:
@@ -198,11 +200,7 @@ def follows_final_report(messages: Any, report_tool: str) -> bool:
 
 
 def is_makers_own(model: ModelConfig) -> bool:
-    """Whether a model is asked for at Anthropic's own service, by the provider the user chose.
-
-    Claude Code knows how much each of those reads and writes, and is told nothing of it (``acp/accounts.py``). So it is
-    not held to anything here either: cut shorter than what it means to think alone, a request would be refused.
-    """
+    """Whether a model is asked for at Anthropic's own service, by the provider the user chose."""
     from config.providers import normalize_api_dialect
 
     # (Its protocol by itself is spoken by many a service.)
@@ -647,13 +645,15 @@ class ModelForwarder:
 
     def bind(
         self, process: str, slot: str, session_id: str, model: ModelConfig, on_usage: UsageListener | None = None,
+        *, held: bool = True,
     ) -> None:
         """Send the requests of ``process`` that name ``slot`` to ``model``, on behalf of ``session_id``.
 
         ``process`` is whatever tells the dsh processes apart for whoever
         calls ``serve``: the token a process sends with its requests.
+        ``held``: ``Route.held``.
         """
-        self._routes[(process, slot)] = Route(session_id, model, on_usage)
+        self._routes[(process, slot)] = Route(session_id, model, on_usage, held)
 
     def release(self, process: str, slot: str) -> None:
         self._routes.pop((process, slot), None)
@@ -734,7 +734,7 @@ class ModelForwarder:
             await _answer_locally(send, str(payload.get("model")), streamed)
             return
         try:
-            if self._gate is not None and not is_makers_own(route.model):
+            if self._gate is not None and route.held:
                 payload = _no_longer_than_set(payload, route.model, interface)
             if interface == MESSAGES:
                 url, headers, upstream_body = prepare_messages(payload, route.model, asked or {})

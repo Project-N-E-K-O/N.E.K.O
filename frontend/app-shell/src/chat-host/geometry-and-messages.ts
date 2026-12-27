@@ -661,14 +661,16 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             }
             var rect = getCompactGeometryElementRect(element);
             if (!rect) return items;
+            // 展开时先给选项留出窗口空间，等 React 移除 inert 后才接收点击。
+            var interactive = compactGeometryItem !== 'choice' || !element.hasAttribute('inert');
             items.push({
                 id: element.id || compactGeometryItem || element.className || 'compact-item',
                 owner: 'surface',
                 kind: compactGeometryItem || 'unknown',
                 visualRect: rect,
-                hitRect: rect,
+                hitRect: interactive ? rect : null,
                 nativeRect: rect,
-                interactive: true
+                interactive: interactive
             });
             return items;
         }, initialItems).map(assignCompactSurfaceGeometryRole);

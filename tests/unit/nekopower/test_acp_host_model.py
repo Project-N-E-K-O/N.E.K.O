@@ -694,20 +694,24 @@ async def test_time_and_messages_limit_those_on_the_users_own_account_only(tmp_p
     assert any("work" in payload for payload in asked)
 
 
+@pytest.mark.parametrize("kind", ["claude-code", "opencode"])
 @pytest.mark.parametrize(("dialect", "anthropic"), [("claude", True), ("anthropic", False), ("kimi_code", False), (None, False)])
 async def test_only_the_provider_itself_is_taken_for_anthropic_and_not_whoever_speaks_as_it_does(
-    tmp_path: Path, desk, service: Service, monkeypatch, dialect: str | None, anthropic: bool,
+    tmp_path: Path, desk, service: Service, monkeypatch, dialect: str | None, anthropic: bool, kind: str,
 ) -> None:
     from nekopower.acp.accounts import ways_of
 
     seen: list[Forwarded] = []
-    way = HostModelWay(interfaces=("messages",), points=lambda to: seen.append(to) or _points(to))
+    knows = ways_of(kind).host_model.knows_anthropic
+    way = HostModelWay(interfaces=("messages",), points=lambda to: seen.append(to) or _points(to), knows_anthropic=knows)
     driver = desk(interface="messages")
     monkeypatch.setattr(driver.book, "host_way", lambda _kind: way)
     driver.model = driver.model.model_copy(update={"api_protocol": dialect, "context_window": 64_000})
     await driver.started(driver.spec(tmp_path))
     (to,) = seen
     assert to.anthropic is anthropic
+    # Claude Code alone knows by itself how long an answer of those may get; OpenCode is told of them as of any other, and held to it.
+    assert driver.runtime._forwarder.route(to.token, "any").held is not (anthropic and kind == "claude-code")
     # Any other is told how long a conversation and an answer may get: the program does not know its model.
     variables, _settings = ways_of("claude-code").host_model.points(to)
     assert (variables.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), variables.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS")) == (
@@ -723,7 +727,6 @@ async def test_it_goes_on_where_it_was_once_the_host_has_started_again(tmp_path:
     await driver.runtime.shutdown()
     assert (await driver.started(spec))["resumed"] is True
     assert (await driver.run("!ask"))["text"] == "written"
-    # The one used last is the one used where none is named, and is in no list of accounts.
     # Whether it is the one to use from now on is for the host to say, which knows if the user took it.
     assert await driver.book.default(KIND.id) == OWN
     assert [account.id for account in await driver.book.accounts(KIND.id)] == [OWN]

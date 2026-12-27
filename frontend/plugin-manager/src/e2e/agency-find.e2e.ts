@@ -316,10 +316,13 @@ test.describe('with a finger', () => {
     await expect(pin).toHaveCSS('opacity', '1')
     // One that comes down on it by now and slides away presses nothing, and has no say in where the next one comes down.
     await page.evaluate(() => addEventListener('pointerdown', ({ target }) => { (window as any).on = (target as Element).closest('[data-pin]')?.getAttribute('data-pin') }, true))
+    // (Slowly, by what it says of the time: one that lifts in full flight leaves the list to coast, and what comes down next only stops that.
+    // Here the list is at its end; the headless shell on Windows coasts on there all the same, and the next line that was touched did not open.)
     const finger = await page.context().newCDPSession(page)
-    await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
-    for (const by of [20, 50, 90]) await finger.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + by }] })
-    await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    const began = Date.now() / 1000 - 4
+    await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], timestamp: began })
+    for (const [at, by] of [20, 50, 90].entries()) await finger.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + by }], timestamp: began + at + 1 })
+    await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: began + 4 })
     expect(await page.evaluate(() => (window as any).on)).toBe('s-sanhuo')
     await page.locator('[data-session="s-xiaodi"]').tap()
     await expect(page).toHaveURL(/s-xiaodi$/)

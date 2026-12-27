@@ -429,6 +429,9 @@ class _Session:
     # Whom its commission may ask in, by their runtimes (``partner_work.py``): those that message
     # tells of, on record with it once the session took it.
     partners_told: tuple[str, ...] = ()
+    # The rows of what the user said to an earlier commission, and said once more with what this one was given
+    # (``Earlier.over``): not said there any more once the session has that.
+    said_once_more: tuple[int, ...] = ()
     # Held while the user is asked whether a kind of agent may be asked in: the next asks once that is on record.
     partner_ask: asyncio.Lock = field(default_factory=asyncio.Lock)
     # The session that started this one, for a task agent it started; and whether it was asked in as a partner.

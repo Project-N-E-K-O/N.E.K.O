@@ -1377,7 +1377,9 @@ def test_desktop_compact_choice_placement_uses_surface_anchor_without_frame_poll
     assert "const shellNode = compactInputShellRef.current;" in placement_effect
     assert "const nextShellNode = compactInputShellRef.current;" in placement_effect
     assert "appShellRef.current" not in placement_effect
-    assert "window.addEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);" in placement_effect
+    listener_args = "'neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange, true"
+    assert f"window.addEventListener({listener_args});" in placement_effect
+    assert f"window.removeEventListener({listener_args});" in placement_effect
     assert "schedulePlacementUpdateWithDesktopLayout(layout);" in placement_effect
     assert "requestAnimationFrame(trackPlacement)" not in placement_effect
     assert "const trackPlacement = () =>" not in placement_effect
@@ -2776,6 +2778,21 @@ def test_compact_history_controls_collapse_gives_height_back_to_history_scroll()
     assert "@property --compact-handle-fold" in styles
     assert ".compact-history-visibility-handle-triangle" not in styles
     assert "height: var(--compact-export-controls-action-height);" in control_button_block
+
+
+def test_history_handle_does_not_fade_out_when_the_bar_unfolds_from_the_ball():
+    styles = read_chat_styles()
+    # 收起时淡出；从毛线球展开时条是刚挂上来的，淡出会先闪一下这根把手。
+    assert "transition: opacity" in css_block(
+        styles, "\n.compact-history-visibility-handle.is-collapsing {", "}"
+    )
+    from_ball = css_block(
+        styles,
+        ".app-shell:has(.compact-chat-surface-shell[data-compact-yarn-from-ball]) "
+        ".compact-history-visibility-handle.is-collapsing {",
+        "}",
+    )
+    assert "transition: none;" in from_ball
 
 
 def test_compact_history_layout_contract_avoids_jitter_feedback():

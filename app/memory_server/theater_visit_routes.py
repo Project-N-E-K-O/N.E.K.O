@@ -28,6 +28,9 @@ from . import routes as _routes
 
 class TheaterMemoryForgetRequest(BaseModel):
     story_id: str = Field(min_length=1, max_length=256)
+    # Stable id of the character the theater authorized; when sent, the receiver
+    # refuses the name if it was renamed away or reused by another character.
+    theater_character_id: str | None = Field(default=None, max_length=128)
 
 
 class TheaterEpisodeRetractRequest(BaseModel):
@@ -37,6 +40,8 @@ class TheaterEpisodeRetractRequest(BaseModel):
     # Identify the archive attempts to fence against late /cache writes.
     archive_request_id: str = Field(default="", max_length=160)
     archive_attempt: int = Field(default=0, ge=0)
+    # Stable id of the character the theater authorized; optional for older callers.
+    theater_character_id: str | None = Field(default=None, max_length=128)
 
 
 def _theater_story_event_id(character_name: str, message) -> str:
@@ -382,6 +387,11 @@ async def forget_theater_memory(
         raise HTTPException(status_code=422, detail="story_id_required")
     try:
         async with _routes.runtime._get_settle_lock(lanlan_name):
+            identity_failure = await _routes._theater_character_identity_failure(
+                lanlan_name, request.theater_character_id,
+            )
+            if identity_failure is not None:
+                return identity_failure
             # An archive request the theater timed out on may still land after
             # this forget. Record the story tombstone first, under the settle lock
             # /cache checks it under, so such a late write is dropped even when
@@ -470,6 +480,11 @@ async def retract_theater_episode(
     archive_request_id = request.archive_request_id.strip()
     try:
         async with _routes.runtime._get_settle_lock(lanlan_name):
+            identity_failure = await _routes._theater_character_identity_failure(
+                lanlan_name, request.theater_character_id,
+            )
+            if identity_failure is not None:
+                return identity_failure
             if archive_request_id:
                 # The archive request may still be in flight (the theater only timed
                 # out). Record the tombstone first, under the settle lock /cache

@@ -155,9 +155,9 @@ JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
 # What only the journal reads of a row others read as well (of a call: what it was on, how its output
 # ends, what of it is kept whole, how much came before a piece; of the end of a commission: which
 # rows are of what the user said and it was not told, and what was handed over with it; of an answer:
-# the question it is to; of what the user said: that it is still to be heard). Left out by ``Ledger.events`` likewise.
+# the question it is to; of what the user said: that it is still to be heard, and what it answers). Left out by ``Ledger.events`` likewise.
 JOURNAL_ONLY_PAYLOAD_KEYS: frozenset[str] = frozenset(
-    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold", "_question", "_made", "_waits"}
+    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold", "_question", "_made", "_waits", "_again", "_earlier", "_said_at", "_asked"}
 )
 # What the rows of a session itself are put under, in place of a commission (``events.commission_id``):
 # that it changed (``session_changed``), a summary of it made while no commission was under way, and
@@ -209,6 +209,8 @@ CARD_FIELDS: tuple[str, ...] = ("title", "duty", "summary")
 # (``ask_session``); a commission under the one that asked.
 # "console": filed by the user for one session, in the agency (``NekoPowerHost.commission_in_session``).
 SOURCES: tuple[str, ...] = ("dispatch", "promised", "task_agent", "session", "ask", "cron", "console")
+# What these commissions were given is not the user's words, nor said for them: another session, a schedule, or whoever started them wrote it.
+GIVEN_BY_OTHERS: frozenset[str] = frozenset({"task_agent", "session", "ask", "cron"})
 ROUTES: tuple[str, ...] = ("plugin", "task_agent")
 
 # "note": what a task agent wrote to another session. "done": the host
@@ -251,6 +253,10 @@ _WAITS_NO_MORE = (
 )
 # Why what a commission asked to be woken for is dropped with it.
 COMMISSION_OVER_REASON = "its commission is over"
+# Why what the user said to a commission is said there no more: the one that goes on with it said it (``to_tell_carry``).
+SAID_WITH_THE_NEXT_REASON = "said with the commission that goes on with this one"
+# Why it is to be said there no more though that one is not over: another it waited with as well is, and was not told it.
+OVER_WITH_ANOTHER_REASON = "another commission it was said to is over"
 
 # Why a commission left unfinished by an earlier host process failed.
 HOST_ENDED_REASON = "the host process ended before this finished"
@@ -1387,6 +1393,33 @@ class ToTell:
 
 
 @dataclass(frozen=True, slots=True)
+class SaidTo:
+    """What the user said to one commission, for one that goes on with it (``Ledger.said_along``)."""
+
+    commission: Commission
+    # The entry of the journal that shows what it was given (``<commission>:<seq>``, as the journal names
+    # them); and the one of an earlier commission that this says once more, for a page's "try again" ("" for none).
+    entry: str
+    again: str
+    # A session took its opening message; and the one that the commission going on is worked on in did, or the one that is a
+    # copy of, and has it yet: what was said to this one is in that conversation.
+    opened: bool
+    is_there: bool
+    # All they said to it since, whatever became of that, in the order it was said.
+    rows: tuple[ToTell, ...]
+    # When it was filed, and when each of those was said (None: no event shows that yet), among all that was said to any
+    # commission: the numbers of the events (``rowid``), not a clock's.
+    filed_at: int = 0
+    said_at: tuple[int | None, ...] = ()
+    # Of one that ``is_there``, by the same numbers: when that conversation last took its opening message; and, of what
+    # was said to it, up to when that is there (None: all): a copy has it as it was made.
+    opened_at: int | None = None
+    there_upto: int | None = None
+    # Which of ``rows`` were said by another that went on with this one, in a conversation that is not that one.
+    elsewhere: frozenset[int] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
 class Resting:
     """What ``Ledger.rest`` wrote: until when the commission rests, and since when."""
 
@@ -1854,6 +1887,8 @@ TREE_STATES_WAITING: frozenset[str] = frozenset({"held", "unlanded"})
 WAITS_IN_TREE_REFUSAL = "its changes wait in a worktree for the user"
 # Why a move meant for one run of a commission is refused once that is not its run (``Ledger.transition``'s ``only_run``).
 ANOTHER_RUN_REFUSAL = "another run of it than the one that was meant"
+# Why a stop of what the user took back is refused where they told it more after that (``unless_told_since``).
+TOLD_SINCE_REFUSAL = "it was told more after it was taken back"
 
 
 @dataclass(frozen=True, slots=True)

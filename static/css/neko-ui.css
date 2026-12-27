@@ -2727,7 +2727,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
    晴窗：底换成两层，下面是点亮的渐变、宽度跟着 --nk-wash 从 0 铺到满，上面是最前面那道柔光。
    星辉：--nk-wash 一直是 1（一下就亮），过曝和散开的金光跟着 --nk-flare 走。
    开关、勾选格、档位的圆各有自己的写法（见各自那一节），不走这一条 */
-.is-just-lit:not(.nk-track > button, .nk-switch, .nk-pawmark, .nk-switch-shim) {
+.is-just-lit:not(.nk-track > button, .nk-switch, .nk-pawmark, .nk-switch-shim, .nk-starswitch__star) {
   background-image: linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a) * 100%), transparent), transparent), var(--nk-lit) !important;
   background-repeat: no-repeat !important;
   background-size: var(--nk-wash-front-w) 100%, calc(var(--nk-wash) * 100%) 100% !important;
@@ -3054,6 +3054,8 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 :root .nk-quietlink:hover { color: var(--nk-hover-ink, var(--nk-primary-ink)); border-bottom-color: var(--nk-primary); }
 :root .nk-quietlink:active { opacity: .7; }
 :root .nk-quietlink:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; border-radius: var(--nk-r-mark); }
+/* 放不下的字临时成了停靠点（data-nk-hover-tab，neko-ui.js 加的记号）：聚焦的框跟着带一点圆角。自己有圆角的用自己的 */
+:where([data-nk-hover-stop]:focus-visible) { border-radius: var(--nk-r-mark); }
 :lang(en) .nk-quietlink, :lang(ru) .nk-quietlink, :lang(es) .nk-quietlink, :lang(pt) .nk-quietlink { letter-spacing: calc(var(--nk-ls, 1) * .08em); }
 /* 小号：和页面标题、一颗按钮排在同一条上的入口（控制台里「打开事务所」）。字和按钮一样大，用主色，不和标题抢。 */
 :root .nk-quietlink--sm { gap: 6px; padding: 5px 0 4px; color: var(--nk-primary-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .06em); }
@@ -3313,11 +3315,30 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
   --nk-font-voice-hand: "Poor Story", "Noto Sans KR", "Malgun Gothic", sans-serif;
   --nk-font-voice-round: "Gowun Dodum", "Noto Sans KR", "Malgun Gothic", sans-serif;
 }
+/* 字母语言里的弯引号（‘ ’ “ ”）单独指定字形。
+   上面这些字体都没装时，字母由 Noto Sans SC、Noto Serif SC 来画，手写体由悠哉字体来画，它们的弯引号都是全角，“maker’s” 会画成 “maker’ s”。
+   Noto SC 里另有一套窄的引号（pwid）：这两个字体名只管这四个字符，取的就是那一套，粗细也跟着字走；没装 Noto SC 的电脑用后面列的西文字体。
+   不要改成在元素上写 font-variant-east-asian：font 简写会把它重置掉，悠哉字体没有 pwid，中文的「，（」也会跟着变窄。 */
+@font-face {
+  font-family: "Neko Latin Quotes";
+  src: local("Noto Sans SC"), local("NotoSansSC-Regular"), local("Source Han Sans SC"), local("SourceHanSansSC-Regular"), local("Segoe UI"), local("Helvetica Neue"), local("Arial"), local("Roboto"), local("Liberation Sans"), local("DejaVu Sans");
+  font-weight: 100 900;
+  font-feature-settings: "pwid";
+  unicode-range: U+2018-2019, U+201C-201D;
+}
+@font-face {
+  font-family: "Neko Latin Quotes Serif";
+  src: local("Noto Serif SC"), local("NotoSerifSC-Regular"), local("Source Han Serif SC"), local("SourceHanSerifSC-Regular"), local("Georgia"), local("Times New Roman"), local("Liberation Serif"), local("DejaVu Serif");
+  font-weight: 100 900;
+  font-feature-settings: "pwid";
+  unicode-range: U+2018-2019, U+201C-201D;
+}
 :lang(en), :lang(ru), :lang(es), :lang(pt) {
   --nk-ls: .22;
   --nk-fw-title: 300;
   --nk-fw-title-strong: 400;
-  --nk-font: "Source Sans 3", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
-  --nk-font-display: "Source Serif 4", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
-  --nk-font-voice-round: "Nunito", "Source Sans 3", "Noto Sans SC", "Segoe UI", sans-serif;   /* 手写体不用换，悠哉字体自带拉丁和西里尔字母 */
+  --nk-font: "Source Sans 3", "Neko Latin Quotes", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
+  --nk-font-display: "Source Serif 4", "Neko Latin Quotes Serif", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
+  --nk-font-voice-hand: "Neko Latin Quotes", "Neko Voice Hand", "Neko Chat Hand", "Yozai", "悠哉字体", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", sans-serif;   /* 悠哉字体自带拉丁和西里尔字母，只有弯引号要换 */
+  --nk-font-voice-round: "Nunito", "Source Sans 3", "Neko Latin Quotes", "Noto Sans SC", "Segoe UI", sans-serif;
 }

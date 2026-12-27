@@ -2338,7 +2338,9 @@ class MessagingMixin:
         of a directory that holds a session's own directory would open
         the record with the rest, so such a directory is not searched
         (unless ``names_only``: listing names reads no file); the
-        directories inside it are. Nor is a directory searched that holds
+        directories inside it are. (Among the caller's own files one further
+        up is not refused here: whether it is asked about is told by
+        ``_whose_data``.) Nor is a directory searched that holds
         a record under a second name, wherever that directory is: a
         search reads through no link, but a second name is a file like
         any other to it. Reading outside working directories
@@ -2558,6 +2560,9 @@ class MessagingMixin:
             return {"allow": False, "reason": SESSION_RECORD_READ_REFUSED}
         if holds or aliased:
             return {"allow": False, "reason": SESSION_RECORD_SEARCH_REFUSED}
+        if await self._whose_data(commission_id, path, None, writes=False, names_only=names_only, skips_records=True) == "host":
+            # That a session works in a folder that holds N.E.K.O's own data does not make that what it left.
+            return None
         return PermissionDecision(True).to_json()
 
     async def commission_in_session(
@@ -2567,6 +2572,8 @@ class MessagingMixin:
         *,
         still_wanted: Callable[[], bool] | None = None,
         room_to_work: Callable[[Any], Awaitable[bool]] | None = None,
+        request: str = "",
+        again: str = "",
     ) -> str:
         """File what the user said to one session in the agency as a commission of it, and hand it over. Returns its id.
 
@@ -2596,9 +2603,13 @@ class MessagingMixin:
 
         Done as a task of its own (``_spawn``): whoever asked may be gone
         before it is (a page closed), and what is filed is handed over, or
-        put down as failed, all the same, not left half way.
+        put down as failed, all the same, not left half way. ``request``: the
+        number of the page's request, on record with it; ``again``: the entry of
+        the journal it says once more, for a page's "try again" (``Ledger.said_along``).
         """
-        return await asyncio.shield(self._spawn(self._commission_in_session(session_id, text, still_wanted, room_to_work)))
+        return await asyncio.shield(self._spawn(
+            self._commission_in_session(session_id, text, still_wanted, room_to_work, request, again)
+        ))
 
     async def _commission_in_session(
         self,
@@ -2606,10 +2617,12 @@ class MessagingMixin:
         text: str,
         still_wanted: Callable[[], bool] | None,
         room_to_work: Callable[[Any], Awaitable[bool]] | None,
+        request: str,
+        again: str,
     ) -> str:
         """``commission_in_session``, as the task it is done in."""
         async with self.families.placing:
-            commission = await self._file_in_session(session_id, text, still_wanted)
+            commission = await self._file_in_session(session_id, text, still_wanted, request, again)
         # What its start came to, where it got as far as one: whether a task agent was given the work,
         # and if not, whether it was called off before that (not wanted any more, or the host shutting down).
         sent = called_off = False
@@ -2668,7 +2681,9 @@ class MessagingMixin:
             raise ValueError("not_taking_work")
         return commission.id
 
-    async def _file_in_session(self, session_id: str, text: str, still_wanted: Callable[[], bool] | None) -> Commission:
+    async def _file_in_session(
+        self, session_id: str, text: str, still_wanted: Callable[[], bool] | None, request: str, again: str
+    ) -> Commission:
         """``commission_in_session`` up to the filing, under the placing lock."""
         from config.nekopower_settings import (
             AGENCY_COMMISSION_TEXT_MAX_TOKENS,
@@ -2705,6 +2720,8 @@ class MessagingMixin:
 
         commission, filed = await self._ledger.create(
             unless=at_something,
+            request=request,
+            again=again,
             lanlan_name=target.lanlan_name,
             title=truncate_to_tokens(words, COMMISSION_TITLE_MAX_TOKENS),
             dispatch_text=truncate_to_tokens(text, DISPATCH_TEXT_MAX_TOKENS),

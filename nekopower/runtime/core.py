@@ -97,6 +97,9 @@ class AgentRuntime(Protocol):
     async def withdraw(self, session_id: str, serial: int) -> None:
         """Take back a text by the number it was sent under, where the session has not come to it: a ``withdrawn`` event says so.
 
+        Asked for while the session is in a call of a tool, it is taken back
+        before that call is over for the session.
+
         A host may meet a runtime without this one: nothing it was given is taken back then.
         """
 

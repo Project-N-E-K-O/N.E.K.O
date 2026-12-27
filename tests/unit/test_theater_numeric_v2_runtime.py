@@ -3354,6 +3354,60 @@ async def test_startup_cleanup_leaves_a_recovery_blocked_story_untouched(tmp_pat
     assert [intent["story_id"] for intent in queued] == ["other_story"]
 
 
+def test_pending_retention_replay_skips_recovery_blocked_story(tmp_path, monkeypatch):
+    """A healthy story's archive cleanup must not replay retention pruning for a recovery-blocked story."""
+
+    blocked_story = "story_blocked_retention"
+    character_id = "character_blocked_retention"
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {
+        str(tmp_path.resolve()): frozenset({blocked_story}),
+    })
+    store = numeric_v2_archive.NumericV2ArchiveStore(tmp_path)
+    blocked_paths = []
+    for index in range(numeric_v2_archive.PUBLIC_ARCHIVES_PER_STORY_CHARACTER + 1):
+        session_id = f"session_blocked_retention_{index}"
+        path = store._public_archive_path(session_id)
+        store._write(path, {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": blocked_story,
+            "session_id": session_id,
+            "character_id": character_id,
+            "catgirl_name": "小葵",
+            "revision": index,
+            "updated_at": f"2026-12-19T00:0{index}:00+00:00",
+            "pinned": False,
+        })
+        blocked_paths.append(path)
+    store._mark_retention_pending(
+        story_id=blocked_story,
+        character_id=character_id,
+        legacy_catgirl_name="小葵",
+    )
+    marker = store._retention_pending_path(
+        story_id=blocked_story,
+        character_id=character_id,
+        legacy_catgirl_name="小葵",
+    )
+
+    # 另一剧本归档收尾会重放全局 retention 待办；被恢复隔离的剧本必须全部保留。
+    store._prune_public_archives_with_retry(
+        story_id="story_healthy_retention",
+        character_id="character_healthy_retention",
+    )
+    assert all(path.is_file() for path in blocked_paths), "恢复隔离中的剧本档案不得被其他剧本的重放删除"
+    assert marker.is_file(), "恢复隔离中的 retention 待办不得被其他剧本的重放清除"
+
+    # 隔离解除后，下一次重放恢复按未收藏保留上限清理并移除待办标记。
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    store._prune_public_archives_with_retry(
+        story_id="story_healthy_retention",
+        character_id="character_healthy_retention",
+    )
+    remaining = [path for path in blocked_paths if path.is_file()]
+    assert remaining == blocked_paths[1:]
+    assert not marker.exists()
+
+
 def test_story_delete_restore_continues_after_a_failed_step(tmp_path):
     transaction_dir = tmp_path / "tx"
     (transaction_dir / "sessions").mkdir(parents=True)

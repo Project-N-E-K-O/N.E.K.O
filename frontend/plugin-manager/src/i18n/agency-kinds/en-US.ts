@@ -31,7 +31,7 @@ const messages: KindsMessages = {
   her: {
     house: 'Not sure? Take the in-house one. It can do a bit of everything',
     account: '{who} is using {busy}. Take {free} this time', accountPlain: 'One account is busy. Take a free one this time', first: 'the first one',
-    reads: 'It reads files without asking you first',
+    reads: 'It may read files without asking you first',
     away: 'It has never been here. Bring it here first',
     signin: 'It is here, but not signed in yet',
     old: 'Its version is too old. Time for an update',
@@ -73,6 +73,7 @@ const messages: KindsMessages = {
       disk: 'The disk is short of {short}. Free some space and try again',
       busy: 'Another program holds one of the files, most likely your antivirus. Try again in a while',
       other: 'It could not be installed. Try again',
+      desktop: 'The one in your desktop app can no longer be used. Its own copy downloads {download} and takes {installed} once installed',
     },
     signin: 'Sign in in its own program. If you did on this computer before, there is no need to', own: 'Or update your own copy as its maker says', here: 'You can install it from here',
     by: 'Installed by', ours: 'Us', yours: 'You',
@@ -80,6 +81,14 @@ const messages: KindsMessages = {
     removeAbout: 'The program is deleted from this computer, and can be installed again any time. Its accounts and conversations stay',
     inUse: 'A familiar is using it, so it cannot be uninstalled now', removeBusy: 'Its program is still open, so nothing was removed. Close its window and try again',
     signinOr: 'Sign in in its own program, or use the model from AI Service without signing in',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: 'Your desktop app already has it ({version})', desktop: 'Only {download} to download. The app is left alone',
+    desktopOld: 'The one in your desktop app is {version}, too old to be used here',
+    desktopGone: 'The one in your desktop app can no longer be used, so it needs its own copy',
+    desktopSignin: 'Your desktop sign-in does not work here. Sign in once more, just for this',
+    byDesktop: 'Your desktop app', updateAdapter: 'Update ({download})', whole: 'Install its own copy ({download})',
+    removeAdapter: 'Remove our adapter', removeAdapterTitle: 'Remove the adapter for {name}?',
+    removeAdapterAbout: 'Only the small part we installed is deleted; your desktop app is left alone. Accounts and conversations stay, and it can be installed again any time',
   },
   page: {
     parts: { accounts: 'Accounts', can: 'What it is like', installed: 'Where it is' },
@@ -108,7 +117,7 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: 'New work goes first to', swap: 'Change', now: 'Work in hand stays where it is', meanwhile: 'It cannot come yet. New work goes to the house one',
-    outside: 'They use your own sign-in', reads: 'They read files without asking, and ask before they change anything',
+    outside: 'They use your own sign-in', reads: 'They ask before changing anything outside their folder or running a command that changes something. They may read files without asking',
     comes: 'Comes with NekoPower', version: 'Version {version}', using: '{count} familiar uses it | {count} familiars use it', fetched: 'Downloaded when it is needed', how: 'Install it as its maker says, and it shows up here', away: '{count} more kind not here yet | {count} more kinds not here yet',
     limits: {
       none: 'No limit', hoursNone: 'No time limit', messagesNone: 'no message limit',

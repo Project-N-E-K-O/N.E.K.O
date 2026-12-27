@@ -536,15 +536,6 @@
         77
       ]
     },
-    "fx/sleeping": {
-      "file": "fx/sleeping.png",
-      "content": [
-        0,
-        0,
-        86,
-        78
-      ]
-    },
     "fx/spark": {
       "file": "fx/spark.png",
       "content": [
@@ -1538,15 +1529,6 @@
             31.5,
             63.0,
             64.5
-          ]
-        ],
-        [
-          "sleeping",
-          [
-            116.0,
-            183.0,
-            61.5,
-            39.0
           ]
         ]
       ],

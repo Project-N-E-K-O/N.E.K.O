@@ -308,6 +308,20 @@ async def test_what_a_request_used_is_booked_after_its_run_too_and_begins_none(a
     await at.host.shutdown()
 
 
+async def test_what_is_under_way_as_the_work_is_done_is_booked_to_it_and_not_to_the_next(at, service: Service) -> None:  # noqa: F811
+    # Something it left running has asked, and is not answered yet as it says it is done.
+    service.seconds = 2
+    at.driver.environment["FAKE_ACP_STEPS"] = json.dumps(["ask-later 0", "sleep 0.5", REPORT])
+    session_id = await at.familiar("Shop site", HOST)
+    first = await at.worked(session_id)
+    at.driver.environment["FAKE_ACP_STEPS"] = json.dumps([REPORT])
+    second = await at.worked(session_id)
+    await wait_until(lambda: not at.host.task_agents.running, what="the session being released")
+    booked = [await at.host.ledger.get(each.id) for each in (first, second)]
+    assert len(service.asked) == 1 and [each.requests for each in booked] == [1, 0]
+    assert booked[0].tokens_in > 0
+
+
 async def test_what_another_program_said_of_the_context_is_not_told_of_one_that_works_in_the_built_in_runtime(at) -> None:
     session_id = await at.familiar("Shop site", HOST)
     await at.worked(session_id)

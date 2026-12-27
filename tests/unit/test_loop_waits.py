@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from tests.support.loop_waits import WaitBudget, wait_until
+from tests.support.loop_waits import WaitBudget, wait_finished, wait_until
 
 pytestmark = pytest.mark.unit
 
@@ -27,6 +27,39 @@ async def test_a_frozen_loop_does_not_spend_the_whole_wait():
     task = asyncio.create_task(freeze_then_finish())
     await wait_until(lambda: met, timeout=0.3)
     await task
+
+
+@pytest.mark.asyncio
+async def test_a_frozen_loop_does_not_time_out_a_task_that_only_needs_its_turns():
+    def freeze():
+        time.sleep(0.4)  # Longer than the wait below: nothing in the process runs.
+
+    async def work():
+        freeze()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return "done"
+
+    assert await wait_finished(asyncio.create_task(work()), timeout=0.3) == "done"
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_a_task_raises_what_the_task_raised():
+    async def fail():
+        raise ValueError("from the task")
+
+    with pytest.raises(ValueError, match="from the task"):
+        await wait_finished(asyncio.create_task(fail()), timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_never_ends_fails_the_wait_and_is_cancelled():
+    task = asyncio.create_task(asyncio.Event().wait())
+    with pytest.raises(AssertionError, match="condition not reached"):
+        await wait_finished(task, timeout=0.05)
+    # What is left for a caller's cleanup ends on its own.
+    await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled()
 
 
 @pytest.mark.asyncio

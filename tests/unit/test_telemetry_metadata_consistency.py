@@ -189,3 +189,22 @@ def test_can_probe_steamworks_tracks_handle_and_initializer(monkeypatch):
     monkeypatch.setattr(ss, "_steamworks_initializer", None)
     monkeypatch.setattr(ss, "_steamworks", object())
     assert ss.can_probe_steamworks() is True
+
+
+@pytest.mark.parametrize(
+    "is_release,env_value,expected",
+    [
+        (True, "launcher", "launcher"),
+        (True, None, ""),
+        # Only the known value is reported; an arbitrary environment string never leaves the machine.
+        (True, "somewhere-else", ""),
+        (False, "launcher", ""),
+    ],
+)
+def test_install_source_comes_from_the_launcher_environment(monkeypatch, is_release, env_value, expected):
+    monkeypatch.setattr(telemetry, "_is_release_build", lambda: is_release)
+    if env_value is None:
+        monkeypatch.delenv("NEKO_INSTALL_SOURCE", raising=False)
+    else:
+        monkeypatch.setenv("NEKO_INSTALL_SOURCE", env_value)
+    assert tt._get_telemetry_install_source() == expected

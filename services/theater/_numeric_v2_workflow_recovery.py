@@ -1169,9 +1169,21 @@ async def _execute_reinvitation(*, config_manager, runtime, current, turn, ensur
     performance = {"performance": contract["offer"], "suggested_inputs": [contract["accept_input"]]}
     dynamic = (_wf.numeric_v2_options.MODEL_REVIEWS_ENABLED and not contract.get("silent")
                and (modules.get("evaluator") or modules.get("review")))
-    actor = _wf.NumericV2Actor(config_manager) if dynamic else None
-    generation_profile = actor._character_profile() if actor is not None else ""
-    generation_binding = ensure_current_binding(current.session) if dynamic else None
+    # The Session stores the name it started with; resolve by character_id first so a
+    # renamed character keeps reading its own card instead of a name that no longer exists.
+    # Keep the binding and card/persona read atomic against renames; drop the lock before model calls.
+    generation_binding = None
+    actor = None
+    generation_profile = ""
+    if dynamic:
+        async with _wf.character_config_mutation_lock:
+            generation_binding = ensure_current_binding(current.session)
+            actor = _wf.NumericV2Actor(
+                config_manager,
+                catgirl_name=str((generation_binding or {}).get("catgirl_name") or ""),
+                character_id=str((generation_binding or {}).get("character_id") or ""),
+            )
+            generation_profile = actor._character_profile()
     if dynamic:
         # 控制只请求再提邀请；沿用完整已提交历史和人设，不模拟玩家发言或结算剧情。
         # 一次生成加一次独立核验共享原整轮预算，不补推荐、不嵌套重试、不回放旧邀约兜底。

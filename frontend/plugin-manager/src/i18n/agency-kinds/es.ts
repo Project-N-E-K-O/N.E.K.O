@@ -31,7 +31,7 @@ const messages: KindsMessages = {
   her: {
     house: '¿Dudas? Elige el de casa. Sabe hacer un poco de todo',
     account: '{who} está usando {busy}. Esta vez usa {free}', accountPlain: 'Hay una cuenta ocupada. Usa una libre esta vez', first: 'la primera',
-    reads: 'Lee archivos sin preguntarte antes',
+    reads: 'Puede leer archivos sin preguntarte antes',
     away: 'Nunca ha venido. Primero hay que traerlo',
     signin: 'Ya está aquí, pero falta iniciar sesión',
     old: 'Su versión es muy antigua. Toca actualizar',
@@ -73,6 +73,7 @@ const messages: KindsMessages = {
       disk: 'Faltan {short} en el disco. Libera espacio y reinténtalo',
       busy: 'Otro programa tiene ocupado un archivo, seguramente el antivirus. Reinténtalo dentro de un rato',
       other: 'No se pudo instalar. Reinténtalo',
+      desktop: 'El de tu app de escritorio ya no se puede usar. Su propia copia descarga {download} y ocupa {installed}',
     },
     signin: 'Inicia sesión en su propio programa. Si ya lo hiciste en este equipo, no hace falta', own: 'O actualiza tu copia con las instrucciones oficiales', here: 'Se puede instalar desde aquí',
     by: 'Lo instaló', ours: 'NekoPower', yours: 'Tú',
@@ -80,6 +81,14 @@ const messages: KindsMessages = {
     removeAbout: 'El programa se borra de este equipo y se puede volver a instalar cuando quieras. Sus cuentas y conversaciones se quedan',
     inUse: 'Un familiar lo está usando; ahora no se puede desinstalar', removeBusy: 'Su programa sigue abierto y no se borró nada. Cierra su ventana y reinténtalo',
     signinOr: 'Inicia sesión en su propio programa o usa el modelo de «Servicio IA» sin iniciar sesión',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: 'Tu app de escritorio ya lo trae ({version})', desktop: 'Solo faltan {download}. La app no se toca',
+    desktopOld: 'El de tu app de escritorio es {version}, demasiado antiguo para usarlo aquí',
+    desktopGone: 'El de tu app de escritorio ya no se puede usar: necesita su propia copia',
+    desktopSignin: 'La sesión de la app de escritorio no sirve aquí. Inicia sesión una vez más, solo para esto',
+    byDesktop: 'Tu app de escritorio', updateAdapter: 'Actualizar ({download})', whole: 'Instalar su propia copia ({download})',
+    removeAdapter: 'Quitar el adaptador', removeAdapterTitle: '¿Quitar el adaptador de {name}?',
+    removeAdapterAbout: 'Solo se borra la pequeña parte que instalamos; tu app de escritorio no se toca. Las cuentas y conversaciones se quedan, y se puede volver a instalar cuando quieras',
   },
   page: {
     parts: { accounts: 'Cuentas', can: 'Cómo es', installed: 'Dónde está' },
@@ -108,7 +117,7 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: 'Lo nuevo va primero a', swap: 'Cambiar', now: 'Lo que está en marcha no cambia', meanwhile: 'Aún no puede venir. Lo nuevo va al de casa',
-    outside: 'Usan tu propia sesión', reads: 'Leen archivos sin preguntar y preguntan antes de cambiar algo',
+    outside: 'Usan tu propia sesión', reads: 'Preguntan antes de cambiar algo fuera de su carpeta o de ejecutar un comando que cambie algo. Pueden leer archivos sin preguntar',
     comes: 'Viene con NekoPower', version: 'Versión {version}', using: 'Lo usa {count} familiar | Lo usan {count} familiares', fetched: 'Se descarga cuando hace falta', how: 'Instálalo con las instrucciones oficiales y aparecerá aquí', away: '{count} que aún no está | {count} que aún no están',
     limits: {
       none: 'Sin límite', hoursNone: 'Sin límite de tiempo', messagesNone: 'sin límite de mensajes',

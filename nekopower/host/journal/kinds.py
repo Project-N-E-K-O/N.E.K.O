@@ -202,3 +202,16 @@ def ask_view(question: Any) -> dict[str, Any]:
             ) or str(asked.get("category") or "")
         summary = _line(text)
     return {"kind": kind, "tool_kind": found, "summary": summary, "question_id": _line(asked.get("id"))}
+
+
+def asked_of(question: Any) -> str:
+    """Return what a question asked, one thing on a line, to stand with its answer where that is shown away from it."""
+    from config.nekopower_settings import TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
+    from utils.tokenize import truncate_to_tokens
+
+    asked = arguments(question)
+    items = asked.get("questions")
+    said = [asked.get("question"), asked.get("details"), *(
+        item.get("question") for item in (items if isinstance(items, list) else ()) if isinstance(item, dict)
+    )]
+    return truncate_to_tokens("\n".join(text.strip() for text in said if isinstance(text, str) and text.strip()), TASK_AGENT_ASKED_BEFORE_MAX_TOKENS)

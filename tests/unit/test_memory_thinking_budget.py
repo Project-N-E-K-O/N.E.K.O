@@ -128,6 +128,9 @@ def test_omni_streams_thinking_outside_content():
     ("silicon", "EXTRA_BODY_SILICON_MEMORY_THINKING"),
     # K3 defaults to max effort; low bounds the memory call's thinking.
     ("kimi", "EXTRA_BODY_KIMI_MEMORY_THINKING"),
+    # Every Coding Plan model always thinks, at max by default. The pay-as-you-go glm row
+    # also serves models without reasoning_effort, so it stays native.
+    ("glm_coding_plan", "EXTRA_BODY_GLM_PLAN_MEMORY_THINKING"),
     ("glm", None),
     ("", None),
     (None, None),
@@ -137,6 +140,26 @@ def test_memory_thinking_extra_body_is_endpoint_dialect(dialect, form):
 
     expected = getattr(P, form) if form else None
     assert P.memory_thinking_extra_body(dialect, 8192) == expected
+
+
+def test_glm_coding_plan_memory_call_sends_low_effort():
+    """What the plan's memory default sends: low effort, capped by max_tokens, no thinking block."""
+    from config import providers as P
+    from utils.api_config_loader import get_config
+    from utils.llm_client import create_chat_llm
+
+    plan = get_config()["subscription_plans"]["glm_coding_plan"]
+    llm = create_chat_llm(
+        plan["default_models"]["memory"], plan["regions"]["cn"], "sk-test",
+        max_completion_tokens=8192, provider_type=plan["provider_type"], api_protocol="glm_coding_plan",
+        extra_body=P.memory_thinking_extra_body("glm_coding_plan", 8192), thinking_on=True,
+    )
+    try:
+        params = llm._params([{"role": "user", "content": "hi"}])
+    finally:
+        llm.close()
+    assert params["extra_body"] == {"reasoning_effort": "low"}
+    assert params["max_tokens"] == 8192
 
 
 def test_memory_thinking_budgets_match_shared_guard_and_are_copies():

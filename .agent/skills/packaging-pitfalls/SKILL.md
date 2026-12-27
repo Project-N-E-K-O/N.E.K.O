@@ -29,6 +29,7 @@ description: 桌面打包、冻结版专属缺陷、CI 构建矩阵、nightly �
 |---|---|---|
 | 冻结版里函数返回 `None`、进程静默退出或段错误，源码模式和单测全绿 | Nuitka 4.3.1 丢「`try` 里 `return` + `finally` 含 `while`」的返回值 | `references/frozen-build-bugs.md` |
 | Nuitka 编译中途报 `AssertionError: listcomp_1__.0_clone`，三个平台一起红 | Nuitka 4.2.2 复制「`finally` 含推导式、`try` 有两种以上出口」时临时变量重名 | `references/frozen-build-bugs.md` |
+| Windows 编译报 `fatal error C1002: compiler is out of heap space` | 某个超大 `.py` 转成的 C 文件耗光编译器内存（`google.genai.types`） | `references/frozen-build-bugs.md` |
 | 冻结版 `No module named 'cython'` | PyAV 的影子 `.py` 被编进去盖掉了扩展模块 | 同上 |
 | 冻结版里本地端点检测、声纹、向量记忆悄悄降级 | 模型权重没进包（权重不入库，冻结版没有运行时下载路径） | `references/assets-plugins-deps.md` |
 | 某平台的包启动报 `Bad CPU type in executable`，CI 一直绿 | runner label 的原生架构和矩阵声明不一致 | `references/ci-matrix-and-nightly.md` |

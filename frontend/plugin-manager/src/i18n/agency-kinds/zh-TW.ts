@@ -31,7 +31,7 @@ const messages: KindsMessages = {
   her: {
     house: '拿不準就選家裡的，它什麼都會一點',
     account: '{busy}有{who}在用，這次用{free}吧', accountPlain: '有帳號正忙著，這次用閒著的吧', first: '原來那個',
-    reads: '它讀檔案不會先問你哦',
+    reads: '它讀檔案不一定先問你哦',
     away: '它還沒來過，要先請它來',
     signin: '它來了，可還沒登入',
     old: '它的版本太舊了，更新一下吧',
@@ -73,6 +73,7 @@ const messages: KindsMessages = {
       disk: '磁碟不夠，還差 {short}。騰出地方再試一次',
       busy: '檔案被別的程式占著，多半是防毒軟體。過一會兒再試',
       other: '沒裝成，再試一次看看',
+      desktop: '桌面版裡的那份用不上了。單獨裝一份要下載 {download}，裝好占 {installed}',
     },
     signin: '在它自己的程式裡登入。這台電腦上登入過的，不用再登', own: '或者照官方的說明，更新你自己的那份', here: '點進去就能裝',
     by: '誰裝的', ours: '我們裝的', yours: '你自己裝的',
@@ -80,6 +81,14 @@ const messages: KindsMessages = {
     removeAbout: '程式會從這台電腦上刪掉，要用的時候再裝一次。它的帳號和說過的話都留著',
     inUse: '有使魔在用它，這時不能解除安裝', removeBusy: '它的程式還開著，沒有解除安裝。關掉它的視窗再試',
     signinOr: '在它自己的程式裡登入，或者直接用「AI 服務」裡的模型，不用登入',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: '你的桌面版裡已經有它了（{version}）', desktop: '只要再下載 {download}，不動你的桌面版',
+    desktopOld: '桌面版裡的是 {version}，太舊，用不上',
+    desktopGone: '桌面版裡的那份用不上了，要單獨裝一份',
+    desktopSignin: '桌面版的登入這裡用不了，要單獨登入一次',
+    byDesktop: '你的桌面版', updateAdapter: '更新（{download}）', whole: '單獨裝一份（{download}）',
+    removeAdapter: '移除轉接程式', removeAdapterTitle: '移除 {name} 的轉接程式？',
+    removeAdapterAbout: '只刪我們裝的這一小塊，不動你的桌面版。它的帳號和說過的話都留著，要用時再裝一次',
   },
   page: {
     parts: { accounts: '帳號', can: '它的脾氣', installed: '裝在哪' },
@@ -108,7 +117,7 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: '新工作先交給', swap: '換一種', now: '正在辦的工作不會換', meanwhile: '它還來不了，新工作先給家裡的',
-    outside: '用的是你自己登入的那份', reads: '讀檔案不會先問你，改東西前才問',
+    outside: '用的是你自己登入的那份', reads: '改資料夾外面的東西、跑會改東西的指令前先問你，讀檔案不一定問',
     comes: '隨喵能力內建', version: '版本 {version}', using: '{count} 隻使魔在用', fetched: '用到的時候再下載', how: '照官方的說明裝好，再回來就能看見它', away: '還沒請來的 {count} 種',
     limits: {
       none: '不限', hoursNone: '不限時長', messagesNone: '不限則數',

@@ -1346,6 +1346,85 @@ def test_any_text_cut_off_by_an_ellipsis_scrolls_while_its_row_is_hovered(page: 
 
 
 @pytest.mark.frontend
+def test_text_cut_off_in_a_marked_block_is_reached_with_the_tab_key_only_while_it_is_cut_off(page: Page) -> None:
+    _install(page)
+    page.evaluate(
+        """() => {
+            const long = 'What it says of itself is longer than the line it has';
+            const cut = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0;';
+            document.getElementById('host').innerHTML = `
+                <button id="first">First</button>
+                <div id="block" data-nk-hover-tab style="width:160px;font:13px/1.35 sans-serif">
+                    <p id="said" style="${cut}">${long}</p>
+                    <p id="short" style="${cut}">Short</p>
+                    <button id="pressed" style="width:120px;height:140px"><span id="inside" style="${cut}display:block">${long}</span></button>
+                    <ul style="margin:0;padding:0;list-style:none"><li style="display:flex"><span id="beside" style="${cut}min-width:0">${long}</span><button id="act">Do</button></li></ul>
+                    <p id="hidden" style="${cut}opacity:0">${long}</p>
+                    <div id="folds" hidden><p id="folded" data-nk-hover-line style="overflow:hidden;margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2">${long} ${long}</p></div>
+                    <ul id="alone" hidden style="margin:0;padding:0;list-style:none">
+                        <li style="display:flex"><span id="by-hidden" style="${cut}min-width:0">${long}</span><button style="visibility:hidden">Do</button></li>
+                        <li style="display:flex"><span id="by-inert" style="${cut}min-width:0">${long}</span><span inert><button>Do</button></span></li>
+                        <li style="display:flex"><span id="by-disabled" style="${cut}min-width:0">${long}</span><fieldset disabled><button>Do</button></fieldset></li>
+                        <li style="display:flex"><span id="by-faint" style="${cut}min-width:0">${long}</span><button id="faint" style="opacity:0">Do</button></li>
+                    </ul>
+                    <p aria-hidden="true" id="unsaid" style="${cut}">${long}</p>
+                </div>
+                <p id="unmarked" style="${cut}width:160px">${long}</p>
+                <button id="last">Last</button>`;
+            document.getElementById('first').focus();
+        }"""
+    )
+
+    def walk(key: str = "Tab") -> list[str]:
+        met = []
+        for _ in range(8):
+            page.keyboard.press(key)
+            met.append(page.evaluate("() => document.activeElement.id"))
+            if met[-1] in ("last", "first"):
+                break
+        return met
+
+    moved = "(id) => { const el = document.getElementById(id); return el.scrollLeft - parseFloat(getComputedStyle(el).textIndent); }"
+    # Nothing is a stop before the keyboard is used. One inside a button, or in the row of one, needs none of its own.
+    assert page.locator("#host p[tabindex], #host span[tabindex]").count() == 0
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(500)
+    assert page.evaluate("() => document.activeElement.id") == "said"
+    assert page.evaluate("() => document.activeElement.matches(':focus-visible')") is True
+    assert page.evaluate(moved, "said") > 10
+    # A screen reader says its name when it is gone to: all of it.
+    assert page.locator("#block").get_by_label("What it says of itself is longer than the line it has", exact=True).evaluate("(el) => el.id") == "said"
+    assert walk() == ["pressed", "act", "last"]
+    page.wait_for_timeout(100)
+    assert page.evaluate(moved, "said") == 0
+    assert walk("Shift+Tab") == ["act", "pressed", "said", "first"]
+    page.focus("#act")
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(500)
+    assert page.evaluate("() => document.activeElement.id") == "act"
+    assert page.evaluate(moved, "beside") > 10
+    # There is room for all of it: it is no stop any more, and one again once there is not.
+    page.focus("#first")
+    page.evaluate("() => { document.getElementById('block').style.width = '900px'; }")
+    assert walk() == ["pressed", "act", "last"]
+    assert page.locator("#host p[tabindex], #host span[tabindex], #host [aria-labelledby]").count() == 0
+    page.focus("#first")
+    page.evaluate("() => { document.getElementById('block').style.width = '160px'; }")
+    assert walk() == ["said", "pressed", "act", "last"]
+    # Folded into two lines nothing of it sticks out to the side: what is cut off is below.
+    page.focus("#first")
+    page.evaluate("() => { document.getElementById('folds').hidden = false; }")
+    assert page.evaluate("() => { const el = document.getElementById('folded'); return el.scrollWidth - el.clientWidth; }") == 0
+    assert walk() == ["said", "pressed", "act", "folded", "last"]
+    page.evaluate("() => { document.getElementById('folds').hidden = true; }")
+    # A button beside it that cannot be gone to just now does not scroll it either. One that is only not to be seen can.
+    page.focus("#first")
+    page.evaluate("() => { document.getElementById('alone').hidden = false; }")
+    assert walk() == ["said", "pressed", "act", "by-hidden", "by-inert", "by-disabled", "faint", "last"]
+
+
+@pytest.mark.frontend
 def test_hover_scroll_follows_the_text_and_lets_go_of_the_element_afterwards(page: Page) -> None:
     _install(page)
     page.evaluate(

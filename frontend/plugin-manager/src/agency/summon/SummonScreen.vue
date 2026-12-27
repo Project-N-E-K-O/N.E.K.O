@@ -25,12 +25,12 @@ import './catalog'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { consoleErrorCode, draftFamiliar, getCommissionDetail, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
+import { draftFamiliar, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
 import type { FamiliarTemplate } from '@/api/console'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
-import { startCommission } from '../journal/client'
+import { handOver } from '../handOver'
 import { kindOf } from '../kinds'
 import { useAgencyStore } from '../store'
 import { strong } from '../strong'
@@ -63,6 +63,8 @@ const step = ref<'who' | 'what' | 'bring'>((route.query.step as 'what') ?? 'who'
 /** Sent here for somebody to take over what another could not go on with: it is given to them as soon as they are here. */
 const hand = store.handing && store.handing.session === route.query.hand ? store.handing : null
 const form = reactive({ about: hand?.text ?? '', name: '', title: '', preset: 'general', duty: '', description: '', rules: '', workdir: hand?.workdir ?? '' })
+// It is what there is to do, wherever the user goes from here, and as the window is loaded anew.
+watch(() => form.about, (text) => { if (hand) hand.text = text }, { flush: 'sync' })
 const row = computed(() => rows.value.find((each) => each.name === chosen.value) ?? rows.value[0])
 const kind = computed(() => kindOf(row.value?.name ?? 'builtin'))
 const state = computed(() => (row.value ? stateOf(row.value) : 'house'))
@@ -180,43 +182,29 @@ const DUTY_MOST = 200
 let madeOf = ''
 /** For the user to send: under whatever they wrote to it meanwhile. */
 const leave = (session: string, text: string) => { store.drafts[session] = [store.drafts[session], text].filter(Boolean).join('\n') }
-/** Whether a familiar is at what it was told, where no answer came. It may be at something it was given in another window meanwhile. */
-async function isAt(session: string, text: string): Promise<boolean> {
-  const now = store.rowOf(session)?.commission
-  if (!now || ['cancelled', 'failed'].includes(now.status)) return false
-  // Where that cannot be asked either, it most likely is.
-  return getCommissionDetail(now.id).then((all) => (all.user_text || all.dispatch_text || '').trim() === text, () => true)
-}
 async function make() {
   if (busy.value) return
   if (unsettled.value) return void (step.value = 'who')
   const { about, ...rest } = form
   // What it was said to be for is not lost where nobody had the rest filled in.
   const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined, ...(account.value === 'host' && !named.value ? { account_unasked: true } : {}) }
-  if (hand) store.handingOver.add(hand.session)
   const made = await during('make', async () => {
-    const one = await makeFamiliar(asked)
-    // It is here either way. What it did not get to hear waits in its input: it was refused, or no answer came and it has nothing in hand.
-    // (What was refused may be on record all the same, as stopped or failed.)
-    const text = hand ? about.trim() : ''
-    const heard = !text || await startCommission(one.session_id, text).then(() => true, (error) => (consoleErrorCode(error) ? false : null))
-    // What found no room in what it is there for, or was said beside that, is not lost either: it waits there as well.
-    const rest = hand || about.trim() === madeOf ? '' : about.trim()
-    if (rest && rest !== asked.duty) leave(one.session_id, rest)
+    if (hand) return handOver(store, hand.session, about.trim(), asked)
+    const { session_id: one } = await makeFamiliar(asked)
+    // What found no room in what it is there for, or was said beside that, is not lost either: it waits there.
+    const rest = about.trim() === madeOf ? '' : about.trim()
+    if (rest && rest !== asked.duty) leave(one, rest)
     await store.loadSessions()
-    if (!(heard ?? await isAt(one.session_id, text))) leave(one.session_id, text)
     return one
-  }).finally(() => { if (hand) store.handingOver.delete(hand.session) })
-  if (!made) return
-  settled = true
-  // Not what was put there since, by another that could not go on.
-  if (store.handing === hand) store.handing = null
+  })
   // Whoever left meanwhile is not fetched back; it is in the list on the left.
-  if (!gone) void router.push({ name: 'AgencySession', params: { session: made.session_id } })
+  if (made && !gone) void router.push({ name: 'AgencySession', params: { session: made } })
 }
-/** Given over by a page that was left before that was over, while this one stood open for the same: there is nothing left to give. It is in the list on the left. */
-let settled = false
-watch(() => store.handing, (now) => { if (hand && now !== hand && !settled) void router.replace({ name: 'Agency' }) })
+/** Given over: by this page (`make` goes on there), by one that was left before that was over, or as the host said late that one was made. There is nothing left to give. */
+watch(() => store.handing, (now) => {
+  const made = hand && now !== hand ? store.handingOver.get(hand.session)?.made : null
+  if (made && busy.value !== 'make') void router.replace({ name: 'AgencySession', params: { session: made } })
+}, { flush: 'sync' })
 function back() {
   trouble.value = ''
   if (step.value === 'who') void router.push({ name: 'Agency' })

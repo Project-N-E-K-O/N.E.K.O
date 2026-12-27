@@ -31,7 +31,7 @@ const messages = {
   her: {
     house: '拿不准就选家里的，它什么都会一点',
     account: '{busy}有{who}在用，这次用{free}吧', accountPlain: '有账号正忙着，这次用闲着的吧', first: '原来那个',
-    reads: '它读文件不会先问你哦',
+    reads: '它读文件不一定先问你哦',
     away: '它还没来过，要先请它来',
     signin: '它来了，可还没登录',
     old: '它的版本太旧了，更新一下吧',
@@ -74,6 +74,7 @@ const messages = {
       disk: '磁盘不够，还差 {short}。腾出地方再试一次',
       busy: '文件被别的程序占着，多半是杀毒软件。过一会儿再试',
       other: '没装成，再试一次看看',
+      desktop: '桌面版里的那份用不上了。单独装一份要下载 {download}，装好占 {installed}',
     },
     signin: '在它自己的程序里登录。这台电脑上登录过的，不用再登', own: '或者照官方的说明，更新你自己的那份', here: '点进去就能装',
     by: '谁装的', ours: '我们装的', yours: '你自己装的',
@@ -81,6 +82,14 @@ const messages = {
     removeAbout: '程序会从这台电脑上删掉，要用的时候再装一次。它的账号和说过的话都留着',
     inUse: '有使魔在用它，这时不能卸', removeBusy: '它的程序还开着，没有卸掉。关掉它的窗口再试',
     signinOr: '在它自己的程序里登录，或者直接用「AI 服务」里的模型，不用登录',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: '你的桌面版里已经有它了（{version}）', desktop: '只要再下 {download}，不动你的桌面版',
+    desktopOld: '桌面版里的是 {version}，太旧，用不上',
+    desktopGone: '桌面版里的那份用不上了，要单独装一份',
+    desktopSignin: '桌面版的登录这里用不了，要单独登一次',
+    byDesktop: '你的桌面版', updateAdapter: '更新（{download}）', whole: '单独装一份（{download}）',
+    removeAdapter: '移除转接程序', removeAdapterTitle: '移除 {name} 的转接程序？',
+    removeAdapterAbout: '只删我们装的这一小块，不动你的桌面版。它的账号和说过的话都留着，要用时再装一次',
   },
   page: {
     parts: { accounts: '账号', can: '它的脾气', installed: '装在哪' },
@@ -110,7 +119,7 @@ const messages = {
   /** The page of the kinds in the console: which one new work goes to first, and what there is. */
   runtime: {
     first: '新活先交给', swap: '换一种', now: '正在办的活不会换', meanwhile: '它还来不了，新活先给家里的',
-    outside: '用的是你自己登录的那份', reads: '读文件不会先问你，改东西前才问',
+    outside: '用的是你自己登录的那份', reads: '改文件夹外面的东西、跑会改东西的命令前先问你，读文件不一定问',
     comes: '随喵能力自带', version: '版本 {version}', using: '{count} 只使魔在用', fetched: '用到的时候再下载', how: '照官方的说明装好，再回来就能看见它', away: '还没请来的 {count} 种',
     limits: {
       none: '不限', hoursNone: '不限时长', messagesNone: '不限条数',

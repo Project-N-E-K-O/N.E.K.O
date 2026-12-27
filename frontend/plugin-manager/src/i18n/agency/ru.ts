@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: 'Домашний',
     asks: {
-      every_tool: { short: 'Спрашивает всегда', long: 'Спрашивает перед каждым шагом' },
-      writes_and_commands: { short: 'Спрашивает перед правками', long: 'Читает файлы, не спрашивая' },
+      every_tool: { short: 'Спрашивает перед командами', long: 'Спросит о командах и вне папки' },
+      writes_and_commands: { short: 'Спрашивает о правках вне папки', long: 'В своей папке может не спросить' },
       none: { short: 'Не спрашивает', long: 'Делает всё, не спрашивая' },
       untried: { short: 'Ещё не проверено', long: 'Мы ещё не проверяли этот вид: он может действовать, не спросив вас' },
     },
@@ -137,7 +137,6 @@ const messages: AgencyMessages = {
   trouble: {
     unsaid: {
       plain: 'Не услышана **{count} фраза** | Не услышаны **{count} фразы** | Не услышано **{count} фраз**',
-      left: 'Не услышана **{count} фраза**; «{act}» её не передаст | Не услышаны **{count} фразы**; «{act}» их не передаст | Не услышано **{count} фраз**; «{act}» их не передаст',
       told: 'Не услышана **{count} фраза**; «{act}» передаст и её | Не услышаны **{count} фразы**; «{act}» передаст и их | Не услышано **{count} фраз**; «{act}» передаст и их',
     },
     failed: 'Довести это до конца не удалось',
@@ -157,6 +156,7 @@ const messages: AgencyMessages = {
       runtime_uncounted: 'Он не считает запросы, а для этой роли их число ограничено',
       runtime_version_unknown: 'Он не сообщает свою версию',
       runtime_node_too_old: 'Node.js на этом компьютере слишком старый для него',
+      runtime_desktop_gone: 'Он работал на программе из настольного приложения, а она больше не подходит',
       account_needs_login: 'В его аккаунт нужно войти снова',
       account_or_network: 'Нужно войти в аккаунт, или нет подключения к сети',
       account_gone: 'Его аккаунт удалён',
@@ -167,6 +167,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: 'В «ИИ-сервисе» подписка ChatGPT — ему она недоступна',
       host_model_none: 'В «ИИ-сервисе» ещё нет модели',
       host_model_unsupported: 'Модель из «ИИ-сервиса» ему недоступна',
+      process_exited: 'Его программа оборвалась на полпути',
+      host_ended: 'N.E.K.O закрылся раньше, чем это было закончено',
     },
   },
   notice: {
@@ -192,6 +194,8 @@ const messages: AgencyMessages = {
       run_command: '{name} хочет выполнить команду',
       outside_read: '{name} хочет читать за пределами своей папки',
       outside_write: '{name} хочет менять что-то за пределами своей папки',
+      own_read: '{name} хочет читать там, где лежат данные N.E.K.O',
+      own_write: '{name} хочет менять данные N.E.K.O',
       workdir_files: '{name} хочет изменить файл',
       browser: '{name} хочет открыть браузер',
       keyboard_mouse: '{name} хочет управлять клавиатурой и мышью',
@@ -203,6 +207,8 @@ const messages: AgencyMessages = {
       run_command: 'Хочет выполнить команду',
       outside_read: 'Хочет читать за пределами папки',
       outside_write: 'Хочет менять за пределами папки',
+      own_read: 'Увидит данные N.E.K.O',
+      own_write: 'Хочет менять данные N.E.K.O',
       workdir_files: 'Хочет изменить файл',
       browser: 'Хочет открыть браузер',
       keyboard_mouse: 'Хочет управлять клавиатурой и мышью',

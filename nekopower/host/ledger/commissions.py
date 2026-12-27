@@ -22,7 +22,7 @@ contributes commission lifecycle/transitions, usage accounting/budget refusal,
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
 from typing import Any
 
@@ -31,6 +31,7 @@ from .schema import (
     ACTIVE_STATUSES,
     ALLOWED_TRANSITIONS,
     ANOTHER_RUN_REFUSAL,
+    TOLD_SINCE_REFUSAL,
     COMMISSION_OVER_REASON,
     ENDED_STATUSES,
     FINAL_STATUSES,
@@ -389,7 +390,10 @@ class CommissionsMixin:
 
     # -- commissions ------------------------------------------------------
 
-    def _insert(self, conn: sqlite3.Connection, values: dict[str, Any], *, source_message_ref: str | None = None) -> Commission:
+    def _insert(
+        self, conn: sqlite3.Connection, values: dict[str, Any], *, source_message_ref: str | None = None, request: str = "",
+        again: str = "",
+    ) -> Commission:
         reserved = {"usage_allowed", "usage_refused", "wind_up_left"} & set(values)
         if reserved:
             raise ValueError(f"commission usage-limit fields cannot be set on insert: {sorted(reserved)}")
@@ -444,7 +448,7 @@ class CommissionsMixin:
                 "UPDATE sessions SET space_tainted = 1 WHERE id = ?",
                 (str(row["session_id"]),),
             )
-        filed = {"source": row["source"], "title": row["title"]}
+        filed = {"source": row["source"], "title": row["title"], **({"_request": request} if request else {}), **({"_again": again} if again else {})}
         try:
             _ledger_facade.call_audit.file_source(conn, row["id"], source_message_ref, now)
         except _ledger_facade.call_audit.AuditFull:
@@ -462,6 +466,8 @@ class CommissionsMixin:
         unless: Callable[[list[Commission]], Commission | None] | None = None,
         source_message_ref: str | None = None,
         events: Iterable[tuple[str, dict[str, Any]]] = (),
+        request: str = "",
+        again: str = "",
         **values: Any,
     ) -> tuple[Commission, bool]:
         """File a commission. Returns ``(commission, created)``.
@@ -472,7 +478,9 @@ class CommissionsMixin:
         dispatches of the same request cannot both be filed. ``events`` are
         put on record with the commission in that transaction, after the
         one that says it was filed: what is to be known of it for as long
-        as it is there, whatever becomes of whoever filed it.
+        as it is there, whatever becomes of whoever filed it. ``request``:
+        the number of the page's request it is filed for (``request_on_record``).
+        ``again``: the entry of the journal it says once more (``said_along``).
         """
         unknown = set(values) - set(_COMMISSION_COLUMNS)
         if unknown:
@@ -485,7 +493,7 @@ class CommissionsMixin:
                 existing = unless(active)
                 if existing is not None:
                     return existing, False
-            made = self._insert(conn, values, source_message_ref=source_message_ref)
+            made = self._insert(conn, values, source_message_ref=source_message_ref, request=request, again=again)
             for kind, payload in filed_with:
                 self._event(conn, made.id, kind, payload)
             return made, True
@@ -670,6 +678,7 @@ class CommissionsMixin:
         reviewed_pr_tree: str | None = None,
         waiting_for_project_pr: bool = False,
         only_run: int | None = None,
+        unless_told_since: tuple[int, Collection[str]] | None = None,
         made: list[dict[str, Any]] | None = None,
         taken_up_for: int | None = None,
     ) -> Transition:
@@ -686,6 +695,8 @@ class CommissionsMixin:
             return Transition(False, current, current.status, ANOTHER_RUN_REFUSAL)
         if status == current.status:
             return Transition(False, current, current.status, f"already {status}")
+        if unless_told_since is not None and self._told_since(conn, commission_id, *unless_told_since):
+            return Transition(False, current, current.status, TOLD_SINCE_REFUSAL)
         if only_from is not None and current.status not in only_from:
             return Transition(False, current, current.status, f"{current.status}, not {sorted(only_from)}")
         if (
@@ -807,6 +818,7 @@ class CommissionsMixin:
         if status in FINAL_STATUSES:
             # What was said to it and it is not known to have is for nobody now. (Of one that is
             # stuck it stays: it is told once the user takes it up again.)
+            self._carried_no_further(conn, commission_id)
             self._settle_to_tell(conn, "commission_id = ?", (commission_id,), state="void", reason=COMMISSION_OVER_REASON, now=now)
         session_id = changes.get("session_id", current.session_id)
         if session_id:
@@ -910,6 +922,7 @@ class CommissionsMixin:
         reviewed_pr_tree: str | None = None,
         keep_reviewed_pr: bool = False,
         only_run: int | None = None,
+        unless_told_since: tuple[int, Collection[str]] | None = None,
         leveled: LevelTold | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
@@ -930,8 +943,11 @@ class CommissionsMixin:
         work in it, and does not wait for the user. With ``only_run``, it is
         also refused (``ANOTHER_RUN_REFUSAL``) unless that is the run of the
         commission (``run_of``), checked in the same transaction: one that
-        ended and was taken up again a moment before is left alone. None of
-        these refusals is noted as an event.
+        ended and was taken up again a moment before is left alone. With
+        ``unless_told_since`` (what the user knew of it as they took it back:
+        the last row there was, and the numbers of what they had just said),
+        it is also refused (``TOLD_SINCE_REFUSAL``) where they told it more
+        than that. None of these refusals is noted as an event.
 
         With ``reviewed_pr_tree``, the move settles only a blocked or failed commission
         whose own worktree still awaits the pull request's outcome.
@@ -972,7 +988,7 @@ class CommissionsMixin:
         def work(conn: sqlite3.Connection) -> Transition:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources,
-                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run,
+                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run, unless_told_since=unless_told_since,
                 made=archive_artifacts, taken_up_for=taken_up_for,
             )
             if not moved.applied:

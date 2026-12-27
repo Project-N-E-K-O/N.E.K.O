@@ -107,7 +107,52 @@ describe('powerDeepLink', () => {
     expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '_privacy' })).toEqual({ path: '/plugins' })
   })
 
-  it('announces readiness to opener and navigates only on verified opener + origin messages', () => {
+  it('goes to what was said with a familiar in the agency, and nowhere where nobody is named', () => {
+    expect(resolvePowerDeepLinkLocation({ page: 'agency', familiar: 's-1.a_b' })).toEqual({ path: '/agency/s/s-1.a_b' })
+    for (const familiar of [undefined, '', '..', '../etc', 'a/b']) expect(resolvePowerDeepLinkLocation({ page: 'agency', familiar })).toBeNull()
+  })
+
+  it('goes where the main page says also once another window is its opener', () => {
+    const push = vi.fn().mockResolvedValue(undefined)
+    const mainPage = { closed: false, postMessage: vi.fn() } as unknown as Window
+    const say = (familiar: string) => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://127.0.0.1:48911', source: mainPage, data: { type: 'neko:navigate_power', ref: { page: 'agency', familiar } },
+    }))
+    Object.defineProperty(window, 'opener', { configurable: true, value: mainPage })
+    let teardown = initPowerDeepLinkBridge({ push } as unknown as Router)
+    // The console found this window by its name.
+    Object.defineProperty(window, 'opener', { configurable: true, value: { closed: false, postMessage: vi.fn(), location: window.location } })
+    say('s2')
+    expect(push.mock.lastCall).toEqual([{ path: '/agency/s/s2' }])
+    // And loaded anew since: nothing in its address, nor its opener, tells of the main page.
+    teardown()
+    window.history.replaceState({}, '', '/ui/agency/s/s2')
+    teardown = initPowerDeepLinkBridge({ push } as unknown as Router)
+    say('s3')
+    expect(push.mock.lastCall).toEqual([{ path: '/agency/s/s3' }])
+    teardown()
+  })
+
+  it('tells the main page that it is there when that asks for it and is its opener no more', () => {
+    const mainPage = { closed: false, postMessage: vi.fn() }
+    const ask = (origin: string) => window.dispatchEvent(new MessageEvent('message', { origin, source: mainPage as unknown as Window, data: { type: 'neko:restore-window' } }))
+    const router = { push: vi.fn() } as unknown as Router
+    // It is told by itself as this window comes to be: not once more.
+    Object.defineProperty(window, 'opener', { configurable: true, value: mainPage })
+    const teardown = initPowerDeepLinkBridge(router)
+    mainPage.postMessage.mockClear()
+    ask('http://127.0.0.1:48911')
+    expect(mainPage.postMessage).not.toHaveBeenCalled()
+    Object.defineProperty(window, 'opener', { configurable: true, value: { closed: false, postMessage: vi.fn() } })
+    ask('https://evil.example')
+    expect(mainPage.postMessage).not.toHaveBeenCalled()
+    ask('http://127.0.0.1:48911')
+    expect(mainPage.postMessage.mock.calls).toEqual([[{ type: 'neko:power_dashboard_ready' }, 'http://127.0.0.1:48911']])
+    expect(router.push).not.toHaveBeenCalled()
+    teardown()
+  })
+
+  it('announces readiness to opener and navigates only on messages of an origin it trusts', () => {
     const postMessage = vi.fn()
     const fakeOpener = { closed: false, postMessage } as unknown as Window
     Object.defineProperty(window, 'opener', { configurable: true, value: fakeOpener })
@@ -121,15 +166,7 @@ describe('powerDeepLink', () => {
       'http://127.0.0.1:48911',
     )
 
-    // Wrong source is ignored
-    window.dispatchEvent(new MessageEvent('message', {
-      origin: 'http://127.0.0.1:48911',
-      source: window,
-      data: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c1', tab: 'plan' } },
-    }))
-    expect(push).not.toHaveBeenCalled()
-
-    // Wrong origin is ignored
+    // Wrong origin is ignored, also from the opener
     window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://evil.example',
       source: fakeOpener,

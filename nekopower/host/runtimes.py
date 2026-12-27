@@ -119,12 +119,12 @@ OUTSIDE_REFUSALS: frozenset[str] = frozenset(
 )
 # Why a runtime that was asked for by name could not take a session, as a page says it
 # (``journal-contract.md`` 3.6): those of ``RUNTIME_REFUSALS``; that its program could not be
-# started, is too old, does not say how old it is, runs on a Node too old for it, or is busy
-# being installed; and what is the matter with the account.
+# started, is too old, does not say how old it is, runs on a Node too old for it, was the one of
+# a desktop app that has it no more, or is busy being installed; and what is the matter with the account.
 REFUSAL_CODES: frozenset[str] = frozenset(
     {
         *RUNTIME_REFUSALS, *ACCOUNT_REFUSALS, "runtime_not_started", "runtime_too_old", "runtime_version_unknown",
-        "runtime_node_too_old", "runtime_busy", *OUTSIDE_REFUSALS,
+        "runtime_node_too_old", "runtime_desktop_gone", "runtime_busy", *OUTSIDE_REFUSALS,
     }
 )
 

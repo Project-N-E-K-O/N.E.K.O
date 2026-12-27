@@ -4107,7 +4107,7 @@ describe('App', () => {
 
   // 编辑器窗口只 postMessage 给自己的 opener；删除还要详情接口明确回 tool_not_found 才算数。
   // 列表请求一律失败，槽位对账不介入，只看编辑器结果这一条路径。
-  const deliverEditorDeletedResult = (localToolId: string) => {
+  const deliverEditorResult = (action: 'created' | 'updated' | 'deleted', localToolId: string) => {
     const frame = document.createElement('iframe');
     document.body.appendChild(frame);
     const editor = frame.contentWindow!;
@@ -4117,10 +4117,11 @@ describe('App', () => {
       source: editor,
       data: {
         type: 'neko:avatar-tool-editor-result',
-        action: 'deleted',
+        action,
         toolId: localToolId,
       },
     }));
+    frame.remove();
   };
   const stubDeletedToolFetch = (localToolId: string, detailErrorCode = 'tool_not_found') => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -4142,7 +4143,7 @@ describe('App', () => {
       render(<App chatSurfaceMode="full" />);
 
       expect(screen.queryByRole('dialog', { name: 'Manage tools' })).toBeNull();
-      deliverEditorDeletedResult(localToolId);
+      deliverEditorResult('deleted', localToolId);
 
       expect(await screen.findByRole('dialog', { name: 'Manage tools' })).toBeInTheDocument();
       await waitFor(() => expect(
@@ -4160,7 +4161,7 @@ describe('App', () => {
     stubDeletedToolFetch(localToolId, 'record_invalid');
     try {
       render(<App chatSurfaceMode="full" />);
-      deliverEditorDeletedResult(localToolId);
+      deliverEditorResult('deleted', localToolId);
 
       expect(await screen.findByRole('dialog', { name: 'Manage tools' })).toBeInTheDocument();
       await waitFor(() => expect(fetch).toHaveBeenCalledWith(
@@ -4184,7 +4185,7 @@ describe('App', () => {
       try {
         const { rerender } = render(<App chatSurfaceMode={chatSurfaceMode} compactChatState="input" catLocalTextOnly />);
 
-        deliverEditorDeletedResult(localToolId);
+        deliverEditorResult('deleted', localToolId);
 
         await waitFor(() => expect(JSON.parse(window.localStorage.getItem(storageKey) || '[]')).toEqual(['fist']));
         expect(screen.queryByRole('dialog', { name: 'Manage tools' })).toBeNull();
@@ -4195,6 +4196,35 @@ describe('App', () => {
       } finally {
         vi.unstubAllGlobals();
       }
+    },
+  );
+
+  it.each([
+    ['created', 'minimized'],
+    ['updated', 'minimized'],
+    ['updated', 'restored'],
+  ] as const)(
+    'refreshes tools without reopening the manager when the %s result arrives while %s',
+    async (action, state) => {
+      document.body.classList.add('electron-chat-window', 'neko-electron-runtime');
+      const { rerender } = renderInputApp({ chatSurfaceMode: 'compact' });
+      await openCompactInputTools();
+      fireEvent.click(enterArrange());
+      expect(screen.getByTestId('avatar-tool-manager-overlay')).toHaveClass('is-desktop');
+
+      rerender(<App chatSurfaceMode="minimized" compactChatState="input" />);
+      const restore = () => rerender(<App chatSurfaceMode="compact" compactChatState="input" />);
+      if (state === 'restored') restore();
+      const refresh = vi.fn();
+      window.addEventListener('neko:refresh-local-avatar-tools', refresh, { once: true });
+      await act(async () => {
+        deliverEditorResult(action, 'local-12345678-1234-4123-8123-123456789abc');
+      });
+      expect(refresh).toHaveBeenCalledOnce();
+
+      if (state === 'minimized') restore();
+      expect(screen.queryByTestId('avatar-tool-manager-overlay')).toBeNull();
+      expect(screen.queryByRole('dialog', { name: 'Manage tools' })).toBeNull();
     },
   );
 

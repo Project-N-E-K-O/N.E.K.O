@@ -4,6 +4,7 @@
       <template v-for="entry in hold.entries.value" :key="entry.id">
         <LineNote v-if="(entry.type === 'notice' || entry.type === 'compacted') && !isQueued(entry)" :entry="entry" />
         <!-- It waits for its turn, and goes into that as it begins. (What its familiar may have by now is told once more, and is not to be had back. Its session may be at another one meanwhile.) -->
+        <ol v-else-if="entry.type === 'brief' && entry.asked" class="turn__asked"><StepRow :entry="answered(entry)" /></ol>
         <BriefBubble v-else-if="entry.type === 'brief'" :data-entry="entry.id" :from="fromWords(entry)" :time="momentWords(entry.at, now, locale)" :text="entry.text">
           <WaitLine v-if="queued" :word="t('notice.queued')" :back="entry.from === 'user' && (entry.given === true || entry.unheard === true)" :busy="taking" data-testid="brief-queued" @back="emit('back', entry)" />
           <WaitLine v-else-if="isUnheard(entry)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', entry)" />
@@ -12,10 +13,13 @@
       </template>
     </template>
     <template v-else>
-      <BriefBubble v-for="brief in view.briefs" :key="brief.id" :data-entry="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh">
-        <WaitLine v-if="isUnheard(brief)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', brief)" />
-        <WaitLine v-else-if="brief.unsaid" v-bind="unsaidOf(brief)" data-testid="brief-unsaid" @back="emit('again-said', [brief.text])" />
-      </BriefBubble>
+      <template v-for="brief in view.briefs" :key="brief.id">
+        <ol v-if="brief.asked" class="turn__asked"><StepRow :entry="answered(brief)" /></ol>
+        <BriefBubble v-else :data-entry="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh">
+          <WaitLine v-if="isUnheard(brief)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', brief)" />
+          <WaitLine v-else-if="brief.unsaid" v-bind="unsaidOf(brief)" data-testid="brief-unsaid" @back="emit('again-said', [brief.text])" />
+        </BriefBubble>
+      </template>
       <SpeakerLine class="turn__who" :row="row" :at="view.at" :live="view.end === null && lastWho < 0" />
       <div class="turn__body">
         <template v-if="view.loaded">
@@ -54,6 +58,7 @@ import LineNote from './LineNote.vue'
 import ProcessGroup from './ProcessGroup.vue'
 import ReplyBlock from './ReplyBlock.vue'
 import SpeakerLine from './SpeakerLine.vue'
+import StepRow from './StepRow.vue'
 import StillLine from './StillLine.vue'
 import TurnTail from './TurnTail.vue'
 import WaitLine from './WaitLine.vue'
@@ -62,7 +67,7 @@ import { isBetween, isQueued } from '../journal/journal'
 import type { TurnHold } from '../journal/journal'
 import { stillOf } from '../journal/still'
 import { countedOfOutline } from '../journal/turns'
-import type { BriefEntry, SessionRow } from '../journal/types'
+import type { AskEntry, BriefEntry, SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
 import { useAgencyStore } from '../store'
 import { useNow } from '../useNow'
@@ -106,6 +111,8 @@ function unsaidOf(brief: BriefEntry) {
   const back = !props.row.archived && (between.value || done) && !store.isSaidSince(props.hold.id, brief.text)
   return { word: t('turn.unsaid'), tone: done ? 'said' as const : 'warn' as const, back, busy: store.isDrafted(props.row.id, [brief.text]) }
 }
+/** An answer that was carried along, shown with its question as it was where that was asked. */
+const answered = (brief: BriefEntry): AskEntry => ({ ...brief, type: 'ask', question_id: '', kind: 'questions', summary: brief.asked ?? '', state: 'answered', ended_at: brief.at, answer: brief.text })
 function fromWords(brief: BriefEntry): string {
   if (brief.from === 'user') return t('turn.you')
   if (brief.from === 'character') return t('turn.her', { name: props.row.lanlan_name ?? '' })
@@ -116,7 +123,8 @@ function fromWords(brief: BriefEntry): string {
 
 <style scoped>
 .turn { padding-bottom: 26px; }
-.turn > .brief + .brief { margin-top: 12px; }
+.turn > :is(.brief, .turn__asked) + :is(.brief, .turn__asked) { margin-top: 12px; }
+.turn__asked { margin: 0 0 0 44px; padding: 0; }
 .turn__who { margin-top: 14px; }
 .turn__body { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 10px; margin: 8px 0 0 44px; }
 .turn__aside, .turn__again { margin-left: -44px; }

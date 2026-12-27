@@ -31,7 +31,7 @@ const messages: KindsMessages = {
   her: {
     house: '迷ったら、うちの子がいいよ。何でも少しずつできるから',
     account: '{busy}は{who}が使用中。{free}にしよう', accountPlain: '使用中のがあるよ。今回は、空いてるのにしよう', first: '最初の',
-    reads: 'ファイルを読むときは、聞いてこないよ',
+    reads: 'ファイルを読むときは、聞いてこないこともあるよ',
     away: 'まだ来たことがないよ。まず来てもらおう',
     signin: '来てるけど、まだログインしてないよ',
     old: 'バージョンが古いみたい。更新しよう',
@@ -73,6 +73,7 @@ const messages: KindsMessages = {
       disk: 'ディスクの空きが {short} 足りません。空きを作って、もう一度試してください',
       busy: 'ほかのプログラムがファイルを使っています。ウイルス対策ソフトかもしれません。少し待って、もう一度試してください',
       other: 'インストールできませんでした。もう一度試してください',
+      desktop: 'デスクトップ版のものが使えなくなりました。別に入れると {download} をダウンロードし、{installed} 使います',
     },
     signin: '専用のプログラムでログインします。このパソコンでログイン済みなら、必要ありません', own: 'または、公式の説明に沿って自分の方を更新します', here: '開くと、ここから入れられます',
     by: '入れた人', ours: 'こちらで', yours: '自分で',
@@ -80,6 +81,14 @@ const messages: KindsMessages = {
     removeAbout: 'プログラムをこのパソコンから削除します。使うときは、また入れられます。アカウントと会話は残ります',
     inUse: '使い魔が使っているので、今はアンインストールできません', removeBusy: 'プログラムがまだ開いているので、削除していません。ウィンドウを閉じて、もう一度試してください',
     signinOr: '専用プログラムでログインするか、ログインせずに「AIサービス」のモデルを使えます',
+    /** Its desktop app has its program already: only a small part is missing. */
+    desktopHere: 'デスクトップ版にあります（{version}）', desktop: 'あと {download} のダウンロードだけ。デスクトップ版はそのままです',
+    desktopOld: 'デスクトップ版にあるのは {version} で、古くて使えません',
+    desktopGone: 'デスクトップ版のものが使えなくなったので、別に入れる必要があります',
+    desktopSignin: 'デスクトップ版のログインはここでは使えません。一度だけ別にログインしてください',
+    byDesktop: 'デスクトップ版', updateAdapter: '更新（{download}）', whole: '別に入れる（{download}）',
+    removeAdapter: 'アダプターを削除', removeAdapterTitle: '{name} のアダプターを削除しますか？',
+    removeAdapterAbout: 'こちらで入れた小さな部分だけを削除し、デスクトップ版には触りません。アカウントと会話は残ります。使うときは、また入れられます',
   },
   page: {
     parts: { accounts: 'アカウント', can: 'この子の性格', installed: '入っている場所' },
@@ -108,7 +117,7 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: '新しい仕事を先に任せる子', swap: 'ほかの子にする', now: '進行中の仕事はそのままです', meanwhile: 'まだ来られないから、うちの子に任せるね',
-    outside: '自分でログインしたものを使います', reads: 'ファイルを読むときはたずねず、変える前にだけたずねます',
+    outside: '自分でログインしたものを使います', reads: 'フォルダーの外を変える前と、何かを変えるコマンドの前にたずねます。ファイルを読むときはたずねないことがあります',
     comes: 'にゃんパワーに付属', version: 'バージョン {version}', using: '使い魔 {count} 匹が使用中', fetched: '必要になったらダウンロードします', how: '公式の説明どおりに入れると、ここに出てきます', away: 'まだ来ていない子 {count} 種類',
     limits: {
       none: '制限なし', hoursNone: '時間の制限なし', messagesNone: '件数の制限なし',

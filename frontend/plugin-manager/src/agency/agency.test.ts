@@ -30,7 +30,7 @@ import { getWhole, openStream } from './journal/client'
 import { openJournal } from './journal/journal'
 import { measured } from './lengths'
 import { turnView } from './journal/turns'
-import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry, TurnOutline } from './journal/types'
+import type { AskEntry, BriefEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry, TurnOutline } from './journal/types'
 import { useRefusals } from './refusals'
 import { useAgencyStore } from './store'
 import type { KindAccount } from './summon/accounts'
@@ -40,6 +40,7 @@ import { AGENCY_WORDS, provideWords, russianForm } from './words'
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
   answerCommission: vi.fn(async () => ({ success: true })),
+  whatBecameOf: vi.fn(async () => null),
 }))
 vi.mock('./summon/client', async (load) => ({ ...(await load<typeof import('./summon/client')>()), checkAccount: vi.fn() }))
 vi.mock('./journal/client', async (load) => ({ ...(await load<typeof import('./journal/client')>()), getWhole: vi.fn(), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })),
@@ -620,8 +621,8 @@ it('what the user said and nobody heard says so once that is over, and can be sa
   const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: over('failed'), latest: true, fresh: false, onAgainSaid: again })
   const lines = () => [...host.querySelectorAll<HTMLElement>('[data-testid="brief-unsaid"]')].map((line) => line.textContent)
   expect(lines()).toEqual(['没听到', '没听到'])
-  // To try again is another thing, which begins with the first words alone: it is not to be thought that the rest goes along.
-  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到，再试一次也不会带上')
+  // To try again is another thing, which is told what this one did not hear.
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到，再试一次会一起说')
   get(host, 'turn-unsaid-back')!.click()
   expect(again.mock.calls).toEqual([[['b2 的话', 'b3 的话']]])
   useAgencyStore().sayAgain(row.id, ['b2 的话', 'b3 的话'])
@@ -661,7 +662,7 @@ it('an answer nobody heard is told as well, and what was said before it began ha
   const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: { ...row, commission: { ...row.commission!, id: 'c', status: 'failed' } }, latest: true, fresh: false, onAgainSaid: again })
   expect(host.querySelector('[data-step="ask"]')!.textContent).toContain('周五没听到')
   // "Try again" says the last of what it was told before it began: only the answer is left.
-  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到，再试一次也不会带上')
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到，再试一次会一起说')
   await set({ latest: false })
   expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到放回输入框')
   get(host, 'turn-unsaid-back')!.click()
@@ -828,6 +829,18 @@ describe('why one is stuck', () => {
     unmount?.()
     return said
   }
+  it('is said in the page\'s words where its program stopped, or ours was closed', () => {
+    const ended = (more: Record<string, unknown>) => {
+      const turn = [{ turn: 't', commission: 'c', at: 1, type: 'turn', id: 't', cursor: 1, ended_at: 2, end: 'failed', ...more }]
+      const { host } = show(TurnTail, { view: turnView('t', turn as unknown as JournalEntry[], [], null, true), row, latest: true })
+      const said = get(host, 'turn-trouble')!.querySelector('p')!.textContent
+      unmount?.()
+      return said
+    }
+    expect(ended({ reason: 'the runtime process exited', code: 'process_exited' })).toBe('它的程序中途断掉了')
+    expect(ended({ reason: 'the host process ended before this finished', code: 'host_ended' })).toBe('还没做完，N.E.K.O 就关掉了')
+    expect(ended({ reason: 'no such model' })).toBe('no such model')
+  })
   it('is said in the page\'s words by its code, and as the host wrote it only where there are none', () => {
     expect(why('runtime_not_installed', true)).toBe('它的程序没装，或者被移走了')
     expect(why('runtime_not_installed', false)).toBe('它的程序没装，或者被移走了')
@@ -946,7 +959,62 @@ describe('a turn its sign-in stopped', () => {
     expect(model.ways).toEqual(['trouble-act'])
     // One that is gone cannot go on; and what another sent out is not the user's to give to somebody else.
     expect(told(stopped('account_gone')).ways).toEqual(['trouble-another'])
+    // Taken away since, there is nothing to sign in to where it is stuck on that; of a turn from before it is said what stopped it then.
+    const gone = { account: { id: 'acc_1', name: '', gone: true } }
+    const stuck = told(stopped('account_needs_login'), { ...gone, commission: { ...row.commission!, id: 'c', status: 'blocked', stuck_on_runtime: { wanted: 'codex', reason: 'x', code: 'account_needs_login', account: { id: 'acc_1', name: '公司那个号' } } } })
+    expect(stuck.words).toContain('它的账号已经删了')
+    expect(stuck.ways).toEqual(['trouble-another'])
+    expect(told(stopped('account_quota'), gone).words).toContain('它的账号额度用完了')
     expect(told(stopped('account_quota'), { parent_id: 's-boss' }).ways).toEqual(['trouble-act'])
+  })
+  it('hands another familiar all it was told before it began, and not only what was said last', () => {
+    const base = { turn: 't', commission: 'c', at: 1, type: 'brief', from: 'user', human: true }
+    // (And nothing that the user took back.)
+    const view = { ...stopped('account_gone'), briefs: [{ ...base, id: 'c:1', cursor: 2, text: '写页面', given: true }, { ...base, id: 'c:2', cursor: 3, text: '改成蓝色', earlier: true, unsaid: true }, { ...base, id: 'c:3', cursor: 4, text: '再加个边框', earlier: true, unsaid: true, given_up: true }] } as unknown as ReturnType<typeof stopped>
+    const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true })
+    // (That alone is left behind, to be put back.)
+    expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 1 句它没听到放回输入框')
+    get(host, 'trouble-another')!.click()
+    expect(useAgencyStore().handing?.text).toBe('写页面\n\n改成蓝色')
+  })
+  it('says an answer that was carried along with what was asked, there and as it is tried again, and shows it as it was', async () => {
+    const base = { turn: 't', commission: 'c', at: 1, type: 'brief', from: 'user', human: true }
+    const briefs = [{ ...base, id: 'c:1', cursor: 2, text: '写页面', given: true }, { ...base, id: 'c:2', cursor: 3, text: '要绿的', earlier: true, asked: '用什么颜色？' }] as unknown as BriefEntry[]
+    const codex = { ...row, runtime: 'codex' }
+    const { host } = show(TurnTail, { view: { ...stopped('account_gone'), briefs }, row: codex, latest: true })
+    get(host, 'trouble-another')!.click()
+    expect(useAgencyStore().handing?.text).toBe('写页面\n\n用什么颜色？\n要绿的')
+    unmount?.()
+    const failed = show(TurnTail, { view: { ...stopped(''), end: 'failed', briefs }, row: codex, latest: true })
+    const say = vi.spyOn(useAgencyStore(), 'say').mockResolvedValue()
+    get(failed.host, 'trouble-act')!.click()
+    expect(say).toHaveBeenCalledWith(row.id, '用什么颜色？\n要绿的', 'start', 'c:2')
+    unmount?.()
+    const journal = openJournal('s')
+    for (const entry of [{ ...base, type: 'turn', id: 't', cursor: 1, rev: 1, ended_at: 9, end: 'done' }, ...briefs]) journal.put({ ...entry, rev: 1 } as unknown as JournalEntry)
+    const { host: shown } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: true, fresh: false })
+    expect(shown.querySelector('[data-step="ask"]')!.textContent).toBe('问了你用什么颜色？要绿的')
+    expect(shown.querySelectorAll('[data-testid="brief"]')).toHaveLength(1)
+    // Not heard, and got done without it: what was asked and answered has no way back beside it, and has it below as where it was asked.
+    expect(get(shown, 'turn-unsaid')).toBeNull()
+    journal.put({ ...briefs[1], rev: 2, unsaid: true } as unknown as JournalEntry)
+    await nextTick()
+    expect(get(shown, 'turn-unsaid')!.textContent).toBe('还有 1 句它没听到放回输入框')
+    journal.close()
+  })
+  it('does not say that trying again tells it what the user had it leave off for something else, and has the way back for that', () => {
+    const base = { turn: 't', commission: 'c', at: 1, type: 'brief', from: 'user', human: true }
+    const briefs = (more: object) => ({ ...stopped('account_quota'), briefs: [{ ...base, id: 'c:1', cursor: 2, text: '写页面', unsaid: true, ...more }, { ...base, id: 'c:2', cursor: 3, text: '改成蓝色' }] }) as unknown as ReturnType<typeof stopped>
+    const says = (view: ReturnType<typeof stopped>) => {
+      const back = vi.fn()
+      const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true, onAgainSaid: back })
+      const lines = ['turn-unsaid', 'turn-lost'].map((id) => get(host, id)?.textContent ?? null)
+      get(host, 'turn-lost-back')?.click()
+      unmount?.()
+      return [...lines, back.mock.calls]
+    }
+    expect(says(briefs({}))).toEqual([expect.stringContaining('还有 1 句它没听到，接着办会一起说'), null, []])
+    expect(says(briefs({ given_up: true }))).toEqual([null, '还有 1 句它没听到放回输入框', [[['写页面']]]])
   })
   const carryOn = async (view: ReturnType<typeof stopped>, read: Partial<KindAccount> | null) => {
     if (read) vi.mocked(checkAccount).mockResolvedValue({ account: { id: 'acc_1', state: 'ok', quota: null, used_by: [], ...read } as KindAccount })
@@ -985,6 +1053,8 @@ describe('a turn its sign-in stopped', () => {
     expect(startCommission).not.toHaveBeenCalled()
     await pressed()
     expect(startCommission).toHaveBeenCalledOnce()
+    // Said once more, and not written anew: the host is told which entry it is of.
+    expect(vi.mocked(startCommission).mock.lastCall).toEqual([row.id, '排一下', expect.any(String), 'b'])
     unmount?.()
   })
   it('that may as well be the network says so, is simply tried again, and leads to where one signs in', async () => {
@@ -1014,7 +1084,7 @@ describe('a turn its sign-in stopped', () => {
     const store = useAgencyStore()
     const another = () => get(host, 'trouble-another') as HTMLButtonElement
     expect(another().disabled).toBe(false)
-    store.handingOver.add(row.id)
+    store.handingOver.set(row.id, { session: row.id, text: '', make: 'n-1', give: 'n-2' })
     await nextTick()
     expect(another().disabled).toBe(true)
     // Nor is it gone on with here meanwhile: it would be done twice.
@@ -1051,6 +1121,25 @@ describe('what one that was sent out came back with', () => {
     }
     expect(placed([call])).toBe(true)
     expect(placed([])).toBe(false)
+  })
+})
+
+describe('a familiar that asks about N.E.K.O\'s own data', () => {
+  const ask = (category: string, tool: string, own = true) => ({ category, options: ['once', 'deny'], detail: { tool, path: 'C:/Users/me/Documents', ...(own ? { own_data: true } : {}) } }) as unknown as BoardAsk
+  it('is said to in every language, and not that it lies outside its folder', () => {
+    for (const [locale, messages] of Object.entries(AGENCY_WORDS)) {
+      const of = (key: string) => key.split('.').reduce<unknown>((at, part) => (at as Record<string, unknown> | undefined)?.[part], messages)
+      const words = { t: (key: string, values: Record<string, unknown> = {}) => String(of(key)).replace(/\{(\w+)\}/g, (_, name: string) => String(values[name])), has: (key: string) => of(key) !== undefined }
+      const said = (one: BoardAsk) => [askTitle(one, '猫小弟', words, (key) => key, () => false), askLine(one, words, (key) => key, () => false)]
+      const read = said(ask('outside_read', 'grep')), write = said(ask('outside_write', 'write'))
+      for (const each of [...read, ...write]) expect(each, locale).toContain('N.E.K.O')
+      expect(read, locale).not.toEqual(write)
+      // Asked about by the rule for its own files, where the settings are stricter there.
+      expect(said(ask('workdir_files', 'read')), locale).toEqual(read)
+      expect(said(ask('outside_read', 'grep', false)).join(' '), locale).not.toContain('N.E.K.O')
+    }
+    // The mark is no fact to be read out.
+    expect(askFacts(ask('outside_read', 'grep'), (key) => key, () => false).map((fact) => fact.name)).toEqual([])
   })
 })
 

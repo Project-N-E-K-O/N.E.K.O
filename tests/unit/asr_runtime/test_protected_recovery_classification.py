@@ -24,6 +24,7 @@ from main_logic.asr_client.connection_cleanup import ConnectionRetirementError
 from main_logic.asr_client.workers import qwen
 from main_logic.voice_turn.contracts import PreserveUnsentPrefix
 from tests.unit.asr_runtime import test_fault_recovery as cases
+from tests.support.loop_waits import wait_finished, wait_until
 from tests.support.realtime_harness import _FakeConnector, _FakeWebSocket
 
 
@@ -127,11 +128,11 @@ async def test_timed_out_recovery_claim_cannot_stop_replacement(
         )
     )
     try:
-        await asyncio.wait_for(entered.wait(), 1)
+        await wait_until(entered.is_set, 1, poll=0)
         # A different owned session won while the claim awaited settlement.
         runtime._asr_session = sessions[1]
         release.set()
-        await asyncio.wait_for(task, 1)
+        await wait_finished(task, 1, poll=0)
         assert runtime._asr_session is sessions[1]
         sessions[1].close.assert_not_awaited()
         observers["on_failure"].assert_not_awaited()
@@ -178,7 +179,7 @@ async def test_real_session_retirement_failure_prevents_replacement(
         )
         operation = runtime._asr_recovery
         assert operation is not None
-        await asyncio.wait_for(asyncio.shield(operation.task), 5)
+        await wait_finished(operation.task, 5)
         assert operation.failed and not operation.completed
         assert socket.closed is False
         sessions[1].connect.assert_not_awaited()
@@ -275,7 +276,7 @@ async def test_activation_to_recovery_to_fresh_audio(monkeypatch):
         )
         recovery = runtime._asr_recovery
         assert recovery is not None
-        await asyncio.wait_for(asyncio.shield(recovery.task), 2)
+        await wait_finished(recovery.task, 2, poll=0)
         assert recovery.completed
         assert len(h.sessions) == 2
         assert runtime._asr_session is h.sessions[1]

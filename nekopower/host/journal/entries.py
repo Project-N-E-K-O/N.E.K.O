@@ -30,9 +30,11 @@ A turn runs from a ``turn_start`` row, which the host writes as a run of
 the session shows itself at work, to the ``ended`` row of that run. What was
 said to the commission while no turn was under way goes into the turn that
 follows it (it is what that turn was started with); a turn is as old as the
-first of that (``cursor``), so that it comes first. A commission that never
-got to work (its runtime could not be started) has a turn all the same,
-ended ``blocked``. What belongs to no turn has ``turn`` None.
+first of that (``cursor``), so that it comes first. What the commission was
+given is told with the time it was filed (``at``), also where it waited for
+its turn. A commission that never got to work (its runtime could not be
+started) has a turn all the same, ended ``blocked``. What belongs to no turn
+has ``turn`` None.
 
 Rows of a kind not known here are passed over, as the timeline does.
 """
@@ -111,6 +113,12 @@ class Row:
     payload: Mapping[str, Any]
 
 
+def _asked_by(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """``request``: the number of the page's request that what was said came with, where it had one."""
+    number = payload.get("_request")
+    return {"request": number} if isinstance(number, str) and number else {}
+
+
 @dataclass(frozen=True, slots=True)
 class Facts:
     """What the journal needs of a commission besides its rows."""
@@ -123,6 +131,9 @@ class Facts:
     filed_by: str = ""
     # The user's own words, where they came with it.
     user_text: str = ""
+    # Whoever put down last how it stands is this host, as it runs now: a run of it that did not say it ended is
+    # under way. (Not of one an earlier host left so: that run went away with it.)
+    here: bool = False
 
     @property
     def given(self) -> str:
@@ -195,6 +206,28 @@ def _files(value: Any) -> list[dict[str, Any]]:
     return found
 
 
+def _code_of(reason: str | None) -> str | None:
+    """The code of why a turn ended, of what the host itself puts down in one set sentence: a page has words of its own for it."""
+    from nekopower.host.ledger import HOST_ENDED_REASON, HOST_SHUT_DOWN_REASON
+    from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+    return {
+        PROCESS_EXITED_ERROR: "process_exited",
+        # Closed by the user, or gone some other way: found out as it starts again.
+        HOST_SHUT_DOWN_REASON: "host_ended", HOST_ENDED_REASON: "host_ended",
+    }.get(reason or "")
+
+
+def _say_why(turn: dict[str, Any], reason: str, code: str | None = None) -> None:
+    """Put down why a turn ended, and its code: a code from before is of another reason."""
+    turn["reason"] = reason
+    code = code or _code_of(reason)
+    if code:
+        turn["code"] = code
+    else:
+        turn.pop("code", None)
+
+
 def _denied(text: str) -> bool:
     plain = text.strip().lower()
     if plain.startswith("error:"):
@@ -240,6 +273,12 @@ class _Builder:
         # What the user said and it was not told as it ended (``status``), by the entry that shows it: marked so
         # until the commission goes on, which it is told it with. Of one that is done it stays so.
         self.unsaid: set[str] = set()
+        # Those of them nobody is to be told any more, whatever becomes of the commission.
+        self.given_up: set[str] = set()
+        # What the user said to one it goes on with, which that did not hear (``to_tell_carry``): put down as this one is
+        # started, it was said before all that was said to this one, and where a turn begins it stands there; before what the
+        # commission was given (0) or after it (2).
+        self.carried: dict[str, int] = {}
         # What the user said and is still to be heard, by the ledger: shown so (``unheard``) while somebody is about to hear it.
         self.waits: set[str] = set()
         # The question an answer is shown with, by what the answer's own entry would be called.
@@ -276,8 +315,10 @@ class _Builder:
         if name:
             values["name"] = name
         entry = self._entry("brief", row, id_=id_, **values)
-        if entry["id"] in self.unsaid:
+        if entry["id"] in self.unsaid or entry["id"] in self.given_up:
             entry["unsaid"] = True
+        if entry["id"] in self.given_up:
+            entry["given_up"] = True
         if self.turn is None:
             self.waiting.append(entry)
         return entry
@@ -286,12 +327,22 @@ class _Builder:
         """The brief that tells what the commission was given, made at ``row``. Once.
 
         By the row it was filed with, whichever row it is made at: it is the
-        same one while it waits for its turn and in the turn it begins.
+        same one while it waits for its turn and in the turn it begins. It
+        was said when it was filed, also where work on it began later.
         """
         self.briefed = True
         who, human = _FROM_SOURCE.get(self.facts.source, ("host", False))
-        filed = f"{self.facts.id}:{(self.first or row).seq}"
-        return self._brief(row, who, human, self.facts.given, name=self.facts.filed_by, id_=filed, given=True)
+        first = self.first or row
+        asked = _asked_by(first.payload)
+        if asked and first.type == "created":
+            # The run it was filed for (``Ledger.run_of``): what a page that takes it back is to stop, and none since.
+            asked["run"] = first.rowid
+        given = self._brief(
+            row, who, human, self.facts.given, name=self.facts.filed_by, id_=f"{self.facts.id}:{first.seq}", given=True, **asked,
+        )
+        if first.type == "created":
+            given["at"] = first.ts
+        return given
 
     def _open_turn(self, row: Row) -> dict[str, Any]:
         if self.turn is not None:
@@ -302,7 +353,8 @@ class _Builder:
             "id": turn_id,
             "cursor": min([row.rowid, *(entry["cursor"] for entry in self.waiting)]),
             "rev": row.rowid,
-            "at": min([row.ts, *(entry["at"] for entry in self.waiting)]),
+            # (What is carried along was said to another, whenever that was.)
+            "at": min([row.ts, *(entry["at"] for entry in self.waiting if entry["id"] not in self.carried)]),
             "turn": turn_id,
             "commission": self.facts.id,
             "ended_at": None,
@@ -319,17 +371,24 @@ class _Builder:
         # It begins with what the commission was given, where it was not told that yet, and then with
         # what was said to it since, in the order it was said. All of it as of this row: a page that
         # looks on is told of it at once and in this order.
-        said = [*waiting, *(self._brief(each, "user", True, str(each.payload.get("text") or "")) for each in redirects)]
-        begins = sorted(said, key=lambda entry: entry["cursor"])
+        said = [
+            *waiting,
+            *(self._brief(each, "user", True, str(each.payload.get("text") or ""), **_asked_by(each.payload)) for each in redirects),
+        ]
         if not self.briefed:
-            begins.insert(0, self._given(row))
-            begins[0]["cursor"] = turn["cursor"]
-        for rank, entry in enumerate(begins):
+            said.append(self._given(row))
+        for rank, entry in enumerate(self._as_said(said)):
             entry["turn"] = turn_id
-            entry["cursor"] = max(entry["cursor"], turn["cursor"])
+            # (What it was given, and what is carried along, may be of later rows than what was said to it while it waited.)
+            is_first = entry.get("given") or entry["id"] in self.carried
+            entry["cursor"] = turn["cursor"] if is_first else max(entry["cursor"], turn["cursor"])
             _bump(entry, row.rowid)
             self.ranks[entry["id"]] = rank
         return turn
+
+    def _as_said(self, entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Return what a commission is told as it begins in the order it was said, whenever it was put down."""
+        return sorted(entries, key=lambda entry: (1 if entry.get("given") else self.carried.get(entry["id"], 3), entry["cursor"]))
 
     def _close_turn(self, row: Row, end: str, reason: str | None, code: str | None = None) -> None:
         turn = self.turn
@@ -337,10 +396,8 @@ class _Builder:
             return
         turn["ended_at"] = row.ts
         turn["end"] = end
-        if reason:
-            turn["reason"] = reason
-        if code:
-            turn["code"] = code
+        if reason or code:
+            _say_why(turn, reason or "", code)
         _bump(turn, row.rowid)
         # No call of this turn is written after it.
         self.unclaimed.clear()
@@ -378,7 +435,9 @@ class _Builder:
         """
         ended = self.last_turn
         if at_work and self.turn is None and ended is not None:
-            ended.update({"end": "blocked", "reason": reason, **({"code": code} if code else {}), **more})
+            ended["end"] = "blocked"
+            _say_why(ended, reason, code)
+            ended.update(more)
             _bump(ended, row.rowid)
             return
         self._could_not_start(row, reason, code)
@@ -390,9 +449,8 @@ class _Builder:
         unstarted = self.unstarted
         if self.turn is None and unstarted is not None and unstarted is self.last_turn:
             # It ended already, before it could start: this says why.
-            unstarted["end"], unstarted["reason"] = "blocked", reason
-            if code:
-                unstarted["code"] = code
+            unstarted["end"] = "blocked"
+            _say_why(unstarted, reason, code)
             _bump(unstarted, row.rowid)
             return
         self._turn_ended_at_once(row, "blocked", reason, code)
@@ -455,7 +513,15 @@ class _Builder:
     def _on_told(self, row: Row, payload: Mapping[str, Any]) -> None:
         human = payload.get("human") is not False
         # ``unheard``: the task agent has none of it yet, and may never have, should the user take it back.
-        entry = self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""))
+        entry = self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""), **_asked_by(payload))
+        if payload.get("_earlier"):
+            # ``earlier``: said to an earlier commission, and to this one with what it was given; the user said nothing just then.
+            entry["earlier"] = True
+            entry["at"] = float(payload.get("_said_at") or row.ts)
+            self.carried[entry["id"]] = 0 if payload["_earlier"] == "first" else 2
+            if payload.get("_asked"):
+                # An answer: what was asked stands with that commission alone.
+                entry["asked"] = str(payload["_asked"])
         if payload.get("_waits") is True:
             self.waits.add(entry["id"])
             entry["unheard"] = True
@@ -466,6 +532,17 @@ class _Builder:
         self.waits -= ids
         # (Those alone: this may be written once the commission is over, or stuck, and says nothing of the rest.)
         self._show_as_waiting(row, ids, False)
+        if payload.get("void") is True:
+            # Nor was it heard: nobody is to be told it any more, whatever becomes of the commission.
+            self.given_up |= ids
+            for entry in filter(None, map(self._shown_as, ids)):
+                if "given_up" not in entry:
+                    entry["unsaid"] = entry["given_up"] = True
+                    _bump(entry, row.rowid)
+
+    def _shown_as(self, id_: str) -> dict[str, Any] | None:
+        """The entry that shows what the user said in a row: of an answer, that of its question."""
+        return self.answers.get(id_) or next((each for each in self.entries if each["type"] == "brief" and each["id"] == id_), None)
 
     def _show_as_waiting(self, row: Row, ids: set[str], waits: bool) -> None:
         """Show these of what the user said as still to be heard, or not any more."""
@@ -590,10 +667,8 @@ class _Builder:
         unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
         if payload.get("to") in ("done", "cancelled"):
             self.waits.clear()
-        for changed in unsaid ^ self.unsaid:
-            entry = self.answers.get(changed) or next(
-                (each for each in self.entries if each["type"] == "brief" and each["id"] == changed), None
-            )
+        for changed in (unsaid ^ self.unsaid) - self.given_up:
+            entry = self._shown_as(changed)
             if entry is None:
                 continue
             if changed in unsaid:
@@ -659,7 +734,7 @@ class _Builder:
             # Its run was over, and what it came to is that it did not get done.
             last["end"] = _END_OF_STATUS[became]
             if reason:
-                last["reason"] = reason
+                _say_why(last, reason)
             _bump(last, row.rowid)
 
     def _on_runtime_unavailable(self, row: Row, payload: Mapping[str, Any]) -> None:
@@ -976,8 +1051,12 @@ class _Builder:
 
     def finish(self) -> Normalized:
         if self.turn is not None and self.ending is not None:
-            # Its run never said it ended (the host went away): it ended as the commission did.
+            # Its run did not say it ended: it ended as the commission did. Either the host went away, or the run is
+            # at work still, though what it was for is over: many a task agent has a word to say once it reported.
+            turn = self.turn
             self._close_turn(*self.ending)
+            if self.facts.here:
+                turn["running"] = True
         if not self.briefed and self.first is not None and self.turn is None and self.last_turn is None and self.facts.status not in _ENDED:
             # It has not begun: what it was given stands before that, as new as anything of it.
             _bump(self._given(self.first), self.latest)
@@ -985,6 +1064,15 @@ class _Builder:
             # (Put on record once nobody waited for it any more: for no while, as far as that says.)
             self.open_ask.update(state="withdrawn", ended_at=self.open_ask["at"])
             _bump(self.open_ask, self.left_waiting)
+        carried = [entry["rev"] for entry in self.waiting if entry["id"] in self.carried]
+        if carried:
+            # No turn began with these yet: each stands for itself on a page, which goes by their rows alone. So they
+            # change places among those rows, and a page that has one where it stood is told.
+            rows = sorted(entry["cursor"] for entry in self.waiting)
+            for entry, at in zip(self._as_said(self.waiting), rows):
+                if entry["cursor"] != at:
+                    entry["cursor"] = at
+                    _bump(entry, max(carried))
         for entry in self.entries if self.moved else ():
             # A page of the session it went to never read any of it: all of it is as new as that.
             _bump(entry, self.moved)
@@ -1003,9 +1091,47 @@ def normalize(facts: Facts, rows: Sequence[Row], children: Mapping[str, Child] |
     return builder.finish()
 
 
+def reports_as_replies(entries: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Return the reports that are what a task agent said at the end of a turn, by the turn: the id of the entry.
+
+    What it reported last is that where it said nothing itself after it.
+    What it said before is no answer, however shortly before: many say what
+    they are about to do, or that they are done, and then only report. Only
+    where its last words before it are the report word for word is it not
+    shown once more. One that says it again after it reported (the agents
+    of other makers do) has said it itself.
+
+    Known only once the turn is over, and its run with it (``running``):
+    until then it may still say it. The page, the line of a session and the search all go by this, the page in
+    code of its own (``turnView`` of
+    ``frontend/plugin-manager/src/agency/journal/turns.ts``).
+    """
+    found: dict[str, str] = {}
+    over: set[str] = set()
+    # By turn, what it said last.
+    said: dict[str, str] = {}
+    for entry in entries:
+        turn, kind = entry["turn"], entry["type"]
+        if turn is None:
+            continue
+        if kind == "turn" and entry["end"] is not None and "running" not in entry:
+            over.add(turn)
+        elif kind == "reply" and entry["text"].strip():
+            said[turn] = entry["text"].strip()
+            found.pop(turn, None)
+        elif kind == "report" and entry["status"] != "progress" and entry["text"].strip():
+            if said.get(turn) == entry["text"].strip():
+                found.pop(turn, None)
+            else:
+                found[turn] = entry["id"]
+    return {turn: entry_id for turn, entry_id in found.items() if turn in over}
+
+
 def outline_of(turn: dict[str, Any], entries: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Return the outline of one turn (``TurnOutline``) from its entries."""
-    brief = next((entry for entry in entries if entry["type"] == "brief" and "gone" not in entry), None)
+    briefs = [entry for entry in entries if entry["type"] == "brief" and "gone" not in entry]
+    # What it was given, and not what was said before that and is told with it.
+    brief = next((entry for entry in briefs if entry.get("given")), briefs[0] if briefs else None)
     steps = [entry for entry in entries if entry["type"] in ("tool", "thinking", "plan", "ask")]
     counted: dict[str, int] = {}
     subjects: set[tuple[str, str]] = set()
@@ -1037,6 +1163,7 @@ def outline_of(turn: dict[str, Any], entries: Sequence[dict[str, Any]]) -> dict[
         "steps": len(steps),
         "kinds": counted,
         "failed": sum(1 for step in steps if step.get("state") == "failed"),
-        "has_reply": any(entry["type"] == "reply" for entry in entries),
+        "has_reply": any(entry["type"] == "reply" for entry in entries) or bool(reports_as_replies(entries)),
         "files_changed": len(files),
+        **({"running": True} if "running" in turn else {}),
     }

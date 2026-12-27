@@ -588,7 +588,8 @@ export const getTemplates = (project?: string | null) =>
   get<{ templates: FamiliarTemplate[] }>('/console/templates', project ? { project } : undefined)
 export const draftFamiliar = (text: string, workdir?: string) =>
   send<{ draft: FamiliarForm }>('post', '/console/familiars/draft', { text, workdir: workdir || undefined }, undefined, DRAFT_TIMEOUT_MS)
-export const makeFamiliar = (form: FamiliarForm & { workdir?: string }) =>
+/** `request`: the number of this request, to ask by whom it made (`settleRequest`). */
+export const makeFamiliar = (form: FamiliarForm & { workdir?: string; request?: string }) =>
   send<{ project: SpaceProject; session_id: string }>('post', '/console/familiars', { ...form, workdir: form.workdir || undefined })
 export const writeCard = (sessionId: string, lines: { title?: string; duty?: string; summary?: string }) =>
   send<{ written: string[] }>('patch', `/console/familiars/${encodeURIComponent(sessionId)}/card`, lines)
@@ -715,14 +716,53 @@ export const getResume = (sessionId: string, before?: number) =>
 export const describeProject = (project: string, description: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/description', { project, description })
 /** `seen`: the question the user had before them (null: none). Said while another waits, it is not taken for the answer to that one. */
-export const tellCommission = (commissionId: string, text: string, seen?: { question_id: string | null }) =>
+export const tellCommission = (commissionId: string, text: string, seen?: { question_id: string | null; request?: string }) =>
   send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/tell`, { text, ...seen })
-export const redirectCommission = (commissionId: string, text: string, spareBackgroundJobs = true) =>
+export const redirectCommission = (commissionId: string, text: string, spareBackgroundJobs = true, request?: string) =>
   send<{ success: boolean }>(
     'post',
     `/console/commissions/${encodeURIComponent(commissionId)}/redirect`,
-    { text, spare_background_jobs: spareBackgroundJobs },
+    { text, spare_background_jobs: spareBackgroundJobs, ...(request && { request }) },
   )
+/** What became of a request: `not_taken`, and it will not be, should it come yet; `going`: to be asked again. Where it was `taken`, what it was answered with. */
+export interface Settled {
+  state: 'taken' | 'not_taken' | 'going'
+  commission_id?: string
+  run?: number | null
+  stopped?: boolean
+  status?: string
+  code?: string
+  note_taken?: boolean | null
+  /** The familiar that was made. */
+  session_id?: string
+}
+/** Of a request no reply came to, by its number (`request`, `randomId`). `commission`: what was said to that one; without, work that was handed over, or a familiar that was to be made. */
+export const settleRequest = (request: string, commission?: string, timeout?: number) =>
+  send<Settled>('post', `/console/requests/${encodeURIComponent(request)}/settle`, commission ? { commission_id: commission } : {}, undefined, timeout)
+const SETTLE_MOST_MS = 6000
+const SETTLE_PAUSE_MS = 1500
+/** The same, tried for a few seconds in all, however long the host takes to say anything. Null where nobody could say by then. */
+export async function whatBecameOf(request: string, commission?: string): Promise<Settled | null> {
+  const until = Date.now() + SETTLE_MOST_MS
+  const ask = async () => {
+    for (;;) {
+      try {
+        const settled = await settleRequest(request, commission, until - Date.now())
+        if (settled.state !== 'going') return settled
+      } catch (failure) {
+        // The host has no answer to that, and will have none.
+        const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
+        if ((status >= 400 && status < 500) || status === 501) return null
+      }
+      if (Date.now() + SETTLE_PAUSE_MS >= until) return null
+      await new Promise((next) => setTimeout(next, SETTLE_PAUSE_MS))
+    }
+  }
+  // (One that failed is not over at its own limit: whether the server is there at all is looked at first, `utils/request.ts`.)
+  let limit: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((tell) => { limit = setTimeout(() => tell(null), SETTLE_MOST_MS) })
+  return Promise.race([ask(), late]).finally(() => clearTimeout(limit))
+}
 export interface EphemeralAnswer {
   success: boolean
   answer?: string
@@ -758,15 +798,21 @@ export interface CommissionAnswer {
   selected?: Record<string, string[]>
   note?: string
   then_stop?: boolean
+  /** The number of this request, to ask by what became of it (`settleRequest`). */
+  request?: string
 }
 export const answerCommission = (commissionId: string, answer: CommissionAnswer) =>
   send<{ success: boolean; note_taken?: boolean | null; stopped?: boolean; status?: string; code?: string }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
 /** `run`: which run of it is meant, where that is known. Then no later one is stopped, and it fails unless all that worked on it took the stop. */
 export const stopCommission = (commissionId: string, run?: number | null) =>
   send<{ status: string; stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/stop`, run == null ? undefined : { run })
-/** Have back what was said to it: one sentence (`entry`, of its journal) as long as it waits for its turn; without, all of it, which stops it as above. */
-export const takeBackCommission = (commissionId: string, what: { entry: string } | { run?: number | null }) =>
-  send<{ stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/take-back`, 'entry' in what || what.run != null ? what : undefined)
+/**
+ * Have back what was said to it: one sentence (`entry`, of its journal) as long as it waits for its turn; without, all of it, which stops
+ * it as above. `seen`, `own`: the last row of the journal that was here as the user took it back, and the numbers of what they had said
+ * by then and was not in it yet. Told more than that, from another window, it goes on (`told_since`).
+ */
+export const takeBackCommission = (commissionId: string, what: { entry: string } | { run?: number | null; seen?: number; own?: string[] }) =>
+  send<{ stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/take-back`, 'entry' in what || what.run != null || what.seen != null ? what : undefined)
 
 // -- more familiars for a project that is there -------------------------------------
 

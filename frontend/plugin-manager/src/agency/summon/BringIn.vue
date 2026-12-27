@@ -6,7 +6,10 @@
       <div class="bring__text">
         <h3>{{ step.title }}</h3>
         <p v-if="step.id === 'fetch' && fetching?.coming.value" class="bring__far" role="status"><LeftBar :left="fetching.part.value ?? 0" /><span class="nk-num">{{ step.about }}</span></p>
-        <p v-else>{{ step.about }}</p>
+        <template v-else>
+          <p v-if="step.note" class="bring__note" :data-testid="`bring-${step.id}-note`">{{ step.note }}</p>
+          <p v-if="step.about">{{ step.about }}</p>
+        </template>
         <!-- Their own is there and too old: that one can be updated as well. -->
         <button v-if="step.id === 'fetch' && stale && help && !fetching?.coming.value" type="button" class="bring__own" data-testid="bring-own" @click="openExternalUrl(help)">{{ t('kinds.fetch.own') }}</button>
         <code v-if="step.command && at === now" class="bring__command nk-selectable" :title="step.command">{{ step.command }}</code>
@@ -49,25 +52,38 @@ const need = computed(() => props.row.problem?.need)
 const stale = computed(() => ['old', 'unread', 'node', 'broken'].includes(state.value))
 const help = computed(() => props.row.installation?.install_help)
 const signIn = computed(() => props.row.installation?.sign_in)
+/** What there is on this computer of the desktop app of its maker; before it was asked for by itself, as the page was told it. */
+const install = computed(() => fetching?.install.value ?? props.row.installation?.install)
+/** That the desktop app has it, or why it is to be fetched whole though that has one, or had. Beside why it did not come, only that it is too old: nothing else there says so. */
+const found = computed(() => {
+  const { desktop } = install.value ?? {}
+  if (!fetching) return ''
+  if (desktop && !desktop.fits) return t('kinds.fetch.desktopOld', { version: desktop.version })
+  if (fetching.failed.value) return ''
+  if (desktop) return t('kinds.fetch.desktopHere', { version: desktop.version })
+  return props.row.problem?.code === 'runtime_desktop_gone' ? t('kinds.fetch.desktopGone') : ''
+})
+/** Whoever is signed in to the app expects to be signed in here too. */
+const apart = computed(() => (install.value?.desktop?.signs_in_apart && ((install.value.adapter && install.value.installed) || (fetching && install.value.desktop.fits)) ? t('kinds.fetch.desktopSignin') : ''))
 const { copied, copy } = useCopied()
 /** What is to be done is to look once more: nothing is known of it, or it is here and that was not seen. */
 const again = computed(() => !!fetching && (fetching.lost.value || (fetching.here.value && !props.looking)))
 const steps = computed(() => fetching ? [
   {
-    id: 'fetch', title: t('kinds.bring.install'), about: fetching.about.value, icon: again.value ? iconRefresh : iconDownload, command: '',
+    id: 'fetch', title: t('kinds.bring.install'), note: found.value, about: fetching.about.value, icon: again.value ? iconRefresh : iconDownload, command: '',
     does: again.value ? t('turn.readAgain') : fetching.can.value ? tt(`power.runtime.dsh.${fetching.failed.value ? 'retry' : 'download'}`) : '',
   },
-  { id: 'signin', skip: ours, title: t('kinds.bring.signin'), icon: iconCopy, does: '', command: '', about: t(props.row.accounts?.host && !props.row.accounts.host.code ? 'kinds.fetch.signinOr' : 'kinds.fetch.signin') },
+  { id: 'signin', skip: ours, title: t('kinds.bring.signin'), icon: iconCopy, does: '', command: '', note: apart.value, about: props.row.accounts?.host && !props.row.accounts.host.code ? t('kinds.fetch.signinOr') : apart.value ? '' : t('kinds.fetch.signin') },
 ].filter((step) => !step.skip) : [
   {
-    id: 'install', title: t(stale.value ? 'kinds.bring.update' : 'kinds.bring.install'), icon: iconExternal, does: help.value ? t('kinds.bring.open') : '', command: '',
-    about: props.row.managed ? t('kinds.fetch.ours') : state.value === 'node' ? t('kinds.bring.updateNode') : stale.value && need.value ? t('kinds.bring.updateHow', { need: need.value }) : t('kinds.bring.installHow'),
+    id: 'install', note: '', title: t(stale.value ? 'kinds.bring.update' : 'kinds.bring.install'), icon: iconExternal, does: help.value ? t('kinds.bring.open') : '', command: '',
+    about: props.row.managed ? t(install.value?.adapter ? 'kinds.fetch.byDesktop' : 'kinds.fetch.ours') : state.value === 'node' ? t('kinds.bring.updateNode') : stale.value && need.value ? t('kinds.bring.updateHow', { need: need.value }) : t('kinds.bring.installHow'),
   },
   {
-    id: 'signin', skip: stale.value, title: t('kinds.bring.signin'), icon: copied.value ? iconCheck : iconCopy, does: signIn.value ? t(copied.value ? 'kinds.bring.copied' : 'kinds.bring.copy') : '', command: signIn.value?.command ?? '',
+    id: 'signin', skip: stale.value, note: apart.value, title: t('kinds.bring.signin'), icon: copied.value ? iconCheck : iconCopy, does: signIn.value ? t(copied.value ? 'kinds.bring.copied' : 'kinds.bring.copy') : '', command: signIn.value?.command ?? '',
     about: signIn.value?.then ? t('kinds.bring.signinThen', { then: signIn.value.then }) : t('kinds.bring.signinHow'),
   },
-  { id: 'check', title: t('kinds.bring.check'), about: t('kinds.bring.checkHow'), does: t('kinds.bring.look'), icon: iconCheck, command: '' },
+  { id: 'check', note: '', title: t('kinds.bring.check'), about: t('kinds.bring.checkHow'), does: t('kinds.bring.look'), icon: iconCheck, command: '' },
 ].filter((step) => !('skip' in step && step.skip)))
 const now = computed(() => (signing.value ? 1 : 0))
 
@@ -92,6 +108,7 @@ function go(step: string) {
 .bring__text { min-width: 0; }
 .bring__text h3 { margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .bring__text p { margin: 5px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.bring__text .bring__note { color: var(--nk-ink); }
 .bring__far { --left-w: 260px; display: flex; align-items: center; gap: 14px; }
 .bring__far .left { flex: 0 1 auto; min-width: 80px; }
 .bring__far span:last-child { flex: none; }

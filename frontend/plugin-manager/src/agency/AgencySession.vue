@@ -66,7 +66,10 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { answerCommission, consoleErrorCode, recallFamiliar, stopCommission } from '@/api/console'
+import { answerCommission, consoleErrorCode, recallFamiliar, stopCommission, whatBecameOf } from '@/api/console'
+import type { Settled } from '@/api/console'
+import { refused } from './refused'
+import { randomId } from '@/utils/randomId'
 import type { BoardAsk } from '@/api/console'
 import { answerBody, describeAnswerError } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
@@ -96,7 +99,7 @@ import { useQuotaNote } from './quotaNote'
 import NoticeLine from './sessions/NoticeLine.vue'
 import { useNoticeChoice } from './sessions/notice'
 import { useRefusals } from './refusals'
-import { useAgencyStore } from './store'
+import { IN_HAND, useAgencyStore } from './store'
 import type { Say } from './store'
 import { useWords } from './words'
 
@@ -150,7 +153,6 @@ watch(missing, async (now) => {
 const unlisted = computed(() => store.failure ?? store.shelfFailure)
 const absent = computed(() => (row.value ? '' : unlisted.value ? describe(unlisted.value) : missing.value && sought.value ? t('turn.gone') : ''))
 const abilities = computed(() => store.abilitiesOf(row.value?.runtime ?? 'builtin'))
-const IN_HAND = new Set(['queued', 'working', 'waiting_user', 'resting'])
 const busy = computed(() => IN_HAND.has(row.value?.commission?.status ?? ''))
 const commission = computed(() => row.value?.commission?.id ?? '')
 const draft = computed({ get: () => store.drafts[session] ?? '', set: (text) => { store.drafts[session] = text } })
@@ -171,7 +173,7 @@ const toStop = computed<{ id: string; run: number | null }>((was) => {
  * stopped, which is for good, it is the same one too: the host writes that first and closes what works on it afterwards. Where
  * that failed it is said, before or after the row has changed, and it can be stopped once more: the host closes what is left.
  */
-const hold = computed(() => shallowReactive({ commission: toStop.value.id, run: toStop.value.run, stopping: false, unstopped: '' }))
+const hold = computed(() => shallowReactive({ commission: toStop.value.id, run: toStop.value.run, stopping: false, unstopped: '', tries: 0 }))
 const stoppable = computed(() => busy.value || hold.value.stopping || Boolean(hold.value.unstopped))
 /** What was to be taken back, and nobody can say yet whether it was: said for as long as that is so, also where the page was left meanwhile. */
 const unsure = computed(() => store.unsureOf(session))
@@ -205,31 +207,65 @@ const question = computed(() => (asked.value && (!asked.value.id || asked.value.
 const elsewhere = ref('')
 let clearing: ReturnType<typeof setTimeout> | null = null
 
+/** The question that was answered last from here; and each time that was, of which nothing is known yet. */
+let last = ''
+const tries = new Set<string>()
 async function answer(what: GivenAnswer, andStop: boolean) {
   const ask = question.value
   const of = commission.value
   const held = hold.value
   if (!ask) return
   const mine = ask.id ?? ''
+  const request = randomId()
+  if (last !== mine) tries.clear()
+  last = mine
+  tries.add(request)
+  /** Whether the host is asked on about it. */
+  let asked = false
+  const { tries: stops } = held
   answering.value = mine
   // Its reply may come late, when the next question was answered as well: then nothing is said of this one any more.
-  const latest = () => answering.value === mine
+  const latest = () => last === mine
+  /** Nothing came of this time. It may still of another. */
+  const letOff = () => {
+    tries.delete(request)
+    if (latest() && !tries.size) answering.value = ''
+  }
+  const taken = (done?: Pick<Settled, 'note_taken' | 'stopped' | 'status' | 'code'>) => {
+    tries.delete(request)
+    if (!latest()) return
+    answering.value = mine
+    // It was to be stopped by itself since: how that went is what counts.
+    const since = held.tries === stops ? null : held.unstopped
+    letGo(held)
+    if (done?.note_taken === false) said.value = tt('power.ask.noteLost')
+    // One that came to its end by itself with the answer was not stopped either: there is nothing left to stop.
+    if (since !== null) held.unstopped = since
+    else if (andStop && !done?.stopped && !(done?.status && !done.code)) held.unstopped = t('ask.notStopped')
+    given.value = mine
+  }
   try {
     // To stop it as well is one thing with the answer: the host knows which run it was that asked.
-    const done = await answerCommission(of, { ...answerBody(what, ask), ...(andStop && { then_stop: true }) })
-    if (latest()) {
-      letGo(held)
-      if (done?.note_taken === false) said.value = tt('power.ask.noteLost')
-      // One that came to its end by itself with the answer was not stopped either: there is nothing left to stop.
-      if (andStop && !done?.stopped && !(done?.status && !done.code)) held.unstopped = t('ask.notStopped')
-      given.value = mine
-    }
+    taken(await answerCommission(of, { ...answerBody(what, ask), ...(andStop && { then_stop: true }), request }).catch(async (failure) => {
+      // No reply is no refusal: the host may have it, and says so when it is asked, and whether it was stopped.
+      const settled = refused(failure) ? null : await whatBecameOf(request, of)
+      if (settled?.state === 'taken') return settled
+      // Not for a while: it can be answered again meanwhile, and what became of this is said once somebody can.
+      if (!settled && !refused(failure)) {
+        asked = true
+        void store.whenKnown(request, of).then((later) => {
+          if (later?.state === 'taken') taken(later)
+          else letOff()
+        })
+      }
+      throw failure
+    }))
   } catch (failure) {
-    const last = latest()
-    if (last) answering.value = ''
+    if (!asked) letOff()
     // The card says it, where it still stands: answered elsewhere meanwhile, it is gone.
     if (question.value?.id === ask.id) throw failure
-    if (last) said.value = describeAnswerError(failure, tt, te)
+    // (Nor where it may be another time it was answered from here that it went with.)
+    if (latest() && ![...tries].some((each) => each !== request)) said.value = describeAnswerError(failure, tt, te)
     return
   }
   if (!store.live) void store.loadSessions()
@@ -243,9 +279,11 @@ watch([question, commission], ([now, by], [before, was]) => {
     const settled = store.settled.get(session)
     const same = settled?.question_id === before.id ? settled : null
     const choice = same?.choice ?? ''
-    // Put down as stopped, or something else in hand by now: it may have gone with the work, and only the host can say that it was answered.
-    const went = by !== was || row.value?.commission?.status === 'cancelled'
+    // Put down as stopped or failed, or something else in hand by now: it may have gone with the work, and only the host can say that it was
+    // answered. (Nor by whom, where an answer had gone from here: begun anew since, it knows nothing of that any more.)
+    const went = by !== was || ['cancelled', 'failed'].includes(row.value?.commission?.status ?? '')
     elsewhere.value = same?.state === 'withdrawn' ? t('ask.withdrawn')
+      : went && last === before.id ? ''
       : choice && has(`ask.choices.${choice}`) ? t('ask.elsewhereWith', { choice: t(`ask.choices.${choice}`) })
         : same || !went ? t('ask.elsewhere') : ''
     if (clearing) clearTimeout(clearing)
@@ -383,7 +421,7 @@ async function stop() {
   const held = hold.value
   if (!stoppable.value || held.stopping) return
   letGo()
-  Object.assign(held, { stopping: true, unstopped: '' })
+  Object.assign(held, { stopping: true, unstopped: '', tries: held.tries + 1 })
   // The question it waits on goes with it, whichever comes first, the push or the reply: it was not answered elsewhere.
   const left = question.value?.id ?? ''
   if (left) answering.value = left
@@ -394,7 +432,8 @@ async function stop() {
     if (!store.live) await store.loadSessions()
   } catch (failure) {
     held.unstopped = describe(failure)
-    if (left && answering.value === left) answering.value = ''
+    // (An answer to it may have gone from here as well, of which nothing is known yet.)
+    if (left && answering.value === left && !(last === left && tries.size)) answering.value = ''
   } finally {
     held.stopping = false
   }
