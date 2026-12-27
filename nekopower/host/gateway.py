@@ -2608,10 +2608,12 @@ class CapabilityGateway:
                 resolved_upload_path = resolved
                 upload_outside = outside
                 if outside:
+                    # As it is read: by whichever of the two the settings are stricter about.
+                    category = await self._permissions.strictest("outside_read", "workdir_files") if ours else "outside_read"
                     try:
                         upload_decision = await self._permissions.check(
                             commission.id,
-                            "outside_read",
+                            category,
                             # A yes to N.E.K.O's own data is one to that file, and none to another is one to it.
                             scope=GrantScope(capability.kind, resolved if ours else capability.group or capability.id),
                             hold_once=True,

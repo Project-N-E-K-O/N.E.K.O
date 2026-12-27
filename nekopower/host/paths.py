@@ -332,14 +332,24 @@ class HostPaths:
             return data_root() / "nekopower"
         return Path(source() if callable(source) else source)
 
-    def data_root(self) -> Path:
-        """Return the user's data root, which ``root`` lies in: settings, characters and what they remember are there too."""
-        return data_root() if self._root is None else self.root().parent
+    def data_roots(self) -> tuple[Path, ...]:
+        """Return where N.E.K.O keeps the user's data: settings, characters and what they remember, sign-ins, cloud saves.
+
+        The data root, which ``root`` lies in, and the place it was moved
+        away from, where it was: the sign-ins and the cloud saves stay there
+        (``familiar_accounts``), and what was not cleaned up after the move.
+        """
+        if self._root is not None:
+            return (self.root().parent,)
+        from utils.config_manager import get_config_manager
+
+        manager = get_config_manager(migrate=False)
+        return tuple(dict.fromkeys((Path(manager.app_docs_dir), Path(manager.anchor_root))))
 
     def memory_dir(self) -> Path:
         """Return where what the characters remember is kept, which no task agent is given."""
         if self._root is not None:
-            return self.data_root() / "memory"
+            return self.root().parent / "memory"
         from utils.config_manager import get_config_manager
 
         return Path(get_config_manager(migrate=False).memory_dir)

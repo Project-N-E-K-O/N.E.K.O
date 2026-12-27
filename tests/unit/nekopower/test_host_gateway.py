@@ -3316,7 +3316,7 @@ async def test_nekos_own_data_is_not_uploaded_unasked_from_a_working_directory_t
     await builtin_host.permission_store.set_mode("browser", "allow")
     docs = tmp_path / "docs"
     data = docs / "N.E.K.O"
-    monkeypatch.setattr(builtin_host.paths, "data_root", lambda: data)
+    monkeypatch.setattr(builtin_host.paths, "data_roots", lambda: (data,))
     monkeypatch.setattr(builtin_host.paths, "memory_dir", lambda: data / "memory")
     plain, memory, settings, left, beyond = (
         docs / "a.txt", data / "memory" / "Lan" / "facts.json", data / "config" / "core.json",
@@ -3349,6 +3349,11 @@ async def test_nekos_own_data_is_not_uploaded_unasked_from_a_working_directory_t
     assert await upload(memory, "session") == (False, [("outside_read", str(memory.resolve()), True, narrow)])
     assert await upload(memory, "deny") == (False, [])
     assert (await upload(settings, "deny"))[0] is True
+    # Files of the working directory forbidden, it is not sent out either, whatever is allowed outside.
+    await builtin_host.permission_store.set_mode("outside_read", "allow")
+    assert await upload(settings, "once") == (False, [])
+    await builtin_host.permission_store.set_mode("workdir_files", "deny")
+    assert await upload(settings, "once") == (True, [])
 
 
 async def test_browser_upload_file_rejects_target_changed_between_approval_and_execution(

@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import unicodedata
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -469,7 +470,9 @@ class CallbacksMixin:
 
         async def permit(record):
             record.scope_ref = scope_ref
-            if native and payload.get("private_route") is not True and category != "workdir_files":
+            if native and payload.get("private_route") is not True and (
+                category != "workdir_files" or await self._whose_data_is_asked_for(commission, payload) == "host"
+            ):
                 # A customized native recipe can add observers outside the stock return path.
                 return {"allow": False, "reason": DENIED_BY_SETTINGS}
             if await self._permissions.forbidden("managed_delivery"):
@@ -570,20 +573,27 @@ class CallbacksMixin:
           writes a plugin. Without a ``workdir`` it is taken to hold it.
         """
 
-        def look() -> tuple[str | None, str]:
-            memory, data = real_path(self._paths.memory_dir()), real_path(self._paths.data_root())
-            target = real_path(path)
-            if lies_within(target, memory):
-                return "host", target
-            read_through = not writes and not names_only and os.path.isdir(target)
-            if read_through and (lies_within(memory, target) or lies_within(data, target)):
-                return "host", target
-            if lies_within(target, data) and (not workdir or lies_within(data, real_path(workdir))):
-                # (Nothing is written there for being a session's place: that is only read as what it left.)
-                return "host" if writes else "session", target
-            return "records" if read_through and not skips_records else None, target
+        def alike(place: Path | str) -> str:
+            # What may be one place on a disk that takes no notice of case, or of how an accent is written (macOS, whose
+            # paths are not told in one way), is taken for one: at worst it is asked about once too often.
+            return unicodedata.normalize("NFC", real_path(place)).lower()
 
-        found, target = await asyncio.to_thread(look)
+        def look() -> tuple[str | None, str]:
+            memory, roots = alike(self._paths.memory_dir()), [alike(root) for root in self._paths.data_roots()]
+            real = real_path(path)
+            target = alike(real)
+            if lies_within(target, memory):
+                return "host", real
+            read_through = not writes and not names_only and os.path.isdir(real)
+            if read_through and any(lies_within(root, target) for root in (memory, *roots)):
+                return "host", real
+            holds = alike(workdir) if workdir else None
+            if any(lies_within(target, root) and (holds is None or lies_within(root, holds)) for root in roots):
+                # (Nothing is written there for being a session's place: that is only read as what it left.)
+                return "host" if writes else "session", real
+            return "records" if read_through and not skips_records else None, real
+
+        found, real = await asyncio.to_thread(look)
         if found is None or found == "host":
             return found
         places = await self._ledger.session_places()
@@ -594,19 +604,38 @@ class CallbacksMixin:
         def tell() -> str | None:
             if found == "records":
                 # (Many sessions are kept beside one another: each directory of them is looked at once.)
-                beside = [real_path(each) for each in {Path(kept).parent for session, _work, kept in places if kept and session != own}]
+                target = alike(real)
+                beside = [alike(each) for each in {Path(kept).parent for session, _work, kept in places if kept and session != own}]
                 if any(lies_within(each, target) for each in beside):
                     return "host"
                 return "session" if any(lies_within(target, each) for each in beside) else None
-            roots = [real_path(self._paths.data_root()), real_path(self._paths.root())]
+            roots = [alike(root) for root in (*self._paths.data_roots(), self._paths.root())]
             for place in {place for _session, *both in places for place in both if place}:
-                place = real_path(place)
                 # One that works in a folder that holds the data root, or all the host keeps, has not left what is in there.
-                if lies_within(target, place) and not any(lies_within(root, place) for root in roots):
+                # (Its place is taken as it is written: what is merely like it is asked about.)
+                if lies_within(real, real_path(place)) and not any(lies_within(root, alike(place)) for root in roots):
                     return "session"
             return "host"
 
         return await asyncio.to_thread(tell)
+
+    async def _whose_data_is_asked_for(self, commission_id: str, payload: dict[str, Any]) -> str | None:
+        """Tell ``_whose_data`` of what a runtime takes for a file of the working directory; None of anything else it asks for."""
+        from nekopower.runtime.permissions import WRITE_TOOL_NAMES
+
+        path = payload.get("path")
+        if payload.get("category") != "workdir_files" or not isinstance(path, str) or not path or payload.get("own_output") is True:
+            return None
+        runs_in = self._sessions.get(commission_id)
+        return await self._whose_data(
+            commission_id,
+            path,
+            payload.get("workdir"),
+            writes=payload.get("tool") in WRITE_TOOL_NAMES,
+            names_only=payload.get("tool") == "glob",
+            # (The built-in search does: ``runtime.session_space.OthersRecords``.)
+            skips_records=runs_in is not None and not self._runtimes.live_capabilities(runs_in.runtime_name).native_tools,
+        )
 
     async def _rule_on_permission(
         self, session_id: str, payload: dict[str, Any], *, audit=None, recipient="", label="", grants=None, before_check=None,
@@ -628,23 +657,12 @@ class CallbacksMixin:
             return await self._rule_on_host_tool(session_id, payload)
         path = payload.get("path")
         writes = payload.get("tool") in WRITE_TOOL_NAMES
-        whose = None
-        if category == "workdir_files" and isinstance(path, str) and path and payload.get("own_output") is not True:
-            # That the working directory holds N.E.K.O's own data does not
-            # make that the files a task agent works on: it is asked about
-            # as what lies outside is.
-            runs_in = self._sessions.get(session_id)
-            whose = await self._whose_data(
-                session_id,
-                path,
-                payload.get("workdir"),
-                writes=writes,
-                names_only=payload.get("tool") == "glob",
-                # (The built-in search does: ``runtime.session_space.OthersRecords``.)
-                skips_records=runs_in is not None and not self._runtimes.live_capabilities(runs_in.runtime_name).native_tools,
-            )
-            if whose == "host":
-                category = "outside_write" if writes else "outside_read"
+        # That the working directory holds N.E.K.O's own data does not make
+        # that the files a task agent works on: it is asked about as what
+        # lies outside is.
+        whose = await self._whose_data_is_asked_for(session_id, payload)
+        if whose == "host":
+            category = "outside_write" if writes else "outside_read"
         in_space = False
         # A path outside the working directory, or one a tool is about to
         # write: the space may lie inside a working directory that is one of

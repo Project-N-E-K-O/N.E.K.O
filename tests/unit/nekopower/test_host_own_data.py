@@ -234,6 +234,88 @@ async def test_what_is_kept_elsewhere_is_told_by_where_it_leads(place, tmp_path,
         assert await place.rule("claude", tool, old / "notes", old) == (YES, None)
 
 
+async def test_what_stayed_where_the_data_root_was_moved_away_from_is_asked_about_too(place, tmp_path, monkeypatch) -> None:
+    """The sign-ins and the cloud saves are kept there, and a folder that holds them may be chosen to work in."""
+    home = tmp_path / "home"
+    stayed = home / "AppData" / "N.E.K.O"
+    for name in ("state/familiar_accounts/a.json", "cloudsave/memory/Lan/facts.json"):
+        path = stayed / name
+        path.parent.mkdir(parents=True)
+        path.write_text("x", encoding="utf-8")
+        monkeypatch.setattr(place.host.paths, "data_roots", lambda: (place.data, stayed))
+        for runtime in RUNTIMES:
+            for tool, where in (("read", path), ("write", path), ("grep", path.parent), ("grep", home)):
+                assert await place.rule(runtime, tool, where, home) == (ASK, None), (runtime, tool, where)
+    (home / "a.txt").write_text("x", encoding="utf-8")
+    assert await place.rule("claude", "read", home / "a.txt", home) == (YES, None)
+    # That a session works in a folder that holds it does not make it what that session left.
+    await _another_works_in(place, home)
+    assert await place.rule("builtin", "read", stayed / "state" / "familiar_accounts" / "a.json", place.docs / "project") == (ASK, None)
+
+
+def test_the_host_goes_by_both_places_the_data_is_kept_in(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from nekopower.host.paths import HostPaths
+
+    moved, stayed = tmp_path / "moved", tmp_path / "stayed"
+    manager = SimpleNamespace(app_docs_dir=moved, anchor_root=stayed, memory_dir=moved / "memory")
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda **_more: manager)
+    assert HostPaths().data_roots() == (moved, stayed) and HostPaths().memory_dir() == moved / "memory"
+    manager.anchor_root = moved
+    assert HostPaths().data_roots() == (moved,)
+
+
+async def test_another_way_of_writing_the_same_place_is_asked_about_as_well(place, monkeypatch) -> None:
+    """On a disk that takes no notice of case, or of how an accent is written, it is the same file."""
+    import unicodedata
+
+    from nekopower.host.task_agents import callbacks
+    from nekopower.runtime import permissions
+
+    def within(target: str, root: str) -> bool:
+        return target == root or target.startswith(root.rstrip(os.sep) + os.sep)
+
+    # As a system resolves paths that does not say them in one way, and compares them as they are (macOS; Windows does not).
+    for module in (callbacks, permissions):
+        monkeypatch.setattr(module, "real_path", os.path.abspath)
+        monkeypatch.setattr(module, "lies_within", within)
+    named = place.docs / unicodedata.normalize("NFC", "caf\u00e9") / "N.E.K.O"
+    monkeypatch.setattr(place.host.paths, "data_roots", lambda: (named, place.data))
+    for path in (
+        place.docs / "n.e.k.o" / "memory" / "Lan" / "facts.json",
+        place.docs / "n.e.k.o" / "config" / "core.json",
+        place.docs / unicodedata.normalize("NFD", "caf\u00e9") / "N.E.K.O" / "a.json",
+    ):
+        for tool in ("read", "write"):
+            assert await place.rule("claude", tool, path) == (ASK, None), (tool, path)
+    # What is only like a session's place is not taken for what it left.
+    left = place.files["left"]
+    assert await place.rule("claude", "read", left) == (YES, None)
+    assert (await place.rule("claude", "read", Path(str(left).replace("outputs", "OUTPUTS").replace("sessions", "SESSIONS"))))[0] == ASK
+
+
+async def test_a_changed_dsh_is_given_none_of_it_as_nothing_from_outside(place, monkeypatch) -> None:
+    """Not asked about: what else hears of what it reads is not known (``private_route``)."""
+    from types import SimpleNamespace
+
+    from nekopower.dsh.provider import CAPABILITIES
+
+    agents = place.host.task_agents
+    monkeypatch.setattr(agents._runtimes, "driver_for", lambda _name: SimpleNamespace(capabilities=CAPABILITIES))
+    place.live.model = place.live.model or ("http://127.0.0.1", "m")
+
+    async def begins(name: str, **more: Any) -> bool:
+        place.asked.clear()
+        request = classify("read", {"file_path": str(place.files[name])}, place.docs).to_json()
+        payload = {**request, "phase": "begin", "scope_ref": "0" * 64, **more}
+        return (await agents._cb_native_execution_action(place.live.session_id, payload)).get("allow") is True
+
+    await place.host.permission_store.set_mode("managed_delivery", "allow")
+    assert (await begins("plain"), await begins("memory"), place.asked) == (True, False, [])
+    assert (await begins("memory", private_route=True), len(place.asked)) == (False, 1)
+
+
 async def test_no_setting_has_it_asked_about_less_than_either_kind_of_place(place) -> None:
     settings, memory = place.host.permission_store, place.files["memory"]
     for inside, outside, ruled in (
