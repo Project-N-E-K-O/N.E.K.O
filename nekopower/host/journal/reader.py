@@ -83,12 +83,12 @@ def _session_prefix() -> str:
 
 
 _FACTS = (
-    "SELECT c.id, c.source, c.dispatch_text, c.user_text, c.status, c.created_at, "
+    "SELECT c.id, c.source, c.dispatch_text, c.user_text, c.status, c.created_at, c.host_instance, "
     "(SELECT s.name FROM commissions p JOIN sessions s ON s.id = p.session_id WHERE p.id = c.parent_id) AS filed_by"
 )
 
 
-def _facts(row: sqlite3.Row) -> Facts:
+def _facts(row: sqlite3.Row, instance: str = "") -> Facts:
     return Facts(
         id=str(row["id"]),
         source=str(row["source"] or ""),
@@ -96,11 +96,16 @@ def _facts(row: sqlite3.Row) -> Facts:
         status=str(row["status"] or ""),
         filed_by=str(row["filed_by"] or ""),
         user_text=str(row["user_text"] or ""),
+        here=bool(instance) and row["host_instance"] == instance,
     )
 
 
 def facts_of(conn: sqlite3.Connection, commission_ids: list[str]) -> dict[str, Facts]:
-    """What the entries of these commissions are made with besides their rows, by id."""
+    """What the entries of these commissions are made with besides their rows, by id.
+
+    As if nobody were at work on them (``Facts.here``): what is kept of
+    them is read again once a row is written, and not where a host went away.
+    """
     found = {}
     for start in range(0, len(commission_ids), 400):
         some = commission_ids[start : start + 400]
@@ -109,7 +114,7 @@ def facts_of(conn: sqlite3.Connection, commission_ids: list[str]) -> dict[str, F
     return found
 
 
-def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
+def _marks(conn: sqlite3.Connection, session_id: str, instance: str) -> list[_Mark]:
     rows = conn.execute(
         f"{_FACTS}, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = c.id) AS own, "
@@ -124,7 +129,7 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
     # What was said in it before it was gone on with here, and in its own program since: as of one more commission.
     outside = [_Mark(Facts(id=key_of(session_id), source="outside", dispatch_text="", status="done"), 0.0, int(theirs), 0)]
     return (outside if theirs else []) + [
-        _Mark(_facts(row), float(row["created_at"] or 0.0), int(row["own"] or 0), int(row["children"] or 0)) for row in rows
+        _Mark(_facts(row, instance), float(row["created_at"] or 0.0), int(row["own"] or 0), int(row["children"] or 0)) for row in rows
     ]
 
 
@@ -240,7 +245,7 @@ class Journal:
     async def _as_of(self, session_id: str) -> tuple[list[_Mark], dict[str, Normalized], list[dict[str, Any]], int]:
         """``_commissions``, and the last row there was when they were read."""
         marks, between, upto = await self._ledger.run(
-            lambda conn: (_marks(conn, session_id), _between(conn, session_id), _last_row(conn))
+            lambda conn: (_marks(conn, session_id, self._ledger.instance), _between(conn, session_id), _last_row(conn))
         )
         return marks, await self._ensure(marks, upto), between, upto
 
@@ -427,7 +432,7 @@ class Journal:
         def read(conn: sqlite3.Connection) -> tuple[int, list[_Mark], list[dict[str, Any]], int]:
             row = conn.execute("SELECT read_cursor FROM sessions WHERE id = ?", (session_id,)).fetchone()
             read_cursor = int(row["read_cursor"] or 0) if row is not None else 0
-            return read_cursor, _marks(conn, session_id), _between(conn, session_id), _last_row(conn)
+            return read_cursor, _marks(conn, session_id, self._ledger.instance), _between(conn, session_id), _last_row(conn)
 
         read_cursor, marks, between, upto = await self._ledger.run(read)
         # The newest first; one is made only as far as it can change the answer.

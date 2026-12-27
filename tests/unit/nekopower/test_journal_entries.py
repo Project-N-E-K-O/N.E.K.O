@@ -127,6 +127,34 @@ def test_a_report_is_what_it_said_where_it_said_nothing_itself_after_it():
     assert told(say, look, calls, ready) == []
 
 
+def test_a_report_is_no_reply_while_its_run_is_at_work_though_the_commission_is_over():
+    """As the agents of other makers are read: done as they report, they say it once more, and only then their run ends."""
+    rows = _rows(
+        ("turn_start", {}), ("text", {"text": "I look at the three files."}), ("tool_start", {"tool_call_id": "a", "tool_name": "read"}),
+        ("report", {"status": "ready", "summary": "silk (48)"}), ("status", {"from": "working", "to": "done"}),
+        ("text", {"text": "It is silk."}), ("ended", {"reason": "completed"}),
+    )
+
+    def read(upto: int, here: bool = True) -> tuple[Any, bool, list[str], bool]:
+        made = normalize(_facts(status="done", here=here), rows[:upto])
+        (turn,), (outline,) = _by_type(made, "turn"), made.outlines
+        assert turn.get("running") == outline.get("running")
+        replies = reports_as_replies(made.entries)
+        return turn["end"], turn.get("running", False), [entry["text"] for entry in made.entries if entry["id"] in replies.values()], outline["has_reply"]
+
+    assert read(4) == (None, False, [], True)
+    assert read(5) == ("done", True, [], True)
+    assert read(6) == ("done", True, [], True)
+    assert read(7) == ("done", False, [], True)
+    # Where it says nothing more, the report is it as its run ends; a page that has the turn is told of that.
+    silent = [*rows[:5], rows[6]]
+    made = normalize(_facts(status="done", here=True), silent)
+    assert list(reports_as_replies(made.entries).values()) == [_by_type(made, "report")[0]["id"]]
+    assert _by_type(made, "turn")[0]["rev"] == rows[6].rowid and "running" not in _by_type(made, "turn")[0]
+    # The host went away before the run ended: nothing more comes of it, and what it reported is not lost.
+    assert read(5, here=False) == ("done", False, ["silk (48)"], True)
+
+
 def test_why_a_turn_ended_has_a_code_where_the_host_puts_it_down_in_a_sentence_of_its_own():
     from nekopower.host.ledger import HOST_ENDED_REASON, HOST_SHUT_DOWN_REASON
     from nekopower.runtime.protocol import PROCESS_EXITED_ERROR

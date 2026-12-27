@@ -57,6 +57,8 @@ def test_a_read_or_a_search_that_says_no_location_is_about_the_path_it_is_given(
         (str(tmp_path / "work-old"), outside, tmp_path / "work-old"),
     ):
         assert _asked(work, kind, {"path": given, "pattern": "x"}) == [(category, str(path), default)], given
+        # Claude Code takes it by this name as well.
+        assert _asked(work, kind, {"file_path": given, "pattern": "x"}) == [(category, str(path), default)], given
     # Where the call names a directory it runs in, a path from there is not known, whichever way that is written; a whole one is.
     for name in ("cwd", "workdir", "working_directory"):
         for runs in (beside, work, work / "link" / "..", "."):
@@ -89,6 +91,7 @@ def test_a_path_back_out_of_a_link_is_let_by_only_where_it_leads_inside(tmp_path
 
 @pytest.mark.parametrize("given", [
     None, {}, {"pattern": "x"}, {"path": ""}, {"path": "  "}, {"path": None}, {"path": ["notes"]}, {"path": 7}, {"path": "file:///etc/passwd"}, ["notes"],
+    {"path": "notes", "file_path": "notes"}, {"path": "notes", "file_path": "/etc/passwd"}, {"file_path": ["notes"]},
 ], ids=str)
 def test_one_that_is_given_no_path_is_asked_about_as_one_outside(tmp_path: Path, given: Any) -> None:
     for kind in ("read", "search"):
@@ -109,6 +112,7 @@ def test_what_it_says_it_reads_counts_before_what_it_is_given(tmp_path: Path) ->
 def test_a_write_that_says_no_location_is_asked_about_as_one_outside_whatever_path_it_is_given(tmp_path: Path, kind: str) -> None:
     for given in (str(tmp_path / "a.txt"), "a.txt", str(tmp_path.parent / "a.txt")):
         assert _asked(tmp_path, kind, {"path": given}) == [("outside_write", None, "ask")]
+        assert _asked(tmp_path, kind, {"file_path": given}) == [("outside_write", None, "ask")]
 
 
 def test_a_call_that_runs_a_command_is_not_taken_for_one_that_reads_where_it_is_given(tmp_path: Path) -> None:

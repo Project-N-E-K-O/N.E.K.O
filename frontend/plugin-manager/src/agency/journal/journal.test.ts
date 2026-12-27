@@ -136,6 +136,27 @@ describe('a turn', () => {
     // It is still at it: it may say it itself yet, and what is written of that meanwhile is that.
     expect(said([begins, looks, ready], null)).toEqual(['我来看一下这三个文件。'])
     expect(said([begins, looks, ready], null, [{ id: 'next', type: 'reply', text: '最贵', from: 0, at: 9 }])).toEqual(['我来看一下这三个文件。', '最贵'])
+    // So it is where what it was for is over already, and only its run goes on: by its row, or by the table of contents where that is all there is.
+    const over = { ...put('turn', { ended_at: 9, end: 'done', running: true }), id: 't' } as JournalEntry
+    const kinds = (view: ReturnType<typeof turnView>) => view.pieces.map((piece) => piece.kind)
+    expect(kinds(turnView('t', [over, looks, ready], [], null, true))).toEqual(['process'])
+    const outline = { turn: 't', end: 'done', running: true, kinds: {} } as unknown as TurnOutline
+    expect(kinds(turnView('t', [looks, ready], [], outline, false))).toEqual(['process'])
+    expect(kinds(turnView('t', [looks, ready], [], { ...outline, running: undefined }, false))).toEqual(['process', 'reply'])
+  })
+  it('has a report stand where it was made, where the user spoke after it', () => {
+    let cursor = 0
+    const put = (type: string, more = {}) => ({ type, id: `x:${++cursor}`, cursor, rev: cursor, at: cursor, turn: 't', commission: 'x', ...more }) as unknown as JournalEntry
+    const word = (text: string) => put('brief', { from: 'user', human: true, text })
+    const step = () => put('tool', { state: 'ok', ended_at: 2, tool_kind: 'read', subject: 'a.csv', result: '' })
+    const kinds = (...entries: JournalEntry[]) => turnView('t', [{ ...put('turn', { ended_at: 9, end: 'stopped' }), id: 't' } as JournalEntry, ...entries], [], null, true).pieces.map((piece) => piece.kind)
+    const ready = () => put('report', { status: 'done', text: '好了', artifacts: [] })
+    expect(kinds(step(), ready(), word('再看看茶'), step())).toEqual(['process', 'reply', 'brief', 'who', 'process'])
+    // Named anew where somebody had spoken before it as well.
+    expect(kinds(step(), word('快点'), ready(), word('再看看茶'), step())).toEqual(['process', 'brief', 'who', 'reply', 'brief', 'who', 'process'])
+    expect(kinds(step(), word('快点'), ready())).toEqual(['process', 'brief', 'who', 'reply'])
+    // What it reports to that word stands after it.
+    expect(kinds(step(), ready(), word('再看看茶'), ready())).toEqual(['process', 'brief', 'who', 'reply'])
   })
 })
 

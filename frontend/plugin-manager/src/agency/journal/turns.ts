@@ -103,6 +103,8 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   // What it reported last, where it said nothing itself after that: it is what it said. Not where its last words before it are the
   // same word for word. (The line of a session and the search go by this too: `reports_as_replies` of the host's `journal/entries.py`.)
   let reported: ReportEntry | null = null
+  /** Where somebody spoke first after that, and whether the familiar was to be named anew there: it stands before that word. */
+  let before: { at: number; named: boolean } | null = null
   let said = ''
   const spoke = (text: string) => {
     if (!text.trim()) return
@@ -130,6 +132,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     if (entry.type === 'brief') {
       if (!began) briefs.push(entry)
       else {
+        if (reported) before ??= { at: pieces.length, named: interrupted }
         pieces.push({ kind: 'brief', id: entry.id, entry })
         interrupted = true
       }
@@ -154,7 +157,10 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
       step(withDraft(entry as StepEntry, written))
     } else if (entry.type === 'report') {
       reports.push(entry)
-      if (entry.text.trim()) reported = said === entry.text.trim() ? null : entry
+      if (entry.text.trim()) {
+        reported = said === entry.text.trim() ? null : entry
+        before = null
+      }
     } else if (entry.type === 'notice' || entry.type === 'compacted') {
       pieces.push({ kind: 'line', id: entry.id, entry })
     }
@@ -173,11 +179,11 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
       step({ type: 'thinking', id: draft.id, cursor: Number.MAX_SAFE_INTEGER, rev: 0, at: draft.at, turn: id, commission: null, text, full: null, ended_at: null })
     }
   }
-  // Only once it is over: until then it may still say it itself, as the agents of other makers do right after they reported.
-  const answer = end === null ? null : (reported as ReportEntry | null)
+  // Only once it is over, and its run with it: until then it may still say it itself, as the agents of other makers do right after they reported.
+  const answer = end === null || (head ?? outline)?.running ? null : (reported as ReportEntry | null)
   if (answer) {
-    speaks(answer.id, answer.at)
-    pieces.push({ kind: 'reply', id: answer.id, text: answer.text, draft: false })
+    const { at, named } = before as { at: number; named: boolean } | null ?? { at: pieces.length, named: interrupted }
+    pieces.splice(at, 0, ...(named ? [{ kind: 'who' as const, id: `who:${answer.id}`, at: answer.at }] : []), { kind: 'reply', id: answer.id, text: answer.text, draft: false })
   }
   return {
     id,

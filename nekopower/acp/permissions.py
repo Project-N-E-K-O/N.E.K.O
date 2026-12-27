@@ -171,7 +171,7 @@ def _cwd_of(raw_input: Any, workdir: Path) -> str:
 
 
 def _place_given(raw_input: Any, workdir: Path) -> list[str]:
-    """Return where a call reads by the ``path`` it is given, or nothing where it is given none.
+    """Return where a call reads by the ``path`` (or ``file_path``) it is given, or nothing where it is given none, or both.
 
     Nothing either where it is not certain which place its tool takes that
     for: an address (``file://``), a path from a directory the call names
@@ -180,7 +180,8 @@ def _place_given(raw_input: Any, workdir: Path) -> list[str]:
     """
     from nekopower.runtime.tools.base import resolve_path
 
-    path = raw_input.get("path") if isinstance(raw_input, Mapping) else None
+    named = [raw_input[key] for key in ("path", "file_path") if raw_input.get(key) is not None] if isinstance(raw_input, Mapping) else []
+    path = named[0] if len(named) == 1 else None
     if not isinstance(path, str) or not path.strip() or "://" in path:
         return []
     given = os.path.expanduser(path.strip())

@@ -131,6 +131,9 @@ class Facts:
     filed_by: str = ""
     # The user's own words, where they came with it.
     user_text: str = ""
+    # Whoever put down last how it stands is this host, as it runs now: a run of it that did not say it ended is
+    # under way. (Not of one an earlier host left so: that run went away with it.)
+    here: bool = False
 
     @property
     def given(self) -> str:
@@ -1029,8 +1032,12 @@ class _Builder:
 
     def finish(self) -> Normalized:
         if self.turn is not None and self.ending is not None:
-            # Its run never said it ended (the host went away): it ended as the commission did.
+            # Its run did not say it ended: it ended as the commission did. Either the host went away, or the run is
+            # at work still, though what it was for is over: many a task agent has a word to say once it reported.
+            turn = self.turn
             self._close_turn(*self.ending)
+            if self.facts.here:
+                turn["running"] = True
         if not self.briefed and self.first is not None and self.turn is None and self.last_turn is None and self.facts.status not in _ENDED:
             # It has not begun: what it was given stands before that, as new as anything of it.
             _bump(self._given(self.first), self.latest)
@@ -1066,8 +1073,8 @@ def reports_as_replies(entries: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     shown once more. One that says it again after it reported (the agents
     of other makers do) has said it itself.
 
-    Known only once the turn is over: until then it may still say it. The
-    page, the line of a session and the search all go by this, the page in
+    Known only once the turn is over, and its run with it (``running``):
+    until then it may still say it. The page, the line of a session and the search all go by this, the page in
     code of its own (``turnView`` of
     ``frontend/plugin-manager/src/agency/journal/turns.ts``).
     """
@@ -1079,7 +1086,7 @@ def reports_as_replies(entries: Sequence[Mapping[str, Any]]) -> dict[str, str]:
         turn, kind = entry["turn"], entry["type"]
         if turn is None:
             continue
-        if kind == "turn" and entry["end"] is not None:
+        if kind == "turn" and entry["end"] is not None and "running" not in entry:
             over.add(turn)
         elif kind == "reply" and entry["text"].strip():
             said[turn] = entry["text"].strip()
@@ -1128,4 +1135,5 @@ def outline_of(turn: dict[str, Any], entries: Sequence[dict[str, Any]]) -> dict[
         "failed": sum(1 for step in steps if step.get("state") == "failed"),
         "has_reply": any(entry["type"] == "reply" for entry in entries) or bool(reports_as_replies(entries)),
         "files_changed": len(files),
+        **({"running": True} if "running" in turn else {}),
     }
