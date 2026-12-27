@@ -879,6 +879,33 @@ async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(wo
 
 
 @runtimes(BUILTIN, ACP)
+async def test_what_one_that_got_done_said_for_another_is_still_that_ones(world: World) -> None:
+    """The very first is taken up again itself after that, and its session holds nothing any more: those passed by are told of with all that was said to them."""
+    _starts_come_to(world, "no-quota")
+    first = await hand_over(world, WORK)
+    await world.status(first, "failed")
+    await world.released()
+    _starts_come_to(world, "")
+    turns = world.turns()
+    world.script(held("acts"))
+    second = await hand_over(world, C)
+    await world.at_turn(turns + 1)
+    await add(world, second, B)
+    world.let_go()
+    await world.failed(second)
+    await world.released()
+    _third, told = await goes_on(world, D)
+    assert told_in([told], *ALL) == [B, D]
+    world.script("acts")
+    assert await world.host.tell(first, A)
+    await world.failed(first)
+    await world.released()
+    await forgets(world, first)
+    before, now = before_and_now((await goes_on(world, "and a border"))[1])
+    assert (told_in([before], *ALL), told_in([now], *ALL)) == ([WORK, C, B, A], [])
+
+
+@runtimes(BUILTIN, ACP)
 async def test_what_one_was_told_as_it_was_taken_up_again_stands_where_it_was_said(world: World) -> None:
     """In a session begun anew: what it had before waits once more then, by rows behind that one."""
     first = await undone(world)
