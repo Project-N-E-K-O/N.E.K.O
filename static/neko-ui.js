@@ -2526,7 +2526,7 @@
             return false;
         });
         document.querySelectorAll('[' + HOVER_SCROLL_TAB + '] *').forEach((el) => {
-            if (el.scrollWidth - el.clientWidth < MARQUEE_MIN_DISTANCE || !hoverScrollClipped(el)) return;
+            if (!hoverScrollClipped(el)) return;
             // 按钮里面不能再套停靠点：高过一行的按钮要整颗都滚，写 data-nk-hover-row
             if (el.hasAttribute('tabindex') || el.closest(HOVER_SCROLL_PRESSED + ', [aria-hidden="true"], [inert]')) return;
             if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return;

@@ -1360,6 +1360,7 @@ def test_text_cut_off_in_a_marked_block_is_reached_with_the_tab_key_only_while_i
                     <button id="pressed" style="width:120px;height:140px"><span id="inside" style="${cut}display:block">${long}</span></button>
                     <ul style="margin:0;padding:0;list-style:none"><li style="display:flex"><span id="beside" style="${cut}min-width:0">${long}</span><button id="act">Do</button></li></ul>
                     <p id="hidden" style="${cut}opacity:0">${long}</p>
+                    <div id="folds" hidden><p id="folded" data-nk-hover-line style="overflow:hidden;margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2">${long} ${long}</p></div>
                     <ul id="alone" hidden style="margin:0;padding:0;list-style:none">
                         <li style="display:flex"><span id="by-hidden" style="${cut}min-width:0">${long}</span><button style="visibility:hidden">Do</button></li>
                         <li style="display:flex"><span id="by-inert" style="${cut}min-width:0">${long}</span><span inert><button>Do</button></span></li>
@@ -1411,6 +1412,12 @@ def test_text_cut_off_in_a_marked_block_is_reached_with_the_tab_key_only_while_i
     page.focus("#first")
     page.evaluate("() => { document.getElementById('block').style.width = '160px'; }")
     assert walk() == ["said", "pressed", "act", "last"]
+    # Folded into two lines nothing of it sticks out to the side: what is cut off is below.
+    page.focus("#first")
+    page.evaluate("() => { document.getElementById('folds').hidden = false; }")
+    assert page.evaluate("() => { const el = document.getElementById('folded'); return el.scrollWidth - el.clientWidth; }") == 0
+    assert walk() == ["said", "pressed", "act", "folded", "last"]
+    page.evaluate("() => { document.getElementById('folds').hidden = true; }")
     # A button beside it that cannot be gone to just now does not scroll it either. One that is only not to be seen can.
     page.focus("#first")
     page.evaluate("() => { document.getElementById('alone').hidden = false; }")

@@ -130,13 +130,16 @@ CURTAIN_MEASURE = """async (chars) => {
   say({ kind: 'choices', options: ['nn'] });
   const button = document.querySelector('#neko-gal-choices .ngc-choice');
   const height = (text) => { button.textContent = text; return button.getBoundingClientRect().height; };
-  const heights = [height('nn'), height('n\u2019n')];
+  const heights = () => [height('nn'), height('n\u2019n')];
+  heights();  // asks for the web fonts this text needs
+  await document.fonts.ready;
+  const measured = { heights: heights() };
   button.style.cssText = 'font-size: 100px; letter-spacing: 0; position: absolute; padding: 0; white-space: pre; animation: none';
   const width = (text) => { button.textContent = text; return button.getBoundingClientRect().width; };
   const measure = () => Object.fromEntries([...chars].map((char) => [char, (width(`n${char}n`) - width('nn')) / 100]));
   measure();
   await document.fonts.ready;
-  return { widths: measure(), heights };
+  return { ...measured, widths: measure() };
 }"""
 
 
