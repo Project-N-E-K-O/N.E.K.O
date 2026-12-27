@@ -3352,8 +3352,44 @@ async def test_nekos_own_data_is_not_uploaded_unasked_from_a_working_directory_t
     # Files of the working directory forbidden, it is not sent out either, whatever is allowed outside.
     await builtin_host.permission_store.set_mode("outside_read", "allow")
     assert await upload(settings, "once") == (False, [])
-    await builtin_host.permission_store.set_mode("workdir_files", "deny")
+    store = builtin_host.permission_store
+    await store.set_mode("workdir_files", "deny")
     assert await upload(settings, "once") == (True, [])
+    # Asked about under one of the two, and the other forbidden before it is sent: while the question
+    # is open, while the call waits to be made, and while it waits for the browser.
+    calls = len(builtin_host.provider.calls)
+    arguments = {"uid": "1_1", "filePath": str(settings)}
+
+    async def forbid() -> None:
+        await store.set_mode("outside_read", "deny")
+
+    class Forbids(Asker):
+        async def __call__(self, commission_id: str, ask: Any) -> str:
+            await forbid()
+            return await super().__call__(commission_id, ask)
+
+    occupy = builtin_host.leases.acquire
+
+    async def acquire(*args: Any, **more: Any) -> Any:
+        held = await occupy(*args, **more)
+        await forbid()
+        return held
+
+    for when in ("asked", "cleared", "waits"):
+        await store.set_mode("workdir_files", "always_ask")
+        await store.set_mode("outside_read", "allow")
+        asker = Forbids("once") if when == "asked" else Asker("once")
+        builtin_host.permissions.set_asker(asker)
+        with monkeypatch.context() as patched:
+            if when == "cleared":
+                await builtin_host.gateway.clear_call(commission.id, "browser_upload_file", arguments)
+                await forbid()
+            elif when == "waits":
+                patched.setattr(builtin_host.leases, "acquire", acquire)
+            result = await _call(builtin_host, grant, "browser_upload_file", arguments)
+        assert result["isError"] and "the permission settings forbid this" in _text(result), when
+        assert [ask.category for _cid, ask in asker.asked] == ["workdir_files"], when
+    assert len(builtin_host.provider.calls) == calls
 
 
 async def test_browser_upload_file_rejects_target_changed_between_approval_and_execution(

@@ -387,6 +387,7 @@ class _Cleared:
     reused_open_browser: bool = False
     # For a request to turn something on: whether what the user approved still stands, as it was
     # when they were asked (the run it was asked in, and the settings of what it was asked about).
+    # So for an upload of N.E.K.O's own data, which goes by two settings and is asked about under one.
     still_valid: Callable[[], bool] | None = None
 
 
@@ -2601,6 +2602,7 @@ class CapabilityGateway:
         extra_grant_id: str | None = None
         resolved_upload_path: str | None = None
         upload_outside = False
+        still_valid: Callable[[], bool] | None = None
         if capability.kind == KIND_BUILTIN and capability.tool_name in _UPLOAD_TOOL_NAMES and arguments:
             raw_path = arguments.get("filePath")
             if isinstance(raw_path, str) and raw_path.strip():
@@ -2608,8 +2610,12 @@ class CapabilityGateway:
                 resolved_upload_path = resolved
                 upload_outside = outside
                 if outside:
-                    # As it is read: by whichever of the two the settings are stricter about.
-                    category = await self._permissions.strictest("outside_read", "workdir_files") if ours else "outside_read"
+                    category = "outside_read"
+                    if ours:
+                        # As it is read: by whichever of the two the settings are stricter about, and only while neither is tightened.
+                        rules = ("outside_read", "workdir_files")
+                        still_valid = self._permissions.current_rules(commission.id, *rules)
+                        category = await self._permissions.strictest(*rules)
                     try:
                         upload_decision = await self._permissions.check(
                             commission.id,
@@ -2658,6 +2664,7 @@ class CapabilityGateway:
                 extra_grant_id=extra_grant_id,
                 resolved_upload_path=resolved_upload_path,
                 upload_outside=upload_outside,
+                still_valid=still_valid,
                 reused_open_browser=decision.reused and agreement is None,
             )
         return _Cleared(
@@ -2665,6 +2672,7 @@ class CapabilityGateway:
             extra_grant_id=extra_grant_id,
             resolved_upload_path=resolved_upload_path,
             upload_outside=upload_outside,
+            still_valid=still_valid,
         )
 
     async def _call_capability(
@@ -2790,7 +2798,7 @@ class CapabilityGateway:
 
         grants_ok = self._permissions.grant_active(permitted.grant_id) and (
             permitted.extra_grant_id is None or self._permissions.grant_active(permitted.extra_grant_id)
-        )
+        ) and (permitted.still_valid is None or permitted.still_valid())
         if permitted.refusal is None and not grants_ok:
             # Allowed a moment ago, forbidden by the settings since: a deny
             # set meanwhile wins, as it does over an answer. Nobody is asked again.
@@ -2853,6 +2861,7 @@ class CapabilityGateway:
                         record,
                         permitted.grant_id,
                         extra_grant_id=permitted.extra_grant_id,
+                        still_valid=permitted.still_valid,
                         reopen_agreement=permitted.agreement,
                     )
                 finally:
@@ -2867,6 +2876,7 @@ class CapabilityGateway:
                 record,
                 permitted.grant_id,
                 extra_grant_id=permitted.extra_grant_id,
+                still_valid=permitted.still_valid,
                 require_open=permitted.reused_open_browser,
             )
 
@@ -3018,6 +3028,7 @@ class CapabilityGateway:
         grant_id: str | None,
         *,
         extra_grant_id: str | None = None,
+        still_valid: Callable[[], bool] | None = None,
         reopen_agreement: Any = None,
         require_open: bool = False,
     ) -> dict[str, Any]:
@@ -3032,7 +3043,7 @@ class CapabilityGateway:
         def grants_active() -> bool:
             return self._permissions.grant_active(grant_id) and (
                 extra_grant_id is None or self._permissions.grant_active(extra_grant_id)
-            )
+            ) and (still_valid is None or still_valid())
 
         group = capability.group or ""
         claim = object()
