@@ -517,6 +517,8 @@ class UntoldMixin:
         that commission is under way again and says it itself. Nothing is
         written for a commission that is over by now.
         """
+        from nekopower.host.journal.kinds import asked_of
+
         said = list(said)
 
         def work(conn: sqlite3.Connection) -> list[ToTell]:
@@ -536,10 +538,11 @@ class UntoldMixin:
             for waiting, shown, values in said:
                 if waiting and not wait.intersection(waiting):
                     continue
+                asked = asked_of(values["more"].get("asked"))
                 seq = self._event(conn, commission_id, "told", {
                     # (It is no sign that a session is at work: none has it yet.)
                     "text": shown, "queued": True, **({"_waits": True} if values["kind"] == "said" else {}),
-                    "_earlier": values["more"]["earlier"], "_said_at": values["created_at"],
+                    "_earlier": values["more"]["earlier"], "_said_at": values["created_at"], **({"_asked": asked} if asked else {}),
                 })
                 written.append(self._to_tell(conn, commission_id, event_seq=seq, **values))
             return written

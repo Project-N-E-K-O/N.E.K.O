@@ -338,6 +338,9 @@ async def test_an_answer_nobody_heard_comes_with_what_was_asked(world: World) ->
     assert told_in([before], *ALL) == [WORK] and told_in([now], *ALL) == [A, D]
     # That it is of outside is seen by what decides which answers of others may go along, though it is told with the work itself.
     assert [part.tainted for part in said[0] if isinstance(part, Word) and D in part.text] == [True]
+    # Nor does a page have to look for it: it stands with the answer there, and with nothing else.
+    entries = (await world.host.journal.page(await session_id(world), before=None, limit=200))["entries"]
+    assert [(entry["text"], entry.get("asked")) for entry in entries if entry["type"] == "brief"] == [(WORK, None), (A, "Which colour?"), (D, None)]
 
 
 @runtimes(ACP)
@@ -442,6 +445,16 @@ def test_what_is_carried_along_stands_before_what_was_said_meanwhile(earlier: st
         briefs = [entry for entry in made.entries if entry["type"] == "brief"]
         assert len({entry["cursor"] for entry in briefs}) == 3
         assert all(entry["rev"] >= 12 for entry in briefs)
+
+
+def test_a_page_has_all_that_was_asked_within_a_limit() -> None:
+    from config.nekopower_settings import TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
+    from nekopower.host.journal.kinds import asked_of
+    from utils.tokenize import count_tokens
+
+    assert asked_of({"questions": [{"id": "a", "question": "Which colour?", "options": [{"label": "Red"}]}, {"question": "Which size?"}]}) == "Which colour?\nWhich size?"
+    assert asked_of({"question": "Which?", "details": "the first, or the last"}) == "Which?\nthe first, or the last" and asked_of(None) == ""
+    assert 0 < count_tokens(asked_of({"question": "which one " * 2000})) <= TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
 
 
 def test_a_question_takes_its_room_with_the_answer() -> None:
@@ -919,6 +932,26 @@ async def test_what_nobody_began_is_taken_along_whatever_its_length(world: World
     _starts_come_to(world, "")
     _third, told = await goes_on(world, D if typed else "")
     assert told.count(long) == 1 and told_in([told], *ALL) == ([A, C, D] if typed else [A, C]) and LEFT_OUT not in told
+
+
+@runtimes(BUILTIN, ACP)
+async def test_what_was_added_and_then_given_once_more_is_taken_along_whatever_its_length(world: World) -> None:
+    from config.nekopower_settings import TASK_AGENT_SAID_EARLIER_MAX_TOKENS
+    from config.prompts.prompts_nekopower_brain import TASK_AGENT_SAID_EARLIER_LEFT_OUT as LEFT_OUT
+
+    long = ("the footer is to be blue " * (TASK_AGENT_SAID_EARLIER_MAX_TOKENS // 5)).strip()
+    _starts_come_to(world, "no-quota", long)
+    first = await hand_over(world, WORK)
+    await world.status(first, "failed")
+    await world.released()
+    (added,) = [row for row in await world.host.ledger.to_tell_waiting(first) if row.text == long]
+    # "Try again", which comes to nothing as well: that is what this one was given.
+    _starts_come_to(world, "no-quota")
+    await world.status(await hand_over(world, long, again=f"{first}:{added.event_seq}"), "failed")
+    await world.released()
+    _starts_come_to(world, "")
+    _third, told = await goes_on(world, D)
+    assert told.count(long) == 1 and told_in([told], *ALL) == [WORK, D] and LEFT_OUT not in told
 
 
 @runtimes()

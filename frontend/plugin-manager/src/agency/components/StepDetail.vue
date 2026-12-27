@@ -3,7 +3,7 @@
   <ul v-else-if="entry.type === 'plan'" class="plan">
     <li v-for="(step, index) in entry.steps" :key="index" :class="`is-${step.status}`"><i class="nk-pawmark" :class="{ 'is-on': step.status === 'completed' }" /><span>{{ step.text }}</span></li>
   </ul>
-  <p v-else-if="entry.type === 'ask'" class="note">{{ entry.answer }}</p>
+  <p v-else-if="entry.type === 'ask'" class="note note--said">{{ entry.answer }}</p>
   <OutputBlock v-else-if="entry.type === 'notice'" :text="entry.detail ?? ''" wrap />
   <div v-else-if="entry.type === 'tool'" class="parts">
     <OutputBlock v-if="showsArgs" :text="entry.args" :full="entry.args_full" :lang="argsLang" wrap />
@@ -55,6 +55,8 @@ function hostOf(url: string) {
 
 <style scoped>
 .note { margin: 0; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+/* As the user wrote it. */
+.note--said { white-space: pre-wrap; }
 .path { margin: 0 0 4px; font-family: var(--nk-font-mono); letter-spacing: 0; }
 .parts { display: grid; gap: 8px; }
 .links, .plan { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }

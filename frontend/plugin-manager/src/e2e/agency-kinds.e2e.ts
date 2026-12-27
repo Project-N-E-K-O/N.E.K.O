@@ -105,12 +105,17 @@ test('a second account is signed in to in its own window, and is there to pick o
   await expect(page.locator('.el-dialog')).toBeHidden()
 })
 
-test('what one could not go on with for its account is given to another, with an account that is not used up', async ({ page }) => {
+/** One that cannot go on: its account is used up. */
+function useUp() {
   mock.set('stuck')
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
   const account = { id: 'acc_spare', name: '备用' }
   Object.assign(row, { runtime: 'codex', account })
   row.commission.stuck_on_runtime = { wanted: 'codex', code: 'account_quota', reason: 'usage limit reached', account, resets_at: Date.now() / 1000 + 2 * 3600 }
+}
+
+test('what one could not go on with for its account is given to another, with an account that is not used up', async ({ page }) => {
+  useUp()
   await page.goto(`${origin}/ui/agency/s/s-xiaodi`)
   // Of a kind with several it is said which it works with.
   await expect(page.getByTestId('session-head')).toContainText('备用')
@@ -133,6 +138,36 @@ test('what one could not go on with for its account is given to another, with an
   expect(asked('POST', /familiars$/)).toEqual([expect.objectContaining({ name: '接手的', account: 'acc_work', duty: '' })])
   expect(asked('POST', /commissions$/)).toEqual([{ text: words, request: expect.any(String) }])
 })
+
+for (const [when, last] of [['somebody is made for it', '**/console/familiars'], ['that one is given it', '**/console/sessions/*/commissions']] as const) {
+  test(`the window is loaded anew just as ${when}: it is given to the one that was made, once`, async ({ page }) => {
+    useUp()
+    await page.goto(`${origin}/ui/agency/s/s-xiaodi`)
+    await page.getByTestId('trouble-another').last().click()
+    // Loaded anew while the form is open, it is summoned for that all the same.
+    await expect(page.getByTestId('summon-take')).toBeEnabled()
+    await page.reload()
+    await page.getByTestId('summon-take').click()
+    const words = await page.getByTestId('summon-about').inputValue()
+    expect(words).not.toBe('')
+    await page.locator('input[data-testid="summon-name"], [data-testid="summon-name"] input').fill('接手的')
+    // The host has it, and the page is gone before it hears of that.
+    const done = new Promise<void>((heard) => { void page.route(last, async (route) => { await route.fetch(); heard() }, { times: 1 }) })
+    await page.getByTestId('summon-make').click()
+    await done
+    await page.reload()
+
+    await expect(page).toHaveURL(/\/agency\/s\/s-new-/)
+    await expect(page.getByTestId('session-head')).toContainText('接手的')
+    expect(asked('POST', /familiars$/)).toHaveLength(1)
+    const made = mock.state.sessions.filter((each) => each.name === '接手的')
+    expect(made).toHaveLength(1)
+    const given = asked('POST', /commissions$/)
+    expect(new Set(given.map((each) => each.request)).size).toBe(1)
+    const briefs = mock.state.journals.get(made[0]!.id)!.filter((each) => each.type === 'brief')
+    expect(briefs.map((each) => each.text)).toEqual([words])
+  })
+}
 
 test('an agent of another maker is not called in by an Enter: the keys stand on the button that refuses', async ({ page }) => {
   mock.set('asking')
