@@ -2528,7 +2528,12 @@ async def label_expressions(request: Request):
     except Exception as exc:  # malformed JSON or images
         return JSONResponse({"ok": False, "reason": str(exc)[:120] or "bad request"}, status_code=400)
 
-    from utils.legacy_vision import aresolve_image_model, run_image_call
+    from utils.legacy_vision import (
+        ChatModelImageUnsupported,
+        aresolve_image_model,
+        is_image_unsupported_error,
+        run_image_call,
+    )
     from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
     from utils.token_tracker import llm_call_context, set_call_type
 
@@ -2561,4 +2566,7 @@ async def label_expressions(request: Request):
         return JSONResponse({"ok": True, "text": str(getattr(reply, "content", "") or "")})
     except Exception as exc:  # never echo config or keys, only the error type
         logger.warning("expression labelling failed: %s", type(exc).__name__)
+        if isinstance(exc, ChatModelImageUnsupported) or is_image_unsupported_error(exc):
+            # The page tells the user once; timeouts and network errors are not worth a notice.
+            return JSONResponse({"ok": False, "reason": "image_unsupported"})
         return JSONResponse({"ok": False, "reason": type(exc).__name__})

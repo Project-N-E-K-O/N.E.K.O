@@ -995,6 +995,30 @@ test('the profile is handed over before the vision model answers; its labels are
     } finally { globalThis.fetch = realFetch; delete globalThis.localStorage; delete globalThis.PIXI; delete globalThis.document; }
 });
 
+test('a chat model that cannot read images is mentioned once per character; a timeout is not', async () => {
+    const store = {}; globalThis.localStorage = { getItem: k => store[k] ?? null, setItem(k, v) { store[k] = v; } };
+    const realFetch = globalThis.fetch, realNow = Date.now; let clock = 1e12; Date.now = () => clock;
+    const core = { getParameterCount: () => 1, getParameterValueByIndex: () => 0, setParameterValueByIndex() {}, getParameterDefaultValue: () => 0, update() {}, _model: { parameters: { count: 1, ids: ['A'] } } };
+    const P2 = () => ({ x: 1, y: 1, set() {} });
+    const model = { x: 0, y: 0, scale: P2(), anchor: P2(), mask: null, internalModel: { width: 10, height: 10, coreModel: core, settings: { json: { FileReferences: {} } } } };
+    const prof = { exps: [{ name: 'e1', kind: 'face', label: null, params: [['A', 1, 'Add']] }], report: [], ids: {} };
+    store['nekoAdapter:m'] = JSON.stringify({ v: 9, fp: adapter.fingerprint(model), prof, pendingVision: true, visionAt: 0 });
+    const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,AA' });
+    globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
+    const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };
+    let reason, told = 0;
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: false, reason }) });
+    const load = async r => { reason = r; clock += 7 * 3600 * 1000; await adapter.profile(app, model, 'm', { onNoImages: () => { told++; } }); return told; };
+    try {
+        assert.equal(await load('TimeoutError'), 0);
+        assert.equal(await load('image_unsupported'), 1);
+        assert.equal(await load('image_unsupported'), 1, 'asked again hours later, but not mentioned again');
+        const said = []; globalThis.t = k => (k === 'errors.EXPRESSION_MATCH_IMAGE_UNSUPPORTED' ? 'cannot read images' : k); globalThis.showStatusToast = s => said.push(s);
+        bridge._tellNoImages(); assert.deepEqual(said, ['cannot read images']);
+        globalThis.t = k => k; bridge._tellNoImages(); assert.equal(said.length, 1, 'no raw key on screen');
+    } finally { Date.now = realNow; globalThis.fetch = realFetch; for (const k of ['localStorage', 'PIXI', 'document', 't', 'showStatusToast']) delete globalThis[k]; }
+});
+
 test('an expression the user bound shows exactly the values in its file, while speaking and while it lingers; the layer\'s own pick stays softer', () => {
     for (const mapped of [true, false]) for (const how of ['speaking', 'lingering']) {
         let v = 0;

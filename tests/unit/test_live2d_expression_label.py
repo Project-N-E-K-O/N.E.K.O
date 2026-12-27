@@ -1,5 +1,7 @@
 """POST /api/live2d/label_expressions: request validation (no model call)."""
 
+import json
+
 import pytest
 
 from main_routers import live2d_router
@@ -37,6 +39,49 @@ def test_builds_one_text_and_one_image_part_per_picture():
 def test_rejects_bad_requests(images):
     with pytest.raises(ValueError):
         live2d_router._expression_label_content(images)
+
+
+class _Request:
+    def __init__(self, body):
+        self._body = body
+
+    async def json(self):
+        return self._body
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ("known", "image_unsupported"),        # the chat model already refused an image this run
+        ("refused", "image_unsupported"),      # the provider refuses this one
+        ("timeout", "TimeoutError"),           # says nothing about the model: no notice on the page
+    ],
+)
+@pytest.mark.asyncio
+async def test_only_a_chat_model_that_cannot_read_images_gets_the_stable_reason(monkeypatch, failure, reason):
+    from utils import legacy_vision
+
+    class Refused(Exception):
+        status_code = 400
+
+    errors = {
+        "known": legacy_vision.ChatModelImageUnsupported("x"),
+        "refused": Refused("this model does not support image input"),
+        "timeout": TimeoutError(),
+    }
+
+    async def resolve(_manager):
+        return legacy_vision.ImageModelChoice(conversation={"model": "m"}, legacy=None)
+
+    async def call(*_args, **_kwargs):
+        raise errors[failure]
+
+    monkeypatch.setattr(live2d_router, "_validate_local_mutation_request", lambda *a, **k: None)
+    monkeypatch.setattr(live2d_router, "get_config_manager", lambda: None)
+    monkeypatch.setattr(legacy_vision, "aresolve_image_model", resolve)
+    monkeypatch.setattr(legacy_vision, "run_image_call", call)
+    response = await live2d_router.label_expressions(_Request({"images": [{"data_url": JPEG}, {"data_url": JPEG}]}))
+    assert json.loads(response.body) == {"ok": False, "reason": reason}
 
 
 def test_labels_are_truncated():
