@@ -63,6 +63,8 @@ const step = ref<'who' | 'what' | 'bring'>((route.query.step as 'what') ?? 'who'
 /** Sent here for somebody to take over what another could not go on with: it is given to them as soon as they are here. */
 const hand = store.handing && store.handing.session === route.query.hand ? store.handing : null
 const form = reactive({ about: hand?.text ?? '', name: '', title: '', preset: 'general', duty: '', description: '', rules: '', workdir: hand?.workdir ?? '' })
+// It is what there is to do, wherever the user goes from here, and as the window is loaded anew.
+watch(() => form.about, (text) => { if (hand) hand.text = text }, { flush: 'sync' })
 const row = computed(() => rows.value.find((each) => each.name === chosen.value) ?? rows.value[0])
 const kind = computed(() => kindOf(row.value?.name ?? 'builtin'))
 const state = computed(() => (row.value ? stateOf(row.value) : 'house'))
@@ -201,11 +203,7 @@ async function make() {
 /** Given over: by this page (`make` goes on there), by one that was left before that was over, or as the host said late that one was made. There is nothing left to give. */
 watch(() => store.handing, (now) => {
   const made = hand && now !== hand ? store.handingOver.get(hand.session)?.made : null
-  if (!made) return
-  // It was given that as it was when that was pressed (`handOver`): what they made of it since is for them to send.
-  const since = form.about.trim()
-  if (since && since !== hand!.text) leave(made, since)
-  if (busy.value !== 'make') void router.replace({ name: 'AgencySession', params: { session: made } })
+  if (made && busy.value !== 'make') void router.replace({ name: 'AgencySession', params: { session: made } })
 }, { flush: 'sync' })
 function back() {
   trouble.value = ''

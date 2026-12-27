@@ -1,19 +1,27 @@
 // @vitest-environment happy-dom
 /** What one familiar could not go on with is on its way to another, and the window is loaded anew. */
-import { createPinia, setActivePinia } from 'pinia'
-import { effectScope, nextTick } from 'vue'
+import ElementPlus from 'element-plus'
+import { createPinia, getActivePinia, setActivePinia } from 'pinia'
+import { createApp, defineComponent, effectScope, h, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeFamiliar, settleRequest } from '@/api/console'
+import { i18n } from '@/i18n'
+import runtimes from './fixtures/runtimes.json'
 import { carryOn, handOver } from './handOver'
 import { getSessions, startCommission } from './journal/client'
 import { useAgencyStore } from './store'
 import type { Handing } from './store'
+import SummonScreen from './summon/SummonScreen.vue'
+import { provideWords } from './words'
 
+const went = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: went, replace: went }), useRoute: () => ({ query: { kind: 'builtin', hand: 's-old', step: 'what' } }) }))
+vi.mock('./summon/client', async (load) => ({ ...(await load<typeof import('./summon/client')>()), listKinds: vi.fn(async () => ({ default: 'builtin', runtimes: runtimes.runtimes })) }))
 vi.mock('./journal/client', () => ({
   getSessions: vi.fn(async () => ({ sessions: [], next: null, cursor: 0 })), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })),
   startCommission: vi.fn(), openStream: vi.fn(() => ({ close: vi.fn(), last: () => '' })),
 }))
-vi.mock('@/api/console', async (load) => ({ ...(await load<typeof import('@/api/console')>()), makeFamiliar: vi.fn(), settleRequest: vi.fn() }))
+vi.mock('@/api/console', async (load) => ({ ...(await load<typeof import('@/api/console')>()), makeFamiliar: vi.fn(), settleRequest: vi.fn(), getTemplates: vi.fn(async () => ({ templates: [] })) }))
 
 const WORK: Handing = { session: 's-old', kind: 'codex', text: '把总表按重量排一下', workdir: 'D:/搬家', spent: { id: 'acc_spare', at: null, since: 1 } }
 const FORM = { name: '接手的', title: '', preset: 'general', duty: '', description: '', rules: '' }
@@ -35,7 +43,7 @@ async function load() {
   await settle()
   return underWay
 }
-const begin = (text = WORK.text) => { store.handing = { ...WORK }; return handOver(store, 's-old', text, FORM) }
+const begin = (text = WORK.text) => { store.handing = { ...WORK, text }; return handOver(store, 's-old', text, FORM) }
 const number = () => vi.mocked(makeFamiliar).mock.calls[0]![0].request!
 /** How often one was made, and how often one was given that. */
 const times = () => [makeFamiliar, startCommission].map((each) => vi.mocked(each).mock.calls.length)
@@ -100,6 +108,13 @@ describe('loaded anew', () => {
     expect(again).toEqual(first)
     expect([times(), store.handing, store.handingOver.size]).toEqual([[1, 2], null, 0])
     expect(settleRequest).not.toHaveBeenCalled()
+  })
+  it('once it was given it, and before the list was read: that is not in the input as well, and is not sent once more', async () => {
+    vi.mocked(getSessions).mockImplementationOnce(never)
+    void begin()
+    await settle()
+    expect(await load()).toBe(true)
+    expect([{ ...store.drafts }, times(), store.handing, store.handingOver.size]).toEqual([{}, [1, 1], null, 0])
   })
   it('as it is given it, by a page that is left before the answer: it is over all the same once that is there', async () => {
     let answer!: (made: { commission_id: string }) => void
@@ -184,5 +199,65 @@ describe('no answer came', () => {
     await settle()
     await load()
     expect([{ ...store.drafts }, times(), store.handing, store.handingOver.size]).toEqual([{ 's-new': WORK.text }, [1, 1], null, 0])
+  })
+})
+
+describe('what the user wrote last is somewhere, whenever they wrote it: given, or where they will see it next', () => {
+  const PRESSED = '只排厨房的'
+  const WHEN = ['before it is pressed', 'and one is made', 'and that is refused', 'and no answer ever comes', 'and no answer comes, but one was made', 'and no answer comes, and nobody was made'] as const
+  const BETWEEN = ['on the same page', 'the window loaded anew', 'the window loaded anew twice', 'the page left'] as const
+  const WROTE = [['nothing more', null], ['something else', '别动总表'], ['nothing at all any more', '']] as const
+  let close = () => {}
+  const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  async function open() {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(SummonScreen) } }))
+    app.use(i18n).use(getActivePinia()!).use(ElementPlus).mount(host)
+    close = () => { app.unmount(); host.remove(); close = () => {} }
+    await settle()
+  }
+  async function type(id: string, text: string) {
+    const found = at(id)!
+    const field = (found.matches('input, textarea') ? found : found.querySelector('input, textarea')) as HTMLInputElement
+    field.value = text
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+  }
+  afterEach(() => close())
+  it.each(WHEN.flatMap((when) => BETWEEN.flatMap((between) => WROTE.map(([wrote, text]) => ({ when, between, wrote, text })))))('$when, $between: $wrote', async ({ when, between, text }) => {
+    const isMade = when === 'and one is made' || when === 'and no answer comes, but one was made'
+    const isLost = when.includes('no answer')
+    let answer!: { made: (one: never) => void; fail: (why: unknown) => void }
+    vi.mocked(makeFamiliar).mockImplementation(() => new Promise((made, fail) => { answer = { made, fail } }))
+    store.handing = { ...WORK }
+    await open()
+    let last = WORK.text
+    if (when !== 'before it is pressed') {
+      await type('summon-about', last = PRESSED)
+      await type('summon-name', '接手的')
+      at('summon-make')!.click()
+      await settle()
+      if (isLost) answer.fail(new Error('timeout'))
+      await settle()
+    }
+    if (text !== null) await type('summon-about', last = text)
+    const anew = { 'the window loaded anew': 1, 'the window loaded anew twice': 2 }[between as string] ?? 0
+    if (anew || between === 'the page left') close()
+    for (let time = 0; time < anew; time += 1) {
+      close()
+      await load()
+      await open()
+    }
+    if (when !== 'before it is pressed' && when !== 'and no answer ever comes') {
+      if (anew || isLost) vi.mocked(settleRequest).mockResolvedValue(isMade ? { state: 'taken', session_id: 's-new' } : { state: 'not_taken' })
+      else if (isMade) answer.made({ session_id: 's-new' } as never)
+      else answer.fail(refusal)
+      await vi.advanceTimersByTimeAsync(4000)
+      await settle()
+    }
+    if (between === 'the page left' && !isMade) await open()
+    expect({ given: vi.mocked(startCommission).mock.calls.map(([, words]) => words), input: store.drafts['s-new'] || null, form: isMade ? null : (at('summon-about') as HTMLTextAreaElement).value })
+      .toEqual(isMade ? { given: [PRESSED], input: last && last !== PRESSED ? last : null, form: null } : { given: [], input: null, form: last })
   })
 })

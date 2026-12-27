@@ -676,43 +676,6 @@ describe('summoning another to take something over', () => {
     await press('summon-make')
     expect(makeFamiliar).toHaveBeenCalledTimes(1)
   })
-  it('is given as it was when that was pressed, though no answer came: what the user made of it since waits in the input', async () => {
-    // (Or nothing, and it was cleared.)
-    for (const since of ['别动总表', null, '']) {
-      handing()
-      held.drafts = {}
-      let tell: (what: { state: string; session_id?: string } | null) => void = () => {}
-      whenKnown.mockImplementationOnce(() => new Promise((known) => { tell = known }))
-      vi.mocked(makeFamiliar).mockRejectedValueOnce({ message: 'timeout' })
-      show(SummonScreen)
-      await settle()
-      await filled()
-      await type('summon-about', '只排厨房的')
-      await press('summon-make')
-      expect(at('summon-trouble')!.textContent).not.toBe('')
-      if (since !== null) await type('summon-about', since)
-      tell({ state: 'taken', session_id: 's-new' })
-      await settle()
-      expect(said).toHaveBeenLastCalledWith('s-new', '只排厨房的', 'start', undefined, expect.any(String))
-      expect([held.drafts, router.replace.mock.calls[router.replace.mock.calls.length - 1]]).toEqual([since ? { 's-new': since } : {}, [{ name: 'AgencySession', params: { session: 's-new' } }]])
-      unmount!()
-    }
-  })
-  it('is given as it was when that was pressed also where the answer comes: what was changed on the way of that waits in the input', async () => {
-    handing()
-    let go: () => void = () => {}
-    vi.mocked(makeFamiliar).mockImplementationOnce(() => new Promise((done) => { go = () => done({ session_id: 's-new' } as never) }))
-    show(SummonScreen)
-    await settle()
-    await filled()
-    await press('summon-make')
-    await type('summon-about', '别动总表')
-    go()
-    await settle()
-    expect(said.mock.calls.map(([, text]) => text)).toEqual(['把总表按重量排一下'])
-    expect(held.drafts).toEqual({ 's-new': '别动总表' })
-    expect([router.push.mock.calls, router.replace.mock.calls]).toEqual([[[{ name: 'AgencySession', params: { session: 's-new' } }]], []])
-  })
   it('leaves alone what another could not go on with since', async () => {
     handing()
     let go: () => void = () => {}

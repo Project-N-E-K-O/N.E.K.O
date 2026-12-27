@@ -46,13 +46,14 @@ const HOUSE: KindAbilities = {
   steer_mid_turn: true, host_compacts: true, images: true, resume: true, usage: 'full', asks_before: 'every_tool', model_route: 'host',
 }
 
-/** Something to do that another is to take over; `kind`: what the one before was. `spent`: the sign-in it used up, until `at` where that is known, as was found out at `since`. */
+/** Something to do that another is to take over; `kind`: what the one before was. `text`: as the user has it by now in the form there. `spent`: the sign-in it used up, until `at` where that is known, as was found out at `since`. */
 export interface Handing { session: string; kind: string; text: string; workdir: string; spent: { id: string; at: number | null; since: number } | null }
 /**
- * That on its way to another: one is made for it, and is given it (`text`). `make`, `give`: the numbers these two requests go by. `made`:
- * its session, once it is here. `cut`: the window was loaded anew since, and nobody goes on with it yet (`handOver.ts`).
+ * That on its way to another: one is made for it, and is given it (`text`: as it was when that was pressed). `make`, `give`: the numbers these
+ * two requests go by. `made`: its session, once it is here. `said`: it is not to be sent once more. `cut`: the window was loaded anew since,
+ * and nobody goes on with it yet (`handOver.ts`).
  */
-export interface HandingOver { session: string; text: string; make: string; give: string; made?: string; cut?: boolean }
+export interface HandingOver { session: string; text: string; make: string; give: string; made?: string; said?: boolean; cut?: boolean }
 export type Say = 'tell' | 'redirect' | 'aside'
 /**
  * Something the user said that is not among the entries yet. `back`: they took it back while nobody could tell whether the host
@@ -91,9 +92,9 @@ function handingKept(): Handing | null {
 function handingOverKept(): [string, HandingOver][] {
   const all = kept(HANDING_OVER_KEY)
   return (Array.isArray(all) ? all as Partial<HandingOver>[] : []).flatMap((each) => {
-    const { session, text, make, give, made } = each ?? {}
+    const { session, text, make, give, made, said } = each ?? {}
     if (!areWords(session, text, make, give)) return []
-    return [[session!, { session: session!, text: text!, make: make!, give: give!, ...(areWords(made) && { made }), cut: true }]]
+    return [[session!, { session: session!, text: text!, make: make!, give: give!, ...(areWords(made) && { made }), said: said === true, cut: true }]]
   })
 }
 /** How the host says a commission stands, with why it could not be stopped. */
@@ -125,7 +126,7 @@ export const useAgencyStore = defineStore('agency', () => {
   /** By the session it was of, what is being given to another just now: once is enough, whichever page began it. */
   const handingOver = shallowReactive(new Map<string, HandingOver>(handingOverKept()))
   /** Something to do that another familiar is to take over, on its way to the page where that one is summoned. It stays in this window. */
-  const handing = shallowRef<Handing | null>(handingKept())
+  const handing = ref<Handing | null>(handingKept())
   const journal = shallowRef<Journal | null>(null)
   /** Those answered a moment ago, kept among the waiting for that moment. */
   const held = shallowReactive(new Set<string>())
@@ -143,11 +144,8 @@ export const useAgencyStore = defineStore('agency', () => {
     keep(TAKING_KEY, all.filter((each) => each.state !== 'back').map(({ id, session, commission, given, text }) => ({ id, session, commission, given, text })))
     keep(DRAFTS_KEY, Object.fromEntries(Object.entries(drafts).filter(([, text]) => text)))
   })
-  // (Together: what is to be given is as the user had it when they pressed that, `handOver.ts`.)
-  watch([handing, () => [...handingOver.values()]], ([now, all]) => {
-    keep(HANDING_KEY, now)
-    keep(HANDING_OVER_KEY, all)
-  })
+  watch(handing, (now) => keep(HANDING_KEY, now), { deep: true })
+  watch(() => [...handingOver.values()], (all) => keep(HANDING_OVER_KEY, all))
   /** The sessions in which something is being taken back just now. */
   const taking = computed(() => new Set([...takings.values()].filter((each) => each.state !== 'unsure').map((each) => each.session)))
   /** What became of a question, as it was pushed: the last one of each session. */
