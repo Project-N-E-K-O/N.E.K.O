@@ -852,6 +852,9 @@ class _GeminiMixin:
             logger.error("Gemini session not established")
             return
         connection_generation = self._connection_generation
+        # A session handoff can start this loop directly, without a restart.
+        if not self._fatal_error_occurred:
+            self.note_listener_installed(connection_generation)
         try:
             while not self._fatal_error_occurred:
                 if (

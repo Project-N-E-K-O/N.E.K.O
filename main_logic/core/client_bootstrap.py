@@ -160,6 +160,7 @@ class ClientBootstrapCoordinator(SessionCollaborator):
 
         if session_ref is not host.session or not host.is_active:
             return False
+        generation = getattr(session_ref, "_connection_generation", None)
         previous_task = host.message_handler_task
         if previous_task is not None and previous_task is not asyncio.current_task():
             if not previous_task.done():
@@ -199,18 +200,19 @@ class ClientBootstrapCoordinator(SessionCollaborator):
                 previous_task.exception()
 
         async with host.lock:
-            if session_ref is not host.session or not host.is_active:
+            if (
+                session_ref is not host.session or not host.is_active
+                or generation != getattr(session_ref, "_connection_generation", None)
+            ):
                 return False
             current_task = host.message_handler_task
-            if (
-                current_task is not None
-                and current_task is not previous_task
-                and not current_task.done()
-            ):
-                return True
-            host.message_handler_task = asyncio.create_task(
-                session_ref.handle_messages()
-            )
+            if current_task is None or current_task is previous_task or current_task.done():
+                host.message_handler_task = asyncio.create_task(session_ref.handle_messages())
+            # A successful prepare can be followed by submit before the new
+            # task first runs. Acknowledge installation under the same lock.
+            installed = getattr(session_ref, "note_listener_installed", None)
+            if callable(installed):
+                installed(generation)
         return True
 
     def create_offline_vlm_client(

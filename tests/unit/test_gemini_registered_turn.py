@@ -456,13 +456,7 @@ async def test_gemini_external_asr_decline_follows_the_submitted_input(native, a
     assert registered_user_turn(manager) is original and original.enable_declined
 
 
-async def _submit_across_reconnect(manager, *, during_wait=None, replacement=None):
-    """A predecessor becomes outstanding between ASR preparation and send."""
-    await _prepare_independent_input(manager)
-    client = manager.session
-    previous = client._connection_generation
-    original = registered_user_turn(manager)
-    assert original is not None
+def _arm_gemini_reconnect(client, *, during_wait=None, replacement=None):
     context = client._gemini_context_manager = AsyncMock()
     client.instructions = "Synthetic role"
     client._gemini_external_outcome_token = object()
@@ -475,6 +469,17 @@ async def _submit_across_reconnect(manager, *, during_wait=None, replacement=Non
         client._on_connection_attached()
 
     client.connect = reconnect
+    return context
+
+
+async def _submit_across_reconnect(manager, *, during_wait=None, replacement=None):
+    """A predecessor becomes outstanding between ASR preparation and send."""
+    await _prepare_independent_input(manager)
+    client = manager.session
+    previous = client._connection_generation
+    original = registered_user_turn(manager)
+    assert original is not None
+    context = _arm_gemini_reconnect(client, during_wait=during_wait, replacement=replacement)
     await manager._submit_core_voice_turn("Synthetic voice", turn_id="asr-1-1")
     context.__aexit__.assert_awaited_once()
     assert client._connection_generation == previous + 1
@@ -786,7 +791,8 @@ async def test_gemini_submit_reconnect_cannot_send_after_losing_the_listener(nat
     assert client._gemini_external_outcome_token is None
 
 
-async def test_cancelled_gemini_listener_recovery_retries_before_next_send(native):
+@pytest.mark.parametrize("phase", ["prepare", "submit", "superseded"])
+async def test_interrupted_gemini_listener_recovery_retries_before_next_send(native, phase):
     import asyncio
 
     from tests.unit.test_realtime_tool_ownership import _GeminiReceiveSession
@@ -824,12 +830,26 @@ async def test_cancelled_gemini_listener_recovery_retries_before_next_send(nativ
     try:
         async with asyncio.timeout(5):
             await old.receive_started.wait()
-            submission = asyncio.create_task(_submit_across_reconnect(manager, replacement=replacement))
+            if phase == "prepare":
+                _arm_gemini_reconnect(client, replacement=replacement)
+                submission = asyncio.create_task(_prepare_independent_input(manager))
+            else:
+                submission = asyncio.create_task(_submit_across_reconnect(manager, replacement=replacement))
             await retiring.wait()
-            submission.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await submission
-            release.set()
+            if phase == "superseded":
+                # The older restart must not acknowledge the newer connection.
+                replacement = client.ws = client._gemini_session = _GeminiReceiveSession()
+                replacement.send_client_content = send
+                client._on_connection_attached()
+                release.set()
+                with pytest.raises(RuntimeError, match="lost its receive loop"):
+                    await submission
+                assert manager.message_handler_task is previous
+            else:
+                submission.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await submission
+                release.set()
             await previous
             assert not sent_with and client._gemini_external_outcome_token is None
             generation = client._connection_generation
@@ -848,10 +868,47 @@ async def test_cancelled_gemini_listener_recovery_retries_before_next_send(nativ
                     model_turn=None, output_transcription=SimpleNamespace(text=text), turn_complete=True,
                 )
                 replacement._responses.put_nowait(reply)
-                assert await received.get() == text
+                delivered = await received.get()
+                assert delivered == text
     finally:
         release.set()
         for task in {submission, previous, manager.message_handler_task}:
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("installed_by", ["prepare", "session"])
+async def test_gemini_reconnect_reuses_installed_listener_at_send(native, installed_by):
+    import asyncio
+
+    from tests.unit.test_realtime_tool_ownership import _GeminiReceiveSession
+
+    manager, _, _ = native
+    client = manager.session
+    manager._init_session_lifecycle_state()
+    manager.is_active = True
+    manager.message_handler_task = None
+    manager._bind_session_lifecycle_callbacks(client)
+    replacement = _GeminiReceiveSession()
+    try:
+        if installed_by == "prepare":
+            _arm_gemini_reconnect(client, replacement=replacement)
+        else:
+            # Direct session promotion can already have started the receive loop.
+            client.ws = client._gemini_session = replacement
+            client._on_connection_attached()
+            manager.message_handler_task = asyncio.create_task(client.handle_messages())
+            await asyncio.wait_for(replacement.receive_started.wait(), timeout=2)
+        await _prepare_independent_input(manager)
+        installed = manager.message_handler_task
+        assert installed is not None
+        # Submission may run before the newly scheduled listener first runs.
+        await manager._submit_core_voice_turn("Synthetic voice", turn_id="asr-1-1")
+        assert manager.message_handler_task is installed and not installed.done()
+        assert replacement.client_contents == [True]
+        await asyncio.wait_for(replacement.receive_started.wait(), timeout=2)
+    finally:
+        if manager.message_handler_task is not None:
+            manager.message_handler_task.cancel()
+            await asyncio.gather(manager.message_handler_task, return_exceptions=True)

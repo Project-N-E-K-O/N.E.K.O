@@ -1085,6 +1085,10 @@ class _TransportLifecycleMixin:
         """
 
         self._connection_generation += 1
+        # Either ASR preparation or submission can reconnect. Record the
+        # obligation at attachment, before either caller can be cancelled.
+        if self._connection_generation > 1 and getattr(self, "_is_gemini", False):
+            self._gemini_listener_pending = self._connection_generation
         self._clear_input_route_identities()
         self._advance_tool_scope()
         self._pending_voice_rotation = None
@@ -1157,6 +1161,12 @@ class _TransportLifecycleMixin:
         # latch from outliving the connection it describes.
         self._local_failure_recovery = None
 
+
+    def note_listener_installed(self, generation: int) -> None:
+        """A listener for an older connection cannot acknowledge its replacement."""
+        pending = getattr(self, "_gemini_listener_pending", None)
+        if pending is not None and pending == generation == self._connection_generation:
+            self._gemini_listener_pending = None
 
     def _still_owns_connection(self, generation) -> bool:
         """Whether the connection a teardown seized is still the client's.
