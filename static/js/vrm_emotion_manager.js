@@ -928,9 +928,10 @@
                 body: JSON.stringify(config)
             });
 
-            if (disposed || controller.signal.aborted || selectionId !== currentSelectionId) return;
+            if (disposed || controller.signal.aborted) return;
 
             if (!response.ok) {
+                if (selectionId !== currentSelectionId) return;
                 console.error(`保存情感映射配置失败: HTTP ${response.status}`, await response.text().catch(() => ''));
                 if (disposed || controller.signal.aborted || selectionId !== currentSelectionId) return;
                 const status = response.status;
@@ -939,10 +940,13 @@
             }
 
             const data = await response.json();
-            if (disposed || controller.signal.aborted || selectionId !== currentSelectionId) return;
+            if (disposed || controller.signal.aborted) return;
+            // The submitted snapshot belongs to the original model. Only its UI
+            // feedback depends on that model still being selected.
+            if (data.success) submittedDraft?.saved(submitted);
+            if (selectionId !== currentSelectionId) return;
 
             if (data.success) {
-                submittedDraft?.saved(submitted);
                 showStatus(() => t('vrmEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
             } else {
                 const detail = data.error;

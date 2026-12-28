@@ -239,7 +239,7 @@ test('unchecking the final expression explicitly clears the saved and active gro
 });
 
 for (const type of ['mmd', 'vrm']) {
-    test(type + ' inline emotions survive frame replacement and only a matching save clears the draft', async t => {
+    function inlineFixture(t) {
         const {window, panel, editor} = fixture(t);
         const wardrobe = read('js/model_manager/wardrobe.js');
         const models = {selectedOptions:[]};
@@ -259,17 +259,22 @@ for (const type of ['mmd', 'vrm']) {
             w.document.close();
             w.CSS = {escape:String};
             window.mmdManager = {currentModel:{url},expression:{getMorphNames:()=>['happy','sad']}};
-            window.VRMEmotionSource = {request:()=>({state:'ready', modelUrl:url, expressions:['happy','sad']}),
+            window.VRMEmotionSource = {request:info=>({state:'ready', modelUrl:info.url, expressions:['happy','sad']}),
                 isCurrent:()=>true};
             const mapping = {happy:['happy']};
             w.fetch = async endpoint => ({ok:true,json:async()=>endpoint.endsWith('/models')
-                ? {success:true,models:[{name:'cat',url}]} : {success:true,config:mapping,mapping}});
+                ? {success:true,models:[{name:'cat',url},{name:'other',url:'/other'}]} : {success:true,config:mapping,mapping}});
             w.eval(read('js/'+type+'_emotion_manager.js'));
             await flush();
             assert.equal(w.document.getElementById('save-btn').disabled,false);
             const check = name => w.document.querySelector('[data-emotion="happy"] input[value="'+name+'"]');
             return {w, check, save:()=>w[type.toUpperCase()+'EmotionManager'].saveEmotionMapping()};
         }
+        return {window, open, flush};
+    }
+
+    test(type + ' inline emotions survive frame replacement and only a matching save clears the draft', async t => {
+        const {window, open} = inlineFixture(t);
         const first = await open('/a/cat');
         first.check('happy').click();
         first.check('sad').closest('.multiselect-item').click();
@@ -297,4 +302,40 @@ for (const type of ['mmd', 'vrm']) {
         empty.w.document.getElementById('reset-btn').click();
         assert.equal(window.hasWardrobeEditorDrafts(),true);
     });
+
+    if (type !== 'vrm') continue;
+    for (const stage of ['response','body','failed']) {
+        test('VRM save after model switch only clears the confirmed draft: '+stage, async t => {
+            const {window, open, flush} = inlineFixture(t);
+            const {w, check, save} = await open('/a/cat');
+            check('sad').click();
+            const pending = Promise.withResolvers();
+            const fetch = w.fetch;
+            w.fetch = (url,init) => {
+                if (init?.method !== 'POST') return fetch(url,init);
+                return stage === 'body' ? {ok:true,json:()=>pending.promise} : pending.promise;
+            };
+            const saving = save();
+            await flush();
+            const select = async name => {
+                w.document.querySelector('.singleselect-item[data-value="'+name+'"]').click();
+                await flush();
+            };
+            await select('other');
+            check('sad').click();
+            const status = w.document.getElementById('status-message');
+            const before = status.textContent;
+            pending.resolve(stage === 'body' ? {success:true} : {ok:true,json:async()=>({success:stage!=='failed'})});
+            await saving;
+            assert.equal(status.textContent,before);
+            assert.equal(window.hasWardrobeEditorDrafts(),true);
+            await select('cat');
+            assert.equal(check('sad').checked,stage==='failed');
+            await select('other');
+            assert.equal(check('sad').checked,true);
+            w.fetch = fetch;
+            await save();
+            assert.equal(window.hasWardrobeEditorDrafts(),stage==='failed');
+        });
+    }
 }
