@@ -480,6 +480,18 @@ async def get_steam_autocloud_config():
 @router.get("/character/{name}")
 async def get_cloudsave_character_detail(name: str):
     config_manager = get_config_manager()
+    busy = bool(_character_downloads[name])
+    detail = await _read_cloudsave_character_detail(config_manager, name)
+    if busy and not _character_downloads[name]:
+        # Reload may have rolled back the sampled files during a slow Steam or
+        # Workshop lookup. Refresh once rather than clearing a stale busy flag.
+        detail = await _read_cloudsave_character_detail(config_manager, name)
+    if isinstance(detail, dict) and _character_downloads[name]:
+        detail["download_in_progress"] = True
+    return detail
+
+
+async def _read_cloudsave_character_detail(config_manager, name: str):
     detail = build_cloudsave_character_detail(config_manager, name)
     if detail is None:
         return _cloudsave_error_response(
@@ -488,10 +500,6 @@ async def get_cloudsave_character_detail(name: str):
             status_code=404,
             character_name=name,
         )
-    # Sample before yielding. An imported snapshot can already match here
-    # while the runtime reload is still able to roll it back.
-    if _character_downloads[name]:
-        detail["download_in_progress"] = True
     detail["sync_backend"] = STEAM_AUTO_CLOUD_SYNC_BACKEND
     detail["steam_autocloud"] = await asyncio.to_thread(_build_steam_autocloud_payload, config_manager)
     return await _enrich_cloudsave_payload_with_workshop_status(detail)
@@ -744,14 +752,24 @@ async def post_cloudsave_character_download(name: str, request: Request):
     # Import, runtime reload and any rollback are finished. Read-only Workshop
     # and Steam lookups must not keep other windows from restoring this character.
     backup_path = str(result.get("backup_path") or "")
-    refreshed_detail = build_cloudsave_character_detail(config_manager, name) or result.get("detail")
+    detail = result.get("detail")
+    try:
+        detail = build_cloudsave_character_detail(config_manager, name) or detail
+        detail = await _enrich_cloudsave_payload_with_workshop_status(detail)
+    except Exception:
+        logger.exception("云存档恢复已完成，刷新角色详情失败: %s", name)
+    try:
+        steam_status = await asyncio.to_thread(_build_steam_autocloud_payload, config_manager)
+    except Exception:
+        logger.exception("云存档恢复已完成，读取 Steam 状态失败: %s", name)
+        steam_status = {}
     return {
         "success": True,
         "character_name": name,
-        "detail": await _enrich_cloudsave_payload_with_workshop_status(refreshed_detail),
+        "detail": detail,
         "backup_path": backup_path,
         "sync_backend": STEAM_AUTO_CLOUD_SYNC_BACKEND,
-        "steam_autocloud": await asyncio.to_thread(_build_steam_autocloud_payload, config_manager),
+        "steam_autocloud": steam_status,
     }
 
 

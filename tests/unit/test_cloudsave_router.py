@@ -33,6 +33,51 @@ def _make_role_state_for_test(session_managers: dict) -> dict:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_detail_rechecks_snapshot_if_import_finishes_during_enrichment(monkeypatch):
+    module = importlib.import_module("main_routers.cloudsave_router")
+    busy = module.Counter({"A": 1})
+    monkeypatch.setattr(module, "_character_downloads", busy)
+    monkeypatch.setattr(module, "get_config_manager", lambda: None)
+    monkeypatch.setattr(module, "_build_steam_autocloud_payload", lambda _: {})
+    monkeypatch.setattr(module, "build_cloudsave_character_detail", lambda *_: {
+        "item": {"relation_state": "matched" if busy["A"] else "diverged"},
+    })
+
+    async def finish_rollback(payload):
+        busy.clear()
+        return payload
+
+    monkeypatch.setattr(module, "_enrich_cloudsave_payload_with_workshop_status", finish_rollback)
+    detail = await module.get_cloudsave_character_detail("A")
+    assert not detail.get("download_in_progress")
+    assert detail["item"]["relation_state"] == "diverged"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_committed_download_survives_optional_status_failures(monkeypatch):
+    module = importlib.import_module("main_routers.cloudsave_router")
+    result = {"detail": {"item": {"character_name": "A"}}, "backup_path": "backup"}
+    monkeypatch.setattr(module, "get_config_manager", lambda: None)
+    monkeypatch.setattr(module, "is_cloudsave_provider_available", lambda _: True)
+    monkeypatch.setattr(module, "_download_cloudsave_character", AsyncMock(return_value=result))
+
+    def unavailable(*_):
+        raise RuntimeError("status unavailable")
+
+    monkeypatch.setattr(module, "build_cloudsave_character_detail", unavailable)
+    monkeypatch.setattr(module, "_enrich_cloudsave_payload_with_workshop_status", AsyncMock(side_effect=unavailable))
+    monkeypatch.setattr(module, "_build_steam_autocloud_payload", unavailable)
+    response = await module.post_cloudsave_character_download("A", _DummyRequest({}))
+    assert response["success"] and response["character_name"] == "A"
+    assert response["detail"] == result["detail"]
+    assert response["steam_autocloud"] == {}
+    assert response["backup_path"] == "backup"
+    assert not module._character_downloads["A"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_concurrent_downloads_serialize_before_async_apply_fence():
     """A second event-loop task must not enter the async cross-process fence."""
     with TemporaryDirectory() as td:
