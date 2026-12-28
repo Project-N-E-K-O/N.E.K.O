@@ -2076,10 +2076,12 @@ async def test_a_session_answer_outlives_the_idle_session_being_closed(hosts, tm
     # "For this session" lasts the whole commission (owner, 2026-11-13): the
     # idle runtime closing the session and the commission being taken up
     # again in a new one keeps what the user allowed.
+    looked = asyncio.Event()
     llm = ScriptedLLM(
         [
             _report("waiting", "Which folder holds the photos?"),
-            _report("ready", "sorted D:/Camera"),
+            # (Not before the test looked: it would be done, and its session gone, between two looks of the wait below.)
+            [looked.wait, *_report("ready", "sorted D:/Camera")],
         ]
     )
     host = _host(hosts, tmp_path, llm)
@@ -2098,6 +2100,7 @@ async def test_a_session_answer_outlives_the_idle_session_being_closed(hosts, tm
     await wait_until(lambda: commission_id in host.task_agents.running, what="the new session")
     assert host.permissions.session_grants(commission_id) == {("run_command", None)}
 
+    looked.set()
     await wait_status(host, commission_id, "done")
     # Done: gone.
     assert host.permissions.session_grants(commission_id) == frozenset()
