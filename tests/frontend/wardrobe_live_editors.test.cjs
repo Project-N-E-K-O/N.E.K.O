@@ -318,7 +318,8 @@ for (const type of ['mmd', 'vrm']) {
         assert.equal(window.hasWardrobeEditorDrafts(),true);
     });
 
-    test(type + ' returning during a save ignores a mapping read from before the commit',async t=>{
+    for (const retryFails of type === 'mmd' ? [false,true] : [false])
+    test(type + ' returning during a save ignores a mapping read from before the commit, retry fails=' + retryFails,async t=>{
         const {window, open, flush} = inlineFixture(t);
         const {w, check, save} = await open('/a/cat');
         check('happy').click();
@@ -333,6 +334,7 @@ for (const type of ['mmd', 'vrm']) {
             if (!url.includes('emotion_mapping') || !url.endsWith('cat')) return fetch(url,init);
             reads.push(committed);
             if (!committed) return staleRead.promise;
+            if (retryFails) return {ok:true,json:async()=>({success:false})};
             const saved = {happy:['sad']};
             return {ok:true,json:async()=>({success:true,config:saved,mapping:saved})};
         };
@@ -353,6 +355,15 @@ for (const type of ['mmd', 'vrm']) {
         staleRead.resolve({ok:true,json:async()=>({success:true,config:old,mapping:old})});
         await flush();
         assert.deepEqual(reads,[false,true]);
+        if (retryFails) {
+            assert.equal(w.document.getElementById('save-btn').disabled,true);
+            assert.equal(w.document.getElementById('reset-btn').disabled,true);
+            assert.equal(w.document.getElementById('emotion-config').inert,true);
+            assert.equal(w.document.getElementById('status-message').classList.contains('status-error'),true);
+            assert.equal(w.document.querySelectorAll('.emotion-morph-select input:checked').length,0);
+            assert.equal(window.hasWardrobeEditorDrafts(),false);
+            return;
+        }
         assert.equal(w.document.getElementById('save-btn').disabled,false);
         assert.equal(check('happy').checked,false);
         assert.equal(check('sad').checked,true);

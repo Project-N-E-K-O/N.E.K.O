@@ -7768,7 +7768,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         if (currentReceipt() !== receipt) return;
                         const cleanup = receipt.cleanup;
                         const finished = valid === true && cleanup.finishSource() &&
-                            (!cleanup.verifyCleanup || await cleanup.verifyCleanup());
+                            (!cleanup.verifyCleanup || await cleanup.verifyCleanup(() => verifyTransferDestination(receipt)));
                         // A new skin may inherit this receipt while the owner read is
                         // pending. Retire completed work without marking that skin saved.
                         if (finished && receipt.cleanup === cleanup) receipt.cleanup = null;

@@ -4633,7 +4633,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         assert.ok(JSON.parse(data.get('B'))[0].keys.includes('alternate'));
     });
 
-    for (const scenario of ['committed','lost-reply','orphaned','switch-during-cleanup','edit-during-cleanup',
+    for (const scenario of ['committed','lost-reply','orphaned','rebind-during-cleanup','switch-during-cleanup','edit-during-cleanup',
         ...(mode==='vrm'?['clear-during-reload','edit-during-reload','revert-during-reload']:[])]) test(mode+' linked save retry: '+scenario, async t => {
         const staged=await stageCollectionLink([],false,type);
         const checks=[];
@@ -4778,6 +4778,36 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
             assert.equal(window._savedModelSnapshot[field],restored[field]);
             assert.notEqual(ctx.captureSettingsSnapshot()[field],restored[field]);
             assert.equal(notices.at(-1),'wardrobe.unsaved');
+            return;
+        }
+        if (scenario==='rebind-during-cleanup') {
+            available=true;
+            destination={_reserved:{character_uid:'uid-b',get avatar(){return avatar();}}};
+            let rechecks=0;
+            staged.ctx.RequestHelper.fetchJson=async()=>{
+                if (!rechecks++) {
+                    assert.equal(staged.data.get('A'),'[]');
+                    server='another-window';
+                }
+                return {'猫娘':{A:{},B:destination}};
+            };
+            await save();
+            assert.equal(server,'another-window');
+            assert.equal(staged.data.get('A'),originalSource);
+            assert.equal(window.hasUnsavedChanges,true);
+            assert.equal(window._savedModelSnapshot,null);
+            assert.equal(ctx.linkedSaveReceipt.transferComplete,true);
+            assert.equal(notices.includes('wardrobe.saved'),false);
+            writes.length=0;
+            await save();
+            assert.deepEqual(writes,[]);
+            assert.equal(server,'another-window');
+            server='first';
+            await save();
+            assert.equal(staged.data.get('A'),'[]');
+            assert.equal(ctx.linkedSaveReceipt,null);
+            assert.equal(notices.at(-1),'wardrobe.saved');
+            assert.deepEqual(writes,[]);
             return;
         }
         if (scenario==='switch-during-cleanup') {
@@ -4966,7 +4996,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         server='second';
         await save();
         assert.deepEqual(reads,['first','first','second','second','second']);
-        assert.deepEqual(checks,Array(type==='live2d'?11:10).fill([url,'no-store',undefined]));
+        assert.deepEqual(checks,Array(type==='live2d'?12:11).fill([url,'no-store',undefined]));
         assert.deepEqual(writes,[]);
         assert.equal(ctx.linkedUid,null);
         assert.equal(ctx.linkedSaveReceipt,null);

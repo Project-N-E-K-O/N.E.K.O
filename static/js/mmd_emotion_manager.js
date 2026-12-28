@@ -827,7 +827,7 @@
     }
 
     // 加载情感映射配置
-    async function loadEmotionMapping(modelName, selectionId) {
+    async function loadEmotionMapping(modelName, selectionId, retry = false) {
         try {
             const draftAtStart = draft?.read();
             const response = await fetch(`/api/model/mmd/emotion_mapping?model=${encodeURIComponent(modelName)}`);
@@ -847,7 +847,7 @@
             }
             const currentDraft = draft?.read();
             // A save cleared the draft during this read. Re-read the committed mapping.
-            if (draftAtStart && !currentDraft) return loadEmotionMapping(modelName, selectionId);
+            if (draftAtStart && !currentDraft) return loadEmotionMapping(modelName, selectionId, true);
             const config = currentDraft ?? data.mapping;
             if (Object.keys(config).length > 0) {
                 const savedMorphs = emotions.flatMap(emotion => {
@@ -891,7 +891,7 @@
         } catch (error) {
             console.error('加载情感映射配置失败:', error);
             if (selectionId == null || selectionId === currentSelectionId) {
-                applyDefaultConfig();
+                if (!retry) applyDefaultConfig();
                 showStatus(() => t('mmdEmotionManager.configLoadFailed', '配置加载失败'), 'error');
             }
             return false;

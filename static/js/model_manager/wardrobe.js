@@ -1138,12 +1138,15 @@
                             throw new WardrobeConflictError('Destination changed during source cleanup');
                         }
                         // A legacy name can gain a new owner during cleanup too.
-                        result.verifyCleanup = async () => {
+                        result.verifyCleanup = async (verifyBinding) => {
                             delete result.verifyCleanup;
                             let state;
                             try {
                                 state = await result.checkSource();
-                                if (state === 'present' && ownsCollection(destinationGroups(localStorage.getItem(dest.key)))) {
+                                // A concurrent save can change the model without changing the owner.
+                                // Check the local collection after the last asynchronous read.
+                                if (state === 'present' && (!verifyBinding || await verifyBinding() === true) &&
+                                    ownsCollection(destinationGroups(localStorage.getItem(dest.key)))) {
                                     deferredDestination = null;
                                     return true;
                                 }
