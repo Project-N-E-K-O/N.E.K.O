@@ -329,14 +329,16 @@ async def test_invalidation_fences_late_score_and_accounts_one_gap() -> None:
     gate.append_pcm(
         PrewireStreamKey("session", 1), start_sample=0, pcm16=b"\x01\x00" * 8
     )
-    submission = gate.submit_interval(_spec(1))
-    resolving = asyncio.create_task(gate.resolve(submission))
-    await asyncio.to_thread(backend.started.wait, 0.5)
+    try:
+        submission = gate.submit_interval(_spec(1))
+        resolving = asyncio.create_task(gate.resolve(submission))
+        await asyncio.to_thread(backend.started.wait, 0.5)
 
-    invalidated = gate.invalidate_stream(
-        PrewireStreamKey("session", 1), reason="profile_reloaded"
-    )
-    backend.release.set()
+        invalidated = gate.invalidate_stream(
+            PrewireStreamKey("session", 1), reason="profile_reloaded"
+        )
+    finally:
+        backend.release.set()
     late = await resolving
 
     combined = invalidated + (() if late is None else late.events)
