@@ -39,6 +39,28 @@ def _note_wait_bubble(host, call: ToolCall) -> None:
     host._tool_wait_bubble = True
 
 
+def _toolkit_call_serial(host, session, call: ToolCall, arrival_turn: str, *, user_owned: bool):
+    """Attribute the lookup on arrival without changing which tools can run."""
+    from main_logic.toolkit.turn_check import tool_input_key, user_turn_serial_is_noted, user_turn_serial_of
+
+    if call.reply_owner is None:
+        submitted = call.provider_meta.get("submitted_speech_id")
+        if submitted:
+            # A newer utterance may already own the host ID or pending transcript.
+            # An evicted ID must not be pinned to the latest serial either.
+            if submitted != arrival_turn and not user_turn_serial_is_noted(host, submitted):
+                return tool_input_key(host, None)
+            arrival_turn = submitted
+        elif user_owned and session is getattr(host, "session", None):
+            from main_logic.omni_realtime_client import TranscriptRotation
+
+            # Native tools can precede both admission and speech-ID rotation.
+            pending = TranscriptRotation.pending(session)
+            if pending is not None:
+                return pending.registration.serial if pending.registration else tool_input_key(host, pending)
+    return user_turn_serial_of(host, arrival_turn, pin=user_owned)
+
+
 class ToolDispatchCoordinator(SessionCollaborator):
     """Tool invocation, result routing and registry synchronization."""
 
@@ -136,6 +158,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
         fallback_turn_id = str(getattr(host, "current_speech_id", "") or "")
         builtin_toolkit = False
         arrival_owner = ""
+        arrival_turn = fallback_turn_id
         if call.reply_owner is None and fallback_turn_id:
             # A realtime response that called a tool is continued after its
             # response.done (see _link_tool_continuation); the continuation
@@ -216,26 +239,9 @@ class ToolDispatchCoordinator(SessionCollaborator):
         # The handler fills in the outcome (main_logic.toolkit.turn_check).
         toolkit_entry = None
         if call.name == bridge.TOOLKIT_TOOL_NAME and host._toolkit_is_builtin() and not builtin_screen_reader:
-            # Under the user turn the reply answers, read now: a newer turn
-            # may start (and an older reply close) while it runs.
-            if call.reply_owner is not None:
-                arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
-            else:
-                arrival_turn = fallback_turn_id
-            from main_logic.omni_realtime_client import TranscriptRotation
-
-            # A standalone native lookup can precede both transcript
-            # admission and speech-ID rotation. Never pin the previous ID
-            # on the strength of such a lookup.
-            pending = TranscriptRotation.pending(turn_session) if (
-                call.reply_owner is None and arrival_owner == "user" and turn_session is current_session
-            ) else None
-            if pending is not None:
-                from main_logic.toolkit.turn_check import tool_input_key
-
-                serial = pending.registration.serial if pending.registration else tool_input_key(host, pending)
-            else:
-                serial = bridge.user_turn_serial_of(host, arrival_turn, pin=arrival_owner == "user")
+            serial = _toolkit_call_serial(
+                host, turn_session, call, arrival_turn, user_owned=arrival_owner == "user",
+            )
             toolkit_entry = bridge.ToolkitCall(bridge.TOOLKIT_TOOL_NAME, bridge.PENDING, serial)
             outcomes = getattr(host, "_turn_toolkit_outcomes", None)
             if not isinstance(outcomes, list):

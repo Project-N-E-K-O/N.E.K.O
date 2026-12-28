@@ -456,16 +456,15 @@ async def test_gemini_external_asr_decline_follows_the_submitted_input(native, a
     assert registered_user_turn(manager) is original and original.enable_declined
 
 
-@pytest.mark.parametrize("new_input", [False, True])
-@pytest.mark.parametrize("ask_before_output", [False, True])
-async def test_gemini_image_wait_keeps_only_the_submitted_input(native, monkeypatch, new_input, ask_before_output):
+async def _submit_gemini_image_turn(native, monkeypatch, *, new_input):
     from main_logic.omni_realtime_client import _responses
     from tests.unit.test_external_visual_delivery import DUMMY_IMAGE_B64
 
-    manager, session, receive = native
+    manager, session, _ = native
     await _prepare_independent_input(manager)
     original = registered_user_turn(manager)
     assert original is not None
+    submitted = manager.current_speech_id
 
     async def fit(images, _budget):
         if new_input:
@@ -477,6 +476,14 @@ async def test_gemini_image_wait_keeps_only_the_submitted_input(native, monkeypa
         "Synthetic voice", DUMMY_IMAGE_B64, turn_id="asr-1-1", visual_still_owned=lambda: not new_input,
     )
     assert session.client_contents == [True]
+    return original, submitted
+
+
+@pytest.mark.parametrize("new_input", [False, True])
+@pytest.mark.parametrize("ask_before_output", [False, True])
+async def test_gemini_image_wait_keeps_only_the_submitted_input(native, monkeypatch, new_input, ask_before_output):
+    manager, _, receive = native
+    original, _ = await _submit_gemini_image_turn(native, monkeypatch, new_input=new_input)
     live = registered_user_turn(manager)
     assert live is not None
     if new_input:
@@ -500,6 +507,58 @@ async def test_gemini_image_wait_keeps_only_the_submitted_input(native, monkeypa
             await _decline(manager)
         await receive(call="retry")
         assert cards.waiting_card(manager.lanlan_name) is None
+
+
+@pytest.mark.parametrize("pending", [False, True])
+async def test_gemini_image_wait_counts_tool_for_submitted_input(native, monkeypatch, pending):
+    from main_logic.omni_realtime_client import TranscriptRotation
+
+    manager, _, receive = native
+    installed = manager._register_toolkit_tool()
+    assert installed
+    original, submitted = await _submit_gemini_image_turn(native, monkeypatch, new_input=True)
+    newer = manager.current_speech_id
+    assert newer != submitted
+    if pending:
+        await receive(input_transcription=SimpleNamespace(text="Next input"))
+        assert TranscriptRotation.pending(manager.session) is not None
+
+    await receive(call="lookup", music=True)
+    (entry,) = manager._turn_toolkit_outcomes
+    assert entry[0] == "music.status"
+    first, second = {}, {}
+    manager._note_turn_toolkit_state(first, speech_id=submitted)
+    manager._note_turn_toolkit_state(second, speech_id=newer)
+    assert (first, second) == (
+        {"user_turn_serial": original.serial, "toolkit_called": True},
+        {"user_turn_serial": original.serial + 1},
+    )
+
+
+async def test_gemini_evicted_submission_cannot_pin_the_next_input(native, monkeypatch):
+    manager, _, receive = native
+    installed = manager._register_toolkit_tool()
+    assert installed
+    _, submitted = await _submit_gemini_image_turn(native, monkeypatch, new_input=True)
+    del manager._user_turn_serial_by_speech_id[submitted]
+    await receive(call="lookup", music=True)
+    current = {}
+    manager._note_turn_toolkit_state(current, speech_id=manager.current_speech_id)
+    assert current == {"user_turn_serial": 2}
+    assert submitted not in manager._user_turn_serial_by_speech_id
+
+
+async def test_gemini_empty_submission_id_keeps_current_tool_accounting(native, monkeypatch):
+    manager, _, receive = native
+    installed = manager._register_toolkit_tool()
+    assert installed
+    monkeypatch.setattr(manager.session, "get_host_turn_id", None)
+    await _submit_independent_input(manager)
+    assert manager.session._gemini_external_outcome_token.speech_id is None
+    await receive(call="lookup", music=True)
+    current = {}
+    manager._note_turn_toolkit_state(current, speech_id=manager.current_speech_id)
+    assert current == {"user_turn_serial": 1, "toolkit_called": True}
 
 
 def _arm_gemini_reconnect(client, *, during_wait=None, replacement=None):
