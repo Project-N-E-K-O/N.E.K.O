@@ -715,6 +715,23 @@ _HOPSCOTCH_REASONING = RouterReasoningConfig(
     },
     efforts=HOPSCOTCH_REASONING_EFFORT,
 )
+# Voight (gateway.voight.xyz/v1). Observed (2026-12-28, reasoning tokens on a short logic prompt):
+#   - qwen/qwen4-35b-a3b (every slot's default) thinks by default (62; 136 on a plain chat
+#     question). enable_thinking=False reaches 0 on logic, chat, JSON extraction and one image;
+#     enable_thinking=True keeps it on (52), with tools as well (27, finish_reason tool_calls).
+#     thinking:{type:disabled} and reasoning:{effort:none} return 200 but still think.
+#   - That is the DashScope pair the Qwen registry entries already carry, so the id is aliased
+#     onto qwen4-max and the body is sent unchanged.
+#   - max_completion_tokens and max_tokens both cap reasoning + answer (cap 40: 40 tokens,
+#     finish_reason length), so no token-limit row is needed.
+# Only this measured id is aliased; any other id on the gateway sends no thinking body unless
+# it is registered by name.
+_VOIGHT_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={
+        "qwen/qwen4-35b-a3b": "qwen4-max",
+    },
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -746,6 +763,7 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "martllm": _MARTLLM_REASONING,
     "worldrouter": _WORLDROUTER_REASONING,
     "hopscotch": _HOPSCOTCH_REASONING,
+    "voight": _VOIGHT_REASONING,
     "tencent_token_plan": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama_cloud": _LOWERCASE_MINIMAX_REASONING,
     "opencode_go": _LOWERCASE_MINIMAX_REASONING,

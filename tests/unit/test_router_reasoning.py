@@ -20,6 +20,7 @@ MARTLLM = 'https://api.martllm.com/v1'
 WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
 NODECODE = 'https://api.nodecode.ai/v1'
 HOPSCOTCH = 'https://api.hopscotchlabs.ai/v1'
+VOIGHT = 'https://gateway.voight.xyz/v1'
 STANDARDCOMPUTE = 'https://api.stdcmpt.com/v1'
 GLM_CODING_PLAN = 'https://open.bigmodel.cn/api/coding/paas/v4'
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
@@ -29,7 +30,7 @@ _DIALECTS = {
     OPPER: 'opper', ORCAROUTER: 'orcarouter', OPENROUTER: 'openrouter', REQUESTY: 'requesty',
     ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', NODECODE: 'nodecode',
     HOPSCOTCH: 'hopscotch', STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
-    GLM_CODING_PLAN: 'glm_coding_plan',
+    GLM_CODING_PLAN: 'glm_coding_plan', VOIGHT: 'voight',
 }
 
 
@@ -696,3 +697,40 @@ def test_hopscotch_maps_only_measured_glm_ids():
         bodies, _ = _wire_bodies(model, HOPSCOTCH, ({},))
         assert 'thinking' not in bodies[0]
         assert 'reasoning_effort' not in bodies[0]
+
+
+@pytest.mark.unit
+def test_voight_qwen4_turns_thinking_off_and_focus_on():
+    """qwen/qwen4-35b-a3b (every slot's default) takes the Qwen enable_thinking pair at the top
+    level, with and without tools (measured 2026-12-28)."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['voight']
+    assert profile['OPENROUTER_URL'] == VOIGHT
+    models = {value for name, value in profile.items() if name.endswith('_MODEL')}
+    assert models == {'qwen/qwen4-35b-a3b'}
+    model = 'qwen/qwen4-35b-a3b'
+    focus = focus_extra_body(model, _dialect(VOIGHT))
+    tools = [{'type': 'function', 'function': {
+        'name': 'look', 'parameters': {'type': 'object', 'properties': {}},
+    }}]
+    bodies, _ = _wire_bodies(model, VOIGHT, (
+        {}, {'extra_body': focus}, {'tools': tools}, {'extra_body': focus, 'tools': tools},
+    ))
+    assert [body['enable_thinking'] for body in bodies] == [False, True, False, True]
+    for body in bodies:
+        assert body['model'] == model
+        assert 'reasoning_effort' not in body
+        assert 'thinking' not in body
+
+
+@pytest.mark.unit
+def test_voight_maps_only_the_measured_id_on_its_own_dialect():
+    """Other ids on the gateway, and the same id on another provider, send no thinking body."""
+    assert P.get_extra_body('qwen/qwen4-35b-a3b', '') == {}
+    assert P.resolve_router_model('qwen/qwen4-35b-a3b', _dialect(OPENROUTER)) == 'qwen/qwen4-35b-a3b'
+    for model in ('qwen/qwen3.8-27b', 'z-ai/glm-5.4', 'openai/gpt-oss-20b'):
+        assert P.resolve_router_model(model, _dialect(VOIGHT)) == model
+        bodies, _ = _wire_bodies(model, VOIGHT, ({},))
+        for field in ('enable_thinking', 'reasoning_effort', 'thinking'):
+            assert field not in bodies[0]

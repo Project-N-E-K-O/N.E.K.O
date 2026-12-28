@@ -460,6 +460,19 @@
       "vision_model": "z-ai/glm-5.3-flash",
       "agent_model": "z-ai/glm-5.3-flash"
     },
+    "voight": {
+      "key": "voight",
+      "name": "Voight",
+      "description": "模型推理网关，OpenAI 兼容接口，支持 Qwen、GLM 等模型，国内版不支持",
+      "openrouter_url": "https://gateway.voight.xyz/v1",
+      "conversation_model": "qwen/qwen4-35b-a3b",
+      "memory_model": "qwen/qwen4-35b-a3b",
+      "recognition_model": "qwen/qwen4-35b-a3b",
+      "decision_model": "qwen/qwen4-35b-a3b",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "qwen/qwen4-35b-a3b",
+      "agent_model": "qwen/qwen4-35b-a3b"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni",
@@ -547,6 +560,7 @@
     "worldrouter": "ASSIST_API_KEY_WORLDROUTER",
     "nodecode": "ASSIST_API_KEY_NODECODE",
     "hopscotch": "ASSIST_API_KEY_HOPSCOTCH",
+    "voight": "ASSIST_API_KEY_VOIGHT",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -660,6 +674,10 @@
     },
     "hopscotch": {
       "config_field": "assistApiKeyHopscotch",
+      "restricted": true
+    },
+    "voight": {
+      "config_field": "assistApiKeyVoight",
       "restricted": true
     },
     "vllm_omni": {
