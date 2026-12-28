@@ -59,6 +59,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from ..shared_state import ensure_steamworks as get_steamworks, get_config_manager
 from utils.file_utils import atomic_write_json_async, read_json_async
+from utils.card_face_files import card_face_path, roster_loader
 from utils.frontend_utils import (
     _resolve_workshop_search_dirs,
     is_valid_live2d_model_name as _is_valid_live2d_model_name,
@@ -375,7 +376,9 @@ async def prepare_workshop_upload(request: Request):
         if character_card_name:
             try:
                 config_mgr = get_config_manager()
-                face_path = config_mgr.card_faces_dir / f"{character_card_name}.png"
+                face_path = await asyncio.to_thread(
+                    card_face_path, config_mgr, character_card_name, roster_loader(config_mgr),
+                )
                 if face_path.exists() and face_path.is_file():
                     preview_image_path = os.path.join(temp_item_dir, 'preview.png')
                     await asyncio.to_thread(shutil.copy2, str(face_path), preview_image_path)

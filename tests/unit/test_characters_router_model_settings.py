@@ -497,7 +497,7 @@ async def test_cancelled_card_face_waits_for_active_write(monkeypatch, tmp_path,
 
     async def store():
         async with lock:
-            await cards._store_card_face(manager, 'A', b'image')
+            await cards._store_card_face(manager, 'A', b'image', ['A'])
 
     task = asyncio.create_task(store())
     try:
