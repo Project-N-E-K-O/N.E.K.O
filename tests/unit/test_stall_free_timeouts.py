@@ -6,13 +6,15 @@ figures are exact, and a CI machine that stalls cannot turn them red.
 """
 
 import asyncio
+import contextlib
 import contextvars
-from asyncio import tasks, timeouts
 
 import pytest
 
 from tests.support import stall_free_timeouts
 from tests.support.stall_free_timeouts import ROUND_CHARGE_CAP_S, ROUND_S
+
+tasks, timeouts = asyncio.tasks, asyncio.timeouts
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -121,6 +123,19 @@ async def test_a_freeze_in_the_last_round_leaves_one_more(clock, limited):
 
 
 @every_limit
+# How much of the limit the freeze leaves after its charge: just nothing, 1 ms, a part of a round, just nothing again.
+@pytest.mark.parametrize("seconds, before", [(0.25, 0), (0.251, 0), (2, 1.7), (2, 1.8)])
+async def test_a_freeze_leaves_a_whole_round_however_little_of_the_limit_is_left(clock, limited, seconds, before):
+    async def work():
+        await asyncio.sleep(before)
+        clock.freeze(10)
+        await asyncio.sleep(ROUND_S * 0.7)
+        return await turns()
+
+    assert await limited(work(), seconds) == "done"
+
+
+@every_limit
 @pytest.mark.parametrize("freezes", [1, 3])
 async def test_a_freeze_is_charged_for_one_capped_round_and_no_less(clock, limited, freezes):
     async def work():
@@ -154,7 +169,9 @@ async def test_a_loop_that_is_blocked_in_every_round_still_runs_into_its_limit(c
 @every_limit
 @pytest.mark.parametrize("late", [0, 0.016])
 @pytest.mark.parametrize("seconds", [0.05, 0.1, 0.35, 2, 30])
-async def test_a_limit_is_up_at_the_same_moment_as_in_the_standard_library(clock, limited, seconds, late):
+async def test_a_limit_is_up_at_the_same_moment_as_in_the_standard_library(
+    clock, limited, seconds, late, monkeypatch,
+):
     clock.late = late
 
     async def took():
@@ -165,8 +182,12 @@ async def test_a_limit_is_up_at_the_same_moment_as_in_the_standard_library(clock
 
     here = await took()
     with stall_free_timeouts.wall_clock_timeouts():
+        by_the_wall_clock = await took()
+    with monkeypatch.context() as stock:
+        for owner, name, function in stall_free_timeouts._STDLIB:
+            stock.setattr(owner, name, function)
         there = await took()
-    assert there == pytest.approx(seconds + late, abs=1e-6)
+    assert by_the_wall_clock == pytest.approx(there, abs=1e-6) and there == pytest.approx(seconds + late, abs=1e-6)
     # Late rounds do not add up: the last one ends as late as the single timer does, or on time.
     assert seconds - 1e-6 <= here <= there + 1e-6
 
@@ -213,10 +234,9 @@ async def test_wait_for_cancels_what_it_gave_up_on_and_waits_for_it_to_clean_up(
 
 async def test_wait_for_hands_on_what_the_cancelled_work_ended_with(clock):
     async def answer():
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            return "late"
+        return "late"
 
     async def fail():
         try:
@@ -385,12 +405,39 @@ async def test_a_test_can_ask_for_the_wall_clock(clock, limited):
     assert clock.now - began == 10
 
 
-async def test_the_wall_clock_can_be_asked_for_in_part_of_a_test():
-    here = asyncio.wait_for, asyncio.timeout, asyncio.timeout_at, tasks.wait_for, tasks._wait, timeouts.timeout
-    assert {function.__module__ for function in here} == {stall_free_timeouts.__name__}
-    with stall_free_timeouts.wall_clock_timeouts():
-        there = asyncio.wait_for, asyncio.timeout, asyncio.timeout_at, tasks.wait_for, tasks._wait, timeouts.timeout
-        assert {function.__module__ for function in there} == {"asyncio.tasks", "asyncio.timeouts"}
-    assert here == (
-        asyncio.wait_for, asyncio.timeout, asyncio.timeout_at, tasks.wait_for, tasks._wait, timeouts.timeout,
-    )
+async def test_the_wall_clock_can_be_asked_for_in_part_of_a_test(clock):
+    # Bound early, as by ``from asyncio import timeout``: websockets does it whenever it is first used.
+    timeout, wait_for = asyncio.timeout, asyncio.wait_for
+
+    async def freeze():
+        await asyncio.sleep(0)
+        clock.freeze(10)
+        await turns()
+
+    async def survives():
+        await wait_for(freeze(), 5)
+        async with timeout(5):
+            await freeze()
+
+    async def is_up():
+        with pytest.raises(TimeoutError):
+            await wait_for(freeze(), 5)
+        with pytest.raises(TimeoutError):
+            async with timeout(5):
+                await freeze()
+
+    await survives()
+    # Scopes of two tasks need not end in the order they began in.
+    first, second = stall_free_timeouts.wall_clock_timeouts(), stall_free_timeouts.wall_clock_timeouts()
+    first.__enter__()
+    second.__enter__()
+    await is_up()
+    first.__exit__(None, None, None)
+    await is_up()
+    second.__exit__(None, None, None)
+    await survives()
+
+
+async def test_every_name_the_limits_go_by_is_replaced_in_this_process():
+    here = asyncio.wait_for, tasks.wait_for, tasks._wait, asyncio.timeout, timeouts.timeout, asyncio.timeout_at
+    assert {function.__module__ for function in (*here, timeouts.timeout_at)} == {stall_free_timeouts.__name__}

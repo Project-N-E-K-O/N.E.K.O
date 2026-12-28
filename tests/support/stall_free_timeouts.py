@@ -10,15 +10,15 @@ fails although nothing was wrong.
 for the whole test process, product code included. A limit is then cut into
 rounds of ``ROUND_S``. Each round is charged for the time it really took, but
 for no more than ``ROUND_CHARGE_CAP_S``, so a stall uses up one round's cap and
-not the whole limit. A stall never ends a wait by itself: when that charge uses
-up the rest of the limit, what the stall held up still gets one more round.
+not the whole limit. A stall never ends a wait by itself: when that charge leaves
+less than a round of the limit, what the stall held up still gets a whole one.
 
 On a machine that keeps running nothing changes. The last round ends at the very
 moment the single timer would have, so a limit is as long as before, and a wait
 that is over within its first round sets one timer, as before.
 
 A test whose subject is the wall clock itself (it moves the clock and expects the
-limit to be up at once) gets the standard library's functions back with
+limit to be up at once) has limits timed as in the standard library with
 ``@pytest.mark.usefixtures("wall_clock_timeouts")``, or for a part of the test
 with ``with wall_clock_timeouts():``. There is no automatic detection of a
 replaced clock on purpose: a stall is simulated by moving the clock, so the
@@ -35,7 +35,6 @@ import asyncio
 import contextlib
 import functools
 import sys
-from asyncio import events, tasks, timeouts
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -49,10 +48,17 @@ if sys.version_info[:2] != (3, 11):
         "timer in _timeout_handler. Then update the version checked here."
     )
 
+events, tasks, timeouts = asyncio.events, asyncio.tasks, asyncio.timeouts
+
 ROUND_S = 0.1
 # Longer than a round, so that a timer waking up late (15 ms on Windows) or a slow
 # turn of the loop is charged in full and a limit does not grow on a busy machine.
 ROUND_CHARGE_CAP_S = 0.25
+
+# How many scopes of wall_clock_timeouts() are open. The replaced functions stay in place and
+# look here when they set a timer: putting the standard library's back for a while would tie the
+# timing of a name bound with ``from asyncio import timeout`` to when that import ran.
+_wall_clock_scopes = 0
 
 
 class _ChargedTimer:
@@ -76,7 +82,7 @@ class _ChargedTimer:
         not_charged = now - self._round_began - ROUND_CHARGE_CAP_S
         if not_charged > 0:
             self._deadline += not_charged
-            if self._deadline > now:
+            if self._deadline - now > ROUND_S:
                 self._start_round(now)
             else:
                 # One plain timer, so that a loop blocked in every round still runs into its limit.
@@ -99,7 +105,7 @@ class _ChargedTimer:
 def _call_later(
     loop: asyncio.AbstractEventLoop, delay: float, callback: Callable[..., object], *args: Any
 ) -> asyncio.TimerHandle | _ChargedTimer:
-    if delay <= 0:
+    if delay <= 0 or _wall_clock_scopes:
         return loop.call_later(delay, callback, *args)
     return _ChargedTimer(loop, loop.time() + delay, callback, *args)
 
@@ -170,7 +176,7 @@ class _StallFreeTimeout(timeouts.Timeout):
     def reschedule(self, when: float | None) -> None:
         super().reschedule(when)
         # A deadline that has passed already is a plain Handle, due on the next turn of the loop.
-        if isinstance(self._timeout_handler, asyncio.TimerHandle):
+        if not _wall_clock_scopes and isinstance(self._timeout_handler, asyncio.TimerHandle):
             self._timeout_handler.cancel()
             self._timeout_handler = _ChargedTimer(events.get_running_loop(), when, self._on_timeout)
 
@@ -196,12 +202,8 @@ _REPLACED = (
     (asyncio, "timeout_at", timeout_at),
     (timeouts, "timeout_at", timeout_at),
 )
+# What was there before, for the tests that compare the two.
 _STDLIB = tuple((owner, name, getattr(owner, name)) for owner, name, _ in _REPLACED)
-
-
-def _put(functions) -> None:
-    for owner, name, function in functions:
-        setattr(owner, name, function)
 
 
 def install() -> None:
@@ -210,19 +212,16 @@ def install() -> None:
     Call it before anything runs ``from asyncio import wait_for``: such a name keeps
     what it was bound to.
     """
-    _put(_REPLACED)
+    for owner, name, function in _REPLACED:
+        setattr(owner, name, function)
 
 
 @contextlib.contextmanager
 def wall_clock_timeouts() -> Iterator[None]:
-    """Give the block the standard library's own functions, whose limits run on the wall clock.
-
-    They are put back on the asyncio modules, so call them as ``asyncio.timeout(...)``: a name
-    bound earlier with ``from asyncio import timeout`` keeps the version that forgives stalls.
-    """
-    before = tuple((owner, name, getattr(owner, name)) for owner, name, _ in _STDLIB)
-    _put(_STDLIB)
+    """Time the limits that are set while the scope is open by the wall clock, as the standard library does."""
+    global _wall_clock_scopes
+    _wall_clock_scopes += 1
     try:
         yield
     finally:
-        _put(before)
+        _wall_clock_scopes -= 1
