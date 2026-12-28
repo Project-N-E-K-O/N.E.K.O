@@ -32,6 +32,9 @@
     },
     "companionSession": {
         "intentConfirm": {
+            "screenOverview": "允许「{role}」截取一次当前屏幕或共享窗口吗？截图和允许访问的窗口标题可能会发给所选模型。选「不要」可取消。",
+            "screenOverviewRegion": "允许「{role}」先截取一次当前屏幕或共享窗口的完整画面，再裁出指定区域吗？该区域的截图和允许访问的窗口标题可能会发给所选模型。选「不要」可取消。",
+            "screenWindow": "允许「{role}」截取一次概览列表中的第 {window_number} 个窗口吗？该窗口的截图和允许访问的窗口标题可能会发给所选模型。选「不要」可取消。",
             "stageAdopt": "要将当前{work}草稿的第 {stage} 阶段保存为目标吗？",
             "stageCancel": "要撤销当前{work}草稿的第 {stage} 阶段目标及其工时预算吗？已完成的工作会保留。",
             "budgetClear": "要清除当前{work}草稿第 {stage} 阶段的工时限制吗？阶段目标保留。",

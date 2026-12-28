@@ -32,6 +32,9 @@
     },
     "companionSession": {
         "intentConfirm": {
+            "screenOverview": "Permitir que “{role}” capture a tela atual ou a janela compartilhada uma única vez? A imagem e os títulos das janelas autorizadas podem ser enviados ao modelo selecionado. Escolha “Não” para cancelar.",
+            "screenOverviewRegion": "Permitir que “{role}” capture a tela ou a janela compartilhada por inteiro uma única vez para recortar a área solicitada? O recorte e os títulos das janelas autorizadas podem ser enviados ao modelo selecionado. Escolha “Não” para cancelar.",
+            "screenWindow": "Permitir que “{role}” capture uma única vez a janela nº {window_number} da lista de visão geral? A imagem da janela e os títulos das janelas autorizadas podem ser enviados ao modelo selecionado. Escolha “Não” para cancelar.",
             "stageAdopt": "Salvar a etapa {stage} como meta do rascunho atual de “{work}”?",
             "stageCancel": "Cancelar a meta da etapa {stage} e o tempo reservado no rascunho “{work}”? O trabalho realizado será mantido.",
             "budgetClear": "Remover o limite de tempo da etapa {stage} do rascunho “{work}”? A meta será mantida.",

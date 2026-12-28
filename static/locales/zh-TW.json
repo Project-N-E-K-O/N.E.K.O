@@ -32,6 +32,9 @@
     },
     "companionSession": {
         "intentConfirm": {
+            "screenOverview": "允許「{role}」擷取一次目前的螢幕或共享視窗嗎？截圖和允許存取的視窗標題可能會傳給所選模型。選「不要」可取消。",
+            "screenOverviewRegion": "允許「{role}」先擷取一次目前螢幕或共享視窗的完整畫面，再裁出指定區域嗎？該區域的截圖和允許存取的視窗標題可能會傳給所選模型。選「不要」可取消。",
+            "screenWindow": "允許「{role}」擷取一次概覽清單中的第 {window_number} 個視窗嗎？該視窗的截圖和允許存取的視窗標題可能會傳給所選模型。選「不要」可取消。",
             "stageAdopt": "要將目前{work}草稿的第 {stage} 階段設為目標嗎？",
             "stageCancel": "要取消目前{work}草稿的第 {stage} 階段目標及工時預算嗎？已完成的工作會保留。",
             "budgetClear": "要清除目前{work}草稿第 {stage} 階段的工時限制嗎？階段目標會保留。",

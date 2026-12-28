@@ -29,6 +29,7 @@ from ._shared import (
     Path,
     ToolCall,
     ToolResult,
+    TranscriptRotation,
     TurnDetectionMode,
     asyncio,
     atomic_write_json,
@@ -1168,13 +1169,14 @@ class _GeminiMixin:
                         self._voice_handoff_response_input_sequence = handoff_input_sequence
                         self._interrupted = False
                         # Send accumulated user input before the AI starts responding.
+                        rotation = TranscriptRotation(self)
                         if self._gemini_user_transcript and (
                             self.on_input_transcript
                             or self.on_input_transcript_with_route
                         ):
-                            await self._deliver_input_transcript(
-                                self._gemini_user_transcript
-                            )
+                            with rotation.bind(admitting=True):
+                                if not await self._deliver_input_transcript(self._gemini_user_transcript):
+                                    rotation.registration = None
                             if not event_owner_is_current():
                                 return
                             self._gemini_user_transcript = ""  # Clear accumulation.
@@ -1184,7 +1186,8 @@ class _GeminiMixin:
                         self._gemini_current_transcript = ""  # Clear accumulation.
                         self._gemini_turn_emitted_output = False
                         if not self._skip_until_next_response and not self._interrupted and self.on_new_message:
-                            await self.on_new_message()
+                            with rotation.bind():
+                                await self.on_new_message()
                             if not event_owner_is_current():
                                 return
                             # Core rotates the host speech id while opening the

@@ -1,11 +1,14 @@
 import type { CaptureMask, MaskContext, MaskHint, MaskSession } from './capture-mask-contract';
 import type { CaptureProvider, CaptureSource } from './desktop-capture-provider';
+import type { NekoPowerAsk, QuestionFrame } from '../features/nekopower-ask-types';
+import type { DecisionPromptOptions } from '../features/prompt-types';
 
 interface InspectionRequest {
     request_id: string;
     operation: string;
     scope?: string;
     window_id?: string;
+    overview_request_id?: string;
 }
 interface InspectionState {
     socket?: WebSocket | null;
@@ -14,6 +17,8 @@ interface InspectionState {
     selectedScreenSourceId?: string | null;
     screenCaptureStream?: MediaStream | null;
     screenCaptureStreamLastUsed?: number;
+    videoSenderInterval?: number | null;
+    proactiveVisionFrameTimer?: number | null;
 }
 interface RememberedWindow {
     required: boolean;
@@ -23,6 +28,15 @@ interface RememberedWindow {
 }
 declare const window: Window & {
     getDesktopCaptureProvider?(): CaptureProvider | null;
+    NekoPowerAsk?: NekoPowerAsk;
+    lanlan_config?: {lanlan_name?: string};
+    nekoTerminalControl?: {actionScope?(): string; isReadonly?(): boolean};
+    nekoSessionControl?: {
+        isScreenSharing?(): boolean;
+        subscribeScreenSharing?(listener: (sharing: boolean) => void): () => void;
+    };
+    showDecisionPrompt?(options: DecisionPromptOptions): Promise<string | null>;
+    t?(key: string): string;
     tauriDesktopCapturer?: CaptureProvider;
     electronDesktopCapturer?: CaptureProvider;
     desktopSourceEnumerationMayPrompt?(provider: CaptureProvider): boolean;
@@ -36,6 +50,7 @@ declare const window: Window & {
     prepareRememberedWindowCapture?(options: { readOnly: true }): Promise<RememberedWindow | null>;
     appScreen?: {
         scheduleScreenCaptureIdleCheck?(): void;
+        isScreenSharingStartPending?(): boolean;
         fetchBackendScreenshot?(): Promise<{ dataUrl?: string } | null>;
     };
     detectScreenshotCaptureType?(stream: MediaStream, sourceId: null): string | null;
@@ -201,6 +216,140 @@ async function fitDataUrl(dataUrl: string) {
     return dataUrl;
 }
 
+// One approved overview on this page. Never copy a title into a card, an
+// event or a queued dialog: the live controller adds plain text only on show.
+let overview: {
+    dispose(): void;
+    take(request: InspectionRequest, socket: WebSocket, windows: CaptureSource[]): boolean;
+} | undefined;
+
+function rememberOverview(id: string, state: InspectionState, socket: WebSocket, sources: CaptureSource[], check: () => void) {
+    const ask = window.NekoPowerAsk;
+    const scope = window.nekoTerminalControl?.actionScope?.();
+    const role = window.lanlan_config?.lanlan_name;
+    if (!ask || ask.onWindowQuestion === undefined || !scope || !role || typeof window.showDecisionPrompt !== 'function'
+        || !sources.length || !/^[a-f0-9]{32}$/.test(id)) return;
+
+    // Keep the exact order returned to the approved overview. Do not shorten
+    // labels for comparison or silently renumber unattributable entries.
+    const numbers: number[] = [];
+    const rows = sources.slice(0, 80).map((row, i) => {
+        if (!/^window:[0-9]{1,20}(:[0-9]{1,20})?$/.test(row.id) || !usableWindow(sources, row)) return;
+        numbers.push(i + 1);
+        return {id: row.id, name: row.name};
+    });
+    if (!numbers.length) return;
+    let deadline = performance.now() + 60_000;
+    let timer = setTimeout(dispose, 60_000);
+    let pending: {taskId: string; questionId: string; number: number} | undefined;
+    let approved = false;
+    let label: HTMLElement | undefined;
+    let dismiss: (() => void) | undefined;
+    let unsubscribe: (() => void) | undefined;
+    const events = ['neko:action-scope-changed', 'neko:websocket-disconnected', 'neko:screen-source-changed',
+        'react-chat-window:messages-cleared', 'pagehide'];
+
+    function dispose() {
+        clearTimeout(timer);
+        rows.length = 0;
+        unsubscribe?.();
+        if (overview === entry) overview = undefined;
+        if (ask?.onWindowQuestion === receive) ask.onWindowQuestion = null;
+        for (const event of events) window.removeEventListener(event, dispose);
+        label?.remove();
+        dismiss?.();
+    }
+    function current(): boolean {
+        try {
+            check();
+            return overview === entry && performance.now() < deadline && state.socket === socket
+                && socket.readyState === WebSocket.OPEN && window.lanlan_config?.lanlan_name === role
+                && window.nekoTerminalControl?.actionScope?.() === scope && !window.nekoTerminalControl?.isReadonly?.()
+                && !state.videoSenderInterval && !state.proactiveVisionFrameTimer
+                && !window.nekoSessionControl?.isScreenSharing?.() && !window.appScreen?.isScreenSharingStartPending?.();
+        } catch { return false; }
+    }
+    function receive(frame: QuestionFrame) {
+        const target = frame.window_confirmation;
+        if (!target) {
+            // The server sends the close before releasing an affirmative answer.
+            if (!approved && pending?.taskId === frame.task_id && pending.questionId === frame.question_id) dispose();
+            return;
+        }
+        if (pending || target.overview_request_id !== id || frame.action_scope !== scope || frame.lanlan_name !== role) return;
+        const {window_number: number, window_id: windowId, expires_in_ms: ttl} = target;
+        const row = rows[number - 1];
+        if (frame.question !== null || !frame.question_id || typeof target.question !== 'string' || !target.question.trim()
+            || !Number.isInteger(ttl) || ttl <= 0 || !Number.isInteger(number)
+            || !row || row.id !== windowId || !current()) {
+            dispose();
+            return;
+        }
+        pending = {taskId: frame.task_id, questionId: frame.question_id, number};
+        deadline = Math.min(deadline, performance.now() + ttl);
+        clearTimeout(timer);
+        timer = setTimeout(dispose, Math.max(0, deadline - performance.now()));
+        void prompt(frame.task_id, frame.question_id, number, windowId, target.question).catch(dispose);
+    }
+    async function prompt(taskId: string, questionId: string, number: number, windowId: string, question: string) {
+        if (!scope || !ask || !window.showDecisionPrompt) return dispose();
+        let shown = false, settled = false;
+        const choice = await window.showDecisionPrompt({
+            title: window.t?.('common.confirm') || ask.word('title'), message: question,
+            closeOnClickOutside: true, closeOnEscape: true, dismissValue: 'no',
+            // The common dialog focuses the primary button or else the first one.
+            buttons: ['no', 'yes'].map(value => ({value, text: ask.word(value), variant: 'secondary'})),
+            onShown(modal) {
+                const body = modal.overlay.querySelector('.modal-body');
+                dismiss = () => modal.close?.(null);
+                if (settled || !body || !current()) return dispose();
+                label = document.createElement('bdi');
+                label.setAttribute('data-neko-capture-mask', '');
+                label.style.cssText = 'display:block;overflow-wrap:anywhere;white-space:pre-wrap;font-weight:var(--nk-fw-title-strong,500)';
+                label.textContent = rows[number - 1]?.name ?? '';
+                body.appendChild(label);
+                shown = true;
+            },
+            onResolve() {
+                settled = true;
+                label?.remove();
+                label = dismiss = undefined;
+            },
+        });
+        if (!shown || !current() || (choice !== 'yes' && choice !== 'no')) return dispose();
+        approved = choice === 'yes';
+        const result = await ask.answer(taskId, questionId, {choice}, {windowId, scope});
+        if (!approved || !result.ok) dispose();
+    }
+    const entry = {
+        dispose,
+        take(request: InspectionRequest, owner: WebSocket, windows: CaptureSource[]) {
+            const row = pending && rows[pending.number - 1];
+            const ok = !!row && approved && owner === socket && current() && request.overview_request_id === id
+                && request.window_id === row.id && usableWindow(windows, row);
+            dispose();
+            return ok;
+        },
+    };
+    overview = entry;
+    if (!current()) return dispose();
+    ask.onWindowQuestion = receive;
+    unsubscribe = window.nekoSessionControl?.subscribeScreenSharing?.(sharing => { if (sharing) dispose(); });
+    for (const event of events) window.addEventListener(event, dispose);
+    return numbers;
+}
+
+// No ambiguous, empty, truncated or visually reordered title can identify a
+// window. The fresh native enumeration may reorder entries, never retarget one.
+function usableWindow(windows: CaptureSource[], row: CaptureSource) {
+    const name = row.name;
+    return typeof name === 'string' && name.length <= 200 && /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u.test(name)
+        && !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(name)
+        && windows.filter(w => w.id === row.id).length === 1
+        && windows.filter(w => typeof w.name === 'string' && w.name.trim() === name.trim()).length === 1
+        && windows.some(w => w.id === row.id && w.name === name);
+}
+
 // On-demand visual inspection. Native-resolution pixels go only to the owning turn.
 // Source selection is read-only: inspecting a window never changes screen sharing.
 export async function handleScreenInspection(request: InspectionRequest, state: InspectionState, socket: WebSocket): Promise<void> {
@@ -209,6 +358,7 @@ export async function handleScreenInspection(request: InspectionRequest, state: 
     // sending): a request from a replaced or closing one is not captured.
     const replyable = () => !!socket && socket === state.socket && socket.readyState === WebSocket.OPEN;
     if (!replyable()) return;
+    if (request.operation === 'overview') overview?.dispose();
     const provider = typeof window.getDesktopCaptureProvider === 'function'
         ? window.getDesktopCaptureProvider() : window.tauriDesktopCapturer || window.electronDesktopCapturer;
     const mayPrompt = provider && (typeof window.desktopSourceEnumerationMayPrompt === 'function'
@@ -301,6 +451,9 @@ export async function handleScreenInspection(request: InspectionRequest, state: 
             Object.assign(reply, {success: true, scope: scope.key});
         } else {
             if (!['overview', 'window'].includes(request.operation)) throw new Error('invalid_request');
+            if (request.operation === 'window' && (!request.overview_request_id || !overview || request.scope !== scope.key)) {
+                throw new Error('window_unavailable');
+            }
             let sources: CaptureSource[] = [];
             if (provider && typeof provider.getSources === 'function' && !mayPrompt) {
                 sources = await bounded(() => provider.getSources!({types: scope.restricted ? ['window'] : ['window', 'screen'],
@@ -315,11 +468,13 @@ export async function handleScreenInspection(request: InspectionRequest, state: 
             }
             if (!Array.isArray(sources)) sources = [];
             if (scope.restricted) sources = sources.filter(s => s.id === scope.id);
-            const windows = sources.filter(s => typeof s.id === 'string' && s.id.startsWith('window:'))
-                .slice(0, 80).map(s => ({id: s.id, name: String(s.name || '').slice(0, 200)}));
+            const candidates = sources.filter(s => typeof s.id === 'string' && s.id.startsWith('window:'));
+            const windows = candidates.slice(0, 80).map(s => ({id: s.id, name: String(s.name || '').slice(0, 200)}));
             let sourceId: string | undefined = scope.id;
             if (request.operation === 'window') {
-                if (!windows.some(w => w.id === request.window_id)) throw new Error('window_unavailable');
+                if (!overview?.take(request, socket, candidates) || !windows.some(w => w.id === request.window_id)) {
+                    throw new Error('window_unavailable');
+                }
                 sourceId = request.window_id;
             } else if (!sourceId && !scope.stream && !scope.restricted) {
                 sourceId = sources.find(s => s.id.startsWith('screen:'))?.id;
@@ -399,6 +554,10 @@ export async function handleScreenInspection(request: InspectionRequest, state: 
             check();
             if (typeof dataUrl !== 'string' || dataUrl.length > MAX_DATA_URL_LENGTH) {
                 throw new Error('invalid_image');
+            }
+            if (request.operation === 'overview' && replyable()) {
+                const numbers = rememberOverview(request.request_id, state, socket, candidates, check);
+                if (numbers) Object.assign(reply, { window_confirmation_numbers: numbers });
             }
             Object.assign(reply, {success: true, data_url: dataUrl, scope: scope.key,
                 source_id: sourceId || null, title, windows, avatar_position: avatar});

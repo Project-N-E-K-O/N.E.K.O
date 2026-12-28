@@ -91,6 +91,7 @@ from ._shared import (
     strip_thinking_segments,
 )
 from ._lifecycle import _slop_reduced_for_genai
+from ._turn_context import ScreenNoticeProjection
 
 _GENAI_USAGE_SOURCE = "main_logic/omni_offline_client"
 
@@ -207,12 +208,15 @@ class _GenaiMixin:
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
             if not generation_is_active():
                 return
-            if self._tool_rounds_spent(tool_iter, tool_image_slots, lambda: request_view(messages)):
+            if self._tool_rounds_spent(tool_iter, tool_image_slots, lambda: request_view(messages, preview=True)):
                 round_cap = tool_iter
                 break
             self._ensure_genai_client()
+            notice = ScreenNoticeProjection()
             system_instruction, contents = _genai_messages_to_contents(
-                _slop_reduced_for_genai(request_view(messages, with_tools=bool(tools_payload)))
+                _slop_reduced_for_genai(request_view(
+                    messages, with_tools=bool(tools_payload), pending_notice=notice,
+                ))
             )
             cfg_kw = dict(gen_config_kw)
             if system_instruction:
@@ -262,6 +266,7 @@ class _GenaiMixin:
             # Both share one receipt boundary and one usage record.
             tool_frames_published = False
             try:
+                notice.commit()
                 stream = await self._genai_client.aio.models.generate_content_stream(
                     model=self.model, contents=contents, config=config,
                 )
@@ -660,8 +665,9 @@ class _GenaiMixin:
         if not generation_is_active():
             return
         final_cfg_kw = {k: v for k, v in gen_config_kw.items() if k != "tools"}
+        notice = ScreenNoticeProjection()
         final_system_instruction, final_contents = _genai_messages_to_contents(
-            _slop_reduced_for_genai(request_view(messages, with_tools=False))
+            _slop_reduced_for_genai(request_view(messages, with_tools=False, pending_notice=notice))
         )
         if final_system_instruction:
             final_cfg_kw["system_instruction"] = final_system_instruction
@@ -682,6 +688,7 @@ class _GenaiMixin:
         if card is not None:
             card.consume()
         try:
+            notice.commit()
             final_stream = await self._genai_client.aio.models.generate_content_stream(
                 model=self.model,
                 contents=final_contents,

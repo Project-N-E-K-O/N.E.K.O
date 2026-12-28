@@ -27,11 +27,39 @@ function fixture() {
             captureSourceAsDataUrl:async id=>{captures.push(id);return {success:true,dataUrl:'data:image/png;base64,test'};}}};
     return {state,socket,sent,captures};
 }
+// Exercise the two existing successful window paths through the same
+// overview and explicit simulated click as the live controller.
+async function acceptedOverview(f) {
+    const request_id = 'a'.repeat(32);
+    const oldDocument = global.document;
+    const control = 'synthetic';
+    window.lanlan_config = {lanlan_name:'Lan'};
+    window.nekoTerminalControl = {actionScope:()=>control};
+    window.addEventListener = window.removeEventListener = ()=>{};
+    window.NekoPowerAsk = {onWindowQuestion:null,word:key=>key,answer:async()=>({ok:true})};
+    const label = {style:{},setAttribute(){},remove(){}};
+    window.showDecisionPrompt = async ({onShown,onResolve})=>{
+        onShown({overlay:{querySelector:()=>({appendChild(){}})}});
+        onResolve('yes');
+        return 'yes';
+    };
+    try {
+        global.document = {createElement:()=>label};
+        await run({operation:'overview',request_id},f.state,f.socket);
+        assert.deepEqual(f.sent[0].window_confirmation_numbers,[1,2]);
+        window.NekoPowerAsk.onWindowQuestion({task_id:'role-action:test',question_id:'q',question:null,
+            action_scope:control,lanlan_name:'Lan',window_confirmation:{window_number:2,window_id:'window:3',
+                question:'Synthetic window?',overview_request_id:request_id,expires_in_ms:1000}});
+        await Promise.resolve();
+        assert.equal(label.textContent,'Music');
+        return request_id;
+    } finally { global.document = oldDocument; }
+}
 {
-    const f=fixture(); await run({operation:'overview',request_id:'1'},f.state,f.socket);
+    const f=fixture(); const overview_request_id=await acceptedOverview(f);
     assert.deepEqual(f.captures,['screen:1']); assert.equal(f.sent[0].windows.length,2);
     assert.ok(f.sent[0].avatar_position); assert.equal(f.state.selectedScreenSourceId,null);
-    await run({operation:'window',scope:'desktop',window_id:'window:3',request_id:'2'},f.state,f.socket);
+    await run({operation:'window',scope:'desktop',window_id:'window:3',request_id:'2',overview_request_id},f.state,f.socket);
     assert.equal(f.captures[1],'window:3'); assert.equal(f.sent[1].title,'Music');
     assert.equal(f.state.selectedScreenSourceId,null); assert.equal(f.sent[1].avatar_position,null);
 }
@@ -387,8 +415,8 @@ console.log('Frontend permission regression scenarios passed');
     window.appCaptureMask={beginMaskSession:hint=>{hints.push(hint);return {id:hints.length};},
         maskFrameForModel:async(dataUrl,ctx,session)=>{contexts.push([ctx,session]);return dataUrl+'#masked';}};
     try {
-        await run({operation:'overview',request_id:'masked'},f.state,f.socket);
-        await run({operation:'window',scope:f.sent[0].scope,window_id:'window:3',request_id:'masked-window'},f.state,f.socket);
+        const overview_request_id=await acceptedOverview(f);
+        await run({operation:'window',scope:f.sent[0].scope,window_id:'window:3',request_id:'masked-window',overview_request_id},f.state,f.socket);
     } finally { delete window.appCaptureMask; }
     assert.equal(f.sent[0].data_url,'data:image/png;base64,test#masked');
     assert.equal(f.sent[1].data_url,'data:image/png;base64,test#masked');

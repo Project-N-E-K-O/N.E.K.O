@@ -48,6 +48,7 @@ from typing import Optional, Callable, Dict, Any, Awaitable, List  # noqa: F401
 
 from enum import Enum
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from main_logic.tool_calling import (  # noqa: F401
@@ -99,6 +100,42 @@ import contextvars as _contextvars  # noqa: E402
 RESPONSE_DONE_SID_ROTATION: "_contextvars.ContextVar[bool]" = _contextvars.ContextVar(
     "response_done_sid_rotation", default=False,
 )
+
+_transcript_rotation = _contextvars.ContextVar("transcript_rotation", default=None)
+
+
+class TranscriptRotation:
+    """Pair a native transcript callback with the reply that opens after it.
+
+    The host alone supplies the opaque registration. A child task, another
+    client, or the next utterance cannot inherit a callback's binding.
+    """
+
+    def __init__(self, client):
+        self.client = client
+        self.scope = getattr(client, "_tool_scope_generation", 0)
+        self.replaces_input = False
+        self.registration = None
+
+    @contextmanager
+    def bind(self, *, admitting=False):
+        token = _transcript_rotation.set((self, asyncio.current_task(), admitting))
+        try:
+            yield
+        finally:
+            _transcript_rotation.reset(token)
+
+    @staticmethod
+    def current(client, *, admitting=False):
+        binding = _transcript_rotation.get()
+        if binding is not None:
+            rotation, task, phase = binding
+            if (phase == admitting and task is asyncio.current_task() and client is rotation.client
+                    and rotation.scope == getattr(client, "_tool_scope_generation", 0)):
+                return rotation
+        return None
+
+
 # Retain at least this many random hex digits after truncation (80 bits), making same-connection collisions negligible.
 _CLIENT_ITEM_ID_MIN_RANDOM_HEX = 20
 

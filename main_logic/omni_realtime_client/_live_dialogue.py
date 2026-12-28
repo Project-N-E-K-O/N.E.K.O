@@ -23,6 +23,7 @@ import time
 from uuid import uuid4
 
 from ._live_timeline import SpeechTimeline
+from ._shared import TranscriptRotation
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +87,7 @@ class LiveDialogue:
         self.recent = _Transcript()
         self.input_ready = asyncio.Event()
         self.admitting_input = False
+        self._input_rotation = None
         self.input_epoch = 0
         self.input_sequence = None
         self.committed_sequence = 0
@@ -125,6 +127,7 @@ class LiveDialogue:
         ):
             return
         if user:
+            self._input_rotation = None
             if self.external_input is not None:
                 self.input_epoch += 1
                 self.external_input = None
@@ -229,13 +232,15 @@ class LiveDialogue:
         readers = []
         self.admitting_input = True
         client._scoped_transcript_task = asyncio.current_task()
+        rotation = TranscriptRotation(client)
         try:
-            accepted = await client._deliver_input_transcript(
-                text, on_role_advice=readers.append,
-                claim_route=lambda captured: self.timeline.claim_route(
-                    span, captured, start_ms=start_ms, end_ms=caption_end_ms,
-                ),
-            )
+            with rotation.bind(admitting=True):
+                accepted = await client._deliver_input_transcript(
+                    text, on_role_advice=readers.append,
+                    claim_route=lambda captured: self.timeline.claim_route(
+                        span, captured, start_ms=start_ms, end_ms=caption_end_ms,
+                    ),
+                )
         finally:
             client._scoped_transcript_task = None
             self.admitting_input = False
@@ -246,6 +251,7 @@ class LiveDialogue:
         self.committed_voiced_ms = voiced_ms
         self.committed_end_ms = end_ms
         self.notify_input_change()
+        self._input_rotation = rotation if accepted and not self.speaking else None
         self.recent = user if accepted else _Transcript()
         self.advice = readers[-1] if accepted and readers else None
         self.input_ready.set()
@@ -278,9 +284,11 @@ class LiveDialogue:
             client._turn_epoch += 1
             client._current_turn_epoch = client._turn_epoch
             epoch = self.input_epoch
-            admitted = (
-                not client.on_new_message or await client.on_new_message() is not False
-            )
+            rotation, self._input_rotation = self._input_rotation, None
+            admitted = True
+            if client.on_new_message:
+                with (rotation or TranscriptRotation(client)).bind():
+                    admitted = await client.on_new_message() is not False
             if not self.current() or self.input_epoch != epoch:
                 return False
             if not admitted:
@@ -444,6 +452,7 @@ class LiveDialogue:
         self.client._clear_turn_response_state()
 
     def interrupt(self):
+        self._input_rotation = None
         self.discard_output()
         self.input_sequence = None
         self.input_epoch += 1

@@ -817,8 +817,10 @@ export function init(): void {
      * answered, taken back or replaced meanwhile; `noteLost` when the answer is in and the
      * sentence added to it was not taken.
      */
-    async function answer(taskId: string, questionId: string, given: Answer): Promise<AnswerResult> {
-        var body: Answer & { question_id?: string } = { question_id: questionId || undefined };
+    async function answer(taskId: string, questionId: string, given: Answer,
+        target?: { windowId: string; scope: string }): Promise<AnswerResult> {
+        var body: Answer & { question_id?: string; window_id?: string } = { question_id: questionId || undefined };
+        if (target) body.window_id = target.windowId;
         if (given.choice) body.choice = given.choice;
         if (text(given.text)) body.text = text(given.text);
         if (text(given.note)) body.note = text(given.note);
@@ -842,7 +844,11 @@ export function init(): void {
             });
             var work = (async function () {
                 var headers = await mutationHeaders(anew);
-                if (taskId.startsWith('role-action:')) {
+                if (target) {
+                    // Only the controller that displayed the local window can answer.
+                    if (!target.scope || target.scope !== localScope() || window.nekoTerminalControl?.isReadonly?.()) return null;
+                    headers[SCOPE_HEADER] = target.scope;
+                } else if (taskId.startsWith('role-action:')) {
                     await findPetPage();
                     const page = rolePageHeaders(true);
                     if (!page) return null;
@@ -1922,6 +1928,11 @@ export function init(): void {
         if (!frame || !frame.task_id) return;
         const question = frame.question;
         const closing = !question || typeof question !== 'object';
+        if (String(frame.task_id).startsWith('role-action:') && (closing || frame.window_confirmation)) {
+            // Never send the local preview through chat, history or the desktop bus.
+            window.NekoPowerAsk.onWindowQuestion?.(frame);
+            if (frame.window_confirmation) return;
+        }
         // What a question that is over was (its report came late): not shown, and nothing new
         // of its task, so what is read of the task meanwhile stands.
         if (!closing && isOver(view(frame.question).id)) return;
@@ -2260,6 +2271,7 @@ export function init(): void {
     }
 
     window.NekoPowerAsk = {
+        onWindowQuestion: null,
         view: view, classifyHudTier: classifyHudTier, buildDetailRef: buildDetailRef, focusChatForApproval: focusChatForApproval,
         answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, rehydrate: rehydrateFromChat, shownAnswer: shownAnswer,
         word: word, SETTLE_MS: SETTLE_MS, ANSWER_MS: ANSWER_MS, RECHECK_MS: RECHECK_MS, RECHECKS: RECHECKS, RECHECK_SLOW_MS: RECHECK_SLOW_MS, READ_MS: READ_MS

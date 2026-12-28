@@ -18,6 +18,16 @@
 from config.prompts.prompts_tool import normalize_tool_image_locale
 
 TEXT = {
+    "action_not_confirmed": {
+        "zh": "本次看屏未获确认。",
+        "zh-TW": "本次看螢幕未獲確認。",
+        "en": "Screen viewing was not confirmed this time.",
+        "ja": "今回は画面表示の確認が取れませんでした。",
+        "ko": "이번 화면 보기는 확인되지 않았습니다.",
+        "ru": "На этот раз просмотр экрана не подтверждён.",
+        "es": "Esta vez no se confirmó la visualización de la pantalla.",
+        "pt": "Desta vez, a visualização da tela não foi confirmada.",
+    },
     "invalid_arguments": {
         "en": "Do not call other tools or enable NekoPower; retry toolkit({\"component\":\"screen\",\"action\":\"overview\"}) for a fresh image, action=\"window\" with snapshot_id+window_id, or action=\"region\" with snapshot_id+region.",
         "zh": "请勿调用其他工具或开启喵能力，直接调用 toolkit({\"component\":\"screen\",\"action\":\"overview\"}) 获取新截图；选窗口用 action=\"window\" 传 snapshot_id、window_id；裁图用 action=\"region\" 传 snapshot_id、region。",

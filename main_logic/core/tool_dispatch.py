@@ -98,8 +98,19 @@ class ToolDispatchCoordinator(SessionCollaborator):
         builtin_screen_reader = screen_toolkit_call and bridge.ToolCallingMixin._held_by_builtin(
             host.tool_registry, bridge.TOOLKIT_TOOL_NAME
         )
+        from main_logic.role_runtime import settings
+
+        use_runtime = settings.enabled()
         if builtin_screen_reader:
-            from main_logic.screen_inspection import failure
+            from main_logic.screen_inspection import capture_call, failure, screen_call
+
+            # An old provider definition can outlive the confirmation runtime.
+            if not use_runtime:
+                rejected = failure(host, "action_not_confirmed")
+                return bridge.ToolResult(
+                    call_id=call.call_id, name=call.name, output=rejected["output"],
+                    is_error=True, screen_evidence=True,
+                )
 
             if (invoking_session is not None and invoking_session is not current_session) or (
                 call.reply_owner is not None
@@ -124,6 +135,13 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 return bridge.ToolResult(call_id=call.call_id, name=call.name,
                                   output=rejected["output"], is_error=True,
                                   screen_evidence=True)
+            screen_binding = capture_call(host, turn_session, call)
+        # A wait bubble may yield to another input or connection. Capture
+        # ownership on arrival and expose it only inside the built-in handler.
+        enable_call = call.name == bridge.ENABLE_NEKOPOWER_TOOL_NAME
+        builtin_enable = enable_call and bridge.ToolCallingMixin._held_by_builtin(host.tool_registry, call.name)
+        if builtin_enable:
+            enable_binding = bridge.nekopower_enable.capture_call(host, turn_session, call)
         # Capture the current speech_id BEFORE the first await (light_bubble) so
         # unowned calls (reply_owner=None) still detect a turn switch that happens
         # while the wait-bubble send is in flight.
@@ -141,9 +159,6 @@ class ToolDispatchCoordinator(SessionCollaborator):
             # is now, whatever a session swap opens while it waits.
             arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
             arrival_owner = host._toolkit_turn_owner(arrival_turn)
-        from main_logic.role_runtime import settings
-
-        use_runtime = settings.enabled()
         invoke_plugin = None
         invoke_query = None
         native_query_guard = None
@@ -244,6 +259,13 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 raise
             except Exception:
                 logger.debug("[%s] lighting the tool-wait bubble failed", host.lanlan_name, exc_info=True)
+        if enable_call and bridge.ToolCallingMixin._held_by_builtin(host.tool_registry, call.name) != builtin_enable:
+            # Neither a newly registered plugin nor a new built-in may
+            # inherit a pending call from the previous holder.
+            if provisional_entry is not None:
+                provisional.discard(provisional_entry)
+            call.mark_never_ran()
+            return ToolResult(call.call_id, call.name, {"error": "tool_unavailable", "retry": False}, is_error=True)
         if use_runtime and invoke_plugin is None:
             # A built-in or missing entry cannot hand off to a plugin that
             # registered while the wait bubble was being sent.
@@ -407,9 +429,12 @@ class ToolDispatchCoordinator(SessionCollaborator):
             entry_token = bridge._toolkit_call_outcome_entry.set(toolkit_entry)
             offline_only_token = bridge._toolkit_include_offline_only.set(include_offline_only)
             action_token = tool_action.set(action) if action is not None else None
+            screen_token = screen_call.set(screen_binding) if builtin_screen_reader else None
             try:
                 result = await host.tool_registry.execute(call)
             finally:
+                if screen_token is not None:
+                    screen_call.reset(screen_token)
                 if action_token is not None:
                     tool_action.reset(action_token)
                 if toolkit_entry is not None and toolkit_entry[1] == bridge.PENDING:
@@ -437,7 +462,12 @@ class ToolDispatchCoordinator(SessionCollaborator):
         else:
             if native_query_guard is not None and (declined := native_query_guard()) is not None:
                 return declined
-            result = await host.tool_registry.execute(call)
+            enable_token = bridge.nekopower_enable.enable_call.set(enable_binding) if builtin_enable else None
+            try:
+                result = await host.tool_registry.execute(call)
+            finally:
+                if enable_token is not None:
+                    bridge.nekopower_enable.enable_call.reset(enable_token)
             if native_query_guard is not None:
                 if (declined := native_query_guard()) is not None:
                     return declined

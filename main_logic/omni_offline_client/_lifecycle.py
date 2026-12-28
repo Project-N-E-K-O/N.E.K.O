@@ -384,6 +384,7 @@ class _LifecycleMixin:
         """
         live = getattr(self, "_active_response_generation", None)
         if live is not None:
+            self._withdraw_tool_wait()
             self._record_handed_over(live)
             return InterruptedReply(
                 getattr(self, "_active_completion_kind", "response") or "response",
@@ -486,11 +487,33 @@ class _LifecycleMixin:
         self._retire_active_generation()
         return True
 
+    @contextlib.contextmanager
+    def watch_tool_wait(self, withdraw: Callable[[], None]):
+        """Wake a blocked tool when its reply ends, without cancelling the history writer."""
+        if getattr(self, "_active_response_generation", None) is None:
+            withdraw()
+            yield
+            return
+        self._tool_wait = withdraw
+        try:
+            yield
+        finally:
+            # Another reply may already be waiting on the same client.
+            if self._tool_wait is withdraw:
+                self._tool_wait = None
+
+    def _withdraw_tool_wait(self) -> None:
+        withdraw = getattr(self, "_tool_wait", None)
+        if withdraw is not None:
+            self._tool_wait = None
+            withdraw()
+
     def _retire_active_generation(self) -> None:
         """No generation is live any more (it finished, or was cancelled or
         closed): drop its owner with it, so a closed reply's ``_ReplyTurn``
         and its meta are not kept reachable. A displacing begin needs no call
         here: it overwrites the owner."""
+        self._withdraw_tool_wait()
         self._active_response_generation = None
         self._active_reply_owner = None
         self._is_responding = False

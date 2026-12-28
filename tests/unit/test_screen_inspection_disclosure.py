@@ -45,8 +45,16 @@ def test_single_tool_description_fits_builtin_length(language):
     assert tool.parameters["required"] == ["component", "action"]
 
 
+@pytest.mark.parametrize("numbers", [None, [], [2]], ids=["legacy", "unidentifiable", "out-of-range"])
+async def test_window_list_without_a_confirmable_target_only_offers_region(numbers):
+    manager, _ = fixture(window_confirmation_numbers=numbers)
+    result = await screen.read_screen(manager)
+    assert result["output"]["windows"]
+    assert result["output"]["next_steps"] == [screen.text("region", manager.user_language)]
+
+
 async def test_single_registered_entry_reads_window_and_original_region():
-    manager, calls = fixture()
+    manager, calls = fixture(window_confirmation_numbers=[1])
     manager._register_toolkit_tool()
     manager.session.prepare_for_tool_images = lambda **_: __import__("asyncio").sleep(0, result=True)
 

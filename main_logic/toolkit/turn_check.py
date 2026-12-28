@@ -61,6 +61,7 @@ from __future__ import annotations
 import inspect
 import time
 from typing import Any, Callable, Optional
+from weakref import ref
 
 from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
 from utils.logger_config import get_module_logger
@@ -128,6 +129,82 @@ def counted_calls(outcomes: Any, user_turn_serial: Any = None) -> list:
     ]
 
 
+def _input_scope(mgr: Any) -> tuple:
+    from utils.config_manager.reserved_schema import get_character_uid
+
+    name = getattr(mgr, "lanlan_name", None)
+    profiles = getattr(mgr, "character_basic_config", None)
+    profile = profiles.get(name) if isinstance(profiles, dict) else None
+    return (
+        name, get_character_uid(profile) if isinstance(profile, dict) else None,
+        getattr(mgr, "_reload_generation", 0),
+    )
+
+
+class RegisteredUserTurn:
+    """One real input, never manufactured by the accounting fallback below."""
+
+    def __init__(self, mgr: Any, sid: str):
+        from main_logic.core.session_records import SessionIdentity
+
+        # As for AttachmentRequest, do not retain the previous provider.
+        identity = SessionIdentity.capture(mgr)
+        try:
+            self.session = ref(identity.session)
+        except TypeError:
+            self.session = lambda: identity.session
+        self.generation = identity.generation
+        self.connection_generation = identity.connection_generation
+        self.scope = _input_scope(mgr)
+        self.serial = mgr._user_turn_serial
+        self.voice_scope = None
+        self.ids = {sid}
+        self.enable_declined = False
+        self.screen_offered = False
+
+    def _current(self, mgr: Any, sid: str) -> bool:
+        from main_logic.core.session_records import SessionIdentity
+
+        identity = SessionIdentity(self.session(), self.generation, self.connection_generation)
+        owner = getattr(mgr, "_toolkit_turn_owner", None)
+        return (
+            identity.session is not None and identity.is_current(mgr) and self.scope == _input_scope(mgr)
+            and self.serial == mgr._user_turn_serial and sid in self.ids
+            and callable(owner) and owner(sid) == "user"
+        )
+
+    def owns(self, mgr: Any, sid: str) -> bool:
+        table = getattr(mgr, "_user_turn_serial_by_speech_id", None)
+        return isinstance(table, dict) and table.get(sid) == self.serial and self._current(mgr, sid)
+
+    def bind_reply(self, mgr: Any, previous: str, current: str) -> None:
+        """Bind this callback's registration without relabeling an earlier reply."""
+        if not self._current(mgr, previous):
+            return
+        if mgr._registered_user_turn is self:
+            carry_user_turn_serial(mgr, previous, current)
+        elif mgr._registered_user_turn is None and mgr._toolkit_turn_owner(current) == "user":
+            # The previous ID already belonged to an earlier input. Only the
+            # new ID may receive the serial issued by this registration.
+            table = mgr._user_turn_serial_by_speech_id
+            table[current] = self.serial
+            while len(table) > 32:
+                table.pop(next(iter(table)))
+            self.ids = {current}
+            mgr._registered_user_turn = self
+
+
+def registered_user_turn(mgr: Any, speech_id: Any = None) -> RegisteredUserTurn | None:
+    """A host-local identity for this input only. Unknown IDs retain ordinary behavior."""
+    turn = getattr(mgr, "_registered_user_turn", None)
+    current = str(getattr(mgr, "current_speech_id", "") or "")
+    if not isinstance(turn, RegisteredUserTurn) or not turn.owns(mgr, current):
+        return None
+    if speech_id is not None and str(speech_id) != current and not turn.owns(mgr, str(speech_id)):
+        return None
+    return turn
+
+
 def user_turn_serial_of(mgr: Any, speech_id: Any, *, pin: bool = False) -> Any:
     """The serial of the user turn the reply under ``speech_id`` answers.
 
@@ -150,6 +227,10 @@ def user_turn_serial_of(mgr: Any, speech_id: Any, *, pin: bool = False) -> Any:
         table[str(speech_id)] = serial
         while len(table) > 32:
             table.pop(next(iter(table)))
+        turn = getattr(mgr, "_registered_user_turn", None)
+        if isinstance(turn, RegisteredUserTurn):
+            turn.ids.discard(str(speech_id))
+            turn.ids.intersection_update(table)
     return serial
 
 
@@ -176,10 +257,22 @@ def carry_user_turn_serial(mgr: Any, previous_speech_id: Any, speech_id: Any, *,
             return
         serial = user_turn_serial_of(mgr, previous_speech_id, pin=True)
         table = mgr._user_turn_serial_by_speech_id
+    # Copy proven membership separately: pin_unknown may just have filled
+    # both accounting slots with the latest serial without observing input.
+    turn = getattr(mgr, "_registered_user_turn", None)
+    if isinstance(turn, RegisteredUserTurn):
+        # A closed inject can leave its original ID available to the user.
+        # Its child must remain unproven even after the owner map evicts it.
+        if turn.owns(mgr, str(previous_speech_id)) and mgr._toolkit_turn_owner(str(speech_id)) == "user":
+            turn.ids.add(str(speech_id))
+        else:
+            turn.ids.discard(str(speech_id))
     table.pop(str(speech_id), None)
     table[str(speech_id)] = serial
     while len(table) > 32:
         table.pop(next(iter(table)))
+    if isinstance(turn, RegisteredUserTurn):
+        turn.ids.intersection_update(table)
 
 
 def _ttl() -> float:

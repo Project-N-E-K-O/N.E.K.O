@@ -1,0 +1,218 @@
+"""The real dispatcher and enable card, with synthetic roles and no capability backend."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from config.prompts.prompts_nekopower_enable import ENABLE_NEKOPOWER_TOOL_NAME as ENABLE
+from main_logic import nekopower_enable as cards
+from main_logic.core.tool_calling import ToolCallingMixin
+from main_logic.core.turn import TurnMixin
+from main_logic.role_runtime import composition, runtime
+from main_logic.tool_calling import ToolCall, ToolDefinition, ToolRegistry
+from main_logic.toolkit.turn_check import user_turn_serial_of
+from main_routers import agent_router as router
+
+pytestmark = pytest.mark.unit
+
+
+class Manager(ToolCallingMixin, TurnMixin):
+    def __init__(self, name):
+        self.lanlan_name = name
+        self.character_basic_config = {name: {"_reserved": {"character_uid": name.lower() * 32}}}
+        self.user_language = "en"
+        self.agent_flags = {"agent_enabled": False}
+        self.session = SimpleNamespace(_connection_generation=1)
+        self.websocket = SimpleNamespace(send_json=AsyncMock())
+        self.submit_proactive_callback = Mock()
+        self._activity_tracker = Mock()
+        self.tool_registry = ToolRegistry()
+        assert self._register_enable_nekopower_tool()
+        self.note("first")
+
+    def _fire_task(self, coro):
+        coro.close()
+
+    def note(self, sid):
+        self.current_speech_id = sid
+        self._note_user_turn(text="synthetic")
+        runtime.interrupt(self)
+
+    async def call(self, *, name=ENABLE, owner=None):
+        call = ToolCall(name, {}, call_id="reused-id", reply_owner=owner)
+        return await self._on_tool_call(call, invoking_session=self.session)
+
+    async def ask(self, **kwargs):
+        result = await self.call(**kwargs)
+        assert not result.is_error
+        question = cards.waiting_card(self.lanlan_name)
+        assert question
+        return question
+
+    async def decline(self, question):
+        assert await self.answer_enable_nekopower_card(question, choice="no") == cards.DECLINED
+
+
+@pytest.fixture(params=["0", "1"])
+async def roles(monkeypatch, request):
+    cards.reset_for_tests()
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", request.param)
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    a, b = Manager("A"), Manager("B")
+    yield a, b
+    for role in (a, b):
+        if hasattr(role, "_role_runtime"):
+            await role._role_runtime.aclose()
+    cards.reset_for_tests()
+
+
+async def test_refusal_precedes_page_close_and_only_blocks_enabling(roles):
+    a, b = roles
+    question = await a.ask()
+    attempts = []
+
+    async def during_close(frame):
+        if frame["question"] is None:
+            attempts.append(await a.call())
+
+    a.websocket.send_json.side_effect = during_close
+    await a.decline(question)
+    assert len(attempts) == 1 and attempts[0].is_error
+    assert attempts[0].output == {"error": cards.DECLINED, "retry": False}
+    assert (await a.call()).is_error
+    a.current_speech_id = "continued"
+    a._link_tool_continuation("first", "continued")
+    assert (await a.call()).is_error
+    assert cards.waiting_card("A") is None
+    assert a.websocket.send_json.await_count == 2
+    a.submit_proactive_callback.assert_called_once()
+    assert not a.agent_flags["agent_enabled"]
+    lookup = AsyncMock(return_value={"status": "ok"})
+    a.tool_registry.register(ToolDefinition("lookup", "", handler=lookup, metadata={"source": "builtin"}))
+    assert not (await a.call(name="lookup")).is_error
+    lookup.assert_awaited_once_with({})
+    await b.ask()
+    a.note("second")
+    await a.decline(await a.ask())
+    assert cards.cooling_down("A") and not cards.cooling_down("B")
+
+
+async def test_reply_owner_and_new_input_while_card_waits(roles):
+    a, _ = roles
+    owner = a.session._active_reply_owner = SimpleNamespace(speech_id="first")
+    question = await a.ask(owner=owner)
+    a.note("second")
+    await a.decline(question)
+    assert await a.ask() != question
+
+
+@pytest.mark.parametrize("origin", ["unknown", "pinned", "assistant", "new_session"])
+async def test_refusal_does_not_follow_an_unrelated_call(roles, origin):
+    a, _ = roles
+    await a.decline(await a.ask())
+    if origin == "new_session":
+        a.session = SimpleNamespace(_connection_generation=1)
+    elif origin == "assistant":
+        a._assistant_turn_speech_id = a.current_speech_id
+    else:
+        a.current_speech_id = "other"
+        if origin == "pinned":
+            user_turn_serial_of(a, "other", pin=True)
+    await a.ask()
+
+
+async def test_only_a_current_negative_click_marks_the_turn(roles):
+    a, _ = roles
+    question = await a.ask()
+    assert await a.answer_enable_nekopower_card("wrong", choice="no") == cards.STALE
+    assert await a.answer_enable_nekopower_card(question, text="no") == cards.WORDS
+    assert await a.ask() != question
+
+
+async def test_tool_cannot_open_a_card_after_wait_bubble_reconnect(roles):
+    a, _ = roles
+
+    async def reconnect(_):
+        a.session._connection_generation += 1
+
+    a._push_focus_thinking = reconnect
+    result = await a.call()
+    assert result.is_error and result.output == {"error": cards.STALE, "retry": False}
+    assert cards.waiting_card("A") is None
+    a.websocket.send_json.assert_not_awaited()
+
+
+async def test_reconnect_invalidates_display_and_final_claim(roles):
+    a, _ = roles
+    question = await a.ask()
+    a.session._connection_generation += 1
+    assert await a.answer_enable_nekopower_card(question, choice="no") == cards.STALE
+    assert not a.submit_proactive_callback.called
+    question = await a.ask()
+    ticket = cards.confirmation_ticket("A", question)
+    assert await a.answer_enable_nekopower_card(question, choice="yes") == cards.ACCEPTED
+    a.session._connection_generation += 1
+    assert not ticket.claim(question)
+
+
+@pytest.mark.parametrize("change", ["name", "uid"])
+async def test_manager_reassigned_while_card_waits(roles, change):
+    a, _ = roles
+    question = await a.ask()
+    if change == "name":
+        a.lanlan_name = "C"
+    else:
+        a.character_basic_config["A"]["_reserved"]["character_uid"] = "c" * 32
+    assert cards.waiting_card("A") is None
+    assert cards.answer("A", question, choice="no", manager=a) == cards.STALE
+
+
+@pytest.mark.parametrize("answer", [{"choice": "yes"}, {"choice": "no"}, {"text": "note"}])
+async def test_no_action_or_report_crosses_a_connection_swap_during_close(roles, monkeypatch, answer):
+    a, _ = roles
+    question = await a.ask()
+    switch = AsyncMock(return_value="")
+    monkeypatch.setattr(router, "get_session_manager", lambda: {"A": a})
+    monkeypatch.setattr(router, "_switch_nekopower_on", switch)
+
+    async def reconnect(frame):
+        assert frame["question"] is None
+        a.session._connection_generation += 1
+
+    a.websocket.send_json.side_effect = reconnect
+    result = await router.proxy_commission_answer(
+        cards.task_id_for("A"), {"question_id": question, **answer},
+    )
+    switch.assert_not_awaited()
+    a.submit_proactive_callback.assert_not_called()
+    assert cards.waiting_card("A") is None
+    if answer.get("choice") == "yes":
+        assert result.status_code == 409
+    else:
+        assert result["outcome"] == (cards.DECLINED if "choice" in answer else cards.WORDS)
+
+
+@pytest.mark.parametrize("continuation", [False, True])
+async def test_only_same_input_can_finish_first_offer(roles, continuation):
+    a, _ = roles
+    owner = a.session._active_reply_owner = SimpleNamespace(speech_id="first")
+
+    async def rotate(_):
+        if continuation:
+            a.current_speech_id = "continued"
+            a._remember_bounded("_tool_call_turn_ids", "first", "user")
+            a._link_tool_continuation("first", "continued")
+        else:
+            a.note("second")
+        a.session._active_reply_owner = SimpleNamespace(speech_id=a.current_speech_id)
+
+    a._push_focus_thinking = rotate
+    result = await a.call(owner=owner)
+    if continuation:
+        assert not result.is_error and cards.waiting_card("A")
+    else:
+        assert result.is_error and result.output["error"] == cards.STALE
+        assert cards.waiting_card("A") is None
+        a.websocket.send_json.assert_not_awaited()

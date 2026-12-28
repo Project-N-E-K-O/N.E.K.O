@@ -704,8 +704,8 @@ class ToolCallingMixin:
         if websocket is None:
             return {"output": _loc(ENABLE_UNAVAILABLE, lang), "is_error": True}
         outcome, question_id = nekopower_enable.ask(self.lanlan_name, lang=lang, name=self.lanlan_name, manager=self)
-        if outcome == nekopower_enable.STALE:
-            return {"output": _loc(ENABLE_UNAVAILABLE, lang), "is_error": True}
+        if outcome in (nekopower_enable.STALE, nekopower_enable.DECLINED):
+            return {"output": {"error": outcome, "retry": False}, "is_error": True}
         if outcome == nekopower_enable.COOLING_DOWN:
             minutes = nekopower_enable.cooldown_minutes_left(self.lanlan_name)
             return {"output": _loc(ENABLE_COOLDOWN, lang).format(minutes=minutes), "is_error": True}
@@ -826,10 +826,15 @@ class ToolCallingMixin:
 
         On "yes" the caller switches NekoPower on, then calls ``after_nekopower_enabled``.
         """
+        ticket = nekopower_enable.confirmation_ticket(self.lanlan_name, question_id)
         outcome = nekopower_enable.answer(self.lanlan_name, question_id, choice=choice, text=text, manager=self)
         if outcome == nekopower_enable.STALE:
             return outcome
         await self._close_enable_nekopower_card(question_id)
+        # The click was taken, but its report must not enter a replacement
+        # conversation. The router rechecks the claim separately on "yes".
+        if ticket is not None and not ticket.current():
+            return outcome
         lang = self._enable_nekopower_lang()
         if outcome == nekopower_enable.DECLINED:
             # The second "no" in a row: she is told she may not ask again for a while.

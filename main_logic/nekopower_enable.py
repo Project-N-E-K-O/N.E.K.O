@@ -26,6 +26,8 @@ Rules (owner, 2026-11-27):
 - Only a click on "no" counts as a refusal. Two in a row and she may not ask
   again for ``COOLDOWN_SECONDS``: the tool fails at once meanwhile. A click on
   "yes" starts the count again.
+- A declined card cannot be offered again on that same registered user input,
+  including tool continuations. A fallback serial alone identifies no input.
 - A card nobody answers is withdrawn after ``CARD_SECONDS``; that is no refusal.
 - Words typed instead of a click are no refusal either; she is told them.
 - While a card waits, the tool fails at once instead of putting up another.
@@ -38,13 +40,18 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from config.prompts.prompts_nekopower_enable import NEKOPOWER_NAME
 from config.prompts.prompts_sys import _loc
 from config.ws_events import WsEventType
 from main_logic.role_runtime import actions
+
+if TYPE_CHECKING:
+    from main_logic.core.session_records import SessionIdentity
+    from main_logic.toolkit.turn_check import RegisteredUserTurn
 
 _ENABLE_CARD_TITLE_KEY = "agent.ask.enableNekoPowerTitle"
 _ENABLE_CARD_QUESTION_KEY = "agent.ask.enableNekoPowerQuestion"
@@ -71,6 +78,65 @@ WAITING = "waiting"
 COOLING_DOWN = "cooling_down"
 
 
+def _role(manager, action: actions.Ticket) -> tuple[str | None, str | None]:
+    # An attached role already checks its UID through the action. Legacy
+    # managers still need that check when a character is replaced in place.
+    from main_logic.role_runtime.window import unique_uid
+
+    name = getattr(manager, "lanlan_name", None)
+    uid = unique_uid(getattr(manager, "character_basic_config", None), name) if action.owner is None else None
+    return name, uid
+
+
+@dataclass(frozen=True, slots=True)
+class _EnableCall:
+    """Keep the original provider through the wait bubble, display and final claim."""
+
+    manager: object
+    role: tuple[str | None, str | None]
+    session: SessionIdentity
+    action: actions.Ticket
+    turn: RegisteredUserTurn | None
+
+    def _same_target(self) -> bool:
+        return self.session.is_current(self.manager) and self.role == _role(self.manager, self.action)
+
+    def can_offer(self, manager) -> bool:
+        """Only first display requires the original input to still own the turn."""
+        from main_logic.toolkit.turn_check import registered_user_turn
+
+        return (
+            manager is self.manager and self._same_target() and self.action.allowed()
+            and (self.turn is None or registered_user_turn(manager) is self.turn)
+        )
+
+    def current(self) -> bool:
+        return self._same_target() and self.action.current()
+
+    def claim(self, key: str) -> bool:
+        return self._same_target() and self.action.claim(key)
+
+    def finish(self, outcome: str) -> None:
+        self.action.finish(outcome)
+
+
+enable_call: ContextVar[_EnableCall | None] = ContextVar("enable_call", default=None)
+
+
+def capture_call(manager, session, call) -> _EnableCall:
+    """Capture before dispatch yields. Direct, unowned requests have no turn evidence."""
+    from main_logic.core.session_records import SessionIdentity
+    from main_logic.toolkit.turn_check import registered_user_turn
+
+    turn = None
+    if call is not None:
+        sid = getattr(call.reply_owner, "speech_id", "") if call.reply_owner is not None else None
+        turn = registered_user_turn(manager, sid)
+    identity = SessionIdentity.capture(manager, session)
+    action = actions.capture(manager, "enable_nekopower", scope="session")
+    return _EnableCall(manager, _role(manager, action), identity, action, turn)
+
+
 @dataclass
 class _Card:
     lanlan_name: str
@@ -80,8 +146,7 @@ class _Card:
     title_key: str
     question: Dict[str, Any]
     at: float
-    manager: object | None
-    ticket: actions.Ticket | None
+    ticket: _EnableCall | None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     expiry: str | None = None
 
@@ -210,11 +275,15 @@ def ask(
         return COOLING_DOWN, None
     state = _state(character_name)
     card = _waiting(character_name, now=now)
-    if card and (card.manager is None or card.manager is manager):
+    if card and (card.ticket is None or card.ticket.manager is manager):
         return WAITING, None
-    ticket = actions.capture(manager, "enable_nekopower", scope="session") if manager is not None else None
-    if ticket and not ticket.allowed():
-        return STALE, None
+    ticket = None
+    if manager is not None:
+        ticket = enable_call.get() or capture_call(manager, None, None)
+        if not ticket.can_offer(manager):
+            return STALE, None
+        if ticket.turn is not None and ticket.turn.enable_declined:
+            return DECLINED, None
     if card is not None:
         # A replacement manager must also retire the old manager's display.
         state.remove(expiry=STALE)
@@ -237,7 +306,6 @@ def ask(
             "question_params": {"name": safe_name},
         },
         at=_now(now),
-        manager=manager,
         ticket=ticket,
     )
     return ASKED, question_id
@@ -258,13 +326,17 @@ def answer(
     """
     state = _state(character_name)
     card = _waiting(character_name, now=now)
-    if not card or question_id != card.question_id or (card.manager is not None and card.manager is not manager):
+    if not card or question_id != card.question_id or (card.ticket is not None and card.ticket.manager is not manager):
         return STALE
     if choice == "yes":
         outcome = ACCEPTED
         state.refusals = 0
     elif choice == "no":
         outcome = DECLINED
+        # A second call can arrive while the page is closing. Mark the
+        # input that asked, even if the user has since started a new one.
+        if card.ticket is not None and card.ticket.turn is not None:
+            card.ticket.turn.enable_declined = True
         state.refusals += 1
         if state.refusals >= REFUSALS_TO_COOL_DOWN:
             state.cooldown_until = _now(now) + COOLDOWN_SECONDS
@@ -283,7 +355,7 @@ def confirmation(character_name: str, question_id: str) -> _Card | None:
     return card if card and card.question_id == question_id else None
 
 
-def confirmation_ticket(character_name: str, question_id: str) -> actions.Ticket | None:
+def confirmation_ticket(character_name: str, question_id: str) -> _EnableCall | None:
     """Hold the original ticket across the await that removes a clicked card."""
     card = confirmation(character_name, question_id)
     return card.ticket if card else None
