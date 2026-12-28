@@ -340,3 +340,24 @@ async def test_platform_vision_awaits_and_closes_async_client(monkeypatch):
 async def test_document_worker_preserves_parser_error_without_disclosing_data():
     text = await engine(b"private").prepare("cat", "", [attachment("file", name="a.pdf")], check=AsyncMock())
     assert records(text)[0]["reason"] == "invalid_pdf" and "private" not in text
+
+
+@pytest.mark.parametrize("packaging", ["nuitka", "frozen"])
+async def test_packaged_document_worker_dispatches_through_launcher(monkeypatch, packaging):
+    from utils import platform_document_worker as worker
+
+    if packaging == "nuitka":
+        monkeypatch.setattr(worker, "__compiled__", object(), raising=False)
+    else:
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert worker._worker_command() == [sys.executable, "--neko-platform-document-worker"]
+
+    # Exercise the actual private launcher branch and pipe protocol from source.
+    launch = process_creation.popen
+    def run_launcher(argv, **kwargs):
+        return launch([argv[0], "launcher.py", *argv[1:]], **kwargs)
+
+    monkeypatch.setattr(process_creation, "popen", run_launcher)
+    media = engine("中文资料".encode("utf-16"))
+    text = await media.prepare("cat", "", [attachment("file", name="note.txt")], check=AsyncMock())
+    assert records(text)[0]["text"] == "中文资料"
