@@ -28,6 +28,8 @@ Rules (owner, 2026-11-27):
   "yes" starts the count again, even if the switch itself later fails.
 - A declined card cannot be offered again on that same registered user input,
   including tool continuations. A fallback serial alone identifies no input.
+- A displayed card belongs to the conversation. Reconnecting the same client
+  neither withdraws it nor extends its deadline.
 - A card nobody answers is withdrawn after ``CARD_SECONDS``; that is no refusal.
 - Words typed instead of a click are no refusal either; she is told them.
 - While a card waits, the tool fails at once instead of putting up another.
@@ -107,7 +109,7 @@ def _enable_turn(manager, speech_id=None) -> RegisteredUserTurn | None:
 
 @dataclass(frozen=True, slots=True)
 class _EnableCall:
-    """Keep the original provider through the wait bubble, display and final claim."""
+    """The connection owns the offer. Once displayed, the conversation owns the card."""
 
     manager: object
     role: tuple[str | None, str | None]
@@ -116,13 +118,14 @@ class _EnableCall:
     turn: RegisteredUserTurn | None
     tool_key: ToolInputKey | None
 
-    def _same_target(self) -> bool:
-        return self.session.is_current(self.manager) and self.role == _role(self.manager, self.action)
+    def _same_target(self, *, first_display: bool = False) -> bool:
+        matches = self.session.is_current if first_display else self.session.same_session
+        return matches(self.manager) and self.role == _role(self.manager, self.action)
 
     def can_offer(self, manager) -> bool:
-        """Only first display requires the original input to still own the turn."""
+        """Only first display requires the original connection and input."""
         return (
-            manager is self.manager and self._same_target() and self.action.allowed()
+            manager is self.manager and self._same_target(first_display=True) and self.action.allowed()
             and (self.turn is None or _enable_turn(manager) is self.turn)
         )
 

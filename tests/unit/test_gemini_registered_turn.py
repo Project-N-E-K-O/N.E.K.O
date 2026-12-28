@@ -564,7 +564,8 @@ async def test_gemini_empty_submission_id_keeps_current_tool_accounting(native, 
 def _arm_gemini_reconnect(client, *, during_wait=None, replacement=None):
     context = client._gemini_context_manager = AsyncMock()
     client.instructions = "Synthetic role"
-    client._gemini_external_outcome_token = object()
+    if client._gemini_external_outcome_token is None:
+        client._gemini_external_outcome_token = object()
 
     async def reconnect(*args, **kwargs):
         if during_wait is not None:
@@ -575,6 +576,53 @@ def _arm_gemini_reconnect(client, *, during_wait=None, replacement=None):
 
     client.connect = reconnect
     return context
+
+
+@pytest.mark.parametrize("finished", [False, True], ids=["barge_in", "after_reply"])
+async def test_gemini_external_asr_keeps_displayed_enable_card(native, monkeypatch, finished):
+    import asyncio
+
+    from main_routers import agent_router as router
+    from tests.unit.test_realtime_tool_ownership import _GeminiReceiveSession
+
+    manager, _, receive = native
+    manager._init_session_lifecycle_state()
+    manager.is_active = True
+    client = manager.session
+    manager._bind_session_lifecycle_callbacks(client)
+    switch = AsyncMock(return_value="")
+    monkeypatch.setattr(router, "get_session_manager", lambda: {"Lan": manager})
+    monkeypatch.setattr(router, "_switch_nekopower_on", switch)
+    manager.message_handler_task = None
+    try:
+        await _submit_independent_input(manager)
+        await receive(output_transcription=SimpleNamespace(text="First reply"))
+        await receive(call="ask")
+        question = cards.waiting_card("Lan")
+        assert question
+        assert client._gemini_external_outcome_token is not None
+        _arm_gemini_reconnect(client, replacement=_GeminiReceiveSession())
+        if finished:
+            await receive(turn_complete=True)
+
+        previous = client._connection_generation
+        await _prepare_independent_input(manager, turn_id=2)
+        assert manager.session is client
+        assert client._connection_generation == previous + (0 if finished else 1)
+        assert cards.waiting_card("Lan") == question
+        switch.assert_not_awaited()
+
+        answer = {"question_id": question, "choice": "yes"}
+        result = await router.proxy_commission_answer(cards.task_id_for("Lan"), answer)
+        assert result == {"success": True, "outcome": cards.ACCEPTED}
+        replay = await router.proxy_commission_answer(cards.task_id_for("Lan"), answer)
+        assert replay.status_code == 409
+        switch.assert_awaited_once_with(manager, "Lan")
+    finally:
+        task = manager.message_handler_task
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 async def _submit_across_reconnect(manager, *, during_wait=None, replacement=None):

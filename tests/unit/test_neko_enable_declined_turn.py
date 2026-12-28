@@ -187,27 +187,78 @@ async def test_tool_cannot_open_a_card_after_wait_bubble_reconnect(roles):
     a.websocket.send_json.assert_not_awaited()
 
 
-async def test_reconnect_invalidates_display_and_final_claim(roles):
+async def test_reconnect_keeps_one_card_until_its_original_expiry(roles, monkeypatch):
+    a, _ = roles
+    now = 100.0
+    monkeypatch.setattr(cards, "_now", lambda value: now if value is None else value)
+    question = await a.ask()
+    for _ in range(2):
+        a.session._connection_generation += 1
+        now += 55
+        assert cards.waiting_card("A") == question
+        await a.call()
+        assert cards.waiting_card("A") == question
+    a.websocket.send_json.assert_awaited_once()
+    now = 100.0 + cards.CARD_SECONDS
+    assert cards.waiting_card("A") is None
+    assert await a.answer_enable_nekopower_card(question, choice="yes") == cards.STALE
+    assert not cards.cooling_down("A")
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ({"choice": "yes"}, cards.ACCEPTED),
+    ({"choice": "no", "note": "synthetic note"}, cards.DECLINED),
+    ({"text": "synthetic note"}, cards.WORDS),
+])
+@pytest.mark.parametrize("during_close", [False, True])
+async def test_answer_survives_transport_reconnect(roles, monkeypatch, answer, expected, during_close):
     a, _ = roles
     question = await a.ask()
-    a.session._connection_generation += 1
-    assert await a.answer_enable_nekopower_card(question, choice="no") == cards.STALE
-    assert not a.submit_proactive_callback.called
-    question = await a.ask()
-    ticket = cards.confirmation_ticket("A", question)
-    assert await a.answer_enable_nekopower_card(question, choice="yes") == cards.ACCEPTED
-    a.session._connection_generation += 1
-    assert not ticket.claim(question)
+    switch = AsyncMock(return_value="")
+    monkeypatch.setattr(router, "get_session_manager", lambda: {"A": a})
+    monkeypatch.setattr(router, "_switch_nekopower_on", switch)
+    generation = a.session._connection_generation
+
+    async def reconnect(_frame):
+        a.session._connection_generation += 1
+
+    if during_close:
+        a.websocket.send_json.side_effect = reconnect
+    else:
+        await reconnect(None)
+    task = cards.task_id_for("A")
+    payload = {"question_id": question, **answer}
+    result = await router.proxy_commission_answer(task, payload)
+    assert a.session._connection_generation == generation + 1
+    assert result == {"success": True, "outcome": expected}
+    assert cards.waiting_card("A") is None
+    replay = await router.proxy_commission_answer(task, payload)
+    assert replay.status_code == 409
+    if expected == cards.ACCEPTED:
+        switch.assert_awaited_once_with(a, "A")
+    else:
+        switch.assert_not_awaited()
+        a.submit_proactive_callback.assert_called_once()
+        assert "synthetic note" in a.submit_proactive_callback.call_args.args[0]["summary"]
+        assert not cards.cooling_down("A")
+        a.websocket.send_json.side_effect = None
+        a.note("next")
+        await a.decline(await a.ask())
+        assert cards.cooling_down("A") is (expected == cards.DECLINED)
 
 
-@pytest.mark.parametrize("change", ["name", "uid"])
+@pytest.mark.parametrize("change", ["name", "uid", "replace", "restart"])
 async def test_manager_reassigned_while_card_waits(roles, change):
     a, _ = roles
     question = await a.ask()
     if change == "name":
         a.lanlan_name = "C"
-    else:
+    elif change == "uid":
         a.character_basic_config["A"]["_reserved"]["character_uid"] = "c" * 32
+    elif change == "replace":
+        a.session = SimpleNamespace(_connection_generation=1)
+    else:
+        a._session_generation = 2
     assert cards.waiting_card("A") is None
     assert cards.answer("A", question, choice="no", manager=a) == cards.STALE
 
@@ -221,7 +272,7 @@ async def test_manager_reassigned_while_card_waits(roles, change):
     ({"choice": "no", "note": "another note"}, True),
     ({"choice": "no", "text": "  "}, False),
 ])
-async def test_no_action_or_report_crosses_a_connection_swap_during_close(
+async def test_no_action_or_report_crosses_a_new_session_during_close(
     roles, monkeypatch, answer, note_lost, replace_session,
 ):
     a, _ = roles
@@ -234,14 +285,14 @@ async def test_no_action_or_report_crosses_a_connection_swap_during_close(
     original = a.session
     generation = original._connection_generation
 
-    async def reconnect(frame):
+    async def change_session(frame):
         closed_frames.append(frame)
         if replace_session:
             a.session = SimpleNamespace(_connection_generation=generation)
         else:
-            a.session._connection_generation += 1
+            a._session_generation = 2
 
-    a.websocket.send_json.side_effect = reconnect
+    a.websocket.send_json.side_effect = change_session
     result = await router.proxy_commission_answer(
         cards.task_id_for("A"), {"question_id": question, **answer},
     )
@@ -250,7 +301,7 @@ async def test_no_action_or_report_crosses_a_connection_swap_during_close(
     if replace_session:
         assert a.session is not original
     else:
-        assert a.session is original and a.session._connection_generation == generation + 1
+        assert a.session is original and a._session_generation == 2
     switch.assert_not_awaited()
     a.submit_proactive_callback.assert_not_called()
     assert cards.waiting_card("A") is None
@@ -295,7 +346,7 @@ async def test_only_an_accepted_yes_breaks_the_refusal_streak(roles, monkeypatch
         cards.task_id_for("A"), {"question_id": question, "choice": "yes"},
     )
     a.websocket.send_json.side_effect = None
-    stale = during_close in ("reconnect", "replace", "supersede")
+    stale = during_close in ("replace", "supersede")
     if stale:
         assert result.status_code == 409
         switch.assert_not_awaited()
