@@ -56,7 +56,7 @@ type CompactSpeechPresentationOptions = {
   compactSpeechRef: React.RefObject<HTMLDivElement>;
   compactContentHiddenRef: React.RefObject<boolean>;
   compactPointerGuardRef: React.RefObject<CompactPointerGuard>;
-  compactToolOriginDragRef: React.RefObject<{ moved: boolean }>;
+  compactToolOriginDragRef: React.RefObject<{ moved: boolean; pointerType: string }>;
   compactSurfaceResizeStateRef: ReturnType<typeof useCompactSurfaceResize>['compactSurfaceResizeStateRef'];
   guardCompactPointerSoft: () => void;
 };
@@ -237,6 +237,7 @@ export function useCompactSpeechPresentation({
     if (!isCompactSurface) return undefined;
     let enterTimer = 0;
     let leaveTimer = 0;
+    let desktopReleasePointerId: number | null = null;
     let lastPoint: { x: number; y: number } | null = null;
     const onHandle = (x: number, y: number) => {
       const handle = document.querySelector('.compact-history-visibility-handle');
@@ -250,11 +251,13 @@ export function useCompactSpeechPresentation({
     const clearLeave = () => {
       if (leaveTimer) window.clearTimeout(leaveTimer);
       leaveTimer = 0;
+      desktopReleasePointerId = null;
     };
     const scheduleCollapse = () => {
       if (!compactSpeechExpandedRef.current || leaveTimer || compactSpeechKeyboardExpandRef.current) return;
       leaveTimer = window.setTimeout(() => {
         leaveTimer = 0;
+        desktopReleasePointerId = null;
         if (lastPoint && compactSpeechZoneRef.current(lastPoint.x, lastPoint.y)) return;
         setCompactSpeechExpandedState(false);
       }, COMPACT_SPEECH_COLLAPSE_DELAY_MS);
@@ -289,6 +292,7 @@ export function useCompactSpeechPresentation({
     // 触屏：长按展开，点别处收回
     let longPressTimer = 0;
     const handlePointerDown = (event: PointerEvent) => {
+      desktopReleasePointerId = null;
       if (event.pointerType !== 'touch') return;
       const point = { x: event.clientX, y: event.clientY };
       if (compactSpeechZoneRef.current(point.x, point.y)) {
@@ -304,6 +308,14 @@ export function useCompactSpeechPresentation({
     const cancelLongPress = () => {
       if (longPressTimer) window.clearTimeout(longPressTimer);
       longPressTimer = 0;
+    };
+    const handlePointerUp = (event: PointerEvent) => {
+      cancelLongPress();
+      // 桌面壳先结束拖动时，收回前仍可用这次 pointerup 的实际落点修正最后一次移动的位置。
+      if (desktopReleasePointerId === event.pointerId) {
+        lastPoint = { x: event.clientX, y: event.clientY };
+        desktopReleasePointerId = null;
+      }
     };
     const clearTimers = () => {
       clearEnter();
@@ -321,19 +333,25 @@ export function useCompactSpeechPresentation({
       }
     };
     const handleDragEnd = (event: Event) => {
-      if (!compactToolOriginDragRef.current?.moved) return;
+      const drag = compactToolOriginDragRef.current;
+      if (!drag?.moved) return;
       resumeHeights?.();
       resumeHeights = undefined;
+      // 触屏长按展开后，等下次点在文字外面再收回。
+      if (drag.pointerType === 'touch') return;
       // 松手后未必还有 pointermove，用落点和移动后的文字区域重新判断。
-      const detail = (event as CustomEvent<{ reason: string; clientX: number; clientY: number }>).detail;
-      lastPoint = detail?.reason === 'pointerup' ? { x: detail.clientX, y: detail.clientY } : null;
+      const detail = (event as CustomEvent<{ reason: string; pointerId: number; clientX: number; clientY: number }>).detail;
+      const desktopRelease = detail?.reason === 'desktop-release';
+      const released = desktopRelease || detail?.reason === 'pointerup' || detail?.reason === 'buttons-release';
+      lastPoint = released ? { x: detail.clientX, y: detail.clientY } : null;
       scheduleCollapse();
+      if (desktopRelease && leaveTimer) desktopReleasePointerId = detail.pointerId;
     };
     window.addEventListener('neko:compact-surface-drag-grab', handleDragGrab);
     window.addEventListener('neko:compact-surface-drag-end', handleDragEnd);
     document.addEventListener('pointermove', handleMove, true);
     document.addEventListener('pointerdown', handlePointerDown, true);
-    document.addEventListener('pointerup', cancelLongPress, true);
+    document.addEventListener('pointerup', handlePointerUp, true);
     document.addEventListener('pointercancel', cancelLongPress, true);
     return () => {
       clearTimers();
@@ -342,7 +360,7 @@ export function useCompactSpeechPresentation({
       window.removeEventListener('neko:compact-surface-drag-end', handleDragEnd);
       document.removeEventListener('pointermove', handleMove, true);
       document.removeEventListener('pointerdown', handlePointerDown, true);
-      document.removeEventListener('pointerup', cancelLongPress, true);
+      document.removeEventListener('pointerup', handlePointerUp, true);
       document.removeEventListener('pointercancel', cancelLongPress, true);
     };
   }, [isCompactSurface, setCompactSpeechExpandedState]);
