@@ -2577,6 +2577,7 @@ test('a delayed parameter mirror does not retire a newer home drag waiting for i
         });
     h.window.electronScreen = { getCurrentDisplay: () => new Promise(resolve => { finishLookup = resolve; }) };
     const pending = h.manager._savePositionAfterInteraction();
+    while (!finishMirror) await new Promise(resolve => setImmediate(resolve));
     finishMirror({ json: async () => ({ success: true }) });
     assert.equal((await saving).prefSuccess, true);
     finishLookup(null);

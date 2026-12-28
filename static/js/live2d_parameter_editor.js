@@ -2270,8 +2270,26 @@ async function persistParameterDraft(modelInfo, model, parameters, dependencies 
     const manager = dependencies.manager || window.live2dManager;
     const position = { x: model.x, y: model.y };
     const scale = { x: model.scale.x, y: model.scale.y };
-    // 目录镜像可能晚于主页的新拖动完成，布局顺序以本次采集为准。
+    // 布局顺序以本次采集为准，晚于它的主页拖动不能被盖掉。
     const layoutWrite = manager?._beginLive2DLayoutWrite?.(modelInfo.path);
+
+    // 先存真正生效的偏好；模型目录里的镜像可以失败，也不能让偏好陪着等
+    let prefSuccess = false;
+    let prefError = null;
+    try {
+        prefSuccess = await manager.saveUserPreferences(
+            modelInfo.path,
+            position,
+            scale,
+            parameters,
+            undefined,
+            undefined,
+            'replace',
+            { layoutWrite }
+        );
+    } catch (error) {
+        prefError = error.message;
+    }
 
     let fileSuccess = false;
     let fileError = null;
@@ -2288,23 +2306,6 @@ async function persistParameterDraft(modelInfo, model, parameters, dependencies 
         if (!fileSuccess) fileError = fileResult.error || `HTTP ${fileResponse.status}`;
     } catch (error) {
         fileError = error.message;
-    }
-
-    let prefSuccess = false;
-    let prefError = null;
-    try {
-        prefSuccess = await manager.saveUserPreferences(
-            modelInfo.path,
-            position,
-            scale,
-            parameters,
-            undefined,
-            undefined,
-            'replace',
-            { layoutWrite }
-        );
-    } catch (error) {
-        prefError = error.message;
     }
 
     return { fileSuccess, fileError, prefSuccess, prefError };
