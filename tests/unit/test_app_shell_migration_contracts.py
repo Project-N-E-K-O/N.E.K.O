@@ -881,6 +881,7 @@ def test_new_chat_host_ts_modules_are_strictly_erasable_and_uphold_host_invarian
             "frontend/app-shell/src/chat-host/message-contracts.ts",
             "frontend/app-shell/src/chat-host/interactions.ts",
             "frontend/app-shell/src/chat-host/minimized-yarn-thread.ts",
+            "frontend/app-shell/src/chat-host/face-typing-relay.ts",
             "frontend/app-shell/src/chat-host/index.ts",
             "frontend/app-shell/src/chat-host/surface.ts",
             "frontend/app-shell/src/chat-host/user-avatar.ts",
