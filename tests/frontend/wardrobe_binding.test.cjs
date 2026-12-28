@@ -4767,25 +4767,65 @@ test('failed newer card refresh offers retry in the real template and preserves 
 for (const replacement of [false,true]) {
     test('list publication handles a concurrent autosave, replaced='+replacement,async()=>{
         const ctx = cardRefreshFixture({readyState:'loading',addEventListener(){},getElementById:()=>null});
-        const role = (description,uid='a')=>({description,_reserved:{character_uid:uid}});
-        ctx.syncCharacterCardCache('A',role('initial'),{render:false});
-        ctx.loadCharacterData = async()=>({猫娘:{B:{},A:role('remote',replacement?'other':'a')}});
+        const role = (description,model,uid='a')=>({description,voice_id:model,
+            _reserved:{character_uid:uid,avatar:{live2d:{model_path:model}}}});
+        ctx.syncCharacterCardCache('A',role('initial','old'),{render:false});
+        let reads=0, imports=0;
+        ctx.loadCharacterData = async()=>{
+            reads++;
+            const latest = replacement ? role('remote','new','other') : role(reads===1?'before':'saved','new');
+            return {猫娘:{B:{},A:latest}};
+        };
         const importing = Promise.withResolvers(), pending = Promise.withResolvers();
         ctx.fetch = async url=>{
             if(!url.endsWith('character-card/list')) return {ok:false};
+            imports++;
             importing.resolve();
             return {ok:true,json:()=>pending.promise};
         };
         const loading = ctx.loadCharacterCards();
         await importing.promise;
-        ctx.syncCharacterCardCache('A',role('saved'),{render:false});
+        ctx.syncCharacterCardCache('A',role('saved','old'),{render:false});
         pending.resolve({success:true,character_cards:[{name:'A',description:'imported'}]});
         await loading;
         const [,current,imported] = ctx.window.characterCards;
         assert.equal(current.description,replacement?'remote':'saved');
         assert.equal(current.rawData.description,current.description);
+        assert.equal(current.rawData._reserved.avatar.live2d.model_path,'new');
+        assert.equal(current.rawData.voice_id,'new');
+        assert.equal(reads,2);
+        assert.equal(imports,1);
         assert.equal(current.id,2);
         assert.equal(imported.description,'imported');
         assert.equal(vm.runInContext('globalCharacterCards === window.characterCards',ctx),true);
+    });
+}
+
+for (const mode of ['saved-again','superseded','failed']) {
+    test('concurrent card re-read: '+mode, async()=>{
+        const ctx = cardRefreshFixture({readyState:'loading',addEventListener(){},getElementById:()=>null});
+        const read = Promise.withResolvers(), waiting = Promise.withResolvers();
+        let count=0, imports=0;
+        ctx.loadCharacterData = async()=>{
+            if (++count===2) {
+                waiting.resolve();
+                return read.promise;
+            }
+            return {猫娘:{A:{description:count===1?'start':'latest'}}};
+        };
+        ctx.fetch = async url=>{
+            if (url.endsWith('character-card/list') && ++imports===1) {
+                ctx.syncCharacterCardCache('A',{description:'local'},{render:false});
+            }
+            return {ok:false};
+        };
+        const loading = ctx.loadCharacterCards();
+        await waiting.promise;
+        if (mode==='saved-again') ctx.syncCharacterCardCache('A',{description:'latest'},{render:false});
+        if (mode==='superseded') await ctx.loadCharacterCards();
+        read.resolve(mode==='failed'?null:{猫娘:{A:{description:'obsolete'}}});
+        await loading;
+        assert.equal(ctx.window.characterCards[0].description,mode==='failed'?'local':'latest');
+        assert.equal(imports,mode==='superseded'?2:1);
     });
 }

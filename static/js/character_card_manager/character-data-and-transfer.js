@@ -480,7 +480,7 @@ async function loadCharacterCards() {
 
     // syncCharacterCardCache replaces entries on save. Remember references, not
     // the array itself, which can be updated in place while either read awaits.
-    const cacheBefore = new Set(window.characterCards || []);
+    let cacheBefore = new Set(window.characterCards || []);
     const container = document.getElementById('chara-cards-container');
     function showListStatus(failed) {
         if (!container) return;
@@ -508,7 +508,7 @@ async function loadCharacterCards() {
         }
     }
     showListStatus(false);
-    const characterData = await loadCharacterData();
+    let characterData = await loadCharacterData();
     if (loadSequence !== characterCardLoadSequence) return;
     if (!characterData) {
         showListStatus(true);
@@ -518,6 +518,36 @@ async function loadCharacterCards() {
     // 模型扫描可能受 Linux 新存储根、创意工坊目录或 Steam 状态影响变慢。
     // 角色列表不应被模型扫描阻塞；扫描完成后再用于预览/上传等增强能力。
     const modelScanPromise = scanModels(loadSequence);
+
+    // Fetch imports once, independently of any role re-read below.
+    const imported = [];
+    try {
+        const response = await fetch('/api/characters/character-card/list');
+        if (response.ok) {
+            const data = await response.json();
+            if (data.success) {
+                for (const {name, description, tags, rawData} of data.character_cards) {
+                    imported.push({name, description, tags, rawData});
+                }
+            }
+        }
+    } catch (error) {
+        console.error('从character_cards文件夹加载角色卡失败:', error);
+    }
+
+    if (loadSequence !== characterCardLoadSequence) return;
+    // Autosave publishes the new profile with cached model/voice fields. If
+    // it overlaps a read, get both from the server after the save, including
+    // cleared fields and the latest identity. Never publish a superseded read.
+    while ((window.characterCards || []).some(card => card?.originalName && !cacheBefore.has(card))) {
+        cacheBefore = new Set(window.characterCards);
+        characterData = await loadCharacterData();
+        if (loadSequence !== characterCardLoadSequence) return;
+        if (!characterData) {
+            showListStatus(true);
+            return;
+        }
+    }
 
     // 每次加载单独组装列表，避免较慢的请求把旧导入卡追加到新列表。
     const cards = [];
@@ -532,42 +562,9 @@ async function loadCharacterCards() {
         cards.push(buildCharacterCardEntry(name, data, idCounter++));
     }
 
-    // 从character_cards文件夹加载角色卡
-    try {
-        const response = await fetch('/api/characters/character-card/list');
-        if (response.ok) {
-            const data = await response.json();
-            if (data.success) {
-                for (const card of data.character_cards) {
-                    cards.push({
-                        id: idCounter++,
-                        name: card.name,
-                        description: card.description,
-                        tags: card.tags,
-                        rawData: card.rawData
-                    });
-                }
-            }
-        }
-    } catch (error) {
-        console.error('从character_cards文件夹加载角色卡失败:', error);
-    }
-
-    // 扫描模型文件夹中的 character_settings JSON 文件仅用于旧格式兼容，不能阻塞角色管理主列表。
+    for (const card of imported) cards.push({id: idCounter++, ...card});
     const characterSettingsStartId = idCounter;
 
-    if (loadSequence !== characterCardLoadSequence) return;
-    // Keep saves made during this load, without transferring them to an
-    // imported card or to a same-name replacement with a different UID.
-    const saved = new Map();
-    for (const card of window.characterCards || []) {
-        if (card?.originalName && !cacheBefore.has(card)) saved.set(card.originalName, card);
-    }
-    const uid = card => card.rawData?._reserved?.character_uid || card.rawData?.character_uid || '';
-    for (const [index, card] of cards.entries()) {
-        const local = saved.get(card?.originalName);
-        if (local && uid(local) === uid(card)) cards[index] = { ...local, id: card.id };
-    }
     window.characterCards = cards;
     globalCharacterCards = cards;
     refreshCharacterCardSelectOptions();
