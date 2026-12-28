@@ -270,12 +270,12 @@ const RequestHelper = {
     /**
      * 统一的 JSON API 请求方法
      * @param {string} url - 请求 URL
-     * @param {object} options - fetch 选项（method, headers, body 等）
+     * @param {object} options - fetch 选项（method, headers, body 等）；send 换掉用来发请求的函数（写接口要带令牌的）
      * @param {number} timeout - 超时时间（毫秒），默认 10000
      * @returns {Promise<object>} 解析后的 JSON 数据
      * @throws {Error} 如果请求失败、超时或响应不是有效的 JSON
      */
-    async fetchJson(url, options = {}, timeout = 10000) {
+    async fetchJson(url, { send = fetch, ...options } = {}, timeout = 10000) {
         const method = (options.method || 'GET').toUpperCase();
         const needsConfirmation = method === 'PUT' || method === 'DELETE';
         const controller = new AbortController();
@@ -283,7 +283,7 @@ const RequestHelper = {
         let response;
 
         try {
-            response = await fetch(url, {
+            response = await send(url, {
                 ...options,
                 signal: controller.signal
             });

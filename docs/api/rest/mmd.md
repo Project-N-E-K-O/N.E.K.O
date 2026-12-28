@@ -18,6 +18,8 @@ Every path in this table is relative to `/api/model/mmd` and has no trailing sla
 MMD expressions are morph-target / blendshape based: an emotion is rendered by driving the model's named morphs. The emotion mapping endpoints below associate emotion labels with a model's morph targets.
 :::
 
+Every `POST` here writes to the local machine. It needs two things, or it gets `403` with `error_code: "csrf_validation_failed"`: an `Origin` (or `Referer`) that matches the service's own address, which N.E.K.O.'s pages send by themselves, and the `X-CSRF-Token` header (`autostart_csrf_token` from `/api/config/mutation_token`). A script has to send both.
+
 ## Upload
 
 ### `POST /api/model/mmd/upload`
@@ -143,7 +145,7 @@ Create or update the emotion mapping for a model. The mapping is persisted per m
 
 ## Error boundary
 
-Application errors use `{ "success": false, "error": "..." }`. Invalid uploads, unsafe paths, unsupported file types, built-in-model deletion, and malformed mapping bodies normally return HTTP `400`; a missing model/animation returns `404`, while storage and unexpected failures return `500`. There is no separate authentication layer on these first-party routes, so do not expose the main-server port to untrusted clients.
+Application errors use `{ "success": false, "error": "..." }`. Invalid uploads, unsafe paths, unsupported file types, built-in-model deletion, and malformed mapping bodies normally return HTTP `400`; a missing model/animation returns `404`, while storage and unexpected failures return `500`. Apart from the check on `POST` described above, these first-party routes have no authentication layer of their own, so do not expose the main-server port to untrusted clients.
 
 ## Delete
 

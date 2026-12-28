@@ -168,7 +168,7 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         console,
         window: { mmdManager: modelLoaded ? { currentModel: {} } : null },
         FormData: class { append() {} },
-        fetch: async () => {
+        modelManagerMutationFetch: async () => {
             listPayload = listAfter;
             return { json: async () => uploadResponse };
         },

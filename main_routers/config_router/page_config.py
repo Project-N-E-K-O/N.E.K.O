@@ -239,6 +239,17 @@ def _resolve_pngtuber_image_path(image_path: str, _config_manager, target_name: 
     return ""
 
 
+@router.get("/mutation_token")
+async def get_mutation_token(response: Response):
+    """The token local writes carry, and nothing else.
+
+    /page_config returns it as well, but resolves the character's model first and
+    may wait for Steam to do so. A save must not wait for that.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    return {"autostart_csrf_token": AUTOSTART_CSRF_TOKEN}
+
+
 # ``lanlan_name`` is a legacy name for the character name. FastAPI takes the query
 # parameter name from the argument name, so route arguments keep it.
 @router.get("/page_config")

@@ -22,6 +22,7 @@ import utils.config_manager as config_manager_module
 from app.main_server import workshop_runtime
 from main_routers import live2d_router, mmd_router, vrm_router
 from main_routers import workshop_router
+from main_routers.system_router import _shared as system_shared
 from main_routers.workshop_router import items as wr_items
 from main_routers.workshop_router import ugc as wr_ugc
 from utils import frontend_utils
@@ -120,7 +121,8 @@ def _client(libs, items, *, static_cls=WorkshopStaticFiles):
     for router in (live2d_router, mmd_router, vrm_router):
         app.include_router(router.router)
     app.mount("/workshop", static_cls(directory=str(libs.a)), name="workshop")
-    return TestClient(app)
+    # What the app's own pages send with a write.
+    return TestClient(app, headers={"Origin": "http://testserver", "X-CSRF-Token": system_shared.AUTOSTART_CSRF_TOKEN})
 
 
 @pytest.fixture(autouse=True)

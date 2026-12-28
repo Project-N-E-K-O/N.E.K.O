@@ -21,10 +21,12 @@ from .model_file_errors import ModelFileError, model_file_error
 from .pngtuber_importers import PNGTuberImportError, import_pngtuber_package
 from .shared_state import get_config_manager
 from .system_router import _validate_local_mutation_request
+from .system_router._shared import LocalMutationRoute
 from utils.asyncio_executor import to_thread_through_cancellation
 from utils.logger_config import get_module_logger
 
 router = APIRouter(prefix="/api/model/pngtuber", tags=["pngtuber"])
+guarded_router = APIRouter(route_class=LocalMutationRoute)
 logger = get_module_logger(__name__, "Main")
 
 PNGTUBER_USER_PATH = "/user_pngtuber"
@@ -273,7 +275,7 @@ def _validate_model_package(package_dir: Path, model_json: dict) -> None:
             raise ModelFileError("pngtuber_image_missing", f"{key} 引用的文件不存在: {value}", field=key, file=value)
 
 
-@router.post("/upload_model")
+@guarded_router.post("/upload_model")
 async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
     if not files:
         return model_file_error("no_file", "没有上传文件")
@@ -593,3 +595,6 @@ async def cancel_optional_pngtuber(model_id: str, request: Request):
 def _optional_storage_error(error):
     logger.warning("Optional PNGTuber storage unavailable: %s", error, exc_info=True)
     return JSONResponse(status_code=503, content={"success": False, "error_code": "optional_storage_unavailable", "error": "Optional model storage is unavailable; check permissions and retry"})
+
+
+router.include_router(guarded_router)

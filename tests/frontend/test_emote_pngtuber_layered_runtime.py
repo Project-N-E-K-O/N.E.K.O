@@ -89,7 +89,8 @@ BUILD_AND_UPLOAD = r"""async ([folder]) => {
 
     const form = new FormData();
     files.forEach((f) => form.append('files', new Blob([f.data]), f.path));
-    const res = await fetch('/api/model/pngtuber/upload_model', { method: 'POST', body: form });
+    const token = (await (await fetch('/api/config/page_config')).json()).autostart_csrf_token;
+    const res = await fetch('/api/model/pngtuber/upload_model', { method: 'POST', body: form, headers: { 'X-CSRF-Token': token } });
     const json = await res.json().catch(() => ({}));
     return { ok: Boolean(json.success), json, stateCount: built.metadata.state_count };
 }"""
@@ -384,7 +385,8 @@ WRAP_BUILD_AND_UPLOAD = r"""async ([folder]) => {
 
     const form = new FormData();
     files.forEach((f) => form.append('files', new Blob([f.data]), f.path));
-    const res = await fetch('/api/model/pngtuber/upload_model', { method: 'POST', body: form });
+    const token = (await (await fetch('/api/config/page_config')).json()).autostart_csrf_token;
+    const res = await fetch('/api/model/pngtuber/upload_model', { method: 'POST', body: form, headers: { 'X-CSRF-Token': token } });
     const json = await res.json().catch(() => ({}));
     return { ok: Boolean(json.success), json, grid: {
         hframes: own.hframes, vframes: own.vframes, frames: own.frames,
@@ -569,7 +571,8 @@ SLOT_BUILD_AND_UPLOAD = r"""async ([folder, states, priority]) => {
 
     const form = new FormData();
     files.forEach((f) => form.append('files', new Blob([f.data]), f.path));
-    const res = await fetch('/api/model/pngtuber/upload_model', { method: 'POST', body: form });
+    const token = (await (await fetch('/api/config/page_config')).json()).autostart_csrf_token;
+    const res = await fetch('/api/model/pngtuber/upload_model', { method: 'POST', body: form, headers: { 'X-CSRF-Token': token } });
     const json = await res.json().catch(() => ({}));
     return { ok: Boolean(json.success), json, catalog: built.metadata.state_catalog.map((s) => s.name) };
 }"""

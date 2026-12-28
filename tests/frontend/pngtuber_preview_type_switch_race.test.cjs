@@ -970,7 +970,7 @@ test('世代号声明位置：必须先于初始化首个 switchModelDisplay 调
 });
 
 test('上传流程：列表刷新过期时不得继续选中/兜底直载（Codex P2@3193）', () => {
-    const uploadIdx = source.indexOf("await fetch('/api/model/pngtuber/upload_model'");
+    const uploadIdx = source.indexOf("await modelManagerMutationFetch('/api/model/pngtuber/upload_model'");
     assert.ok(uploadIdx > 0, '上传流程不存在');
     const uploadBlock = source.slice(uploadIdx, source.indexOf('uploadBtn.disabled = false;', uploadIdx));
     // 刷新结果必须被消费：过期（false）时跳过「选中新模型/兜底 loadPNGTuberAvatar」，

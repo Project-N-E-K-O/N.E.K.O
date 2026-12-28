@@ -125,6 +125,7 @@ older window's request even when it finishes last.
 | Method and path | Purpose |
 |---|---|
 | `GET /api/config/page_config` | Resolve the named/current character and model paths for Live2D, VRM, MMD, or PNGTuber. Optional query: `lanlan_name`. Response is `no-store`. |
+| `GET /api/config/mutation_token` | Return only `autostart_csrf_token`, the value for the `X-CSRF-Token` header. `page_config` returns it too, but may wait for a Steam query first. Response is `no-store`. |
 | `GET /api/config/character_reserved_fields` | Return the reserved character-profile field configuration shared by frontend and backend validation. |
 | `GET /api/config/steam_language` | Return the Steam locale plus GeoIP-derived locale hints when available. |
 | `GET /api/config/user_language` | Return the user's configured language for frontend/subtitle use. |
@@ -157,6 +158,7 @@ GET  /api/config/steam_language
 GET  /api/config/user_language
 GET  /api/config/character_reserved_fields
 GET  /api/config/page_config
+GET  /api/config/mutation_token
 GET  /api/config/preferences
 POST /api/config/preferences
 POST /api/config/preferences/set-preferred
