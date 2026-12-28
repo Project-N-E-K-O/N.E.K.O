@@ -9111,6 +9111,87 @@ describe('compact composer behaviors kept from the design review', () => {
       expect(speech).toHaveAttribute('data-speech-expanded', 'true');
     });
 
+    it.each(['pointerUp', 'pointerCancel'] as const)('keeps the bar expanded during a yarn-ball drag until %s', async (end) => {
+      vi.useFakeTimers();
+      const { container } = renderLongLine();
+      const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      const ball = container.querySelector('.compact-chat-minimize-ball') as HTMLElement;
+      const pointer = { pointerId: 1, pointerType: 'mouse', clientX: 27, clientY: 127 };
+
+      moveTo(150, 140);
+      await advance(300);
+      const height = shell.style.getPropertyValue('--compact-frame-h');
+      expect(parseFloat(height)).toBeGreaterThan(54);
+
+      // 移到球上已经触发延迟收回。拖动期间不能改变宿主用来定位历史区的高度。
+      moveTo(pointer.clientX, pointer.clientY);
+      fireEvent.pointerDown(ball, { ...pointer, button: 0, buttons: 1 });
+      fireEvent.pointerMove(document, { ...pointer, clientY: 180, movementY: 53, buttons: 1 });
+      await advance(800);
+      expect(speech).toHaveAttribute('data-speech-expanded', 'true');
+      expect(shell.style.getPropertyValue('--compact-frame-h')).toBe(height);
+
+      // 松手后鼠标不再移动也要收回，之后仍能正常悬停展开。
+      fireEvent[end](document, { ...pointer, clientY: 180 });
+      await advance(400);
+      expect(speech).not.toHaveAttribute('data-speech-expanded');
+      expect(shell.style.getPropertyValue('--compact-frame-h')).toBe('54px');
+      moveTo(150, 140);
+      await advance(300);
+      expect(speech).toHaveAttribute('data-speech-expanded', 'true');
+    });
+
+    it.each(['mouse', 'touch'])('cancels pending expansion when a %s gesture becomes a drag', async pointerType => {
+      vi.useFakeTimers();
+      const { container } = renderLongLine();
+      const capsule = container.querySelector('.compact-chat-capsule-button') as HTMLElement;
+      const pointer = { pointerId: 1, pointerType, clientX: 150, clientY: 140 };
+      if (pointerType === 'mouse') moveTo(150, 140);
+      fireEvent.pointerDown(capsule, { ...pointer, button: 0, buttons: 1 });
+      fireEvent.pointerMove(document, { ...pointer, clientX: 170, movementX: 20, buttons: 1 });
+      await advance(600);
+      expect(container.querySelector('.compact-chat-speech')).not.toHaveAttribute('data-speech-expanded');
+      fireEvent.pointerUp(document, { ...pointer, clientX: 170 });
+    });
+
+    it('pauses only the in-flight speech and frame heights and checks the new pointer position on release', async () => {
+      vi.useFakeTimers();
+      const { container } = renderLongLine();
+      const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      const ball = container.querySelector('.compact-chat-minimize-ball') as HTMLElement;
+      const transition = (transitionProperty: string) => ({
+        transitionProperty,
+        playState: 'running',
+        currentTime: 80,
+        pause() { this.playState = 'paused'; },
+        play() { this.playState = 'running'; },
+      });
+      const frameHeight = transition('--compact-frame-h');
+      const textHeight = transition('height');
+      const opacity = transition('opacity');
+      Object.defineProperty(shell, 'getAnimations', { value: () => [frameHeight] });
+      Object.defineProperty(speech, 'getAnimations', { value: () => [opacity, textHeight] });
+
+      moveTo(150, 140);
+      await advance(300);
+      moveTo(27, 127);
+      const pointer = { pointerId: 1, pointerType: 'mouse', clientY: 127 };
+      fireEvent.pointerDown(ball, { ...pointer, clientX: 27, button: 0, buttons: 1 });
+      fireEvent.pointerMove(document, { ...pointer, clientX: 40, movementX: 13, buttons: 1 });
+      expect(frameHeight.playState).toBe('paused');
+      expect(textHeight.playState).toBe('paused');
+      expect(opacity.playState).toBe('running');
+
+      // 拖到窗口边界时条会停下，鼠标可以落回文字上。
+      fireEvent.pointerUp(document, { ...pointer, clientX: 150 });
+      expect(frameHeight.playState).toBe('running');
+      expect(textHeight.playState).toBe('running');
+      await advance(400);
+      expect(speech).toHaveAttribute('data-speech-expanded', 'true');
+    });
+
     it('after the full line folds back, a click on the unmoved control under the mouse still works; only new things are blocked', async () => {
       vi.useFakeTimers();
       const { container } = renderLongLine();

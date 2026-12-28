@@ -18,6 +18,30 @@ const COMPACT_SPEECH_EXPAND_DELAY_MS = 250;
 const COMPACT_SPEECH_COLLAPSE_DELAY_MS = 300;
 const COMPACT_SPEECH_LONG_PRESS_MS = 450;
 
+// 在展开或收回的过渡中抓住条时，文字和外框要一起停在当前高度。
+function pauseSpeechHeightTransitions(speech: HTMLElement) {
+  const runningTransition = (node: Element | null, property: string) => node?.getAnimations?.().find(
+    animation => animation.playState === 'running' && 'transitionProperty' in animation && animation.transitionProperty === property,
+  );
+  const textHeight = runningTransition(speech, 'height');
+  if (!textHeight) return;
+  const frameHeight = runningTransition(speech.closest('.compact-chat-surface-shell'), '--compact-frame-h');
+  if (!frameHeight) return;
+
+  const heights = [textHeight, frameHeight];
+  for (const animation of heights) {
+    // pause() 到下一帧才生效，回写当前进度，避免比宿主刚量到的高度多走一帧。
+    const time = animation.currentTime;
+    animation.pause();
+    if (time !== null) animation.currentTime = time;
+  }
+  return () => {
+    for (const animation of heights) {
+      if (animation.playState === 'paused') animation.play();
+    }
+  };
+}
+
 type CompactSpeechPresentationOptions = {
   caption: CompactCaption;
   reveal: SpeechRevealTicker;
@@ -225,6 +249,14 @@ export function useCompactSpeechPresentation({
       if (leaveTimer) window.clearTimeout(leaveTimer);
       leaveTimer = 0;
     };
+    const scheduleCollapse = () => {
+      if (!compactSpeechExpandedRef.current || leaveTimer || compactSpeechKeyboardExpandRef.current) return;
+      leaveTimer = window.setTimeout(() => {
+        leaveTimer = 0;
+        if (lastPoint && compactSpeechZoneRef.current(lastPoint.x, lastPoint.y)) return;
+        setCompactSpeechExpandedState(false);
+      }, COMPACT_SPEECH_COLLAPSE_DELAY_MS);
+    };
     const handleMove = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return;
       if (event.movementX === 0 && event.movementY === 0) return;
@@ -250,13 +282,7 @@ export function useCompactSpeechPresentation({
         return;
       }
       clearEnter();
-      if (compactSpeechExpandedRef.current && !leaveTimer && !compactSpeechKeyboardExpandRef.current) {
-        leaveTimer = window.setTimeout(() => {
-          leaveTimer = 0;
-          if (lastPoint && compactSpeechZoneRef.current(lastPoint.x, lastPoint.y)) return;
-          setCompactSpeechExpandedState(false);
-        }, COMPACT_SPEECH_COLLAPSE_DELAY_MS);
-      }
+      scheduleCollapse();
     };
     // 触屏：长按展开，点别处收回
     let longPressTimer = 0;
@@ -277,14 +303,41 @@ export function useCompactSpeechPresentation({
       if (longPressTimer) window.clearTimeout(longPressTimer);
       longPressTimer = 0;
     };
+    const clearTimers = () => {
+      clearEnter();
+      clearLeave();
+      cancelLongPress();
+    };
+    // 从文字移到毛线球时可能已经排了收回。拖动途中改变条高会让历史区的锚点跳动。
+    let resumeHeights: (() => void) | undefined;
+    const handleDragGrab = () => {
+      if (!compactToolOriginDragRef.current?.moved) return;
+      clearTimers();
+      const speech = compactSpeechRef.current;
+      if (speech && compactSpeechPositionRef.current === 'inline') {
+        resumeHeights = pauseSpeechHeightTransitions(speech);
+      }
+    };
+    const handleDragEnd = (event: Event) => {
+      if (!compactToolOriginDragRef.current?.moved) return;
+      resumeHeights?.();
+      resumeHeights = undefined;
+      // 松手后未必还有 pointermove，用落点和移动后的文字区域重新判断。
+      const detail = (event as CustomEvent<{ reason: string; clientX: number; clientY: number }>).detail;
+      lastPoint = detail?.reason === 'pointerup' ? { x: detail.clientX, y: detail.clientY } : null;
+      scheduleCollapse();
+    };
+    window.addEventListener('neko:compact-surface-drag-grab', handleDragGrab);
+    window.addEventListener('neko:compact-surface-drag-end', handleDragEnd);
     document.addEventListener('pointermove', handleMove, true);
     document.addEventListener('pointerdown', handlePointerDown, true);
     document.addEventListener('pointerup', cancelLongPress, true);
     document.addEventListener('pointercancel', cancelLongPress, true);
     return () => {
-      clearEnter();
-      clearLeave();
-      cancelLongPress();
+      clearTimers();
+      resumeHeights?.();
+      window.removeEventListener('neko:compact-surface-drag-grab', handleDragGrab);
+      window.removeEventListener('neko:compact-surface-drag-end', handleDragEnd);
       document.removeEventListener('pointermove', handleMove, true);
       document.removeEventListener('pointerdown', handlePointerDown, true);
       document.removeEventListener('pointerup', cancelLongPress, true);
