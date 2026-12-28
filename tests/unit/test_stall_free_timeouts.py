@@ -27,7 +27,7 @@ async def clock(monkeypatch):
     select = selector.select
 
     class Clock:
-        now = loop.time()
+        now = 1000.0  # Not the loop's own: what floats round to would depend on how long the machine is up.
         late = 0.0
 
         def freeze(self, seconds: float) -> None:
@@ -402,7 +402,7 @@ async def test_a_test_can_ask_for_the_wall_clock(clock, limited):
     began = clock.now
     with pytest.raises(TimeoutError):
         await limited(work(), 5)
-    assert clock.now - began == 10
+    assert clock.now - began == pytest.approx(10, abs=1e-6)
 
 
 async def test_the_wall_clock_can_be_asked_for_in_part_of_a_test(clock):

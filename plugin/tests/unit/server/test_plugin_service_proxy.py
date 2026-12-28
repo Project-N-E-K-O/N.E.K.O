@@ -826,7 +826,7 @@ async def test_trailing_empty_segment_redirect_base_query_port_and_stalled_uploa
 
             async def stream(self):
                 yield b"part-1"
-                await asyncio.sleep(5.0)
+                await asyncio.Event().wait()  # Never ends by itself: a stall must not let it finish before the limit.
 
         class _StallAwareClient:
             is_closed = False
@@ -845,7 +845,9 @@ async def test_trailing_empty_segment_redirect_base_query_port_and_stalled_uploa
             lambda _grant: _StallAwareClient(),
         )
         with pytest.raises(HTTPException) as exc_info:
-            await proxy_module._proxy_http_request(_StalledRequest(), "stall_demo", "upload")  # type: ignore[arg-type]
+            await asyncio.wait_for(
+                proxy_module._proxy_http_request(_StalledRequest(), "stall_demo", "upload"), 30  # type: ignore[arg-type]
+            )
         assert exc_info.value.status_code == 504
         assert exc_info.value.headers["X-Error-Code"] == "PLUGIN_SERVICE_TIMEOUT"
     finally:
