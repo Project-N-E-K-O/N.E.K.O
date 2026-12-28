@@ -296,7 +296,7 @@ async def test_blocked_spawn_keeps_loop_responsive_and_retains_handles_until_ret
     class SlowProcess(FakeProcess):
         def start(self):
             entered.set()
-            assert release.wait(2)
+            assert release.wait(30)
             super().start()
 
     class SlowContext(ProcessContext):

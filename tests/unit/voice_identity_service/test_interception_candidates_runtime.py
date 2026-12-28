@@ -174,7 +174,7 @@ class BlockedNativeScorer(CandidateScorer):
 
     def score(self, pcm16, sample_rate_hz):
         self.started.set()
-        self.release.wait(2)
+        self.release.wait(30)
         return .9
 
 

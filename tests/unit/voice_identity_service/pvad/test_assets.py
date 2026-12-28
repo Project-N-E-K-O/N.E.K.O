@@ -224,7 +224,7 @@ async def test_close_is_bounded_while_download_native_io_is_blocked(
     def blocked_mkdir(path, *args, **kwargs):
         if path.name.startswith(".ecapa-"):
             entered.set()
-            assert release.wait(2)
+            assert release.wait(30)
         return original_mkdir(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "mkdir", blocked_mkdir)
@@ -251,7 +251,7 @@ async def test_initialize_cancellation_keeps_verifier_owned_until_it_returns(
 
     def blocked_verify(_directory):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(30)
         finished.set()
         raise ValueError("missing")
 

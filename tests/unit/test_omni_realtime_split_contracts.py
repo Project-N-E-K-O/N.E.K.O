@@ -24,6 +24,8 @@ from main_logic.omni_realtime_client._transport_contract import (
     resolve_realtime_transport_adapter,
 )
 
+from tests.support.cut_off_work import until_cut_off
+
 OmniRealtimeClient = omni_pkg.OmniRealtimeClient
 _arbiter_dispatch = omni_pkg._arbiter_dispatch
 _arbiter_events = omni_pkg._arbiter_events
@@ -231,7 +233,7 @@ async def test_arbiter_late_binding_stuck_release_timeout_and_wait_for(monkeypat
 
     async def _slow_release(_reason: str, _response_id: str | None) -> None:
         release_started.set()
-        await asyncio.sleep(1.0)
+        await until_cut_off()
 
     arbiter = _response_arbiter.RealtimeResponseArbiter(
         AsyncMock(),

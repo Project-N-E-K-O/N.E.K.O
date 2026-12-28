@@ -11,6 +11,7 @@ from services.theater import numeric_v2_workflow as workflow
 from services.theater.numeric_v2_runtime import NumericV2Runtime, NumericV2RuntimeError, TurnRequestV2
 from tests.unit.test_theater_numeric_v2_runtime import _binding
 from tests.unit.test_theater_review_round8_invitation import ACCEPT, OFFER, setup_case, turn
+from tests.support.cut_off_work import until_cut_off
 
 
 async def reinvite(runtime, current, key='reinvite'):
@@ -220,7 +221,7 @@ async def test_non_silent_reinvitation_rejection_keeps_store_unchanged(tmp_path,
         if verdict == 'error':
             raise ev.NumericV2EvaluatorError('numeric_v2_evaluator_invalid_json')
         if verdict == 'timeout':
-            await asyncio.sleep(0.1)
+            await until_cut_off()
         changes = {
             'not_present': {'offer_present': False},
             'missing_quote': {'offer_quote': ''},

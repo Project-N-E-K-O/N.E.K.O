@@ -534,7 +534,7 @@ async def test_timed_out_model_load_is_cancelled_and_model_is_released(
         def load(self) -> bool:
             self.load_calls += 1
             self.load_started.set()
-            if not self.load_release.wait(1.0):
+            if not self.load_release.wait(30):
                 raise TimeoutError("test did not release model load")
             return True
 

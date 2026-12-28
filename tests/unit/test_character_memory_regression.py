@@ -5962,7 +5962,7 @@ async def test_synced_delete_settles_provisional_save_before_returning(tmp_path,
         if value['当前猫娘'] == fallback and old in value['猫娘'] and not paused:
             paused = True
             loop.call_soon_threadsafe(entered.set)
-            if not do_save.wait(8):
+            if not do_save.wait(30):
                 raise TimeoutError('test release of the real writer')
             try:
                 if fail_save:
@@ -6195,7 +6195,7 @@ async def test_synced_delete_cancel_during_successful_finalize_publishes_fallbac
 
     def finalize_success(_result):
         loop.call_soon_threadsafe(finalize_entered.set)
-        if not release_finalize.wait(8):
+        if not release_finalize.wait(30):
             raise TimeoutError("test release of finalize")
         return None
 
@@ -6393,7 +6393,7 @@ async def test_current_rename_cancel_after_finalize_notifies_all_pages_before_pr
 
         def finalize_success(_result):
             loop.call_soon_threadsafe(finalize_entered.set)
-            if not release_finalize.wait(8):
+            if not release_finalize.wait(30):
                 raise TimeoutError("release rename finalize")
             return None
 

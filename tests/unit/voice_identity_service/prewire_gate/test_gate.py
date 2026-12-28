@@ -65,7 +65,7 @@ class _BlockedBackend:
 
     def score(self, pcm16: bytes, sample_rate_hz: int) -> float:
         self.started.set()
-        self.release.wait(1.0)
+        self.release.wait(30)
         return 0.8
 
 

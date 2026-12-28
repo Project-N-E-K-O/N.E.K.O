@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import string
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -183,14 +184,17 @@ async def test_a_disk_that_cannot_be_read_holds_nothing_up(hosts, tmp_path, disk
     assert await host.disk_gate.shortage() is None
     monkeypatch.setattr("config.nekopower_settings.DISK_READ_SECONDS", 0.05)
 
-    def slow(path: Path) -> tuple[str, int]:
-        import time
+    answers = threading.Event()
 
-        time.sleep(0.4)  # in a thread: a network drive that does not answer
+    def slow(path: Path) -> tuple[str, int]:
+        answers.wait(30)  # in a thread: a network drive that does not answer
         return "Z:", 0
 
     monkeypatch.setattr(disk_space, "read_disk_free", slow)
-    assert await host.disk_gate.shortage() is None
+    try:
+        assert await host.disk_gate.shortage() is None
+    finally:
+        answers.set()
 
 
 async def test_stops_and_additions_and_questions_go_through(hosts, tmp_path, disks):

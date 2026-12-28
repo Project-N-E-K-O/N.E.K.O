@@ -41,6 +41,7 @@ from nekopower.host.decision import (
 from nekopower.host.ledger import Commission
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, pick_plugin
 from tests.unit.nekopower.plugin_server_fake import entry, plugin
+from tests.support.cut_off_work import until_cut_off
 
 
 LANGUAGES = ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"]
@@ -1789,7 +1790,7 @@ async def test_what_an_answer_chose_that_is_not_read_in_time_is_not_understood(m
     class Slow(FakeDecisionLLM):
         async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
             if tier == "answer_choice":
-                await asyncio.sleep(1)
+                await until_cut_off()
                 return '{"answers": 1, "choice": "always"}'
             return '{"does": "answer", "items": [1]}'
 
@@ -1838,7 +1839,7 @@ async def test_a_reading_that_fails_or_takes_too_long_is_new_work_said_to_be_so(
 
     class Slow(FakeDecisionLLM):
         async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
-            await asyncio.sleep(1)
+            await until_cut_off()
             return '{"does": "answer", "items": [1], "choice": "once"}'
 
     monkeypatch.setattr("config.nekopower_settings.UNDER_WAY_READ_SECONDS", 0.05)

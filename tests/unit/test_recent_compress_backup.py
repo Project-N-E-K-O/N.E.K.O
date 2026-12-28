@@ -2743,7 +2743,7 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
         loop.call_soon_threadsafe(waiting.set)
         if case == "stalled":
             # No probe completes during the request's entire wait budget.
-            assert allow_restore.wait(timeout=5)
+            assert allow_restore.wait(timeout=30)
             return False
         if case in {"single", "blocked"}:
             if len(probes) < 3:

@@ -481,7 +481,7 @@ async def test_rename_release_drains_an_inflight_write_before_reopening(recent, 
 
     def blocked_write(*args, **kwargs):
         loop.call_soon_threadsafe(entered.set)
-        assert unblock.wait(5)
+        assert unblock.wait(30)
         write(*args, **kwargs)
 
     monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", blocked_write)

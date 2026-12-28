@@ -14,6 +14,7 @@ from services.theater import numeric_v2_workflow as workflow
 from services.theater.numeric_v2_runtime import NumericV2Engine, NumericV2Runtime, TurnRequestV2
 from tests.unit.test_theater_numeric_v2_contract import numeric_v2_story
 from tests.unit.test_theater_numeric_v2_runtime import _binding, _opening
+from tests.support.cut_off_work import until_cut_off
 
 
 @pytest.fixture(autouse=True)
@@ -76,7 +77,7 @@ async def test_each_contract_request_still_times_out_and_cancels_without_retry(m
             requests.append(messages)
             if stage == slow_stage:
                 try:
-                    await asyncio.sleep(1)
+                    await until_cut_off()
                 except asyncio.CancelledError:
                     cancelled.append(stage)
                     raise

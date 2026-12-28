@@ -38,7 +38,7 @@ def install_model(monkeypatch, *, load_gate=None, run_gate=None, fail_load=False
             state.threads.append(threading.get_ident())
             state.run_started.set()
             if run_gate is not None:
-                assert run_gate.wait(5)
+                assert run_gate.wait(30)
             if fail_infer:
                 raise RuntimeError("native failure")
             return spectrum, hidden, cell

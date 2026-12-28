@@ -290,7 +290,7 @@ async def test_completed_timed_out_embedding_is_cleared_before_model_close(
             *,
             sample_rate_hz: int,
         ) -> np.ndarray:
-            if not self.embedding_release.wait(1.0):
+            if not self.embedding_release.wait(30):
                 raise TimeoutError("test did not release model inference")
             self.embedding_result = super().embedding_from_pcm16(
                 pcm16,

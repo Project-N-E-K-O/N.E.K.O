@@ -523,7 +523,7 @@ async def test_a_cancelled_request_keeps_its_slot_until_its_thread_ends(tmp_path
 
     def slow_scores(*args, **kw):
         started.set()
-        proceed.wait(5)
+        proceed.wait(30)
         return real(*args, **kw)
 
     loop = asyncio.get_running_loop()
@@ -612,7 +612,7 @@ async def test_a_timed_out_knowledge_query_skips_the_other_material_type(tmp_pat
 
         def slow_scan(*args, **kwargs):
             scanned.append(tuple(kwargs.get("pack_ids", ())))
-            release.wait(5)
+            release.wait(30)
             return real(*args, **kwargs)
 
         patcher = patch.object(query_module, "pack_semantic_matches", slow_scan)
@@ -688,7 +688,7 @@ async def test_a_cancelled_pool_load_keeps_the_slot_until_it_ends(tmp_path):
 
     def cold_parse():
         started.set()
-        proceed.wait(5)
+        proceed.wait(30)
         return facts
 
     async def load_facts(_name):

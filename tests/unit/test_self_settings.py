@@ -60,6 +60,8 @@ from main_routers import proactive_router
 from main_routers import self_settings_router
 from utils.tokenize import count_tokens
 
+from tests.support.cut_off_work import until_cut_off
+
 pytestmark = pytest.mark.unit
 
 LANGUAGES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
@@ -797,15 +799,14 @@ async def test_extractor_llm_parameters_truncation_timeout_and_hard_locks(
     )
     assert res_empty_user is not None and res_empty_user.user_requested_this_change is False
 
-    # Case 5: Enforces 4.0s timeout cleanly via asyncio.wait_for (returning a valid intent
-    # after sleep so removing asyncio.wait_for would fail this assertion).
+    # Case 5: Enforces 4.0s timeout cleanly via asyncio.wait_for: nothing else ends the call.
     monkeypatch.setattr(extractor, "SELF_SETTINGS_EXTRACTOR_TIMEOUT_SECONDS", 0.05)
     hang_cancelled = False
 
     async def _hang():
         nonlocal hang_cancelled
         try:
-            await asyncio.sleep(0.3)
+            await until_cut_off()
         except asyncio.CancelledError:
             hang_cancelled = True
             raise

@@ -233,7 +233,7 @@ class _BlockingSileroVad(_FakeSileroVad):
 
     def process_pcm16(self, pcm16_le: bytes) -> list[float]:
         self.started.set()
-        assert self.release.wait(timeout=5.0)
+        assert self.release.wait(timeout=30)
         return super().process_pcm16(pcm16_le)
 
 

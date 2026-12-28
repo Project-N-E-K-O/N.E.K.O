@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.fake_clock import patch_module_asyncio
+
 pytestmark = pytest.mark.unit
 
 # Slots carry the chosen provider as their request dialect (api_protocol).
@@ -432,6 +434,16 @@ def test_nobody_collecting_means_no_emoji_chat(em, monkeypatch):
 
 def test_a_slow_doubao_first_token_is_read_as_the_chat_answer_without_a_second_request(em, monkeypatch):
     monkeypatch.setattr(em.ed, "FIRST_TOKEN_TIMEOUT_SECONDS", 0.05)
+    given_up = asyncio.Event()
+
+    async def wait_for(work, seconds):
+        try:
+            return await asyncio.wait_for(work, seconds)
+        except TimeoutError:
+            given_up.set()
+            raise
+
+    patch_module_asyncio(monkeypatch, em.ed, wait_for=wait_for)
 
     class _Slow(_StreamLLM):
         def astream(self, messages, **kw):
@@ -439,7 +451,7 @@ def test_a_slow_doubao_first_token_is_read_as_the_chat_answer_without_a_second_r
             outer = self
 
             async def _gen():
-                await asyncio.sleep(0.2)  # past the first-token wait
+                await given_up.wait()  # past the first-token wait
                 for c in outer.chunks:
                     yield c
 

@@ -16,6 +16,7 @@ from services.knowledge import querying as query_module
 import services.knowledge.service as service_module
 # pytest resolves this explicitly imported fixture by argument name.
 from tests.knowledge_fixtures import FakeEmbedder, _import, _pack, _started, fast_indexer  # noqa: F401
+from tests.support.cut_off_work import until_cut_off
 
 pytestmark = pytest.mark.unit
 
@@ -40,6 +41,10 @@ async def test_only_loading_waits_and_keyword_search_stays_available(tmp_path, f
         await service.stop()
 
 
+async def never_embeds(_text):
+    await until_cut_off()
+
+
 async def test_slow_query_embedding_falls_back_to_bm25_within_budget(tmp_path, fast_indexer):
     embedder = FakeEmbedder()
     service = await _started(tmp_path, embedder)
@@ -49,7 +54,7 @@ async def test_slow_query_embedding_falls_back_to_bm25_within_budget(tmp_path, f
             if service._vectors is not None:
                 break
             await asyncio.sleep(0.02)
-        embedder.delay = 2.0
+        embedder.embed = never_embeds
         result = await service.query(query="绝绝子", budget_ms=300)
         assert result["result"] == "matched"
         assert result["retrieval_mode"] == "bm25"
@@ -78,6 +83,7 @@ async def test_query_failures_are_recorded_for_diagnostics(tmp_path, monkeypatch
 
 
 async def test_busy_and_timeout_results(tmp_path, monkeypatch):
+    let_go = threading.Event()
     service = await _started(tmp_path)
     try:
         await _import(service, _pack())
@@ -90,14 +96,13 @@ async def test_busy_and_timeout_results(tmp_path, monkeypatch):
         original = service._store.lexical_candidates
 
         def slow(*args, **kwargs):
-            import time
-
-            time.sleep(0.3)
+            let_go.wait(30)
             return original(*args, **kwargs)
 
         monkeypatch.setattr(service._store, "lexical_candidates", slow)
         assert (await service.query(query="绝绝子", budget_ms=100))["result"] == "timeout"
     finally:
+        let_go.set()
         await service.stop()
 
 
@@ -113,13 +118,11 @@ async def test_abandoned_query_embeddings_are_bounded(tmp_path, fast_indexer, mo
             if service._vectors is not None:
                 break
             await asyncio.sleep(0.02)
-        embedder.delay = 5.0  # still running when every lookup below is done
         started = []
-        original = embedder.embed
 
         async def counting(text):
             started.append(text)
-            return await original(text)
+            return await never_embeds(text)  # still running when every lookup below is done
 
         embedder.embed = counting
         for _ in range(6):
@@ -178,25 +181,26 @@ async def test_fusion_runs_off_the_event_loop(tmp_path, monkeypatch):
 
 
 async def test_a_timed_out_query_keeps_its_slot_until_its_thread_work_ends(tmp_path, monkeypatch):
-    import time
-
+    let_go = threading.Event()
     service = await _started(tmp_path)
     try:
         await _import(service, _pack())
         real_fuse = query_module.fuse
 
         def slow_fuse(*args, **kwargs):
-            time.sleep(0.6)
+            let_go.wait(30)
             return real_fuse(*args, **kwargs)
 
         monkeypatch.setattr(query_module, "fuse", slow_fuse)
         result = await service.query(query="绝绝子", budget_ms=100)
         assert result["result"] == "timeout"
         assert service._query_slots._value == service_module.QUERY_CONCURRENCY - 1
+        let_go.set()
         for _ in range(100):
             if service._query_slots._value == service_module.QUERY_CONCURRENCY:
                 break
             await asyncio.sleep(0.02)
         assert service._query_slots._value == service_module.QUERY_CONCURRENCY
     finally:
+        let_go.set()
         await service.stop()

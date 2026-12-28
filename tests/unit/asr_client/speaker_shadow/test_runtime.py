@@ -1367,7 +1367,7 @@ async def test_close_tracks_cancelled_off_loop_host_start_without_leaks(
 
     def delayed_start(**kwargs: object) -> Any:
         start_entered.set()
-        start_release.wait(timeout=2.0)
+        start_release.wait(timeout=30.0)
         return original_start(**kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(

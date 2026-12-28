@@ -123,7 +123,7 @@ async def test_late_inference_is_wiped_and_cannot_commit_after_cancel(
             sample_rate_hz: int,
         ) -> np.ndarray:
             self.started.set()
-            assert self.release.wait(2.0)
+            assert self.release.wait(30)
             return self.result
 
         def cancel_inference(self) -> None:
@@ -410,7 +410,7 @@ async def test_timed_out_embedding_is_cancelled_and_model_is_released(
             sample_rate_hz: int,
         ) -> np.ndarray:
             self.embedding_started.set()
-            if not self.embedding_release.wait(1.0):
+            if not self.embedding_release.wait(30):
                 raise TimeoutError("test did not release model inference")
             return super().embedding_from_pcm16(
                 pcm16,

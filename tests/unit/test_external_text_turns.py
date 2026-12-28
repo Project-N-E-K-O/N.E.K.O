@@ -21,6 +21,8 @@ from main_logic.omni_realtime_client._protocol_capabilities import (
 )
 from main_logic.tool_calling import ToolResult
 
+from tests.support.loop_waits import wait_until
+
 _DEFAULT_RESPONSE_DONE_TIMEOUT = arbiter_module._DEFAULT_RESPONSE_DONE_TIMEOUT
 _SERVER_RESPONSE_ID_LIMIT = arbiter_module._SERVER_RESPONSE_ID_LIMIT
 RealtimeResponseArbiter = arbiter_module.RealtimeResponseArbiter
@@ -4641,12 +4643,8 @@ async def test_the_item_ack_wait_reports_what_it_spent(caplog):
             cancel_timeout=0.05,
         )
         await asyncio.wait_for(ticket.sent, 1.0)
-        await asyncio.sleep(0.1)
-
-    assert any(
-        "conversation item ack waited" in record.getMessage()
-        for record in caplog.records
-    ), "an item-ack wait that spends its allowance must say so"
+        # An item-ack wait that spends its allowance must say so.
+        await wait_until(lambda: any("conversation item ack waited" in record.getMessage() for record in caplog.records))
     await arbiter.shutdown()
 
 

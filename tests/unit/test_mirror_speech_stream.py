@@ -25,6 +25,7 @@ import pytest
 import main_logic.core as core_module
 from main_logic.core.turn import MirrorSpeechStream
 from tests.unit.test_core_game_route_memory_contract import _FakeAliveThread, _make_manager
+from tests.support.loop_waits import wait_until
 
 LLM = core_module.LLMSessionManager
 
@@ -406,7 +407,7 @@ async def test_a_stream_never_finished_only_holds_the_turn_for_a_bounded_time(mo
     nxt = _open(mgr)
     nxt.push("下一句。")
     nxt.finish()
-    await asyncio.sleep(0.1)
+    await wait_until(lambda: mgr.current_speech_id == nxt.speech_id)
     await _settle()
     assert mgr.current_speech_id == nxt.speech_id
     # Late old stream finds that ownership has transferred: do not enqueue; report failure
@@ -491,7 +492,7 @@ async def test_timed_out_predecessor_is_failed_and_interrupted_before_the_claim(
     nxt = _open(mgr)
     nxt.push("下一句。")
     nxt.finish()
-    await asyncio.sleep(0.1)
+    await wait_until(lambda: mgr.current_speech_id == nxt.speech_id)
     await _settle()
     # Interrupt the old line first (it is still the current speech), then let the new line claim the turn
     assert order == [f"interrupt:{stuck.speech_id}"]
@@ -598,7 +599,7 @@ async def test_timed_out_owner_behind_an_aborted_stream_is_interrupted_before_th
     b.abort()
     c.push("下一句。")
     c.finish()
-    await asyncio.sleep(0.2)
+    await wait_until(lambda: mgr.current_speech_id == c.speech_id)
     await _settle(60)
     # A still owns the turn: when the timeout expires, fail A and interrupt its partial sentence first; then C claims
     assert failed == ["a"] and mgr.interrupts == [a.speech_id]

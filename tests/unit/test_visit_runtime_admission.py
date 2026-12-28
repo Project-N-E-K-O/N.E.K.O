@@ -48,6 +48,7 @@ from tests.unit.visit_runtime_harness import (
     ticket,
     wait_for,
 )
+from tests.support.cut_off_work import until_cut_off
 from utils import external_route_registry as registry
 from utils import visit_route_state
 
@@ -1443,7 +1444,7 @@ async def test_an_activation_cancelled_while_opening_the_spool_leaves_a_memory_o
     real_open = spool_mod.VisitSpool.open
 
     async def slow_open(self, *args, **kwargs):
-        await asyncio.sleep(5)                            # Spool opening exceeds activation deadline: activation cancelled.
+        await until_cut_off()                             # Spool opening exceeds activation deadline: activation cancelled.
         return await real_open(self, *args, **kwargs)
 
     monkeypatch.setattr(spool_mod.VisitSpool, "open", slow_open)
@@ -1466,7 +1467,10 @@ async def test_an_activation_cancelled_while_writing_the_state_still_leaves_memo
     monkeypatch.setattr(rtm, "VISIT_ACTIVATION_ALLOWANCE_S", 0.3)
     real_write = spool_mod.VisitSpool.write_state
 
+    cancelled = asyncio.Event()
+
     async def late_write(self, state):
+        await cancelled.wait()                           # Under way until activation is cancelled, however long that takes.
         await asyncio.sleep(1.0)                         # Cancellation during state write; it persists after cleanup's update.
         await real_write(self, state)
 
@@ -1481,6 +1485,8 @@ async def test_an_activation_cancelled_while_writing_the_state_still_leaves_memo
     try:
         status, _ = await hrt.accept(True)
         assert status == 200
+        await wait_for(lambda: hrt._state_writing is not None, timeout=15)
+        cancelled.set()
         await asyncio.wait_for(_finished(hrt), 15)
         state = None
         for _ in range(50):
@@ -1491,6 +1497,7 @@ async def test_an_activation_cancelled_while_writing_the_state_still_leaves_memo
         assert state and state["finalized"]               # Cleanup awaits that write before finalized, even for memory-disabled visits.
         assert state["memory_enabled"] is False           # Cleanup still restores memory disabled.
     finally:
+        cancelled.set()
         await teardown(host, guest, wire=wire, clock=clock)
 
 
@@ -2390,9 +2397,10 @@ async def test_stop_all_waits_for_orphan_room_cancels_alongside_the_shutdowns(tm
     side, rt, wire = await _host_joined(tmp_path, monkeypatch, clocks)
     real_shutdown = rt.shutdown
     order: list[str] = []
+    orphan_cut_off = asyncio.Event()
 
     async def slow_shutdown():
-        await asyncio.sleep(1.0)                              # This visit shuts down slowly, much longer than orphan wait caps.
+        await orphan_cut_off.wait()                           # This visit shuts down slowly, longer than orphan wait caps.
         await real_shutdown()
         order.append("shutdown_done")
 
@@ -2401,6 +2409,7 @@ async def test_stop_all_waits_for_orphan_room_cancels_alongside_the_shutdowns(tm
             await asyncio.sleep(30)
         except asyncio.CancelledError:
             order.append("orphan_cancelled")
+            orphan_cut_off.set()
             raise
 
     rt.shutdown = slow_shutdown
