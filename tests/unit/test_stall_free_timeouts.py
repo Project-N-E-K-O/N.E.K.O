@@ -27,7 +27,7 @@ async def clock(monkeypatch):
     select = selector.select
 
     class Clock:
-        now = loop.time()
+        now = 1000.0  # Not the loop's own: what floats round to would depend on how long the machine is up.
         late = 0.0
 
         def freeze(self, seconds: float) -> None:
