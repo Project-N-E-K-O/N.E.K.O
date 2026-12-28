@@ -474,8 +474,15 @@ async def test_one_that_is_stuck_on_its_account_is_at_work_again_with_what_the_u
 @pytest.mark.parametrize("where", ["as-how-it-stands-is-read", "as-its-files-are-gathered"])
 async def test_the_session_it_is_taken_up_in_meanwhile_is_not_closed(world: World, where: str) -> None:
     """The one its run failed in is gone by then, as one that is idle is closed by its runtime; the other has the same id."""
-    agents, ledger, saying, over = world.host.task_agents, world.host.ledger, [], asyncio.Event()
-    writes, gets, collects = agents._reporter.transition, ledger.get, agents._collect_report_media_artifacts
+    agents, ledger, saying, over, looking = world.host.task_agents, world.host.ledger, [], asyncio.Event(), []
+    writes, gets, collects, acts = agents._reporter.transition, ledger.get, agents._collect_report_media_artifacts, agents._act_on_end
+
+    async def acting(*args: Any) -> None:
+        looking.append(asyncio.current_task())
+        try:
+            await acts(*args)
+        finally:
+            looking.pop()
 
     async def writing(commission_id: str, status: str, **values: Any) -> Any:
         if status == "failed" and not over.is_set():
@@ -483,7 +490,8 @@ async def test_the_session_it_is_taken_up_in_meanwhile_is_not_closed(world: Worl
         return await writes(commission_id, status, **values)
 
     async def said(commission_id: str) -> None:
-        if over.is_set() and not saying:
+        # (By whoever looks at that end again, and not by who else reads the same.)
+        if over.is_set() and not saying and asyncio.current_task() in looking:
             saying.append(None)
             world.script()
             saying[0] = await world.host.tell(commission_id, A)
@@ -502,6 +510,7 @@ async def test_the_session_it_is_taken_up_in_meanwhile_is_not_closed(world: Worl
             await said(commission.id)
         return await collects(commission, *args, **more)
 
+    world.monkeypatch.setattr(agents, "_act_on_end", acting)
     world.monkeypatch.setattr(agents._reporter, "transition", writing)
     world.monkeypatch.setattr(ledger, "get", getting)
     world.monkeypatch.setattr(agents, "_collect_report_media_artifacts", collecting)
