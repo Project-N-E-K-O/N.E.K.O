@@ -528,9 +528,9 @@ class TurnMixin:
                 if turn is None and rotation.submitted_for(previous_sid):
                     # The independent recognizer registered this input before
                     # submission. A tool accounting pin alone is insufficient.
-                    candidate = getattr(self, "_registered_user_turn", None)
-                    if candidate is not None and candidate.owns(self, previous_sid):
-                        turn = candidate
+                    from main_logic.toolkit.turn_check import input_for_reply
+
+                    turn = input_for_reply(self, previous_sid)
                 if turn is not None:
                     turn.bind_reply(self, previous_sid, new_sid, voice_scope=rotation.scope)
             if still_owned is None:

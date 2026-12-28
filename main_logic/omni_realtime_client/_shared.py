@@ -110,7 +110,15 @@ class GeminiExternalInput:
     """Identity of one provider submission, retained until its terminal event."""
 
     speech_id: str | None
+    prepared_connection: int
     connection: int
+
+    def current_for(self, client, speech_id: str | None) -> bool:
+        return (
+            bool(speech_id) and self.speech_id == speech_id
+            and self is client._gemini_external_outcome_token
+            and self.connection == client._connection_generation
+        )
 
 
 class TranscriptRotation:
@@ -145,12 +153,7 @@ class TranscriptRotation:
     def submitted_for(self, speech_id: str | None) -> bool:
         """Only the reply to this still-active external input can carry its ID."""
         external = self.external
-        return (
-            isinstance(external, GeminiExternalInput) and bool(speech_id)
-            and external is self.client._gemini_external_outcome_token
-            and external.connection == self.client._connection_generation
-            and external.speech_id == speech_id
-        )
+        return isinstance(external, GeminiExternalInput) and external.current_for(self.client, speech_id)
 
     def follows(self, scope: int) -> bool:
         """A new transcript after a settled reply also works without VAD events."""

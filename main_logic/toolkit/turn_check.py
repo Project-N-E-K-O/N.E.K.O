@@ -222,11 +222,36 @@ class RegisteredUserTurn:
             mgr._registered_user_turn = self
 
 
+def input_for_reply(mgr: Any, sid: str) -> RegisteredUserTurn | None:
+    """Resolve the same accepted utterance whether a tool or speech arrives first."""
+    turn = getattr(mgr, "_registered_user_turn", None)
+    if not isinstance(turn, RegisteredUserTurn):
+        return None
+    if turn.owns(mgr, sid):
+        return turn
+    # A pending ASR send can retire its predecessor's connection. Only the
+    # actual submission can attest that the input crossed that wait. Never
+    # transfer the old connection's cards, refusals or continuation IDs.
+    client = getattr(mgr, "session", None)
+    reconnected = getattr(client, "submitted_after_reconnect", None)
+    if (
+        client is None or turn.session() is not client or sid not in turn.ids
+        or not callable(reconnected) or reconnected(sid, turn.connection_generation) is not True
+    ):
+        return None
+    fresh = RegisteredUserTurn(mgr, sid)
+    if (turn.generation != fresh.generation or turn.scope != fresh.scope
+            or turn.serial != fresh.serial or not fresh.owns(mgr, sid)):
+        return None
+    mgr._registered_user_turn = fresh
+    return fresh
+
+
 def registered_user_turn(mgr: Any, speech_id: Any = None) -> RegisteredUserTurn | None:
     """A host-local identity for this input only. Unknown IDs retain ordinary behavior."""
-    turn = getattr(mgr, "_registered_user_turn", None)
     current = str(getattr(mgr, "current_speech_id", "") or "")
-    if not isinstance(turn, RegisteredUserTurn) or not turn.owns(mgr, current):
+    turn = input_for_reply(mgr, current)
+    if turn is None:
         return None
     if speech_id is not None and str(speech_id) != current and not turn.owns(mgr, str(speech_id)):
         return None

@@ -68,7 +68,7 @@ async def native(monkeypatch):
         if content:
             event.server_content = SimpleNamespace(model_turn=None, **content)
         await client._process_gemini_response(
-            event, provider_session=session, connection_generation=client._connection_generation,
+            event, provider_session=client._gemini_session, connection_generation=client._connection_generation,
         )
         await _wait_for_tool_tasks(client)
 
@@ -416,7 +416,7 @@ async def test_gemini_first_tool_cannot_pin_an_unregistered_id(native, late_star
     assert message == {"user_turn_serial": 1, "toolkit_called": True}
 
 
-async def _submit_independent_input(manager):
+async def _prepare_independent_input(manager):
     from main_logic.voice_turn.contracts import VoiceIngressToken, VoiceTurnToken
 
     manager._ensure_asr_runtime_state()
@@ -428,6 +428,10 @@ async def _submit_independent_input(manager):
     assert prepared
     accepted = await manager.handle_input_transcript("Synthetic voice", source="independent_asr")
     assert accepted
+
+
+async def _submit_independent_input(manager):
+    await _prepare_independent_input(manager)
     await manager._submit_core_voice_turn("Synthetic voice", turn_id="asr-1-1")
 
 
@@ -450,6 +454,96 @@ async def test_gemini_external_asr_decline_follows_the_submitted_input(native, a
     assert session.client_contents == [True]
     assert cards.waiting_card(manager.lanlan_name) is None
     assert registered_user_turn(manager) is original and original.enable_declined
+
+
+async def _submit_across_reconnect(manager, *, during_wait=None):
+    """A predecessor becomes outstanding between ASR preparation and send."""
+    await _prepare_independent_input(manager)
+    client = manager.session
+    previous = client._connection_generation
+    original = registered_user_turn(manager)
+    assert original is not None
+    context = client._gemini_context_manager = AsyncMock()
+    client.instructions = "Synthetic role"
+    client._gemini_external_outcome_token = object()
+
+    async def reconnect(*args, **kwargs):
+        if during_wait is not None:
+            during_wait()
+        client.ws = client._gemini_session = _GeminiSession()
+        client._on_connection_attached()
+
+    client.connect = reconnect
+    await manager._submit_core_voice_turn("Synthetic voice", turn_id="asr-1-1")
+    context.__aexit__.assert_awaited_once()
+    assert client._connection_generation == previous + 1
+    assert client._gemini_session.client_contents == [True]
+    return original
+
+
+@pytest.mark.parametrize("ask_before_output", [False, True])
+async def test_gemini_asr_reconnect_before_send_keeps_one_input(native, ask_before_output):
+    manager, old_session, receive = native
+    original = await _submit_across_reconnect(manager)
+    assert not old_session.client_contents
+    if ask_before_output:
+        await receive(call="early")
+        await _decline(manager)
+    await receive(output_transcription=SimpleNamespace(text="New connection reply"))
+    if not ask_before_output:
+        await receive(call="ask")
+        await _decline(manager)
+    await receive(call="retry")
+    assert cards.waiting_card(manager.lanlan_name) is None
+    current = registered_user_turn(manager)
+    assert current is not None and current.serial == original.serial
+    assert current is not original and not original.enable_declined and current.enable_declined
+    assert current.connection_generation == manager.session._connection_generation
+    assert [row[0].id for row in manager.session._gemini_session.tool_responses] == [
+        "early" if ask_before_output else "ask", "retry",
+    ]
+
+
+@pytest.mark.parametrize("change", ["input", "role", "reload", "session", "serial", "unregistered"])
+async def test_gemini_submit_wait_cannot_claim_a_different_input_or_owner(native, change):
+    manager, _, receive = native
+
+    def replace_owner():
+        if change == "input":
+            manager.current_speech_id = "newer"
+            manager._note_user_turn(text="Another request")
+        elif change == "role":
+            manager.character_basic_config["Lan"]["_reserved"]["character_uid"] = "b" * 32
+        elif change == "reload":
+            manager._reload_generation = 2
+        elif change == "session":
+            manager._session_generation = 2
+        elif change == "serial":
+            manager._user_turn_serial += 1
+        else:
+            # Accounting alone cannot attest to the original admission.
+            manager._registered_user_turn = None
+
+    await _submit_across_reconnect(manager, during_wait=replace_owner)
+    assert registered_user_turn(manager) is None
+    await receive(output_transcription=SimpleNamespace(text="Delayed reply"))
+    assert registered_user_turn(manager) is None
+
+
+async def test_gemini_submit_wait_cannot_copy_an_old_connection_refusal(native):
+    manager, _, receive = native
+
+    def mark_previous():
+        registered_user_turn(manager).enable_declined = True
+
+    original = await _submit_across_reconnect(manager, during_wait=mark_previous)
+    await receive(call="new")
+    assert original.enable_declined and cards.waiting_card(manager.lanlan_name)
+    assert not registered_user_turn(manager).enable_declined
+    await _decline(manager)
+    await receive(output_transcription=SimpleNamespace(text="Reply"))
+    await receive(call="retry")
+    assert cards.waiting_card(manager.lanlan_name) is None
 
 
 @pytest.mark.parametrize("change", ["other_input", "settled", "reconnected", "proactive"])

@@ -25,6 +25,7 @@ from ._shared import (
     GEMINI_CANCELLED_TERMINAL_TTL_SECONDS,
     GEMINI_TURN_IMAGE_MIME,
     Any,
+    GeminiExternalInput,
     List,
     Path,
     ToolCall,
@@ -928,6 +929,14 @@ class _GeminiMixin:
             "allow_text_continuations": True,
             "_proactive_token": proactive_token,
         }
+
+    def submitted_after_reconnect(self, speech_id: str, prepared_connection: int) -> bool:
+        """The same utterance was prepared before quarantine and sent after it."""
+        token = getattr(self, "_gemini_external_outcome_token", None)
+        return (
+            isinstance(token, GeminiExternalInput) and token.current_for(self, speech_id)
+            and token.prepared_connection == prepared_connection != token.connection
+        )
 
     def has_pending_voice_input_after(self, scope: int) -> bool:
         """A completed reply or a new tool scope alone is not user speech."""
