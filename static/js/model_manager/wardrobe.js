@@ -1739,21 +1739,26 @@
         const available = new Map(options.map(o => [modelKey(o),o]));
         const shown = groups.filter(group => group.keys.some(k => available.has(k)));
         const previewKey = modelKey(selector().selectedOptions[0]);
-        const identities = Object.keys(roster).map(name => [name, cardUid(name)]);
+        const names = Object.keys(roster);
+        // A hidden preview still owns selectable groups. Include it only in
+        // this strip, without requesting the new card's portrait by old name.
+        const retained = Object.hasOwn(roster, target) && !names.includes(target);
+        if (retained) names.unshift(target);
+        const identities = names.map(name => [name, cardUid(name)]);
         const replacement = replacementPortraits.get(roster);
-        const signature = JSON.stringify([target, family(), identities, replacement, shown, groups.indexOf(activeGroup), previewKey]);
+        const signature = JSON.stringify([target, family(), identities, retained, replacement, shown, groups.indexOf(activeGroup), previewKey]);
         if (signature === stripSignature) return;
         stripSignature = signature;
         panel.querySelector('.salon-current').textContent = activeGroup?.name || target;
         const entries = [];
         if (replacement) entries.push(portrait(replacement.name, '', replacement.uid));
-        for (const name of Object.keys(roster)) {
+        for (const name of names) {
             if (name !== target) {
                 entries.push(portrait(name, target));
                 continue;
             }
             for (const group of shown) {
-                const base = group.card === target && family() === 'live2d';
+                const base = !retained && group.card === target && family() === 'live2d';
                 const key = group.keys.includes(previewKey) && available.has(previewKey) ? previewKey :
                     available.has(group.last) ? group.last : group.keys.find(k => available.has(k));
                 const label = group.card && !base ? available.get(key).text : group.name;

@@ -3858,24 +3858,41 @@ test('save reports a genuinely changed preview during confirmation',async()=>{
     assert.deepEqual(warnings,['bindingChangedRetry']);
 });
 
-test('a recreated name is selectable with its new UID but cannot bind the deleted preview',async()=>{
-    const {ctx,next,loads}=restoreRosterFixture();
-    const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
-    Object.assign(ctx,{Image:class {},document:{createElement:()=>({setAttribute(){},append(){}})},
-        groups:[],modelKey:()=>'',selector:()=>({selectedOptions:[]}),family:()=> 'live2d',activeGroup:null,
-        panel:{querySelector:()=>({})},list:{replaceChildren(...entries){this.entries=entries;},querySelector(){}},
-        cardUid:name=>ctx.roster[name].character_uid,addRole:{},stripSignature:''});
-    vm.runInNewContext(src.slice(src.indexOf('function renderStrip('),src.indexOf('let portraitGeneration =')),ctx);
-    ctx.mergeRosterKeepingPreview({});
-    next.A.character_uid='new';
-    ctx.mergeRosterKeepingPreview(next);
-    assert.equal(ctx.roster.A.character_uid,'uid-a');
-    assert.deepEqual(Object.keys(ctx.roster),['B']);
-    ctx.renderStrip([]);
-    const button=ctx.list.entries.find(entry=>entry.title==='A');
-    button.onclick();
-    assert.deepEqual(loads,[['A','new']]);
-});
+for (const mode of ['live2d','live3d','pngtuber']) {
+    test('retained '+mode+' groups remain selectable separately from a namesake',()=>{
+        const {ctx,next,loads}=restoreRosterFixture();
+        const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+        const {window}=new (require('jsdom').JSDOM)('<div></div><section></section>');
+        try {
+            const options=['first','second'].map((key,index)=>({key,index,text:key,dataset:{modelName:key}}));
+            const groups=[{name:'A',card:'A',keys:['first']},{name:'extra',keys:['second']}];
+            const picker={selectedOptions:[options[0]],dispatchEvent:event=>{picker.group=event.detail.wardrobeGroup;}};
+            const list=window.document.querySelector('section');
+            Object.assign(ctx,{Image:window.Image,document:window.document,groups,activeGroup:groups[0],
+                modelKey:o=>o.key,selector:()=>picker,family:()=>mode,artwork:new Set(),thumbnail:()=>null,
+                panel:{querySelector:()=>window.document.querySelector('div')},list,catalog:()=>options,
+                cardUid:name=>ctx.roster[name].character_uid,addRole:{},stripSignature:''});
+            vm.runInNewContext(src.slice(src.indexOf('function chooseGroup('),src.indexOf('let portraitGeneration =')),ctx);
+            ctx.mergeRosterKeepingPreview({});
+            ctx.renderStrip(options);
+            assert.equal(list.querySelector('[aria-pressed=true]').title,'first');
+            assert.equal(list.querySelector('img'),null);
+            next.A.character_uid='new';
+            ctx.mergeRosterKeepingPreview(next);
+            assert.equal(ctx.roster.A.character_uid,'uid-a');
+            assert.deepEqual(Object.keys(ctx.roster),['B']);
+            ctx.renderStrip(options);
+            assert.equal(list.querySelector('[aria-pressed=true]').title,'first');
+            assert.equal(list.querySelectorAll('img[src$="/A/card-face"]').length,1);
+            list.querySelector('[title=extra]').click();
+            assert.equal(picker.group,groups[1]);
+            assert.equal(picker.selectedIndex,1);
+            assert.deepEqual(loads,[]);
+            list.querySelector('[title=A]').click();
+            assert.deepEqual(loads,[['A','new']]);
+        } finally { window.close(); }
+    });
+}
 
 test('binding picker rejects a namesake even when replacement happens while it is open',()=>{
     const {ctx,next,warnings}=restoreRosterFixture();
