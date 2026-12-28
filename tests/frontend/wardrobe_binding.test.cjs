@@ -3828,6 +3828,81 @@ test('relinking a draft to the renamed card never cleans up the same UID partiti
     assert.equal(JSON.parse(data.get(ctx.groupKey('A2')))[0].card,'A2');
 });
 
+for (const phase of ['read','confirm']) {
+    test('same appearance refresh during save preserves the '+phase+' step',async()=>{
+        const {ctx,next,warnings}=restoreRosterFixture();
+        const initial=ctx.roster.A;
+        let prompts=0;
+        const refresh=()=>{ctx.roster.A={...initial,description:'updated'};};
+        ctx.window.confirmWardrobeOverwrite=async()=>{
+            prompts++;
+            if (phase==='confirm') refresh();
+            return true;
+        };
+        const attempt={};
+        const check=ctx.window.wardrobeCheckSaveTarget('A',attempt);
+        if (phase==='read') refresh();
+        assert.equal(await check,true);
+        const submission={characterName:'A',savedAppearance:{kind:'live2d',uid:'uid-a',fields:{model_path:'Y'}}};
+        await ctx.refreshBindings({afterSave:true,submission,confirmed:attempt.confirmed});
+        assert.equal(warnings.length,0);
+        assert.equal(prompts,1);
+        assert.equal(ctx.roster.A.character_uid,next.A.character_uid);
+    });
+}
+
+test('save reports a genuinely changed preview during confirmation',async()=>{
+    const {ctx,warnings}=restoreRosterFixture();
+    ctx.window.confirmWardrobeOverwrite=async()=>{ctx.roster.A={...ctx.roster.A,live2d:'Z'};return true;};
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
+    assert.deepEqual(warnings,['bindingChangedRetry']);
+});
+
+test('a recreated name is selectable with its new UID but cannot bind the deleted preview',async()=>{
+    const {ctx,next,loads}=restoreRosterFixture();
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    Object.assign(ctx,{Image:class {},document:{createElement:()=>({setAttribute(){},append(){}})},
+        groups:[],modelKey:()=>'',selector:()=>({selectedOptions:[]}),family:()=> 'live2d',activeGroup:null,
+        panel:{querySelector:()=>({})},list:{replaceChildren(...entries){this.entries=entries;},querySelector(){}},
+        cardUid:name=>ctx.roster[name].character_uid,addRole:{},stripSignature:''});
+    vm.runInNewContext(src.slice(src.indexOf('function renderStrip('),src.indexOf('let portraitGeneration =')),ctx);
+    ctx.mergeRosterKeepingPreview({});
+    next.A.character_uid='new';
+    ctx.mergeRosterKeepingPreview(next);
+    assert.equal(ctx.roster.A.character_uid,'uid-a');
+    assert.deepEqual(Object.keys(ctx.roster),['B']);
+    ctx.renderStrip([]);
+    const button=ctx.list.entries.find(entry=>entry.title==='A');
+    button.onclick();
+    assert.deepEqual(loads,[['A','new']]);
+});
+
+test('binding picker rejects a namesake even when replacement happens while it is open',()=>{
+    const {ctx,next,warnings}=restoreRosterFixture();
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    const {window}=new (require('jsdom').JSDOM)('');
+    try {
+        window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+        window.HTMLDialogElement.prototype.close=function(){this.open=false;};
+        ctx.window.NekoUI={playLeave:(_,done)=>done()};
+        Object.assign(ctx,{document:window.document,Option:window.Option,currentChoice:()=>({group:{name:'draft'}}),
+            cardUid:name=>ctx.roster[name].character_uid,linkCard:()=>assert.fail('linked a replacement')});
+        vm.runInNewContext(src.slice(src.indexOf('function isListedCard('),src.indexOf('async function linkCard('))
+            +src.slice(src.indexOf('function showBinding('),src.indexOf('bindingButton.onclick =')),ctx);
+        ctx.showBinding('A');
+        const link=ctx.document.querySelector('footer button:last-child');
+        assert.equal(link.disabled,false);
+        next.A.character_uid='new';
+        ctx.mergeRosterKeepingPreview(next);
+        link.onclick();
+        assert.deepEqual(warnings,['bindingChangedRetry']);
+        ctx.showBinding();
+        const options=ctx.document.querySelector('select').options;
+        assert.deepEqual(Array.from(options,o=>o.value),['','B']);
+        assert.match(ctx.document.querySelector('p').textContent,/bindingChangedRetry/);
+    } finally { window.close(); }
+});
+
 test('only a successful save acknowledges the compared MMD settings, never a later change',async()=>{
     const {ctx,next}=restoreRosterFixture();
     const card=(strength,path='old')=>({_reserved:{character_uid:'uid-a',avatar:{model_type:'live3d',
@@ -3841,6 +3916,7 @@ test('only a successful save acknowledges the compared MMD settings, never a lat
     assert.equal(ctx.roster.A._reserved.avatar.mmd.physics.strength,1);
     const submission={characterName:'A',savedAppearance:{kind:'mmd',uid:'uid-a',fields:{model_path:'new'}}};
     next.A=card(2,'new');
+    ctx.roster.A=card(1); // An equivalent roster refresh before the receipt arrives.
     await ctx.refreshBindings({afterSave:true,submission,confirmed:attempt.confirmed});
     assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),true);
     assert.equal(prompts,1);
@@ -3859,7 +3935,8 @@ test('cancelling a new card switch updates the available cards without adopting 
     assert.equal(ctx.roster.B,next.B);
 });
 
-test('closing create after a background refresh opens binding against the newer roster',async()=>{
+for (const refreshFirst of [true,false]) {
+test('closing create shows the new card when the background read finishes '+(refreshFirst?'first':'last'),async()=>{
     const {ctx,next}=restoreRosterFixture();
     const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
     const start=src.indexOf('dialog.onclose = async () => {',src.indexOf('function reopenForRestore('));
@@ -3868,16 +3945,25 @@ test('closing create after a background refresh opens binding against the newer 
         previous:new Set(['A']),manage:{focus(){}},showBinding:name=>{added=name;}});
     vm.runInNewContext(src.slice(start,src.indexOf('        dialog.showModal();',start)),ctx);
     const pending=Promise.withResolvers();
-    const fetch=ctx.RequestHelper.fetchJson;
+    const refresh=Promise.withResolvers();
     ctx.RequestHelper.fetchJson=()=>pending.promise;
     const closing=ctx.dialog.onclose();
-    ctx.RequestHelper.fetchJson=fetch;
-    await ctx.refreshOtherCards();
-    pending.resolve({猫娘:{A:next.A,B:{character_uid:'stale'}}});
+    ctx.RequestHelper.fetchJson=()=>refresh.promise;
+    const background=ctx.refreshOtherCards();
+    if (refreshFirst) {
+        refresh.resolve({猫娘:next});
+        await background;
+    }
+    const created={character_uid:'created'};
+    pending.resolve({猫娘:{A:next.A,B:created}});
     await closing;
-    assert.equal(ctx.roster.B,next.B);
     assert.equal(added,'B');
+    assert.equal(ctx.roster.B,refreshFirst?next.B:created);
+    refresh.resolve({猫娘:next});
+    await background;
+    assert.equal(ctx.roster.B,next.B);
 });
+}
 
 test('closing create after a restore keeps the loaded appearance until overwrite is confirmed',async()=>{
     const {ctx,next}=restoreRosterFixture();

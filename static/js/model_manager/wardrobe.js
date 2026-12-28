@@ -665,7 +665,7 @@
         name.textContent = selected && activeGroup?.keys.includes(modelKey(selected))
             ? selected.text : activeGroup?.name || target;
         const choice = currentChoice();
-        const bound = !!choice && choice.group.card === target && !pendingTransfer?.detached;
+        const bound = !!choice && choice.group.card === target && !pendingTransfer?.detached && isListedCard(target);
         bindingButton.disabled = !choice || selector().disabled;
         bindingButton.textContent = !choice ? (tr('loading')) :
             bound ? (tr('linked') + ' · ') + target : (tr('unlinked'));
@@ -1361,8 +1361,11 @@
         return mergeInto(entries, owned, keys);
     }
 
+    function isListedCard(name) {
+        return Object.prototype.propertyIsEnumerable.call(roster, name);
+    }
     async function linkCard(name, choice) {
-        if (switching || window.wardrobeSaving?.() || !Object.hasOwn(roster, name)
+        if (switching || window.wardrobeSaving?.() || !isListedCard(name)
             || choice.owner !== target || choice.type !== family() || choice.key !== currentChoice()?.key) return;
         const recovering = pendingTransfer?.detached && pendingTransfer.destination === groupSnapshot;
         const keys = choice.group.card && !recovering ? [choice.key] : [...choice.group.keys];
@@ -1480,7 +1483,11 @@
         const prompt = tr('chooseCard');
         select.setAttribute('aria-label', prompt);
         select.add(new Option(prompt, ''));
-        for (const name of Object.keys(roster)) select.add(new Option(name, name));
+        const candidates = new Map(Object.keys(roster).map(name => [name, cardUid(name)]));
+        for (const name of candidates.keys()) select.add(new Option(name, name));
+        if (replacementPortraits.has(roster)) {
+            dialog.querySelector('p').textContent += ' ' + tr('bindingChangedRetry');
+        }
         select.value = preferred || (pendingTransfer?.detached ? '' : choice.group.card) || '';
         create.textContent = '＋ ' + tr('newCard');
         cancel.textContent = tr('cancel');
@@ -1505,7 +1512,13 @@
             if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) close();
         };
         create.onclick = () => close(() => openCards(true));
-        link.onclick = () => close(() => linkCard(select.value, choice));
+        link.onclick = () => close(() => {
+            const name = select.value;
+            if (!isListedCard(name) || candidates.get(name) !== cardUid(name)) {
+                return bindingChanged();
+            }
+            return linkCard(name, choice);
+        });
         document.body.append(dialog);
         dialog.showModal();
     }
@@ -1683,12 +1696,14 @@
                 if (create) {
                     const before = previous;
                     const owner = target;
-                    const generation = ++portraitGeneration;
-                    const data = await RequestHelper.fetchJson('/api/characters');
-                    // A reopened dialog owns a new selection. A late create
-                    // read must not overwrite a more recent restore refresh.
-                    if (before !== previous || owner !== target || dialog.open || suspendedCards) return;
-                    if (generation === portraitGeneration) mergeRosterKeepingPreview(data['猫娘'] || {});
+                    const initialRoster = roster;
+                    ++portraitGeneration;
+                    const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'});
+                    // A reopened dialog owns a new selection.
+                    if (before !== previous || owner !== target || dialog.open || suspendedCards || switching) return;
+                    // A newer request may still be pending. Only a published
+                    // roster can supply newer choices to the dialog.
+                    if (roster === initialRoster) mergeRosterKeepingPreview(data['猫娘'] || {});
                     const added = Object.keys(roster).filter(name => !before.has(name));
                     showBinding(added.length === 1 ? added[0] : '');
                 } else await characters(selected, previous, true);
@@ -1725,11 +1740,13 @@
         const shown = groups.filter(group => group.keys.some(k => available.has(k)));
         const previewKey = modelKey(selector().selectedOptions[0]);
         const identities = Object.keys(roster).map(name => [name, cardUid(name)]);
-        const signature = JSON.stringify([target, family(), identities, shown, groups.indexOf(activeGroup), previewKey]);
+        const replacement = replacementPortraits.get(roster);
+        const signature = JSON.stringify([target, family(), identities, replacement, shown, groups.indexOf(activeGroup), previewKey]);
         if (signature === stripSignature) return;
         stripSignature = signature;
         panel.querySelector('.salon-current').textContent = activeGroup?.name || target;
         const entries = [];
+        if (replacement) entries.push(portrait(replacement.name, '', replacement.uid));
         for (const name of Object.keys(roster)) {
             if (name !== target) {
                 entries.push(portrait(name, target));
@@ -1778,8 +1795,7 @@
         reveal(list, list.querySelector('[aria-pressed=true]'));
         updateArrows();
     }
-    function portrait(name, current) {
-        const uid = cardUid(name) || null;
+    function portrait(name, current, uid = cardUid(name) || null) {
         const button = document.createElement('button');
         button.type = 'button';
         button.title = name;
@@ -1805,7 +1821,7 @@
         img.src = '/api/characters/catgirl/' + encodeURIComponent(name) + '/card-face';
         button.append(img);
         button.onclick = () => {
-            if (name !== target) selectCharacter(name, uid)
+            if (name !== target || uid !== (cardUid(target) || null)) selectCharacter(name, uid)
                 .then(ok => ok === false && refreshOtherCards())
                 .catch(error => console.warn('Preview failed', error));
         };
@@ -1813,6 +1829,9 @@
     }
 
     let portraitGeneration = 0;
+    // A namesake can be selected through the normal discard check, but must
+    // never be offered as a binding to the still-loaded preview's UID.
+    const replacementPortraits = new WeakMap();
     // Refresh other portraits and binding choices without acknowledging a
     // replacement or cloud restore that the preview has not actually loaded.
     function mergeRosterKeepingPreview(next) {
@@ -1821,8 +1840,11 @@
         if (target && before) {
             // Keep the preview UID available to save validation and relinking.
             // A removed name must not appear in the carousel or binding picker.
+            const latest = Object.hasOwn(next, target) && next[target];
+            const replaced = latest && rosterUid(before) !== rosterUid(latest);
+            if (replaced) replacementPortraits.set(roster, {name:target, uid:rosterUid(latest) || null});
             Object.defineProperty(roster, target, {
-                value: before, writable: true, configurable: true, enumerable: Object.hasOwn(next, target)
+                value: before, writable: true, configurable: true, enumerable: !!latest && !replaced
             });
         } else if (target) delete roster[target];
         stripSignature = '';
@@ -1858,17 +1880,23 @@
             ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
     }
     const rosterUid = card => card?._reserved?.character_uid || card?.character_uid || '';
+    function sameAppearance(before, current) {
+        return before && current && rosterUid(before) === rosterUid(current) &&
+            appearanceKey(before) === appearanceKey(current);
+    }
+    function bindingChanged() {
+        window.dispatchEvent(new CustomEvent('wardrobe:error', {detail:tr('bindingChangedRetry')}));
+        return false;
+    }
     window.wardrobeCheckSaveTarget = async (name, attempt = {}) => {
         const before = roster[target];
         const latest = name && name === target && before
             ? (await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}))['猫娘']?.[name] : null;
-        if (name !== target || !latest || rosterUid(before) !== rosterUid(latest)) {
-            window.dispatchEvent(new CustomEvent('wardrobe:error', {detail:tr('bindingChangedRetry')}));
-            return false;
-        }
-        if (roster[target] !== before) return false;
+        const stillCurrent = () => name === target && sameAppearance(before, roster[target]);
+        if (!latest || rosterUid(before) !== rosterUid(latest) || !stillCurrent()) return bindingChanged();
         if (appearanceKey(before) === appearanceKey(latest)) return true;
-        if (!await window.confirmWardrobeOverwrite() || name !== target || roster[target] !== before) return false;
+        if (!await window.confirmWardrobeOverwrite()) return false;
+        if (!stillCurrent()) return bindingChanged();
         // Keep consent local to this attempt. A failed write must not advance
         // the baseline, nor can a later roster read stand in for this snapshot.
         attempt.confirmed = {before, latest};
@@ -1941,7 +1969,7 @@
         updateArrows();
     }
     function applySavedAppearance({characterName, savedAppearance}, confirmed) {
-        const card = confirmed && confirmed.before === roster[target] ? confirmed.latest : roster[target];
+        const card = confirmed && sameAppearance(confirmed.before, roster[target]) ? confirmed.latest : roster[target];
         if (characterName !== target || !card || !savedAppearance ||
             rosterUid(card) !== (savedAppearance.uid || '')) return;
         const {kind, fields, asset_source_id} = savedAppearance;
