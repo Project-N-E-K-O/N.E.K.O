@@ -5,9 +5,9 @@ can stall every process for longer than that; when this one wakes up, the timer
 is due together with the last steps of ``x``, the timer runs first, and the wait
 fails although nothing was wrong.
 
-``install()`` (called once by tests/conftest.py) replaces ``asyncio.wait_for``,
-``asyncio.timeout``, ``asyncio.timeout_at`` and the timer inside ``asyncio.wait``
-for the whole test process, product code included. A limit is then cut into
+``install()`` (called by tests/conftest.py and by plugin/tests/conftest.py) replaces
+``asyncio.wait_for``, ``asyncio.timeout``, ``asyncio.timeout_at`` and the timer inside
+``asyncio.wait`` for the whole test process, product code included. A limit is then cut into
 rounds of ``ROUND_S``. Each round is charged for the time it really took, but
 for no more than ``ROUND_CHARGE_CAP_S``, so a stall uses up one round's cap and
 not the whole limit. A stall never ends a wait by itself: when that charge leaves
@@ -28,7 +28,8 @@ protection would switch itself off exactly where it is being checked.
 
 Still on the wall clock: ``asyncio.sleep``, waits of threads, polling loops that
 compare the time themselves (use ``tests/support/loop_waits.py``), deadlines
-the product works out from ``time.monotonic()``, and child processes.
+the product works out from ``time.monotonic()``, and child processes with an
+interpreter of their own.
 """
 
 from __future__ import annotations

@@ -695,10 +695,11 @@ async def test_tenant_kernel_can_freeze_pumps_downlink_for_sync_and_stops_pump_o
     pump_events.clear()
     k_stubborn = _make_kernel(_stubborn_async)
     loop = asyncio.get_running_loop()
-    fallback_release = loop.call_later(2.0, release_stubborn.set)
+    # Far later than any stall, so it cannot overtake the probe's own limit.
+    fallback_release = loop.call_later(30.0, release_stubborn.set)
     try:
         assert await k_stubborn.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "dl2", "timeout": 0.2}) is True
-        # Returned before the independent 2.0s fallback timer fired.
+        # Returned before the independent 30s fallback timer fired.
         assert not release_stubborn.is_set()
         assert replies[-1]["data"]["allow"] is False
         assert "timed out" in str(replies[-1]["data"]["reason"])
