@@ -9111,7 +9111,7 @@ describe('compact composer behaviors kept from the design review', () => {
       expect(speech).toHaveAttribute('data-speech-expanded', 'true');
     });
 
-    it.each(['pointerUp', 'pointerCancel'] as const)('keeps the bar expanded during a yarn-ball drag until %s', async (end) => {
+    it.each(['pointerUp', 'pointerCancel', 'desktopRelease'] as const)('keeps the bar expanded during a yarn-ball drag until %s', async (end) => {
       vi.useFakeTimers();
       const { container } = renderLongLine();
       const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
@@ -9128,12 +9128,24 @@ describe('compact composer behaviors kept from the design review', () => {
       moveTo(pointer.clientX, pointer.clientY);
       fireEvent.pointerDown(ball, { ...pointer, button: 0, buttons: 1 });
       fireEvent.pointerMove(document, { ...pointer, clientY: 180, movementY: 53, buttons: 1 });
+      const desktopLayout = (dragging: boolean) => fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', {
+        detail: { dragging },
+      }));
+      if (end === 'desktopRelease') {
+        // 原生拖动接管前的空闲布局不能提前结束这次手势。
+        desktopLayout(false);
+        await advance(400);
+        expect(speech).toHaveAttribute('data-speech-expanded', 'true');
+        desktopLayout(true);
+      }
       await advance(800);
       expect(speech).toHaveAttribute('data-speech-expanded', 'true');
       expect(shell.style.getPropertyValue('--compact-frame-h')).toBe(height);
 
       // 松手后鼠标不再移动也要收回，之后仍能正常悬停展开。
-      fireEvent[end](document, { ...pointer, clientY: 180 });
+      // 任务栏上松手可能只有桌面壳上报的拖动结束，没有 DOM pointerup。
+      if (end === 'desktopRelease') desktopLayout(false);
+      else fireEvent[end](document, { ...pointer, clientY: 180 });
       await advance(400);
       expect(speech).not.toHaveAttribute('data-speech-expanded');
       expect(shell.style.getPropertyValue('--compact-frame-h')).toBe('54px');

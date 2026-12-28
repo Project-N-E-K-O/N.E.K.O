@@ -253,10 +253,22 @@ export function useCompactSurfaceDrag(compactYarnFoldRef: React.RefObject<Compac
       if (nativeEvent.pointerId !== pointerId) return;
       finishCompactToolOriginDragFromPointer(nativeEvent);
     };
+    // 在任务栏上松手时，可能只有桌面壳收到系统松手通知。等这次拖动真正被接管后，
+    // 再用 dragging 从 true 到 false 的变化收尾，避免把接管前的空闲布局当成松手。
+    let desktopDragging = false;
+    const handleDesktopLayout = (event: Event) => {
+      const drag = compactToolOriginDragRef.current;
+      if (!drag?.moved || drag.hostDragEnded) return;
+      const dragging = (event as CustomEvent<{ dragging?: boolean } | null>).detail?.dragging;
+      if (dragging === true) desktopDragging = true;
+      else if (desktopDragging && dragging === false) cancelCompactToolOriginDrag('desktop-release');
+    };
+    window.addEventListener('neko:desktop-compact-layout-change', handleDesktopLayout);
     document.addEventListener('pointermove', handleDocumentPointerMove, true);
     document.addEventListener('pointerup', handleDocumentPointerEnd, true);
     document.addEventListener('pointercancel', handleDocumentPointerEnd, true);
     compactToolOriginDocumentCleanupRef.current = () => {
+      window.removeEventListener('neko:desktop-compact-layout-change', handleDesktopLayout);
       document.removeEventListener('pointermove', handleDocumentPointerMove, true);
       document.removeEventListener('pointerup', handleDocumentPointerEnd, true);
       document.removeEventListener('pointercancel', handleDocumentPointerEnd, true);
