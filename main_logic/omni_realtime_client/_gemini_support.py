@@ -1151,6 +1151,12 @@ class _GeminiMixin:
             if hasattr(response, 'tool_call') and response.tool_call:
                 fcs = list(getattr(response.tool_call, 'function_calls', []) or [])
                 if fcs:
+                    # A tool may precede the reply that rotates the host ID.
+                    # Use the same submission for both, never the latest utterance.
+                    metadata = {}
+                    if isinstance(external_outcome_token, GeminiExternalInput):
+                        sid = external_outcome_token.speech_id
+                        metadata["submitted_speech_id"] = sid if external_outcome_token.current_for(self, sid) else ""
                     calls = []
                     for fc in fcs:
                         args = dict(getattr(fc, 'args', None) or {})
@@ -1159,6 +1165,7 @@ class _GeminiMixin:
                             arguments=args,
                             call_id=getattr(fc, 'id', '') or '',
                             raw_arguments=json.dumps(args, ensure_ascii=False),
+                            provider_meta=metadata.copy(),
                         ))
                     if self.on_tool_call is None:
                         logger.warning(

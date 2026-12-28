@@ -494,9 +494,12 @@ async def test_external_turns_late_binding_sentinels(monkeypatch):
     gemini_client._realtime_protocol_capabilities = SimpleNamespace(
         multimodal_turn_delivery=_protocol_capabilities.MultimodalTurnDelivery.DIRECT_ATOMIC
     )
+    gemini_client.get_host_turn_id = lambda: "speech-g"
+    gemini_client._connection_generation = 1
     gemini_client._submit_external_gemini_turn = AsyncMock()
     await gemini_client.submit_multimodal_turn("look", _DUMMY_JPEG_B64, turn_id="t-g")
     assert fit_called == [(1, 4321)]
+    assert gemini_client._submit_external_gemini_turn.await_args.kwargs["prepared_input"] == ("speech-g", 1)
 
     # submit_multimodal_turn (WS branch) reads OMNI_WS_FRAME_LIMIT_BYTES via facade
     monkeypatch.setattr(_responses, "OMNI_WS_FRAME_LIMIT_BYTES", 1)

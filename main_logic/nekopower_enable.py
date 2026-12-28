@@ -149,11 +149,14 @@ def capture_call(manager, session, call) -> _EnableCall:
 
     turn = key = None
     if call is not None:
-        sid = getattr(call.reply_owner, "speech_id", "") if call.reply_owner is not None else None
+        sid = (
+            getattr(call.reply_owner, "speech_id", "") if call.reply_owner is not None
+            else call.provider_meta.get("submitted_speech_id")
+        )
         turn = _enable_turn(manager, sid)
         if turn is not None:
             key = turn.tool_key
-        elif call.reply_owner is None and session is getattr(manager, "session", None):
+        elif sid is None and call.reply_owner is None and session is getattr(manager, "session", None):
             from main_logic.omni_realtime_client import TranscriptRotation
             from main_logic.toolkit.turn_check import tool_input_key
 

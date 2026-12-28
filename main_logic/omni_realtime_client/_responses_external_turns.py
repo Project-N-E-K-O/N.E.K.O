@@ -253,6 +253,9 @@ class _ResponseExternalTurnsMixin:
             # losing the user's turn.
             #
             # Use Offline's ladder: sample, compress, and drop only as last resort, keeping at least one image.
+            # Another utterance may become current during image compression.
+            # Dropping stale frames still sends the original utterance's text.
+            prepared_input = (self._read_host_turn_id(), self._connection_generation)
             _fitted, _notice = await _responses_facade.fit_images_to_turn_budget(
                 list(staged_images),
                 _responses_facade.TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES,
@@ -315,6 +318,7 @@ class _ResponseExternalTurnsMixin:
                 #      invalidate this turn's record.
             await self._submit_external_gemini_turn(
                 clean,
+                prepared_input=prepared_input,
                 images_bytes=images_bytes,
                 visual_still_owned=visual_still_owned,
                 screen_consent_holds=screen_consent_holds,
@@ -883,6 +887,7 @@ class _ResponseExternalTurnsMixin:
         self,
         text: str,
         *,
+        prepared_input: tuple[str | None, int] | None = None,
         images_bytes: tuple[bytes, ...] = (),
         visual_still_owned=None,
         screen_consent_holds=None,
@@ -910,8 +915,9 @@ class _ResponseExternalTurnsMixin:
 
         # Capture before any wait: a newer input can take the host ID while
         # the previous external turn is being retired.
-        speech_id = self._read_host_turn_id()
-        prepared_connection = self._connection_generation
+        if prepared_input is None:
+            prepared_input = (self._read_host_turn_id(), self._connection_generation)
+        speech_id, prepared_connection = prepared_input
         submit_task = _responses_facade.asyncio.current_task()
         # Previous external turn may still await its terminal event: overlapping utterance B's prepare can run
         # **before** A's SDK send, when no token exists to quarantine, so prepare's

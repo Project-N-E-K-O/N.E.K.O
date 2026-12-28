@@ -456,6 +456,52 @@ async def test_gemini_external_asr_decline_follows_the_submitted_input(native, a
     assert registered_user_turn(manager) is original and original.enable_declined
 
 
+@pytest.mark.parametrize("new_input", [False, True])
+@pytest.mark.parametrize("ask_before_output", [False, True])
+async def test_gemini_image_wait_keeps_only_the_submitted_input(native, monkeypatch, new_input, ask_before_output):
+    from main_logic.omni_realtime_client import _responses
+    from tests.unit.test_external_visual_delivery import DUMMY_IMAGE_B64
+
+    manager, session, receive = native
+    await _prepare_independent_input(manager)
+    original = registered_user_turn(manager)
+    assert original is not None
+
+    async def fit(images, _budget):
+        if new_input:
+            await _prepare_independent_input(manager, turn_id=2)
+        return images, None
+
+    monkeypatch.setattr(_responses, "fit_images_to_turn_budget", fit)
+    await manager.session.submit_multimodal_turn(
+        "Synthetic voice", DUMMY_IMAGE_B64, turn_id="asr-1-1", visual_still_owned=lambda: not new_input,
+    )
+    assert session.client_contents == [True]
+    live = registered_user_turn(manager)
+    assert live is not None
+    if new_input:
+        assert live.serial != original.serial
+    else:
+        assert live is original
+    if ask_before_output:
+        await receive(call="early")
+        await _decline(manager)
+        if new_input:
+            assert not live.enable_declined
+        else:
+            assert original.enable_declined
+    await receive(output_transcription=SimpleNamespace(text="First reply"))
+    if new_input:
+        assert registered_user_turn(manager) is None
+    else:
+        assert registered_user_turn(manager) is original
+        if not ask_before_output:
+            await receive(call="ask")
+            await _decline(manager)
+        await receive(call="retry")
+        assert cards.waiting_card(manager.lanlan_name) is None
+
+
 def _arm_gemini_reconnect(client, *, during_wait=None, replacement=None):
     context = client._gemini_context_manager = AsyncMock()
     client.instructions = "Synthetic role"
