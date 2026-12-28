@@ -4,7 +4,7 @@
 
 These 17 routes back N.E.K.O.'s first-party Live2D model manager and parameter editor. They read and mutate model files on the local machine; they are not a remote model-hosting API.
 
-Every `POST` here writes to the local machine. It needs two things, or it gets `403` with `error_code: "csrf_validation_failed"`: an `Origin` (or `Referer`) that matches the service's own address, which N.E.K.O.'s pages send by themselves, and the `X-CSRF-Token` header (`autostart_csrf_token` from `/api/config/page_config`). A script has to send both.
+Every `POST` here writes to the local machine. It needs two things, or it gets `403` with `error_code: "csrf_validation_failed"`: an `Origin` (or `Referer`) that matches the service's own address, which N.E.K.O.'s pages send by themselves, and the `X-CSRF-Token` header (`autostart_csrf_token` from `/api/config/mutation_token`). A script has to send both.
 
 ## Route inventory
 

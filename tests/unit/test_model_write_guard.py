@@ -14,7 +14,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from main_routers import live2d_router, mmd_router, pngtuber_router, vrm_router
+from main_routers import config_router, live2d_router, mmd_router, pngtuber_router, vrm_router
+from main_routers.config_router import page_config
 from main_routers.system_router import _shared
 from utils.instance_access import InstanceAccessMiddleware
 
@@ -119,3 +120,20 @@ def test_no_write_of_any_avatar_type_is_left_open(monkeypatch):
         answers = {f"{method} {path}": client.request(method, path.replace("{", "").replace("}", ""), content=b"{}", headers=headers) for method, path in writes}
         assert {name: answer.status_code for name, answer in answers.items() if answer.status_code != 403} == {}
         assert all(answer.json()["error_code"] == "csrf_validation_failed" for answer in answers.values())
+
+
+def test_the_token_is_there_without_waiting_for_the_model(monkeypatch):
+    def slow(*_args, **_kwargs):
+        raise AssertionError("asked for the character or its workshop model")
+
+    monkeypatch.setattr(page_config, "get_config_manager", slow)
+    monkeypatch.setattr(page_config, "resolve_live2d_model_snapshot", slow)
+    monkeypatch.setattr(page_config, "AUTOSTART_CSRF_TOKEN", TOKEN)
+    app = FastAPI()
+    app.include_router(config_router.router)
+    app.add_middleware(InstanceAccessMiddleware)
+    answer = TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 50000)).get(
+        "/api/config/mutation_token", headers={"Origin": "https://example.com"})
+    assert answer.json() == {"autostart_csrf_token": TOKEN}
+    # Another website can send this request as well, but its script cannot read the answer.
+    assert answer.headers["cache-control"] == "no-store" and "access-control-allow-origin" not in answer.headers

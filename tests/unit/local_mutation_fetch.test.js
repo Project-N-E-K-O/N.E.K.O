@@ -15,7 +15,7 @@ function page({ token = 'one', reply } = {}) {
     vm.runInNewContext(read('static/js/local-mutation-fetch.js'), {
         window,
         fetch: async (url, options = {}) => {
-            if (url === '/api/config/page_config') { state.calls.push('token'); state.tokenSignal = options.signal; return state.offline ? Promise.reject(new Error('offline')) : answer(200, { autostart_csrf_token: state.token }); }
+            if (url === '/api/config/mutation_token') { state.calls.push('token'); state.tokenSignal = options.signal; return state.offline ? Promise.reject(new Error('offline')) : answer(200, { autostart_csrf_token: state.token }); }
             state.calls.push(options.headers['X-CSRF-Token'] || 'none'); state.last = options;
             if (reply) return answer(...reply);
             return options.headers['X-CSRF-Token'] === state.token ? answer(200, { success: true }) : answer(403, { success: false, error_code: 'csrf_validation_failed' });
@@ -70,4 +70,26 @@ test('every page that saves model settings or uploads a model sends the token', 
     for (const path of ['mmd/upload_animation', 'mmd/upload_zip', 'pngtuber/upload_model']) assert.ok(manager.includes(`modelManagerMutationFetch('/api/model/${path}', {`), path);
     assert.match(manager, /isZip \? '\/api\/model\/mmd\/upload_zip' : '\/api\/model\/mmd\/upload';\s+const response = await modelManagerMutationFetch\(uploadUrl, \{/);
     assert.doesNotMatch(manager, /[^\w]fetch\('\/api\/model\/(?:mmd|pngtuber)\/upload/);
+});
+
+test('no save waits for the model lookup behind page_config, which may wait for Steam', async () => {
+    const manager = read('static/js/model_manager/page-controller.js');
+    const cut = (from, to) => manager.slice(manager.indexOf(from), manager.indexOf(to));
+    for (const [source, send] of [
+        [read('static/js/local-mutation-fetch.js'), 'window.localMutationFetch'],
+        [cut("let _modelManagerCsrfToken = '';", 'window.requestOptionalPNGTuber ='), 'modelManagerMutationFetch'],
+    ]) {
+        const sent = [];
+        const context = {
+            window: {},
+            fetch: (url, options) => {
+                if (url === '/api/config/page_config') return new Promise(() => {});
+                sent.push([url, options.headers?.['X-CSRF-Token']]);
+                return Promise.resolve({ ok: true, status: 200, json: async () => ({ autostart_csrf_token: 'one' }) });
+            },
+        };
+        vm.runInNewContext(source + ';globalThis.send = ' + send, context);
+        await Promise.race([context.send('/x', { method: 'POST' }), new Promise(done => setTimeout(done, 200))]);
+        assert.deepEqual(sent, [['/api/config/mutation_token', undefined], ['/x', 'one']], send);
+    }
 });

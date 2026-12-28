@@ -11,7 +11,7 @@
         if (refresh) token = '';
         if (!token) {
             try {
-                const response = await fetch('/api/config/page_config', { cache: 'no-store', signal });
+                const response = await fetch('/api/config/mutation_token', { cache: 'no-store', signal });
                 const config = response.ok ? await response.json() : null;
                 if (config && typeof config.autostart_csrf_token === 'string') token = config.autostart_csrf_token;
             } catch (error) {

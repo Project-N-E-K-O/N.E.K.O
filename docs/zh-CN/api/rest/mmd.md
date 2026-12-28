@@ -18,7 +18,7 @@
 MMD 表情基于形变目标（morph target）/ 混合形状（blendshape）：每种情感通过驱动模型中具名的 morph 来呈现。下方的情感映射端点用于把情感标签关联到模型的 morph 目标。
 :::
 
-这里的 `POST` 都会写本机文件，要同时满足两条，否则返回 `403` 和 `error_code: "csrf_validation_failed"`：`Origin`（或 `Referer`）和服务地址一致，N.E.K.O. 自己的页面会自动带上；带 `X-CSRF-Token` 头，值是 `/api/config/page_config` 的 `autostart_csrf_token`。脚本调用时两个都要自己带。
+这里的 `POST` 都会写本机文件，要同时满足两条，否则返回 `403` 和 `error_code: "csrf_validation_failed"`：`Origin`（或 `Referer`）和服务地址一致，N.E.K.O. 自己的页面会自动带上；带 `X-CSRF-Token` 头，值是 `/api/config/mutation_token` 的 `autostart_csrf_token`。脚本调用时两个都要自己带。
 
 ## 上传
 
