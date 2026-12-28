@@ -543,6 +543,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     form.id = name ? 'catgirl-form-' + name : 'catgirl-form-new';
     form.style.padding = '0';
     form._catgirlName = name;
+    form._wardrobeUid = cat._reserved?.character_uid || cat.character_uid || null;
     form._isNew = !!isNew;
     form.onsubmit = function (e) { e.preventDefault(); };
 

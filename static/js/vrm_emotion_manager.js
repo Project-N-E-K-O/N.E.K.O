@@ -31,6 +31,8 @@
     const emotions = ['neutral', 'happy', 'relaxed', 'sad', 'angry', 'surprised'];
     let currentModelInfo = null;
     let draft;
+    const submittingDrafts = new WeakSet();
+    let mappingRevision = 0;
     let modelListState = 'loading';
     let availableExpressions = [];
     let currentSelectionId = 0;
@@ -78,9 +80,28 @@
             el.setAttribute('aria-disabled', String(!ready));
             el.tabIndex = ready ? 0 : -1;
         });
-        saveBtn.disabled = !ready || !!saveController;
-        resetBtn.disabled = !ready;
+        syncMappingButtons();
     }
+
+    function syncMappingButtons() {
+        const disabled = phase !== 'ready' || draft?.saving;
+        saveBtn.disabled = disabled || !!saveController;
+        resetBtn.disabled = disabled;
+    }
+
+    inlineFrame?.addEventListener('vrm-save-finished', ({detail: {name, committed}}) => {
+        if (disposed || currentModelInfo?.name !== name || !draft) return;
+        // A replacement frame may have read the shared mapping before this commit.
+        // Keep newer edits, and never reload the frame that submitted the save.
+        if (committed && !submittingDrafts.has(draft) && !draft.read()) {
+            mappingRevision++;
+            if (phase === 'ready' && canOperate()) {
+                void loadModelExpressions(name, currentModelInfo, ++currentSelectionId);
+                return;
+            }
+        }
+        syncMappingButtons();
+    });
 
     function getSource() {
         try {
@@ -822,6 +843,7 @@
 
     // 加载情感映射配置
     async function loadEmotionMapping(modelName, selectionId = currentSelectionId, signal = operation?.controller.signal) {
+        const revision = mappingRevision;
         const draftAtStart = draft?.read();
         const response = await fetch(`/api/model/vrm/emotion_mapping/${encodeURIComponent(modelName)}`, { signal });
         if (!response.ok) {
@@ -832,9 +854,10 @@
         if (disposed || signal?.aborted || selectionId !== currentSelectionId) return;
         if (!data.success) throw createLocalizedError(() => t('vrmEmotionManager.configLoadFailed', '配置加载失败'));
         const currentDraft = draft?.read();
-        // Only a confirmed save clears this draft. The first read may predate
-        // that commit, so start a fresh read (now without a pending draft).
-        if (draftAtStart && !currentDraft) return loadEmotionMapping(modelName, selectionId, signal);
+        // A different path can commit the same mapping even without a draft here.
+        if (!currentDraft && (draftAtStart || revision !== mappingRevision)) {
+            return loadEmotionMapping(modelName, selectionId, signal);
+        }
         retainedBindings = {};
         const config = currentDraft ?? data.config;
         if (!config) {
@@ -899,13 +922,38 @@
     }
 
     // 保存情感映射配置
+    async function saveInlineMapping() {
+        const submitted = draft;
+        const selectionId = currentSelectionId;
+        submittingDrafts.add(submitted);
+        try {
+            const task = submitted.saveVrm(JSON.stringify(collectMapping()), submitted.read(), LOAD_TIMEOUT_MS);
+            syncMappingButtons();
+            const data = await task;
+            if (disposed || selectionId !== currentSelectionId) return;
+            if (data?.success) {
+                showStatus(() => t('vrmEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+            } else {
+                throw new Error(data?.error || t('common.unknownError', '未知错误'));
+            }
+        } catch (error) {
+            if (disposed || selectionId !== currentSelectionId) return;
+            showStatus(() => error.name === 'TimeoutError'
+                ? t('vrmEmotionManager.saveTimeout', '保存超时，结果未确认；请检查配置后再重试')
+                : t('vrmEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
+        } finally {
+            submittingDrafts.delete(submitted);
+        }
+    }
+
     async function saveEmotionMapping() {
         if (!currentModelInfo) {
             showStatus(() => t('vrmEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
             return;
         }
 
-        if (!canOperate() || saveController) return;
+        if (!canOperate() || saveController || draft?.saving) return;
+        if (draft?.saveVrm) return saveInlineMapping();
         const selectionId = currentSelectionId;
         const modelName = currentModelInfo.name;
         const controller = new AbortController();
@@ -973,7 +1021,7 @@
 
     // 重置配置
     function resetConfig() {
-        if (!canOperate()) return;
+        if (!canOperate() || draft?.saving) return;
         const hadRetained = Object.keys(retainedBindings).length > 0;
         retainedBindings = {};
         unavailableBindings.hidden = true;

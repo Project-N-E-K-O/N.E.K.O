@@ -237,6 +237,25 @@ test('incompatible idle ends link mode without clearing the old action on an unr
     assert.equal(attempts,2);
 });
 
+test('portrait selection forwards the rendered UID even after the roster changes', async () => {
+    const code = fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    const calls = [];
+    const ctx = {target:'A', roster:{B:{_reserved:{character_uid:'original'}},C:{}},
+        window:{previewWardrobeCharacter:async (...args)=>{calls.push(args);return false;}},
+        panel:{},switching:false,touchHost:null,Image:class {},
+        document:{createElement:()=>({setAttribute(){},append(){}})}};
+    vm.runInNewContext(code.slice(code.indexOf('const cardUid ='),code.indexOf('const groupKey ='))
+        + code.slice(code.indexOf('async function selectCharacter('),code.indexOf('function currentChoice('))
+        + code.slice(code.indexOf('function portrait('),code.indexOf('let portraitGeneration')),ctx);
+    for (const name of ['B','C']) {
+        const button = ctx.portrait(name,'A');
+        ctx.roster[name] = {character_uid:'replacement'};
+        button.onclick();
+        await new Promise(resolve=>setImmediate(resolve));
+    }
+    assert.deepEqual(calls,[['B',false,'original'],['C',false,null]]);
+});
+
 test('linked Live2D requires the submitted entry even when a fallback loads successfully', async () => {
     const path = '/user_mods/c/c.model3.json';
     const other = '/static/live2d/c/c.model3.json';
@@ -311,6 +330,9 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
     result.model_info = {path:other, is_fallback:true};
     actual = other;
     assert.equal(await ctx.loadCurrentCharacterModel(),true);
+    assert.deepEqual(events,['load','load','ready','load','ready']);
+    // A portrait captured before B was recreated has a real null precondition.
+    assert.equal(await ctx.loadCurrentCharacterModel(null,null),false);
     assert.deepEqual(events,['load','load','ready','load','ready']);
     // Legacy cards require an explicit null in the resolver response and
     // a roster entry which also has no UID. Never lose a known UID.
@@ -689,6 +711,7 @@ test('embedded card model edits return to the same form without opening a popup'
     const dialog={open:true,close(){this.open=false;},showModal(){this.open=true;}};
     const calls=[];
     const ctx={frame,dialog,window:{frameElement:frame,parent:{}},Event,selected:'',target:'A',switching:false,
+        cardUid:name=>name==='A'?'a':null,
         ensureSafeExistingCharacterPathName:async()=>true,getProfileNameFromCharacterForm:(_form,name)=>name,
         selectCharacter:async(name,uid)=>{calls.push([name,uid]);return true;},view(){}};
     const parent=ctx.window.parent;
@@ -731,8 +754,11 @@ test('embedded card model edits return to the same form without opening a popup'
     parent._modelManagerLoadedOwner.uid='other';
     notify('B');
     assert.equal(form._temporaryCatgirls.size,1);
-    ctx.selectCharacter=async()=>false;
-    await ctx.openModelManagerForCharacterForm({},'C');
+    ctx.selectCharacter=async(name,uid)=>{calls.push([name,uid]);return false;};
+    await ctx.openModelManagerForCharacterForm({_wardrobeUid:'c'},'C');
+    assert.deepEqual(calls.at(-1),['C','c']);
+    await ctx.openModelManagerForCharacterForm({_wardrobeUid:null},'A');
+    assert.deepEqual(calls.at(-1),['A',null]);
     assert.equal(dialog.open,true);
     assert.equal(ctx.selected,'B');
 });
@@ -3733,6 +3759,33 @@ test('first MMD binding on Live2D keeps checked defaults, but respects an explic
     await ctx.restoreMmdIdleAnimation();
     assert.deepEqual(await save(),modelOnly);
 });
+
+test('an MMD catalog refresh must not re-save a truncated unedited list', async t => {
+    const {ctx,save,target,recover,modelOnly} = mmdMotionFixture(t);
+    Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd'});
+    recover();
+    await ctx.loadMmdIdleAnimationOptions();
+    await ctx.restoreMmdIdleAnimation();
+    await ctx.loadMmdIdleAnimationOptions({catalog:{success:true,animations:['wait01.vmd']},keepSelection:()=>true});
+    assert.deepEqual(await save(),modelOnly);
+});
+
+for (const lighting of [false,true]) {
+    test('partial MMD idle catalogs cannot silently replace saved clips, lighting='+lighting, async t => {
+        const {ctx,document,save,target,recover,modelOnly,restore} = mmdMotionFixture(t);
+        Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd',mmd_idle_animations:['pose.vmd','missing.vmd']});
+        recover();
+        if (lighting) await restore();
+        else {
+            await ctx.loadMmdIdleAnimationOptions();
+            await ctx.restoreMmdIdleAnimation();
+        }
+        assert.deepEqual(Array.from(ctx.getSelectedIdleAnimations('mmd-idle-animation-multiselect')),['pose.vmd']);
+        assert.deepEqual(await save(),modelOnly);
+        document.querySelector('input[value="wait01.vmd"]').click();
+        assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd','pose.vmd']});
+    });
+}
 
 test('a successful idle read authorizes first MMD binding even if the original model never loaded', async t => {
     const {ctx,dom,save,target,recover,modelOnly} = mmdMotionFixture(t);

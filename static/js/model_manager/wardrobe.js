@@ -1593,7 +1593,7 @@
             return false;
         }
         let leaving = false;
-        frame.openWardrobeModel = async (name, uid = null) => {
+        frame.openWardrobeModel = async (name, uid = cardUid(name) || null) => {
             if (!dialog.open || leaving || switching || window.wardrobeSaving?.() || !name) return false;
             suspendedCards = () => {
                 frame.dispatchEvent(new Event('wardrobe-resume'));
@@ -1602,7 +1602,7 @@
             };
             dialog.close();
             try {
-                if (name !== target || (uid && uid !== cardUid(name))) {
+                if (name !== target || uid !== (cardUid(name) || null)) {
                     if (!await selectCharacter(name, uid)) {
                         window.resumeWardrobeCards();
                         return false;
@@ -1714,7 +1714,8 @@
         const available = new Map(options.map(o => [modelKey(o),o]));
         const shown = groups.filter(group => group.keys.some(k => available.has(k)));
         const previewKey = modelKey(selector().selectedOptions[0]);
-        const signature = JSON.stringify([target, family(), Object.keys(roster), shown, groups.indexOf(activeGroup), previewKey]);
+        const identities = Object.keys(roster).map(name => [name, cardUid(name)]);
+        const signature = JSON.stringify([target, family(), identities, shown, groups.indexOf(activeGroup), previewKey]);
         if (signature === stripSignature) return;
         stripSignature = signature;
         panel.querySelector('.salon-current').textContent = activeGroup?.name || target;
@@ -1768,6 +1769,7 @@
         updateArrows();
     }
     function portrait(name, current) {
+        const uid = cardUid(name) || null;
         const button = document.createElement('button');
         button.type = 'button';
         button.title = name;
@@ -1793,7 +1795,7 @@
         img.src = '/api/characters/catgirl/' + encodeURIComponent(name) + '/card-face';
         button.append(img);
         button.onclick = () => {
-            if (name !== target) selectCharacter(name).catch(error => console.warn('Preview failed', error));
+            if (name !== target) selectCharacter(name, uid).catch(error => console.warn('Preview failed', error));
         };
         return button;
     }

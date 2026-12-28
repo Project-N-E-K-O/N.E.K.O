@@ -367,8 +367,8 @@ for (const type of ['mmd', 'vrm']) {
         assert.equal(back.check('sad').checked,true);
     });
 
-    if (type === 'mmd') for (const stage of ['loaded','reading','edited','reload-failed']) {
-        test('MMD shared mapping after switching to a different path: '+stage, async t => {
+    for (const stage of ['loaded','reading','edited','reload-failed']) {
+        test(type.toUpperCase() + ' shared mapping after switching to a different path: '+stage, async t => {
             const {window, open, flush} = inlineFixture(t);
             const first = await open('/a/cat');
             first.check('sad').click();
@@ -383,6 +383,8 @@ for (const type of ['mmd', 'vrm']) {
             const stale = Promise.withResolvers();
             const next = await open('/b/cat',true,stage === 'reading' ? stale.promise : null);
             assert.equal(next.check('sad').checked,false);
+            assert.equal(next.w.document.getElementById('reset-btn').disabled,true);
+            await next.save();
             if (stage === 'edited') next.check('happy').click();
             if (stage === 'reload-failed') next.w.fetch = async()=>({ok:false,status:500});
             pending.resolve();
@@ -595,24 +597,66 @@ for (const type of ['mmd', 'vrm']) {
         assert.equal(window.hasWardrobeEditorDrafts(),false);
     });
 
-    if (type === 'vrm') test('replacing a VRM iframe keeps a draft when the save is unconfirmed',async t=>{
-        const {window, open} = inlineFixture(t);
-        const first = await open('/a/cat');
-        first.check('sad').click();
-        const pending = Promise.withResolvers();
+    if (type === 'vrm') test('a timed-out host save retains the draft and permits retry', async t => {
+        const {window, open, flush} = inlineFixture(t);
+        const {w, check, save} = await open('/a/cat');
+        check('sad').click();
+        const timeout = new window.AbortController();
+        window.AbortSignal.timeout = ms => {
+            assert.equal(ms,120000);
+            return timeout.signal;
+        };
+        const fetch = w.fetch;
         let signal;
-        first.w.fetch = (_url,init) => { signal=init.signal; return pending.promise; };
-        const saving = first.save();
-        // jsdom does not dispatch pagehide on iframe removal.
-        first.w.dispatchEvent(new first.w.Event('pagehide'));
-        await open('/b/cat');
-        assert.equal(signal.aborted,true);
-        pending.resolve({ok:true,json:async()=>({success:true})});
+        w.fetch = (url,init) => {
+            if (init?.method !== 'POST') return fetch(url,init);
+            signal = init.signal;
+            return new Promise((_,reject) => signal.addEventListener('abort',()=>reject(signal.reason)));
+        };
+        const saving = save();
+        await flush();
+        assert.equal(signal,timeout.signal);
+        timeout.abort(new window.DOMException('timeout','TimeoutError'));
         await saving;
-        const back = await open('/a/cat');
-        assert.equal(back.check('sad').checked,true);
         assert.equal(window.hasWardrobeEditorDrafts(),true);
+        assert.equal(w.document.getElementById('save-btn').disabled,false);
+        w.fetch = fetch;
+        window.AbortSignal.timeout = () => new window.AbortController().signal;
+        await save();
+        assert.equal(window.hasWardrobeEditorDrafts(),false);
     });
+
+    if (type === 'vrm') for (const success of [false, true]) {
+        test('VRM save survives pagehide and clears only confirmed drafts, success='+success, async t => {
+            const {window, open, flush} = inlineFixture(t);
+            const first = await open('/a/cat');
+            first.check('sad').click();
+            const pending = Promise.withResolvers();
+            let signal;
+            const fetch = first.w.fetch;
+            first.w.fetch = async (url,init) => {
+                if (init?.method === 'POST') {
+                    signal = init.signal;
+                    await pending.promise;
+                    if (!success) throw new Error('offline');
+                }
+                return fetch(url,init);
+            };
+            const saving = first.save();
+            await flush();
+            first.w.dispatchEvent(new first.w.Event('pagehide'));
+            const next = await open('/b/cat',true);
+            assert.equal(signal.aborted,false);
+            pending.resolve();
+            await saving;
+            await flush();
+            assert.equal(next.w.document.getElementById('save-btn').disabled,false);
+            assert.equal(next.check('sad').checked,success);
+            assert.equal(window.hasWardrobeEditorDrafts(),!success);
+            const back = await open('/a/cat');
+            assert.equal(back.check('sad').checked,true);
+        });
+    }
 
     for (const stage of ['response','body','failed','http','network']) {
         test(type.toUpperCase() + ' save after model switch only clears the confirmed draft: '+stage, async t => {

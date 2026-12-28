@@ -6224,7 +6224,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 };
             }
             if (selected) {
-                setSelectedIdleAnimations('mmd-idle-animation-multiselect', selected);
+                if (hasMmdIdleDraft(window._modelManagerCharacterName)) {
+                    setSelectedIdleAnimations('mmd-idle-animation-multiselect', selected);
+                } else {
+                    restoreMmdIdleSelection(selected, mmdIdleOwner);
+                }
             } else {
                 mmdIdleOwner = null;
                 updateIdleMultiselectHeader(container);
@@ -6244,6 +6248,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             optionsEl.appendChild(errEl);
             return false;
         }
+    }
+
+    function restoreMmdIdleSelection(urls, owner) {
+        const picker = 'mmd-idle-animation-multiselect';
+        setSelectedIdleAnimations(picker, urls);
+        // A partial catalog can preview the available clips, but must not replace
+        // the saved list. An explicit checkbox edit will capture its own owner.
+        const selected = new Set(getSelectedIdleAnimations(picker));
+        mmdIdleOwner = urls.every(url => selected.has(url)) ? owner : null;
     }
 
     function hasMmdIdleDraft(name) {
@@ -6290,8 +6303,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 只恢复 UI 勾选状态; startIdleRotation 由模型加载完成后
             // 的 loadCharacterLighting 路径触发, 避免在模型未加载时启动 timer
             console.log('[MMD] restoreMmdIdleAnimation - mmdIdleAnimation:', mmdIdleAnimation);
-            setSelectedIdleAnimations('mmd-idle-animation-multiselect', mmdIdleAnimation);
-            mmdIdleOwner = owner;
+            restoreMmdIdleSelection(mmdIdleAnimation, owner);
         } catch (error) {
             console.error('[MMD] 恢复待机动作失败:', error);
         }
@@ -6479,8 +6491,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // 向前兼容: string -> array
                     if (typeof mmdIdleAnims === 'string') mmdIdleAnims = mmdIdleAnims ? [mmdIdleAnims] : [];
                     if (Array.isArray(mmdIdleAnims)) {
-                        setSelectedIdleAnimations('mmd-idle-animation-multiselect', mmdIdleAnims);
-                        mmdIdleOwner = {name:characterName, uid:idleUid};
+                        restoreMmdIdleSelection(mmdIdleAnims, {name:characterName, uid:idleUid});
                         applyMmdIdleSelection();
                         console.log('[MMD] 已恢复待机动作:', mmdIdleAnims);
                     }
@@ -10008,7 +10019,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    async function loadCurrentCharacterModel(expectedBinding = null, expectedUid = expectedBinding ? linkedUid : null, savedControls = null) {
+    async function loadCurrentCharacterModel(expectedBinding = null, expectedUid = expectedBinding ? linkedUid : undefined, savedControls = null) {
         try {
             window._modelManagerLoadedFallbackModel = false;
             // 自动加载链携带的手动选择世代号：本链的任何 await（取角色名、
@@ -10031,7 +10042,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             const ownerUid = catgirlConfig._reserved?.character_uid || catgirlConfig.character_uid || null;
             if (linkedTarget === characterName && linkedUid && ownerUid !== linkedUid) return false;
-            if ((expectedBinding || expectedUid) && ownerUid !== expectedUid) return false;
+            if (expectedUid !== undefined && ownerUid !== expectedUid) return false;
             // Bind the async 3D change events to this read, including a legacy null UID.
             // A missing settings service is recoverable, a different card is not.
             const restoreOwner = { name: characterName, uid: ownerUid, savedControls };

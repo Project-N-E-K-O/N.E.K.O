@@ -866,7 +866,7 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
     const receipt = form?._autoCreated;
     const frame = window.frameElement;
     if (frame?.id === 'wardrobe-card-frame' && frame.openWardrobeModel) {
-        const opened = await frame.openWardrobeModel(catgirlName, receipt?.uid);
+        const opened = await frame.openWardrobeModel(catgirlName, receipt?.uid ?? form?._wardrobeUid);
         if (opened) {
             frame.addEventListener('wardrobe-resume', requestCloudsaveCardRefresh, {once:true});
         }

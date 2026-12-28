@@ -418,9 +418,9 @@ window.createLiveEditors = function (panel, tr, framePreview) {
     window.addEventListener('wardrobe:model-ready', () => {
         if (session) open(session.kind);
     });
-    // MMD writes by model name, while drafts also distinguish model paths.
+    // Both 3D APIs write by model name, while drafts also distinguish model paths.
     // Keep the request in the host so replacing a frame cannot release its lock.
-    const mmdSaves = new Set();
+    const emotionSaves = {mmd: new Set(), vrm: new Set()};
     function notifyMmdSave(name) {
         const key = 'neko_mmd_emotion_mapping_changed';
         try {
@@ -439,27 +439,35 @@ window.createLiveEditors = function (panel, tr, framePreview) {
         const manager = window.mmdManager;
         if (manager?.currentModel?.configName === name) void manager.expression?.loadMoodMap(name);
     }
-    async function saveMmd(name, body, key, snapshot) {
-        if (mmdSaves.has(name)) return;
-        mmdSaves.add(name);
+    async function saveMapping(type, name, body, key, snapshot, timeoutMs) {
+        const saves = emotionSaves[type];
+        if (saves.has(name)) return;
+        const vrm = type === 'vrm';
+        const url = vrm ? '/api/model/vrm/emotion_mapping/' + encodeURIComponent(name)
+            : '/api/model/mmd/emotion_mapping';
+        const signal = vrm ? window.AbortSignal.timeout(timeoutMs) : undefined;
+        saves.add(name);
         let committed = false;
         try {
-            const response = await window.localMutationFetch('/api/model/mmd/emotion_mapping', {
-                method:'POST', headers:{'Content-Type':'application/json'}, body
+            const response = await window.localMutationFetch(url, {
+                method:'POST', headers:{'Content-Type':'application/json'}, body, signal
             });
             if (!response.ok) throw new Error('HTTP ' + response.status);
             const data = await response.json();
+            signal?.throwIfAborted();
             if (data?.success) {
                 committed = true;
                 if (drafts.get(key) === snapshot) drafts.delete(key);
-                try { notifyMmdSave(name); }
-                catch (error) { console.warn('Cannot refresh MMD mapping', error); }
+                if (!vrm) {
+                    try { notifyMmdSave(name); }
+                    catch (error) { console.warn('Cannot refresh MMD mapping', error); }
+                }
             }
             return data;
         } finally {
-            mmdSaves.delete(name);
+            saves.delete(name);
             panel.querySelector('#salon-3d-emotion')?.dispatchEvent(
-                new window.CustomEvent('mmd-save-finished', {detail:{name, committed}})
+                new window.CustomEvent(type + '-save-finished', {detail:{name, committed}})
             );
         }
     }
@@ -468,8 +476,10 @@ window.createLiveEditors = function (panel, tr, framePreview) {
         const name = model.name;
         const key = JSON.stringify([type, model.url || model.path, name]);
         return {
-            get saving() { return type === 'mmd' && mmdSaves.has(name); },
-            saveMmd: type === 'mmd' ? (body, snapshot) => saveMmd(name, body, key, snapshot) : undefined,
+            get saving() { return emotionSaves[type].has(name); },
+            saveMmd: type === 'mmd' ? (body, snapshot) => saveMapping(type, name, body, key, snapshot) : undefined,
+            saveVrm: type === 'vrm' ? (body, snapshot, timeoutMs) =>
+                saveMapping(type, name, body, key, snapshot, timeoutMs) : undefined,
             read: () => drafts.get(key),
             write(mapping) {
                 window._modelManagerDraftExitConfirmed = false;
