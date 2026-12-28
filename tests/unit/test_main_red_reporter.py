@@ -763,6 +763,32 @@ def test_reporter_watches_the_test_workflows_by_their_names(workflow):
     assert set(watched) == {"Unit Tests", "Unit Test Shards", "Plugin Tests"}
 
 
+def test_watched_workflows_drop_a_stuck_checkout_so_it_is_retried(workflow):
+    # git waits on a stuck connection until the job's time limit turns main red (#5307);
+    # a called workflow does not get its caller's env, so it needs its own.
+    watched = workflow.get("on", workflow.get(True))["workflow_run"]["workflows"]
+    parsed = {path.name: yaml.safe_load(path.read_bytes().decode("utf-8")) for path in WORKFLOW.parent.glob("*.yml")}
+    pending = [name for name, content in parsed.items() if content.get("name") in watched]
+    checked = set()
+    while pending:
+        name = pending.pop()
+        if name in checked:
+            continue
+        checked.add(name)
+        env = parsed[name].get("env") or {}
+        assert env.get("GIT_HTTP_LOW_SPEED_LIMIT") == "1000000", name
+        assert env.get("GIT_HTTP_LOW_SPEED_TIME") == "60", name
+        jobs = parsed[name]["jobs"].values()
+        for step in (step for job in jobs for step in job.get("steps", [])):
+            if step.get("uses", "").startswith("actions/checkout@"):
+                # Both options move the file contents from `git fetch`, which checkout
+                # retries, to `git checkout`, which it runs once.
+                assert not {"filter", "sparse-checkout"} & set(step.get("with") or {}), name
+        called = [job.get("uses", "") for job in jobs]
+        pending += [Path(uses).name for uses in called if uses.startswith("./.github/workflows/")]
+    assert {"unit-tests.yml", "unit-test-shards.yml", "plugin-tests.yml", "frontend-app-shell.yml"} <= checked
+
+
 def test_reporter_permissions_and_dispatch_defaults(workflow):
     assert workflow["permissions"] == {"issues": "write", "actions": "read", "checks": "read", "contents": "read"}
     inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]

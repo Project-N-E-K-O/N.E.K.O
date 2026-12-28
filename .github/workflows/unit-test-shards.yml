@@ -14,6 +14,11 @@ concurrency:
   group: unit-test-shards-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Drop a checkout stuck on a bad connection and retry it; unit-tests.yml explains the numbers.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000000'  # bytes per second
+  GIT_HTTP_LOW_SPEED_TIME: '60'  # seconds
+
 jobs:
   python-shard:
     name: ${{ matrix.name }} (Windows)
@@ -185,7 +190,13 @@ jobs:
             '52556bde9a824ad25354ad15ab3ffbff4b1ed9c4'
           )
           foreach ($revision in $revisions) {
-            git fetch --no-tags origin $revision
+            # GIT_HTTP_LOW_SPEED_* above fails this fetch on a bad connection too, and only
+            # actions/checkout retries by itself. Three tries, like checkout.
+            foreach ($attempt in 1..3) {
+              git fetch --no-tags origin $revision
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -lt 3) { Start-Sleep -Seconds 10 }
+            }
             if ($LASTEXITCODE -ne 0) {
               throw "Unable to fetch historical review revision '$revision'."
             }
