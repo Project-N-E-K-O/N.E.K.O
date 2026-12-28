@@ -1742,7 +1742,7 @@
         const names = Object.keys(roster);
         // A hidden preview still owns selectable groups. Include it only in
         // this strip, without requesting the new card's portrait by old name.
-        const retained = Object.hasOwn(roster, target) && !names.includes(target);
+        const retained = !names.includes(target) && (Object.hasOwn(roster, target) || !!pendingTransfer?.detached);
         if (retained) names.unshift(target);
         const identities = names.map(name => [name, cardUid(name)]);
         const replacement = replacementPortraits.get(roster);
@@ -1814,6 +1814,8 @@
         };
         img.onerror = () => {
             img.onerror = () => { button.textContent = Array.from(name).slice(0,2).join(''); };
+            // A replacement portrait must never borrow the retained preview's art.
+            if (!Object.hasOwn(roster, name) || uid !== (cardUid(name) || null)) return img.onerror();
             const model = binding(name);
             const option = Array.from(picker.options).find(o => o.dataset.modelName === model);
             const cached = portraits.get(option?.dataset.modelPath);
@@ -1826,7 +1828,7 @@
         img.src = '/api/characters/catgirl/' + encodeURIComponent(name) + '/card-face';
         button.append(img);
         button.onclick = () => {
-            if (name !== target || uid !== (cardUid(target) || null)) selectCharacter(name, uid)
+            if (name !== target || !Object.hasOwn(roster, name) || uid !== (cardUid(target) || null)) selectCharacter(name, uid)
                 .then(ok => ok === false && refreshOtherCards())
                 .catch(error => console.warn('Preview failed', error));
         };
@@ -1842,12 +1844,13 @@
     function mergeRosterKeepingPreview(next) {
         const before = roster[target];
         roster = {...next};
+        const latest = target && Object.hasOwn(next, target) && next[target];
+        // A detached rollback draft may no longer have a roster entry at all.
+        const replaced = latest && (!before || rosterUid(before) !== rosterUid(latest));
+        if (replaced) replacementPortraits.set(roster, {name:target, uid:rosterUid(latest) || null});
         if (target && before) {
             // Keep the preview UID available to save validation and relinking.
             // A removed name must not appear in the carousel or binding picker.
-            const latest = Object.hasOwn(next, target) && next[target];
-            const replaced = latest && rosterUid(before) !== rosterUid(latest);
-            if (replaced) replacementPortraits.set(roster, {name:target, uid:rosterUid(latest) || null});
             Object.defineProperty(roster, target, {
                 value: before, writable: true, configurable: true, enumerable: !!latest && !replaced
             });
@@ -1895,10 +1898,20 @@
     }
     window.wardrobeCheckSaveTarget = async (name, attempt = {}) => {
         const before = roster[target];
-        const latest = name && name === target && before
-            ? (await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}))['猫娘']?.[name] : null;
+        if (!name || name !== target || !before) return bindingChanged();
+        const generation = portraitGeneration;
+        const next = (await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}))['猫娘'];
+        const latest = next?.[name];
         const stillCurrent = () => name === target && sameAppearance(before, roster[target]);
-        if (!latest || rosterUid(before) !== rosterUid(latest) || !stillCurrent()) return bindingChanged();
+        if (!stillCurrent()) return bindingChanged();
+        if (!latest || rosterUid(before) !== rosterUid(latest)) {
+            // Offer re-selection immediately, without superseding a newer read.
+            if (next && generation === portraitGeneration && !switching) {
+                ++portraitGeneration;
+                mergeRosterKeepingPreview(next);
+            }
+            return bindingChanged();
+        }
         if (appearanceKey(before) === appearanceKey(latest)) return true;
         if (!await window.confirmWardrobeOverwrite()) return false;
         if (!stillCurrent()) return bindingChanged();
@@ -1954,6 +1967,7 @@
             }
             if (desired !== current) return trySwitch(desired);
         }
+        if (!switching && target === current && pendingTransfer?.detached && !before) return mergeRosterKeepingPreview(next);
         if (checkRestore && target === current && before && !latest) return mergeRosterKeepingPreview(next);
         // A successful switch refreshes the roster itself. Until then, a
         // cancelled or failed switch must leave the loaded baseline intact.

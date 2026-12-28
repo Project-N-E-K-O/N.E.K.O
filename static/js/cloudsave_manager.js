@@ -15,6 +15,7 @@
         if (!hostFrame) return;
         const busy = inflightActions.size > 0;
         hostFrame.toggleAttribute('data-busy', busy);
+        hostFrame.parentElement?.setAttribute('closedby', busy ? 'none' : 'any');
         document.getElementById('back-to-chara-manager-btn').disabled = busy;
     }
 

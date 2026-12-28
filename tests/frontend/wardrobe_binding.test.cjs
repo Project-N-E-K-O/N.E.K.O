@@ -1178,6 +1178,25 @@ test('embedded character cards cannot shut down the app on unload',()=>{
     }
 });
 
+test('cloud dialog intercepts Escape only during a pending action',()=>{
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/character_card_manager/core-and-upload.js'),'utf8');
+    const {window}=new (require('jsdom').JSDOM)('<button id="open-cloudsave-manager-btn">Cloud</button>');
+    try {
+        const {document}=window;
+        window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+        vm.runInNewContext(src.slice(src.indexOf('function openCloudsaveManager()'),src.indexOf('window.openCloudsaveManager ='))
+            +'openCloudsaveManager();',{document,buildCloudsaveManagerUrl:()=> 'about:blank',isCloudsaveRestorePending(){}});
+        const dialog=document.querySelector('dialog');
+        const frame=document.querySelector('iframe');
+        const press=key=>dialog.dispatchEvent(new window.KeyboardEvent('keydown',{key,cancelable:true,bubbles:true}));
+        frame.toggleAttribute('data-busy',true);
+        for (let i=0;i<5;i++) assert.equal(press('Escape'),false);
+        assert.equal(press('Tab'),true);
+        frame.toggleAttribute('data-busy',false);
+        assert.equal(press('Escape'),true);
+    } finally { window.close(); }
+});
+
 test('closing wardrobe cards keeps restore checks alive and refreshes after late completion', async t => {
     const {createRequire} = require('node:module');
     const {JSDOM} = createRequire(path.resolve(__dirname,'../../frontend/react-neko-chat/package.json'))('jsdom');
@@ -3695,6 +3714,26 @@ for (const background of [false,true]) {
     });
 }
 
+for (const newer of [false,true]) {
+    test('save reveals a namesake unless superseded by a newer roster, newer='+newer,async()=>{
+        const {ctx,next,warnings}=restoreRosterFixture();
+        const read=Promise.withResolvers();
+        const fetch=ctx.RequestHelper.fetchJson;
+        ctx.RequestHelper.fetchJson=()=>read.promise;
+        const saving=ctx.window.wardrobeCheckSaveTarget('A');
+        if (newer) {
+            ctx.RequestHelper.fetchJson=fetch;
+            next.A.character_uid='latest';
+            await ctx.refreshOtherCards();
+        }
+        read.resolve({猫娘:{A:{character_uid:'replacement'}}});
+        assert.equal(await saving,false);
+        assert.equal(ctx.roster.A.character_uid,'uid-a');
+        assert.deepEqual(warnings,['bindingChangedRetry']);
+        assert.equal(vm.runInNewContext('replacementPortraits.get(roster)?.uid',ctx),newer?'latest':'replacement');
+    });
+}
+
 test('a delayed background roster read follows the confirmed link without replacing the draft',async()=>{
     const {ctx,next,loads}=restoreRosterFixture();
     const read=Promise.withResolvers();
@@ -3884,15 +3923,32 @@ for (const mode of ['live2d','live3d','pngtuber']) {
             ctx.renderStrip(options);
             assert.equal(list.querySelector('[aria-pressed=true]').title,'first');
             assert.equal(list.querySelectorAll('img[src$="/A/card-face"]').length,1);
+            const replacement=list.querySelector('[title=A]');
+            Object.assign(ctx,{binding:name=>ctx.roster[name].live2d,picker:{options:[]},portraits:new Map(),artwork:new Set(['X'])});
+            replacement.querySelector('img').onerror();
+            assert.equal(replacement.textContent,'A');
             list.querySelector('[title=extra]').click();
             assert.equal(picker.group,groups[1]);
             assert.equal(picker.selectedIndex,1);
             assert.deepEqual(loads,[]);
-            list.querySelector('[title=A]').click();
+            replacement.click();
             assert.deepEqual(loads,[['A','new']]);
         } finally { window.close(); }
     });
 }
+
+test('an ownerless rollback draft keeps its groups and exposes the new card for explicit selection',async()=>{
+    const {ctx,next}=restoreRosterFixture();
+    delete ctx.roster.A;
+    ctx.pendingTransfer={detached:true};
+    next.A.character_uid='new';
+    await ctx.refreshOtherCards();
+    assert.equal(vm.runInNewContext('replacementPortraits.get(roster)?.uid',ctx),'new');
+    assert.equal(Object.hasOwn(ctx.roster,'A'),false);
+    await ctx.refreshBindings();
+    assert.equal(Object.hasOwn(ctx.roster,'A'),false);
+    assert.equal(vm.runInNewContext('replacementPortraits.get(roster)?.uid',ctx),'new');
+});
 
 test('binding picker rejects a namesake even when replacement happens while it is open',()=>{
     const {ctx,next,warnings}=restoreRosterFixture();

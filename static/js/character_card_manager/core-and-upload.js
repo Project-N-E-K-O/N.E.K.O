@@ -531,6 +531,14 @@ function openCloudsaveManager() {
     dialog.addEventListener('cancel', event => {
         if (frame.hasAttribute('data-busy')) event.preventDefault();
     });
+    // Repeated Escape can trigger a non-cancelable close request in Chromium.
+    // The iframe handles its own keys, but clicking its surround focuses the dialog.
+    dialog.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && frame.hasAttribute('data-busy')) {
+            event.preventDefault();
+            event.stopPropagation();
+        }
+    });
     // On older webviews only the backdrop targets the dialog, not the iframe.
     if (!('closedBy' in dialog)) {
         dialog.addEventListener('click', event => {
