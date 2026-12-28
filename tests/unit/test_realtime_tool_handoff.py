@@ -339,6 +339,7 @@ async def test_unowned_cancel_bounds_the_write_and_never_sends_late(announced, b
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("wall_clock_timeouts")  # The moved clock spends the budget.
 async def test_unowned_cancel_spends_only_the_remaining_time_on_the_terminal(monkeypatch):
     async with _voice_racing_second_item("expired") as (arbiter, socket, _):
         voice = {"response": {"id": "voice"}}

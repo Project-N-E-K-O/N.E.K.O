@@ -102,6 +102,12 @@ def _compat_asyncio_run(main, *, debug=None, loop_factory=None):
 asyncio.runners.Runner.run = _nested_runner_run
 asyncio.run = _compat_asyncio_run
 
+# asyncio's time limits stop charging this process for the seconds a CI machine stands still.
+# Before any test or product module can bind one of the replaced names.
+from tests.support import stall_free_timeouts as _stall_free_timeouts  # noqa: E402
+
+_stall_free_timeouts.install()
+
 # Load anyio's asyncio backend now, before any test can patch asyncio. It binds
 # `from asyncio import sleep` once per process, so a test that patches the
 # global asyncio.sleep while the backend loads for the first time would leave
@@ -220,6 +226,17 @@ def _reset_prompt_gender_record():
     gender = _sys.modules.get("config.prompts._gender")
     if gender is not None:
         gender.record_character_genders({}, "")
+
+
+@pytest.fixture
+def wall_clock_timeouts():
+    """asyncio's time limits run on the wall clock in this test, as in the standard library.
+
+    For a test that moves the clock and expects a limit to be up at once; see
+    tests/support/stall_free_timeouts.py for how limits are timed otherwise.
+    """
+    with _stall_free_timeouts.wall_clock_timeouts():
+        yield
 
 
 @pytest.fixture
