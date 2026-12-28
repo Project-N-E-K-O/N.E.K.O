@@ -991,29 +991,44 @@ class CommissionsMixin:
         work again all the same, goes back to waiting for its turn on the way,
         which the listeners are told of as well: written on its own, that
         would leave it there with nobody to start it wherever the rest cannot
-        be written.
+        be written. What the move is refused for is looked at as the
+        commission stood before that; refused, none of it is written.
         """
+        if stuck_on is not None and status != "blocked":
+            raise ValueError(f"what a commission is stuck on goes with its being blocked, not {status!r}")
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
         on_the_way: list[Transition] = []
 
         def work(conn: sqlite3.Connection) -> Transition:
             on_the_way.clear()
+            only: dict[str, Any] = {
+                "only_from": sources, "unless_waiting_in_tree": unless_waiting_in_tree, "only_run": only_run,
+                "unless_told_since": unless_told_since,
+            }
+            row = None
             if stuck_on is not None:
-                row = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
-                if row is not None and row["status"] in ENDED_STATUSES - FINAL_STATUSES:
-                    back = self._transition(conn, commission_id, "queued", "taken up again", {}, sources)
+                row = conn.execute(
+                    f"SELECT status FROM commissions WHERE id = ? AND status NOT IN ({', '.join('?' for _ in FINAL_STATUSES)})",
+                    (commission_id, *FINAL_STATUSES),
+                ).fetchone()
+            if row is not None:
+                conn.execute("SAVEPOINT stuck_on")
+                if row["status"] in ENDED_STATUSES:
+                    back = self._transition(conn, commission_id, "queued", "taken up again", {}, **only)
                     if not back.applied:
                         return back
                     on_the_way.append(back)
-                if row is not None and row["status"] not in FINAL_STATUSES:
-                    self._event(conn, commission_id, "runtime_unavailable", stuck_on)
+                    # (Looked at by that, as it stood. Waiting for its turn it can be blocked whatever they say.)
+                    only = {}
+                self._event(conn, commission_id, "runtime_unavailable", stuck_on)
             moved = self._transition(
-                conn, commission_id, status, reason, values, sources,
-                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run, unless_told_since=unless_told_since,
+                conn, commission_id, status, reason, values, **only, reviewed_pr_tree=reviewed_pr_tree,
                 made=archive_artifacts, taken_up_for=taken_up_for,
             )
             if not moved.applied:
+                if row is not None:
+                    conn.execute("ROLLBACK TO stuck_on")
                 return moved
             if reviewed_pr_tree is not None and keep_reviewed_pr:
                 conn.execute(
