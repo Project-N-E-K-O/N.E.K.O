@@ -68,6 +68,8 @@ RENEWAL_WAIT_SECONDS = 90
 # What a card's answer comes to.
 ACCEPTED = "accepted"
 DECLINED = "declined"
+# Internal result for an applied refusal whose note could not be passed on.
+DECLINED_NOTE_LOST = "declined_note_lost"
 WORDS = "words"
 STALE = "stale"
 EXPIRED = "expired"

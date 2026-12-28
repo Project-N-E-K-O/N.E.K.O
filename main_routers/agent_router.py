@@ -1513,6 +1513,8 @@ async def _answer_enable_nekopower_card(task_id: str, payload: dict):
     )
     if outcome == nekopower_enable.STALE:
         return not_taken
+    if outcome == nekopower_enable.DECLINED_NOTE_LOST:
+        return {"success": True, "outcome": nekopower_enable.DECLINED, "note_taken": False}
     if outcome == nekopower_enable.ACCEPTED:
         # Closing the question yields to other windows, commands and reloads.
         # No await separates the final check from writing the switches.

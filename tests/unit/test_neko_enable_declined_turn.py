@@ -213,8 +213,17 @@ async def test_manager_reassigned_while_card_waits(roles, change):
 
 
 @pytest.mark.parametrize("replace_session", [False, True])
-@pytest.mark.parametrize("answer", [{"choice": "yes"}, {"choice": "no"}, {"text": "note"}])
-async def test_no_action_or_report_crosses_a_connection_swap_during_close(roles, monkeypatch, answer, replace_session):
+@pytest.mark.parametrize("answer, note_lost", [
+    ({"choice": "yes"}, False),
+    ({"choice": "no"}, False),
+    ({"text": "note"}, False),
+    ({"choice": "no", "text": "synthetic note"}, True),
+    ({"choice": "no", "note": "another note"}, True),
+    ({"choice": "no", "text": "  "}, False),
+])
+async def test_no_action_or_report_crosses_a_connection_swap_during_close(
+    roles, monkeypatch, answer, note_lost, replace_session,
+):
     a, _ = roles
     question = await a.ask()
     switch = AsyncMock(return_value="")
@@ -246,10 +255,32 @@ async def test_no_action_or_report_crosses_a_connection_swap_during_close(roles,
     a.submit_proactive_callback.assert_not_called()
     assert cards.waiting_card("A") is None
     if answer.get("choice") == "no":
-        assert result["outcome"] == cards.DECLINED
+        expected = {"success": True, "outcome": cards.DECLINED}
+        if note_lost:
+            expected["note_taken"] = False
+        assert result == expected
+        # The refusal was consumed once, even when its note could not be sent.
+        replay = await router.proxy_commission_answer(
+            cards.task_id_for("A"), {"question_id": question, **answer},
+        )
+        assert replay.status_code == 409
+        assert not cards.cooling_down("A")
+        a.submit_proactive_callback.assert_not_called()
     else:
         # Neither the switch nor the typed message reached the replacement.
         assert result.status_code == 409
+
+
+async def test_current_decline_forwards_the_note_once(roles, monkeypatch):
+    a, _ = roles
+    question = await a.ask()
+    monkeypatch.setattr(router, "get_session_manager", lambda: {"A": a})
+    result = await router.proxy_commission_answer(
+        cards.task_id_for("A"), {"question_id": question, "choice": "no", "text": "synthetic note"},
+    )
+    assert result == {"success": True, "outcome": cards.DECLINED}
+    a.submit_proactive_callback.assert_called_once()
+    assert "synthetic note" in a.submit_proactive_callback.call_args.args[0]["summary"]
 
 
 @pytest.mark.parametrize("continuation", [False, True])

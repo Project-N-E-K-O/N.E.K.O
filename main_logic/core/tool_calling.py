@@ -836,6 +836,8 @@ class ToolCallingMixin:
         if ticket is not None and not ticket.current():
             # A refusal already took effect. Free text, in contrast, is
             # delivered only by the report below, which cannot run now.
+            if outcome == nekopower_enable.DECLINED and (text or "").strip():
+                return nekopower_enable.DECLINED_NOTE_LOST
             return nekopower_enable.STALE if outcome == nekopower_enable.WORDS else outcome
         lang = self._enable_nekopower_lang()
         if outcome == nekopower_enable.DECLINED:
