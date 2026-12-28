@@ -415,10 +415,54 @@ window.createLiveEditors = function (panel, tr, framePreview) {
     window.addEventListener('wardrobe:model-ready', () => {
         if (session) open(session.kind);
     });
+    // MMD writes by model name, while drafts also distinguish model paths.
+    // Keep the request in the host so replacing a frame cannot release its lock.
+    const mmdSaves = new Set();
+    function notifyMmdSave(name) {
+        const key = 'neko_mmd_emotion_mapping_changed';
+        try {
+            window.localStorage.setItem(key, JSON.stringify({model:name}));
+            window.localStorage.removeItem(key);
+        } catch {
+            try {
+                const channel = new window.BroadcastChannel(key);
+                try { channel.postMessage({model:name}); } finally { channel.close(); }
+                return;
+            } catch (error) {
+                console.warn('Cannot broadcast MMD mapping change', error);
+            }
+        }
+        // Storage events do not reach the sending window.
+        const manager = window.mmdManager;
+        if (manager?.currentModel?.configName === name) void manager.expression?.loadMoodMap(name);
+    }
+    async function saveMmd(name, body, key, snapshot) {
+        if (mmdSaves.has(name)) return;
+        mmdSaves.add(name);
+        try {
+            const response = await window.fetch('/api/model/mmd/emotion_mapping', {
+                method:'POST', headers:{'Content-Type':'application/json'}, body
+            });
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const data = await response.json();
+            if (data?.success) {
+                if (drafts.get(key) === snapshot) drafts.delete(key);
+                try { notifyMmdSave(name); }
+                catch (error) { console.warn('Cannot refresh MMD mapping', error); }
+            }
+            return data;
+        } finally {
+            mmdSaves.delete(name);
+            panel.querySelector('#salon-3d-emotion')?.dispatchEvent(new window.Event('mmd-save-finished'));
+        }
+    }
     // Keep only data in the wardrobe, never the replaced iframe or its DOM.
     function emotionDraft(type, model) {
-        const key = JSON.stringify([type, model.url || model.path, model.name]);
+        const name = model.name;
+        const key = JSON.stringify([type, model.url || model.path, name]);
         return {
+            get saving() { return type === 'mmd' && mmdSaves.has(name); },
+            saveMmd: type === 'mmd' ? (body, snapshot) => saveMmd(name, body, key, snapshot) : undefined,
             read: () => drafts.get(key),
             write(mapping) {
                 window._modelManagerDraftExitConfirmed = false;

@@ -36,7 +36,7 @@
     const savingModels = new Set();
 
     function syncMappingButtons() {
-        const disabled = !currentModelInfo || emotionConfig.inert || savingModels.has(currentModelInfo.name);
+        const disabled = !currentModelInfo || emotionConfig.inert || draft?.saving || savingModels.has(currentModelInfo.name);
         saveBtn.disabled = disabled;
         resetBtn.disabled = disabled;
     }
@@ -457,6 +457,7 @@
     }
 
     if (inlineFrame) {
+        inlineFrame.addEventListener('mmd-save-finished', syncMappingButtons);
         const refreshMorphs = async () => {
             const id = currentSelectionId;
             if (!currentModelInfo || !inlineFrame.isConnected) return;
@@ -947,7 +948,7 @@
         }
 
         const modelName = currentModelInfo.name;
-        if (savingModels.has(modelName)) return;
+        if (draft?.saving || savingModels.has(modelName)) return;
         const mapping = collectMapping();
         const submittedDraft = draft;
         const submitted = submittedDraft?.read();
@@ -960,30 +961,28 @@
         savingModels.add(modelName);
         syncMappingButtons();
         try {
-            const response = await fetch('/api/model/mmd/emotion_mapping', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    model: modelName,
-                    model_url: currentModelInfo.url,
-                    mapping: mapping
-                })
-            });
-
-            if (!response.ok) {
-                console.error(`保存情感映射配置失败: HTTP ${response.status}`, await response.text().catch(() => ''));
-                const status = response.status;
-                showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + `: HTTP ${status}`, 'error');
-                return;
+            const body = JSON.stringify({model:modelName, model_url:currentModelInfo.url, mapping});
+            let data;
+            if (submittedDraft?.saveMmd) {
+                data = await submittedDraft.saveMmd(body, submitted);
+                if (!inlineFrame.isConnected) return;
+            } else {
+                const response = await fetch('/api/model/mmd/emotion_mapping', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'}, body
+                });
+                if (!response.ok) {
+                    console.error(`保存情感映射配置失败: HTTP ${response.status}`, await response.text().catch(() => ''));
+                    const status = response.status;
+                    showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + `: HTTP ${status}`, 'error');
+                    return;
+                }
+                data = await response.json();
             }
 
-            const data = await response.json();
-
             if (data.success) {
-                submittedDraft?.saved(submitted);
                 showSaveStatus(() => t('mmdEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+                if (submittedDraft?.saveMmd) return; // The host confirmed the draft and notified runtimes.
+                submittedDraft?.saved(submitted);
 
                 // 主页面和模型预览窗口均可能持有模型；同源通知也适用于没有 opener 的 Electron 窗口。
                 // 通知只携带配置名，接收方从后端重读；存储项立即删除，不累积状态。
@@ -1016,11 +1015,12 @@
                 showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + (detail || t('common.unknownError', '未知错误')), 'error');
             }
         } catch (error) {
+            if (inlineFrame && !inlineFrame.isConnected) return;
             console.error('保存情感映射配置失败:', error);
             showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
         } finally {
             savingModels.delete(modelName);
-            if (currentModelInfo?.name === modelName) syncMappingButtons();
+            if ((!inlineFrame || inlineFrame.isConnected) && currentModelInfo?.name === modelName) syncMappingButtons();
         }
     }
 

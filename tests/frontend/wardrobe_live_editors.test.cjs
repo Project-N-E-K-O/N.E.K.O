@@ -250,7 +250,7 @@ for (const type of ['mmd', 'vrm']) {
         const html = fs.readFileSync(path.join(root,'templates',type+'_emotion_manager.html'),'utf8');
         const flush = () => new Promise(resolve=>setImmediate(resolve));
         const mappings = new Map();
-        async function open(url) {
+        async function open(url, saving = false) {
             models.selectedOptions = [{value:url, dataset:{subType:type}, textContent:'cat'}];
             ctx.syncMoodFrame('looks');
             ctx.syncMoodFrame('mood');
@@ -277,9 +277,11 @@ for (const type of ['mmd', 'vrm']) {
                 const mapping = mappings.get(model) ?? {happy:['happy']};
                 return {ok:true,json:async()=>type === 'mmd' ? {success:true,mapping} : {success:true,config:mapping}};
             };
+            // Embedded POSTs belong to the host. Forward them to the current test transport.
+            window.fetch = (...args) => w.fetch(...args);
             w.eval(read('js/'+type+'_emotion_manager.js'));
             await flush();
-            assert.equal(w.document.getElementById('save-btn').disabled,false);
+            assert.equal(w.document.getElementById('save-btn').disabled,saving);
             const check = name => w.document.querySelector('[data-emotion="happy"] input[value="'+name+'"]');
             return {w, check, save:()=>w[type.toUpperCase()+'EmotionManager'].saveEmotionMapping()};
         }
@@ -298,6 +300,56 @@ for (const type of ['mmd', 'vrm']) {
         assert.equal(back.check('happy').checked,false);
         assert.equal(back.check('sad').checked,true);
     });
+
+    if (type === 'mmd') for (const success of [true,false]) {
+        test('MMD save survives iframe replacement, success='+success, async t => {
+            const {window, open, flush} = inlineFixture(t);
+            const first = await open('/a/cat');
+            first.check('sad').click();
+            const pending = Promise.withResolvers();
+            let posts = 0;
+            const fetch = first.w.fetch;
+            first.w.fetch = async (url,init) => {
+                if (init?.method === 'POST') {
+                    posts++;
+                    await pending.promise;
+                    if (!success) throw new Error('offline');
+                }
+                return fetch(url,init);
+            };
+            const saving = first.save();
+            assert.equal(posts,1);
+            await open('/b/cat',true);
+            const back = await open('/a/cat',true);
+            assert.equal(back.w.document.getElementById('reset-btn').disabled,true);
+            assert.equal(back.check('sad').checked,true);
+            const next = back.w.fetch;
+            back.w.fetch = (url,init) => {
+                if (init?.method === 'POST') posts++;
+                return next(url,init);
+            };
+            const reloads = [];
+            window.mmdManager.currentModel.configName = 'cat';
+            window.mmdManager.expression.loadMoodMap = name => reloads.push(name);
+            if (success) back.check('happy').click();
+            await back.save();
+            assert.equal(posts,1);
+            pending.resolve();
+            await saving;
+            await flush();
+            assert.deepEqual(reloads,success ? ['cat'] : []);
+            assert.equal(window.hasWardrobeEditorDrafts(),true);
+            assert.equal(back.w.document.getElementById('save-btn').disabled,false);
+            assert.equal(back.w.document.getElementById('reset-btn').disabled,false);
+            await back.save();
+            assert.equal(posts,2);
+            assert.equal(window.hasWardrobeEditorDrafts(),false);
+            await open('/b/cat');
+            const restored = await open('/a/cat');
+            assert.equal(restored.check('happy').checked,!success);
+            assert.equal(restored.check('sad').checked,true);
+        });
+    }
 
     if (type === 'mmd') test('MMD blocks overlapping saves until the original model finishes', async t => {
         const {window, open, flush} = inlineFixture(t);
