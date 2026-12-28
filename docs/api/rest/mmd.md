@@ -145,7 +145,7 @@ Create or update the emotion mapping for a model. The mapping is persisted per m
 
 ## Error boundary
 
-Application errors use `{ "success": false, "error": "..." }`. Invalid uploads, unsafe paths, unsupported file types, built-in-model deletion, and malformed mapping bodies normally return HTTP `400`; a missing model/animation returns `404`, while storage and unexpected failures return `500`. There is no separate authentication layer on these first-party routes, so do not expose the main-server port to untrusted clients.
+Application errors use `{ "success": false, "error": "..." }`. Invalid uploads, unsafe paths, unsupported file types, built-in-model deletion, and malformed mapping bodies normally return HTTP `400`; a missing model/animation returns `404`, while storage and unexpected failures return `500`. Apart from the check on `POST` described above, these first-party routes have no authentication layer of their own, so do not expose the main-server port to untrusted clients.
 
 ## Delete
 

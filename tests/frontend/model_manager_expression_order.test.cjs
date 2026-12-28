@@ -33,6 +33,7 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
     const previewing = deferred();
     let select;
     const calls = [];
+    let tokenReady = false;
     const started = deferred();
     const playback = deferred();
     let preview;
@@ -80,7 +81,7 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
         Live2DManager: { workshopModelFilesUrl: () => false },
         RequestHelper: {
             async fetchJson(_, options) {
-                if (options?.method === 'POST') assert.equal(options.send, ctx.modelManagerMutationFetch, 'a write is sent with the token');
+                if (options?.method === 'POST') assert.ok(tokenReady && options.send === ctx.modelManagerMutationFetch, 'a write is sent with the token, got before its time limit starts');
                 if (holdPost && options?.method === 'POST') {
                     started.resolve();
                     return playback.promise;
@@ -90,6 +91,7 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
             },
         },
         modelManagerMutationFetch() {},
+        async getModelManagerMutationHeaders() { tokenReady = true; return {}; },
         emotionMappingUrl() { return '/mapping'; },
         workshopPreviewLoaded() { return false; },
         samePersistentExpression(left, right) { return left === right; },

@@ -8611,15 +8611,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             currentConfig.expressions['常驻'].push(selectedFile);
 
             // 保存配置（使用 RequestHelper 确保统一的错误处理和超时）
-            const saveData = await RequestHelper.fetchJson(
-                mappingUrl,
-                {
-                    send: modelManagerMutationFetch,
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(currentConfig)
-                }
-            );
+            const saveData = await savePersistentExpressions(mappingUrl, currentConfig);
             if (!live2dPreviewStillCurrent(loadGeneration)) return;
             if (saveData.success) {
                 showStatus(t('live2d.persistentExpressionAdded', '常驻表情已添加'), 2000);
@@ -8643,6 +8635,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
+    // 先把令牌取好再发：取令牌的请求可能要等 Steam 工坊查询，不能算进保存的 10 秒超时
+    async function savePersistentExpressions(mappingUrl, config) {
+        await getModelManagerMutationHeaders();
+        return RequestHelper.fetchJson(mappingUrl, {
+            send: modelManagerMutationFetch,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(config)
+        });
+    }
+
     // 删除常驻表情
     window.removePersistentExpression = async function (file) {
         if (!currentModelInfo || !live2dModel) return;
@@ -8664,15 +8667,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     currentConfig.expressions['常驻'].splice(index, 1);
 
                     // 使用 RequestHelper 确保统一的错误处理和超时
-                    const saveData = await RequestHelper.fetchJson(
-                        mappingUrl,
-                        {
-                            send: modelManagerMutationFetch,
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify(currentConfig)
-                        }
-                    );
+                    const saveData = await savePersistentExpressions(mappingUrl, currentConfig);
                     if (!live2dPreviewStillCurrent(loadGeneration)) return;
                     if (saveData.success) {
                         showStatus(t('live2d.persistentExpressionRemoved', '常驻表情已删除'), 2000);
