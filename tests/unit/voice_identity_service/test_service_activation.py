@@ -290,7 +290,7 @@ async def test_completed_timed_out_embedding_is_cleared_before_model_close(
             *,
             sample_rate_hz: int,
         ) -> np.ndarray:
-            if not self.embedding_release.wait(1.0):
+            if not self.embedding_release.wait(30):
                 raise TimeoutError("test did not release model inference")
             self.embedding_result = super().embedding_from_pcm16(
                 pcm16,
@@ -329,17 +329,20 @@ async def test_completed_timed_out_embedding_is_cleared_before_model_close(
 
     session.lease = ReleaseAfterInference()  # type: ignore[assignment]
 
-    with pytest.raises(VoiceIdentityServiceError, match="model_unavailable"):
-        await service.complete_enrollment(
-            enrollment.enrollment_id,
-            "profile",
-            _pcm(),
-        )
+    try:
+        with pytest.raises(VoiceIdentityServiceError, match="model_unavailable"):
+            await service.complete_enrollment(
+                enrollment.enrollment_id,
+                "profile",
+                _pcm(),
+            )
 
-    assert model.closed
-    assert model.embedding_result is not None
-    assert not np.any(model.embedding_result)
-    await service.close()
+        assert model.closed
+        assert model.embedding_result is not None
+        assert not np.any(model.embedding_result)
+        await service.close()
+    finally:
+        model.embedding_release.set()
 
 @pytest.mark.unit
 @pytest.mark.asyncio

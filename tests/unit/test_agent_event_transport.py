@@ -415,7 +415,7 @@ async def test_worker_timeout_cannot_report_failure_after_admission_started(monk
 
     def delayed_receive(event, _submit):
         started.set()
-        if not release.wait(3):
+        if not release.wait(30):
             raise AssertionError("worker never released the admission barrier")
         received.append(event)
         return True
@@ -455,7 +455,7 @@ async def test_worker_receipt_settles_if_owner_admission_raises(monkeypatch, err
     def receive(event, _submit):
         if event["id"] == 1:
             entered.set()
-            if not release.wait(3):
+            if not release.wait(30):
                 raise AssertionError("admission barrier was never released")
             raise error("private failure")
         received.append(event["id"])

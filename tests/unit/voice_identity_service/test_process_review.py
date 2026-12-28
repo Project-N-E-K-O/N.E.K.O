@@ -98,7 +98,7 @@ async def test_blocked_startup_returns_owner_and_retires_after_waiter_cancel(
 
     def start(*args):
         entered.set()
-        assert release.wait(5)
+        assert release.wait(30)
         if startup_fails:
             raise RuntimeError("startup cleaned up then failed")
         return object(), receiver

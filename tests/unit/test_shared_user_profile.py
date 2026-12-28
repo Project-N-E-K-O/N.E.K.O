@@ -48,6 +48,8 @@ from memory.user_profile import UserProfileStore, is_character_profile_shared
 from utils.cloudsave_runtime import MANAGED_MEMORY_FILENAMES
 from utils.tokenize import count_tokens
 
+from tests.support.cut_off_work import until_cut_off
+
 _LOCALES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
 _T0 = 1_800_000_000.0
 _HOUR = 3600.0
@@ -3091,7 +3093,7 @@ def test_thinking_before_invoke_bounded_by_remaining_timeout_and_retry_floor(mon
         gate_calls[0] += 1
         if gate_calls[0] == 1:
             return True
-        await asyncio.sleep(5.0)
+        await until_cut_off()
         return True
 
     class _TrackedLLM:
@@ -3186,7 +3188,7 @@ def test_thinking_before_invoke_bounded_by_remaining_timeout_and_retry_floor(mon
         # Calls 1-2: attempt 1. Call 3: retry pre-client gate.
         # Call 4: retry post-client gate hangs past the short budget.
         if retry_to_calls[0] == 4:
-            await asyncio.sleep(5.0)
+            await until_cut_off()
         return True
 
     class _FlakyLLM2:

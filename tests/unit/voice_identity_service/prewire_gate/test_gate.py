@@ -65,7 +65,7 @@ class _BlockedBackend:
 
     def score(self, pcm16: bytes, sample_rate_hz: int) -> float:
         self.started.set()
-        self.release.wait(1.0)
+        self.release.wait(30)
         return 0.8
 
 
@@ -307,10 +307,12 @@ async def test_scoring_timeout_never_releases_audio() -> None:
     gate.append_pcm(
         PrewireStreamKey("session", 1), start_sample=0, pcm16=b"\x01\x00" * 8
     )
-    submission = gate.submit_interval(_spec(1))
+    try:
+        submission = gate.submit_interval(_spec(1))
 
-    plan = await gate.resolve(submission)
-    backend.release.set()
+        plan = await gate.resolve(submission)
+    finally:
+        backend.release.set()
 
     assert plan is not None
     assert isinstance(plan.events[0], PrewireGapEvent)
@@ -327,14 +329,16 @@ async def test_invalidation_fences_late_score_and_accounts_one_gap() -> None:
     gate.append_pcm(
         PrewireStreamKey("session", 1), start_sample=0, pcm16=b"\x01\x00" * 8
     )
-    submission = gate.submit_interval(_spec(1))
-    resolving = asyncio.create_task(gate.resolve(submission))
-    await asyncio.to_thread(backend.started.wait, 0.5)
+    try:
+        submission = gate.submit_interval(_spec(1))
+        resolving = asyncio.create_task(gate.resolve(submission))
+        await asyncio.to_thread(backend.started.wait, 0.5)
 
-    invalidated = gate.invalidate_stream(
-        PrewireStreamKey("session", 1), reason="profile_reloaded"
-    )
-    backend.release.set()
+        invalidated = gate.invalidate_stream(
+            PrewireStreamKey("session", 1), reason="profile_reloaded"
+        )
+    finally:
+        backend.release.set()
     late = await resolving
 
     combined = invalidated + (() if late is None else late.events)

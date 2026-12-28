@@ -592,7 +592,7 @@ async def test_faster_whisper_load_timeout(monkeypatch, whisper_pool) -> None:
     release = threading.Event()
 
     def slow(spec: Any) -> Any:
-        release.wait(5)
+        release.wait(30)
         return _FakeWhisperModel("late")
 
     monkeypatch.setattr(faster_whisper, "_load_whisper_model", slow)

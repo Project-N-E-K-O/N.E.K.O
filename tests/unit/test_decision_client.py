@@ -25,6 +25,8 @@ from utils.decision_client import (
     resolve_decision_endpoint,
 )
 
+from tests.support.cut_off_work import until_cut_off
+
 
 @pytest.fixture(autouse=True)
 def _reset_native_cooldown():
@@ -2000,7 +2002,7 @@ async def test_memory_recall_falls_back_to_the_chat_rerank(outcome):
                 answers={"g0": DecisionAnswer(question_type="choice", value="m3", probabilities={"m3": 1.0})},
                 model="decision-model", protocol="systemone")
         try:
-            await asyncio.sleep(5)
+            await until_cut_off()
         except asyncio.CancelledError:
             cancelled.set()
             raise

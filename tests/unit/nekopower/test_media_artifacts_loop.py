@@ -61,6 +61,8 @@ from nekopower.runtime.tools import tool_schemas
 from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext
 from nekopower.runtime.tools.host_tools import build_host_tools
 
+from tests.support.cut_off_work import until_cut_off
+
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -1352,7 +1354,7 @@ async def test_end_bounds_hung_media_collector_with_timeout(
         manager._settles, manager._refusals = {}, {}
 
         async def _hung_collect(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:
-            await asyncio.sleep(5.0)
+            await until_cut_off()
             return [], ""
 
         monkeypatch.setattr(np_settings, "TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS", 0.05)
@@ -1837,7 +1839,7 @@ async def test_character_runtime_media_revalidation_timeout_delivers_text_prompt
 
     # 1. All artifacts hang: text callback still arrives promptly without output_hint.
     async def _always_hang(entry: dict[str, Any], **kwargs: Any) -> Any:
-        await asyncio.sleep(5.0)
+        await until_cut_off()
         return None
 
     monkeypatch.setattr(media_mod, "aread_validated_media_artifact", _always_hang)
@@ -1878,7 +1880,7 @@ async def test_character_runtime_media_revalidation_timeout_delivers_text_prompt
     async def _first_ok_second_hang(entry: dict[str, Any], **kwargs: Any) -> Any:
         if entry.get("filename") == "fast.png":
             return orig_read(entry)
-        await asyncio.sleep(5.0)
+        await until_cut_off()
         return None
 
     monkeypatch.setattr(media_mod, "aread_validated_media_artifact", _first_ok_second_hang)

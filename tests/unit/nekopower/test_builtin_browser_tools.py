@@ -44,6 +44,7 @@ from tests.unit.nekopower.fake_cdp_browser import (
     el,
     serve_shop,
 )
+from tests.support.cut_off_work import until_cut_off
 from utils.tokenize import count_tokens
 
 ORDER_SNAPSHOT = [
@@ -2026,7 +2027,7 @@ async def test_idle_close_timeout_does_not_cancel_itself_and_falls_back_to_kill(
 
     async def _slow_session_close() -> None:
         close_started.set()
-        await asyncio.sleep(5.0)
+        await until_cut_off()
 
     def _kill_session() -> None:
         killed.append(True)
@@ -2085,7 +2086,7 @@ async def test_new_call_waits_for_idle_fallback_kill_and_does_not_cancel_cleanup
     kills: list[bool] = []
 
     async def _slow_session_close() -> None:
-        await asyncio.sleep(5.0)
+        await until_cut_off()
 
     def _blocking_kill() -> None:
         kill_started.set()

@@ -32,6 +32,7 @@ from tests.unit.nekopower.fake_openai_server import (
     sse_usage,
 )
 from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, call, finish, make_spec, say
+from tests.support.cut_off_work import until_let_go
 
 pytestmark = pytest.mark.integration_serial
 
@@ -549,25 +550,28 @@ async def test_a_bounded_shutdown_returns_and_a_late_session_is_closed_on_arriva
 
 
 class _SlowToClose:
-    """Stands in for a session whose closing takes a moment."""
+    """Stands in for a session whose closing takes a moment, or until ``may_close``."""
 
     busy = False
 
-    def __init__(self, name: str, order: list[str]) -> None:
+    def __init__(self, name: str, order: list[str], may_close: asyncio.Event | None = None) -> None:
         self.name = name
         self._order = order
+        self._may_close = may_close
 
     async def close(self) -> None:
         self._order.append(f"closing {self.name}")
-        await asyncio.sleep(0.3)
+        await (until_let_go(self._may_close) if self._may_close else asyncio.sleep(0.3))
         self._order.append(f"closed {self.name}")
 
 
-def _slow_closing_core(order: list[str], emitted: list[dict[str, Any]]) -> RuntimeCore:
+def _slow_closing_core(
+    order: list[str], emitted: list[dict[str, Any]], may_close: asyncio.Event | None = None
+) -> RuntimeCore:
     async def open_session(spec, host, emit):  # noqa: ANN001, ANN202
         del host, emit
         order.append(f"opened {spec.session_id}")
-        return _SlowToClose(spec.session_id, order)
+        return _SlowToClose(spec.session_id, order, may_close)
 
     return RuntimeCore(NoHost(), emitted.append, open_session=open_session)
 
@@ -622,7 +626,8 @@ async def test_closing_a_session_that_is_already_closing_waits_for_the_same_clos
 async def test_a_second_shutdown_does_not_reopen_the_door_for_the_first(tmp_path: Path) -> None:
     order: list[str] = []
     emitted: list[dict[str, Any]] = []
-    core = _slow_closing_core(order, emitted)
+    may_close = asyncio.Event()
+    core = _slow_closing_core(order, emitted, may_close)
     await core.start(make_spec(tmp_path, "old"))
     first = asyncio.ensure_future(core.shutdown())
     await asyncio.sleep(0.05)
@@ -635,6 +640,7 @@ async def test_a_second_shutdown_does_not_reopen_the_door_for_the_first(tmp_path
         ("new", "the runtime is shutting down")
     ]
     # A further call without a limit waits for the close the first one began.
+    asyncio.get_running_loop().call_later(0.1, may_close.set)
     await core.shutdown()
     assert order == ["opened old", "closing old", "closed old"]
     await first
@@ -672,7 +678,7 @@ async def test_a_session_is_not_reopened_while_an_abandoned_shutdown_still_close
     tmp_path: Path, give_up: str
 ) -> None:
     order: list[str] = []
-    gate = asyncio.Event()
+    gate, may_close = asyncio.Event(), asyncio.Event()
 
     class Stub:
         busy = False
@@ -682,7 +688,7 @@ async def test_a_session_is_not_reopened_while_an_abandoned_shutdown_still_close
 
         async def close(self) -> None:
             order.append(f"closing {self.name}")
-            await asyncio.sleep(0.3)
+            await until_let_go(may_close)
             order.append(f"closed {self.name}")
 
     async def open_session(spec, host, emit):  # noqa: ANN001, ANN202
@@ -709,6 +715,7 @@ async def test_a_session_is_not_reopened_while_an_abandoned_shutdown_still_close
 
     # Started again right away, the session opens only once the old one has
     # finished closing: it would otherwise read a transcript still being written.
+    asyncio.get_running_loop().call_later(0.1, may_close.set)
     await core.start(make_spec(tmp_path, "ready"))
     assert order == ["opened ready", "closing ready", "closed ready", "opened ready"]
 

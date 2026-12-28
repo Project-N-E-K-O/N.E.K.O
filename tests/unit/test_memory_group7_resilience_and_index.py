@@ -47,6 +47,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from tests.fake_clock import patch_module_clock
+from tests.support.cut_off_work import until_cut_off
 
 
 def _api_config(
@@ -321,7 +322,7 @@ async def test_ainvoke_thinking_enforces_wall_clock_timeout_and_closes_client():
     llm = MagicMock()
 
     async def _hang(_prompt):
-        await asyncio.sleep(5.0)
+        await until_cut_off()
 
     async def _close():
         nonlocal closed

@@ -53,7 +53,7 @@ class _ThreadBackend:
     def score(self, pcm16: bytes, sample_rate_hz: int) -> float:
         self.started.set()
         try:
-            assert self.release.wait(2.0), "test failed to release native delegate"
+            assert self.release.wait(30), "test failed to release native delegate"
             return 0.99
         finally:
             self.returned.set()

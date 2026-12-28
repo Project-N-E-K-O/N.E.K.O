@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.cut_off_work import until_cut_off
+
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../')))
 
@@ -208,7 +210,7 @@ async def test_galgame_option_generation_timeout_returns_fallback(monkeypatch):
             return None
 
         async def ainvoke(self, messages):
-            await asyncio.sleep(1)
+            await until_cut_off()
             return SimpleNamespace(content="[]")
 
     def fake_create_chat_llm(model, base_url, api_key, **kwargs):
