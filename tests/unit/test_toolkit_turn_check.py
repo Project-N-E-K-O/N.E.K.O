@@ -812,13 +812,28 @@ def test_two_calls_of_one_follow_up_reply_use_the_grant_once(monkeypatch):
 
 
 def test_every_user_input_moves_the_serial():
-    import inspect
+    from types import SimpleNamespace
 
     from main_logic.core.turn import TurnMixin
 
-    # The first thing the one choke point of text and voice input does.
-    lines = [line.strip() for line in inspect.getsource(TurnMixin._note_user_turn).splitlines()[1:] if line.strip()]
-    assert lines[0] == 'self._user_turn_serial = getattr(self, "_user_turn_serial", 0) + 1'
+    # Check the ordering seen by downstream consumers, including inputs
+    # without a speech ID and a new utterance under a previously used ID.
+    mgr = _Mgr(serial=0)
+    observed = []
+
+    def on_input(**kwargs):
+        observed.append((mgr._user_turn_serial, tc.grant_allows(mgr, "follow-up")))
+
+    mgr._turn_dispatcher = SimpleNamespace(note_user_message=on_input)
+    for sid in (None, "reply", "reply", "next"):
+        mgr.current_speech_id = sid
+        mgr._toolkit_followup_grant = (mgr._user_turn_serial, float("inf"), "follow-up")
+        assert tc.grant_allows(mgr, "follow-up")
+        TurnMixin._note_user_turn(mgr, text="Synthetic input")
+
+    assert observed == [(1, False), (2, False), (3, False), (4, False)]
+    assert tc.user_turn_serial_of(mgr, "reply") == 2
+    assert tc.user_turn_serial_of(mgr, "next") == 4
 
 
 # ---------------------------------------------------------------- the keyword gate

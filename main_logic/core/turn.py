@@ -523,10 +523,16 @@ class TurnMixin:
             # rotation. A stale ID or a toolkit accounting pin is no proof.
             rotation = TranscriptRotation.current(getattr(self, "session", None))
             if rotation is not None and still_owned is None and asr_turn is None:
-                rotation.release()
+                rotation.opened(new_sid)
                 turn, rotation.registration = rotation.registration, None
+                if turn is None and rotation.submitted_for(previous_sid):
+                    # The independent recognizer registered this input before
+                    # submission. A tool accounting pin alone is insufficient.
+                    candidate = getattr(self, "_registered_user_turn", None)
+                    if candidate is not None and candidate.owns(self, previous_sid):
+                        turn = candidate
                 if turn is not None:
-                    turn.bind_reply(self, previous_sid, new_sid)
+                    turn.bind_reply(self, previous_sid, new_sid, voice_scope=rotation.scope)
             if still_owned is None:
                 ReplyTurnCoordinator.for_manager(self).release_text_for_voice()
             if asr_turn is not None:
@@ -891,45 +897,10 @@ class TurnMixin:
             dispatcher.set_language(language)
 
     def _note_user_turn(self, *, text: str | None = None, now: float | None = None) -> None:
-        self._user_turn_serial = getattr(self, "_user_turn_serial", 0) + 1
-        self._registered_user_turn = None
-        # The reply to these words speaks under the current speech id: its
-        # turn end carries this serial, also when a newer user turn came
-        # before it ended (an overtaken reply ending late). Text input and
-        # server-VAD voice rotate the id before this point; Gemini voice
-        # delivers the transcript just before it rotates. Only a newly
-        # registered input may be carried to that reply by handle_new_message.
-        sid = str(getattr(self, "current_speech_id", "") or "")
-        if sid:
-            table = getattr(self, "_user_turn_serial_by_speech_id", None)
-            if not isinstance(table, dict):
-                table = {}
-                self._user_turn_serial_by_speech_id = table
-            # An id already noted is a reply that answers an earlier turn
-            # (Gemini voice: the previous reply's id, rotated only after this
-            # transcript); it keeps that turn's serial.
-            session = getattr(self, "session", None)
-            rotation = TranscriptRotation.current(session, admitting=True)
-            greeting = rotation is not None and self._toolkit_turn_owner(sid) == "her"
-            fresh = not greeting and sid not in table
-            if fresh:
-                table[sid] = self._user_turn_serial
-            if session is not None and (fresh or greeting or (rotation is not None and rotation.replaces_input)):
-                from main_logic.toolkit.turn_check import RegisteredUserTurn
+        from main_logic.toolkit.turn_check import register_user_input
 
-                turn = RegisteredUserTurn(self, sid)
-                if fresh:
-                    self._registered_user_turn = turn
-                if rotation is not None:
-                    turn.voice_scope = rotation.scope
-                    rotation.registration = turn
-                    # Only calls made against these buffered words move to
-                    # this input. Older calls can share the same speech ID.
-                    for entry in getattr(self, "_turn_toolkit_outcomes", None) or ():
-                        if getattr(entry, "user_turn_serial", None) is rotation.tool_key:
-                            entry.user_turn_serial = turn.serial
-            while len(table) > 32:
-                table.pop(next(iter(table)))
+        rotation = TranscriptRotation.current(getattr(self, "session", None), admitting=True)
+        register_user_input(self, rotation)
         # Master emotion profile: asynchronously analyze this user turn; tracker owns throttles/switches.
         # Shared voice-transcription/text-input choke point. Fire-and-forget, best-effort,
         # never blocking turn records or propagating analysis failures.
@@ -2717,21 +2688,6 @@ class TurnMixin:
             # bumps _conv_seq to invalidate open_threads cache, and buffers text for
             # emotion-tier LLMs. Empty transcripts trigger none of these.
             if record_transcript_text:
-                rotation = TranscriptRotation.current(getattr(self, "session", None), admitting=True)
-                if rotation is not None:
-                    from main_logic.toolkit.turn_check import registered_user_turn
-
-                    previous = registered_user_turn(self)
-                    # A new speech boundary plus this accepted transcript
-                    # lets the next registration wait for its own reply ID.
-                    if previous is None:
-                        # A real connection attachment may leave the old
-                        # speech ID in the accounting table. Never reuse it.
-                        rotation.replaces_input = rotation.first_on_connection
-                    else:
-                        rotation.replaces_input = (
-                            previous.voice_scope is not None and rotation.follows(previous.voice_scope)
-                        )
                 self._note_user_turn(text=transcript)
                 if accept_role_voice is not None:
                     accept_role_voice(record_transcript_text)

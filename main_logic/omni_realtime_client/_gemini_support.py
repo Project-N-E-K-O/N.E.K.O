@@ -934,13 +934,48 @@ class _GeminiMixin:
         pending = TranscriptRotation.pending(self)
         return pending is not None and pending.registration is None and pending.follows(scope)
 
-    async def _admit_gemini_input(self) -> TranscriptRotation:
+    def _track_gemini_input(self, *, words, speech_started, interrupted, retire_tools):
+        """One pending input spans transcript chunks until its reply opens."""
+        if not (words or speech_started or interrupted):
+            return
+        pending = TranscriptRotation.pending(self)
+        if speech_started:
+            self.note_user_turn_started()
+        elif retire_tools:
+            self._retire_interrupted_gemini_tools()
+
+        if self._is_responding and not interrupted:
+            return
+        if pending is not None:
+            # A late start retires tool tasks, not the input they belong to.
+            # Keep the old callback scoped to its original generation.
+            if pending.scope != self._tool_scope_generation:
+                successor = TranscriptRotation(self, after_reply=pending.after_reply or interrupted)
+                successor.tool_key = pending.tool_key
+                successor.registration = pending.registration
+                self._pending_voice_rotation = successor
+            return
+        # A transcript tail buffered during output cannot start a turn by
+        # itself, nor can it hide the first new words after that output.
+        if words or (interrupted and self._gemini_user_transcript.strip()):
+            after_reply = interrupted or self._interrupted or (
+                getattr(self, "_gemini_completed_epoch", None) == self._current_turn_epoch
+            )
+            self._pending_voice_rotation = TranscriptRotation(self, after_reply=after_reply)
+
+    async def _admit_gemini_input(self, *, external=None) -> TranscriptRotation:
         """Both normal replies and interruptions use the same admission."""
-        rotation = TranscriptRotation.pending(self) or TranscriptRotation(self)
+        pending = TranscriptRotation.pending(self)
+        rotation = pending or TranscriptRotation(self)
         if self._gemini_user_transcript and (self.on_input_transcript or self.on_input_transcript_with_route):
+            # An interruption can deliver the first part before the reply.
+            # A rejected trailing chunk must not erase that admission.
+            prior = rotation.registration
             with rotation.bind(admitting=True):
                 if not await self._deliver_input_transcript(self._gemini_user_transcript):
-                    rotation.registration = None
+                    rotation.registration = prior
+        elif pending is None:
+            rotation.external = external
         if rotation.registration is None:
             rotation.release()
         return rotation
@@ -1125,7 +1160,6 @@ class _GeminiMixin:
             activity_type = getattr(activity, 'voice_activity_type', None)
             server_content = getattr(response, 'server_content', None)
             input_text = getattr(getattr(server_content, "input_transcription", None), "text", None)
-            new_words = bool(input_text and input_text.strip() and not self._gemini_user_transcript.strip())
             if input_text:
                 self._gemini_user_transcript += input_text
                 if self._interrupted:
@@ -1151,26 +1185,10 @@ class _GeminiMixin:
                 (vad_signal_type is not None and str(getattr(vad_signal_type, 'value', vad_signal_type)).endswith("_SOS"))
                 or getattr(activity_type, 'value', activity_type) == "ACTIVITY_START"
             )
-            # A delayed marker retires tool work, but the buffered words are
-            # still the same. Check the old scope before advancing it.
-            has_buffer = (speech_started or was_interrupted) and bool(self._gemini_user_transcript.strip())
-            buffered = TranscriptRotation.pending(self) if has_buffer and not new_words else None
-            if speech_started:
-                self.note_user_turn_started()
-            elif retire_tools:
-                self._retire_interrupted_gemini_tools()
-
-            # Pin the boundary when words arrive. A later turn_complete must
-            # not retroactively promote an already buffered transcript.
-            if (new_words or has_buffer) and (not self._is_responding or was_interrupted):
-                after_reply = was_interrupted or self._interrupted or (
-                    getattr(self, "_gemini_completed_epoch", None) == event_epoch
-                )
-                rotation = TranscriptRotation(self, after_reply=after_reply)
-                if buffered is not None and buffered.registration is None:
-                    # Preserve accounting only, never the old registration or tasks.
-                    rotation.tool_key = buffered.tool_key
-                self._pending_voice_rotation = rotation
+            self._track_gemini_input(
+                words=bool(input_text and input_text.strip()), speech_started=speech_started,
+                interrupted=was_interrupted, retire_tools=retire_tools,
+            )
 
             if server_content:
                 proactive_owner = getattr(self, "_gemini_proactive_outcome_owner", None)
@@ -1203,7 +1221,7 @@ class _GeminiMixin:
                         self._voice_handoff_response_input_sequence = handoff_input_sequence
                         self._interrupted = False
                         # Send accumulated user input before the AI starts responding.
-                        rotation = await self._admit_gemini_input()
+                        rotation = await self._admit_gemini_input(external=external_outcome_token)
                         if not event_owner_is_current():
                             return
                         if self.on_input_transcript or self.on_input_transcript_with_route:

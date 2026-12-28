@@ -51,6 +51,7 @@ from main_logic.role_runtime import actions
 
 if TYPE_CHECKING:
     from main_logic.core.session_records import SessionIdentity
+    from main_logic.tool_calling import ToolInputKey
     from main_logic.toolkit.turn_check import RegisteredUserTurn
 
 _ENABLE_CARD_TITLE_KEY = "agent.ask.enableNekoPowerTitle"
@@ -113,6 +114,7 @@ class _EnableCall:
     session: SessionIdentity
     action: actions.Ticket
     turn: RegisteredUserTurn | None
+    tool_key: ToolInputKey | None
 
     def _same_target(self) -> bool:
         return self.session.is_current(self.manager) and self.role == _role(self.manager, self.action)
@@ -145,13 +147,24 @@ def capture_call(manager, session, call) -> _EnableCall:
     """Capture before dispatch yields. Direct, unowned requests have no turn evidence."""
     from main_logic.core.session_records import SessionIdentity
 
-    turn = None
+    turn = key = None
     if call is not None:
         sid = getattr(call.reply_owner, "speech_id", "") if call.reply_owner is not None else None
         turn = _enable_turn(manager, sid)
+        if turn is not None:
+            key = turn.tool_key
+        elif call.reply_owner is None and session is getattr(manager, "session", None):
+            from main_logic.omni_realtime_client import TranscriptRotation
+            from main_logic.toolkit.turn_check import tool_input_key
+
+            # Before the transcript is admitted we can veto a duplicate,
+            # but have no proof of acceptance or permission to execute.
+            pending = TranscriptRotation.pending(session)
+            if pending is not None and manager._toolkit_turn_owner(manager.current_speech_id) == "user":
+                key = tool_input_key(manager, pending)
     identity = SessionIdentity.capture(manager, session)
     action = actions.capture(manager, "enable_nekopower", scope="session")
-    return _EnableCall(manager, _role(manager, action), identity, action, turn)
+    return _EnableCall(manager, _role(manager, action), identity, action, turn, key)
 
 
 @dataclass
@@ -299,7 +312,7 @@ def ask(
         ticket = enable_call.get() or capture_call(manager, None, None)
         if not ticket.can_offer(manager):
             return STALE, None
-        if ticket.turn is not None and ticket.turn.enable_declined:
+        if ticket.tool_key is not None and ticket.tool_key.enable_declined:
             return DECLINED, None
     if card is not None:
         # A replacement manager must also retire the old manager's display.
@@ -355,8 +368,8 @@ def answer(
         outcome = DECLINED
         # A second call can arrive while the page is closing. Mark the
         # input that asked, even if the user has since started a new one.
-        if card.ticket is not None and card.ticket.turn is not None:
-            card.ticket.turn.enable_declined = True
+        if card.ticket is not None and card.ticket.tool_key is not None:
+            card.ticket.tool_key.enable_declined = True
         state.refusals += 1
         if state.refusals >= REFUSALS_TO_COOL_DOWN:
             state.cooldown_until = _now(now) + COOLDOWN_SECONDS

@@ -231,7 +231,9 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 call.reply_owner is None and arrival_owner == "user" and turn_session is current_session
             ) else None
             if pending is not None:
-                serial = pending.registration.serial if pending.registration else pending.tool_key
+                from main_logic.toolkit.turn_check import tool_input_key
+
+                serial = pending.registration.serial if pending.registration else tool_input_key(host, pending)
             else:
                 serial = bridge.user_turn_serial_of(host, arrival_turn, pin=arrival_owner == "user")
             toolkit_entry = bridge.ToolkitCall(bridge.TOOLKIT_TOOL_NAME, bridge.PENDING, serial)

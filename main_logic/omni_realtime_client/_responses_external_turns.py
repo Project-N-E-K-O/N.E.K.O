@@ -906,6 +906,11 @@ class _ResponseExternalTurnsMixin:
         frame_source = str(
             source or getattr(self, "_latest_image_source", "") or "unknown"
         )
+        from ._shared import GeminiExternalInput
+
+        # Capture before any wait: a newer input can take the host ID while
+        # the previous external turn is being retired.
+        outcome_token = GeminiExternalInput(self._read_host_turn_id(), self._connection_generation)
         submit_task = _responses_facade.asyncio.current_task()
         # Previous external turn may still await its terminal event: overlapping utterance B's prepare can run
         # **before** A's SDK send, when no token exists to quarantine, so prepare's
@@ -959,7 +964,6 @@ class _ResponseExternalTurnsMixin:
                 )
             images_bytes = kept_images
         self._user_recent_activity_time = _responses_facade.time.time()
-        outcome_token = object()
         self._gemini_external_submit_task = submit_task
         self._gemini_external_outcome_token = outcome_token
         accepted = False

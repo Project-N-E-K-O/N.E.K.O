@@ -174,7 +174,7 @@ async def test_duplex_caption_then_first_reply_carries_only_its_accepted_input(n
         await client.close()
 
 
-@pytest.mark.parametrize("start", ["absent", "before", "after"])
+@pytest.mark.parametrize("start", ["absent", "before", "after", "tail"])
 async def test_new_gemini_speech_can_call_a_tool_before_its_first_output(native, start):
     manager, session, receive = native
     if start == "before":
@@ -185,7 +185,13 @@ async def test_new_gemini_speech_can_call_a_tool_before_its_first_output(native,
     previous = manager.current_speech_id
     await receive(call="first")
     await _decline(manager)
+    if start == "tail":
+        await receive(input_transcription=SimpleNamespace(text=" delayed fragment"))
     await receive(turn_complete=True)
+    if start == "tail":
+        # The fragment alone is not a new request.
+        await receive(call="continuation")
+        assert cards.waiting_card(manager.lanlan_name) is None
 
     # Gemini admits the transcript only on the first model output. A standalone
     # function call can already belong to the new speech before that callback.
@@ -196,7 +202,8 @@ async def test_new_gemini_speech_can_call_a_tool_before_its_first_output(native,
         await receive(start=True)
     assert manager.current_speech_id == previous and manager._user_turn_serial == 1
     await receive(call="second")
-    assert [row[0].id for row in session.tool_responses] == ["first", "second"]
+    expected = ["first", "continuation", "second"] if start == "tail" else ["first", "second"]
+    assert [row[0].id for row in session.tool_responses] == expected
     question = cards.waiting_card(manager.lanlan_name)
     assert question
     assert cards.confirmation_ticket(manager.lanlan_name, question).turn is None
@@ -324,10 +331,12 @@ async def test_gemini_completion_without_new_words_does_not_clear_decline(native
     assert cards.waiting_card(manager.lanlan_name) is None
 
 
-@pytest.mark.parametrize("case", ["interrupted", "greeting"])
+@pytest.mark.parametrize("case", [
+    "interrupted", "greeting", "split", "split_complete", "late_sos", "late_activity", "split_and_sos",
+])
 async def test_gemini_new_reply_registers_after_interruption_or_greeting(native, case):
     manager, _, receive = native
-    if case == "interrupted":
+    if case != "greeting":
         await receive(input_transcription=SimpleNamespace(text="First"))
     await receive(output_transcription=SimpleNamespace(text="Reply"))
     previous = manager.current_speech_id
@@ -337,6 +346,12 @@ async def test_gemini_new_reply_registers_after_interruption_or_greeting(native,
         await receive(input_transcription=SimpleNamespace(text="Now"))
     else:
         await receive(input_transcription=SimpleNamespace(text="Now"), interrupted=True)
+        if case == "split_complete":
+            await receive(turn_complete=True)
+        if case in ("late_sos", "late_activity", "split_and_sos"):
+            await receive(start=case != "late_activity", activity=case == "late_activity")
+        if case in ("split", "split_complete", "split_and_sos"):
+            await receive(input_transcription=SimpleNamespace(text=" please continue"))
     await receive(output_transcription=SimpleNamespace(text="New reply"))
     assert manager.current_speech_id != previous
     await receive(call="ask")
@@ -344,6 +359,7 @@ async def test_gemini_new_reply_registers_after_interruption_or_greeting(native,
     await receive(call="retry")
     assert cards.waiting_card(manager.lanlan_name) is None
     assert registered_user_turn(manager, previous) is None
+    assert manager._user_turn_serial == (1 if case == "greeting" else 2)
 
 
 async def test_reconnected_gemini_binds_new_input_only_to_its_own_reply(native):
@@ -398,3 +414,172 @@ async def test_gemini_first_tool_cannot_pin_an_unregistered_id(native, late_star
     message = {}
     manager._note_turn_toolkit_state(message, speech_id=manager.current_speech_id)
     assert message == {"user_turn_serial": 1, "toolkit_called": True}
+
+
+async def _submit_independent_input(manager):
+    from main_logic.voice_turn.contracts import VoiceIngressToken, VoiceTurnToken
+
+    manager._ensure_asr_runtime_state()
+    manager._voice_lease_owner = "core"
+    ingress = VoiceIngressToken(1, "synthetic", 1, 1, 1)
+    manager._ingress_token_matches = lambda token: token == ingress
+    token = VoiceTurnToken(ingress, 1)
+    prepared = await manager._prepare_core_voice_turn(token, session_ref=manager.session)
+    assert prepared
+    accepted = await manager.handle_input_transcript("Synthetic voice", source="independent_asr")
+    assert accepted
+    await manager._submit_core_voice_turn("Synthetic voice", turn_id="asr-1-1")
+
+
+@pytest.mark.parametrize("ask_before_output", [False, True])
+async def test_gemini_external_asr_decline_follows_the_submitted_input(native, ask_before_output):
+    manager, session, receive = native
+    await _submit_independent_input(manager)
+    original = registered_user_turn(manager)
+    previous = manager.current_speech_id
+    assert original is not None
+    if ask_before_output:
+        await receive(call="ask")
+        await _decline(manager)
+    await receive(output_transcription=SimpleNamespace(text="External reply"))
+    assert manager.current_speech_id != previous
+    if not ask_before_output:
+        await receive(call="ask")
+        await _decline(manager)
+    await receive(call="retry")
+    assert session.client_contents == [True]
+    assert cards.waiting_card(manager.lanlan_name) is None
+    assert registered_user_turn(manager) is original and original.enable_declined
+
+
+@pytest.mark.parametrize("change", ["other_input", "settled", "reconnected", "proactive"])
+async def test_gemini_external_marker_does_not_bind_an_unrelated_reply(native, change):
+    manager, _, receive = native
+    await _submit_independent_input(manager)
+    if change == "other_input":
+        manager.current_speech_id = "newer"
+        manager._note_user_turn(text="Independent new request")
+    elif change == "settled":
+        await receive(turn_complete=True)
+    elif change == "reconnected":
+        manager.session._on_connection_attached()
+    else:
+        manager._assistant_turn_speech_id = manager.current_speech_id
+    before = manager.current_speech_id
+    await receive(output_transcription=SimpleNamespace(text="Unrelated reply"))
+    assert manager.current_speech_id != before
+    assert registered_user_turn(manager) is None
+
+
+@pytest.mark.parametrize("change", ["other_input", "reconnected", "cancelled"])
+async def test_gemini_interrupted_registration_cannot_outlive_its_owner(native, change):
+    manager, _, receive = native
+    await receive(input_transcription=SimpleNamespace(text="First"))
+    await receive(output_transcription=SimpleNamespace(text="Reply"))
+    await receive(input_transcription=SimpleNamespace(text="Interrupting"), interrupted=True)
+    if change == "other_input":
+        manager.current_speech_id = "other"
+        manager._note_user_turn(text="Newer request")
+    elif change == "reconnected":
+        manager.session._on_connection_attached()
+    else:
+        manager.session.note_user_turn_started()
+    await receive(start=True)
+    await receive(output_transcription=SimpleNamespace(text="Next"))
+    assert registered_user_turn(manager) is None
+
+
+@pytest.mark.parametrize("click_before", [False, True])
+async def test_early_gemini_decline_covers_only_the_same_input(native, click_before):
+    manager, _, receive = native
+    await receive(input_transcription=SimpleNamespace(text="A request"))
+    await receive(call="early")
+    card = cards.waiting_card(manager.lanlan_name)
+    assert card
+    if click_before:
+        await _decline(manager)
+    await receive(start=True)
+    await receive(output_transcription=SimpleNamespace(text="Reply"))
+    if not click_before:
+        await _decline(manager)
+    await receive(call="retry")
+    assert cards.waiting_card(manager.lanlan_name) is None
+    await receive(turn_complete=True)
+    await receive(input_transcription=SimpleNamespace(text="Another request"))
+    await receive(call="next")
+    assert cards.waiting_card(manager.lanlan_name)
+
+
+@pytest.mark.parametrize("case", ["lookup", "decline", "different_item", "next_input"])
+async def test_server_vad_tool_before_final_does_not_take_the_transcript_id(native, case):
+    import asyncio
+
+    from tests.unit.test_realtime_tool_ownership import _QueueSocket, _raw_tool_event
+
+    manager, _, _ = native
+    installed = manager._register_toolkit_tool()
+    assert installed
+    client = manager.session = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt",
+        get_host_turn_id=manager.read_current_speech_id, on_new_message=manager.handle_new_message,
+        on_input_transcript_with_route=manager.handle_input_transcript,
+    )
+    client._has_server_vad = True
+    client.on_tool_call = manager._make_tool_call_handler(client)
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    receiver = asyncio.create_task(client.handle_messages())
+    try:
+        socket.feed({"type": "input_audio_buffer.speech_started", "item_id": "voice"})
+        socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "voice"})
+        socket.feed({"type": "response.created", "response": {"id": "reply"}})
+        event = _raw_tool_event("early", response_id="reply")
+        if case == "lookup":
+            event.update(name=TOOLKIT_TOOL_NAME, arguments='{"component":"music","action":"status"}')
+        else:
+            event.update(name=ENABLE_NEKOPOWER_TOOL_NAME, arguments="{}")
+        socket.feed(event)
+        socket.feed({"type": "response.done", "response": {"id": "reply", "status": "completed"}})
+        await asyncio.wait_for(socket.send_observed.wait(), 2)
+        await _wait_for_tool_tasks(client)
+        if case == "lookup":
+            assert manager._turn_toolkit_outcomes[0][0] == "music.status"
+        else:
+            await _decline(manager)
+        assert registered_user_turn(manager) is None
+        if case == "next_input":
+            socket.feed({"type": "input_audio_buffer.speech_started", "item_id": "next"})
+            socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "next"})
+        socket.feed({
+            "type": "conversation.item.input_audio_transcription.completed",
+            "item_id": {"different_item": "other", "next_input": "next"}.get(case, "voice"),
+            "transcript": "Synthetic voice request",
+        })
+    finally:
+        socket.finish()
+        await asyncio.wait_for(receiver, 2)
+    assert manager._user_turn_serial == 1
+    turn = registered_user_turn(manager)
+    assert turn is not None and turn.enable_declined is (case == "decline")
+    if case == "lookup":
+        assert manager._turn_toolkit_outcomes[0].user_turn_serial == 1
+
+
+@pytest.mark.parametrize("change", ["role", "reload", "session", "connection"])
+async def test_early_decline_cannot_follow_a_new_owner(native, change):
+    manager, _, receive = native
+    await receive(input_transcription=SimpleNamespace(text="A request"))
+    await receive(call="early")
+    await _decline(manager)
+    if change == "role":
+        manager.character_basic_config["Lan"]["_reserved"]["character_uid"] = "b" * 32
+    elif change == "reload":
+        manager._reload_generation = 2
+    elif change == "session":
+        manager._session_generation = 2
+    else:
+        manager.session._on_connection_attached()
+        await receive(input_transcription=SimpleNamespace(text="New request"))
+    await receive(output_transcription=SimpleNamespace(text="Reply"))
+    current = registered_user_turn(manager)
+    assert current is None or not current.enable_declined

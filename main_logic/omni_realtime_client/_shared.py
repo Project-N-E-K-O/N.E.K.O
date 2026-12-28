@@ -55,6 +55,7 @@ from main_logic.tool_calling import (  # noqa: F401
     OnToolCallCallback,
     ToolCall,
     ToolDefinition,
+    ToolInputKey,
     ToolResult,
     parse_arguments_json,
 )
@@ -104,6 +105,14 @@ RESPONSE_DONE_SID_ROTATION: "_contextvars.ContextVar[bool]" = _contextvars.Conte
 _transcript_rotation = _contextvars.ContextVar("transcript_rotation", default=None)
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class GeminiExternalInput:
+    """Identity of one provider submission, retained until its terminal event."""
+
+    speech_id: str | None
+    connection: int
+
+
 class TranscriptRotation:
     """Pair a native transcript callback with the reply that opens after it.
 
@@ -111,17 +120,37 @@ class TranscriptRotation:
     client, or the next utterance cannot inherit a callback's binding.
     """
 
-    def __init__(self, client, *, after_reply=False):
+    def __init__(self, client, *, after_reply=False, item_id=None):
         self.client = client
+        self.item_id = item_id
+        self.opened_sid = None
         self.scope = getattr(client, "_tool_scope_generation", 0)
         self.after_reply = after_reply
         self.first_on_connection = getattr(client, "_voice_connection_epoch", None) == (
             getattr(client, "_connection_generation", None), getattr(client, "_current_turn_epoch", None)
         )
-        self.replaces_input = False
+        self.external = None
         self.registration = None
-        # Opaque only: a recorded tool call must not retain the live client.
-        self.tool_key = object()
+        # A recorded tool call must not retain the live client.
+        self.tool_key = ToolInputKey()
+
+    def opened(self, sid):
+        """Server VAD opens a reply before its transcript. Gemini does the reverse."""
+        if self.item_id:
+            self.opened_sid = sid
+            self.client._pending_voice_rotation = self
+        else:
+            self.release()
+
+    def submitted_for(self, speech_id: str | None) -> bool:
+        """Only the reply to this still-active external input can carry its ID."""
+        external = self.external
+        return (
+            isinstance(external, GeminiExternalInput) and bool(speech_id)
+            and external is self.client._gemini_external_outcome_token
+            and external.connection == self.client._connection_generation
+            and external.speech_id == speech_id
+        )
 
     def follows(self, scope: int) -> bool:
         """A new transcript after a settled reply also works without VAD events."""
@@ -131,7 +160,8 @@ class TranscriptRotation:
     def pending(cls, client):
         value = getattr(client, "_pending_voice_rotation", None)
         if (isinstance(value, cls) and value.client is client
-                and value.scope == getattr(client, "_tool_scope_generation", 0)):
+                and value.scope == getattr(client, "_tool_scope_generation", 0)
+                and (not value.item_id or value.opened_sid == client._read_host_turn_id())):
             return value
         return None
 

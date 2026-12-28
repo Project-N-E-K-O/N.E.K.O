@@ -64,6 +64,7 @@ from typing import Any, Callable, Optional
 from weakref import ref
 
 from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
+from main_logic.tool_calling import ToolInputKey
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -141,10 +142,27 @@ def _input_scope(mgr: Any) -> tuple:
     )
 
 
+def tool_input_key(mgr: Any, rotation) -> ToolInputKey:
+    """Share an early receipt only within one role and provider lifetime."""
+    if rotation is None:
+        return ToolInputKey()
+    client = rotation.client
+    owner = (
+        _input_scope(mgr), getattr(mgr, "_session_generation", None),
+        getattr(client, "_connection_generation", None),
+    )
+    key = rotation.tool_key
+    if key.owner is None:
+        key.owner = owner
+    elif key.owner != owner:
+        key = rotation.tool_key = ToolInputKey(owner)
+    return key
+
+
 class RegisteredUserTurn:
     """One real input, never manufactured by the accounting fallback below."""
 
-    def __init__(self, mgr: Any, sid: str):
+    def __init__(self, mgr: Any, sid: str, rotation=None):
         from main_logic.core.session_records import SessionIdentity
 
         # As for AttachmentRequest, do not retain the previous provider.
@@ -159,7 +177,15 @@ class RegisteredUserTurn:
         self.serial = mgr._user_turn_serial
         self.voice_scope = None
         self.ids = {sid}
-        self.enable_declined = False
+        self.tool_key = tool_input_key(mgr, rotation)
+
+    @property
+    def enable_declined(self) -> bool:
+        return self.tool_key.enable_declined
+
+    @enable_declined.setter
+    def enable_declined(self, value: bool) -> None:
+        self.tool_key.enable_declined = value
 
     def _current(self, mgr: Any, sid: str) -> bool:
         from main_logic.core.session_records import SessionIdentity
@@ -178,10 +204,11 @@ class RegisteredUserTurn:
             and callable(owner) and owner(sid) == "user"
         )
 
-    def bind_reply(self, mgr: Any, previous: str, current: str) -> None:
+    def bind_reply(self, mgr: Any, previous: str, current: str, *, voice_scope: int) -> None:
         """Bind this callback's registration without relabeling an earlier reply."""
         if not self._current(mgr, previous) or mgr._toolkit_turn_owner(current) != "user":
             return
+        self.voice_scope = voice_scope
         if mgr._registered_user_turn is self:
             carry_user_turn_serial(mgr, previous, current)
         elif mgr._registered_user_turn is None:
@@ -204,6 +231,51 @@ def registered_user_turn(mgr: Any, speech_id: Any = None) -> RegisteredUserTurn 
     if speech_id is not None and str(speech_id) != current and not turn.owns(mgr, str(speech_id)):
         return None
     return turn
+
+
+def register_user_input(mgr: Any, rotation=None) -> None:
+    """Record an accepted input once, even if more words precede its reply."""
+    sid = str(getattr(mgr, "current_speech_id", "") or "")
+    if rotation is not None and rotation.registration is not None:
+        if rotation.registration._current(mgr, sid):
+            return
+        rotation.registration = None
+
+    previous = registered_user_turn(mgr) if rotation is not None else None
+    mgr._user_turn_serial = getattr(mgr, "_user_turn_serial", 0) + 1
+    mgr._registered_user_turn = None
+    if not sid:
+        return
+    table = getattr(mgr, "_user_turn_serial_by_speech_id", None)
+    if not isinstance(table, dict):
+        table = mgr._user_turn_serial_by_speech_id = {}
+    # Native Gemini delivers words under the previous reply's ID. Do not
+    # relabel that reply. Wait for the paired callback to supply a fresh ID.
+    greeting = rotation is not None and mgr._toolkit_turn_owner(sid) == "her"
+    fresh = not greeting and sid not in table
+    if fresh:
+        table[sid] = mgr._user_turn_serial
+        while len(table) > 32:
+            table.pop(next(iter(table)))
+    elif not greeting:
+        if rotation is None:
+            return
+        if previous is None:
+            if not rotation.first_on_connection:
+                return
+        elif previous.voice_scope is None or not rotation.follows(previous.voice_scope):
+            return
+    if getattr(mgr, "session", None) is None:
+        return
+    turn = RegisteredUserTurn(mgr, sid, rotation)
+    if fresh:
+        mgr._registered_user_turn = turn
+    if rotation is not None:
+        turn.voice_scope = rotation.scope
+        rotation.registration = turn
+        for entry in getattr(mgr, "_turn_toolkit_outcomes", None) or ():
+            if call_serial(entry) is rotation.tool_key:
+                entry.user_turn_serial = turn.serial
 
 
 def user_turn_serial_of(mgr: Any, speech_id: Any, *, pin: bool = False) -> Any:
