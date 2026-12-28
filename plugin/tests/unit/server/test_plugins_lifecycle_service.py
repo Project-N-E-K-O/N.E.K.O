@@ -2215,6 +2215,8 @@ async def test_start_plugin_applies_runtime_startup_timeout_to_legacy_host_and_c
         encoding="utf-8",
     )
 
+    release = asyncio.Event()
+
     class _SlowProcessHost(_FakeProcessHost):
         instances: list["_SlowProcessHost"] = []
 
@@ -2225,7 +2227,7 @@ async def test_start_plugin_applies_runtime_startup_timeout_to_legacy_host_and_c
 
         async def start(self) -> None:
             self.started = True
-            await asyncio.Event().wait()  # Never ends by itself: a stall must not let it finish before the limit.
+            await release.wait()  # Never ends by itself: a stall must not let it finish before the limit.
 
         async def shutdown(self, timeout: float = module.PLUGIN_SHUTDOWN_TIMEOUT) -> None:
             self.stopped = True
@@ -2268,12 +2270,16 @@ async def test_start_plugin_applies_runtime_startup_timeout_to_legacy_host_and_c
         )
         monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: None)
 
-        with pytest.raises(ServerDomainError) as exc_info:
-            await asyncio.wait_for(
-                module.PluginLifecycleService().start_plugin("slow_adapter", refresh_registry=False), 30
-            )
+        start = asyncio.create_task(
+            module.PluginLifecycleService().start_plugin("slow_adapter", refresh_registry=False)
+        )
+        done, _ = await asyncio.wait({start}, timeout=30)
+        # start_plugin() holds a cancellation back until the start is over, so the host lets go instead.
+        release.set()
+        outcome, = await asyncio.gather(start, return_exceptions=True)
 
-        assert exc_info.value.code == "PLUGIN_START_TIMEOUT"
+        assert done, "the startup limit did not end the start"
+        assert isinstance(outcome, ServerDomainError) and outcome.code == "PLUGIN_START_TIMEOUT"
         assert _SlowProcessHost.instances
         assert _SlowProcessHost.instances[0].stopped is True
         with module.state.acquire_plugin_hosts_read_lock():
