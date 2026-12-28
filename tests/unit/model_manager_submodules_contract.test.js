@@ -1185,6 +1185,24 @@ function rotationFixture(type) {
     return { api, win, state, listeners, played, fade, vrm };
 }
 
+test('clearing the VRM idle list invalidates a clip still loading', async () => {
+    const { api, vrm, listeners } = rotationFixture('vrm');
+    const pending = Promise.withResolvers();
+    let shouldStart;
+    vrm.playVRMAAnimation = (_, options) => {
+        shouldStart = options.shouldStart;
+        return pending.promise;
+    };
+    api.startIdleRotation('vrm', ['a', 'b']);
+    await new Promise(setImmediate);
+    assert.equal(shouldStart(), true);
+    api.stopIdleRotation('vrm');
+    assert.equal(shouldStart(), false);
+    pending.resolve(false);
+    await new Promise(setImmediate);
+    assert.equal(listeners.size, 0);
+});
+
 for (const type of ['vrm', 'mmd']) {
     test(type + ' idle playback keeps a single loop listener and clears its fallback timer on stop', async () => {
         const { api, win, listeners, played } = rotationFixture(type);

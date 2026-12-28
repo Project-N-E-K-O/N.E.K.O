@@ -5937,14 +5937,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const urls = getSelectedIdleAnimations(containerId);
         if (urls.length === 0) {
+            if (type === 'vrm') {
+                stopVrmIdlePlayback();
+                if (!isVrmAnimationPlaying) showStatus(t('vrm.idleAnimation.stopped', '待机动作已停止'), 2000);
+                return;
+            }
             stopIdleRotation(type);
-            // 全部取消勾选时停止所有待机动画，允许用户保持静止姿态
-            if (type === 'vrm' && !isVrmAnimationPlaying) {
-                if (vrmManager && vrmManager.animation && vrmManager.currentModel) {
-                    if (vrmManager.vrmaAction) vrmManager.stopVRMAAnimation();
-                }
-                showStatus(t('vrm.idleAnimation.stopped', '待机动作已停止'), 2000);
-            } else if (type === 'mmd' && !isMmdAnimationPlaying) {
+            if (type === 'mmd' && !isMmdAnimationPlaying) {
                 if (window.mmdManager && window.mmdManager.currentModel) {
                     if (isMmdIdlePlaying) window.mmdManager.stopAnimation();
                     isMmdIdlePlaying = false;
@@ -6274,6 +6273,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    function stopVrmIdlePlayback() {
+        stopIdleRotation('vrm');
+        vrmManager?.cancelIdleAnimationRetry?.();
+        // loadModel starts wait03 outside the rotation. Stop just that idle
+        // action, preserving any manual animation request still in flight.
+        const animation = vrmManager?.animation;
+        if (!animation?.isIdleAnimation || !animation.currentAction) return;
+        vrmManager.stopVRMAAnimation({ expectedAction: animation.currentAction, preservePending: true });
+        isVrmAnimationPlaying = false;
+        updateVRMAnimationPlayButtonIcon();
+    }
+
     // 加载角色的打光配置并应用
     // 【保留但简化】只加载角色的”直接打光配置”，去掉了预设逻辑
     async function loadCharacterLighting(options = {}) {
@@ -6322,34 +6333,31 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 再兼容历史的 `idleAnimations` / `idleAnimation`。与 restoreVrmIdleAnimation 保持一致，
                 // 否则我的 loadModel bootstrap (wait03) 会在此后无法被用户保存的 idle 列表覆盖。
                 const vrmIdleReady = await loadIdleAnimationOptions();
-                if (isSuperseded() || (options.restore && linkedTarget && !vrmIdleReady)) return false;
+                if (isSuperseded()) return false;
+                let vrmIdleAnims = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation;
+                if (typeof vrmIdleAnims === 'string') vrmIdleAnims = vrmIdleAnims ? [vrmIdleAnims] : [];
+                if (Array.isArray(vrmIdleAnims) && !vrmIdleAnims.length) stopVrmIdlePlayback();
                 if (options.restore && !vrmIdleReady) {
+                    if (linkedTarget) return false;
                     showModelManagerToast(t('modelManager.loadAnimationListFailed', '加载动作列表失败'), 4000, 'warning');
                     return charData;
                 }
-                let vrmIdleAnims = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation;
                 if (vrmIdleAnims == null && options.restore) {
                     const defaults = getSelectedIdleAnimations('vrm-idle-animation-multiselect');
                     if (defaults.length) startIdleRotation('vrm', defaults);
                 }
-                if (vrmIdleAnims != null) {
-                    // 向前兼容: string -> array
-                    if (typeof vrmIdleAnims === 'string') vrmIdleAnims = vrmIdleAnims ? [vrmIdleAnims] : [];
-                    if (Array.isArray(vrmIdleAnims)) {
-                        const idleAnimationContainer = document.getElementById('vrm-idle-animation-multiselect');
-                        const availableIdleAnimationValues = new Set(Array.from(
-                            idleAnimationContainer?.querySelectorAll('.idle-animation-options input[type="checkbox"]') || []
-                        ).map(input => input.value));
-                        vrmIdleAnims = vrmIdleAnims.map(url =>
-                            normalizeBundledVrmAnimationUrl(url, availableIdleAnimationValues));
-                        setSelectedIdleAnimations('vrm-idle-animation-multiselect', vrmIdleAnims);
-                        if (vrmIdleAnims.length > 0) {
-                            startIdleRotation('vrm', vrmIdleAnims);
-                        } else {
-                            stopIdleRotation('vrm');
-                        }
-                        console.log('[VRM] 已恢复待机动作:', vrmIdleAnims);
+                if (Array.isArray(vrmIdleAnims)) {
+                    const idleAnimationContainer = document.getElementById('vrm-idle-animation-multiselect');
+                    const availableIdleAnimationValues = new Set(Array.from(
+                        idleAnimationContainer?.querySelectorAll('.idle-animation-options input[type="checkbox"]') || []
+                    ).map(input => input.value));
+                    vrmIdleAnims = vrmIdleAnims.map(url =>
+                        normalizeBundledVrmAnimationUrl(url, availableIdleAnimationValues));
+                    setSelectedIdleAnimations('vrm-idle-animation-multiselect', vrmIdleAnims);
+                    if (vrmIdleAnims.length > 0) {
+                        startIdleRotation('vrm', vrmIdleAnims);
                     }
+                    console.log('[VRM] 已恢复待机动作:', vrmIdleAnims);
                 }
             }
 

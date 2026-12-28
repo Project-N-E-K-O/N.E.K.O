@@ -1531,10 +1531,7 @@ class VRMManager {
         this._loadState = 'preparing';
         this._isModelReadyForInteraction = false;
         // 新一轮加载：取消上一轮可能还在跑的 T-pose 回退重试，避免旧重试打断新模型动画
-        if (this._idleRecoveryTimerId) {
-            clearTimeout(this._idleRecoveryTimerId);
-            this._idleRecoveryTimerId = null;
-        }
+        if (this._idleRecovery) this.cancelIdleAnimationRetry();
         this._initModules();
         if (!this.core) this.core = new window.VRMCore(this);
 
@@ -1759,6 +1756,11 @@ class VRMManager {
         return result;
     }
 
+    cancelIdleAnimationRetry() {
+        if (this._idleRecovery?.timer != null) clearTimeout(this._idleRecovery.timer);
+        this._idleRecovery = null;
+    }
+
     /**
      * 在后台周期性重试待机动画，避免 VRMAnimation 模块加载慢/播放失败时模型卡在 T-pose。
      * - 只要 loadToken 仍然有效（没有被新的 loadModel 替换），就会一直尝试。
@@ -1766,19 +1768,20 @@ class VRMManager {
      * - 用户手动播放了非 idle 动画时（isIdleAnimation=false 且有 currentAction）也会停止，不打扰手动操作。
      */
     _scheduleIdleAnimationRetry(loadToken, idleAnimationUrl) {
-        if (this._idleRecoveryTimerId) {
-            clearTimeout(this._idleRecoveryTimerId);
-            this._idleRecoveryTimerId = null;
-        }
+        this.cancelIdleAnimationRetry();
 
+        // Clearing the idle list may happen while the retry is already loading.
+        const recovery = { timer: null };
+        this._idleRecovery = recovery;
+        const isCurrent = () => this._idleRecovery === recovery
+            && !this._isDisposed && this._isLoadTokenActive(loadToken);
         const MAX_ATTEMPTS = 20;      // 最多尝试 20 次
         const INTERVAL_MS = 500;      // 每次间隔 500ms -> 总计最长约 10s
         let attempts = 0;
 
         const attempt = async () => {
-            this._idleRecoveryTimerId = null;
-            // token 失效或已被 dispose：停止
-            if (this._isDisposed || !this._isLoadTokenActive(loadToken)) return;
+            recovery.timer = null;
+            if (!isCurrent()) return;
             if (!this.currentModel || !this.currentModel.vrm) return;
 
             // 仅当动画"真正在运行"时才放弃重试：
@@ -1802,14 +1805,17 @@ class VRMManager {
 
             if (this.animation) {
                 try {
-                    await this.playVRMAAnimation(idleAnimationUrl, {
+                    const started = await this.playVRMAAnimation(idleAnimationUrl, {
                         loop: true,
                         immediate: true,
-                        isIdle: true
+                        isIdle: true,
+                        shouldStart: isCurrent
                     });
+                    if (!isCurrent() || !started) return;
                     console.log('[VRM Manager] T-pose 回退重试成功，已切入待机动画');
                     return; // 成功，结束
                 } catch (err) {
+                    if (!isCurrent()) return;
                     console.warn('[VRM Manager] T-pose 回退重试播放失败:', err);
                 }
             }
@@ -1819,10 +1825,10 @@ class VRMManager {
                 console.warn('[VRM Manager] T-pose 回退重试已达上限，放弃');
                 return;
             }
-            this._idleRecoveryTimerId = setTimeout(attempt, INTERVAL_MS);
+            recovery.timer = setTimeout(attempt, INTERVAL_MS);
         };
 
-        this._idleRecoveryTimerId = setTimeout(attempt, INTERVAL_MS);
+        recovery.timer = setTimeout(attempt, INTERVAL_MS);
     }
 
     async playVRMAAnimation(url, opts) {
@@ -2106,10 +2112,7 @@ class VRMManager {
             this._retryTimerId = null;
         }
         // 3b. 清理 T-pose 回退重试定时器
-        if (this._idleRecoveryTimerId) {
-            clearTimeout(this._idleRecoveryTimerId);
-            this._idleRecoveryTimerId = null;
-        }
+        if (this._idleRecovery) this.cancelIdleAnimationRetry();
 
         // 4. 清理阴影资源
         this._disposeShadowResources();

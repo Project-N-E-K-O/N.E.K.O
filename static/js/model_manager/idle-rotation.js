@@ -279,6 +279,7 @@
                             immediate: false,
                             fadeDuration: IDLE_VRM_FADE_SEC,
                             isIdle: true,
+                            shouldStart: canContinue,
                         });
                         if (idlePlaybackStarted !== true) return;
                         if (!canContinue()) return;

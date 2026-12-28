@@ -2670,7 +2670,7 @@ function vrmReloadFixture() {
     const noop = () => {};
     let failed = true, light, ready = true;
     const ctx = vm.createContext({
-        isMmdAnimationPlaying:false, isMmdIdlePlaying:false,
+        isMmdAnimationPlaying:false, isMmdIdlePlaying:false, vrmManager:null,
         linkedTarget:'B', linkedUid:'uid-b', showModelManagerToast:noop, document:{getElementById:()=>null,createElement:()=>({
             setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}
         })}, console:{log:noop,error:noop}, t:k=>k, showStatus:noop, window:{VRM_DEFAULT_LIGHTING:{main:2}},
@@ -3241,6 +3241,71 @@ test('restoring VRM uses the fresh default selection only for a missing idle lis
     target.idle_animation=[];
     assert.equal(await ctx.loadCharacterLighting({restore:true}),target);
     assert.deepEqual(calls,[['vrm','wait02.vrma'],'vrm']);
+});
+
+for (const mode of ['bootstrap','manual','catalog unavailable','clear selection']) {
+    test('empty VRM idle selection stops only idle playback: '+mode, async()=>{
+        const fixture = vrmReloadFixture();
+        fixture.failed = false;
+        const {ctx,target} = fixture;
+        const action = {};
+        const calls = [];
+        const manual = mode==='manual';
+        target.idle_animation = [];
+        Object.assign(ctx,{
+            isVrmAnimationPlaying:manual,
+            vrmManager:{
+                animation:{isIdleAnimation:!manual,currentAction:action},
+                cancelIdleAnimationRetry(){calls.push('cancel');},
+                stopVRMAAnimation(options){
+                    assert.equal(options.expectedAction,action);
+                    assert.equal(options.preservePending,true);
+                    calls.push('stop');
+                }
+            },
+            updateVRMAnimationPlayButtonIcon(){calls.push('refresh');},
+            stopIdleRotation(type){calls.push(type);},
+            loadIdleAnimationOptions:async()=>mode!=='catalog unavailable'
+        });
+        if (mode==='clear selection') {
+            vm.runInContext(section('function onIdleAnimationCheckboxChange(', 'async function loadIdleAnimationOptions()'),ctx);
+            ctx.onIdleAnimationCheckboxChange('vrm');
+        } else {
+            const result = await ctx.loadCharacterLighting({restore:true});
+            assert.equal(result,mode==='catalog unavailable'?false:target);
+        }
+        assert.deepEqual(calls,manual?['vrm','cancel']:['vrm','cancel','stop','refresh']);
+        assert.equal(ctx.isVrmAnimationPlaying,manual);
+    });
+}
+
+test('a cancelled VRM bootstrap retry cannot start or reschedule after a pending load', async()=>{
+    const managerSource = fs.readFileSync(path.join(__dirname,'../../static/vrm/vrm-manager.js'),'utf8');
+    const timers = new Set();
+    const window = {addEventListener(){}};
+    vm.runInNewContext(managerSource,{window,
+        setTimeout(fn){timers.add(fn);return fn;},clearTimeout(fn){timers.delete(fn);}
+    });
+    const manager = Object.create(window.VRMManager.prototype);
+    const pending = Promise.withResolvers();
+    let shouldStart;
+    Object.assign(manager,{
+        _isLoadTokenActive:()=>true,currentModel:{vrm:{}},animation:{},
+        playVRMAAnimation(_,opts){shouldStart=opts.shouldStart;return pending.promise;}
+    });
+    manager._scheduleIdleAnimationRetry(1,'wait03');
+    manager.cancelIdleAnimationRetry();
+    assert.equal(timers.size,0);
+    manager._scheduleIdleAnimationRetry(1,'wait03');
+    const [attempt] = timers;
+    timers.delete(attempt);
+    const loading = attempt();
+    assert.equal(shouldStart(),true);
+    manager.cancelIdleAnimationRetry();
+    assert.equal(shouldStart(),false);
+    pending.reject(new Error('late failure'));
+    await loading;
+    assert.equal(timers.size,0);
 });
 
 function restoreRosterFixture() {
