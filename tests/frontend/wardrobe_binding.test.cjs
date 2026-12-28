@@ -547,7 +547,8 @@ test('same-card links save edited lighting, idle and position with the current U
     assert.equal(window._modelManagerCharacterName, 'A');
     const writes=[];
     Object.assign(ctx,{
-        vrmLightingOwner:window._modelManagerLoadedOwner, modelData:{vrm:'a.vrm',idle_animation:['new.vrma']}, modelName:'a.vrm',characterName:'A',
+        isSupportedVrmIdlePath:vrmReloadFixture().ctx.isSupportedVrmIdlePath,
+        vrmLightingOwner:window._modelManagerLoadedOwner, modelData:{vrm:'a.vrm',idle_animation:['/user_vrm/animation/new.vrma']}, modelName:'a.vrm',characterName:'A',
         positionPath:'',savingModelType:'live3d',effectiveLive3dSubType:'vrm',
         document:{getElementById:id=>({'ambient-light-slider':{value:'0.45'},'main-light-slider':{value:'1.3'}})[id]},
         RequestHelper:{fetchJson:async(url,opts)=>{writes.push([url,JSON.parse(opts.body)]);return {success:true};}},
@@ -558,7 +559,7 @@ test('same-card links save edited lighting, idle and position with the current U
     const save=section('// An unavailable catalog is not', 'if (error?.writeUnconfirmed)').split('} catch (error) {')[0];
     assert.equal(await vm.runInNewContext('(async()=>{'+save+'})()',ctx),'ok');
     assert.equal(writes.length,2);
-    assert.deepEqual(writes[0][1],{vrm:'a.vrm',idle_animation:['new.vrma'],expected_character_uid:'uid-a'});
+    assert.deepEqual(writes[0][1],{vrm:'a.vrm',idle_animation:['/user_vrm/animation/new.vrma'],expected_character_uid:'uid-a'});
     assert.equal(writes[1][0],'/api/characters/catgirl/A/lighting');
     assert.equal(writes[1][1].expected_character_uid,'uid-a');
     assert.equal(writes[1][1].lighting.ambient,0.45);
@@ -3240,6 +3241,7 @@ function useVrmIdlePicker(t, ctx, catalog) {
     const {createModelManagerIdleAnimationPicker}=require('../../static/js/model_manager/idle-animation-picker.js');
     vm.runInContext(section('function normalizeBundledVrmAnimationUrl(', 'async function loadVrmModelWithCatalogReset(')
         + section('function onIdleAnimationCheckboxChange(', '// 与 restoreVrmIdleAnimation 对偶'),ctx);
+    Object.assign(ctx,{characterRevision:1,modelDisplaySwitchGeneration:1,userModelSelectionGeneration:0});
     Object.assign(ctx,createModelManagerIdleAnimationPicker({
         document, window:dom.window, t:ctx.t, normalizeBundledVrmAnimationUrl:ctx.normalizeBundledVrmAnimationUrl
     }),{document,captureVrmLightingSnapshot:()=>({}),startIdleRotation(){}});
@@ -3248,6 +3250,81 @@ function useVrmIdlePicker(t, ctx, catalog) {
         ? {success:true,animations:catalog} : fetch(url);
     return ()=>ctx.getSelectedIdleAnimations('vrm-idle-animation-multiselect');
 }
+
+for (const key of ['characterRevision','modelDisplaySwitchGeneration','userModelSelectionGeneration','manual edit']) {
+    test('late VRM restore cannot add old options after a change to '+key,async t=>{
+        const {ctx}=vrmReloadFixture();
+        const current='/static/vrm/animation/wait01.vrma';
+        const selected=useVrmIdlePicker(t,ctx,[current]);
+        await ctx.loadIdleAnimationOptions();
+        const pending=Promise.withResolvers(), started=Promise.withResolvers();
+        ctx.getCharacterName=async()=>'A';
+        ctx.RequestHelper.fetchJson=()=>{started.resolve();return pending.promise;};
+        const stale=ctx.restoreVrmIdleAnimation();
+        await started.promise;
+        if (key==='manual edit') {
+            ctx.document.querySelector('input').click();
+        } else {
+            ctx[key]++;
+            ctx.getCharacterName=async()=>'B';
+            ctx.RequestHelper.fetchJson=async()=>({猫娘:{B:{idle_animation:[current]}}});
+            await ctx.restoreVrmIdleAnimation();
+        }
+        const expected=key==='manual edit'?[]:[current];
+        assert.deepEqual(selected(),expected);
+        pending.resolve({猫娘:{A:{idle_animation:['/user_vrm/animation/old.vrma']}}});
+        await stale;
+        assert.deepEqual(selected(),expected);
+        assert.equal(ctx.document.querySelectorAll('input').length,1);
+    });
+}
+
+test('unsupported legacy VRM idle paths cannot block model or lighting writes',async t=>{
+    const fixture=vrmReloadFixture();
+    fixture.failed=false;
+    const {ctx,target}=fixture;
+    const valid='/user_vrm/animation/valid.vrma';
+    const invalid=['old.vrma','/static/vrm/animation/../bad.vrma','/user_vrm/animation/http://bad'];
+    const selected=useVrmIdlePicker(t,ctx,[valid]);
+    target.idle_animation=[valid,...invalid];
+    const writes=[];
+    const savedControls={};
+    const played=[];
+    Object.assign(ctx,{
+        linkedTarget:null,linkedUid:null,modelName:'b.vrm',characterName:'B',positionPath:'',
+        savingModelType:'live3d',effectiveLive3dSubType:'vrm',isCurrentPreview:()=>true,
+        createModelSaveResult:(status,message,details)=>({status,message,details}),
+        captureSettingsSnapshot:()=>({idleAnimation:JSON.stringify(selected())}),
+        startIdleRotation:(_,urls)=>played.push(Array.from(urls))
+    });
+    ctx.document.body.insertAdjacentHTML('beforeend','<input id="ambient-light-slider" value="0.6"><input id="main-light-slider" value="1.5">');
+    assert.equal(await ctx.loadCharacterLighting({restore:true,restoreOwner:{name:'B',uid:'uid-b',savedControls}}),target);
+    ctx.window._savedModelSnapshot=savedControls;
+    ctx.RequestHelper.fetchJson=async (url,opts)=>{writes.push([url,JSON.parse(opts.body)]);return {success:true};};
+    const save=section('// An unavailable catalog is not', 'if (error?.writeUnconfirmed)').split('} catch (error) {')[0];
+    const submit=()=>{
+        ctx.modelData={vrm:'b.vrm',idle_animation:selected()};
+        return vm.runInContext('(async()=>{'+save+'})()',ctx);
+    };
+    assert.equal((await submit()).status,'ok');
+    assert.deepEqual(writes[0][1],{vrm:'b.vrm',expected_character_uid:'uid-b'});
+    assert.equal(writes[1][1].lighting.ambient,0.6);
+    assert.deepEqual(played,[[valid]]);
+    assert.match(ctx.document.querySelector('.multiselect-header').textContent,/invalid_path/);
+    const inputs=ctx.document.querySelectorAll('.idle-animation-options input');
+    inputs[1].click();
+    const changed=await submit();
+    assert.equal(changed.status,'partial');
+    assert.equal(changed.details.idleDraftSkipped,true);
+    assert.equal('idle_animation' in writes[2][1],false);
+    inputs[2].click();
+    inputs[3].click();
+    assert.equal((await submit()).status,'ok');
+    assert.deepEqual(writes[4][1].idle_animation,[valid]);
+    inputs[0].click();
+    assert.equal((await submit()).status,'ok');
+    assert.deepEqual(writes[6][1].idle_animation,[]);
+});
 
 test('VRM picker preserves absent clips and resolves legacy paths for playback and save',async t=>{
     const fixture=vrmReloadFixture();
@@ -4199,7 +4276,7 @@ test('failed idle catalogs block VRM and MMD restore while successful empty list
         ctx.document.getElementById = ()=>container;
         ctx.updateIdleMultiselectHeader = ()=>{};
         ctx.loadMmdSettingsFromServer = async()=>true;
-        vm.runInContext(section('async function loadIdleAnimationOptions()', 'async function restoreVrmIdleAnimation()')
+        vm.runInContext(section('async function loadIdleAnimationOptions()', 'async function restoreVrmIdleAnimation(')
             + section('async function loadMmdIdleAnimationOptions(', 'async function restoreMmdIdleAnimation('),ctx);
         const reload = ()=>ctx.loadCharacterLighting({restore:true,isMmdSuperseded:mmd ? ()=>false : null});
         let result;
@@ -4354,7 +4431,7 @@ test('ordinary VRM switch keeps the model usable without saving stale settings u
     })[id];
     const save = section('// An unavailable catalog is not', 'if (error?.writeUnconfirmed)').split('} catch (error) {')[0];
     const submit = () => {
-        ctx.modelData = {vrm:'b.vrm',idle_animation:['a.vrma'],vrm_animation:'a.vrma'};
+        ctx.modelData = {vrm:'b.vrm',idle_animation:['/user_vrm/animation/a.vrma'],vrm_animation:'a.vrma'};
         return vm.runInContext('(async()=>{'+save+'})()',ctx);
     };
     assert.equal(await reload(),true);

@@ -58,7 +58,7 @@ def test_model_manager_starts_saved_idle_rotation_with_normalized_urls():
         "function stopVrmIdlePlayback(", 1
     )[0]
     normalize = helper.index("normalizeBundledVrmAnimationUrl(url, available)")
-    assert normalize < helper.index("setSelectedIdleAnimations(picker, selected)") < helper.index("return selected;")
+    assert normalize < helper.index("setSelectedIdleAnimations(picker, selected)") < helper.index("return selected.filter(isSupportedVrmIdlePath);")
 
     restore_body = source.split("async function loadCharacterLighting(", 1)[1].split(
         "// 加载MMD待机动作选项", 1

@@ -2184,6 +2184,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             } else if (saveLighting && !linking) {
                 modelData.expected_character_uid = lightingOwner.uid;
             }
+            // Omit the whole field to preserve legacy entries on unrelated saves.
+            // Report a partial save if a new idle selection still contains one.
+            if (savingModelType === 'live3d' && effectiveLive3dSubType === 'vrm'
+                && modelData.idle_animation?.some(url => !isSupportedVrmIdlePath(url))) {
+                idleDraftSkipped = window._savedModelSnapshot?.idleAnimation !== JSON.stringify(modelData.idle_animation);
+                delete modelData.idle_animation;
+            }
             let submittedMotion, submittedIdle;
             if (saveMmdSettings && !identityOnly) {
                 // Catalog defaults are not a character's saved idle selection.
@@ -2280,7 +2287,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             // 模型与光照分别提交。各自发送时记录对应控件，不用回执到达时的值覆盖。
             const submittedSettings = savingModelType === 'live3d' ? captureSettingsSnapshot() : null;
-            if (idleDraftSkipped) delete submittedSettings.mmdIdleAnimation;
+            if (idleDraftSkipped) {
+                delete submittedSettings[saveMmdSettings ? 'mmdIdleAnimation' : 'idleAnimation'];
+            }
             // 回执丢失后只核对本次提交的模型，不能再读取可能已经切换的预览。
             reloadTarget = {
                 characterName, modelType: savingModelType, subType: effectiveLive3dSubType,
@@ -2441,6 +2450,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 saveMessage = t('live2d.modelSavedLightingFailed', `已保存模型设置，光照设置保存失败`, { name: modelDisplayName });
             } else if (idleDraftSkipped) {
                 saveMessage = t('live2d.partialSaveWarning', '已保存模型设置，但部分设置保存失败');
+                if (!saveMmdSettings) saveMessage += ' · ' + t('modelManager.fileError.invalid_path', '文件路径无效');
             } else if (saveLighting) {
                 saveMessage = t('live2d.modelSettingsSavedWithLighting', `已保存模型和光照设置`, { name: modelDisplayName });
             } else {
@@ -3034,8 +3044,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 切换到 VRM 模式时立即加载待机动作列表
             if (isVrmSubType) {
                 console.log('[VRM IdleAnimation] 切换到 VRM 模式，开始加载待机动作列表');
+                const stale = () => switchGeneration !== modelDisplaySwitchGeneration || options.isStale?.();
+                if (stale()) return false;
+                const restoreStale = captureVrmIdleRestoreGuard(stale);
                 await loadIdleAnimationOptions();
-                await restoreVrmIdleAnimation();
+                if (!restoreStale()) await restoreVrmIdleAnimation(restoreStale);
+                if (stale()) return false;
             }
             // 更新上传按钮提示文本（VRM模式）
             if (uploadBtn) {
@@ -4823,7 +4837,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!requestIsCurrent()) return false;
             if (!vrmMotionCatalogPlayer) throw new Error('Motion catalog player is unavailable');
             vrmMotionCatalogPlayer.setSavedRestAnimations(
-                getSelectedIdleAnimations('vrm-idle-animation-multiselect')
+                getSelectedIdleAnimations('vrm-idle-animation-multiselect').filter(isSupportedVrmIdlePath)
             );
             isLooping = ['loop', 'hold'].includes(
                 selectedOption.getAttribute('data-playback')
@@ -4980,7 +4994,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     updateVRMAnimationPlayButtonIcon();
                     showStatus(t('live2d.vrmAnimation.animationStopped', '动作已停止'), 2000);
                     // 恢复 idle 轮换 (空选择时保持静止)
-                    const vrmIdleUrls = getSelectedIdleAnimations('vrm-idle-animation-multiselect');
+                    const vrmIdleUrls = getSelectedIdleAnimations('vrm-idle-animation-multiselect').filter(isSupportedVrmIdlePath);
                     if (vrmIdleUrls.length > 0) startIdleRotation('vrm', vrmIdleUrls);
                 }
             } else {
@@ -5937,9 +5951,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (container) updateIdleMultiselectHeader(container);
         window.hasUnsavedChanges = true;
 
-        const urls = getSelectedIdleAnimations(containerId);
+        const checked = getSelectedIdleAnimations(containerId);
+        const urls = type === 'vrm' ? checked.filter(isSupportedVrmIdlePath) : checked;
         // A late settings or catalog response must not undo an edit made during this load.
-        if (type === 'vrm' && vrmAdmittedSelectionLoad) vrmAdmittedSelectionLoad.idleSelection = urls;
+        if (type === 'vrm' && vrmAdmittedSelectionLoad) vrmAdmittedSelectionLoad.idleSelection = checked;
         if (urls.length === 0) {
             if (type === 'vrm') {
                 stopVrmIdlePlayback();
@@ -6039,14 +6054,24 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    // ===== MMD 待机动作加载 =====
+    function captureVrmIdleRestoreGuard(isSuperseded) {
+        const revision = characterRevision;
+        const display = modelDisplaySwitchGeneration;
+        const selection = userModelSelectionGeneration;
+        const owner = vrmLightingOwner;
+        return () => revision !== characterRevision || display !== modelDisplaySwitchGeneration
+            || selection !== userModelSelectionGeneration || owner !== vrmLightingOwner || isSuperseded?.();
+    }
 
-    async function restoreVrmIdleAnimation() {
+    async function restoreVrmIdleAnimation(stale = captureVrmIdleRestoreGuard()) {
         try {
+            const currentSelection = () => JSON.stringify(getSelectedIdleAnimations('vrm-idle-animation-multiselect'));
+            const before = currentSelection();
             const characterName = await getCharacterName();
-            if (!characterName) return;
+            if (!characterName || stale()) return;
 
-            const data = await RequestHelper.fetchJson('/api/characters');
+            const data = await RequestHelper.fetchJson('/api/characters', { cache: 'no-store' });
+            if (stale() || before !== currentSelection()) return;
             const charData = data['猫娘']?.[characterName];
             let vrmIdleAnimation = charData?.idle_animation;
             if (vrmIdleAnimation == null) {
@@ -6262,6 +6287,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    // Match the character model PUT contract even when an old card predates it.
+    function isSupportedVrmIdlePath(url) {
+        return typeof url === 'string' && /^\/(?:user_vrm|static\/vrm)\/animation\//.test(url)
+            && !url.includes('://') && !url.includes('..');
+    }
+
     function appendVrmIdleOption(optionsEl, finalUrl, displayName, isDefault) {
         const item = document.createElement('div');
         item.className = 'multiselect-item';
@@ -6270,7 +6301,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         checkbox.value = finalUrl;
         checkbox.checked = isDefault;
         const span = document.createElement('span');
-        span.textContent = displayName;
+        span.textContent = isSupportedVrmIdlePath(finalUrl) ? displayName
+            : '⚠ ' + t('modelManager.fileError.invalid_path', '文件路径无效') + ' · ' + displayName;
         item.appendChild(checkbox);
         item.appendChild(span);
         item.addEventListener('click', (e) => {
@@ -6300,7 +6332,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
         setSelectedIdleAnimations(picker, selected);
-        return selected;
+        return selected.filter(isSupportedVrmIdlePath);
     }
 
     function stopVrmIdlePlayback() {

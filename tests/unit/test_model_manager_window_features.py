@@ -398,7 +398,8 @@ def test_vrm_catalog_preview_preserves_selected_idle_and_stops_preview_rotation(
     )[0]
     assert re.search(
         r"vrmMotionCatalogPlayer\.setSavedRestAnimations\(\s*"
-        r"getSelectedIdleAnimations\('vrm-idle-animation-multiselect'\)\s*\);",
+        r"getSelectedIdleAnimations\('vrm-idle-animation-multiselect'\)"
+        r"\.filter\(isSupportedVrmIdlePath\)\s*\);",
         preview,
     )
     assert re.search(
