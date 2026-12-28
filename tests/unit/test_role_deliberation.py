@@ -40,7 +40,7 @@ class Clock:
 
 
 @pytest.fixture
-async def clock(monkeypatch):
+async def clock(monkeypatch, wall_clock_timeouts):
     clock = Clock()
     monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: clock.now)
     return clock

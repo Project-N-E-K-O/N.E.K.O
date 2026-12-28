@@ -71,6 +71,11 @@ _THEATER_CURTAIN_ASSET_PATHS = tuple(sorted(
     for pattern in ("**/*.js", "**/*.css", "**/*.json")
     for path in (_PROJECT_ROOT / "static/theater/curtain").glob(pattern)
 ))
+# The Live2D face layer is loaded on demand by static/avatar/avatar-performance-stage.js
+# with the same version query: fold its files in too.
+_LIVE2D_FACE_ASSET_PATHS = tuple(sorted(
+    (_PROJECT_ROOT / "static/live2d/face").glob("*.js")
+))
 _STATIC_ASSET_VERSION_TEMPLATE_PATTERN = re.compile(
     r"/static/([^\"'\s?]+)\?v=\{\{\s*static_asset_version\b"
 )
@@ -204,6 +209,7 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/vrm/motion/player.js",
     *_TUTORIAL_RUNTIME_ASSET_PATHS,
     *_THEATER_CURTAIN_ASSET_PATHS,
+    *_LIVE2D_FACE_ASSET_PATHS,
     *_APP_SHELL_ASSET_VERSION_PATHS,
     *_TEMPLATE_STATIC_ASSET_VERSION_PATHS,
 )

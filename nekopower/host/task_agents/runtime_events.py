@@ -665,6 +665,7 @@ class RuntimeEventsMixin:
             return
         if kind == "handed":
             # With the agent, though that says only later that it has it: from here on it is not to be had back.
+            session.hears_later = True
             await self._note_handed(session, event.get("inputs"))
             return
         if kind == "withdrawn" or (kind == "error" and event.get("command") == "withdraw"):
@@ -813,6 +814,7 @@ class RuntimeEventsMixin:
             await self._on_taken(session, event)
             if taken_num is not None:
                 await self._note_space_delivered(session, number=taken_num)
+            await self._note_had_though_stopped(session, event)
             return
         # A dsh device-view acknowledgement comes from a model step for this
         # commission. It can precede usage on a long opening prompt. Idle
@@ -1259,6 +1261,38 @@ class RuntimeEventsMixin:
             raise
         except Exception:  # noqa: BLE001 - see above
             logger.warning("that commission %s was opened could not be noted yet", session.commission_id, exc_info=True)
+
+    async def _note_had_though_stopped(self, session: _Session, event: dict[str, Any]) -> None:
+        """Put on record that a session has the message that opened its commission, where it says so (``taken``) only once the user stopped that.
+
+        A built-in session asks its model as soon as it is given the message,
+        and says that it has it once that is in its transcript. Stopped in
+        between, the commission is over as one that never began, and what it
+        was to tell of an earlier one (``Ledger.to_tell_carry``) waits there
+        as before. It is in the conversation all the same: it is said to
+        nobody any more, and what comes after goes on with this one, as where
+        the stop came a moment later (``_on_commission_change``).
+
+        Not where the runtime hears of it with the answer to the turn
+        (``_Session.hears_later``): that is no sign that the agent ever came
+        to it, and what it did not have is not to be lost.
+        """
+        if session.hears_later or session.stands is None or session.stands.status != "cancelled":
+            return
+        if session.opening_sent:
+            # (Else it is on record by something else the session put out since the stop, or was before that.)
+            await self._note_opened_or_later(session)
+        if session.opening_sent:
+            # Not on record, and not tried again later: another may have begun there by then, and this one would pass for what the
+            # session was at last (``Ledger.opened_last``). It never began, then: what it was to tell is said once more, and not lost.
+            return
+        # (They are in the index no more, and void on record: that they are said nowhere else is what this comes to.)
+        words = [word for word in what_became_of(session, event).taken if word.id is not None]
+        self._settles.update((word.id, ("taken", "", session.session_id)) for word in words)
+        await self._write_settled()
+        for word in words:
+            # Only now: read again for the stop, the index may have had them from the ledger until this was written.
+            self._untold.nowhere_else(word)
 
     async def _note_started_as(self, session: _Session) -> None:
         """Put on record which preset a session's task agent was started under, where a start has that to say.

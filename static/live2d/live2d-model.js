@@ -3429,7 +3429,10 @@ Live2DManager.prototype.installMouthOverride = function() {
             }
             
             // 先调用原始的 motionManager.update（添加错误处理）
-            if (!this._temporaryMotionSuspendToken && !this.isAvatarPerformanceCapabilityLocked('motion')
+            // motion 锁的持有者自己经 playActionMotion 放的动作照常推进（表情层的情绪动作，见 static/live2d/face）；
+            // _motionLockOwnerPlaying 是正在播它的那个模型，换了模型就不算数。
+            if (!this._temporaryMotionSuspendToken
+                && ((this._motionLockOwnerPlaying && this._motionLockOwnerPlaying === this.currentModel) || !this.isAvatarPerformanceCapabilityLocked('motion'))
                 && !this.hasActiveTransientExpression?.() && origMotionManagerUpdate) {
                 const parameterSetter = coreModel.setParameterValueByIndex;
                 const hadOwnParameterSetter = Object.prototype.hasOwnProperty.call(coreModel, 'setParameterValueByIndex');

@@ -426,6 +426,9 @@ class _Session:
     # The message that opens the commission was sent to the session, and no
     # event has yet shown that the session took it.
     opening_sent: bool = False
+    # Its runtime hands its agent what it is sent and hears only later that it has it (``protocol.HandedEvent``): as the turn is
+    # answered, which one that was stopped before it came to that answers as well.
+    hears_later: bool = False
     # Whom its commission may ask in, by their runtimes (``partner_work.py``): those that message
     # tells of, on record with it once the session took it.
     partners_told: tuple[str, ...] = ()

@@ -22,12 +22,32 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                 return;
             }
             var isNewMessage = response.isNewMessage || false;
+            // 表情层（static/live2d/face）按句理解要读的文字；只派发，不改原有流程。
+            // 回合建立之后再派发，带上确定的回合 ID（没有 turn_id 的回复会在这里生成 local-*）
+            var dispatchFaceText = function (turnId: unknown) {
+                if (typeof response.text !== 'string' || !response.text) return;
+                // 串门台词已经在 visit_line_delta 口型链路演过，聊天栏镜像不再进表情时间轴
+                var meta = response.meta !== undefined ? response.meta : response.metadata;
+                if (meta?.kind === 'visit_line' && isVisitAssistantMirrorResponse(response)) return;
+                try {
+                    window.dispatchEvent(new CustomEvent('neko-assistant-text-delta', {
+                        detail: {
+                            text: response.text,
+                            turnId: turnId || null,
+                            isNewMessage: isNewMessage,
+                            ttsEnabled: response.tts_enabled !== false,
+                            uiEnabled: response.ui_enabled !== false
+                        }
+                    }));
+                } catch (_) { }
+            };
             var hasStreamRoutingMeta = typeof response.ui_enabled === 'boolean'
                 || typeof response.tts_enabled === 'boolean'
                 || typeof response.tts_cutover === 'boolean'
                 || Array.isArray(response.delivery_ids);
             var isTtsOnlyChunk = response.ui_enabled === false && response.tts_enabled === true;
             if (isTtsOnlyChunk) {
+                dispatchFaceText(S.assistantTurnId || normalizeAssistantTurnId(response.turn_id));
                 if (typeof window.appendMessage === 'function') {
                     window.appendMessage(response.text, 'assistant', false, {
                         ui_enabled: response.ui_enabled,
@@ -106,6 +126,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                     response.request_id
                 );
             }
+            dispatchFaceText(S.assistantTurnId || normalizeAssistantTurnId(response.turn_id));
             var createdVisibleBubble = false;
             if (typeof window.appendMessage === 'function') {
                 if (hasStructuredResponseBlocks && !hasStreamRoutingMeta) {

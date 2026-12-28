@@ -439,6 +439,7 @@ async def test_late_caption_cannot_judge_a_superseded_microphone_burst(monkeypat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["commit", "interrupt", "silent", "stalled"])
+@pytest.mark.usefixtures("wall_clock_timeouts")  # The moved clock ends the wait.
 async def test_early_delegation_during_media_wait_without_native_decisions(monkeypatch, outcome):
     from main_logic.omni_realtime_client._live_dialogue import LiveResult
 
@@ -999,6 +1000,7 @@ async def test_verified_recording_keeps_its_source_across_timeline_changes(monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["noise", "during_read", "speech", "interrupt", "expired"])
+@pytest.mark.usefixtures("wall_clock_timeouts")  # The moved clock closes the window.
 async def test_resumed_lookup_keeps_its_result_while_pcm_is_queued(monkeypatch, case):
     from main_logic.omni_realtime_client._live_dialogue import LiveResult
 
@@ -1101,6 +1103,7 @@ async def test_resumed_lookup_never_replays_a_partial_write(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["later_request", "noise", "interrupted", "expired"])
+@pytest.mark.usefixtures("wall_clock_timeouts")  # The moved clock closes the window.
 async def test_pre_read_rejection_resumes_only_a_live_request_in_its_original_window(monkeypatch, case):
     from main_logic.omni_realtime_client._live_dialogue import LiveResult
 
