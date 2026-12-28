@@ -685,24 +685,30 @@ async def test_early_decline_cannot_follow_a_new_owner(native, change):
     assert current is None or not current.enable_declined
 
 
-@pytest.mark.parametrize("signal", ["start", "activity", "words", "together", "tool_first"])
-async def test_silent_gemini_completion_keeps_retry_but_not_next_input(native, signal):
+@pytest.mark.parametrize("spoken", [False, True], ids=["tool_only", "spoken"])
+@pytest.mark.parametrize("signal", ["start", "activity", "words", "together", "tool_first", "activity_tool_first"])
+async def test_gemini_completion_keeps_retry_but_not_next_input(native, signal, spoken):
     manager, session, receive = native
     await receive(input_transcription=SimpleNamespace(text="First request"))
+    if spoken:
+        await receive(output_transcription=SimpleNamespace(text="First reply"))
     await receive(call="ask")
     await _decline(manager)
     await receive(turn_complete=True)
     await receive(call="same-request")
     assert cards.waiting_card(manager.lanlan_name) is None
-    if signal in ("start", "activity", "tool_first"):
-        await receive(start=signal != "activity", activity=signal == "activity")
-    if signal != "tool_first":
+    tool_first = signal in ("tool_first", "activity_tool_first")
+    if signal in ("start", "tool_first"):
+        await receive(start=True)
+    elif signal in ("activity", "activity_tool_first"):
+        await receive(activity=True)
+    if not tool_first:
         await receive(start=signal == "together", input_transcription=SimpleNamespace(text="New request"))
     await receive(call="next-request")
     assert [row[0].id for row in session.tool_responses] == ["ask", "same-request", "next-request"]
     assert cards.waiting_card(manager.lanlan_name)
     await _decline(manager)
-    if signal == "tool_first":
+    if tool_first:
         await receive(input_transcription=SimpleNamespace(text="New request"))
     await receive(output_transcription=SimpleNamespace(text="Reply"))
     assert registered_user_turn(manager).enable_declined

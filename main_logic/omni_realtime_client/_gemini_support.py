@@ -958,13 +958,18 @@ class _GeminiMixin:
 
         if self._is_responding and not interrupted:
             return
+        # A spoken reply releases its rotation. A tool-only reply keeps it
+        # for retries. Both end at the next explicit onset or new words.
+        completed = (
+            pending.completed if pending is not None
+            else getattr(self, "_gemini_completed_epoch", None) == self._current_turn_epoch
+        )
+        if completed and (speech_started or words):
+            self._pending_voice_rotation = TranscriptRotation(self, after_reply=True)
+            return
         if pending is not None:
-            # A tool-only reply may finish without opening a speech ID. Keep
-            # its receipt for retries until a new onset or new words arrive.
-            if pending.completed and (speech_started or words):
-                self._pending_voice_rotation = TranscriptRotation(self, after_reply=True)
             # A late start before completion retires tasks, not the input.
-            elif pending.scope != self._tool_scope_generation:
+            if pending.scope != self._tool_scope_generation:
                 successor = TranscriptRotation(self, after_reply=pending.after_reply or interrupted)
                 successor.tool_key = pending.tool_key
                 successor.registration = pending.registration
@@ -974,10 +979,9 @@ class _GeminiMixin:
         # A transcript tail buffered during output cannot start a turn by
         # itself, nor can it hide the first new words after that output.
         if words or (interrupted and self._gemini_user_transcript.strip()):
-            after_reply = interrupted or self._interrupted or (
-                getattr(self, "_gemini_completed_epoch", None) == self._current_turn_epoch
+            self._pending_voice_rotation = TranscriptRotation(
+                self, after_reply=interrupted or self._interrupted,
             )
-            self._pending_voice_rotation = TranscriptRotation(self, after_reply=after_reply)
 
     async def _admit_gemini_input(self, *, external=None) -> TranscriptRotation:
         """Both normal replies and interruptions use the same admission."""
