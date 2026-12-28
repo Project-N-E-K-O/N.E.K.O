@@ -943,6 +943,11 @@
         const mapping = collectMapping();
         const submittedDraft = draft;
         const submitted = submittedDraft?.read();
+        const selectionId = currentSelectionId;
+        // Draft confirmation and model notifications still belong to the submitted model.
+        function showSaveStatus(message, type) {
+            if (selectionId === currentSelectionId) showStatus(message, type);
+        }
 
         try {
             const response = await fetch('/api/model/mmd/emotion_mapping', {
@@ -960,7 +965,7 @@
             if (!response.ok) {
                 console.error(`保存情感映射配置失败: HTTP ${response.status}`, await response.text().catch(() => ''));
                 const status = response.status;
-                showStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + `: HTTP ${status}`, 'error');
+                showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + `: HTTP ${status}`, 'error');
                 return;
             }
 
@@ -968,7 +973,7 @@
 
             if (data.success) {
                 submittedDraft?.saved(submitted);
-                showStatus(() => t('mmdEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+                showSaveStatus(() => t('mmdEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
 
                 // 主页面和模型预览窗口均可能持有模型；同源通知也适用于没有 opener 的 Electron 窗口。
                 // 通知只携带配置名，接收方从后端重读；存储项立即删除，不累积状态。
@@ -998,11 +1003,11 @@
                 }
             } else {
                 const detail = data.error;
-                showStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + (detail || t('common.unknownError', '未知错误')), 'error');
+                showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + (detail || t('common.unknownError', '未知错误')), 'error');
             }
         } catch (error) {
             console.error('保存情感映射配置失败:', error);
-            showStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
+            showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
         }
     }
 

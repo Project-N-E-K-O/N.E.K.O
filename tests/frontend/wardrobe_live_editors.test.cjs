@@ -370,8 +370,7 @@ for (const type of ['mmd', 'vrm']) {
         assert.equal(window.hasWardrobeEditorDrafts(),false);
     });
 
-    if (type !== 'vrm') continue;
-    test('replacing a VRM iframe keeps a draft when the save is unconfirmed',async t=>{
+    if (type === 'vrm') test('replacing a VRM iframe keeps a draft when the save is unconfirmed',async t=>{
         const {window, open} = inlineFixture(t);
         const first = await open('/a/cat');
         first.check('sad').click();
@@ -390,8 +389,8 @@ for (const type of ['mmd', 'vrm']) {
         assert.equal(window.hasWardrobeEditorDrafts(),true);
     });
 
-    for (const stage of ['response','body','failed']) {
-        test('VRM save after model switch only clears the confirmed draft: '+stage, async t => {
+    for (const stage of ['response','body','failed','http','network']) {
+        test(type.toUpperCase() + ' save after model switch only clears the confirmed draft: '+stage, async t => {
             const {window, open, flush} = inlineFixture(t);
             const {w, check, save} = await open('/a/cat');
             check('sad').click();
@@ -411,17 +410,20 @@ for (const type of ['mmd', 'vrm']) {
             check('sad').click();
             const status = w.document.getElementById('status-message');
             const before = status.textContent;
-            pending.resolve(stage === 'body' ? {success:true} : {ok:true,json:async()=>({success:stage!=='failed'})});
+            const failed = ['failed','http','network'].includes(stage);
+            if (stage === 'network') pending.reject(new Error('offline'));
+            else if (stage === 'http') pending.resolve({ok:false,status:500,text:async()=>''});
+            else pending.resolve(stage === 'body' ? {success:true} : {ok:true,json:async()=>({success:!failed})});
             await saving;
             assert.equal(status.textContent,before);
             assert.equal(window.hasWardrobeEditorDrafts(),true);
             await select('cat');
-            assert.equal(check('sad').checked,stage==='failed');
+            assert.equal(check('sad').checked,failed);
             await select('other');
             assert.equal(check('sad').checked,true);
             w.fetch = fetch;
             await save();
-            assert.equal(window.hasWardrobeEditorDrafts(),stage==='failed');
+            assert.equal(window.hasWardrobeEditorDrafts(),failed);
         });
     }
 }
