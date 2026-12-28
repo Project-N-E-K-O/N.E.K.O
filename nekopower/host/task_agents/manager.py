@@ -321,6 +321,9 @@ class TaskAgentManager(
         self._reported: dict[str, dict[str, Any]] = {}
         # How many results of task agents it started a commission is still to be told that could not be put on record yet.
         self._results_to_come: Counter[str] = Counter()
+        # What is to be said to a commission and is being put on record this moment (``_put_down``), which is among what
+        # waits (``_untold``) only once it is: done with that, whichever way.
+        self._being_put_down: dict[str, set[asyncio.Future[None]]] = {}
         # And how often a row was turned away in all, where it does not say so yet.
         self._refusals: dict[int, int] = {}
         # Those queued that were begun before, and go on from where their transcript ends.
