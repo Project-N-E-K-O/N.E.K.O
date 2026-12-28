@@ -930,12 +930,20 @@ class _GeminiMixin:
         }
 
     def has_pending_voice_input_after(self, scope: int) -> bool:
-        """Only a pending transcript *and* a later tool scope exclude the old input.
+        """A completed reply or a new tool scope alone is not user speech."""
+        pending = TranscriptRotation.pending(self)
+        return pending is not None and pending.registration is None and pending.follows(scope)
 
-        A text submission or tool cancellation alone may also advance the
-        scope. The buffer is evidence of speech, not a new registration.
-        """
-        return self._tool_scope_generation > scope and bool(self._gemini_user_transcript.strip())
+    async def _admit_gemini_input(self) -> TranscriptRotation:
+        """Both normal replies and interruptions use the same admission."""
+        rotation = TranscriptRotation.pending(self) or TranscriptRotation(self)
+        if self._gemini_user_transcript and (self.on_input_transcript or self.on_input_transcript_with_route):
+            with rotation.bind(admitting=True):
+                if not await self._deliver_input_transcript(self._gemini_user_transcript):
+                    rotation.registration = None
+        if rotation.registration is None:
+            rotation.release()
+        return rotation
 
     def _gemini_starts_reply(self) -> bool:
         """Apply the same new-turn test to tools, external ASR and output."""
@@ -1117,6 +1125,7 @@ class _GeminiMixin:
             activity_type = getattr(activity, 'voice_activity_type', None)
             server_content = getattr(response, 'server_content', None)
             input_text = getattr(getattr(server_content, "input_transcription", None), "text", None)
+            new_words = bool(input_text and input_text.strip() and not self._gemini_user_transcript.strip())
             if input_text:
                 self._gemini_user_transcript += input_text
                 if self._interrupted:
@@ -1143,8 +1152,18 @@ class _GeminiMixin:
                 or getattr(activity_type, 'value', activity_type) == "ACTIVITY_START"
             ):
                 self.note_user_turn_started()
+                # Some transports send the start marker *after* the words.
+                new_words = bool(self._gemini_user_transcript.strip())
             elif retire_tools:
                 self._retire_interrupted_gemini_tools()
+
+            # Pin the boundary when words arrive. A later turn_complete must
+            # not retroactively promote an already buffered transcript.
+            if (new_words and not self._is_responding) or (was_interrupted and self._gemini_user_transcript.strip()):
+                after_reply = was_interrupted or self._interrupted or (
+                    getattr(self, "_gemini_completed_epoch", None) == event_epoch
+                )
+                self._pending_voice_rotation = TranscriptRotation(self, after_reply=after_reply)
 
             if server_content:
                 proactive_owner = getattr(self, "_gemini_proactive_outcome_owner", None)
@@ -1177,17 +1196,11 @@ class _GeminiMixin:
                         self._voice_handoff_response_input_sequence = handoff_input_sequence
                         self._interrupted = False
                         # Send accumulated user input before the AI starts responding.
-                        rotation = TranscriptRotation(self)
-                        if self._gemini_user_transcript and (
-                            self.on_input_transcript
-                            or self.on_input_transcript_with_route
-                        ):
-                            with rotation.bind(admitting=True):
-                                if not await self._deliver_input_transcript(self._gemini_user_transcript):
-                                    rotation.registration = None
-                            if not event_owner_is_current():
-                                return
-                            self._gemini_user_transcript = ""  # Clear accumulation.
+                        rotation = await self._admit_gemini_input()
+                        if not event_owner_is_current():
+                            return
+                        if self.on_input_transcript or self.on_input_transcript_with_route:
+                            self._gemini_user_transcript = ""
                         self._begin_gemini_conversation_observation(proactive_token)
                         self._gemini_user_transcript_after_interrupt = False
                         self._is_first_text_chunk = True  # Reset the first-chunk flag.
@@ -1203,6 +1216,7 @@ class _GeminiMixin:
                             # later standalone event for this same provider
                             # turn, so keep their ownership snapshot aligned.
                             self._current_turn_host_id = self._read_host_turn_id()
+                        rotation.release()
                     else:
                         # A late fragment reopens _is_responding for dispatch,
                         # but a second turn_complete is not guaranteed.
@@ -1298,6 +1312,7 @@ class _GeminiMixin:
                         and handoff_turn_epoch == self._turn_epoch == self._current_turn_epoch
                         and event_owner_is_current()
                     ):
+                        self._gemini_completed_epoch = self._current_turn_epoch
                         # Gemini has no per-event turn ID. Use the existing
                         # turn/cancellation classification and this event's
                         # snapshot, never a marker replaced across callbacks.
@@ -1367,12 +1382,10 @@ class _GeminiMixin:
                     # Send accumulated user input on interruption too.
                     if self._gemini_user_transcript:
                         self._gemini_user_transcript_after_interrupt = True
-                        if self.on_input_transcript or self.on_input_transcript_with_route:
-                            await self._deliver_input_transcript(
-                                self._gemini_user_transcript
-                            )
-                            if not event_owner_is_current():
-                                return
+                        # Keep an accepted registration until its reply opens.
+                        await self._admit_gemini_input()
+                        if not event_owner_is_current():
+                            return
                         self._gemini_user_transcript = ""
                     logger.info("Gemini response was interrupted by user")
 

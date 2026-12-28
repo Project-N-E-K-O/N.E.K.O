@@ -834,7 +834,9 @@ class ToolCallingMixin:
         # The click was taken, but its report must not enter a replacement
         # conversation. The router rechecks the claim separately on "yes".
         if ticket is not None and not ticket.current():
-            return outcome
+            # A refusal already took effect. Free text, in contrast, is
+            # delivered only by the report below, which cannot run now.
+            return nekopower_enable.STALE if outcome == nekopower_enable.WORDS else outcome
         lang = self._enable_nekopower_lang()
         if outcome == nekopower_enable.DECLINED:
             # The second "no" in a row: she is told she may not ask again for a while.

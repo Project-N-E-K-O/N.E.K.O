@@ -251,7 +251,9 @@ class LiveDialogue:
         self.committed_voiced_ms = voiced_ms
         self.committed_end_ms = end_ms
         self.notify_input_change()
-        self._input_rotation = rotation if accepted and not self.speaking else None
+        # A barge-in may be admitted before the old audio has settled.
+        # New input, cancellation or the next reply consumes this pairing.
+        self._input_rotation = rotation if accepted else None
         self.recent = user if accepted else _Transcript()
         self.advice = readers[-1] if accepted and readers else None
         self.input_ready.set()

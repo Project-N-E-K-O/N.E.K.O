@@ -165,26 +165,28 @@ class RegisteredUserTurn:
         from main_logic.core.session_records import SessionIdentity
 
         identity = SessionIdentity(self.session(), self.generation, self.connection_generation)
-        owner = getattr(mgr, "_toolkit_turn_owner", None)
         return (
             identity.session is not None and identity.is_current(mgr) and self.scope == _input_scope(mgr)
             and self.serial == mgr._user_turn_serial and sid in self.ids
-            and callable(owner) and owner(sid) == "user"
         )
 
     def owns(self, mgr: Any, sid: str) -> bool:
         table = getattr(mgr, "_user_turn_serial_by_speech_id", None)
-        return isinstance(table, dict) and table.get(sid) == self.serial and self._current(mgr, sid)
+        owner = getattr(mgr, "_toolkit_turn_owner", None)
+        return (
+            isinstance(table, dict) and table.get(sid) == self.serial and self._current(mgr, sid)
+            and callable(owner) and owner(sid) == "user"
+        )
 
     def bind_reply(self, mgr: Any, previous: str, current: str) -> None:
         """Bind this callback's registration without relabeling an earlier reply."""
-        if not self._current(mgr, previous):
+        if not self._current(mgr, previous) or mgr._toolkit_turn_owner(current) != "user":
             return
         if mgr._registered_user_turn is self:
             carry_user_turn_serial(mgr, previous, current)
-        elif mgr._registered_user_turn is None and mgr._toolkit_turn_owner(current) == "user":
-            # The previous ID already belonged to an earlier input. Only the
-            # new ID may receive the serial issued by this registration.
+        elif mgr._registered_user_turn is None:
+            # A previous reply (including a greeting) keeps its owner.
+            # Only the new ID may receive this registration.
             table = mgr._user_turn_serial_by_speech_id
             table[current] = self.serial
             while len(table) > 32:

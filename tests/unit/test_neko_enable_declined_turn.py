@@ -231,10 +231,11 @@ async def test_no_action_or_report_crosses_a_connection_swap_during_close(roles,
     switch.assert_not_awaited()
     a.submit_proactive_callback.assert_not_called()
     assert cards.waiting_card("A") is None
-    if answer.get("choice") == "yes":
-        assert result.status_code == 409
+    if answer.get("choice") == "no":
+        assert result["outcome"] == cards.DECLINED
     else:
-        assert result["outcome"] == (cards.DECLINED if "choice" in answer else cards.WORDS)
+        # Neither the switch nor the typed message reached the replacement.
+        assert result.status_code == 409
 
 
 @pytest.mark.parametrize("continuation", [False, True])

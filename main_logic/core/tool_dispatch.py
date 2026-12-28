@@ -222,10 +222,19 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
             else:
                 arrival_turn = fallback_turn_id
-            toolkit_entry = bridge.ToolkitCall(
-                bridge.TOOLKIT_TOOL_NAME, bridge.PENDING,
-                bridge.user_turn_serial_of(host, arrival_turn, pin=arrival_owner == "user"),
-            )
+            from main_logic.omni_realtime_client import TranscriptRotation
+
+            # A standalone native lookup can precede both transcript
+            # admission and speech-ID rotation. Never pin the previous ID
+            # on the strength of such a lookup.
+            pending = TranscriptRotation.pending(turn_session) if (
+                call.reply_owner is None and arrival_owner == "user" and turn_session is current_session
+            ) else None
+            if pending is not None:
+                serial = pending.registration.serial if pending.registration else pending.tool_key
+            else:
+                serial = bridge.user_turn_serial_of(host, arrival_turn, pin=arrival_owner == "user")
+            toolkit_entry = bridge.ToolkitCall(bridge.TOOLKIT_TOOL_NAME, bridge.PENDING, serial)
             outcomes = getattr(host, "_turn_toolkit_outcomes", None)
             if not isinstance(outcomes, list):
                 outcomes = []

@@ -111,11 +111,34 @@ class TranscriptRotation:
     client, or the next utterance cannot inherit a callback's binding.
     """
 
-    def __init__(self, client):
+    def __init__(self, client, *, after_reply=False):
         self.client = client
         self.scope = getattr(client, "_tool_scope_generation", 0)
+        self.after_reply = after_reply
+        self.first_on_connection = getattr(client, "_voice_connection_epoch", None) == (
+            getattr(client, "_connection_generation", None), getattr(client, "_current_turn_epoch", None)
+        )
         self.replaces_input = False
         self.registration = None
+        # Opaque only: a recorded tool call must not retain the live client.
+        self.tool_key = object()
+
+    def follows(self, scope: int) -> bool:
+        """A new transcript after a settled reply also works without VAD events."""
+        return self.after_reply or self.scope > scope
+
+    @classmethod
+    def pending(cls, client):
+        value = getattr(client, "_pending_voice_rotation", None)
+        if (isinstance(value, cls) and value.client is client
+                and value.scope == getattr(client, "_tool_scope_generation", 0)):
+            return value
+        return None
+
+    def release(self):
+        """Retire just this pairing, never a newer input from another callback."""
+        if getattr(self.client, "_pending_voice_rotation", None) is self:
+            self.client._pending_voice_rotation = None
 
     @contextmanager
     def bind(self, *, admitting=False):

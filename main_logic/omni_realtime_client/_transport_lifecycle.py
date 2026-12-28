@@ -1087,6 +1087,9 @@ class _TransportLifecycleMixin:
         self._connection_generation += 1
         self._clear_input_route_identities()
         self._advance_tool_scope()
+        self._pending_voice_rotation = None
+        self._voice_connection_epoch = (self._connection_generation, self._current_turn_epoch)
+        self._gemini_completed_epoch = None
         # A pending proactive outcome belongs to the connection that created
         # it. Left in place it makes the REPLACEMENT reject its own proactive
         # work as "another Gemini proactive inject is pending" until the 60s
