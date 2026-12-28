@@ -68,7 +68,8 @@ async def native(monkeypatch):
         cards.reset_for_tests()
 
 
-async def test_gemini_standalone_tool_retry_after_click(native):
+@pytest.mark.parametrize("scope_only", [False, True])
+async def test_gemini_standalone_tool_retry_after_click(native, scope_only):
     manager, session, receive = native
     previous = manager.current_speech_id
     await receive(input_transcription=SimpleNamespace(text="Synthetic input"))
@@ -79,6 +80,9 @@ async def test_gemini_standalone_tool_retry_after_click(native):
     question = cards.waiting_card(manager.lanlan_name)
     assert question
     assert await manager.answer_enable_nekopower_card(question, choice="no") == cards.DECLINED
+    if scope_only:
+        # Text submission or tool retirement can advance this without new speech.
+        manager.session.note_user_turn_started()
     await receive(call="again")
     assert [row[0].id for row in session.tool_responses] == ["first", "again"]
     assert cards.waiting_card(manager.lanlan_name) is None
@@ -147,6 +151,39 @@ async def test_duplex_caption_then_first_reply_carries_only_its_accepted_input(n
         assert registered_user_turn(manager) is original and original.enable_declined
     finally:
         await client.close()
+
+
+async def test_new_gemini_speech_can_call_a_tool_before_its_first_output(native):
+    manager, session, receive = native
+    await receive(start=True)
+    await receive(input_transcription=SimpleNamespace(text="First input"))
+    await receive(output_transcription=SimpleNamespace(text="First reply"))
+    first = registered_user_turn(manager)
+    previous = manager.current_speech_id
+    await receive(call="first")
+    question = cards.waiting_card(manager.lanlan_name)
+    assert question
+    assert await manager.answer_enable_nekopower_card(question, choice="no") == cards.DECLINED
+    await receive(turn_complete=True)
+
+    # Gemini admits the transcript only on the first model output. A standalone
+    # function call can already belong to the new speech before that callback.
+    await receive(start=True)
+    await receive(input_transcription=SimpleNamespace(text="Second input"))
+    assert manager.current_speech_id == previous and manager._user_turn_serial == 1
+    await receive(call="second")
+    assert [row[0].id for row in session.tool_responses] == ["first", "second"]
+    question = cards.waiting_card(manager.lanlan_name)
+    assert question
+    assert cards.confirmation_ticket(manager.lanlan_name, question).turn is None
+    assert first.enable_declined
+
+    await receive(output_transcription=SimpleNamespace(text="Second reply"))
+    second = registered_user_turn(manager)
+    assert second is not None and second is not first and not second.enable_declined
+    assert manager._user_turn_serial_by_speech_id[previous] == 1
+    assert manager._user_turn_serial == 2
+    assert not session.client_contents
 
 
 async def test_three_gemini_inputs_on_one_connection_get_separate_replies(native):

@@ -929,6 +929,14 @@ class _GeminiMixin:
             "_proactive_token": proactive_token,
         }
 
+    def has_pending_voice_input_after(self, scope: int) -> bool:
+        """Only a pending transcript *and* a later tool scope exclude the old input.
+
+        A text submission or tool cancellation alone may also advance the
+        scope. The buffer is evidence of speech, not a new registration.
+        """
+        return self._tool_scope_generation > scope and bool(self._gemini_user_transcript.strip())
+
     def _gemini_starts_reply(self) -> bool:
         """Apply the same new-turn test to tools, external ASR and output."""
         if self._is_responding:

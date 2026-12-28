@@ -88,6 +88,20 @@ def _role(manager, action: actions.Ticket) -> tuple[str | None, str | None]:
     return name, uid
 
 
+def _enable_turn(manager, speech_id=None) -> RegisteredUserTurn | None:
+    from main_logic.toolkit.turn_check import registered_user_turn
+
+    turn = registered_user_turn(manager, speech_id)
+    # A native tool may precede the new transcript's admission and speech
+    # ID rotation. The old input still owns that ID for transcript handoff,
+    # but its refusal does not belong to the new tool scope.
+    if turn is not None and turn.voice_scope is not None:
+        pending = getattr(manager.session, "has_pending_voice_input_after", None)
+        if pending is not None and pending(turn.voice_scope):
+            return None
+    return turn
+
+
 @dataclass(frozen=True, slots=True)
 class _EnableCall:
     """Keep the original provider through the wait bubble, display and final claim."""
@@ -103,11 +117,9 @@ class _EnableCall:
 
     def can_offer(self, manager) -> bool:
         """Only first display requires the original input to still own the turn."""
-        from main_logic.toolkit.turn_check import registered_user_turn
-
         return (
             manager is self.manager and self._same_target() and self.action.allowed()
-            and (self.turn is None or registered_user_turn(manager) is self.turn)
+            and (self.turn is None or _enable_turn(manager) is self.turn)
         )
 
     def current(self) -> bool:
@@ -126,12 +138,11 @@ enable_call: ContextVar[_EnableCall | None] = ContextVar("enable_call", default=
 def capture_call(manager, session, call) -> _EnableCall:
     """Capture before dispatch yields. Direct, unowned requests have no turn evidence."""
     from main_logic.core.session_records import SessionIdentity
-    from main_logic.toolkit.turn_check import registered_user_turn
 
     turn = None
     if call is not None:
         sid = getattr(call.reply_owner, "speech_id", "") if call.reply_owner is not None else None
-        turn = registered_user_turn(manager, sid)
+        turn = _enable_turn(manager, sid)
     identity = SessionIdentity.capture(manager, session)
     action = actions.capture(manager, "enable_nekopower", scope="session")
     return _EnableCall(manager, _role(manager, action), identity, action, turn)
