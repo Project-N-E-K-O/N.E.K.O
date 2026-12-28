@@ -4,7 +4,7 @@
 
 Manages VRM (3D) models — listing, uploading, animation management, and emotion mapping.
 
-Every `POST` here writes to the local machine. It is accepted from N.E.K.O.'s own pages only and needs the `X-CSRF-Token` header (`autostart_csrf_token` from `/api/config/page_config`); anything else gets `403` with `error_code: "csrf_validation_failed"`.
+Every `POST` here writes to the local machine. It needs two things, or it gets `403` with `error_code: "csrf_validation_failed"`: an `Origin` (or `Referer`) that matches the service's own address, which N.E.K.O.'s pages send by themselves, and the `X-CSRF-Token` header (`autostart_csrf_token` from `/api/config/page_config`). A script has to send both.
 
 ## Models
 

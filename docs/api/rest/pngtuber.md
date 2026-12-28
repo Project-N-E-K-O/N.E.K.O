@@ -6,7 +6,7 @@ Manages PNGTuber avatars — 2D image-based avatars whose appearance is driven b
 
 These are three first-party local model-management routes: `POST /api/model/pngtuber/upload_model`, `GET /api/model/pngtuber/models`, and `DELETE /api/model/pngtuber/model`. Upload/delete write the user model directory, use `{ "success": false, "error": "..." }` on failure, and have no separate authentication layer. Paths have no trailing slash.
 
-Every `POST` here writes to the local machine. It is accepted from N.E.K.O.'s own pages only and needs the `X-CSRF-Token` header (`autostart_csrf_token` from `/api/config/page_config`); anything else gets `403` with `error_code: "csrf_validation_failed"`.
+Every `POST` here writes to the local machine. It needs two things, or it gets `403` with `error_code: "csrf_validation_failed"`: an `Origin` (or `Referer`) that matches the service's own address, which N.E.K.O.'s pages send by themselves, and the `X-CSRF-Token` header (`autostart_csrf_token` from `/api/config/page_config`). A script has to send both.
 
 ## Model package
 
