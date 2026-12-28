@@ -55,6 +55,16 @@ concurrency:
   # why main-red-reporter.yml names every commit since the last green run.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# One bad connection can hold a checkout for its job's whole time limit (#5249, #5257,
+# #5307): git waits for as long as the connection lives, and actions/checkout retries only
+# a fetch that failed. So git gives up after 60 seconds below 1 MB/s, and checkout's own
+# retry (three tries) opens a new connection. A healthy checkout takes less than a minute
+# in all. The limit is not lower because a stalled checkout may still creep along at
+# about 360 KB/s (#5295).
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000000'  # bytes per second
+  GIT_HTTP_LOW_SPEED_TIME: '60'  # seconds
+
 jobs:
   plan-full:
     name: Plan the full unit suite

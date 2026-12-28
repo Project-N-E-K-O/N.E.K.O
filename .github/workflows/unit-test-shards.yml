@@ -14,6 +14,11 @@ concurrency:
   group: unit-test-shards-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Drop a checkout stuck on a bad connection and retry it; unit-tests.yml explains the numbers.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000000'  # bytes per second
+  GIT_HTTP_LOW_SPEED_TIME: '60'  # seconds
+
 jobs:
   python-shard:
     name: ${{ matrix.name }} (Windows)
