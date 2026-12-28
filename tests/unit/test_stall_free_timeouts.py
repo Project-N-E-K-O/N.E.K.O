@@ -428,14 +428,14 @@ async def test_the_wall_clock_can_be_asked_for_in_part_of_a_test(clock):
 
     await survives()
     # Scopes of two tasks need not end in the order they began in.
-    first, second = stall_free_timeouts.wall_clock_timeouts(), stall_free_timeouts.wall_clock_timeouts()
-    first.__enter__()
-    second.__enter__()
-    await is_up()
-    first.__exit__(None, None, None)
-    await is_up()
-    second.__exit__(None, None, None)
-    await survives()
+    with contextlib.ExitStack() as first, contextlib.ExitStack() as second:
+        first.enter_context(stall_free_timeouts.wall_clock_timeouts())
+        second.enter_context(stall_free_timeouts.wall_clock_timeouts())
+        await is_up()
+        first.close()
+        await is_up()
+        second.close()
+        await survives()
 
 
 async def test_every_name_the_limits_go_by_is_replaced_in_this_process():

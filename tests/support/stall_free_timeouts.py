@@ -15,7 +15,9 @@ less than a round of the limit, what the stall held up still gets a whole one.
 
 On a machine that keeps running nothing changes. The last round ends at the very
 moment the single timer would have, so a limit is as long as before, and a wait
-that is over within its first round sets one timer, as before.
+that is over within its first round sets one timer, as before. Only the order of
+callbacks due at the very same moment can differ, since the last round's timer is
+set later; asyncio never promised that order.
 
 A test whose subject is the wall clock itself (it moves the clock and expects the
 limit to be up at once) has limits timed as in the standard library with
