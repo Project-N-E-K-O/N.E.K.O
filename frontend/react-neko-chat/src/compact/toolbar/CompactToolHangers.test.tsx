@@ -124,6 +124,7 @@ it('lets closing and reopening interrupt a hover animation', () => {
   rerender(<Bar initial={ids} open={false} />);
   expect(getComputedStyle(swing).animation).toContain('--nk-hang-out');
   expect(getComputedStyle(star).animation).not.toContain('compact-tool-star-hover');
+  expect(container.querySelectorAll('[data-nudged]').length).toBe(0);
 
   rerender(<Bar initial={ids} />);
   expect(getComputedStyle(swing).animation).toContain('--nk-hang-in');
@@ -408,6 +409,17 @@ describe('when the bar is dragged narrower or wider', () => {
     expect(hanger('export')).toHaveAttribute('data-flying');
     act(() => second.animation.onfinish?.());
     expect(hanger('export')).not.toHaveAttribute('data-flying');
+  });
+
+  it('ignores a landing that finishes while the toolbar is opening', () => {
+    const calls = stubAnimate();
+    const { container, rerender } = render(<Bar initial={six} width={430} open={false} />);
+    rerender(<Bar initial={six} width={430} />);
+    rerender(<Bar initial={six} width={340} />);
+    const moved = calls.find(call => call.node === hanger('export'))!;
+    act(() => moved.animation.onfinish?.());
+    expect(hanger('export')).not.toHaveAttribute('data-flying');
+    expect(container.querySelectorAll('[data-nudged]').length).toBe(0);
   });
 
   it('tucks what no longer fits into the plus and lets it out again', () => {
