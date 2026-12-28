@@ -923,21 +923,27 @@ class _ResponseExternalTurnsMixin:
         # successors (see _quarantine_gemini_external_submit).
         if getattr(self, "_gemini_external_outcome_token", None) is not None:
             self._start_gemini_external_submit_quarantine()
-            await self._await_gemini_external_quarantine()
-            # The old receive loop belongs to the retired SDK connection.
-            # Restore the host listener before sending either text or images.
-            generation = self._connection_generation
-            restart = self.on_external_submit_reconnect
-            if generation != prepared_connection and restart is not None:
-                connection = self._gemini_session
-                if (
-                    connection is None
-                    or not await restart()
-                    or generation != self._connection_generation
-                    or connection is not self._gemini_session
-                    or self._gemini_external_outcome_token is not None
-                ):
-                    raise RuntimeError("Gemini external input lost its receive loop")
+            try:
+                await self._await_gemini_external_quarantine()
+            finally:
+                if self._connection_generation != prepared_connection:
+                    self._gemini_listener_pending = self._connection_generation
+
+        # Cancellation while Core joins the old listener leaves no submission
+        # token. The next send must still recover this connection's listener.
+        generation = self._connection_generation
+        restart = self.on_external_submit_reconnect
+        if self._gemini_listener_pending == generation and restart is not None:
+            connection = self._gemini_session
+            if (
+                connection is None
+                or not await restart()
+                or generation != self._connection_generation
+                or connection is not self._gemini_session
+                or self._gemini_external_outcome_token is not None
+            ):
+                raise RuntimeError("Gemini external input lost its receive loop")
+            self._gemini_listener_pending = None
         # An external-ASR turn **is** a new user utterance, but bypasses
         # _transport's _user_recent_activity_time update sites (audio never reaches provider).
         # Without updating, _is_new_turn classifies its first content as late continuation: _interrupted suppresses

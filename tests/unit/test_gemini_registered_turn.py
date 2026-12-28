@@ -416,14 +416,14 @@ async def test_gemini_first_tool_cannot_pin_an_unregistered_id(native, late_star
     assert message == {"user_turn_serial": 1, "toolkit_called": True}
 
 
-async def _prepare_independent_input(manager):
+async def _prepare_independent_input(manager, *, turn_id=1):
     from main_logic.voice_turn.contracts import VoiceIngressToken, VoiceTurnToken
 
     manager._ensure_asr_runtime_state()
     manager._voice_lease_owner = "core"
     ingress = VoiceIngressToken(1, "synthetic", 1, 1, 1)
     manager._ingress_token_matches = lambda token: token == ingress
-    token = VoiceTurnToken(ingress, 1)
+    token = VoiceTurnToken(ingress, turn_id)
     prepared = await manager._prepare_core_voice_turn(token, session_ref=manager.session)
     assert prepared
     accepted = await manager.handle_input_transcript("Synthetic voice", source="independent_asr")
@@ -784,3 +784,74 @@ async def test_gemini_submit_reconnect_cannot_send_after_losing_the_listener(nat
     assert manager.message_handler_task is None
     assert not replacement.client_contents
     assert client._gemini_external_outcome_token is None
+
+
+async def test_cancelled_gemini_listener_recovery_retries_before_next_send(native):
+    import asyncio
+
+    from tests.unit.test_realtime_tool_ownership import _GeminiReceiveSession
+
+    manager, _, _ = native
+    client = manager.session
+    manager._init_session_lifecycle_state()
+    manager.is_active = True
+    old = client.ws = client._gemini_session = _GeminiReceiveSession()
+    replacement = _GeminiReceiveSession()
+    retiring = asyncio.Event()
+    release = asyncio.Event()
+    received = asyncio.Queue()
+    sent_with = []
+
+    async def retire_slowly():
+        try:
+            await client.handle_messages()
+        finally:
+            retiring.set()
+            await release.wait()
+
+    async def on_text(text, first):
+        received.put_nowait(text)
+
+    async def send(*, turns, turn_complete):
+        listener = manager.message_handler_task
+        sent_with.append((listener, listener is not None and not listener.done()))
+
+    client.on_text_delta = on_text
+    replacement.send_client_content = send
+    manager._bind_session_lifecycle_callbacks(client)
+    previous = manager.message_handler_task = asyncio.create_task(retire_slowly())
+    submission = None
+    try:
+        async with asyncio.timeout(5):
+            await old.receive_started.wait()
+            submission = asyncio.create_task(_submit_across_reconnect(manager, replacement=replacement))
+            await retiring.wait()
+            submission.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await submission
+            release.set()
+            await previous
+            assert not sent_with and client._gemini_external_outcome_token is None
+            generation = client._connection_generation
+
+            # No further reconnect, no provider token to force quarantine.
+            for turn_id in (2, 3):
+                await _prepare_independent_input(manager, turn_id=turn_id)
+                await manager._submit_core_voice_turn("Synthetic voice", turn_id=f"asr-1-{turn_id}")
+                assert client._connection_generation == generation
+                assert manager.message_handler_task is not previous
+                assert sent_with == [(manager.message_handler_task, True)] * (turn_id - 1)
+                await replacement.receive_started.wait()
+                reply = _gemini_response()
+                text = f"Reply {turn_id}"
+                reply.server_content = SimpleNamespace(
+                    model_turn=None, output_transcription=SimpleNamespace(text=text), turn_complete=True,
+                )
+                replacement._responses.put_nowait(reply)
+                assert await received.get() == text
+    finally:
+        release.set()
+        for task in {submission, previous, manager.message_handler_task}:
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
