@@ -9831,6 +9831,8 @@
         "linked": "연결됨",
         "link": "카드 연결",
         "unlinked": "미연결 · 카드 연결",
+        "bindingChanged": "캐릭터 카드의 모델이 변경되었습니다. 현재 미리보기로 덮어쓸까요?",
+        "bindingChangedRetry": "캐릭터가 변경되었습니다. 저장하기 전에 캐릭터를 다시 선택하세요.",
         "saveTo": "저장 대상",
         "chooseCard": "카드 선택",
         "newCard": "새 카드",

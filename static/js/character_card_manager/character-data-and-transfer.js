@@ -490,7 +490,13 @@ async function loadCharacterCards() {
 
     // 获取角色数据
     const characterData = await loadCharacterData();
-    if (loadSequence !== characterCardLoadSequence || !characterData) return;
+    if (loadSequence !== characterCardLoadSequence) return;
+    if (!characterData) {
+        if (characterCardsList) {
+            characterCardsList.textContent = window.t?.('steam.loadCharacterDataFailedMessage') || '加载角色数据失败';
+        }
+        return;
+    }
 
     // 模型扫描可能受 Linux 新存储根、创意工坊目录或 Steam 状态影响变慢。
     // 角色列表不应被模型扫描阻塞；扫描完成后再用于预览/上传等增强能力。
@@ -836,6 +842,11 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
     const frame = window.frameElement;
     if (frame?.id === 'wardrobe-card-frame' && frame.openWardrobeModel) {
         const opened = await frame.openWardrobeModel(catgirlName, receipt?.uid);
+        if (opened && !receipt) {
+            frame.addEventListener('wardrobe-resume', () => {
+                requestCloudsaveCardRefresh();
+            }, {once:true});
+        }
         if (opened && receipt) {
             // Settle this receipt at save time. Selecting another preview resets
             // the manager's current save flag before the form may resume.

@@ -9831,6 +9831,8 @@
         "linked": "Linked",
         "link": "Link AI card",
         "unlinked": "Unlinked · Link card",
+        "bindingChanged": "The model on this card has changed. Overwrite it with the current preview?",
+        "bindingChangedRetry": "The character has changed. Select the character again before saving.",
         "saveTo": "Save to",
         "chooseCard": "Choose a card",
         "newCard": "New card",

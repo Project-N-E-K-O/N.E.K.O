@@ -697,6 +697,12 @@ test('embedded card model edits return to the same form without opening a popup'
     vm.runInNewContext(wardrobe.slice(wardrobe.indexOf('let suspendedCards ='),wardrobe.indexOf('function openCards('))
         +wardrobe.slice(wardrobe.indexOf('let leaving = false;'),wardrobe.indexOf('function returnToAppearance()'))
         +cards.slice(cards.indexOf('async function openModelManagerForCharacterForm('),cards.indexOf('function getProfileNameFromCharacterForm(')),ctx);
+    let refreshes=0;
+    ctx.requestCloudsaveCardRefresh=()=>refreshes++;
+    await ctx.openModelManagerForCharacterForm({},'A');
+    assert.equal(ctx.window.resumeWardrobeCards(),true);
+    assert.equal(refreshes,1);
+    calls.length=0;
     const receipt={name:'B',uid:'b'};
     const form={_isNew:true,_autoCreated:receipt,_temporaryCatgirls:new Set([receipt])};
     await ctx.openModelManagerForCharacterForm(form,'B');
@@ -3184,6 +3190,102 @@ test('manual legacy MMD edits require the exact active binding and cannot follow
     assert.equal(writes.length,1);
 });
 
+test('restoring MMD keeps catalog defaults unless an empty list was explicitly saved', async t => {
+    const {ctx,save,target,recover,modelOnly,restore} = mmdMotionFixture(t);
+    Object.assign(target,{model_type:'live3d',live3d_sub_type:'mmd',mmd:'cat.pmx'});
+    delete target.mmd_idle_animations;
+    recover();
+    const calls=[];
+    ctx.isMmdIdlePlaying=true;
+    ctx.window.mmdManager={currentModel:{},stopAnimation:()=>calls.push('stop')};
+    ctx.startIdleRotation=(type,urls)=>calls.push([type,...urls]);
+    assert.equal(await restore(),target);
+    assert.deepEqual(calls,[['mmd','wait01.vmd']]);
+    assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:['wait01.vmd']});
+    target.mmd_idle_animation=[];
+    assert.equal(await restore(),target);
+    assert.equal(calls.at(-1),'stop');
+    assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:[]});
+});
+
+test('restoring VRM uses the fresh default selection only for a missing idle list', async () => {
+    const fixture=vrmReloadFixture();
+    fixture.failed=false;
+    const {ctx,target}=fixture;
+    const calls=[];
+    ctx.getSelectedIdleAnimations=()=>['wait02.vrma'];
+    ctx.startIdleRotation=(type,urls)=>calls.push([type,...urls]);
+    ctx.stopIdleRotation=type=>calls.push(type);
+    assert.equal(await ctx.loadCharacterLighting({restore:true}),target);
+    target.idle_animation=[];
+    assert.equal(await ctx.loadCharacterLighting({restore:true}),target);
+    assert.deepEqual(calls,[['vrm','wait02.vrma'],'vrm']);
+});
+
+function restoreRosterFixture() {
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    const old={character_uid:'uid-a',live2d:'X'};
+    const next={A:{...old,live2d:'Y'},B:{character_uid:'uid-b',live2d:'B'}};
+    const loads=[], warnings=[];
+    const ctx={URLSearchParams,CustomEvent,console,location:{search:'?lanlan_name=A'},
+        target:'A', switching:false, roster:{A:old}, pendingTransfer:null,
+        groups:[{}], groupKey:name=>name,groupSnapshot:{key:'A'},loadGroups(){throw Error('wrong groups');},
+        RequestHelper:{fetchJson:async()=>({猫娘:next})},deferredPreview:null,
+        tr:key=>key,window:{dispatchEvent:event=>warnings.push(event.detail)},
+        sync(){},list:{querySelector(){}},reveal(){},updateArrows(){},
+        selectCharacter:async (name,uid)=>{loads.push([name,uid]);return false;}};
+    vm.runInNewContext(src.slice(src.indexOf('let portraitGeneration ='),src.indexOf('function translateWardrobe()')),ctx);
+    return {ctx,next,loads,warnings};
+}
+
+for (const background of [false,true]) {
+    test('same UID restore checks the actual model on '+(background?'background refresh':'card close'),async()=>{
+        const {ctx,next,loads,warnings}=restoreRosterFixture();
+        if (background) await ctx.refreshBindings();
+        else await ctx.characters('',new Set(['A','B']),true);
+        assert.deepEqual(loads,[['A','uid-a']]);
+        assert.equal(ctx.roster.A.live2d,'X');
+        let prompts=0;
+        ctx.window.confirmWardrobeOverwrite=async()=>++prompts===2;
+        assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
+        assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),true);
+        assert.equal(await ctx.window.wardrobeCheckSaveTarget('B'),false);
+        next.A.character_uid='new';
+        assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
+        assert.equal(prompts,2);
+        assert.equal(warnings.length,2);
+    });
+}
+
+test('a delayed background roster read follows the confirmed link without replacing the draft',async()=>{
+    const {ctx,next,loads}=restoreRosterFixture();
+    const read=Promise.withResolvers();
+    const original=ctx.RequestHelper.fetchJson;
+    ctx.RequestHelper.fetchJson=()=>read.promise;
+    const pending=ctx.refreshBindings();
+    ctx.target='B';
+    ctx.location.search='?lanlan_name=B';
+    ctx.groupSnapshot={key:'B'};
+    ctx.roster.B=next.B;
+    const draft=ctx.pendingTransfer={destination:ctx.groupSnapshot};
+    ctx.RequestHelper.fetchJson=original;
+    read.resolve({猫娘:{A:{live2d:'old'}}});
+    await pending;
+    assert.equal(ctx.target,'B');
+    assert.equal(ctx.pendingTransfer,draft);
+    assert.equal(ctx.roster.B,next.B);
+    assert.deepEqual(loads,[]);
+});
+
+test('saved binding comparison covers 3D formats and PNGTuber images, ignoring placement',()=>{
+    const {ctx}=restoreRosterFixture();
+    const key=avatar=>ctx.appearanceKey({_reserved:{avatar},model_type:avatar.pngtuber?'pngtuber':'live3d'});
+    assert.notEqual(key({vrm:'v'}),key({mmd:'v'}));
+    assert.notEqual(key({mmd:{model_path:'a'}}),key({mmd:{model_path:'b'}}));
+    assert.notEqual(key({pngtuber:{idle_image:'a'}}),key({pngtuber:{idle_image:'b'}}));
+    assert.equal(key({pngtuber:{idle_image:'a',x:10}}),key({pngtuber:{idle_image:'a',x:15}}));
+});
+
 test('first MMD binding on Live2D keeps checked defaults, but respects an explicit empty selection', async t => {
     const {ctx,save,target,recover,modelOnly,document} = mmdMotionFixture(t);
     target.model_type = 'live2d';
@@ -4554,4 +4656,35 @@ test('transfer preserves the source until a confirmed matching link and successf
     assert.equal(ctx.linkedSaveReceipt,null);
     assert.equal(ctx.saveContext.modelKey,'entry');
     assert.equal(notices.at(-1),'wardrobe.saved');
+});
+
+test('remembered draft keeps an unsaved Live2D selection until switching characters', () => {
+    const src = fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    const options = [{key:'A'}, {key:'B', selected:true}];
+    const ctx = {target:'A', switching:false, family:()=> 'live2d', wide:{matches:true},
+        catalog:()=>options, initGroups(){}, ownedGroup:()=>({last:'A'}), modelKey:o=>o.key,
+        window:{wardrobeStagedOption:()=>null,hasUnsavedChanges:true}, savedOptions:()=>[options[0]]};
+    vm.runInNewContext(src.slice(src.indexOf('window.wardrobePreferredOption ='),src.indexOf('function translateIntent(')),ctx);
+    assert.equal(ctx.window.wardrobePreferredOption('live2d'),options[1]);
+    ctx.window.hasUnsavedChanges = false;
+    assert.equal(ctx.window.wardrobePreferredOption('live2d'),options[0]);
+    ctx.switching = true;
+    assert.equal(ctx.window.wardrobePreferredOption('live2d'),null);
+});
+
+test('failed newer card refresh releases the loading state and rejects a late older read', async () => {
+    const src = fs.readFileSync(path.join(__dirname,'../../static/js/character_card_manager/character-data-and-transfer.js'),'utf8');
+    let release;
+    const list = {};
+    const noop = () => {};
+    const ctx = vm.createContext({console,window:{addEventListener:noop,setTimeout:noop,t:key=>key},
+        document:{readyState:'loading',addEventListener:noop,getElementById:id=>id==='character-cards-list'?list:null},
+        loadCharacterData:()=>new Promise(resolve=>{release=resolve;})});
+    vm.runInContext(src,ctx);
+    const stale = ctx.loadCharacterCards();
+    ctx.loadCharacterData = async()=>null;
+    await ctx.loadCharacterCards();
+    release({猫娘:{A:{}}});
+    await stale;
+    assert.equal(list.textContent,'steam.loadCharacterDataFailedMessage');
 });

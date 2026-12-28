@@ -6306,8 +6306,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                     showModelManagerToast(t('modelManager.loadAnimationListFailed', '加载动作列表失败'), 4000, 'warning');
                     return charData;
                 }
-                let vrmIdleAnims = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation
-                    ?? (options.restore ? [] : null);
+                let vrmIdleAnims = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation;
+                if (vrmIdleAnims == null && options.restore) {
+                    const defaults = getSelectedIdleAnimations('vrm-idle-animation-multiselect');
+                    if (defaults.length) startIdleRotation('vrm', defaults);
+                }
                 if (vrmIdleAnims != null) {
                     // 向前兼容: string -> array
                     if (typeof vrmIdleAnims === 'string') vrmIdleAnims = vrmIdleAnims ? [vrmIdleAnims] : [];
@@ -6351,9 +6354,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     applyMmdIdleSelection();
                     return charData;
                 }
-                let mmdIdleAnims = charData.mmd_idle_animations ?? charData.mmd_idle_animation ?? (options.restore ? [] : null);
+                let mmdIdleAnims = charData.mmd_idle_animations ?? charData.mmd_idle_animation;
                 if (mmdIdleAnims == null) {
                     mmdIdleOwner = {name:characterName, uid:idleUid};
+                    if (options.restore) applyMmdIdleSelection();
                 } else {
                     // 向前兼容: string -> array
                     if (typeof mmdIdleAnims === 'string') mmdIdleAnims = mmdIdleAnims ? [mmdIdleAnims] : [];
@@ -7274,6 +7278,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             // sending even the first write, so cancelling can resume that draft.
             if (window.wardrobeHasForeignDraft?.(previewType) &&
                 (!await window.confirmWardrobeDiscard() || !isCurrentPreview())) return;
+            // Resolve once, before writing either preferences or the model.
+            let checkedName;
+            if (!retry && window.wardrobeCheckSaveTarget) {
+                checkedName = await getCharacterName();
+                if (!isCurrentPreview() || !await window.wardrobeCheckSaveTarget(checkedName) || !isCurrentPreview()) return;
+            }
             let positionSuccess = false;
             const saveTarget = { isCurrentPreview };
             if (retry) {
@@ -7293,7 +7303,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const path = live2DPreferencePath(previewInfo);
                 const position = { x: live2dModel.x, y: live2dModel.y };
                 const scale = { x: live2dModel.scale.x, y: live2dModel.scale.y };
-                const characterLookup = getCharacterName();
+                const characterLookup = checkedName ?? getCharacterName();
                 // Cross-card binding must not copy the source preview transform.
                 const skipPosition = linkedTarget != null && !window._modelManagerLocalLink && linkedTarget === await characterLookup;
                 if (!skipPosition) {
@@ -7315,7 +7325,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 saveTarget.characterName = characterName;
             } else {
                 // Resolve once before capturing the card-face prompt context.
-                saveTarget.characterName = await getCharacterName();
+                saveTarget.characterName = checkedName ?? await getCharacterName();
             }
             const hasCharacterTarget = Boolean(saveTarget.characterName?.trim());
             const parameterEditedSinceSave = !retry && isCurrentPreview() && hasCharacterTarget
@@ -7613,7 +7623,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window._modelManagerLocalLink = false;
                     linkedTarget = linkedUid = linkedSaveReceipt = null;
                 }
-                if (!restoreOnly) await window.refreshWardrobeBindings?.();
+                if (!restoreOnly) await window.refreshWardrobeBindings?.({afterSave:true});
                 if (bindingOnly && modelFullySaved) {
                     const entry = modelSaveResult.details?.workshopEntry;
                     if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expectedBinding, linkedSaveReceipt.uid) !== true
@@ -9652,6 +9662,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.addEventListener('wardrobe:error', event => showModelManagerToast(event.detail, 2600, 'error'));
     window.wardrobeRollbackPending = () => !!linkedSaveReceipt?.cleanup?.restoreSource;
     window.wardrobeSaving = () => savingInProgress || characterLoading || (currentModelType === 'live3d' && Boolean(vrmSelectionLoad));
+    window.confirmWardrobeOverwrite = () => showConfirm(
+        t('wardrobe.bindingChanged', '角色卡的模型已变更。确定用当前预览覆盖吗？'),
+        t('dialogs.confirm', '确认'), { danger:true });
     window.confirmWardrobeDiscard = () => showConfirm(
         t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
         t('dialogs.confirmLeave', '确认离开'), { danger: true });

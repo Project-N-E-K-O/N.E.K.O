@@ -372,9 +372,12 @@
         if (!target || switching || family() !== type || !wide.matches) return null;
         const options = catalog();
         initGroups(options);
+        const draft = window.hasUnsavedChanges && type === 'live2d' && options.find(o => o.selected);
         const owned = ownedGroup();
-        if (!owned) return null;
-        return window.wardrobeStagedOption(type) || savedOptions(options)[0] || options.find(o => modelKey(o) === owned.last)
+        if (!owned) return draft || null;
+        const remembered = options.find(o => modelKey(o) === owned.last);
+        return window.wardrobeStagedOption(type) || draft || (window.hasUnsavedChanges && remembered)
+            || savedOptions(options)[0] || remembered
             || options.find(o => owned.keys.includes(modelKey(o)));
     };
     function translateIntent() {
@@ -1668,7 +1671,7 @@
                     const added = Object.keys(roster).filter(name => !before.has(name));
                     sync();
                     showBinding(added.length === 1 ? added[0] : '');
-                } else await characters(selected, previous);
+                } else await characters(selected, previous, true);
             } catch (error) {
                 console.warn('Character refresh failed', error);
             }
@@ -1786,13 +1789,56 @@
     }
 
     let portraitGeneration = 0;
-    async function characters(selected = '', previous = null) {
+    // Compare the active binding, not lighting, positioning or dormant skins.
+    function appearanceKey(card) {
+        const avatar = card?._reserved?.avatar ?? card?.avatar ?? {};
+        const path = key => {
+            const value = avatar[key] ?? card?.[key];
+            return typeof value === 'string' ? value : value?.model_path;
+        };
+        const type = card?.model_type || (path('vrm') || path('mmd') ? 'live3d' : 'live2d');
+        if (type === 'pngtuber') {
+            const png = avatar.pngtuber ?? card.pngtuber ?? {};
+            return JSON.stringify([type, ...Object.keys(png).filter(k => k.endsWith('_image') ||
+                k === 'metadata' || k === 'layered_metadata').sort().map(k => [k, png[k]])]);
+        }
+        const kind = type === 'live3d' || type === 'vrm'
+            ? avatar.live3d_sub_type || card.live3d_sub_type || (path('vrm') ? 'vrm' : 'mmd') : 'live2d';
+        return JSON.stringify([kind, path(kind)]);
+    }
+    const rosterUid = card => card?._reserved?.character_uid || card?.character_uid || '';
+    window.wardrobeCheckSaveTarget = async name => {
+        const before = roster[target];
+        const latest = name && name === target && before
+            ? (await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}))['猫娘']?.[name] : null;
+        if (name !== target || !latest || rosterUid(before) !== rosterUid(latest)) {
+            window.dispatchEvent(new CustomEvent('wardrobe:error', {detail:tr('bindingChangedRetry')}));
+            return false;
+        }
+        return appearanceKey(before) === appearanceKey(latest) || await window.confirmWardrobeOverwrite();
+    };
+    async function characters(selected = '', previous = null, checkRestore = false) {
         const generation = ++portraitGeneration;
-        const current = new URLSearchParams(location.search).get('lanlan_name')
+        const owner = target;
+        const search = location.search;
+        const changed = () => owner !== target || search !== location.search;
+        const current = new URLSearchParams(search).get('lanlan_name')
             || (await RequestHelper.fetchJson('/api/config/page_config')).lanlan_name;
-        const data = await RequestHelper.fetchJson('/api/characters');
+        const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'});
         if (generation !== portraitGeneration) return;
-        roster = data['猫娘'] || {};
+        if (changed()) return characters('', null, checkRestore);
+        if (checkRestore && switching) return;
+        const next = data['猫娘'] || {};
+        const before = roster[current];
+        const latest = next[current];
+        if (checkRestore && target === current && before && latest &&
+            (!selected || selected === current) && !pendingTransfer?.detached &&
+            (rosterUid(before) !== rosterUid(latest) || appearanceKey(before) !== appearanceKey(latest))) {
+            // The normal character loader asks before discarding a draft. On
+            // cancellation keep the old baseline for the pre-save comparison.
+            return selectCharacter(current, rosterUid(latest) || null);
+        }
+        roster = next;
         const names = Object.keys(roster);
         if (!switching && names.length && !pendingTransfer?.detached) {
             const added = previous && names.find(name => !previous.has(name));
@@ -1800,6 +1846,7 @@
             if (!names.includes(desired)) {
                 const active = (await RequestHelper.fetchJson('/api/config/page_config')).lanlan_name;
                 if (generation !== portraitGeneration) return;
+                if (changed()) return characters('', null, checkRestore);
                 desired = names.includes(active) ? active : names[0];
             }
             if (desired !== current) return selectCharacter(desired);
@@ -1819,9 +1866,9 @@
         reveal(list, list.querySelector('[aria-pressed=true]'));
         updateArrows();
     }
-    async function refreshBindings() {
+    async function refreshBindings({afterSave = false} = {}) {
         try {
-            await characters();
+            await characters('', null, !afterSave);
             return !!target;
         } catch (error) {
             console.warn('Character portraits unavailable', error);

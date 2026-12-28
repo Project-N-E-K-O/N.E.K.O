@@ -9831,6 +9831,8 @@
         "linked": "已绑定",
         "link": "关联角色卡",
         "unlinked": "未绑定 · 关联角色卡",
+        "bindingChanged": "角色卡的模型已变更。确定用当前预览覆盖吗？",
+        "bindingChangedRetry": "角色已变更，请重新选择角色后再保存。",
         "saveTo": "保存到角色卡",
         "chooseCard": "选择已有角色卡",
         "newCard": "新建角色卡",

@@ -9831,6 +9831,8 @@
         "linked": "Vinculado",
         "link": "Vincular cartão",
         "unlinked": "Sem vínculo · Vincular",
+        "bindingChanged": "O modelo da ficha mudou. Substituir pela prévia atual?",
+        "bindingChangedRetry": "O personagem mudou. Selecione-o novamente antes de salvar.",
         "saveTo": "Salvar em",
         "chooseCard": "Escolher cartão",
         "newCard": "Novo cartão",
