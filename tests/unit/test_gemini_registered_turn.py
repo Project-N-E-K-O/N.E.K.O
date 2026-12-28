@@ -738,6 +738,7 @@ async def test_gemini_decline_distinguishes_late_output_from_new_speech(native, 
     await receive(turn_complete=True)
 
     window = client._ai_recent_activity_window
+    assert window == 3.0
     now += {"at_limit": window, "after_limit": window + 0.01}.get(case, window / 2)
     if case in ("late_tail", "at_limit"):
         await receive(output_transcription=SimpleNamespace(text="Late fragment"))
