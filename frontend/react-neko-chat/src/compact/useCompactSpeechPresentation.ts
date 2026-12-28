@@ -18,17 +18,19 @@ const COMPACT_SPEECH_EXPAND_DELAY_MS = 250;
 const COMPACT_SPEECH_COLLAPSE_DELAY_MS = 300;
 const COMPACT_SPEECH_LONG_PRESS_MS = 450;
 
-// 在展开或收回的过渡中抓住条时，文字和外框要一起停在当前高度。
+// 文字和外框的高度过渡可能单独运行。附件向下展开时，外框高度还要扣除 --compact-down。
 function pauseSpeechHeightTransitions(speech: HTMLElement) {
-  const runningTransition = (node: Element | null, property: string) => node?.getAnimations?.().find(
-    animation => animation.playState === 'running' && 'transitionProperty' in animation && animation.transitionProperty === property,
+  const runningTransitions = (node: Element | null, ...properties: string[]) => (node?.getAnimations?.() ?? []).filter(
+    animation => animation.playState === 'running'
+      && 'transitionProperty' in animation
+      && typeof animation.transitionProperty === 'string'
+      && properties.includes(animation.transitionProperty),
   );
-  const textHeight = runningTransition(speech, 'height');
-  if (!textHeight) return;
-  const frameHeight = runningTransition(speech.closest('.compact-chat-surface-shell'), '--compact-frame-h');
-  if (!frameHeight) return;
-
-  const heights = [textHeight, frameHeight];
+  const heights = [
+    ...runningTransitions(speech, 'height'),
+    ...runningTransitions(speech.closest('.compact-chat-surface-shell'), '--compact-frame-h', '--compact-down'),
+  ];
+  if (!heights.length) return;
   for (const animation of heights) {
     // pause() 到下一帧才生效，回写当前进度，避免比宿主刚量到的高度多走一帧。
     const time = animation.currentTime;
