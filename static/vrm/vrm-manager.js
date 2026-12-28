@@ -1532,6 +1532,12 @@ class VRMManager {
         this._isModelReadyForInteraction = false;
         // 新一轮加载：取消上一轮可能还在跑的 T-pose 回退重试，避免旧重试打断新模型动画
         if (this._idleRecovery) this.cancelIdleAnimationRetry();
+        // Register before the first await so clearing idle during model or clip
+        // loading revokes only this autoplay, without cancelling manual playback.
+        const bootstrap = { timer: null };
+        if (options.autoPlay !== false) this._idleRecovery = bootstrap;
+        const canBootstrap = () => this._idleRecovery === bootstrap
+            && !this._isDisposed && this._isLoadTokenActive(loadToken);
         this._initModules();
         if (!this.core) this.core = new window.VRMCore(this);
 
@@ -1641,7 +1647,7 @@ class VRMManager {
         // 加载待机动画（作为 Promise，与场景稳定性并行等待）
         // 返回 true 表示动画成功播放；false 表示模块未就绪或播放失败（需要后续回退重试）。
         let animationReady = Promise.resolve(true);
-        if (options.autoPlay !== false) {
+        if (canBootstrap()) {
             animationReady = (async () => {
                 if (!this.currentModel || !this.currentModel.vrm) return false;
 
@@ -1649,7 +1655,7 @@ class VRMManager {
                 // 导致模型以 T-pose 亮相），改为 30×100ms = 3s
                 let retries = 30;
                 while (retries > 0) {
-                    if (!this._isLoadTokenActive(loadToken)) return false;
+                    if (!canBootstrap()) return false;
                     if (!this.currentModel || !this.currentModel.vrm) return false;
 
                     if (!this.animation) this._initModules();
@@ -1678,18 +1684,16 @@ class VRMManager {
                     console.warn('[VRM Manager] VRMAnimation 模块未加载，稍后将后台重试以避免卡 T-pose');
                     return false;
                 }
-                const currentLoadToken = this._activeLoadToken;
-                if (loadToken !== currentLoadToken) return false;
-
+                if (!canBootstrap() || this._pendingVrmPlayback?.loadToken === loadToken) return false;
                 try {
-                    if (!this._isLoadTokenActive(loadToken)) return false;
-                    await this.playVRMAAnimation(DEFAULT_LOOP_ANIMATION, {
+                    return await this.playVRMAAnimation(DEFAULT_LOOP_ANIMATION, {
                         loop: true,
                         immediate: true,
-                        isIdle: true
+                        isIdle: true,
+                        shouldStart: canBootstrap
                     });
-                    return true;
                 } catch (err) {
+                    if (!canBootstrap()) return false;
                     console.warn('[VRM Manager] 自动播放失败，稍后将后台重试以避免卡 T-pose:', err);
                     return false;
                 }
@@ -1746,7 +1750,7 @@ class VRMManager {
             // T-pose 防卡死回退：autoPlay 未关闭、但首轮动画没播起来时（模块加载超时 / 播放抛错），
             // 在后台周期性重试，直到成功播放或 loadToken 失效。这样即使 VRMAnimation 模块延迟加载
             // 或网络抖动，模型最终也会脱离 T-pose 进入待机动画。
-            if (options.autoPlay !== false && !animationSucceeded) {
+            if (!animationSucceeded && canBootstrap()) {
                 this._scheduleIdleAnimationRetry(loadToken, DEFAULT_LOOP_ANIMATION);
             }
         } else if (this._isLoadTokenActive(loadToken)) {
@@ -1756,6 +1760,7 @@ class VRMManager {
         return result;
     }
 
+    // This also revokes the first autoplay before a retry timer exists.
     cancelIdleAnimationRetry() {
         if (this._idleRecovery?.timer != null) clearTimeout(this._idleRecovery.timer);
         this._idleRecovery = null;
@@ -1803,7 +1808,9 @@ class VRMManager {
 
             if (!this.animation) this._initModules();
 
-            if (this.animation) {
+            // A newer request may still be parsing. Starting another clip now
+            // would invalidate that request before it can produce an action.
+            if (this.animation && this._pendingVrmPlayback?.loadToken !== loadToken) {
                 try {
                     const started = await this.playVRMAAnimation(idleAnimationUrl, {
                         loop: true,
@@ -1811,9 +1818,12 @@ class VRMManager {
                         isIdle: true,
                         shouldStart: isCurrent
                     });
-                    if (!isCurrent() || !started) return;
-                    console.log('[VRM Manager] T-pose 回退重试成功，已切入待机动画');
-                    return; // 成功，结束
+                    if (!isCurrent()) return;
+                    if (started) {
+                        console.log('[VRM Manager] T-pose 回退重试成功，已切入待机动画');
+                        return;
+                    }
+                    // Superseded playback can still fail; recheck on the next attempt.
                 } catch (err) {
                     if (!isCurrent()) return;
                     console.warn('[VRM Manager] T-pose 回退重试播放失败:', err);
@@ -1834,7 +1844,13 @@ class VRMManager {
     async playVRMAAnimation(url, opts) {
         if (!this.animation) this._initModules();
         if (this.animation) {
-            return this.animation.playVRMAAnimation(normalizeBundledVrmAnimationPath(url), opts);
+            const request = { loadToken: this._activeLoadToken };
+            this._pendingVrmPlayback = request;
+            try {
+                return await this.animation.playVRMAAnimation(normalizeBundledVrmAnimationPath(url), opts);
+            } finally {
+                if (this._pendingVrmPlayback === request) this._pendingVrmPlayback = null;
+            }
         }
         return false;
     }

@@ -4335,6 +4335,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 【注意】朝向会自动从preferences中加载（在vrm-core.js的loadModel中处理）
                 const loadedVrm = await loadVrmModelWithCatalogReset(vrmMotionCatalogPlayer, vrmManager, modelUrl, {
                     addShadow: false,
+                    autoPlay: selectionJob.idleSelection?.length !== 0,
                     idleAnimation: '/static/vrm/animation/wait03.vrma.gz'
                 }, selectionJob);
                 if (!isCurrentSelection()) return;
@@ -4376,7 +4377,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 主动加载动作列表，解开下拉菜单的锁定状态
                 const restoring = isSuppressedModelManagerChangeEvent(e);
                 const settings = await loadCharacterLighting({
-                    restore: restoring, restoreOwner: e.restoreOwner, isSuperseded: () => !isCurrentSelection()
+                    restore: restoring, restoreOwner: e.restoreOwner, selectionJob,
+                    isSuperseded: () => !isCurrentSelection()
                 });
                 if (!isCurrentSelection()) return;
                 if (e.restoreOwner?.changed) {
@@ -5936,6 +5938,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.hasUnsavedChanges = true;
 
         const urls = getSelectedIdleAnimations(containerId);
+        // A late settings or catalog response must not undo an edit made during this load.
+        if (type === 'vrm' && vrmAdmittedSelectionLoad) vrmAdmittedSelectionLoad.idleSelection = urls;
         if (urls.length === 0) {
             if (type === 'vrm') {
                 stopVrmIdlePlayback();
@@ -6334,7 +6338,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 否则我的 loadModel bootstrap (wait03) 会在此后无法被用户保存的 idle 列表覆盖。
                 const vrmIdleReady = await loadIdleAnimationOptions();
                 if (isSuperseded()) return false;
-                let vrmIdleAnims = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation;
+                let vrmIdleAnims = options.selectionJob?.idleSelection
+                    ?? charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation;
                 if (typeof vrmIdleAnims === 'string') vrmIdleAnims = vrmIdleAnims ? [vrmIdleAnims] : [];
                 if (Array.isArray(vrmIdleAnims) && !vrmIdleAnims.length) stopVrmIdlePlayback();
                 if (options.restore && !vrmIdleReady) {

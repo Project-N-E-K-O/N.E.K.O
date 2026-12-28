@@ -2671,6 +2671,7 @@ function vrmReloadFixture() {
     let failed = true, light, ready = true;
     const ctx = vm.createContext({
         isMmdAnimationPlaying:false, isMmdIdlePlaying:false, vrmManager:null,
+        vrmAdmittedSelectionLoad:null, selectionJob:{}, isVrmAnimationPlaying:false,
         linkedTarget:'B', linkedUid:'uid-b', showModelManagerToast:noop, document:{getElementById:()=>null,createElement:()=>({
             setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}
         })}, console:{log:noop,error:noop}, t:k=>k, showStatus:noop, window:{VRM_DEFAULT_LIGHTING:{main:2}},
@@ -3279,14 +3280,98 @@ for (const mode of ['bootstrap','manual','catalog unavailable','clear selection'
     });
 }
 
-test('a cancelled VRM bootstrap retry cannot start or reschedule after a pending load', async()=>{
+function vrmBootstrapFixture() {
     const managerSource = fs.readFileSync(path.join(__dirname,'../../static/vrm/vrm-manager.js'),'utf8');
     const timers = new Set();
-    const window = {addEventListener(){}};
-    vm.runInNewContext(managerSource,{window,
+    const window = {addEventListener(){},dispatchEvent(){}};
+    vm.runInNewContext(managerSource,{window,CustomEvent,requestAnimationFrame(){},
         setTimeout(fn){timers.add(fn);return fn;},clearTimeout(fn){timers.delete(fn);}
     });
     const manager = Object.create(window.VRMManager.prototype);
+    const model = {vrm:{scene:{updateMatrixWorld(){}}}};
+    Object.assign(manager,{
+        _activeLoadToken:1,_animationFrameId:1,scene:{},camera:{},renderer:{},
+        _initModules(){},_disposeShadowResources(){},loadPhysicsProfile:async()=>true,
+        _waitForSceneStability:async()=>true,core:{loadModel:async()=>model},
+        currentModel:model,animation:{}
+    });
+    function tick(){
+        assert.equal(timers.size,1);
+        const [attempt] = timers;
+        timers.delete(attempt);
+        return attempt();
+    }
+    return {manager,timers,tick};
+}
+
+for (const stage of ['model','clip']) {
+    test('clearing VRM idle during '+stage+' loading cancels bootstrap and keeps the empty selection',async()=>{
+        const {manager,timers} = vrmBootstrapFixture();
+        const fixture = vrmReloadFixture();
+        fixture.failed = false;
+        const {ctx,target} = fixture;
+        target.idle_animation = ['saved.vrma'];
+        const started = Promise.withResolvers(), pending = Promise.withResolvers();
+        const played = [];
+        manager.animation.playVRMAAnimation = async (_,opts)=>{
+            if (!opts.isIdle) { played.push('manual'); return true; }
+            started.resolve();
+            await pending.promise;
+            if (opts.shouldStart && !opts.shouldStart()) return false;
+            played.push('idle');
+            return true;
+        };
+        ctx.vrmManager = manager;
+        ctx.vrmAdmittedSelectionLoad = ctx.selectionJob;
+        ctx.startIdleRotation = ()=>played.push('rotation');
+        let picked;
+        ctx.setSelectedIdleAnimations = (_,urls)=>{picked=Array.from(urls);};
+        vm.runInContext(section('function onIdleAnimationCheckboxChange(', 'async function loadIdleAnimationOptions()'),ctx);
+        const load = manager._loadModelInternal('test.vrm',{addShadow:false},1);
+        if (stage==='clip') await started.promise;
+        ctx.onIdleAnimationCheckboxChange('vrm');
+        pending.resolve();
+        await load;
+        assert.deepEqual(played,[]);
+        assert.equal(timers.size,0);
+        assert.equal(await fixture.reload(),true);
+        assert.deepEqual(picked,[]);
+        await manager.playVRMAAnimation('manual.vrma',{isIdle:false});
+        assert.deepEqual(played,['manual']);
+    });
+}
+
+for (const success of [true,false]) {
+    test('VRM recovery yields to pending manual playback, success='+success,async()=>{
+        const {manager,timers,tick} = vrmBootstrapFixture();
+        const motion = Promise.withResolvers(), first = Promise.withResolvers();
+        let attempts = 0;
+        manager.animation.playVRMAAnimation = async (_,opts)=>{
+            if (opts.isIdle) return ++attempts===1 ? first.promise : true;
+            await motion.promise;
+            if (!success) throw new Error('bad manual clip');
+            manager.animation.currentAction = {isRunning:()=>true};
+            manager.animation.vrmaIsPlaying = true;
+            return true;
+        };
+        manager._scheduleIdleAnimationRetry(1,'wait03');
+        const interrupted = tick();
+        const manual = manager.playVRMAAnimation('manual.vrma',{isIdle:false});
+        first.resolve(false);
+        await interrupted;
+        await tick();
+        assert.equal(attempts,1);
+        motion.resolve();
+        if (success) await manual;
+        else await assert.rejects(manual,/bad manual clip/);
+        await tick();
+        assert.equal(attempts,success?1:2);
+        assert.equal(timers.size,0);
+    });
+}
+
+test('a cancelled VRM bootstrap retry cannot start or reschedule after a pending load', async()=>{
+    const {manager,timers} = vrmBootstrapFixture();
     const pending = Promise.withResolvers();
     let shouldStart;
     Object.assign(manager,{
