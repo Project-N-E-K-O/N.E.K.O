@@ -1228,6 +1228,32 @@ test('choosing an imported VRMA retires pending idle retries before the manual c
     assert.deepEqual(played.slice(1), ['manual.vrma']);
 });
 
+for (const stale of [false,true]) {
+    test('failed imported VRMA resumes idle only while current, stale='+stale, async () => {
+        const { api, vrm, played } = rotationFixture('vrm');
+        const manual = Promise.withResolvers();
+        vrm.playVRMAAnimation = (url, options) => {
+            played.push(url);
+            return options.isIdle ? true : manual.promise;
+        };
+        const source = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
+        const ctx = { vrmManager:vrm, vrmMotionCatalogPlayer:null, vrmAnimationPlaybackRequestId:1,
+            currentModelType:'live3d', currentLive3dSubType:'vrm', isVrmAnimationPlaying:false,
+            getSelectedIdleAnimations:()=>['a','bad'],isSupportedVrmIdlePath:url=>url==='a',
+            stopIdleRotation:api.stopIdleRotation,startIdleRotation:api.startIdleRotation,
+            ModelPathHelper:{vrmToUrl:url=>url} };
+        vm.runInNewContext(source.slice(source.indexOf('async function playSelectedVrmAnimationOption('),
+            source.indexOf('// VRM动作选择按钮点击事件')),ctx);
+        const pending=ctx.playSelectedVrmAnimationOption({getAttribute:()=>null,value:'missing.vrma'},1);
+        if (stale) ctx.vrmAnimationPlaybackRequestId++;
+        manual.resolve(false);
+        await assert.rejects(pending,/did not start/);
+        await new Promise(setImmediate);
+        assert.deepEqual(played,stale?['missing.vrma']:['missing.vrma','a']);
+        api.stopIdleRotation('vrm');
+    });
+}
+
 test('clearing the VRM idle list invalidates a clip still loading', async () => {
     const { api, vrm, listeners } = rotationFixture('vrm');
     const pending = Promise.withResolvers();

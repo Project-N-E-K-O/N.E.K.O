@@ -1435,7 +1435,8 @@
                 name, uid: uid || null, type: choice.type, keys, destination, originalOwners, recovering,
                 linkedKeys: new Set(keys),
                 // A second link must never flush the first link's unconfirmed preview.
-                source: name !== target && !choice.group.card && pendingTransfer?.destination !== source
+                // Renaming a card keeps its UID. Do not clean up the destination as a source.
+                source: name !== target && destination.key !== source.key && !choice.group.card && pendingTransfer?.destination !== source
                     ? { key: source.key, raw: source.raw, owner: target, uid: sourceUid,
                         keys: [...keys], group: JSON.stringify(choice.group) } : null,
                 remaining: groups.filter(group => group !== choice.group)
@@ -1681,13 +1682,13 @@
             try {
                 if (create) {
                     const before = previous;
+                    const owner = target;
                     const generation = ++portraitGeneration;
                     const data = await RequestHelper.fetchJson('/api/characters');
                     // A reopened dialog owns a new selection. A late create
                     // read must not overwrite a more recent restore refresh.
-                    if (before !== previous) return;
-                    if (generation !== portraitGeneration) return;
-                    mergeRosterKeepingPreview(data['猫娘'] || {});
+                    if (before !== previous || owner !== target || dialog.open || suspendedCards) return;
+                    if (generation === portraitGeneration) mergeRosterKeepingPreview(data['猫娘'] || {});
                     const added = Object.keys(roster).filter(name => !before.has(name));
                     showBinding(added.length === 1 ? added[0] : '');
                 } else await characters(selected, previous, true);
@@ -1817,10 +1818,13 @@
     function mergeRosterKeepingPreview(next) {
         const before = roster[target];
         roster = {...next};
-        if (target && Object.hasOwn(next, target)) {
-            if (before) roster[target] = before;
-            else delete roster[target];
-        }
+        if (target && before) {
+            // Keep the preview UID available to save validation and relinking.
+            // A removed name must not appear in the carousel or binding picker.
+            Object.defineProperty(roster, target, {
+                value: before, writable: true, configurable: true, enumerable: Object.hasOwn(next, target)
+            });
+        } else if (target) delete roster[target];
         stripSignature = '';
         sync();
     }
@@ -1854,7 +1858,7 @@
             ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
     }
     const rosterUid = card => card?._reserved?.character_uid || card?.character_uid || '';
-    window.wardrobeCheckSaveTarget = async name => {
+    window.wardrobeCheckSaveTarget = async (name, attempt = {}) => {
         const before = roster[target];
         const latest = name && name === target && before
             ? (await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}))['猫娘']?.[name] : null;
@@ -1862,7 +1866,13 @@
             window.dispatchEvent(new CustomEvent('wardrobe:error', {detail:tr('bindingChangedRetry')}));
             return false;
         }
-        return appearanceKey(before) === appearanceKey(latest) || await window.confirmWardrobeOverwrite();
+        if (roster[target] !== before) return false;
+        if (appearanceKey(before) === appearanceKey(latest)) return true;
+        if (!await window.confirmWardrobeOverwrite() || name !== target || roster[target] !== before) return false;
+        // Keep consent local to this attempt. A failed write must not advance
+        // the baseline, nor can a later roster read stand in for this snapshot.
+        attempt.confirmed = {before, latest};
+        return true;
     };
     async function characters(selected = '', previous = null, checkRestore = false) {
         const generation = ++portraitGeneration;
@@ -1911,6 +1921,7 @@
             }
             if (desired !== current) return trySwitch(desired);
         }
+        if (checkRestore && target === current && before && !latest) return mergeRosterKeepingPreview(next);
         // A successful switch refreshes the roster itself. Until then, a
         // cancelled or failed switch must leave the loaded baseline intact.
         roster = next;
@@ -1929,8 +1940,8 @@
         reveal(list, list.querySelector('[aria-pressed=true]'));
         updateArrows();
     }
-    function applySavedAppearance({characterName, savedAppearance}) {
-        const card = roster[target];
+    function applySavedAppearance({characterName, savedAppearance}, confirmed) {
+        const card = confirmed && confirmed.before === roster[target] ? confirmed.latest : roster[target];
         if (characterName !== target || !card || !savedAppearance ||
             rosterUid(card) !== (savedAppearance.uid || '')) return;
         const {kind, fields, asset_source_id} = savedAppearance;
@@ -1951,13 +1962,13 @@
         }
         roster[target] = updated;
     }
-    async function refreshBindings({afterSave = false, submission = null} = {}) {
+    async function refreshBindings({afterSave = false, submission = null, confirmed = null} = {}) {
         try {
             if (afterSave) window.clearWardrobeManualOptions?.();
             if (afterSave && submission) {
                 // A normal save leaves the controls in place. Only a card
                 // switch or binding restore below actually reloads the preview.
-                applySavedAppearance(submission);
+                applySavedAppearance(submission, confirmed);
                 stripSignature = '';
                 skinOptions = [];
                 sync();

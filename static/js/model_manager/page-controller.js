@@ -4882,12 +4882,25 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!vrmManager) throw new Error('VRM manager is unavailable');
             const originalPath = selectedOption.getAttribute('data-path') || selectedOption.value;
             const finalAnimationUrl = ModelPathHelper.vrmToUrl(originalPath, 'animation');
-            const played = await vrmManager.playVRMAAnimation(finalAnimationUrl, {
-                loop: true,
-                timeScale: 1.0,
-                isIdle: false
-            });
-            if (played !== true) throw new Error('VRM animation playback did not start');
+            const manager = vrmManager;
+            const model = manager.currentModel;
+            try {
+                const played = await vrmManager.playVRMAAnimation(finalAnimationUrl, {
+                    loop: true,
+                    timeScale: 1.0,
+                    isIdle: false
+                });
+                if (played !== true) throw new Error('VRM animation playback did not start');
+            } catch (error) {
+                // A replaced request also returns false. Never interrupt its successor.
+                if (requestIsCurrent() && manager === vrmManager && model && model === manager.currentModel &&
+                    currentModelType === 'live3d' && currentLive3dSubType === 'vrm') {
+                    isVrmAnimationPlaying = false;
+                    const urls = getSelectedIdleAnimations('vrm-idle-animation-multiselect').filter(isSupportedVrmIdlePath);
+                    if (urls.length) startIdleRotation('vrm', urls);
+                }
+                throw error;
+            }
         }
         showStatus(t('live2d.vrmAnimation.playingAnimation', `正在播放: ${displayName}`, { name: displayName }), 2000);
         return isLooping;
@@ -7425,12 +7438,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 (!await window.confirmWardrobeDiscard() || !isCurrentPreview())) return;
             // Resolve once, before writing either preferences or the model.
             let checkedName;
+            const saveTarget = { isCurrentPreview };
             if (!retry && window.wardrobeCheckSaveTarget) {
                 checkedName = await getCharacterName();
-                if (!isCurrentPreview() || !await window.wardrobeCheckSaveTarget(checkedName) || !isCurrentPreview()) return;
+                if (!isCurrentPreview() || !await window.wardrobeCheckSaveTarget(checkedName, saveTarget) || !isCurrentPreview()) return;
             }
             let positionSuccess = false;
-            const saveTarget = { isCurrentPreview };
             if (retry) {
                 // A failed load can leave no runtime model or selected option.
                 // Do not read transforms or submit the preview again.
@@ -7769,7 +7782,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     linkedTarget = linkedUid = linkedSaveReceipt = null;
                 }
                 if (!restoreOnly) await window.refreshWardrobeBindings?.({
-                    afterSave:true, submission:bindingOnly ? null : modelSaveResult.details
+                    afterSave:true, submission:bindingOnly ? null : modelSaveResult.details,
+                    confirmed: !bindingOnly && saveTarget.confirmed
                 });
                 if (bindingOnly && modelFullySaved) {
                     const entry = modelSaveResult.details?.workshopEntry;
@@ -7849,7 +7863,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             // submission is now the baseline for the next overwrite check.
             if (!saveContextStillCurrent && modelFullySaved && !bindingOnly && !restoreOnly &&
                 !linkedTarget && isCurrentPreview() && window._modelManagerCharacterName === saveContext.characterName) {
-                await window.refreshWardrobeBindings?.({afterSave:true, submission:modelSaveResult.details});
+                await window.refreshWardrobeBindings?.({
+                    afterSave:true, submission:modelSaveResult.details, confirmed:saveTarget.confirmed
+                });
             }
             if (modelFullySaved && saveContextStillCurrent) {
                 await clearPendingParameterEditorSaveState();

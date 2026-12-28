@@ -1490,7 +1490,7 @@ for (const replaced of [false,true]) {
     });
 }
 
-async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2d', uid = 'uid-b', useUidKeys = false, sourceUid = 'uid-a') {
+async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2d', uid = 'uid-b', useUidKeys = false, sourceUid = 'uid-a', beforeLink = null) {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const group = {name:'skin',keys:['skin','alternate']};
     const prior = serverOnly ? (extra.length ? JSON.stringify(extra) : null) : JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
@@ -1524,10 +1524,11 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
         }
         ctx.groupSnapshot=ctx.readGroups('A');
     }
-    await ctx.linkCard('B', {key:'skin',owner:'A',type,group});
+    const destination = (beforeLink && await beforeLink(ctx,src,group)) || 'B';
+    await ctx.linkCard(destination, {key:'skin',owner:'A',type,group});
     assert.deepEqual(JSON.parse(data.get(ctx.groupKey('A'))), [group]);
     assert.equal(data.get(ctx.groupKey('B')),prior);
-    assert.equal(ctx.ownedGroup().card,'B');
+    assert.equal(ctx.ownedGroup().card,destination);
     return { ctx, data, prior, group };
 }
 
@@ -3735,7 +3736,7 @@ for (const concurrent of [false,true]) {
         ctx.roster.A=card(0.5);
         next.A=card(concurrent ? 1.5 : 1);
         const savedAppearance={uid:'uid-a',kind:'vrm',fields:{model_path:'a.vrm',lighting:{ambient:1}}};
-        Object.assign(ctx,{saveContextStillCurrent:false,modelFullySaved:true,bindingOnly:false,
+        Object.assign(ctx,{saveContextStillCurrent:false,modelFullySaved:true,bindingOnly:false,saveTarget:{},
             restoreOnly:false,linkedTarget:null,isCurrentPreview:()=>true,saveContext:{characterName:'A'},
             modelSaveResult:{details:{characterName:'A',savedAppearance}}});
         let prompts=0;
@@ -3791,6 +3792,63 @@ test('a save receipt never acknowledges the wrong card or a later change to omit
     assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),true);
 });
 
+for (const renamed of [false,true]) {
+    test('cancelling a switch after '+(renamed?'rename':'deletion')+' keeps the draft linkable',async()=>{
+        const {ctx}=await stageCollectionLink([],false,'live2d','uid-b',true,'uid-a',async(ctx,src,group)=>{
+            const next={B:{character_uid:'uid-b'}};
+            if (renamed) next.A2={character_uid:'uid-a'};
+            const errors=[];
+            Object.assign(ctx,{URLSearchParams,CustomEvent,location:{search:'?lanlan_name=A'},activeGroup:group,
+                selector:()=>({disabled:false}),selectCharacter:async()=>false,tr:key=>key});
+            ctx.RequestHelper.fetchJson=async()=>({猫娘:next});
+            ctx.window.dispatchEvent=e=>errors.push(e.detail);
+            vm.runInNewContext(src.slice(src.indexOf('let portraitGeneration ='),src.indexOf('function translateWardrobe()'))
+                +src.slice(src.indexOf('window.wardrobeCanSave ='),src.indexOf('function openCards(')),ctx);
+            await ctx.characters(renamed?'A2':'B',new Set(['A','B']),true);
+            assert.deepEqual(Object.keys(ctx.roster),Object.keys(next));
+            assert.equal(ctx.groupKey('A'),ctx.groupSnapshot.key);
+            assert.equal(await ctx.window.wardrobeCanSave('live2d'),true);
+            assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
+            assert.deepEqual(errors,['bindingChangedRetry']);
+        });
+        assert.equal(ctx.target,'B');
+        assert.equal(ctx.activeGroup.keys.includes('skin'),true);
+    });
+}
+
+test('relinking a draft to the renamed card never cleans up the same UID partition',async()=>{
+    const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true,'uid-a',async(ctx,src)=>{
+        vm.runInNewContext(src.slice(src.indexOf('let portraitGeneration ='),src.indexOf('function translateWardrobe()')),ctx);
+        ctx.mergeRosterKeepingPreview({A2:ctx.roster.A,B:ctx.roster.B});
+        return 'A2';
+    });
+    const result={};
+    assert.equal(ctx.window.commitWardrobeTransfer('A2','uid-a',result),true);
+    assert.equal(result.finishSource,undefined);
+    assert.equal(JSON.parse(data.get(ctx.groupKey('A2')))[0].card,'A2');
+});
+
+test('only a successful save acknowledges the compared MMD settings, never a later change',async()=>{
+    const {ctx,next}=restoreRosterFixture();
+    const card=(strength,path='old')=>({_reserved:{character_uid:'uid-a',avatar:{model_type:'live3d',
+        live3d_sub_type:'mmd',mmd:{model_path:path,physics:{strength}}}}});
+    ctx.roster.A=card(1);
+    next.A=card(2);
+    let prompts=0;
+    ctx.window.confirmWardrobeOverwrite=async()=>{prompts++;return true;};
+    const attempt={};
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A',attempt),true);
+    assert.equal(ctx.roster.A._reserved.avatar.mmd.physics.strength,1);
+    const submission={characterName:'A',savedAppearance:{kind:'mmd',uid:'uid-a',fields:{model_path:'new'}}};
+    next.A=card(2,'new');
+    await ctx.refreshBindings({afterSave:true,submission,confirmed:attempt.confirmed});
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),true);
+    assert.equal(prompts,1);
+    next.A=card(3,'new');
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),true);
+    assert.equal(prompts,2);
+});
+
 test('cancelling a new card switch updates the available cards without adopting a restore',async()=>{
     const {ctx,next,loads}=restoreRosterFixture();
     next.C={character_uid:'uid-c'};
@@ -3799,6 +3857,26 @@ test('cancelling a new card switch updates the available cards without adopting 
     assert.equal(ctx.roster.A.live2d,'X');
     assert.equal(ctx.roster.C,next.C);
     assert.equal(ctx.roster.B,next.B);
+});
+
+test('closing create after a background refresh opens binding against the newer roster',async()=>{
+    const {ctx,next}=restoreRosterFixture();
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    const start=src.indexOf('dialog.onclose = async () => {',src.indexOf('function reopenForRestore('));
+    let added;
+    Object.assign(ctx,{dialog:{remove(){}},suspendedCards:false,checks:new Set(),create:true,
+        previous:new Set(['A']),manage:{focus(){}},showBinding:name=>{added=name;}});
+    vm.runInNewContext(src.slice(start,src.indexOf('        dialog.showModal();',start)),ctx);
+    const pending=Promise.withResolvers();
+    const fetch=ctx.RequestHelper.fetchJson;
+    ctx.RequestHelper.fetchJson=()=>pending.promise;
+    const closing=ctx.dialog.onclose();
+    ctx.RequestHelper.fetchJson=fetch;
+    await ctx.refreshOtherCards();
+    pending.resolve({猫娘:{A:next.A,B:{character_uid:'stale'}}});
+    await closing;
+    assert.equal(ctx.roster.B,next.B);
+    assert.equal(added,'B');
 });
 
 test('closing create after a restore keeps the loaded appearance until overwrite is confirmed',async()=>{
