@@ -2674,14 +2674,19 @@ class RuntimeEventsMixin:
         Said something to meanwhile, it is taken up again, and is not put
         down as failed under that. One that is on record as waiting for its
         turn, with nothing to start it, is not: it is taken up again once
-        that it failed is written, as where it is said after that.
+        that it failed is written, as where it is said after that. One that
+        was, and is over again by the time this comes to write, stands as that
+        left it: this is owed no more from where it took a place on.
         """
         was, before = self._sessions.get(commission_id), set(self._untold.of(commission_id))
         had = texts_of(was) if was is not None else frozenset()
 
         def goes_on() -> bool:
             live = self._sessions.get(commission_id)
-            return self._taken_up_since(commission_id, was) or live is not None and sent_since(live, had)
+            return (
+                self._taken_up_since(commission_id, was) or live is not None and sent_since(live, had)
+                or not any(owed.write is later for owed in self._rows_owed.values())
+            )
 
         async def later() -> None:
             stands = None if goes_on() else await self._ledger.get(commission_id)

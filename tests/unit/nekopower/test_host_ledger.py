@@ -1152,6 +1152,9 @@ async def test_what_a_commission_is_stuck_on_is_on_record_with_its_being_blocked
     assert (await ledger.get(commission.id), await ledger.events(commission.id), told) == (before, events, [])
     with pytest.raises(ValueError, match="being blocked"):
         await ledger.transition(commission.id, "failed", stuck_on=why)
+    with pytest.raises(ValueError, match="no pull request"):
+        await ledger.transition(commission.id, "blocked", stuck_on=why, reviewed_pr_tree="t1")
+    assert (await ledger.get(commission.id), await ledger.events(commission.id), told) == (before, events, [])
 
     # And what it is to stand as is looked at before it goes back to waiting for its turn.
     assert (await ledger.transition(commission.id, "blocked", stuck_on=why, only_from=(stands,))).applied

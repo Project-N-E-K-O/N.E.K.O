@@ -178,6 +178,56 @@ async def test_what_keeps_its_runtime_from_coming_up_by_now_is_told_though_it_ca
     assert (await host.ledger.get(commission_id)).status == "blocked" and "dsh is not installed" in (await told())[-1]
 
 
+async def test_what_kept_its_runtime_from_coming_up_is_not_put_on_record_over_what_it_is_stuck_on_since(hosts, tmp_path, monkeypatch):
+    """It was about to be, and it was at work again and over again in that while."""
+    monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.5)
+    installation, tried, about_to, goes_on = Installation(), [], asyncio.Event(), asyncio.Event()
+    llm = ScriptedLLM([_report("blocked", "which colour?")])
+    host = _host(hosts, tmp_path, llm, installation)
+    await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
+    host.fake.behaviour["refuses"] = "dsh refused the session: no such directory"
+    commission_id = await _dispatch(host, "fix the header of the shop site")
+    await wait_status(host, commission_id, "blocked")
+    await _at_rest(host)
+
+    agents = host.task_agents
+    writes, collects = agents._reporter.transition, agents._collect_report_media_artifacts
+
+    async def writing(cid: str, status: str, **values: Any) -> Any:
+        if status == "blocked" and len(tried) < 3:
+            tried.append(status)
+            raise OSError("the disk is full")
+        return await writes(cid, status, **values)
+
+    async def collecting(*args: Any, **more: Any) -> Any:
+        if len(tried) == 3 and not about_to.is_set():
+            about_to.set()
+            await goes_on.wait()
+        return await collects(*args, **more)
+
+    monkeypatch.setattr(agents._reporter, "transition", writing)
+    monkeypatch.setattr(agents, "_collect_report_media_artifacts", collecting)
+    installation.is_installed = False
+    assert not await host.tell(commission_id, "try once more")
+    await asyncio.wait_for(about_to.wait(), 15)
+
+    installation.is_installed = True
+    host.fake.behaviour.clear()
+    assert await host.tell(commission_id, "and again")
+
+    async def is_stuck_on_the_colour() -> bool:
+        return "which colour?" in (await outbox(host, "task_result"))[-1].payload["summary"]
+
+    await wait_until(is_stuck_on_the_colour, what="its being stuck by its own word")
+    await _at_rest(host)
+    as_it_stands, told = await host.ledger.get(commission_id), await outbox(host, "task_result")
+    goes_on.set()
+    await wait_until(lambda: agents._returning is None or agents._returning.done(), what="what was owed being seen to")
+    assert (await host.ledger.get(commission_id), await outbox(host, "task_result")) == (as_it_stands, told)
+    assert (await host.commission_detail(commission_id))["stuck_on_runtime"] is None
+
+
 @pytest.mark.parametrize("stage", ["gone", "not ready", "refuses"])
 async def test_a_commission_whose_runtime_does_not_come_up_is_stuck_and_the_user_can_give_it_to_the_built_in_one(
     hosts, tmp_path, stage

@@ -994,8 +994,8 @@ class CommissionsMixin:
         be written. What the move is refused for is looked at as the
         commission stood before that; refused, none of it is written.
         """
-        if stuck_on is not None and status != "blocked":
-            raise ValueError(f"what a commission is stuck on goes with its being blocked, not {status!r}")
+        if stuck_on is not None and (status != "blocked" or reviewed_pr_tree is not None):
+            raise ValueError(f"what a commission is stuck on goes with its being blocked, not {status!r}, and with no pull request's outcome")
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
         on_the_way: list[Transition] = []
