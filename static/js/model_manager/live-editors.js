@@ -440,6 +440,7 @@ window.createLiveEditors = function (panel, tr, framePreview) {
     async function saveMmd(name, body, key, snapshot) {
         if (mmdSaves.has(name)) return;
         mmdSaves.add(name);
+        let committed = false;
         try {
             const response = await window.localMutationFetch('/api/model/mmd/emotion_mapping', {
                 method:'POST', headers:{'Content-Type':'application/json'}, body
@@ -447,6 +448,7 @@ window.createLiveEditors = function (panel, tr, framePreview) {
             if (!response.ok) throw new Error('HTTP ' + response.status);
             const data = await response.json();
             if (data?.success) {
+                committed = true;
                 if (drafts.get(key) === snapshot) drafts.delete(key);
                 try { notifyMmdSave(name); }
                 catch (error) { console.warn('Cannot refresh MMD mapping', error); }
@@ -454,7 +456,9 @@ window.createLiveEditors = function (panel, tr, framePreview) {
             return data;
         } finally {
             mmdSaves.delete(name);
-            panel.querySelector('#salon-3d-emotion')?.dispatchEvent(new window.Event('mmd-save-finished'));
+            panel.querySelector('#salon-3d-emotion')?.dispatchEvent(
+                new window.CustomEvent('mmd-save-finished', {detail:{name, committed}})
+            );
         }
     }
     // Keep only data in the wardrobe, never the replaced iframe or its DOM.

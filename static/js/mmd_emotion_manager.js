@@ -32,6 +32,7 @@
     let availableMorphs = [];
     let currentSavedMorphs = [];
     let currentSelectionId = 0;
+    let mappingRevision = 0;
     // Mapping requests are keyed by model name, even across a picker round trip.
     const savingModels = new Set();
 
@@ -447,17 +448,34 @@
         loadModelMorphs(modelName, selectionId).then(async (success) => {
             if (success && selectionId === currentSelectionId) {
                 if (previewSection) previewSection.hidden = false;
-                const loaded = await loadEmotionMapping(modelName, selectionId);
-                if (selectionId === currentSelectionId) {
-                    emotionConfig.inert = !loaded;
-                    syncMappingButtons();
-                }
+                await refreshMapping(modelName, selectionId);
             }
         });
     }
 
+    async function refreshMapping(name, selectionId, retry = false) {
+        emotionConfig.inert = true;
+        syncMappingButtons();
+        const loaded = await loadEmotionMapping(name, selectionId, retry);
+        if (selectionId === currentSelectionId) {
+            emotionConfig.inert = !loaded;
+            syncMappingButtons();
+        }
+    }
+
     if (inlineFrame) {
-        inlineFrame.addEventListener('mmd-save-finished', syncMappingButtons);
+        inlineFrame.addEventListener('mmd-save-finished', ({detail: {name, committed}}) => {
+            if (currentModelInfo?.name !== name) return;
+            // Another path can share this mapping. Never discard edits made in this frame.
+            if (committed && !draft?.read()) {
+                mappingRevision++;
+                if (!emotionConfig.inert && !savingModels.has(name)) {
+                    void refreshMapping(name, currentSelectionId, true);
+                    return;
+                }
+            }
+            syncMappingButtons();
+        });
         const refreshMorphs = async () => {
             const id = currentSelectionId;
             if (!currentModelInfo || !inlineFrame.isConnected) return;
@@ -837,6 +855,7 @@
     // 加载情感映射配置
     async function loadEmotionMapping(modelName, selectionId, retry = false) {
         try {
+            const revision = mappingRevision;
             const draftAtStart = draft?.read();
             const response = await fetch(`/api/model/mmd/emotion_mapping?model=${encodeURIComponent(modelName)}`);
 
@@ -854,8 +873,10 @@
                 throw new Error('Invalid emotion mapping response');
             }
             const currentDraft = draft?.read();
-            // A save cleared the draft during this read. Re-read the committed mapping.
-            if (draftAtStart && !currentDraft) return loadEmotionMapping(modelName, selectionId, true);
+            // The read may predate a save, even when this path never had a draft.
+            if (!currentDraft && (draftAtStart || revision !== mappingRevision)) {
+                return loadEmotionMapping(modelName, selectionId, true);
+            }
             const config = currentDraft ?? data.mapping;
             if (Object.keys(config).length > 0) {
                 const savedMorphs = emotions.flatMap(emotion => {

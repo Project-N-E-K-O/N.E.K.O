@@ -252,7 +252,7 @@ for (const type of ['mmd', 'vrm']) {
         const html = fs.readFileSync(path.join(root,'templates',type+'_emotion_manager.html'),'utf8');
         const flush = () => new Promise(resolve=>setImmediate(resolve));
         const mappings = new Map();
-        async function open(url, saving = false) {
+        async function open(url, saving = false, readBarrier = null) {
             models.selectedOptions = [{value:url, dataset:{subType:type}, textContent:'cat'}];
             ctx.syncMoodFrame('looks');
             ctx.syncMoodFrame('mood');
@@ -279,6 +279,7 @@ for (const type of ['mmd', 'vrm']) {
                     return {ok:true,json:async()=>({success:true})};
                 }
                 const mapping = mappings.get(model) ?? {happy:['happy']};
+                if (readBarrier) await readBarrier;
                 return {ok:true,json:async()=>type === 'mmd' ? {success:true,mapping} : {success:true,config:mapping}};
             };
             // Embedded POSTs belong to the host. Forward them to the current test transport.
@@ -305,6 +306,39 @@ for (const type of ['mmd', 'vrm']) {
         assert.equal(back.check('happy').checked,false);
         assert.equal(back.check('sad').checked,true);
     });
+
+    if (type === 'mmd') for (const stage of ['loaded','reading','edited','reload-failed']) {
+        test('MMD shared mapping after switching to a different path: '+stage, async t => {
+            const {window, open, flush} = inlineFixture(t);
+            const first = await open('/a/cat');
+            first.check('sad').click();
+            const pending = Promise.withResolvers();
+            const fetch = first.w.fetch;
+            first.w.fetch = async (url,init) => {
+                if (init?.method === 'POST') await pending.promise;
+                return fetch(url,init);
+            };
+            const saving = first.save();
+            await flush();
+            const stale = Promise.withResolvers();
+            const next = await open('/b/cat',true,stage === 'reading' ? stale.promise : null);
+            assert.equal(next.check('sad').checked,false);
+            if (stage === 'edited') next.check('happy').click();
+            if (stage === 'reload-failed') next.w.fetch = async()=>({ok:false,status:500});
+            pending.resolve();
+            await saving;
+            stale.resolve();
+            await flush();
+            const disabled = stage === 'reload-failed';
+            assert.equal(next.w.document.getElementById('save-btn').disabled,disabled);
+            assert.equal(next.w.document.getElementById('reset-btn').disabled,disabled);
+            assert.equal(window.hasWardrobeEditorDrafts(),stage === 'edited');
+            if (!disabled) {
+                assert.equal(next.check('happy').checked,stage !== 'edited');
+                assert.equal(next.check('sad').checked,stage !== 'edited');
+            }
+        });
+    }
 
     if (type === 'mmd') for (const success of [true,false]) {
         test('MMD save survives iframe replacement, success='+success, async t => {
