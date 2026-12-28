@@ -1929,9 +1929,41 @@
         reveal(list, list.querySelector('[aria-pressed=true]'));
         updateArrows();
     }
-    async function refreshBindings({afterSave = false} = {}) {
+    function applySavedAppearance({characterName, savedAppearance}) {
+        const card = roster[target];
+        if (characterName !== target || !card || !savedAppearance ||
+            rosterUid(card) !== (savedAppearance.uid || '')) return;
+        const {kind, fields, asset_source_id} = savedAppearance;
+        if (!['vrm','mmd','live2d','pngtuber'].includes(kind) || !fields) return;
+        const type = kind === 'vrm' || kind === 'mmd' ? 'live3d' : kind;
+        const avatar = {...(card._reserved?.avatar ?? card.avatar), model_type:type, asset_source_id};
+        if (type === 'live3d') avatar.live3d_sub_type = kind;
+        const previous = typeof avatar[kind] === 'object' ? avatar[kind] : {};
+        avatar[kind] = kind === 'pngtuber' ? fields : {...previous, ...fields};
+        const updated = {...card, model_type:type, _reserved:{...card._reserved, avatar}};
+        // Keep the flat aliases read by appearanceKey in sync with the PUT.
+        if (kind === 'vrm' && fields.lighting) updated.lighting = fields.lighting;
+        if ('animation' in fields && type === 'live3d') updated[kind + '_animation'] = fields.animation;
+        if ('idle_animation' in fields) {
+            if (kind === 'vrm') updated.idle_animation = fields.idle_animation;
+            if (kind === 'mmd') updated.mmd_idle_animations = fields.idle_animation;
+            if (kind === 'live2d') updated.live2d_idle_animation = fields.idle_animation;
+        }
+        roster[target] = updated;
+    }
+    async function refreshBindings({afterSave = false, submission = null} = {}) {
         try {
             if (afterSave) window.clearWardrobeManualOptions?.();
+            if (afterSave && submission) {
+                // A normal save leaves the controls in place. Only a card
+                // switch or binding restore below actually reloads the preview.
+                applySavedAppearance(submission);
+                stripSignature = '';
+                skinOptions = [];
+                sync();
+                await refreshOtherCards();
+                return !!target;
+            }
             await characters('', null, !afterSave);
             return !!target;
         } catch (error) {

@@ -2350,6 +2350,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 JSON.stringify(getSelectedIdleAnimations('mmd-idle-animation-multiselect')) === JSON.stringify(modelData.mmd_idle_animation)) {
                 mmdIdleOwner = {name:submittedIdle.name, uid:submittedIdle.uid};
             }
+            const savedAppearance = modelResult.saved_appearance;
             let lightingResult = null;
             let settingsSkipped = (saveLighting || saveMmdSettings) && !isCurrentPreview();
 
@@ -2397,6 +2398,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                             body: JSON.stringify(lightingData)
                         }
                     );
+                    if (lightingResult?.success && savedAppearance?.kind === 'vrm') {
+                        savedAppearance.fields.lighting = lightingData.lighting;
+                    }
                 } catch (e) {
                     console.warn('保存光照设置失败:', e);
                     lightingResult = { success: false, error: e.message, unconfirmed: e.writeUnconfirmed };
@@ -2434,6 +2438,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                                 body: JSON.stringify(collected)
                             }
                         );
+                        if (mmdSettingsResult?.success && savedAppearance?.kind === 'mmd') {
+                            // The server includes defaults and retained rendering fields such as pixelRatio.
+                            const confirmed = mmdSettingsResult.saved_settings ?? collected;
+                            savedAppearance.fields.lighting = confirmed.lighting;
+                            savedAppearance.fields.rendering = confirmed.rendering;
+                        }
                     }
                 } catch (e) {
                     console.warn('保存MMD设置失败:', e);
@@ -2480,6 +2490,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     settingsUnconfirmed,
                     idleDraftSkipped,
                     submittedSettings,
+                    savedAppearance,
                     modelSaved: true,
                     lightingError: lightingResult && lightingResult.error,
                     mmdSettingsError: mmdSettingsResult && mmdSettingsResult.error,
@@ -4862,6 +4873,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             });
             if (played !== true) throw new Error('Motion catalog playback did not start');
         } else {
+            // The picker starts playback before isVrmAnimationPlaying is set.
+            // Invalidate an in-flight idle load before it can retry over this choice.
+            stopIdleRotation('vrm');
             if (vrmMotionCatalogPlayer) {
                 vrmMotionCatalogPlayer.cancel('model_manager_direct_playback', { resume: false });
             }
@@ -7754,7 +7768,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window._modelManagerLocalLink = false;
                     linkedTarget = linkedUid = linkedSaveReceipt = null;
                 }
-                if (!restoreOnly) await window.refreshWardrobeBindings?.({afterSave:true});
+                if (!restoreOnly) await window.refreshWardrobeBindings?.({
+                    afterSave:true, submission:bindingOnly ? null : modelSaveResult.details
+                });
                 if (bindingOnly && modelFullySaved) {
                     const entry = modelSaveResult.details?.workshopEntry;
                     const savedControls = {};
@@ -7833,7 +7849,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // submission is now the baseline for the next overwrite check.
             if (!saveContextStillCurrent && modelFullySaved && !bindingOnly && !restoreOnly &&
                 !linkedTarget && isCurrentPreview() && window._modelManagerCharacterName === saveContext.characterName) {
-                await window.refreshWardrobeBindings?.({afterSave:true});
+                await window.refreshWardrobeBindings?.({afterSave:true, submission:modelSaveResult.details});
             }
             if (modelFullySaved && saveContextStillCurrent) {
                 await clearPendingParameterEditorSaveState();

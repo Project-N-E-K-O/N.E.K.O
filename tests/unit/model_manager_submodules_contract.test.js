@@ -1204,6 +1204,30 @@ for (const fail of ['false', 'throw', 'all']) {
     });
 }
 
+test('choosing an imported VRMA retires pending idle retries before the manual clip loads', async () => {
+    const { api, vrm, listeners, played } = rotationFixture('vrm');
+    const idle = Promise.withResolvers();
+    const manual = Promise.withResolvers();
+    vrm.playVRMAAnimation = (url, options) => {
+        played.push(url);
+        return options.isIdle ? idle.promise : manual.promise;
+    };
+    api.startIdleRotation('vrm', ['a', 'b']);
+    await new Promise(setImmediate);
+    const source = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
+    const ctx = { vrmManager: vrm, vrmMotionCatalogPlayer: null, stopIdleRotation: api.stopIdleRotation,
+        ModelPathHelper: { vrmToUrl: url => url }, showStatus() {}, t: key => key };
+    vm.runInNewContext(source.slice(source.indexOf('async function playSelectedVrmAnimationOption('),
+        source.indexOf('// VRM动作选择按钮点击事件')), ctx);
+    const pending = ctx.playSelectedVrmAnimationOption({ getAttribute: () => null, value: 'manual.vrma' });
+    idle.resolve(false);
+    await new Promise(setImmediate);
+    manual.resolve(true);
+    assert.equal(await pending, true);
+    assert.equal(listeners.size, 0);
+    assert.deepEqual(played.slice(1), ['manual.vrma']);
+});
+
 test('clearing the VRM idle list invalidates a clip still loading', async () => {
     const { api, vrm, listeners } = rotationFixture('vrm');
     const pending = Promise.withResolvers();

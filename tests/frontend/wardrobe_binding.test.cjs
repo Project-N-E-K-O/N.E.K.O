@@ -2731,15 +2731,20 @@ test('MMD save sends only local controls despite a different card in shared stor
     const collected = {lighting:{ambientIntensity:1},rendering:{exposure:1.2}};
     let sent;
     const ctx = {characterName:'B',modelData:{expected_character_uid:'uid-b'},saveMmdSettings:true,
+        savedAppearance:{kind:'mmd',fields:{model_path:'b.pmx'}},
         linking:false,settingsSkipped:false,_mmdSettingsLoadPromise:null,
         isCurrentPreview:()=>true,retryMmdSettingsForSave:async()=>{},
         collectMmdSettings:()=>collected,captureMmdLightingSnapshot:()=>({}),submittedSettings:{},
         localStorage:{getItem:()=>JSON.stringify({physics:{enabled:false},rendering:{pixelRatio:2}})},
-        RequestHelper:{fetchJson:async (url,options)=>{sent=JSON.parse(options.body);return {success:true};}}};
+        RequestHelper:{fetchJson:async (url,options)=>{
+            sent=JSON.parse(options.body);
+            return {success:true,saved_settings:{lighting:sent.lighting,rendering:{...sent.rendering,pixelRatio:1.5}}};
+        }}};
     await vm.runInNewContext('(async()=>{' +
         section('let mmdSettingsResult = null;', 'const modelDisplayName =')+'})()',ctx);
     assert.equal(sent.expected_character_uid,'uid-b');
     assert.deepEqual(sent,collected);
+    assert.deepEqual(ctx.savedAppearance.fields.rendering,{exposure:1.2,pixelRatio:1.5});
     sent = null;
     ctx.console = {warn(){}};
     collected.expected_character_uid = 'replacement';
@@ -2768,7 +2773,7 @@ test('ordinary MMD loads cannot import another window’s settings through the s
     assert.equal(await controls.loadMmdSettingsFromServer(),false);
     assert.equal(slider.value,3);
     const writes = [];
-    const ctx = {characterName:'A',modelData:{},saveMmdSettings:true,linking:false,settingsSkipped:false,_mmdSettingsLoadPromise:null,
+    const ctx = {characterName:'A',modelData:{},savedAppearance:null,saveMmdSettings:true,linking:false,settingsSkipped:false,_mmdSettingsLoadPromise:null,
         isCurrentPreview:()=>true,retryMmdSettingsForSave:controls.retryMmdSettingsForSave,
         collectMmdSettings:controls.collectMmdSettings, captureMmdLightingSnapshot:()=>({}), submittedSettings:{},
         console:{warn(){}},RequestHelper:{fetchJson:async(url,opt)=>{writes.push(JSON.parse(opt.body));return {success:true};}}};
@@ -2808,7 +2813,7 @@ test('MMD Save retries only its failed load and keeps edits across failures and 
         }}
     });
     controls.setupMmdControlBindings();
-    const ctx = {characterName:'A',modelData:{},saveMmdSettings:true,linking:false,settingsSkipped:false,_mmdSettingsLoadPromise:null,
+    const ctx = {characterName:'A',modelData:{},savedAppearance:null,saveMmdSettings:true,linking:false,settingsSkipped:false,_mmdSettingsLoadPromise:null,
         isCurrentPreview:()=>true,retryMmdSettingsForSave:controls.retryMmdSettingsForSave,
         collectMmdSettings:controls.collectMmdSettings,captureMmdLightingSnapshot:()=>({}),submittedSettings:{},
         console:{warn(){}},RequestHelper:{fetchJson:async(url,opt)=>{writes.push(JSON.parse(opt.body));return {success:true};}}};
@@ -3387,13 +3392,18 @@ test('unsupported legacy VRM idle paths cannot block model or lighting writes',a
     ctx.document.body.insertAdjacentHTML('beforeend','<input id="ambient-light-slider" value="0.6"><input id="main-light-slider" value="1.5">');
     assert.equal(await ctx.loadCharacterLighting({restore:true,restoreOwner:{name:'B',uid:'uid-b',savedControls}}),target);
     ctx.window._savedModelSnapshot=null; // early slider edit before the first page snapshot
-    ctx.RequestHelper.fetchJson=async (url,opts)=>{writes.push([url,JSON.parse(opts.body)]);return {success:true};};
+    ctx.RequestHelper.fetchJson=async (url,opts)=>{
+        writes.push([url,JSON.parse(opts.body)]);
+        return {success:true,saved_appearance:{uid:'uid-b',kind:'vrm',fields:{model_path:'b.vrm'}}};
+    };
     const save=section('// An unavailable catalog is not', 'if (error?.writeUnconfirmed)').split('} catch (error) {')[0];
     const submit=()=>{
         ctx.modelData={vrm:'b.vrm',idle_animation:selected()};
         return vm.runInContext('(async()=>{'+save+'})()',ctx);
     };
-    assert.equal((await submit()).status,'ok');
+    const saved=await submit();
+    assert.equal(saved.status,'ok');
+    assert.equal(saved.details.savedAppearance.fields.lighting.ambient,0.6);
     assert.deepEqual(writes[0][1],{vrm:'b.vrm',expected_character_uid:'uid-b'});
     assert.equal(writes[1][1].lighting.ambient,0.6);
     assert.deepEqual(played,[[valid]]);
@@ -3716,20 +3726,69 @@ test('refreshing stale portraits updates other UIDs but never acknowledges a rep
     assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
 });
 
-test('a slider edit during save refreshes the baseline only for the same preview',async()=>{
+for (const concurrent of [false,true]) {
+    test('saving during a slider edit acknowledges only the submitted lighting, concurrent='+concurrent,async()=>{
+        const {ctx,next}=restoreRosterFixture();
+        const save=section('// Slider edits during the request','if (modelFullySaved && saveContextStillCurrent)');
+        const card=ambient=>({character_uid:'uid-a',model_type:'live3d',lighting:{ambient},
+            _reserved:{avatar:{model_type:'live3d',live3d_sub_type:'vrm',vrm:{model_path:'a.vrm',lighting:{ambient}}}}});
+        ctx.roster.A=card(0.5);
+        next.A=card(concurrent ? 1.5 : 1);
+        const savedAppearance={uid:'uid-a',kind:'vrm',fields:{model_path:'a.vrm',lighting:{ambient:1}}};
+        Object.assign(ctx,{saveContextStillCurrent:false,modelFullySaved:true,bindingOnly:false,
+            restoreOnly:false,linkedTarget:null,isCurrentPreview:()=>true,saveContext:{characterName:'A'},
+            modelSaveResult:{details:{characterName:'A',savedAppearance}}});
+        let prompts=0;
+        Object.assign(ctx.window,{hasUnsavedChanges:true,_modelManagerCharacterName:'A',
+            confirmWardrobeOverwrite:async()=>{prompts++;return false;},refreshWardrobeBindings:ctx.refreshBindings});
+        const refresh=()=>vm.runInNewContext('(async()=>{'+save+'})()',ctx);
+        await refresh();
+        assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),!concurrent);
+        assert.equal(prompts,Number(concurrent));
+        assert.equal(ctx.window.hasUnsavedChanges,true);
+        assert.equal(ctx.roster.A._reserved.avatar.vrm.lighting.ambient,1);
+        ctx.isCurrentPreview=()=>false;
+        ctx.modelSaveResult.details.savedAppearance=null;
+        await refresh();
+        assert.equal(ctx.roster.A._reserved.avatar.vrm.lighting.ambient,1);
+    });
+}
+
+test('a same-UID rebind after saving Y keeps Y as the comparison for Z',async()=>{
     const {ctx,next}=restoreRosterFixture();
-    const save=section('// Slider edits during the request','if (modelFullySaved && saveContextStillCurrent)');
-    Object.assign(ctx,{saveContextStillCurrent:false,modelFullySaved:true,bindingOnly:false,
-        restoreOnly:false,linkedTarget:null,isCurrentPreview:()=>true,saveContext:{characterName:'A'}});
-    Object.assign(ctx.window,{hasUnsavedChanges:true,_modelManagerCharacterName:'A',refreshWardrobeBindings:ctx.refreshBindings});
-    const refresh=()=>vm.runInNewContext('(async()=>{'+save+'})()',ctx);
-    await refresh();
-    assert.equal(ctx.roster.A.live2d,'Y');
-    assert.equal(ctx.window.hasUnsavedChanges,true);
-    ctx.RequestHelper.fetchJson=async()=>({猫娘:{A:{...next.A,live2d:'Z'}}});
-    ctx.isCurrentPreview=()=>false;
-    await refresh();
-    assert.equal(ctx.roster.A.live2d,'Y');
+    const card=path=>({_reserved:{character_uid:'uid-a',avatar:{model_type:'live2d',
+        live2d:{model_path:path},asset_source_id:''}}});
+    ctx.roster.A=card('X');
+    next.A=card('Z');
+    const savedAppearance={uid:'uid-a',kind:'live2d',fields:{model_path:'Y'},asset_source_id:''};
+    await ctx.refreshBindings({afterSave:true,submission:{characterName:'A',savedAppearance}});
+    assert.equal(ctx.roster.A._reserved.avatar.live2d.model_path,'Y');
+    assert.equal(ctx.roster.B,next.B);
+    ctx.window.confirmWardrobeOverwrite=async()=>false;
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
+    next.A=card('Y');
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),true);
+});
+
+test('a save receipt never acknowledges the wrong card or a later change to omitted settings',async()=>{
+    const {ctx,next}=restoreRosterFixture();
+    const card=idle=>({_reserved:{character_uid:'uid-a',avatar:{model_type:'live2d',
+        live2d:{model_path:'new',idle_animation:idle},asset_source_id:''}},live2d_idle_animation:idle});
+    ctx.roster.A=card('wait');
+    next.A=card('wave');
+    const savedAppearance={uid:'wrong',kind:'live2d',fields:{model_path:'wrong'},asset_source_id:''};
+    const save=()=>ctx.refreshBindings({afterSave:true,submission:{characterName:'A',savedAppearance}});
+    await save();
+    assert.equal(ctx.roster.A._reserved.avatar.live2d.model_path,'new');
+    savedAppearance.uid='uid-a';
+    savedAppearance.fields.model_path='new';
+    await save();
+    assert.equal(ctx.roster.A.live2d_idle_animation,'wait');
+    ctx.window.confirmWardrobeOverwrite=async()=>false;
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
+    savedAppearance.fields.idle_animation='wave';
+    await save();
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),true);
 });
 
 test('cancelling a new card switch updates the available cards without adopting a restore',async()=>{

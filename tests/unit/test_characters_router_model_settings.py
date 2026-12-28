@@ -629,6 +629,7 @@ async def test_pngtuber_save_preserves_and_bounds_mobile_layout_fields(monkeypat
     catgirl = _single_saved_catgirl(saved)
     pngtuber = get_reserved(catgirl, 'avatar', 'pngtuber')
 
+    assert body['saved_appearance']['fields'] == pngtuber
     assert pngtuber['scale'] == 1.4
     assert pngtuber['offset_x'] == -42
     assert pngtuber['offset_y'] == 84
@@ -799,6 +800,12 @@ async def test_switching_live3d_subtypes_preserves_inactive_model_config(
     assert get_reserved(catgirl, 'avatar', 'model_type') == 'live3d'
     assert get_reserved(catgirl, 'avatar', 'live3d_sub_type') == expected_sub_type
     assert get_reserved(catgirl, *preserved_path_key) == preserved_path
+    receipt = body['saved_appearance']
+    assert receipt['kind'] == expected_sub_type
+    assert receipt['fields'] == {
+        key: get_reserved(catgirl, 'avatar', expected_sub_type, key)
+        for key in ('model_path', 'animation', 'idle_animation')
+    }
     if expected_sub_type == 'vrm':
         assert get_reserved(catgirl, 'avatar', 'vrm', 'model_path') == payload['vrm']
         assert get_reserved(catgirl, 'avatar', 'vrm', 'animation') == payload['vrm_animation']
@@ -826,6 +833,7 @@ async def test_vrm_save_omitting_animation_preserves_saved_animation(monkeypatch
     assert body['success'] is True
     catgirl = _single_saved_catgirl(saved)
     assert get_reserved(catgirl, 'avatar', 'vrm', 'animation') == '/user_vrm/animation/pose.vrma'
+    assert body['saved_appearance']['fields'] == {'model_path': '/user_vrm/models/hero.vrm'}
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,7 @@ from ._temporary_profiles import protect_model_selection
 from .voice_providers import _config_value_is_enabled
 
 import asyncio
+from copy import deepcopy
 import re
 import os
 import math
@@ -1257,6 +1258,28 @@ async def update_catgirl_l2d(name: str, request: Request):
             # Save the configuration.
             protect_model_selection(characters['猫娘'][name])
             _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
+            # Return only the fields this PUT wrote, after path normalization.
+            # A subsequent roster read may already include another window's edits.
+            if model_type_str == 'live3d':
+                kind = 'vrm' if vrm_model else 'mmd'
+            else:
+                kind = 'pngtuber' if model_type_str == 'pngtuber' else 'live2d'
+            active = get_reserved(target, 'avatar', kind, default={})
+            if kind == 'pngtuber':
+                fields = active
+            else:
+                fields = {'model_path': active['model_path']}
+                if kind in ('vrm', 'mmd') and f'{kind}_animation' in data:
+                    fields['animation'] = active.get('animation')
+                idle_key = 'idle_animation' if kind == 'vrm' else f'{kind}_idle_animation'
+                if idle_key in data:
+                    fields['idle_animation'] = active.get('idle_animation')
+            saved_appearance = {
+                'uid': get_character_uid(target),
+                'kind': kind,
+                'fields': deepcopy(fields),
+                'asset_source_id': get_reserved(target, 'avatar', 'asset_source_id', default=''),
+            }
             # The connected import distinguishes persistence from a later
             # runtime-refresh failure; external HTTP callers have no callback.
             market_saved = getattr(market_state, 'model_workshop_saved', None)
@@ -1294,6 +1317,7 @@ async def update_catgirl_l2d(name: str, request: Request):
             'success': True,
             'message': message,
             'applied_runtime': applied_runtime,
+            'saved_appearance': saved_appearance,
         }
         if model_type_str == 'pngtuber' and data.get('preserve_pngtuber_placement') is True:
             # Only the server knows which sibling metadata file was inferred.
@@ -1566,6 +1590,7 @@ async def update_catgirl_mmd_settings(name: str, request: Request):
 
             defaults = get_default_mmd_settings()
 
+            saved_settings = {}
             # --- Lighting ---
             if 'lighting' in data and isinstance(data['lighting'], dict):
                 lighting = {**defaults['lighting'], **data['lighting']}
@@ -1575,6 +1600,7 @@ async def update_catgirl_mmd_settings(name: str, request: Request):
                         if isinstance(val, (int, float)):
                             lighting[key] = max(min_val, min(max_val, float(val)))
                 set_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'lighting', lighting)
+                saved_settings['lighting'] = lighting
 
             # --- Rendering ---
             if 'rendering' in data and isinstance(data['rendering'], dict):
@@ -1590,6 +1616,7 @@ async def update_catgirl_mmd_settings(name: str, request: Request):
                 if 'outline' in rendering:
                     rendering['outline'] = _to_bool(rendering['outline'])
                 set_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'rendering', rendering)
+                saved_settings['rendering'] = rendering
 
             # --- Physics ---
             if 'physics' in data and isinstance(data['physics'], dict):
@@ -1622,6 +1649,7 @@ async def update_catgirl_mmd_settings(name: str, request: Request):
         logger.info("已保存角色 %s 的MMD模型设置", name)
         return JSONResponse(content={
             'success': True,
+            'saved_settings': saved_settings,
             'message': f'已保存角色 {name} 的MMD模型设置'
         })
 

@@ -248,6 +248,7 @@ async def test_mmd_settings_keep_card_specific_fields_and_report_uid(monkeypatch
     assert response.status_code == 200
     result = json.loads((await live2d_models_module.get_catgirl_mmd_settings(name)).body)
     assert result["character_uid"] == card["_reserved"]["character_uid"]
+    assert json.loads(response.body)["saved_settings"] == {"rendering": result["settings"]["rendering"]}
     assert result["settings"]["rendering"]["pixelRatio"] == 1.5
     assert result["settings"]["rendering"]["exposure"] == 1.2
     assert result["settings"]["physics"]["enabled"] is False
