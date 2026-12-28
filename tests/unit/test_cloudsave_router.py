@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi.responses import JSONResponse
@@ -55,23 +55,35 @@ async def test_detail_rechecks_snapshot_if_import_finishes_during_enrichment(mon
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_committed_download_survives_optional_status_failures(monkeypatch):
+@pytest.mark.parametrize("failure", ["detail", "workshop", "steam"])
+async def test_committed_download_survives_optional_status_failures(monkeypatch, failure):
     module = importlib.import_module("main_routers.cloudsave_router")
     result = {"detail": {"item": {"character_name": "A"}}, "backup_path": "backup"}
     monkeypatch.setattr(module, "get_config_manager", lambda: None)
     monkeypatch.setattr(module, "is_cloudsave_provider_available", lambda _: True)
     monkeypatch.setattr(module, "_download_cloudsave_character", AsyncMock(return_value=result))
 
-    def unavailable(*_):
-        raise RuntimeError("status unavailable")
+    refreshed = {"item": {"character_name": "A", "refreshed": True}}
+    enriched = {"item": {**refreshed["item"], "workshop": True}}
+    detail = Mock(return_value=refreshed)
+    workshop = AsyncMock(return_value=enriched)
+    steam = Mock(return_value={"available": True})
+    failing = {"detail": detail, "workshop": workshop, "steam": steam}[failure]
+    failing.side_effect = RuntimeError("status unavailable")
+    monkeypatch.setattr(module, "build_cloudsave_character_detail", detail)
+    monkeypatch.setattr(module, "_enrich_cloudsave_payload_with_workshop_status", workshop)
+    monkeypatch.setattr(module, "_build_steam_autocloud_payload", steam)
 
-    monkeypatch.setattr(module, "build_cloudsave_character_detail", unavailable)
-    monkeypatch.setattr(module, "_enrich_cloudsave_payload_with_workshop_status", AsyncMock(side_effect=unavailable))
-    monkeypatch.setattr(module, "_build_steam_autocloud_payload", unavailable)
     response = await module.post_cloudsave_character_download("A", _DummyRequest({}))
+    detail.assert_called_once_with(None, "A")
+    if failure == "detail":
+        workshop.assert_not_awaited()
+    else:
+        workshop.assert_awaited_once_with(refreshed)
+    steam.assert_called_once_with(None)
     assert response["success"] and response["character_name"] == "A"
-    assert response["detail"] == result["detail"]
-    assert response["steam_autocloud"] == {}
+    assert response["detail"] == {"detail": result["detail"], "workshop": refreshed, "steam": enriched}[failure]
+    assert response["steam_autocloud"] == ({} if failure == "steam" else steam.return_value)
     assert response["backup_path"] == "backup"
     assert not module._character_downloads["A"]
 
