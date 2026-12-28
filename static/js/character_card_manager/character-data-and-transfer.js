@@ -478,23 +478,40 @@ async function loadCharacterCards() {
     window.allVrmModels = [];
     window.allMmdModels = [];
 
-    // 显示加载状态
-    const characterCardsList = document.getElementById('character-cards-list');
-    if (characterCardsList) {
-        characterCardsList.innerHTML = `
-            <div class="loading-state">
-                <p data-i18n="steam.loadingCharacterCards">正在加载角色卡...</p>
-            </div>
-        `;
+    // syncCharacterCardCache replaces entries on save. Remember references, not
+    // the array itself, which can be updated in place while either read awaits.
+    const cacheBefore = new Set(window.characterCards || []);
+    const container = document.getElementById('chara-cards-container');
+    function showListStatus(failed) {
+        if (!container) return;
+        let status = container.querySelector(':scope > .empty-state');
+        // Keep previously displayed cards and the hidden-character controls.
+        if (!status && !failed) return;
+        if (!status) {
+            status = document.createElement('div');
+            status.className = 'empty-state';
+            container.prepend(status);
+        }
+        const message = document.createElement('p');
+        message.dataset.i18n = failed ? 'steam.loadCharacterDataFailedMessage' : 'steam.loadingCharacterCards';
+        message.textContent = window.t?.(message.dataset.i18n) || (failed ? '加载角色数据失败' : '正在加载角色卡...');
+        status.setAttribute('role', 'status');
+        status.replaceChildren(message);
+        if (failed) {
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'nk-btn nk-btn--secondary';
+            retry.dataset.i18n = 'common.retry';
+            retry.textContent = window.t?.('common.retry') || '重试';
+            retry.addEventListener('click', () => loadCharacterCards(), {once:true});
+            status.append(retry);
+        }
     }
-
-    // 获取角色数据
+    showListStatus(false);
     const characterData = await loadCharacterData();
     if (loadSequence !== characterCardLoadSequence) return;
     if (!characterData) {
-        if (characterCardsList) {
-            characterCardsList.textContent = window.t?.('steam.loadCharacterDataFailedMessage') || '加载角色数据失败';
-        }
+        showListStatus(true);
         return;
     }
 
@@ -540,6 +557,17 @@ async function loadCharacterCards() {
     const characterSettingsStartId = idCounter;
 
     if (loadSequence !== characterCardLoadSequence) return;
+    // Keep saves made during this load, without transferring them to an
+    // imported card or to a same-name replacement with a different UID.
+    const saved = new Map();
+    for (const card of window.characterCards || []) {
+        if (card?.originalName && !cacheBefore.has(card)) saved.set(card.originalName, card);
+    }
+    const uid = card => card.rawData?._reserved?.character_uid || card.rawData?.character_uid || '';
+    for (const [index, card] of cards.entries()) {
+        const local = saved.get(card?.originalName);
+        if (local && uid(local) === uid(card)) cards[index] = { ...local, id: card.id };
+    }
     window.characterCards = cards;
     globalCharacterCards = cards;
     refreshCharacterCardSelectOptions();

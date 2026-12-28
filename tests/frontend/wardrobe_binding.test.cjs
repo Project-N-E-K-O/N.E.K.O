@@ -4723,19 +4723,69 @@ test('remembered draft keeps an unsaved Live2D selection until switching charact
     assert.equal(ctx.window.wardrobePreferredOption('live2d'),null);
 });
 
-test('failed newer card refresh releases the loading state and rejects a late older read', async () => {
+function cardRefreshFixture(document) {
     const src = fs.readFileSync(path.join(__dirname,'../../static/js/character_card_manager/character-data-and-transfer.js'),'utf8');
-    let release;
-    const list = {};
     const noop = () => {};
     const ctx = vm.createContext({console,window:{addEventListener:noop,setTimeout:noop,t:key=>key},
-        document:{readyState:'loading',addEventListener:noop,getElementById:id=>id==='character-cards-list'?list:null},
-        loadCharacterData:()=>new Promise(resolve=>{release=resolve;})});
+        document, scanModels:noop, loadMasterProfile:noop, renderHiddenCatgirls:noop,
+        renderCharaCardsView:noop, fetch:async()=>({ok:false})});
     vm.runInContext(src,ctx);
+    return ctx;
+}
+
+test('failed newer card refresh offers retry in the real template and preserves hidden cards', async t => {
+    const {JSDOM} = require('node:module').createRequire(path.resolve(__dirname,'../../frontend/react-neko-chat/package.json'))('jsdom');
+    const html = fs.readFileSync(path.join(__dirname,'../../templates/character_card_manager.html'),'utf8');
+    const dom = new JSDOM(html);
+    t.after(()=>dom.window.close());
+    const document = dom.window.document;
+    const list = document.getElementById('chara-cards-container');
+    const hidden = document.getElementById('hidden-catgirl-area');
+    const ctx = cardRefreshFixture(document);
+    const slow = Promise.withResolvers();
+    ctx.loadCharacterData = ()=>slow.promise;
     const stale = ctx.loadCharacterCards();
     ctx.loadCharacterData = async()=>null;
     await ctx.loadCharacterCards();
-    release({猫娘:{A:{}}});
+    slow.resolve({猫娘:{A:{}}});
     await stale;
-    assert.equal(list.textContent,'steam.loadCharacterDataFailedMessage');
+    const status = list.querySelector(':scope > .empty-state');
+    assert.equal(status.querySelector('p').textContent,'steam.loadCharacterDataFailedMessage');
+    const retry = status.querySelector('button');
+    assert.equal(retry.textContent,'common.retry');
+    const rendered = Promise.withResolvers();
+    ctx.renderCharaCardsView = ()=>rendered.resolve();
+    ctx.loadCharacterData = async()=>({猫娘:{A:{}}});
+    retry.click();
+    assert.equal(status.querySelector('p').textContent,'steam.loadingCharacterCards');
+    await rendered.promise;
+    assert.equal(ctx.window.characterCards[0].originalName,'A');
+    assert.equal(list.querySelector('#hidden-catgirl-area'),hidden);
+    assert.ok(hidden);
 });
+
+for (const replacement of [false,true]) {
+    test('list publication handles a concurrent autosave, replaced='+replacement,async()=>{
+        const ctx = cardRefreshFixture({readyState:'loading',addEventListener(){},getElementById:()=>null});
+        const role = (description,uid='a')=>({description,_reserved:{character_uid:uid}});
+        ctx.syncCharacterCardCache('A',role('initial'),{render:false});
+        ctx.loadCharacterData = async()=>({猫娘:{B:{},A:role('remote',replacement?'other':'a')}});
+        const importing = Promise.withResolvers(), pending = Promise.withResolvers();
+        ctx.fetch = async url=>{
+            if(!url.endsWith('character-card/list')) return {ok:false};
+            importing.resolve();
+            return {ok:true,json:()=>pending.promise};
+        };
+        const loading = ctx.loadCharacterCards();
+        await importing.promise;
+        ctx.syncCharacterCardCache('A',role('saved'),{render:false});
+        pending.resolve({success:true,character_cards:[{name:'A',description:'imported'}]});
+        await loading;
+        const [,current,imported] = ctx.window.characterCards;
+        assert.equal(current.description,replacement?'remote':'saved');
+        assert.equal(current.rawData.description,current.description);
+        assert.equal(current.id,2);
+        assert.equal(imported.description,'imported');
+        assert.equal(vm.runInContext('globalCharacterCards === window.characterCards',ctx),true);
+    });
+}
