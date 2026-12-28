@@ -212,22 +212,36 @@ async def test_manager_reassigned_while_card_waits(roles, change):
     assert cards.answer("A", question, choice="no", manager=a) == cards.STALE
 
 
+@pytest.mark.parametrize("replace_session", [False, True])
 @pytest.mark.parametrize("answer", [{"choice": "yes"}, {"choice": "no"}, {"text": "note"}])
-async def test_no_action_or_report_crosses_a_connection_swap_during_close(roles, monkeypatch, answer):
+async def test_no_action_or_report_crosses_a_connection_swap_during_close(roles, monkeypatch, answer, replace_session):
     a, _ = roles
     question = await a.ask()
     switch = AsyncMock(return_value="")
     monkeypatch.setattr(router, "get_session_manager", lambda: {"A": a})
     monkeypatch.setattr(router, "_switch_nekopower_on", switch)
 
+    closed_frames = []
+    original = a.session
+    generation = original._connection_generation
+
     async def reconnect(frame):
-        assert frame["question"] is None
-        a.session._connection_generation += 1
+        closed_frames.append(frame)
+        if replace_session:
+            a.session = SimpleNamespace(_connection_generation=generation)
+        else:
+            a.session._connection_generation += 1
 
     a.websocket.send_json.side_effect = reconnect
     result = await router.proxy_commission_answer(
         cards.task_id_for("A"), {"question_id": question, **answer},
     )
+    # The close path catches send errors, including assertions inside send_json.
+    assert [(frame["question_id"], frame["question"]) for frame in closed_frames] == [(question, None)]
+    if replace_session:
+        assert a.session is not original
+    else:
+        assert a.session is original and a.session._connection_generation == generation + 1
     switch.assert_not_awaited()
     a.submit_proactive_callback.assert_not_called()
     assert cards.waiting_card("A") is None

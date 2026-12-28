@@ -383,12 +383,16 @@ async def test_gemini_late_input_does_not_move_tool_of_ongoing_reply(native):
     assert lookup.user_turn_serial == 1
 
 
-async def test_gemini_first_tool_cannot_pin_an_unregistered_id(native):
-    manager, _, receive = native
+@pytest.mark.parametrize("late_start", [False, True])
+async def test_gemini_first_tool_cannot_pin_an_unregistered_id(native, late_start):
+    manager, session, receive = native
     installed = manager._register_toolkit_tool()
     assert installed
     await receive(input_transcription=SimpleNamespace(text="Is there music?"))
     await receive(call="lookup", music=True)
+    if late_start:
+        assert [row[0].id for row in session.tool_responses] == ["lookup"]
+        await receive(start=True)
     await receive(output_transcription=SimpleNamespace(text="Reply"))
     assert registered_user_turn(manager) is not None
     message = {}
