@@ -24,7 +24,7 @@ function deferred() {
 
 // Run the real edit and preview listeners. Pause the native persistent playback
 // after the POST, so a click in this window is deterministic on fast machines.
-function fixture({ holdPost = false, holdClear = false, holdPreview = false } = {}) {
+function fixture({ holdPost = false, holdClear = false, holdPreview = false, holdToken = false } = {}) {
     const timers = new Map();
     let nextTimer = 0;
     const statuses = [];
@@ -34,6 +34,7 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
     let select;
     const calls = [];
     let tokenReady = false;
+    const tokenLimit = new AbortController();
     const started = deferred();
     const playback = deferred();
     let preview;
@@ -91,7 +92,13 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
             },
         },
         modelManagerMutationFetch() {},
-        async getModelManagerMutationHeaders() { tokenReady = true; return {}; },
+        AbortSignal: { timeout(ms) { assert.ok(ms > 15000, 'a Steam query may take 15 s'); return tokenLimit.signal; } },
+        async getModelManagerMutationHeaders(_refresh, signal) {
+            tokenReady = true;
+            if (!holdToken) return {};
+            started.resolve();
+            return new Promise((_, no) => signal?.addEventListener('abort', () => no(new Error('no token in time'))));
+        },
         emotionMappingUrl() { return '/mapping'; },
         workshopPreviewLoaded() { return false; },
         samePersistentExpression(left, right) { return left === right; },
@@ -111,7 +118,7 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
         section("persistentSelect.addEventListener('change', async () => {", 'function setControlsDisabled(disabled)'),
     ].join('\n'), ctx);
     return {
-        calls, started, playback, add, timers, statuses, clearing, clearStarted, previewing,
+        calls, started, playback, add, tokenLimit, select: ctx.persistentSelect, timers, statuses, clearing, clearStarted, previewing,
         window: ctx.window,
         button: ctx.playExpressionBtn,
         clear(via) {
@@ -157,6 +164,18 @@ for (const holdPost of [true, false]) {
         await next;
     });
 }
+
+test('a token that never comes gives the button and a waiting preview back', async () => {
+    const f = fixture({ holdToken: true });
+    const edit = f.add();
+    await f.started.promise;
+    const preview = f.play('one');
+    assert.deepEqual([f.calls, f.select.disabled], [[], true]);
+    f.tokenLimit.abort();
+    await Promise.all([edit, preview]);
+    assert.deepEqual([f.calls, f.select.disabled], [['first:0'], false]);
+    assert.ok(f.statuses.includes('live2d.persistentExpressionAddFailed'));
+});
 
 test('a replacement model starts immediately and the old preview cannot follow it', async () => {
     const f = fixture();

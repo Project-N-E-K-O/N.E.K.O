@@ -8635,9 +8635,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
-    // 先把令牌取好再发：取令牌的请求可能要等 Steam 工坊查询，不能算进保存的 10 秒超时
+    // 先把令牌取好再发：取令牌的请求可能要等 Steam 工坊查询（最长 15 秒），不能算进保存的 10 秒超时；
+    // 它自己也要有时限，否则卡住时按钮和后面的预览都等不到头
     async function savePersistentExpressions(mappingUrl, config) {
-        await getModelManagerMutationHeaders();
+        await getModelManagerMutationHeaders(false, AbortSignal.timeout(20000));
         return RequestHelper.fetchJson(mappingUrl, {
             send: modelManagerMutationFetch,
             method: 'POST',
