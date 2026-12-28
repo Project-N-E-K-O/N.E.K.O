@@ -1,6 +1,7 @@
-"""Which data root may take over the memory an older version left in Documents.
+"""Which data root may take over what an older version left in Documents.
 
-The migration copies the folders and then deletes them, so it belongs to the
+The memory migration copies the folders and then deletes them, and the startup
+import merges the whole old root into the current one, so both belong to the
 root the user's N.E.K.O runs on and to no other. Deleting is replaced by a
 recorder here: no test in this file can remove anything.
 """
@@ -145,3 +146,61 @@ def test_a_policy_that_cannot_be_read_is_not_taken_for_no_choice(machine, monkey
     assert manager.app_docs_dir == machine.standard_root
     assert machine.deleted == []
     assert not (manager.memory_dir / "YUI").exists()
+
+
+def _start_on(machine, monkeypatch, root: Path) -> tuple[ConfigManager, dict[str, str]]:
+    """A root holding only the default character, next to an old one with two characters of the user."""
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(root))
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(root))
+    monkeypatch.delenv("NEKO_CLOUDSAVE_DISABLED", raising=False)
+    manager = ConfigManager()
+    manager.migrate_config_files()
+    characters = manager.load_characters()
+    template = characters["猫娘"]["YUI"]
+    old_config = machine.documents_root / "config"
+    old_config.mkdir()
+    (old_config / "characters.json").write_text(
+        json.dumps({**characters, "猫娘": {"OLD1": template, "OLD2": template}, "当前猫娘": "OLD1"}),
+        encoding="utf-8",
+    )
+    private_files = {
+        "state/storage_policy.json": json.dumps({"anchor_root": str(root), "selected_root": str(root)}),
+        "state/subscriptions.json": '{"kept": true}',
+    }
+    (root / "state").mkdir(exist_ok=True)
+    for name, content in private_files.items():
+        (root / name).write_text(content, encoding="utf-8")
+    return manager, private_files
+
+
+@pytest.mark.parametrize("policy_is_broken", [False, True], ids=["no-policy", "broken-policy"])
+def test_startup_leaves_the_old_characters_out_of_a_root_of_its_own(
+    machine, tmp_path, monkeypatch, policy_is_broken
+):
+    from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+
+    if policy_is_broken:
+        machine.choose_root(machine.documents_root)
+        (machine.standard_root / "state" / "storage_policy.json").write_text("{", encoding="utf-8")
+    private = tmp_path / "private"
+    manager, private_files = _start_on(machine, monkeypatch, private)
+
+    result = bootstrap_local_cloudsave_environment(manager)
+
+    assert result["legacy_import"]["migrated"] is False
+    assert set(ConfigManager().load_characters()["猫娘"]) == {"YUI"}
+    assert not (private / "memory" / "YUI" / "facts.json").exists()
+    for name, content in private_files.items():
+        assert (private / name).read_text(encoding="utf-8") == content
+
+
+def test_startup_still_brings_the_old_characters_to_the_users_own_root(machine, monkeypatch):
+    from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+
+    manager, _private_files = _start_on(machine, monkeypatch, machine.standard_root)
+
+    result = bootstrap_local_cloudsave_environment(manager)
+
+    assert result["legacy_import"]["migrated"] is True
+    assert {"OLD1", "OLD2"} <= set(ConfigManager().load_characters()["猫娘"])

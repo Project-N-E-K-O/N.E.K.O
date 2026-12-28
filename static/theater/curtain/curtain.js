@@ -106,6 +106,9 @@
       // Choices float over the scene, like a visual-novel player.
       '#neko-gal-choices{position:fixed;left:max(4vw,calc(31% - 230px));top:38%;transform:translateY(-50%);z-index:30;display:none;',
       'flex-direction:column;gap:14px;width:min(460px,44vw);font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;pointer-events:auto;}',
+      // YaHei draws the curly quotes one em wide: in these four languages neko-ui.css (section 10) has a face for them alone.
+      // Its glyphs are taller: with the line height YaHei has at 18px a choice is as high with quotes as without.
+      '#neko-gal-choices:is(:lang(en),:lang(ru),:lang(es),:lang(pt)){font-family:"Neko Latin Quotes","Microsoft YaHei","PingFang SC",system-ui,sans-serif;line-height:24px;}',
       'body.neko-gal-curtain-on #neko-gal-choices.show{display:flex;}',
       '.ngc-choice{pointer-events:auto;cursor:pointer;padding:15px 24px;border-radius:14px;border:1px solid rgba(255,255,255,.28);text-align:left;',
       'background:linear-gradient(90deg,rgba(36,28,48,.82),rgba(52,36,60,.82));-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);',

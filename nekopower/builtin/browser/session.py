@@ -201,6 +201,17 @@ class Page:
     drag_data: dict[str, Any] | None = None
 
 
+def file_to_upload(file_path: str) -> str:
+    """Return the path a file is handed to the browser by; raises ``BrowserError`` for none that is to be uploaded. Blocking."""
+    resolved = os.path.abspath(file_path)
+    if not os.path.isfile(resolved):
+        raise BrowserError(f"Cannot upload {file_path!r}: file does not exist or is not a regular file.")
+    if os.path.normcase(os.path.realpath(resolved)) != os.path.normcase(resolved):
+        # The host allowed a path with every link in it resolved: one that leads elsewhere was put there since.
+        raise BrowserError("The upload file target changed after approval; nothing was uploaded.")
+    return resolved
+
+
 _ELEMENT_OF_NODE = """function() {
   let node = this;
   if (node.nodeType === Node.TEXT_NODE) {
@@ -3004,9 +3015,7 @@ class BrowserSession:
     async def upload_file(self, page: Page, uid: str, file_path: str) -> None:
         """Upload a local file via a file input or an element that triggers a file chooser."""
         self.require_no_dialog(page)
-        resolved = await asyncio.to_thread(os.path.abspath, file_path)
-        if not await asyncio.to_thread(os.path.isfile, resolved):
-            raise BrowserError(f"Cannot upload {file_path!r}: file does not exist or is not a regular file.")
+        resolved = await asyncio.to_thread(file_to_upload, file_path)
         node, object_id = await self.element(page, uid)
         before = page.navigations
         try:

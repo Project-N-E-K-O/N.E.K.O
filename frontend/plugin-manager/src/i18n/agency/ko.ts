@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: '우리 집',
     asks: {
-      every_tool: { short: '매번 물어봄', long: '한 단계마다 먼저 물어봐요' },
-      writes_and_commands: { short: '바꾸기 전에 물어봄', long: '파일을 읽을 때는 묻지 않아요' },
+      every_tool: { short: '명령 전에 물어봄', long: '명령과 폴더 밖은 먼저 물어봐요' },
+      writes_and_commands: { short: '폴더 밖을 바꾸기 전에 물어봄', long: '폴더 안 읽기·수정은 안 묻기도 해요' },
       none: { short: '묻지 않음', long: '무엇을 하든 먼저 묻지 않아요' },
       untried: { short: '아직 써 보지 않음', long: '이 종류는 아직 써 보지 않았어요. 먼저 묻지 않고 움직일 수 있어요' },
     },
@@ -135,7 +135,6 @@ const messages: AgencyMessages = {
   trouble: {
     unsaid: {
       plain: '못 들은 말이 **{count}개** 있어요',
-      left: '못 들은 말이 **{count}개** 있어요. “{act}”를 눌러도 전해지지 않아요',
       told: '못 들은 말이 **{count}개** 있어요. “{act}”를 누르면 함께 전해져요',
     },
     failed: '이 일은 끝내지 못했어요',
@@ -166,6 +165,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: '‘AI 서비스’가 ChatGPT 구독이라 쓸 수 없어요',
       host_model_none: '‘AI 서비스’에 설정한 모델이 없어요',
       host_model_unsupported: '‘AI 서비스’의 모델은 쓸 수 없어요',
+      process_exited: '프로그램이 도중에 끊겼어요',
+      host_ended: '끝나기 전에 N.E.K.O가 종료됐어요',
     },
   },
   notice: {
@@ -191,6 +192,8 @@ const messages: AgencyMessages = {
       run_command: '{name}: 명령을 실행해도 될까요',
       outside_read: '{name}: 폴더 밖을 읽어도 될까요',
       outside_write: '{name}: 폴더 밖을 바꿔도 될까요',
+      own_read: '{name}: N.E.K.O 데이터가 있는 곳을 읽어도 될까요',
+      own_write: '{name}: N.E.K.O 데이터를 바꿔도 될까요',
       workdir_files: '{name}: 파일을 바꿔도 될까요',
       browser: '{name}: 브라우저를 써도 될까요',
       keyboard_mouse: '{name}: 키보드와 마우스를 써도 될까요',
@@ -202,6 +205,8 @@ const messages: AgencyMessages = {
       run_command: '명령을 실행하고 싶어 해요',
       outside_read: '폴더 밖을 읽고 싶어 해요',
       outside_write: '폴더 밖을 바꾸고 싶어 해요',
+      own_read: 'N.E.K.O 데이터를 보게 돼요',
+      own_write: 'N.E.K.O 데이터를 바꾸고 싶어 해요',
       workdir_files: '파일을 바꾸고 싶어 해요',
       browser: '브라우저를 쓰고 싶어 해요',
       keyboard_mouse: '키보드와 마우스를 쓰고 싶어 해요',

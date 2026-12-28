@@ -21,6 +21,8 @@ import { randomId } from '@/utils/randomId'
 const POLL_MS = 3000
 const DRAFTS_KEY = 'neko-agency-drafts'
 const TAKING_KEY = 'neko-agency-taking'
+const HANDING_KEY = 'neko-agency-handing'
+const HANDING_OVER_KEY = 'neko-agency-handing-over'
 function kept(key: string): unknown {
   try {
     return JSON.parse(sessionStorage.getItem(key) ?? 'null')
@@ -44,8 +46,14 @@ const HOUSE: KindAbilities = {
   steer_mid_turn: true, host_compacts: true, images: true, resume: true, usage: 'full', asks_before: 'every_tool', model_route: 'host',
 }
 
-/** Something to do that another is to take over; `kind`: what the one before was. `spent`: the sign-in it used up, until `at` where that is known, as was found out at `since`. */
-export interface Handing { session: string; kind: string; text: string; workdir: string; spent: { id: string; at: number | null; since: number } | null }
+/** Something to do that another is to take over; `kind`: what the one before was. `text`: as the user has it by now in the form there; `of`: as it was. `spent`: the sign-in it used up, until `at` where that is known, as was found out at `since`. */
+export interface Handing { session: string; kind: string; text: string; of: string; workdir: string; spent: { id: string; at: number | null; since: number } | null }
+/**
+ * That on its way to another: one is made for it, and is given it (`text`: as it was when that was pressed). `make`, `give`: the numbers these
+ * two requests go by. `made`: its session, once it is here. `said`: it is not to be sent once more. `cut`: the window was loaded anew since,
+ * and nobody goes on with it yet (`handOver.ts`).
+ */
+export interface HandingOver { session: string; text: string; make: string; give: string; made?: string; said?: boolean; cut?: boolean }
 export type Say = 'tell' | 'redirect' | 'aside'
 /**
  * Something the user said that is not among the entries yet. `back`: they took it back while nobody could tell whether the host
@@ -76,6 +84,19 @@ function takingKept(): [string, Taking][] {
     return [[id!, shallowReactive<Taking>({ id: id!, session: session!, commission: commission!, given: given === true, text: text!, state: 'unsure', failure: undefined })]]
   })
 }
+const areWords = (...all: unknown[]) => all.every((each) => typeof each === 'string')
+function handingKept(): Handing | null {
+  const { session, kind, text, of, workdir, spent } = (kept(HANDING_KEY) ?? {}) as Partial<Handing>
+  return areWords(session, kind, text, of, workdir) ? { session: session!, kind: kind!, text: text!, of: of!, workdir: workdir!, spent: spent && areWords(spent.id) ? spent : null } : null
+}
+function handingOverKept(): [string, HandingOver][] {
+  const all = kept(HANDING_OVER_KEY)
+  return (Array.isArray(all) ? all as Partial<HandingOver>[] : []).flatMap((each) => {
+    const { session, text, make, give, made, said } = each ?? {}
+    if (!areWords(session, text, make, give)) return []
+    return [[session!, { session: session!, text: text!, make: make!, give: give!, ...(areWords(made) && { made }), said: said === true, cut: true }]]
+  })
+}
 /** How the host says a commission stands, with why it could not be stopped. */
 const standsAs = (failure: unknown) => (failure as { response?: { data?: { detail?: { status?: string } } } } | undefined)?.response?.data?.detail?.status
 /** How a commission stands while it is not over: what is said goes to it. */
@@ -102,10 +123,10 @@ export const useAgencyStore = defineStore('agency', () => {
   const abilities = shallowReactive(new Map<string, KindAbilities>())
   /** Kinds in which the user has more than one sign-in: only there is it said with which one a familiar works. */
   const several = shallowReactive(new Set<string>())
+  /** By the session it was of, what is being given to another just now: once is enough, whichever page began it. */
+  const handingOver = shallowReactive(new Map<string, HandingOver>(handingOverKept()))
   /** Something to do that another familiar is to take over, on its way to the page where that one is summoned. It stays in this window. */
-  const handing = shallowRef<Handing | null>(null)
-  /** The sessions whose work is being given to another just now: once is enough, whichever page began it. */
-  const handingOver = shallowReactive(new Set<string>())
+  const handing = ref<Handing | null>(handingKept())
   const journal = shallowRef<Journal | null>(null)
   /** Those answered a moment ago, kept among the waiting for that moment. */
   const held = shallowReactive(new Set<string>())
@@ -123,6 +144,8 @@ export const useAgencyStore = defineStore('agency', () => {
     keep(TAKING_KEY, all.filter((each) => each.state !== 'back').map(({ id, session, commission, given, text }) => ({ id, session, commission, given, text })))
     keep(DRAFTS_KEY, Object.fromEntries(Object.entries(drafts).filter(([, text]) => text)))
   })
+  watch(handing, (now) => keep(HANDING_KEY, now), { deep: true })
+  watch(() => [...handingOver.values()], (all) => keep(HANDING_OVER_KEY, all))
   /** The sessions in which something is being taken back just now. */
   const taking = computed(() => new Set([...takings.values()].filter((each) => each.state !== 'unsure').map((each) => each.session)))
   /** What became of a question, as it was pushed: the last one of each session. */
@@ -430,7 +453,7 @@ export const useAgencyStore = defineStore('agency', () => {
         // By its words, where what is on record has no number. Not what no reply came to: it may be the same said from elsewhere, which
         // would be stopped for this where this is in the input again. The host says what became of it.
         if (mine.state === 'back' || mine.state === 'failed') continue
-        found = said.find((brief) => !brief.request && same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
+        found = said.find((brief) => !brief.request && !brief.earlier && same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
       }
       if (found && mine.state === 'back') {
         // On record, and not heard: whether it will be, once that is gone on with, only the host can say, and what the user has in the
@@ -456,7 +479,9 @@ export const useAgencyStore = defineStore('agency', () => {
     }
     if (known.size) sent.value = sent.value.filter((each) => !known.has(each.id))
   }
-  async function say(session: string, text: string, how: Say | 'start') {
+  /** `entry`: what it says once more, as it was said there ("try again"). `request`: the number it goes by, where it may have been sent before: the host does it once. */
+  async function say(session: string, text: string, how: Say | 'start', entry?: string, request = randomId()) {
+    const said = text
     const row = rows.get(session)
     let commission = row?.commission?.id
     if (how === 'aside') {
@@ -478,7 +503,7 @@ export const useAgencyStore = defineStore('agency', () => {
       return
     }
     // The journal may not be read yet: then the list knows how far the session has come.
-    const mine: Sent = { id: ++count, request: randomId(), session, text, how, ...(how !== 'start' && { to: commission }), state: 'going', at: Date.now() / 1000, after: Math.max(journal.value?.last.value ?? 0, row?.cursor ?? 0) }
+    const mine: Sent = { id: ++count, request, session, text, how, ...(how !== 'start' && { to: commission }), state: 'going', at: Date.now() / 1000, after: Math.max(journal.value?.last.value ?? 0, row?.cursor ?? 0) }
     // What no reply came to, said once more: alone, or among other words where it was put back into the input. Not where more is asked
     // for with it than was (to leave off for it what is being done). Whatever is in hand by now: it is the same familiar that heard it.
     const isAgain = (each: Sent) => how !== 'redirect' || each.how === 'redirect'
@@ -520,7 +545,7 @@ export const useAgencyStore = defineStore('agency', () => {
     sent.value = sent.value.filter((each) => (each.state !== 'back' && each.state !== 'failed') || each.session !== session || !isSame(each, text) || !each.failure || isUnsettled(each))
     try {
       if (how === 'start') {
-        const { commission_id: made, run } = await startCommission(session, text, mine.request)
+        const { commission_id: made, run } = await startCommission(session, text, mine.request, ...(entry && text === said ? [entry] : []))
         const shown = now()
         if (shown?.state === 'back') isHeard(shown, { commission_id: made, run })
         else if (shown) Object.assign(shown, { commission: made, run })
@@ -594,7 +619,7 @@ export const useAgencyStore = defineStore('agency', () => {
   const toldSince = (mine: Sent, made: string) => sent.value.filter((each) => each.to === made && !mine.had?.own.includes(each.request) && isOpen(each) && each.state !== 'back')
   /** Whether that was told more since: then it is to go on. */
   const isToldMore = (mine: Sent, made: string) => toldSince(mine, made).some((each) => each.state !== 'going' && !isUnsettled(each))
-    || (journal.value?.session === mine.session && journal.value.said().some((each) => each.commission === made && !each.unsaid && each.cursor > (mine.had?.seen ?? mine.after)
+    || (journal.value?.session === mine.session && journal.value.said().some((each) => each.commission === made && !each.unsaid && !each.earlier && each.cursor > (mine.had?.seen ?? mine.after)
       && (each.request ? each.request !== mine.request && !mine.had?.own.includes(each.request) : !isSame(mine, each.text))))
   /** As of now it is in the input again. */
   const takenBack = (mine: Sent) => Object.assign(mine, {
@@ -688,7 +713,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   /**
    * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,
-   * and nobody hears the rest either. Fails where that is not so, or nobody can say yet: then it stays where it is, and where nobody
+   * and nobody hears the rest either (but for what was said to an earlier one, which waits there as it did). Fails where that is not so, or nobody can say yet: then it stays where it is, and where nobody
    * can say, that is found out as soon as somebody can (`unsureOf`: why nobody could).
    * Once at a time in a session, whichever page of it began it, and until what is shown is of after that: what stands there still
    * could be taken back twice, and would be in the input twice.
@@ -696,7 +721,7 @@ export const useAgencyStore = defineStore('agency', () => {
   async function takeBackWaiting(session: string, entry: BriefEntry) {
     const { commission } = entry
     if (!commission || taking.value.has(session)) return
-    const words = entry.given ? journal.value?.said().filter((each) => each.commission === commission && each.turn === null) ?? [entry] : [entry]
+    const words = entry.given ? journal.value?.said().filter((each) => each.commission === commission && each.turn === null && !each.earlier) ?? [entry] : [entry]
     const before = words.some((each) => takings.has(each.id))
     const marks = words.map(({ id, given, text }) => shallowReactive<Taking>({ id, session, commission, given: given === true, text, state: 'asked', failure: undefined }))
     for (const each of marks) {

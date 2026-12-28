@@ -11,6 +11,8 @@ import {
     _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_EJECT_MAX_PX,
     _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_MIN_VELOCITY_PX_PER_SEC,
     _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_SPEED_FACTOR,
+    _NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC,
+    _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_STOP_VELOCITY_PX_PER_SEC,
     _NEKO_IDLE_CAT1_PLAYGROUND_MAX_ANGULAR_VELOCITY_RAD_PER_SEC,
     _NEKO_IDLE_CAT1_PLAYGROUND_MAX_BODY_MASS,
     _NEKO_IDLE_CAT1_PLAYGROUND_MIN_BODY_MASS,
@@ -525,6 +527,7 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
         ? distance
         : Math.min(distance, dragEjectMaxPx);
 
+    let support = null;
     if (overlapX <= overlapY) {
         const direction = firstCenterX <= secondCenterX ? -1 : 1;
         if (firstCanMove) first.x += direction * getEjectDistance(first, overlapX * firstShare);
@@ -561,19 +564,42 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
         }
     } else {
         const direction = firstCenterY <= secondCenterY ? -1 : 1;
-        if (firstCanMove) first.y += direction * getEjectDistance(first, overlapY * firstShare);
-        if (secondCanMove) second.y -= direction * getEjectDistance(second, overlapY * secondShare);
+        const upper = direction < 0 ? first : second;
+        const lower = direction < 0 ? second : first;
+        if (lower === cat && state.draggingBodyId !== 'cat' && cat.grounded && cat.vy === 0 &&
+            (upper.id === 'yarn' || upper.id === 'desktop-yarn')) {
+            // Keep the feet on the supporting surface even while the pointer
+            // presses the ball down. Only correct the ball once it is free.
+            // A cat that is pressed but not yet dragged still stands there.
+            support = cat;
+            if (!upper.dragging) upper.y -= overlapY;
+        } else {
+            if (firstCanMove) first.y += direction * getEjectDistance(first, overlapY * firstShare);
+            if (secondCanMove) second.y -= direction * getEjectDistance(second, overlapY * secondShare);
+        }
         const firstVy = first.vy;
         const secondVy = second.vy;
-        if (firstCanMove && secondCanMove) {
+        const upperVy = upper.vy;
+        const landsOnSupport = !!support && !upper.dragging;
+        // A throw away from the head only needs positional correction.
+        if (firstCanMove && secondCanMove && (!support || upperVy > 0)) {
             first.vy = ((firstMass * firstVy + secondMass * secondVy) -
                 secondMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
             second.vy = ((firstMass * firstVy + secondMass * secondVy) +
                 firstMass * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION * (firstVy - secondVy)) / totalMass;
-        } else if (firstCanMove) {
+        } else if (firstCanMove && !landsOnSupport) {
             first.vy = direction * getDragPushSpeed(first, secondMass, firstMass);
-        } else if (secondCanMove) {
+        } else if (secondCanMove && !landsOnSupport) {
             second.vy = -direction * getDragPushSpeed(second, firstMass, secondMass);
+        }
+        if (landsOnSupport && upperVy > 0) {
+            // The cat's impact still depends on mass, but its support
+            // absorbs the downward impulse. Reflect the incoming speed
+            // and ignore rebounds too small to rise over one slow frame.
+            const rebound = upperVy * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION;
+            const restSpeed = Math.max(_NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC,
+                0.5 * state.gravityPxPerSecond2 * (state.maxDeltaMs / 1000));
+            upper.vy = rebound > restSpeed ? -rebound : 0;
         }
         recordImpact('vy', direction, firstVy, secondVy);
         const impactAt = Number.isFinite(resolveOptions.impactAt)
@@ -593,11 +619,35 @@ export function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, fir
                 Math.abs(second.vy - secondVy), impactAt
             );
         }
+        // Report the mass-based impact before the floor absorbs it.
+        if (support) support.vy = 0;
     }
 
     [first, second].forEach((body?: any) => {
-        if (body.dragging) return;
+        if (body.dragging || body === support) return;
+        const resolvedY = body.y;
         _clampNekoIdleCat1PlaygroundBodyToBounds(body);
+        if (support && body.y > resolvedY + 0.5) {
+            // The ceiling blocked vertical separation. Clear the whole head
+            // on the nearest open side, even when the ball spans both edges.
+            const head = support === first ? firstRect : secondRect;
+            const ball = _getNekoIdleCat1PlaygroundBodyCollisionRect(body);
+            if (!ball) return;
+            const left = body.x + head.left - ball.right;
+            const right = body.x + head.right - ball.left;
+            if (left >= body.wallLeft && (right > body.wallRight || body.x - left <= right - body.x)) {
+                body.x = left;
+            } else if (right <= body.wallRight) {
+                body.x = right;
+            } else {
+                // A very narrow work area can leave only the space below.
+                body.y = Math.min(body.floorY, body.y + head.bottom - ball.top);
+            }
+            body.grounded = false;
+        } else if (support && body.vy === 0) {
+            body.grounded = true;
+            if (Math.abs(body.vx) <= _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_STOP_VELOCITY_PX_PER_SEC) body.vx = 0;
+        }
         if (publish) {
             _setNekoIdleCat1PlaygroundBodyPosition(body, body.x, body.y, { force: body.desktop });
         } else if (touchedBodies) {

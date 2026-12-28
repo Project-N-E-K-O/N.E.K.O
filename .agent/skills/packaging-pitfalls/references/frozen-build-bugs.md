@@ -51,6 +51,16 @@ finally:
 
 **怎么复现**：只编出问题的那一个文件，不跑整个打包：`python -m nuitka --module --nofollow-imports --generate-c-only <file>.py`。这个崩溃发生在 Python 层的优化阶段，不需要 C 编译。
 
+## Windows 编译内存耗尽 `C1002`（`google.genai.types`）
+
+**症状**：只有 Windows 挂在 Nuitka 步骤，MSVC 报 `fatal error C1002: compiler is out of heap space in pass 2`，时好时坏。同一时刻在编的小文件（见过 `httpcore` 的几个）可能一起报，看哪个文件每次都在。
+
+**根因**：`google-genai` 从 1.75.0 升到 3.12.0（#5113）后，`types.py` 从 777 KB 涨到 929 KB，转成的 C 文件太大。
+
+**现行做法**：三处 Nuitka 步骤都加 `--noinclude-custom-mode=google.genai.types:bytecode`，这个模块以字节码进包、不转 C，由 `tests/unit/test_genai_packaging_contract.py` 守着。不要改用 `--nofollow-import-to`，那会把模块排除在包外，Gemini 运行时直接 import 失败。
+
+**以后再遇到别的大文件**：从日志里找到每次都报的那个模块，用同样的写法处理。
+
 ## PyAV 的影子 `.py`（#3212）
 
 **症状**：冻结版 import `av` 的子模块时报 `No module named 'cython'`。实测观察：macOS 上如果包里恰好带了 Cython，报的是 `Shadow` 模块相关的另一种错误。

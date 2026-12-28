@@ -522,6 +522,18 @@ def _get_telemetry_metadata() -> tuple[str, str]:
         return "unknown", ""
     return "release", ""
 
+def _get_telemetry_install_source() -> str:
+    """Return ``"launcher"`` when N.E.K.O.-Launcher started this release build, else ``""``.
+
+    The launcher and GitHub ship the byte-identical archive, so nothing on disk separates
+    them; the launcher sets ``NEKO_INSTALL_SOURCE`` when it starts the app and the desktop
+    shell passes its environment through to the backend. ``distribution`` stays untouched:
+    a launcher install with the Steam client open still reports ``steam`` there.
+    """
+    if _is_release_build() and os.environ.get("NEKO_INSTALL_SOURCE") == "launcher":
+        return "launcher"
+    return ""
+
 def _get_telemetry_timezone() -> str:
     """Get the local timezone. Prefers IANA (Asia/Shanghai), falling back to a UTC offset (+08:00)."""
     try:

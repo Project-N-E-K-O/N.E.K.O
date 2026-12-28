@@ -49,7 +49,7 @@ from .types import (
     answered_words,
     build_answers,
 )
-from .untold import Given, Word, turned_away, withdrawn
+from .untold import HEARD_BEFORE_THE_ANSWER, Given, Word, turned_away, withdrawn
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -180,8 +180,10 @@ class SteeringMixin:
         where it is all that the commission is taken up again for, that
         stands as it did before. While its session is being set up, where it
         was said since that began: what waited then is that start's to say.
-        And while its task agent is at work, where that has not come to it
-        yet, which its runtime knows (``_withdraw``).
+        While its task agent is at work, where that has not come to it
+        yet, which its runtime knows (``_withdraw``). And while the user is
+        asked something, for whose answer it waits with the host, whether or
+        not the session is still open.
 
         Never what is not among the ``unheard`` of the ledger. Where it is,
         and is not taken back, it is heard.
@@ -198,13 +200,16 @@ class SteeringMixin:
         # What its task agent was handed is on record before it is looked at what that did not hear yet.
         if not await self._write_rows_owed(handed_to=commission_id) or seq not in await self._ledger.unheard(commission_id):
             return False
+        stands = await self._ledger.get(commission_id)
         word = next((word for word in self._untold.of(commission_id) if word.kind == "said" and word.event_seq == seq), None)
         session = self._sessions.get(commission_id)
         # From here to where it is taken out nothing is awaited: a start takes all of them in one go.
         if word is None:
             return False
         if session is None:
-            if commission_id not in self._queue:
+            if commission_id not in self._queue and (
+                stands is None or stands.status != "waiting_user" or self._comes_along(commission_id)
+            ):
                 return False
         elif session.ready:
             if not self._is_with_nobody(session, word):
@@ -219,14 +224,15 @@ class SteeringMixin:
         """Whether something that waits is with the host alone, its session having turned it away, and nothing goes by its being said.
 
         The end of a run may be held for it (``_more_to_say``): from there to
-        where it is sent once more it is that session's.
+        where it is sent once more it is that session's. Not while the session
+        stands at a question: until the user answered, it is said to nobody.
         """
         if (
             session.closing or session.handing_over is not None or session.handing_back is not None
             or word not in self._untold.waiting(session.commission_id, session)
         ):
             return False
-        return word not in self._untold.sayable(session) or (
+        return session.awaiting_prompt or word not in self._untold.sayable(session) or (
             session.held_end is None and session.ending is None and session.settling == 0
         )
 
@@ -247,6 +253,8 @@ class SteeringMixin:
                 # On record as still to be said: it is, where it stood, and by whoever the commission is with by now.
                 self._untold.add(word)
                 self._say_soon(commission_id)
+            elif taken:
+                self._untold.nowhere_else(word)
             self.poke_queue()
         return bool(taken)
 
@@ -276,20 +284,44 @@ class SteeringMixin:
             return False
         return await whether
 
+    async def _have_it_wait_for_the_answer(self, session: _Session) -> None:
+        """Ask back what a session was sent and did not come to, now that it stands at a question it put to the user.
+
+        Left there it would set the session to work with its question open:
+        what that needs the user's word for would be refused, and a report
+        that it is done would take the question back with nobody having
+        answered. Given back (``_on_withdrawn``), it waits with the host, can
+        be had back by the user, and is said with the answer
+        (``_deliver_answer``); what wake requests brought is handed over once
+        that is given (``_hand_to``). None of it is with the agent by then:
+        whoever reported waits until this is through (``_cb_report``).
+        """
+        withdraw = getattr(self._runtime_of(session), "withdraw", None)
+        for given in tuple(session.given) if withdraw is not None else ():
+            if not given.waits_for_the_answer:
+                continue
+            try:
+                await withdraw(session.session_id, given.serial)
+            except Exception:  # noqa: BLE001 - its process is gone, most likely: that is told as its end
+                logger.warning("asking a session that waits for the user for what it did not hear failed", exc_info=True)
+
     async def _on_withdrawn(self, session: _Session, serial: int, done: bool) -> None:
         """A runtime says whether it gave a text back unread.
 
         Put on record here, before anything else it says is acted on: the
         end of the run comes after it, and finds nothing left to be said.
+        Where no user waits to have it back, it is with the host again,
+        and what wake requests brought is pending again.
         """
         whether = session.withdrawing.pop(serial, None)
         given = withdrawn(session, serial) if done else None
         taken, failed = False, None
         try:
             for word in given.words if given is not None else ():
-                # (Nobody waits for it any more: they were told that it is said after all.)
+                # (Nobody waits for it any more, having been told that it is said after all; or nobody did.)
                 if whether is not None and await self._ledger.take_back_said(word.commission_id, word.event_seq):
                     taken = True
+                    self._untold.nowhere_else(word)
                     self._untold.drop([each for each in self._untold.of(word.commission_id) if each.event_seq == word.event_seq])
         except Exception as exc:  # noqa: BLE001 - whoever wants it back is told
             failed = exc
@@ -303,6 +335,9 @@ class SteeringMixin:
                     whether.set_result(taken)
                 else:
                     whether.set_exception(failed)
+        if given is not None and given.wakes and not self._closed:
+            # (Shutting down, they stay on record as on their way, which the next process puts right.)
+            await self._put_back(given.wakes)
 
     def _up_no_more(self, commission_id: str) -> None:
         """Take a commission that was taken up again out of the queue: it stands as it did before."""
@@ -1851,13 +1886,16 @@ class SteeringMixin:
         return self._untold.add(Word.of(row)) if row is not None else None
 
     async def _read_untold(self, commission_id: str) -> None:
-        """Have the index hold all that waits to be said to a commission, by the ledger: another process may have left some."""
+        """Have the index hold all that waits to be said to a commission, and no more, by the ledger: another process may have left some, and what waits with others as well may be over with one of those (``Ledger.to_tell_carry``)."""
         await self._write_settled()
+        held = self._untold.of(commission_id)
         rows = await self._looked(lambda: self._ledger.to_tell_waiting(commission_id), what="for what is to be said to a commission")
         taking_back = self._being_taken_back(commission_id)
         for row in rows:
             if row.text is not None and row.id not in self._settles and row.event_seq not in taking_back:
                 self._untold.add(Word.of(row))
+        wait = {row.id for row in rows}
+        self._untold.drop([word for word in held if word.id is not None and word.id not in wait])
 
     def _settled(self, words: Iterable[Word], state: str, *, reason: str = "", session_id: str | None = None) -> None:
         """Note that nobody is to be told these any more, or that a session has them; nothing is awaited (``_write_settled``)."""
@@ -1866,6 +1904,8 @@ class SteeringMixin:
             word.said = state != "void"
             if word.id is not None:
                 self._settles[word.id] = (state, reason, session_id)
+            if word.said:
+                self._untold.nowhere_else(word)
         self._untold.drop(words)
 
     async def _write_settled(self) -> bool:
@@ -1977,9 +2017,10 @@ class SteeringMixin:
                     if answer is not None and session.run_ended:
                         await self._deliver_answer(session, answer)
                         continue
-                    # A notice waits until the user answered. What it had asked others for does not: it gets a turn by
-                    # that all the same, and may find in it that it needs no answer any more (``_takes_its_question_back``).
-                    sayable = [word for word in sayable if word.kind in ("child", "asked", "host")]
+                    # A notice waits until the user answered, and so does what they said before they were asked. What it
+                    # had asked others for does not: it gets a turn by that all the same, and may find in it that it needs
+                    # no answer any more (``_takes_its_question_back``).
+                    sayable = [word for word in sayable if word.kind in HEARD_BEFORE_THE_ANSWER]
                 asks = session.awaiting_prompt or (session.question is not None and not session.question.done())
                 if asks and any(word.wakes for word in sayable[:1] or waiting):
                     # What a wake brings does not set it to work with its question open.
@@ -2098,10 +2139,12 @@ class SteeringMixin:
         answer.noted = True
 
     async def _deliver_answer(self, session: _Session, answer: Word) -> None:
-        """Give an idle session the answer to its ``waiting`` report as its next work."""
+        """Give an idle session the answer to its ``waiting`` report as its next work, with what else the user said that waited for it, in one message."""
         commission_id = session.commission_id
         # Before anything is awaited: it is given once. (A session that closes meanwhile leaves it waiting.)
         answer.give_to(session)
+        # Nor does anybody else begin a run in it with something of what waits, which would have this refused.
+        session.settling += 1
         try:
             moved = await self._ledger.transition(commission_id, "working", reason="the user answered")
             session.awaiting_prompt = False
@@ -2110,11 +2153,15 @@ class SteeringMixin:
         except BaseException:
             answer.given_to = None
             raise
+        finally:
+            session.settling -= 1
         if not moved.applied:
             # It waits for no answer any more: over, or stuck, and told it as it is taken up again.
             answer.given_to = None
         elif self._sessions.get(commission_id) is session and not session.closing:
-            await self._send_word(session, answer, command="prompt")
+            # (An answer that is not on record as given yet goes by itself, ``_say_what_waits``.)
+            along = [word for word in self._untold.sayable(session) if word.by_the_user and (word.kind != "answer" or word.noted)]
+            await self._send_word(session, answer, command="prompt", along=along)
 
     def _answer_waits(self, commission_id: str, question_id: str) -> bool:
         """Whether the user answered this question of a commission, and it is not known to have that yet."""

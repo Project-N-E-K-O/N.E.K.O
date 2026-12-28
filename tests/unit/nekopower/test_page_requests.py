@@ -458,3 +458,25 @@ async def test_without_a_number_it_is_as_it_was(tab: Page) -> None:
     assert len(await tab.said()) == 2 and not any("request" in said for said in await tab.said())
     for bad in ("short", 12345678, "x" * 65):
         assert (await tab.post(path, request=bad, **body))[0] == 400
+
+
+async def test_a_task_agent_is_made_once_and_the_page_that_did_not_hear_of_it_is_told_which(tab: Page) -> None:
+    form = {"name": "Ledger tool", "lanlan_name": "Lan"}
+    replies = await asyncio.gather(*(tab.post("/familiars", request=N, **form) for _time in range(2)))
+    (status, made), again = replies
+    assert status == 200 and again == (status, made)
+    _status, settled = await tab.post(f"/requests/{N}/settle")
+    assert (settled["state"], settled["session_id"]) == ("taken", made["session_id"])
+
+    # Refused, nobody was made by it, though one of that name is here.
+    other = N[::-1]
+    status, refused = await tab.post("/familiars", request=other, **form)
+    assert (status, refused["detail"]["code"]) == (400, "name_taken")
+    assert (await tab.post(f"/requests/{other}/settle"))[1]["state"] == "not_taken"
+
+    # Asked about before it came, nobody is made should it come yet.
+    late = f"{N[:-1]}7"
+    assert (await tab.post(f"/requests/{late}/settle"))[1]["state"] == "not_taken"
+    status, refused = await tab.post("/familiars", request=late, name="Garden", lanlan_name="Lan")
+    assert (status, refused["detail"]["code"]) == (409, "not_taken")
+    assert [project.name for project in await tab.host.space.list_projects()] == ["Ledger tool"]

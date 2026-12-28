@@ -1949,7 +1949,10 @@ class DelegationMixin:
             return parent.workdir
         root = Path(parent.workdir) if parent.workdir else self._paths.work_dir(parent.id, parent.project)
         wanted = root / cwd
-        if await asyncio.to_thread(is_inside, wanted, root):
+        # (N.E.K.O's own data, where the parent's directory holds that, is as good as elsewhere: the parent is asked about it.)
+        if await asyncio.to_thread(is_inside, wanted, root) and await self._whose_data(
+            parent.id, str(wanted), str(root), writes=True
+        ) is None:
             return str(wanted)
         logger.info("child task agent of %s asked for a folder outside its parent's; using the parent's", parent.id)
         return str(root)

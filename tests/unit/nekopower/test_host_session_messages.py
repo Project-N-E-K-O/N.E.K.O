@@ -36,6 +36,7 @@ from config.prompts import prompts_nekopower_sessions as words
 from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
 from nekopower.host import records
 from nekopower.host.ledger import COMMISSION_OVER_REASON, Ledger, MessageLimits
+from nekopower.host.permissions import DENIED_NO_ANSWER
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, usage
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
@@ -3137,16 +3138,16 @@ async def test_a_file_is_a_sessions_record_by_where_it_is_and_a_directory_that_h
             "reason": words.SESSION_RECORD_READ_REFUSED,
         }
     # What else is among the files the commission works on is read and searched as ever: the
-    # names in that directory, a folder in it, a file of the same name elsewhere, the folder
-    # all of it is in.
+    # names in that directory, a folder in it, a file of the same name elsewhere.
     for tool, path in (
         ("glob", own_directory),
         ("grep", own_directory / "outputs"),
         ("read", plain),
         ("grep", Path(place.workdir)),
-        ("grep", own_directory.parent),
     ):
         assert (await ruling(tool, "workdir_files", path))["allow"] is True, (tool, path)
+    # The user is asked about a search of the folder all of it is in (``test_host_own_data``); nobody answers here.
+    assert await ruling("grep", "workdir_files", own_directory.parent) == {"allow": False, "reason": DENIED_NO_ANSWER}
 
 
 # ---------------------------------------------------------------------------
@@ -3914,10 +3915,10 @@ async def test_a_directory_that_holds_a_record_under_a_second_name_is_not_search
     assert (await asked("grep", project / "docs"))["allow"] is True
     # Listing names reads no file.
     assert (await asked("glob", project))["allow"] is True
-    # A folder the caller works in that holds the other session's own directory is ruled on as
-    # before (a search of it is left alone): the record lies there under its first name, which
-    # is not what is looked for, and that directory is not gone into.
-    assert (await asked("grep", Path(place.session_dir).parent, "workdir_files"))["allow"] is True
+    # A folder the caller works in that holds the other session's own directory is not refused for
+    # a second name: the record lies there under its first, which is not what is looked for, and
+    # that directory is not gone into. The user is asked (``test_host_own_data``); nobody answers here.
+    assert await asked("grep", Path(place.session_dir).parent, "workdir_files") == {"allow": False, "reason": DENIED_NO_ANSWER}
     # Among the files the caller itself works on, the same: a folder of its own that holds the
     # second name is not searched, the others are.
     mine = Path(second.workdir)

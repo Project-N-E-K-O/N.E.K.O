@@ -2732,7 +2732,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
    晴窗：底换成两层，下面是点亮的渐变、宽度跟着 --nk-wash 从 0 铺到满，上面是最前面那道柔光。
    星辉：--nk-wash 一直是 1（一下就亮），过曝和散开的金光跟着 --nk-flare 走。
    开关、勾选格、档位的圆各有自己的写法（见各自那一节），不走这一条 */
-.is-just-lit:not(.nk-track > button, .nk-switch, .nk-pawmark, .nk-switch-shim) {
+.is-just-lit:not(.nk-track > button, .nk-switch, .nk-pawmark, .nk-switch-shim, .nk-starswitch__star) {
   background-image: linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a) * 100%), transparent), transparent), var(--nk-lit) !important;
   background-repeat: no-repeat !important;
   background-size: var(--nk-wash-front-w) 100%, calc(var(--nk-wash) * 100%) 100% !important;
@@ -3059,6 +3059,8 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 :root .nk-quietlink:hover { color: var(--nk-hover-ink, var(--nk-primary-ink)); border-bottom-color: var(--nk-primary); }
 :root .nk-quietlink:active { opacity: .7; }
 :root .nk-quietlink:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; border-radius: var(--nk-r-mark); }
+/* 放不下的字临时成了停靠点（data-nk-hover-tab，neko-ui.js 加的记号）：聚焦的框跟着带一点圆角。自己有圆角的用自己的 */
+:where([data-nk-hover-stop]:focus-visible) { border-radius: var(--nk-r-mark); }
 :lang(en) .nk-quietlink, :lang(ru) .nk-quietlink, :lang(es) .nk-quietlink, :lang(pt) .nk-quietlink { letter-spacing: calc(var(--nk-ls, 1) * .08em); }
 /* 小号：和页面标题、一颗按钮排在同一条上的入口（控制台里「打开事务所」）。字和按钮一样大，用主色，不和标题抢。 */
 :root .nk-quietlink--sm { gap: 6px; padding: 5px 0 4px; color: var(--nk-primary-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .06em); }

@@ -455,6 +455,18 @@ describe('what the user said', () => {
     expect(startCommission).toHaveBeenCalledWith('a', '排一下', expect.any(String))
     expect(shown()).toEqual([])
   })
+  it('is not taken for what is carried along from an earlier one in the same words', async () => {
+    vi.mocked(startCommission).mockResolvedValueOnce({ commission_id: 'c1' })
+    await store.say('a', '排一下', 'start')
+    const at = store.journal!.last.value
+    store.journal!.put({ ...brief(at + 1, '排一下'), earlier: true })
+    await store.say('a', '再说一句', 'tell')
+    expect(store.sent.map((each) => each.text)).toContain('排一下')
+    store.journal!.put(brief(at + 2, '排一下'))
+    vi.mocked(tellCommission).mockResolvedValueOnce({ success: true })
+    await store.say('a', '还有一句', 'tell')
+    expect(store.sent.map((each) => each.text)).not.toContain('排一下')
+  })
   it('is not taken for something said earlier in the same words, nor two for one', async () => {
     pushed.open()
     vi.mocked(startCommission).mockResolvedValueOnce({ commission_id: 'c8' }).mockResolvedValueOnce({ commission_id: 'c9' })
@@ -836,6 +848,13 @@ describe('what the user said', () => {
         await store.takeBackWaiting('a', given)
         await wait()
         expect(store.drafts.a).toBe('先称厨房')
+      })
+      it('all of it taken back, what was said to an earlier one stays there: it is not in the input as well', async () => {
+        pushed.item({ session: 'a', entry: { ...word, earlier: true, rev: store.journal!.last.value + 1 } })
+        vi.mocked(takeBackCommission).mockReset().mockResolvedValueOnce({ stopped: true })
+        await store.takeBackWaiting('a', given)
+        await wait()
+        expect(store.drafts.a).toBe(given.text)
       })
       it('where nobody could say, that is not said any more once the user goes on with something else; it is looked up all the same', async () => {
         unread()
@@ -1299,6 +1318,19 @@ describe('what the user said', () => {
         await store.loadSessions()
         store.drafts.a = ''
         if (more) await store.say('a', '甲改过', 'tell')
+        vi.mocked(settleRequest).mockResolvedValue({ state: 'taken', commission_id: 'c9', run: 1 })
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect(vi.mocked(takeBackCommission).mock.calls).toEqual(stopped)
+      })
+      it.each([[true, [['c9', { run: 1, ...had }]]], [false, []]])('taken back as it began, it is stopped where all that is new is what was carried along from an earlier one: %s', async (earlier, stopped) => {
+        await store.say('a', '甲', 'start')
+        await settle()
+        store.takeBack(store.sent[0]!.id)
+        working('c9')
+        await store.loadSessions()
+        const told = brief(store.journal!.last.value + 5, '早先说的')
+        pushed.item({ session: 'a', entry: { ...told, turn: null, commission: 'c9', ...(earlier && { earlier }) } })
         vi.mocked(settleRequest).mockResolvedValue({ state: 'taken', commission_id: 'c9', run: 1 })
         await vi.advanceTimersByTimeAsync(3000)
         await settle()

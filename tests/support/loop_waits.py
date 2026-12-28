@@ -55,3 +55,18 @@ async def wait_until(predicate: Callable[[], object], timeout: float = 5.0, *, p
         if budget.spent():
             raise AssertionError("condition not reached")
         await _sleep(poll)
+
+
+async def wait_finished(task: asyncio.Future, timeout: float = 5.0, *, poll: float = _POLL_S) -> object:
+    """Wait for a task to end, then return its result or raise its exception.
+
+    ``asyncio.wait_for(task, 2)`` with the stall protection above: its timer and
+    the turns the task still needs come due together after a stall, and the
+    timer wins. Like ``wait_for`` it cancels the task when time is up, but does
+    not wait for it to end.
+    """
+    try:
+        await wait_until(task.done, timeout, poll=poll)
+    finally:
+        task.cancel()  # Does nothing to a task that has ended.
+    return task.result()

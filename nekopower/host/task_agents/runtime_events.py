@@ -40,6 +40,7 @@ from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
     FINAL_STATUSES,
+    SAID_WITH_THE_NEXT_REASON,
     SESSION_ROWS_PREFIX,
     Commission,
     Transition,
@@ -78,7 +79,9 @@ from .types import (
     _TURN_ROWS,
     _Unwritten,
 )
-from .untold import Given, given_as, refusal_of, sent_since, taken_up_to, texts_of, wakes_taken_back, what_became_of
+from .untold import (
+    HEARD_BEFORE_THE_ANSWER, Given, given_as, refusal_of, sent_since, taken_up_to, texts_of, wakes_taken_back, what_became_of,
+)
 
 
 class RuntimeEventsMixin:
@@ -1102,6 +1105,15 @@ class RuntimeEventsMixin:
             self._settle_call_soon(given.receipt, "failed")
         return given
 
+    def _note_said_once_more(self, session: _Session) -> None:
+        """What a commission was given is with its session: what that says once more is not said where it was said before as well. Nothing is awaited."""
+        rows, session.said_once_more = session.said_once_more, ()
+        if rows:
+            for row in rows:
+                self._settles.setdefault(row, ("void", SAID_WITH_THE_NEXT_REASON, None))
+            self._untold.settle(rows)
+            self._spawn(self._write_settled())
+
     def _note_what_became(self, session: _Session, event: dict[str, Any]) -> None:
         """Note what an event of a session says became of what it was sent (``what_became_of``). Nothing is awaited."""
         became = what_became_of(session, event)
@@ -1211,6 +1223,7 @@ class RuntimeEventsMixin:
             # Not on record: noted with the next event of the session.
             session.opening_sent = True
             raise
+        self._note_said_once_more(session)
         # What copies of the session finished, said with that message: left
         # among what an opening tells until it is on record as told, so that
         # it is not steered in meanwhile (``_tell_of_copies``).
@@ -1361,6 +1374,7 @@ class RuntimeEventsMixin:
                 session.awaiting_prompt = True
                 session.question_id = question["id"]
                 session.run_ended = False
+                await self._have_it_wait_for_the_answer(session)
                 if session.carries_on_for is not None and session.handing_back is None:
                     # A copy that was to hand its commission back asked the
                     # user instead: what it is to do next is the answer's to
@@ -2259,16 +2273,21 @@ class RuntimeEventsMixin:
 
         return said
 
-    def _more_to_say(self, session: _Session) -> bool:
+    def _more_to_say(self, session: _Session, *, before_the_answer: bool = False) -> bool:
         """Whether something waits that a session can still be told; not one that hands over what it has, being allowed no more.
 
         Not the answer to what it stands at: that is its next work, and nothing it is told in this one.
+        ``before_the_answer``: nor what waits for that, and is told with it.
         """
         if session.wind_up_left is not None:
             return False
         if self._results_to_come[session.commission_id]:
             return True
-        return any(not session.awaiting_prompt or not word.answers(session.question_id) for word in self._untold.sayable(session))
+        return any(
+            word.kind in HEARD_BEFORE_THE_ANSWER if before_the_answer
+            else not session.awaiting_prompt or not word.answers(session.question_id)
+            for word in self._untold.sayable(session)
+        )
 
     @staticmethod
     def _stuck_on_account(session: _Session, event: dict[str, Any]) -> RuntimeUnavailable | None:
@@ -2504,6 +2523,10 @@ class RuntimeEventsMixin:
             self._give_back_woken(commission_id)
             await self._release(commission_id)
         elif command == "prompt":
+            if turned_away is None and _number(event.get("serial")) is not None:
+                # Nothing this session was sent: its runtime had closed the one before as the user's answer was on its
+                # way there, and this one is opened with that.
+                return
             # Refused, so it is not in the transcript: what the user said
             # with it waits, as when the start itself fails.
             # Counted back above: none taken means the work did not start.

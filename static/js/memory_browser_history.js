@@ -51,8 +51,8 @@
     let dayRole = 'all';
     let feed = null;
     let jump = null;
-    let currentDay = '';
-    let spyHeld = false;
+    // 空字符串是没有日期的记录，null 表示还没有选中任何一组。
+    let currentDay = null;
     let missedDay = '';
     // 翻到过的日子（换人才清）：小月历上的小点
     let visitedDays = new Set();
@@ -335,6 +335,8 @@
             scanning: false,
             error: false,
             wanted: '',
+            // 定位只暂停当前列表的滚动跟随，筛选后新列表从第一次滚动起就跟随。
+            spyHeld: false,
             controller: null,
             listEl: el('div', { className: 'history-col' }),
             statusEl: el('div', { className: 'history-status', 'aria-live': 'polite' }),
@@ -419,6 +421,13 @@
         } catch (_error) {
             if (controller.signal.aborted || target !== feed) return;
             target.error = true;
+            if (target.wanted) {
+                // 补取失败，目录和声纹回到正文所在的日子，后续翻页不再追赶失败的目标。
+                target.wanted = '';
+                target.spyHeld = false;
+                // 搜索结果可能暂时遮住按天阅读区，此时不能用隐藏章节的坐标。
+                currentDay = refs.dayScroll.clientHeight ? dayAtScrollPosition() : target.dayBeforeJump;
+            }
         }
         target.controller = null;
         target.busy = false;
@@ -460,7 +469,7 @@
         stopFeed();
         feed = newFeed('');
         missedDay = '';
-        currentDay = '';
+        currentDay = null;
         if (!keepShown && refs) refs.dayScroll.replaceChildren(feed.listEl, feed.statusEl);
         paintDays();
         readOnIfNear();
@@ -496,7 +505,7 @@
         jump = null;
         if (!rows.length) {
             missedDay = day;
-            currentDay = '';
+            currentDay = null;
             paintDays();
             return;
         }
@@ -737,7 +746,7 @@
         node.append(img);
     }
 
-    function paintDays() {
+    function paintDays({ revealCurrent = false } = {}) {
         if (!refs) return;
         const state = dayState();
         const shown = refs.dayScroll.firstElementChild;
@@ -747,7 +756,7 @@
         refs.dayStage.classList.toggle('is-waiting', waiting);
         if (!waiting) swapNote(dayNote(state));
         if (!waiting) {
-            paintToc();
+            paintToc(revealCurrent);
             paintFeedStatus();
         }
         paintOther();
@@ -795,7 +804,18 @@
 
     // ── 画：日子的目录 ──
 
-    function paintToc() {
+    function currentDayInView(list) {
+        const current = list.querySelector('.history-day[aria-current="true"]');
+        if (!current) return false;
+        const box = list.getBoundingClientRect();
+        const rect = current.getBoundingClientRect();
+        // 翻页途中只在边缘露出一小截时，重绘不要把日期拉回来。
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        return x > box.left && x < box.right && y > box.top && y < box.bottom;
+    }
+
+    function paintToc(revealCurrent) {
         const list = refs.toc;
         const holder = list.contains(document.activeElement) ? document.activeElement.closest('[data-toc]') : null;
         // 没写日子的那几句要翻到头才凑得齐，凑齐之前不列：列了也点不到
@@ -824,12 +844,15 @@
                 onClick: function () { if (!feed.busy) readOn(); },
             }, [el('span', { textContent: olderText(feed.busy) }), icon('caret', 'history-caret')]));
         }
+        // 同步来的日期可能插在当前日期之前。原来看得见就跟随，用户已翻远则保留位置。
+        const follow = revealCurrent || currentDayInView(list);
         const top = list.scrollTop;
         const left = list.scrollLeft;
         list.replaceChildren(...nodes);
-        list.scrollTop = top;
-        list.scrollLeft = left;
-        markCurrentDay(currentDay || (feed.days.size ? days[0] : ''));
+        if (list.scrollTop !== top) list.scrollTop = top;
+        if (list.scrollLeft !== left) list.scrollLeft = left;
+        const day = currentDay ?? (feed.days.size ? days[0] : null);
+        markCurrentDay(day, { reveal: follow || day !== currentDay });
         if (!holder) return;
         const again = nodes.find(function (node) { return node.getAttribute('data-toc') === holder.getAttribute('data-toc'); });
         (again || nodes[nodes.length - 1] || list).focus({ preventScroll: true });
@@ -848,9 +871,13 @@
             'data-day': day,
             'aria-label': dayLabel(day) + (rows ? ' · ' + htr('lineCount', '{{count}} 句', { count: rows.length }) : ''),
             onClick: function () {
+                // 更换筛选条件后，首批数据到达前仍展示旧目录，不能用它改变新列表的选中日。
+                if (!feed.days.has(day) && !feed.pending.has(day)) return;
                 stopJump();
                 missedDay = '';
-                paintDays();
+                // 先选中点到的日期，避免补取记录时重绘目录误选第一天并切换声纹。
+                currentDay = day;
+                paintDays({ revealCurrent: true });
                 goToDay(day, null, true);
             },
         }, [
@@ -862,16 +889,27 @@
         ]);
     }
 
-    function markCurrentDay(day) {
-        currentDay = missedDay ? '' : day;
+    // 仅传日期和记录标识，不复制消息正文。
+    function syncOrbitDay() {
+        const inHistory = activeTab === 'history';
+        const day = inHistory ? (currentDay ?? '') : '';
+        const rows = inHistory && feed && feed.days.get(currentDay);
+        window.dispatchEvent(new CustomEvent('neko:memory-orbit-day', {
+            detail: { inHistory, day, ids: rows ? rows.map(entry => entry.id) : [] },
+        }));
+    }
+
+    function markCurrentDay(day, { reveal = true } = {}) {
+        currentDay = missedDay ? null : day;
         let current = null;
         refs.toc.querySelectorAll('.history-day').forEach(function (node) {
-            const on = !missedDay && node.dataset.day === currentDay && (Boolean(currentDay) || feed.days.has(''));
+            const on = node.dataset.day === currentDay;
             if (on) node.setAttribute('aria-current', 'true');
             else node.removeAttribute('aria-current');
             if (on) current = node;
         });
-        if (current) revealIn(refs.toc, current);
+        if (current && reveal) revealIn(refs.toc, current);
+        if (activeTab === 'history') syncOrbitDay();
     }
 
     // 只滚这个框自己，不带着外面一起滚
@@ -892,8 +930,11 @@
         if (!chapter) {
             // 目录最底下那天还没取全：先记着要去，取全了再过去
             if (feed.pending.has(day)) {
+                feed.dayBeforeJump = dayAtScrollPosition();
                 feed.wanted = day;
-                readOnIfNear();
+                feed.spyHeld = true;
+                // 主动选日也可以重试，自动预取仍在失败时暂停。
+                readOn();
             }
             return;
         }
@@ -903,7 +944,7 @@
         const scroller = refs.dayScroll;
         const gap = row ? Math.max(0, (scroller.clientHeight - row.offsetHeight) / 3) : 20;
         const top = scroller.scrollTop + (row || chapter).getBoundingClientRect().top - scroller.getBoundingClientRect().top - gap;
-        spyHeld = true;
+        feed.spyHeld = true;
         markCurrentDay(day);
         scroller.scrollTo({ top: top, behavior: smooth && !prefersReducedMotion() ? 'smooth' : 'instant' });
         if (!row) return;
@@ -911,16 +952,22 @@
         row.focus({ preventScroll: true });
     }
 
+    function dayAtScrollPosition() {
+        const line = refs.dayScroll.getBoundingClientRect().top + 72;
+        let current = feed.listEl.firstElementChild;
+        for (const chapter of feed.listEl.children) {
+            if (chapter.getBoundingClientRect().top > line) break;
+            current = chapter;
+        }
+        return current ? current.dataset.day : null;
+    }
+
     function onDayScroll() {
         if (!refs.dayScroll.clientHeight) return;
         feed.top = refs.dayScroll.scrollTop;
-        if (!spyHeld) {
-            const line = refs.dayScroll.getBoundingClientRect().top + 72;
-            let current = feed.listEl.firstElementChild;
-            Array.from(feed.listEl.children).forEach(function (chapter) {
-                if (chapter.getBoundingClientRect().top <= line) current = chapter;
-            });
-            if (current && current.dataset.day !== currentDay) markCurrentDay(current.dataset.day);
+        if (!feed.spyHeld) {
+            const day = dayAtScrollPosition();
+            if (day !== null && day !== currentDay) markCurrentDay(day);
         }
         readOnIfNear();
     }
@@ -1516,11 +1563,11 @@
         setViewing(name);
     }
 
-    // 回到这一页签：走开时断掉的接着取
-    function resume() {
+    // 后台同步也会恢复读取，只有重新进入历史页时才主动定位当前日期。
+    function resume({ revealCurrent = false } = {}) {
         if (!canRead()) return;
         if (!search) {
-            paintDays();
+            paintDays({ revealCurrent });
             readOnIfNear();
             return;
         }
@@ -1532,10 +1579,12 @@
     }
 
     function handleTabChanged(tab) {
+        const wasHistory = activeTab === 'history';
         activeTab = tab;
+        if (wasHistory || tab === 'history') syncOrbitDay();
         if (tab === 'history') {
             loadHistoryCharacters();
-            resume();
+            resume({ revealCurrent: !wasHistory });
             return;
         }
         // 走开了：在路上的都作废，晚到的不往一块看不见的地方画
@@ -1655,7 +1704,18 @@
         ]);
 
         const other = el('p', { id: 'memory-history-other', className: 'history-other', hidden: true });
-        const byDay = el('div', { className: 'history-by-day' }, [other, toc]);
+        function stepDays(direction) {
+            return el('button', {
+                type: 'button', className: 'orbit-step',
+                onClick: function () {
+                    toc.scrollBy({ left: direction * Math.max(120, toc.clientWidth - 80),
+                        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+                },
+            }, [icon(direction < 0 ? 'left' : 'right')]);
+        }
+        const prevDays = stepDays(-1);
+        const nextDays = stepDays(1);
+        const byDay = el('div', { className: 'history-by-day' }, [other, prevDays, toc, nextDays]);
         const foot = el('div', { className: 'history-foot' }, [jumpBtn, calendar]);
 
         const dayScroll = el('div', { id: 'memory-history-items', className: 'history-scroll', tabindex: '0', role: 'region' });
@@ -1688,7 +1748,7 @@
             hitStage,
         ]);
         refs = {
-            shell, searchInput, searchBtn, clearBtn, moreBtn, menu, other, toc, byDay, foot, jumpBtn,
+            shell, searchInput, searchBtn, clearBtn, moreBtn, menu, other, toc, byDay, prevDays, nextDays, foot, jumpBtn,
             calendar, calendarPrev, calendarNext, calendarTitle, calendarWeek, calendarGrid, calendarKey, calendarLatest,
             results, hitCount, who, hits, hitStatus, dayStage, dayScroll, dayNote: dayNoteEl,
             hitStage, hitScroll, context, contextDay, contextWhole, contextRows,
@@ -1699,9 +1759,20 @@
         hits.addEventListener('scroll', moreHitsIfNear, { passive: true });
         // 目录点了滚过去的那一段路走完了，或者人自己动手滚了：目录重新跟着走
         ['scrollend', 'wheel', 'touchmove', 'keydown'].forEach(function (name) {
-            dayScroll.addEventListener(name, function () { spyHeld = false; }, { passive: true });
+            dayScroll.addEventListener(name, function () { feed.spyHeld = false; }, { passive: true });
         });
         new ResizeObserver(readOnIfNear).observe(dayScroll);
+        // 竖排目录、窄屏横条与圆盘日期条之间切换时重新定位，普通重绘不打断手动翻阅。
+        let tocLayout;
+        new ResizeObserver(function () {
+            if (!toc.clientWidth || !toc.clientHeight) return;
+            const layout = prevDays.offsetWidth ? 'orbit' : getComputedStyle(toc).flexDirection;
+            if (tocLayout && tocLayout !== layout) {
+                const current = toc.querySelector('.history-day[aria-current="true"]');
+                if (current) revealIn(toc, current);
+            }
+            tocLayout = layout;
+        }).observe(toc);
         shell.addEventListener('keydown', function (event) {
             if (event.key !== 'Escape' || event.defaultPrevented) return;
             if (openPop) closePop(true);
@@ -1729,6 +1800,8 @@
     }
 
     function applyCopy() {
+        setLabel(refs.prevDays, tr('common.prevPage', '上一页'));
+        setLabel(refs.nextDays, tr('common.nextPage', '下一页'));
         refs.searchInput.placeholder = htr('searchPlaceholder', '搜索历史对话中的文字');
         refs.searchInput.setAttribute('aria-label', htr('searchLabel', '搜索历史对话'));
         setLabel(refs.searchBtn, htr('searchBtn', '搜索'));

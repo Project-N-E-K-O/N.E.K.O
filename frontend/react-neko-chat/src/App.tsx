@@ -676,6 +676,10 @@ type CompactChatAppProps = ChatWindowProps & {
   captionManagedByStore?: boolean;
 };
 
+function refreshCompactChoiceGeometry() {
+  window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+}
+
 function CompactChatApp(props: CompactChatAppProps) {
   const {
     audioMessageControl,
@@ -848,6 +852,7 @@ function CompactChatApp(props: CompactChatAppProps) {
     localAvatarToolCatalog,
     avatarToolRuntime,
     avatarToolManagerOpen,
+    hasAvatarToolManagerAnchor: avatarToolManagerAnchorRect !== null,
     setAvatarToolManagerOpen,
     compactInputShellRef,
     compactInputToolToggleRef,
@@ -1150,6 +1155,7 @@ function CompactChatApp(props: CompactChatAppProps) {
     compactChoiceLayerRef,
     compactVisitLayerRef,
     compactChoiceLayerPlacement,
+    compactChoiceLayoutPending,
     refreshCompactStackPlacement,
   } = useCompactChoicePlacement({
     galgameOptions,
@@ -1456,10 +1462,22 @@ function CompactChatApp(props: CompactChatAppProps) {
     compactPointerGuardRef.current?.guardSoft();
   }, []);
 
+  const compactChoicesSuspended = compactCollapsing || compactChoiceLayoutPending;
+  const previousCompactChoicesSuspendedRef = useRef(false);
+  useLayoutEffect(() => {
+    const resumed = previousCompactChoicesSuspendedRef.current && !compactChoicesSuspended;
+    previousCompactChoicesSuspendedRef.current = compactChoicesSuspended;
+    // 移除 inert 不改变尺寸，布局回传和超时恢复都要让宿主重算点击区域。
+    if (resumed && compactChoiceLayerOpen) {
+      refreshCompactChoiceGeometry();
+    }
+  }, [compactChoiceLayerOpen, compactChoicesSuspended]);
+
   // 选项冒出来：鼠标底下可能换成了选项。和选项按钮自己的可点条件一致：加载占位、加载中的旧选项、
   // 输入框禁用时（比如在录音）都是灰的，变成能点的那一刻也算冒出来
+  const compactChoicesDisabled = composerDisabled || compactChoicesSuspended;
   const compactChoicesClickable = compactChoiceLayerOpen
-    && !composerDisabled
+    && !compactChoicesDisabled
     && (choicePromptHasOptions || (visibleGalgameStyleOptions.length > 0 && !visibleGalgameStyleLoading));
   const previousCompactChoicesClickableRef = useRef(compactChoicesClickable);
   useEffect(() => {
@@ -1993,6 +2011,11 @@ function CompactChatApp(props: CompactChatAppProps) {
       data-compact-geometry-owner={isCompactSurface ? 'surface' : undefined}
       data-compact-no-drag={isCompactSurface ? 'true' : undefined}
       data-choice-layer-open={compactChoiceLayerOpen ? 'true' : 'false'}
+      {...(compactChoicesSuspended ? { inert: '' } : {})}
+      onAnimationEnd={isCompactSurface ? (event) => {
+        // 入场位移不会触发 ResizeObserver，动画结束后再量一次最终点击区域。
+        if (event.animationName === 'compact-choice-in') refreshCompactChoiceGeometry();
+      } : undefined}
       data-chat-surface-mode={chatSurfaceMode}
       data-compact-choice-placement={isCompactSurface ? compactChoiceLayerPlacement : undefined}
     >
@@ -2015,7 +2038,7 @@ function CompactChatApp(props: CompactChatAppProps) {
                     className="composer-galgame-option"
                     // 离条最近的先出来：在上方时最下面那个离条最近
                     style={{ '--compact-choice-order': compactChoiceLayerPlacement === 'above' ? Math.min(3, visibleGalgameStyleOptions.length) - 1 - index : index } as CSSProperties}
-                    disabled={composerDisabled || visibleGalgameStyleLoading}
+                    disabled={compactChoicesDisabled || visibleGalgameStyleLoading}
                     tabIndex={compactChoiceLayerOpen && galgameStyleOptionsVisible ? 0 : -1}
                     onMouseEnter={prepareComposerOptionMarquee}
                     onMouseLeave={clearComposerOptionMarquee}
@@ -2075,7 +2098,7 @@ function CompactChatApp(props: CompactChatAppProps) {
         >
           {choicePrompt.source === 'mini_game_invite' ? (
             <MiniGameInvitePrompt key={choicePrompt.sessionId} prompt={choicePrompt} presentation="bubble"
-              disabled={composerDisabled || !compactChoiceLayerOpen} onSelect={(option) => {
+              disabled={compactChoicesDisabled || !compactChoiceLayerOpen} onSelect={(option) => {
                 if (submittingRef.current) return;
                 submittingRef.current = true;
                 try {
@@ -2100,7 +2123,7 @@ function CompactChatApp(props: CompactChatAppProps) {
                 key={`${index}-${option.choice}`}
                 type="button"
                 className="composer-galgame-option composer-choice-option"
-                disabled={composerDisabled}
+                disabled={compactChoicesDisabled}
                 onMouseEnter={prepareComposerOptionMarquee}
                 onMouseLeave={clearComposerOptionMarquee}
                 onFocus={prepareComposerOptionMarquee}

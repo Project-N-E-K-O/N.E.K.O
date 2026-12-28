@@ -221,6 +221,7 @@ describe('extractNekoUiFloatbarScript', () => {
     // the marks the console's own markup uses: it has no window.NekoUI to call
     expect(script).toContain("'data-nk-hover-row'")
     expect(script).toContain("'data-nk-hover-line'")
+    expect(script).toContain("'data-nk-hover-tab'")
     expect(() => extractNekoUiFloatbarScript(nekoUiScript.replace(/\n\s*installHoverScroll\(\);\n/, '\n'))).toThrow(
       /missing required symbol: installHoverScroll\(\);/,
     )

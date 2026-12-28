@@ -1,5 +1,5 @@
 <template>
-  <div class="kpage" :class="`kpage--${place}`" data-testid="kind-page">
+  <div class="kpage" :class="`kpage--${place}`" data-nk-hover-tab data-testid="kind-page">
     <template v-if="row">
       <slot name="crumb"><button type="button" class="kpage__back" @click="router.push({ name: 'AgencySummon', query: { ...route.query, kind: row.name } })"><NekoIcon :icon="iconChevLeft" :size="16" /><span>{{ t('kinds.who.title') }}</span></button></slot>
       <section class="kpage__hero" :data-kind="row.name">
@@ -247,16 +247,20 @@ const can = computed(() => {
 .kpage__intro h1.is-latin { letter-spacing: calc(var(--nk-ls) * .04em); white-space: nowrap; }
 .kpage__intro h1.is-long { padding-top: 14px; font-size: var(--nk-fs-2xl); }
 .kpage__state { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); white-space: nowrap; }
-.kpage__state span { margin-inline-start: 4px; color: var(--nk-ink-2); }
-.kpage__state .nk-status-dot { width: 8px; height: 8px; --d: var(--nk-dot-off); background: var(--d); box-shadow: 0 0 0 4px color-mix(in srgb, var(--d) 20%, transparent); }
+/* What is said beside how it stands gives way, as the lines below do. */
+.kpage__state span { min-width: 0; margin-inline-start: 4px; overflow: hidden; text-overflow: ellipsis; color: var(--nk-ink-2); }
+.kpage__state .nk-status-dot { flex: none; width: 8px; height: 8px; --d: var(--nk-dot-off); background: var(--d); box-shadow: 0 0 0 4px color-mix(in srgb, var(--d) 20%, transparent); }
 .kpage__state.is-ok .nk-status-dot { --d: var(--nk-dot-ok); }
 .kpage__state.is-warn .nk-status-dot { --d: var(--nk-dot-warn); }
 .kpage__state.is-warn, .kpage__state.is-warn span { color: var(--nk-warn); }
-/* What is to be heeded is read whole: where the two do not fit side by side, it goes under the other. */
+/* What is to be heeded is read whole: where the two do not fit side by side, it goes under the other. Too long for the page all the same, a line ends in an ellipsis and scrolls while it is pointed at (neko-ui.js). */
 .kpage__can { display: flex; flex-wrap: wrap; gap: 16px 32px; margin-top: 20px; }
-.kpage__can ul { display: grid; align-content: start; row-gap: 7px; margin: 0; padding: 0; list-style: none; }
+.kpage__can section { min-width: 0; max-width: 100%; }
+.kpage__can ul { display: grid; grid-template-columns: minmax(0, max-content); align-content: start; row-gap: 7px; margin: 0; padding: 0; list-style: none; }
 .kpage__can h2 { margin: 0 0 10px; color: var(--nk-ink-2); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); }
-.kpage__can li { display: flex; align-items: center; gap: 9px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: nowrap; }
+.kpage__can li { display: flex; align-items: center; gap: 9px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.kpage__can li .nk-icon { flex: none; }
+.kpage__can li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kpage__can .is-heed li { color: var(--nk-warn); }
 .kpage__go { display: flex; align-items: center; gap: 18px; margin-top: 22px; }
 .kpage__failed { margin: 56px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }

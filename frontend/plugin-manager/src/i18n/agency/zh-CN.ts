@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: '家里的',
     asks: {
-      every_tool: { short: '每一步都先问', long: '每一步都先问你' },
-      writes_and_commands: { short: '改东西前先问', long: '读文件不会先问你' },
+      every_tool: { short: '跑命令前先问', long: '跑命令、动文件夹外的东西先问你' },
+      writes_and_commands: { short: '改外面的东西前先问', long: '文件夹里的读写不一定先问' },
       none: { short: '做什么都不问', long: '做什么都不会先问你' },
       untried: { short: '还没试过', long: '我们还没试过这一种，它动手前可能不会先问你' },
     },
@@ -135,7 +135,6 @@ const messages: AgencyMessages = {
   trouble: {
     unsaid: {
       plain: '还有 **{count} 句**它没听到',
-      left: '还有 **{count} 句**它没听到，{act}也不会带上',
       told: '还有 **{count} 句**它没听到，{act}会一起说',
     },
     failed: '这件事没办成',
@@ -166,6 +165,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: '「AI 服务」里用的是 ChatGPT 订阅，给不了它',
       host_model_none: '「AI 服务」里还没配模型',
       host_model_unsupported: '它用不了「AI 服务」里的模型',
+      process_exited: '它的程序中途断掉了',
+      host_ended: '还没做完，N.E.K.O 就关掉了',
     },
   },
   notice: {
@@ -191,6 +192,8 @@ const messages: AgencyMessages = {
       run_command: '{name}想跑一条命令',
       outside_read: '{name}想看它文件夹外面的东西',
       outside_write: '{name}想改它文件夹外面的东西',
+      own_read: '{name}想看的地方里有 N.E.K.O 的数据',
+      own_write: '{name}想改 N.E.K.O 的数据',
       workdir_files: '{name}想改一个文件',
       browser: '{name}想用浏览器',
       keyboard_mouse: '{name}想用键盘和鼠标',
@@ -202,6 +205,8 @@ const messages: AgencyMessages = {
       run_command: '想跑一条命令',
       outside_read: '想看文件夹外面的东西',
       outside_write: '想改文件夹外面的东西',
+      own_read: '会看到 N.E.K.O 的数据',
+      own_write: '想改 N.E.K.O 的数据',
       workdir_files: '想改一个文件',
       browser: '想用浏览器',
       keyboard_mouse: '想用键盘和鼠标',

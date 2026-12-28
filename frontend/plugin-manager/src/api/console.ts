@@ -588,7 +588,8 @@ export const getTemplates = (project?: string | null) =>
   get<{ templates: FamiliarTemplate[] }>('/console/templates', project ? { project } : undefined)
 export const draftFamiliar = (text: string, workdir?: string) =>
   send<{ draft: FamiliarForm }>('post', '/console/familiars/draft', { text, workdir: workdir || undefined }, undefined, DRAFT_TIMEOUT_MS)
-export const makeFamiliar = (form: FamiliarForm & { workdir?: string }) =>
+/** `request`: the number of this request, to ask by whom it made (`settleRequest`). */
+export const makeFamiliar = (form: FamiliarForm & { workdir?: string; request?: string }) =>
   send<{ project: SpaceProject; session_id: string }>('post', '/console/familiars', { ...form, workdir: form.workdir || undefined })
 export const writeCard = (sessionId: string, lines: { title?: string; duty?: string; summary?: string }) =>
   send<{ written: string[] }>('patch', `/console/familiars/${encodeURIComponent(sessionId)}/card`, lines)
@@ -732,8 +733,10 @@ export interface Settled {
   status?: string
   code?: string
   note_taken?: boolean | null
+  /** The familiar that was made. */
+  session_id?: string
 }
-/** Of a request no reply came to, by its number (`request`, `randomId`). `commission`: what was said to that one; without, work that was handed over. */
+/** Of a request no reply came to, by its number (`request`, `randomId`). `commission`: what was said to that one; without, work that was handed over, or a familiar that was to be made. */
 export const settleRequest = (request: string, commission?: string, timeout?: number) =>
   send<Settled>('post', `/console/requests/${encodeURIComponent(request)}/settle`, commission ? { commission_id: commission } : {}, undefined, timeout)
 const SETTLE_MOST_MS = 6000

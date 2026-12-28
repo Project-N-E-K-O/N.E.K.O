@@ -161,6 +161,8 @@ export interface TurnEntry extends EntryBase, AccountStop {
   /** The same by its code, where it has one (`trouble.why` of the words): the page says it in its own words then. */
   code?: string | null
   usage?: TurnUsage
+  /** What it was for is over, as `end` says, and its run is at work still: it may have a word to say yet. */
+  running?: boolean
 }
 export interface BriefEntry extends EntryBase {
   type: 'brief'
@@ -171,10 +173,16 @@ export interface BriefEntry extends EntryBase {
   name?: string
   /** What the commission was given, not something said to it since. */
   given?: boolean
+  /** The user said it to an earlier commission, which did not hear it, and it was told this one with what that was given: they said nothing just then. */
+  earlier?: boolean
+  /** Of such a one that is an answer: what was asked there. */
+  asked?: string
   /** The user said it, and the familiar does not have it yet: it can be taken back. */
   unheard?: boolean
   /** The user said it, and what it was said to is over or stuck without its familiar having it. Gone on with, it is told it, and this is taken away. */
   unsaid?: boolean
+  /** And nobody is to be told it any more, whatever goes on with this: the user had it do something else, say. */
+  given_up?: boolean
   /** The user took it back. It is only told to a page that has it: nothing of it is shown. */
   gone?: boolean
   /** The number of the request of a page that it came with. */
@@ -254,6 +262,8 @@ export interface AskEntry extends EntryBase {
   answer?: string
   /** Its familiar does not have the answer, and what asked is over or stuck; as with what the user said (`BriefEntry`). */
   unsaid?: boolean
+  /** And nobody is to be told it any more, whatever goes on with this: the user had it do something else, say. */
+  given_up?: boolean
 }
 export interface Artifact { id: string; name: string; mime: string; bytes: number }
 export interface ReportEntry extends EntryBase {
@@ -307,6 +317,8 @@ export interface TurnOutline {
   failed: number
   has_reply: boolean
   files_changed: number
+  /** As of a turn (`TurnEntry`). */
+  running?: boolean
 }
 
 /** `between`: what belongs to no turn (`turn` null), whole. */

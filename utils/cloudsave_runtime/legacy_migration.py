@@ -837,7 +837,33 @@ def _defer_legacy_import_after_scan_error(error: OSError, source_root: Path | No
 
 
 def import_legacy_runtime_root_if_needed(config_manager) -> dict[str, Any]:
-    """One-time bootstrap import from legacy roots into the deterministic app data root."""
+    """One-time bootstrap import from legacy roots into the deterministic app data root.
+
+    Only the user's own data root may take the old data over. A process started on
+    a root of its own (a second development backend, for one) would otherwise get
+    every character and memory of the user merged into it, and its ``state``
+    directory replaced.
+    """
+    skipped_result = ""
+    try:
+        if not config_manager._runs_on_the_users_root():
+            skipped_result = "not_the_users_root"
+    except Exception as error:
+        logger.warning(
+            "Legacy runtime import skipped: cannot tell which data root is the user's (%s)",
+            type(error).__name__,
+        )
+        skipped_result = "users_root_unknown"
+    if skipped_result:
+        return {
+            "migrated": False,
+            "source": "",
+            "copied_paths": [],
+            "backup_path": "",
+            "repair_reason": "",
+            "result": skipped_result,
+        }
+
     target_root = Path(config_manager.app_docs_dir)
     try:
         target_has_user_content = _scan_runtime_root(target_root, config_manager=config_manager)

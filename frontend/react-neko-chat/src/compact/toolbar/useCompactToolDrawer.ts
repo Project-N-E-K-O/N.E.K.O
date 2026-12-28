@@ -54,6 +54,7 @@ type CompactToolDrawerOptions = {
   localAvatarToolCatalog: LocalAvatarToolCatalog;
   avatarToolRuntime: ReturnType<typeof useAvatarToolRuntime>;
   avatarToolManagerOpen: boolean;
+  hasAvatarToolManagerAnchor: boolean;
   setAvatarToolManagerOpen: (open: boolean) => void;
   compactInputShellRef: React.RefObject<HTMLDivElement>;
   compactInputToolToggleRef: React.RefObject<HTMLButtonElement>;
@@ -79,6 +80,7 @@ export function useCompactToolDrawer({
   localAvatarToolCatalog,
   avatarToolRuntime,
   avatarToolManagerOpen,
+  hasAvatarToolManagerAnchor,
   setAvatarToolManagerOpen,
   compactInputShellRef,
   compactInputToolToggleRef,
@@ -265,9 +267,9 @@ export function useCompactToolDrawer({
 
   const handleAvatarToolEditorResult = useCallback((result: AvatarToolEditorResultMessage) => {
     applyEditorResult(result);
-    // 猫咪本地文字模式下道具入口整体隐藏，编辑器窗口回传的结果只落槽位，不把管理弹窗拉起来。
-    if (!catLocalTextOnly) setAvatarToolManagerOpen(true);
-  }, [applyEditorResult, catLocalTextOnly]);
+    // 收成毛线球时会清掉锚点。即使编辑器结果在展开后才到，也不能再弹出带遮罩的居中窗口。
+    if (isCompactSurface && !catLocalTextOnly && hasAvatarToolManagerAnchor) setAvatarToolManagerOpen(true);
+  }, [applyEditorResult, catLocalTextOnly, hasAvatarToolManagerAnchor, isCompactSurface, setAvatarToolManagerOpen]);
 
   // 条有多宽（挂着的按钮按宽度定一排几颗）
   useLayoutEffect(() => {

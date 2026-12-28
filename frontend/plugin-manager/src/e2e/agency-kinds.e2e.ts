@@ -1,5 +1,6 @@
 /** A familiar of another program, from being picked to being given its first task, against the same stand-in for the host as `agency.e2e.ts`. */
 import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { createMock } from '../../scripts/agency-mock.mjs'
 
 let mock: ReturnType<typeof createMock>
@@ -105,12 +106,17 @@ test('a second account is signed in to in its own window, and is there to pick o
   await expect(page.locator('.el-dialog')).toBeHidden()
 })
 
-test('what one could not go on with for its account is given to another, with an account that is not used up', async ({ page }) => {
+/** One that cannot go on: its account is used up. */
+function useUp() {
   mock.set('stuck')
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
   const account = { id: 'acc_spare', name: '备用' }
   Object.assign(row, { runtime: 'codex', account })
   row.commission.stuck_on_runtime = { wanted: 'codex', code: 'account_quota', reason: 'usage limit reached', account, resets_at: Date.now() / 1000 + 2 * 3600 }
+}
+
+test('what one could not go on with for its account is given to another, with an account that is not used up', async ({ page }) => {
+  useUp()
   await page.goto(`${origin}/ui/agency/s/s-xiaodi`)
   // Of a kind with several it is said which it works with.
   await expect(page.getByTestId('session-head')).toContainText('备用')
@@ -132,6 +138,69 @@ test('what one could not go on with for its account is given to another, with an
   await expect(page).toHaveURL(/\/agency\/s\/s-new-/)
   expect(asked('POST', /familiars$/)).toEqual([expect.objectContaining({ name: '接手的', account: 'acc_work', duty: '' })])
   expect(asked('POST', /commissions$/)).toEqual([{ text: words, request: expect.any(String) }])
+})
+
+for (const [when, last] of [['somebody is made for it', '**/console/familiars'], ['that one is given it', '**/console/sessions/*/commissions']] as const) {
+  test(`the window is loaded anew just as ${when}: it is given to the one that was made, once`, async ({ page }) => {
+    useUp()
+    await page.goto(`${origin}/ui/agency/s/s-xiaodi`)
+    await page.getByTestId('trouble-another').last().click()
+    // Loaded anew while the form is open, it is summoned for that all the same.
+    await expect(page.getByTestId('summon-take')).toBeEnabled()
+    await page.reload()
+    await page.getByTestId('summon-take').click()
+    const words = await page.getByTestId('summon-about').inputValue()
+    expect(words).not.toBe('')
+    await page.locator('input[data-testid="summon-name"], [data-testid="summon-name"] input').fill('接手的')
+    // The host has it, and the page is gone before it hears of that.
+    const done = new Promise<void>((heard) => { void page.route(last, async (route) => { await route.fetch(); heard() }, { times: 1 }) })
+    await page.getByTestId('summon-make').click()
+    await done
+    await page.reload()
+
+    await expect(page).toHaveURL(/\/agency\/s\/s-new-/)
+    await expect(page.getByTestId('session-head')).toContainText('接手的')
+    expect(asked('POST', /familiars$/)).toHaveLength(1)
+    const made = mock.state.sessions.filter((each) => each.name === '接手的')
+    expect(made).toHaveLength(1)
+    const given = asked('POST', /commissions$/)
+    expect(new Set(given.map((each) => each.request)).size).toBe(1)
+    const briefs = mock.state.journals.get(made[0]!.id)!.filter((each) => each.type === 'brief')
+    expect(briefs.map((each) => each.text)).toEqual([words])
+  })
+}
+
+/** An answer that was carried along, in the line it is shown in with what was asked; and by how much each stands out of its place. */
+async function answered(page: Page, asked: string, text: string, more = {}) {
+  useUp()
+  const journal = mock.state.journals.get('s-xiaodi')!
+  const turn = journal.filter((each) => each.type === 'turn').pop()!
+  const at = Math.max(...journal.map((each) => each.cursor)) + 1
+  journal.push({ type: 'brief', id: `${turn.commission}:${at}`, cursor: at, rev: at, at: turn.at, turn: turn.id, commission: turn.commission, from: 'user', human: true, earlier: true, asked, text, ...more })
+  await page.goto(`${origin}/ui/agency/s/s-xiaodi`)
+  const line = page.locator('.turn__asked .step__line')
+  await expect(line).toContainText(asked)
+  const cut = await line.evaluate((each) => {
+    const by = (one: Element) => one.scrollWidth - one.clientWidth
+    return { question: by(each.querySelector('.step__what')!), answer: by(each.querySelector('.step__end > span')!), line: by(each) }
+  })
+  return { line, cut }
+}
+test('however long an answer was, what was asked stands beside it, and all of it is there once the line is opened', async ({ page }) => {
+  // (With something in it that has no place to break.)
+  const words = `${'按体积排，电视单独一趟；'.repeat(12)}https://example.com/${'a'.repeat(160)}`
+  const { line, cut } = await answered(page, '一样重的时候按什么排？', words)
+  expect(cut).toEqual({ question: 0, answer: expect.any(Number), line: 0 })
+  expect(cut.answer).toBeGreaterThan(0)
+  await line.click()
+  const all = page.locator('.turn__asked .note')
+  await expect(all).toHaveText(words)
+  expect(await all.evaluate((each) => each.scrollWidth - each.clientWidth)).toBe(0)
+})
+test('however long what was asked is, a short answer stands beside it whole', async ({ page }) => {
+  const { cut } = await answered(page, '跑这条命令之前要不要先备份一份总表？'.repeat(12), '可以，先备份', { unsaid: true })
+  expect(cut).toEqual({ question: expect.any(Number), answer: 0, line: 0 })
+  expect(cut.question).toBeGreaterThan(0)
 })
 
 test('an agent of another maker is not called in by an Enter: the keys stand on the button that refuses', async ({ page }) => {
@@ -238,8 +307,8 @@ test('in the list those asleep and at work move a little and nobody else; the la
   const large = page.locator('.figure__rig .sprite[data-state="sleeping"]')
   await expect(large).toBeVisible()
   const running = () => large.evaluate((el) => el.getAnimations({ subtree: true }).filter((each) => each.playState === 'running').length)
-  // Its body, its bubble and three z.
-  expect(await running()).toBe(5)
+  // Its body and three Zs.
+  expect(await running()).toBe(4)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect.poll(running).toBe(0)
   await page.goto(`${origin}/ui/agency`)

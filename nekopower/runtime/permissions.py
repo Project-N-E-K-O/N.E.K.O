@@ -803,6 +803,9 @@ class PermissionRequest:
     # the call names another one. None for tools that run no command.
     cwd: str | None = None
     high_risk_reason: str | None = None
+    # What the session itself put away because it was too long (``classify``,
+    # ``readable``): it is read back wherever that is kept.
+    own_output: bool = False
 
     def to_json(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -815,18 +818,18 @@ class PermissionRequest:
         }
         if self.high_risk_reason is not None:
             payload["high_risk_reason"] = self.high_risk_reason
+        if self.own_output:
+            payload["own_output"] = True
         return payload
 
 
-def _real(path: Path) -> str:
-    """Resolve symbolic links, also for a path that does not exist yet."""
+def real_path(path: Path | str) -> str:
+    """Resolve symbolic links, also for a path that does not exist yet; in the form ``lies_within`` compares."""
     return os.path.normcase(os.path.realpath(path))
 
 
-def is_inside(path: Path, workdir: Path) -> bool:
-    """Return whether ``path`` lies in ``workdir`` once links are resolved."""
-    root = _real(workdir)
-    target = _real(path)
+def lies_within(target: str, root: str) -> bool:
+    """Return whether one resolved path (``real_path``) is another or lies in it."""
     if target == root:
         return True
     try:
@@ -834,6 +837,11 @@ def is_inside(path: Path, workdir: Path) -> bool:
     except ValueError:
         # Different drives on Windows.
         return False
+
+
+def is_inside(path: Path, workdir: Path) -> bool:
+    """Return whether ``path`` lies in ``workdir`` once links are resolved."""
+    return lies_within(real_path(path), real_path(workdir))
 
 
 def classify(
@@ -878,13 +886,14 @@ def classify(
             raw = arguments.get("path")
         path = resolve_path(workdir, raw) if isinstance(raw, str) and raw.strip() else workdir
         sensitive_reason = is_sensitive_write_path(path) if writes else None
-        if is_inside(path, workdir) or (not writes and any(is_inside(path, root) for root in readable)):
+        own_output = not writes and any(is_inside(path, root) for root in readable)
+        if own_output or is_inside(path, workdir):
             category: Category = "workdir_files"
         else:
             category = "outside_write" if writes else "outside_read"
         # Keep the path's real category so workdir_files="deny" is never bypassed,
         # while high_risk_reason still enforces per-call approval under "allow".
-        return PermissionRequest(tool, category, base, path=str(path), high_risk_reason=sensitive_reason)
+        return PermissionRequest(tool, category, base, path=str(path), high_risk_reason=sensitive_reason, own_output=own_output)
     return PermissionRequest(tool, "other", base)
 
 

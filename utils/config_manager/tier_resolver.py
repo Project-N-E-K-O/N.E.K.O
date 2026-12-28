@@ -240,6 +240,13 @@ class TierResolver:
                 }
         return None
 
+    def _delegate(self, target: str) -> dict:
+        """Inherit another slot without its conversation-only context window."""
+        resolved = self.manager.get_model_api_config(target, _core_config=self.snapshot)
+        if 'context_window' in resolved:
+            return {key: value for key, value in resolved.items() if key != 'context_window'}
+        return resolved
+
     def _follow(self, model_type: str, slot: _Tier, treat_as_custom: bool) -> dict | None:
         if model_type in ('game_main', 'game_summary'):
             # Game slots follow their default tier as a whole. When explicitly
@@ -248,10 +255,10 @@ class TierResolver:
             default = slot.fallback_type
             provider = str(self.snapshot.get(f'{slot.prefix}ModelProvider') or f'follow_{default}').strip()
             if not treat_as_custom or provider == f'follow_{default}':
-                return self.manager.get_model_api_config(default, _core_config=self.snapshot)
+                return self._delegate(default)
             other = 'memory' if default == 'conversation' else 'conversation'
             if provider == f'follow_{other}':
-                followed = self.manager.get_model_api_config(other, _core_config=self.snapshot)
+                followed = self._delegate(other)
                 if followed.get('subscription'):
                     return followed
         elif slot.follows:
@@ -268,7 +275,7 @@ class TierResolver:
             ):
                 target = default_tier
             if target:
-                return self.manager.get_model_api_config(target, _core_config=self.snapshot)
+                return self._delegate(target)
         return None
 
     def _custom(
@@ -382,7 +389,7 @@ class TierResolver:
                 'api_type': self.snapshot.get('CORE_API_TYPE', '') if model_type == 'realtime' else None,
             }
         elif slot.fallback_type in ('conversation', 'memory'):
-            return self.manager.get_model_api_config(slot.fallback_type, _core_config=self.snapshot)
+            return self._delegate(slot.fallback_type)
         else:
             return {
                 'model': self.snapshot.get(slot.default_model, ''),
@@ -668,6 +675,12 @@ class TierResolver:
         return str(self.snapshot.get('CORE_API_TYPE', '') or '')
 
     def _finalize(self, model_type: str, result: dict, treat_as_custom: bool) -> dict:
+        # Keep the dialogue window tied to the effective custom conversation slot.
+        # Snapshot loading preserves its raw value for dialogue admission to validate.
+        if (model_type == 'conversation' and treat_as_custom and result.get('is_custom')
+                and str(self.snapshot.get('conversationModelProvider') or '').strip() == 'custom'
+                and 'CONVERSATION_MODEL_CONTEXT_WINDOW' in self.snapshot):
+            result = {**result, 'context_window': self.snapshot['CONVERSATION_MODEL_CONTEXT_WINDOW']}
         if model_type != 'decision':
             return result
         from utils.decision_client.schema import (

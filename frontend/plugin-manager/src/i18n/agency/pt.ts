@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: 'Da casa',
     asks: {
-      every_tool: { short: 'Pergunta sempre', long: 'Pergunta a você antes de cada passo' },
-      writes_and_commands: { short: 'Pergunta antes de mudar', long: 'Lê arquivos sem perguntar' },
+      every_tool: { short: 'Pergunta antes de um comando', long: 'Pergunta: comandos, outras pastas' },
+      writes_and_commands: { short: 'Pergunta se mudar algo fora', long: 'Na pasta dele pode não perguntar' },
       none: { short: 'Não pergunta', long: 'Faz tudo sem perguntar' },
       untried: { short: 'Ainda não testado', long: 'Ainda não testamos este tipo: ele pode agir sem perguntar antes' },
     },
@@ -137,7 +137,6 @@ const messages: AgencyMessages = {
   trouble: {
     unsaid: {
       plain: 'Não ouviu **{count} frase sua** | Não ouviu **{count} frases suas**',
-      left: 'Não ouviu **{count} frase sua**; "{act}" não a inclui | Não ouviu **{count} frases suas**; "{act}" não as inclui',
       told: 'Não ouviu **{count} frase sua**; "{act}" também a diz | Não ouviu **{count} frases suas**; "{act}" também as diz',
     },
     failed: 'Não conseguiu terminar isto',
@@ -168,6 +167,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: 'O “Serviço IA” usa uma assinatura do ChatGPT, que ele não pode usar',
       host_model_none: 'Ainda não há modelo no “Serviço IA”',
       host_model_unsupported: 'Ele não pode usar o modelo do “Serviço IA”',
+      process_exited: 'O programa dele parou no meio',
+      host_ended: 'O N.E.K.O foi fechado antes de isto terminar',
     },
   },
   notice: {
@@ -193,6 +194,8 @@ const messages: AgencyMessages = {
       run_command: '{name} quer executar um comando',
       outside_read: '{name} quer ler fora da pasta dele',
       outside_write: '{name} quer mudar algo fora da pasta dele',
+      own_read: '{name} quer ler um lugar onde há dados do N.E.K.O',
+      own_write: '{name} quer mudar dados do N.E.K.O',
       workdir_files: '{name} quer alterar um arquivo',
       browser: '{name} quer usar o navegador',
       keyboard_mouse: '{name} quer usar o teclado e o mouse',
@@ -204,6 +207,8 @@ const messages: AgencyMessages = {
       run_command: 'Quer executar um comando',
       outside_read: 'Quer ler fora da pasta',
       outside_write: 'Quer mudar algo fora da pasta',
+      own_read: 'Veria dados do N.E.K.O',
+      own_write: 'Quer mudar dados do N.E.K.O',
       workdir_files: 'Quer alterar um arquivo',
       browser: 'Quer usar o navegador',
       keyboard_mouse: 'Quer usar o teclado e o mouse',

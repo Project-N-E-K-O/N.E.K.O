@@ -1877,8 +1877,8 @@ class TaskAgentManager(
         self._events.put_nowait({_REACHED: reached, _THEN: then})
         return reached
 
-    async def _reach(self, reached: "asyncio.Future[None] | None", within: float = _CAUGHT_UP_SECONDS) -> None:
-        """Wait until a mark is reached, and no longer than a moment."""
+    async def _reach(self, reached: "asyncio.Future[None] | None", within: float | None = _CAUGHT_UP_SECONDS) -> None:
+        """Wait until a mark is reached, and no longer than a moment (``within`` None: however long that takes)."""
         if reached is None:
             return
         try:
@@ -1886,8 +1886,8 @@ class TaskAgentManager(
         except asyncio.TimeoutError:
             logger.warning("the runtime's events were not caught up with in time; going on")
 
-    async def _caught_up(self, within: float = _CAUGHT_UP_SECONDS) -> None:
-        """Wait until what the runtimes have said up to now is handled, and no longer than a moment.
+    async def _caught_up(self, within: float | None = _CAUGHT_UP_SECONDS) -> None:
+        """Wait until what the runtimes have said up to now is handled, and no longer than a moment (``within`` None: however long that takes).
 
         For a callback of a session whose answer depends on what the
         session said just before: a runtime's events are handled one at a

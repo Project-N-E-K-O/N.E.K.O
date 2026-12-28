@@ -387,6 +387,7 @@ class _Cleared:
     reused_open_browser: bool = False
     # For a request to turn something on: whether what the user approved still stands, as it was
     # when they were asked (the run it was asked in, and the settings of what it was asked about).
+    # So for an upload of N.E.K.O's own data, which goes by two settings and is asked about under one.
     still_valid: Callable[[], bool] | None = None
 
 
@@ -1025,6 +1026,9 @@ class CapabilityGateway:
         # Hands a part of a commission to a partner of its session (``TaskAgentManager.hand_to_partner``);
         # set by the host. None: no such call is taken.
         self.hand_to_partner: PartnerStarter | None = None
+        # Tells N.E.K.O's own data in a working directory that holds it (``TaskAgentManager._whose_data``);
+        # set by the host. None: a working directory is taken to hold none.
+        self.whose_data: Callable[..., Awaitable[str | None]] | None = None
         self._by_commission: dict[str, Grant] = {}
         self._server: Any = None
         self._serve_task: asyncio.Task[None] | None = None
@@ -2562,6 +2566,19 @@ class CapabilityGateway:
             cleared.expiry.cancel()
         return cleared
 
+    async def _place_of_upload(self, commission: Commission, raw_path: str) -> tuple[str, bool, bool]:
+        """Return what ``_resolve_upload_path`` does of a file to upload, and whether it is N.E.K.O's own data.
+
+        Such data counts as outside a working directory that holds it: all
+        of the data root does, what a session left there too, as it is for
+        any other working directory.
+        """
+        resolved, outside = await asyncio.to_thread(_resolve_upload_path, raw_path, commission.workdir)
+        ours = self.whose_data is not None and await self.whose_data(
+            commission.id, resolved, commission.workdir, writes=False, skips_records=True
+        ) is not None
+        return resolved, outside or ours, ours
+
     async def _permit(
         self, commission: Commission, capability: Capability, arguments: dict[str, Any] | None = None
     ) -> _Cleared:
@@ -2585,25 +2602,36 @@ class CapabilityGateway:
         extra_grant_id: str | None = None
         resolved_upload_path: str | None = None
         upload_outside = False
+        still_valid: Callable[[], bool] | None = None
         if capability.kind == KIND_BUILTIN and capability.tool_name in _UPLOAD_TOOL_NAMES and arguments:
             raw_path = arguments.get("filePath")
             if isinstance(raw_path, str) and raw_path.strip():
-                resolved, outside = await asyncio.to_thread(_resolve_upload_path, raw_path, commission.workdir)
+                resolved, outside, ours = await self._place_of_upload(commission, raw_path)
                 resolved_upload_path = resolved
                 upload_outside = outside
                 if outside:
+                    category = "outside_read"
+                    rules: tuple[str, ...] = ()
+                    if ours:
+                        # As it is read: by whichever of the two the settings are stricter about, and only while neither is tightened.
+                        rules = ("outside_read", "workdir_files")
+                        still_valid = self._permissions.current_rules(commission.id, *rules)
+                        category = await self._permissions.strictest(*rules)
                     try:
                         upload_decision = await self._permissions.check(
                             commission.id,
-                            "outside_read",
-                            scope=GrantScope(capability.kind, capability.group or capability.id),
+                            category,
+                            # A yes to N.E.K.O's own data is one to that file, and none to another is one to it.
+                            scope=GrantScope(capability.kind, resolved if ours else capability.group or capability.id),
                             hold_once=True,
                             detail={
                                 "tool": capability.tool_name,
                                 "capability": capability.id,
                                 "title": capability.title,
                                 "path": resolved,
+                                **({"own_data": True} if ours else {}),
                             },
+                            also=rules,
                         )
                     except BaseException:
                         self._permissions.release_grant(decision.grant_id)
@@ -2637,6 +2665,7 @@ class CapabilityGateway:
                 extra_grant_id=extra_grant_id,
                 resolved_upload_path=resolved_upload_path,
                 upload_outside=upload_outside,
+                still_valid=still_valid,
                 reused_open_browser=decision.reused and agreement is None,
             )
         return _Cleared(
@@ -2644,6 +2673,7 @@ class CapabilityGateway:
             extra_grant_id=extra_grant_id,
             resolved_upload_path=resolved_upload_path,
             upload_outside=upload_outside,
+            still_valid=still_valid,
         )
 
     async def _call_capability(
@@ -2769,7 +2799,7 @@ class CapabilityGateway:
 
         grants_ok = self._permissions.grant_active(permitted.grant_id) and (
             permitted.extra_grant_id is None or self._permissions.grant_active(permitted.extra_grant_id)
-        )
+        ) and (permitted.still_valid is None or permitted.still_valid())
         if permitted.refusal is None and not grants_ok:
             # Allowed a moment ago, forbidden by the settings since: a deny
             # set meanwhile wins, as it does over an answer. Nobody is asked again.
@@ -2797,31 +2827,17 @@ class CapabilityGateway:
 
         if capability.kind == KIND_BUILTIN:
             call_args = arguments
-            if capability.tool_name in _UPLOAD_TOOL_NAMES:
-                raw_path = arguments.get("filePath")
-                if isinstance(raw_path, str) and raw_path.strip():
-                    current_resolved, current_outside = await asyncio.to_thread(
-                        _resolve_upload_path, raw_path, commission.workdir
+            changed: Callable[[], Awaitable[bool]] | None = None
+            if permitted.resolved_upload_path is not None:
+                call_args = {**arguments, "filePath": permitted.resolved_upload_path}
+
+                async def changed() -> bool:
+                    now, outside, ours = await self._place_of_upload(commission, str(arguments["filePath"]))
+                    # (Allowed as any file outside, and N.E.K.O's own data by now: that was no yes to it.)
+                    return now != permitted.resolved_upload_path or outside and (
+                        permitted.extra_grant_id is None or (ours and permitted.still_valid is None)
                     )
-                    target_changed = (
-                        permitted.resolved_upload_path is not None
-                        and current_resolved != permitted.resolved_upload_path
-                    )
-                    missing_outside_grant = current_outside and permitted.extra_grant_id is None
-                    if target_changed or missing_outside_grant:
-                        if permitted.agreement is not None:
-                            self._registry.browser_reopen_agreement_over(permitted.agreement)
-                        await self._ledger.append_event(
-                            commission.id,
-                            "capability_denied",
-                            {"capability": capability.id, "reason": "upload_target_changed"},
-                        )
-                        record.status, record.reason = "denied", "upload_target_changed"
-                        return _text(
-                            "The upload file target changed after approval; nothing was uploaded.",
-                            error=True,
-                        )
-                    call_args = {**arguments, "filePath": permitted.resolved_upload_path or current_resolved}
+
             if permitted.agreement is not None:
                 try:
                     # What the user agreed to is this call opening the
@@ -2834,6 +2850,8 @@ class CapabilityGateway:
                         record,
                         permitted.grant_id,
                         extra_grant_id=permitted.extra_grant_id,
+                        still_valid=permitted.still_valid,
+                        changed=changed,
                         reopen_agreement=permitted.agreement,
                     )
                 finally:
@@ -2848,6 +2866,8 @@ class CapabilityGateway:
                 record,
                 permitted.grant_id,
                 extra_grant_id=permitted.extra_grant_id,
+                still_valid=permitted.still_valid,
+                changed=changed,
                 require_open=permitted.reused_open_browser,
             )
 
@@ -2999,6 +3019,8 @@ class CapabilityGateway:
         grant_id: str | None,
         *,
         extra_grant_id: str | None = None,
+        still_valid: Callable[[], bool] | None = None,
+        changed: Callable[[], Awaitable[bool]] | None = None,
         reopen_agreement: Any = None,
         require_open: bool = False,
     ) -> dict[str, Any]:
@@ -3007,13 +3029,19 @@ class CapabilityGateway:
         The commission occupies the tool's group first and keeps it until its
         run ends, it waits for the user or it is over (``leases.py``). The
         enclosing host call records the device identifier and outcome.
+
+        ``changed`` tells whether the file to upload is another by now than
+        the one allowed. It is asked once the wait for the group is over. The
+        settings are looked at once more as the call's turn comes in the
+        browser's own queue, and whether a link stands where the file was as
+        the browser takes it (``file_to_upload``).
         """
         from config.nekopower_settings import GATEWAY_RESULT_MAX_TOKENS
 
         def grants_active() -> bool:
             return self._permissions.grant_active(grant_id) and (
                 extra_grant_id is None or self._permissions.grant_active(extra_grant_id)
-            )
+            ) and (still_valid is None or still_valid())
 
         group = capability.group or ""
         claim = object()
@@ -3038,6 +3066,12 @@ class CapabilityGateway:
                 if current is None or current.status != "working":
                     self._leases.release(commission.id)
                     return _text("this commission is no longer under way", error=True)
+            if changed is not None and await changed():
+                await self._ledger.append_event(
+                    commission.id, "capability_denied", {"capability": capability.id, "reason": "upload_target_changed"}
+                )
+                record.status, record.reason = "denied", "upload_target_changed"
+                return _text("The upload file target changed after approval; nothing was uploaded.", error=True)
             if not grants_active():
                 record.status, record.reason = "denied", "settings"
                 return _text(DENIED_BY_SETTINGS, error=True)

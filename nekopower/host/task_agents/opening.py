@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
-from .types import logger, _REPLY_LANGUAGES, _SessionAction, _VOICE_ASR_TOLERANCE_NOTE
+from .earlier import Earlier, Said, room_beside, said_earlier, within
+from .types import logger, said_together, _REPLY_LANGUAGES, _Session, _SessionAction, _VOICE_ASR_TOLERANCE_NOTE
+from .untold import Word
 
 
 class OpeningMixin:
@@ -448,6 +450,61 @@ class OpeningMixin:
         nonce = secrets.token_hex(8)
         return words.frame(words.AGENT_PAST_NOTICE.format(nonce=nonce), body, nonce)
 
+    async def _earlier_said(self, commission: Commission) -> Earlier:
+        """Return what the user said to the commissions one goes on with that is still to be gone by (``said_earlier``); nothing of one that goes on with none."""
+        return said_earlier(await self._ledger.said_along(commission.id)) if commission.continues else Earlier()
+
+    @staticmethod
+    async def _now_said(earlier: Earlier, opening: Sequence[Word]) -> tuple[list[tuple[Said, str]], bool]:
+        """Return what no session had of what the user said earlier: all that commissions were given, and of the rest as much as there is room for beside an opening; and whether some is left out."""
+        said = [each for each in earlier.now if not each.was_given]
+        # (Counting tokens takes a while: off the loop.)
+        kept, is_left_out = await asyncio.to_thread(lambda: within(said, room_beside(opening)[0])) if said else ([], False)
+        entries = {each.entry for each, _text in kept}
+        return [(each, each.text) for each in earlier.now if each.was_given or each.entry in entries], is_left_out
+
+    async def _carry_along(self, commission: Commission, session: _Session, earlier: Earlier, opening: Sequence[Word]) -> tuple[list[Word], bool]:
+        """Have a commission be told what the user said to those it goes on with and no session had; returns that, and whether some was left out.
+
+        It is on record as said to this one as well (``Ledger.to_tell_carry``), and waits,
+        is taken, or is said once more like all the rest of what is said to it. Where it was said
+        it waits too, until a session has it from here: should this start come to nothing, it is as it was.
+        What does not fit, whole, in the message that opens it (``TASK_AGENT_SAID_EARLIER_MAX_TOKENS``)
+        stays there alone. Raises as ``_moved_to`` does.
+        """
+        session.said_once_more = tuple(earlier.over)
+        if not earlier.now:
+            return [], False
+        kept, is_left_out = await self._now_said(earlier, opening)
+        if not await self._write_settled():
+            raise RuntimeError("what became of what was said to it could not be put on record")
+        rows = await self._ledger.to_tell_carry(commission.id, [(each.waiting, each.shown(), each.carried()) for each, _text in kept])
+        # (What the ledger did not take either: it waits where it was said, or somebody else says it by now.)
+        earlier.leave_out({each.entry for each in earlier.now} - {row.more["of"] for row in rows})
+        session.said_once_more = tuple(earlier.over)
+        words = [self._untold.add(Word.of(row)) for row in rows]
+        for word in words:
+            word.give_to(session)
+        return words, is_left_out
+
+    async def _said_before_it(self, earlier: Earlier, opening: Sequence[Word]) -> tuple[list[Word], bool]:
+        """Return what the user said to the commissions one goes on with, was heard, and is not in its session's conversation; and whether some is left out.
+
+        In what the words carried along (``_carry_along``) leave of the same room.
+        """
+        if not earlier.before:
+            return [], False
+
+        def choose() -> tuple[list[Word], bool]:
+            room, is_all_there_is = room_beside(opening)
+            kept, is_left_out = within(earlier.before, room, cuts=is_all_there_is)
+            words = [each.again() for each, _text in kept]
+            for word, (_each, text) in zip(words, kept):
+                word.text = text
+            return words, is_left_out
+
+        return await asyncio.to_thread(choose)
+
     async def _related_said(self, commission: Commission, session: Session) -> str:
         """Return what a task agent is told of sessions that may bear on a commission taken as new work; "" for none.
 
@@ -578,6 +635,7 @@ class OpeningMixin:
         related: str = "",
         role_note: str = "",
         pr_available: bool = False,
+        said_first: Sequence[Word] = (),
     ) -> str:
         """Return the message that opens a commission in its session.
 
@@ -606,6 +664,9 @@ class OpeningMixin:
         may bear on a commission taken as new work (``_related_said``),
         and ``role_note`` is what a member that changes no files is told
         with it (``_changes_nothing_said``); both empty for most.
+        ``said_first`` is what the user said to the one it goes on with
+        before what this one was given, and no session had (``_carry_along``):
+        said with that, in the order it was said.
 
         What a task agent hands to one it starts is not cut: it is all that
         one is told of its part, and the task agent that wrote it is told
@@ -615,9 +676,11 @@ class OpeningMixin:
         from config.nekopower_settings import TASK_AGENT_BRIEF_MAX_TOKENS, TASK_AGENT_CONTINUED_RESULT_MAX_TOKENS
         from config.prompts import prompts_nekopower_brain as texts
         from config.prompts.prompts_nekopower import REPLY_LANGUAGE_SENTENCE
-        from utils.tokenize import truncate_to_tokens
+        from utils.tokenize import count_tokens, truncate_to_tokens
 
         whole = ""
+        first = said_together(said_first)
+        user_text = "\n\n".join(filter(None, (first, commission.user_text or commission.dispatch_text)))
         if commission.source == "ask":
             # A question another session asked, framed: not cut either.
             whole = await self._opening_of_question(commission)
@@ -636,16 +699,14 @@ class OpeningMixin:
         elif commission.source == "console":
             # What the user wrote to it in the agency: said once and whole (it is short enough by the
             # time it is filed, ``AGENCY_COMMISSION_TEXT_MAX_TOKENS``).
-            whole = texts.TASK_AGENT_AGENCY_COMMISSION_TEMPLATE.format(
-                commission_id=commission.id, user_text=commission.user_text or commission.dispatch_text
-            )
+            whole = texts.TASK_AGENT_AGENCY_COMMISSION_TEMPLATE.format(commission_id=commission.id, user_text=user_text)
             parts = []
         else:
             parts = [
                 texts.TASK_AGENT_COMMISSION_TEMPLATE.format(
                     commission_id=commission.id,
                     dispatch_text=commission.dispatch_text,
-                    user_text=commission.user_text or commission.dispatch_text,
+                    user_text=user_text,
                 )
             ]
         if back:
@@ -674,7 +735,9 @@ class OpeningMixin:
         preferences = await self._preferences.render(f"{commission.dispatch_text}\n{commission.user_text}")
         if preferences:
             parts.append(f"{texts.TASK_AGENT_BRIEF_PREFERENCES_HEADER}\n{preferences}")
-        capped = truncate_to_tokens("\n\n".join(parts), TASK_AGENT_BRIEF_MAX_TOKENS) if parts else ""
+        # (What was said first is within a cap of its own, and takes nothing of this one.)
+        most = TASK_AGENT_BRIEF_MAX_TOKENS + (count_tokens(first) if first else 0)
+        capped = truncate_to_tokens("\n\n".join(parts), most) if parts else ""
         opening = "\n\n".join(part for part in (whole, capped) if part)
         split_ctx = (
             await self._load_also_new_context(commission.id)

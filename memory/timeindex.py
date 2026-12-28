@@ -24,6 +24,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from config import TIME_ORIGINAL_TABLE_NAME, TIME_COMPRESSED_TABLE_NAME
 from memory.stop_names import collect_stop_names, strip_stop_names
+from utils.asyncio_executor import to_thread_through_cancellation
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from utils.config_manager import get_config_manager
 from utils.logger_config import get_module_logger
@@ -1197,6 +1198,28 @@ class TimeIndexedMemory:
         await asyncio.to_thread(
             self.store_conversation_strict, event_id, messages, character_name, timestamp
         )
+
+    def delete_conversation_strict(self, event_id, character_name) -> None:
+        """Roll back one original-index batch; propagate unavailable/write failures.
+
+        Callers must serialize this with writes to the same batch and only
+        remove rows they own. Compressed history and other batches are untouched.
+        """
+        with self._get_engine_lock(character_name):
+            self._assert_timeindex_writable(character_name)
+            if not self._ensure_engine_exists(character_name, strict=True):
+                raise TimeIndexUnavailableError(f"time index of {character_name!r} unavailable")
+            original_table = self._validate_table_name(TIME_ORIGINAL_TABLE_NAME)
+            with self.engines[character_name].begin() as conn:
+                conn.execute(
+                    text(f"DELETE FROM {original_table} WHERE session_id = :session_id"),
+                    {"session_id": event_id},
+                )
+
+    async def adelete_conversation_strict(self, event_id, character_name) -> None:
+        # A delete left running after a cancelled caller let go of its locks
+        # could remove rows the next attempt has already confirmed.
+        await to_thread_through_cancellation(self.delete_conversation_strict, event_id, character_name)
 
     def has_conversation(self, event_id, character_name) -> bool:
         """Whether rows of ``event_id`` exist in the original table (strict: raises when unreadable).

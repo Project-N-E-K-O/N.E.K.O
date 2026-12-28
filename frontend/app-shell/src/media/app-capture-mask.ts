@@ -856,7 +856,6 @@ export function init(): void {
         var timer: ReturnType<typeof setTimeout> | null = null;
 
         const flush = function flush() {
-            timer = null;
             var payload = buildReportPayload(doc, win);
             var json = JSON.stringify(payload);
             if (json === lastJson) return;
@@ -871,17 +870,30 @@ export function init(): void {
 
         function schedule() {
             if (timer) return;
-            timer = setTimeout(flush, REPORT_THROTTLE_MS);
+            timer = setTimeout(() => {
+                timer = null;
+                flush();
+            }, REPORT_THROTTLE_MS);
         }
 
         if (typeof win.MutationObserver === 'function' && doc.documentElement) {
-            var observer = new win.MutationObserver(schedule);
+            var observer = new win.MutationObserver((records) => {
+                // Report newly revealed compact choices before paint. Keep the usual
+                // throttled recheck for layout changes in the same batch.
+                const revealedChoices = records.some(({ attributeName, target }) => {
+                    if (attributeName !== 'inert') return false;
+                    const layer = target as Element;
+                    return layer.getAttribute('data-compact-geometry-item') === 'choice' && !layer.hasAttribute('inert');
+                });
+                if (revealedChoices) flush();
+                schedule();
+            });
             observer.observe(doc.documentElement, {
                 subtree: true,
                 childList: true,
                 attributes: true,
                 characterData: true,
-                attributeFilter: ['class', 'style', 'hidden', MASK_ATTRIBUTE]
+                attributeFilter: ['class', 'style', 'hidden', 'inert', MASK_ATTRIBUTE]
             });
         }
         win.addEventListener('resize', schedule);

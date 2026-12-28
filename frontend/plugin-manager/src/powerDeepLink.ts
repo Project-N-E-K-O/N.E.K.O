@@ -4,7 +4,7 @@ export type CommissionDetailTab = 'overview' | 'trace' | 'diff' | 'plan' | 'arti
 export type FamiliarSpaceTab = 'familiars' | 'activity' | 'rules' | 'notes' | 'reviews' | 'preferences'
 
 export interface PowerDetailRef {
-  page: 'commission' | 'familiar' | 'plugin'
+  page: 'commission' | 'familiar' | 'agency' | 'plugin'
   commission?: string
   familiar?: string
   plugin?: string
@@ -16,6 +16,8 @@ const OPENER_ORIGIN_QUERY_PARAM = 'yui_opener_origin'
 const NAVIGATE_POWER_MESSAGE_TYPE = 'neko:navigate_power'
 const DASHBOARD_READY_MESSAGE_TYPE = 'neko:power_dashboard_ready'
 const DASHBOARD_UNLOADING_MESSAGE_TYPE = 'neko:power_dashboard_unloading'
+/** Asked of a window that is there, with every press on the main page (`requestOpenedWindowRestore` of static/common_dialogs.js). */
+const RESTORE_WINDOW_MESSAGE_TYPE = 'neko:restore-window'
 const SAFE_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/
 const COMMISSION_TABS = new Set<string>(['overview', 'trace', 'diff', 'plan', 'artifacts'])
@@ -139,6 +141,12 @@ export function resolvePowerDeepLinkLocation(rawRef: unknown): RouteLocationRaw 
     return { path: '/familiars/space', query }
   }
 
+  // Its own window, and what was said with one familiar there. With nobody named it stays at what it shows.
+  if (ref.page === 'agency') {
+    const familiar = sanitizeSafeId(ref.familiar)
+    return familiar ? { path: `/agency/s/${encodeURIComponent(familiar)}` } : null
+  }
+
   if (ref.page === 'plugin') {
     const pluginId = sanitizeSafeId(ref.plugin)
     if (!pluginId || pluginId.startsWith('_')) {
@@ -154,10 +162,12 @@ export function resolvePowerDeepLinkLocation(rawRef: unknown): RouteLocationRaw 
  * Install the cross-origin opener bridge for NekoPower deep links:
  * 1. Announces readiness (`neko:power_dashboard_ready`) to the verified opener
  *    so `AgentHUD.openPowerWindow(ref)` learns this console's exact origin.
- * 2. Accepts `{ type: 'neko:navigate_power', ref }` only when
- *    `event.source === window.opener` and `event.origin` matches the trusted
- *    opener origin (`yui_opener_origin` / same-origin / allowlist), switching
- *    Vue Router in place without reloading.
+ * 2. Accepts `{ type: 'neko:navigate_power', ref }` by where it comes from: the
+ *    trusted opener origin (`yui_opener_origin` / same-origin / allowlist), or
+ *    another page of this machine where this one is on it. Not by
+ *    `window.opener`: the console finds the agency's window by its name and is
+ *    its opener from then on, while the main page still has its own handle.
+ *    It switches Vue Router in place without reloading.
  */
 export function initPowerDeepLinkBridge(router: Router): () => void {
   const latchedOrigin = resolveTrustedOpenerOrigin(window.location.search)
@@ -166,14 +176,19 @@ export function initPowerDeepLinkBridge(router: Router): () => void {
   const isOriginAuthorized = (origin: string): boolean => {
     const normalized = normalizeOrigin(origin)
     if (!normalized) return false
+    if (isLoopbackOrigin(normalized) && isLoopbackOrigin(window.location.origin)) return true
     if (latchedOrigin) return normalized === latchedOrigin
     return normalized === window.location.origin || allowedFallbackOrigins.has(normalized)
   }
 
   const handleMessage = (event: MessageEvent) => {
-    if (!window.opener || event.source !== window.opener) return
     if (!isOriginAuthorized(event.origin)) return
     const data = event.data as { type?: unknown; ref?: unknown } | null
+    if (data?.type === RESTORE_WINDOW_MESSAGE_TYPE && event.source !== window.opener) {
+      // Whoever has hold of this window and is its opener no more was not told that it is there: the console may have opened it again while it loaded.
+      ;(event.source as Window | null)?.postMessage({ type: DASHBOARD_READY_MESSAGE_TYPE }, event.origin)
+      return
+    }
     if (!data || data.type !== NAVIGATE_POWER_MESSAGE_TYPE) return
     const target = resolvePowerDeepLinkLocation(data.ref)
     if (!target) return

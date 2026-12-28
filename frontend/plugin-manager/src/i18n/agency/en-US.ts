@@ -57,8 +57,8 @@ const messages = {
   kind: {
     house: 'In-house',
     asks: {
-      every_tool: { short: 'Asks before every step', long: 'Asks you before every step' },
-      writes_and_commands: { short: 'Asks before changes', long: 'Reads files without asking you' },
+      every_tool: { short: 'Asks before commands', long: 'Asks for commands, outside files' },
+      writes_and_commands: { short: 'Asks before changes outside', long: 'May read or edit its folder unasked' },
       none: { short: 'Never asks', long: 'Does everything without asking you' },
       untried: { short: 'Not tried yet', long: 'We have not tried this one yet: it may do things without asking you first' },
     },
@@ -143,7 +143,6 @@ const messages = {
   trouble: {
     unsaid: {
       plain: 'It did not hear **{count} thing you said** | It did not hear **{count} things you said**',
-      left: 'It did not hear **{count} thing you said**; "{act}" will not pass it on | It did not hear **{count} things you said**; "{act}" will not pass them on',
       told: 'It did not hear **{count} thing you said**; "{act}" will pass it on | It did not hear **{count} things you said**; "{act}" will pass them on',
     },
     failed: 'It did not get this done',
@@ -174,6 +173,8 @@ const messages = {
       host_model_chatgpt: 'AI Service uses a ChatGPT subscription, which it can’t share',
       host_model_none: 'No model is set up in AI Service yet',
       host_model_unsupported: 'It can’t use the model from AI Service',
+      process_exited: 'Its program stopped partway through',
+      host_ended: 'N.E.K.O was closed before this was finished',
     },
   },
   notice: {
@@ -199,6 +200,8 @@ const messages = {
       run_command: '{name} wants to run a command',
       outside_read: '{name} wants to read outside its folder',
       outside_write: '{name} wants to change something outside its folder',
+      own_read: '{name} wants to read a place with N.E.K.O’s data in it',
+      own_write: '{name} wants to change N.E.K.O’s data',
       workdir_files: '{name} wants to change a file',
       browser: '{name} wants to use the browser',
       keyboard_mouse: '{name} wants to use the keyboard and mouse',
@@ -210,6 +213,8 @@ const messages = {
       run_command: 'Wants to run a command',
       outside_read: 'Wants to read outside its folder',
       outside_write: 'Wants to change something outside its folder',
+      own_read: 'Would see N.E.K.O’s data',
+      own_write: 'Wants to change N.E.K.O’s data',
       workdir_files: 'Wants to change a file',
       browser: 'Wants to use the browser',
       keyboard_mouse: 'Wants to use the keyboard and mouse',

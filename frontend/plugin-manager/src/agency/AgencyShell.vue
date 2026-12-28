@@ -1,5 +1,5 @@
 <template>
-  <div class="agency" :class="{ 'agency--strip': strip, 'is-dragging': dragging }" :style="{ '--rail-w': `${strip ? STRIP : width}px` }">
+  <div class="agency" :class="{ 'agency--strip': strip, 'is-dragging': dragging }" :style="{ '--rail-w': `${strip ? STRIP : width}px` }" data-nk-hover-tab>
     <SessionRail ref="rail" :current="current" :strip="strip" :elsewhere="route.name === 'AgencyElsewhere'" :at-usage="route.name === 'AgencyUsage'" @elsewhere="router.push({ name: 'AgencyElsewhere' })" @usage="router.push({ name: 'AgencyUsage' })" @home="router.push({ name: 'Agency' })" @open="open" @summon="summon" @console="toConsole()" />
     <!-- The edge between the two can be moved. -->
     <div
@@ -32,10 +32,11 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { rememberAsks } from '@/components/power/ask'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
-import type { GoesWithin } from '@/utils/openAgency'
+import { standAsAgency } from '@/utils/openAgency'
 import { front } from '@/utils/windowFront'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
+import { carryOn } from './handOver'
 import type { FoundPlace, SessionRow } from './journal/types'
 import { sessionOf, useOutsideStore } from './outside/store'
 import { betweenOf } from './journal/journal'
@@ -73,11 +74,18 @@ function open(session: string, place?: FoundPlace) {
 }
 useNotice(() => store.rows.values(), () => (store.loaded && !store.failure ? store.asOf() : null), words, open)
 const { on: told, turn: tellMe } = useNoticeChoice()
+/** As large as the main page opens it (`buildPluginDashboardWindowFeatures` of static/common-ui-hud.js), in the middle of the screen this window is on. */
+function consoleFeatures(): string {
+  const { width: across, height: down, availWidth, availHeight, availLeft = 0, availTop = 0 } = window.screen as Screen & { availLeft?: number; availTop?: number }
+  const width = Math.min(1280, Math.round(across * 0.8))
+  const height = Math.min(900, Math.round(down * 0.8))
+  return `popup,width=${width},height=${height},left=${availLeft + Math.floor((availWidth - width) / 2)},top=${availTop + Math.floor((availHeight - height) / 2)}`
+}
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {
   // (One of another program is a member of no project: there it is among those that belong to none.)
   const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id } } : { path: '/' }
-  const console_ = window.open(router.resolve(to).href, 'neko_plugin_dashboard')
+  const console_ = window.open(router.resolve(to).href, 'neko_plugin_dashboard', consoleFeatures())
   if (console_) front(console_)
 }
 const PartnerDrawer = defineAsyncComponent(() => import('./partners/PartnerDrawer.vue'))
@@ -184,11 +192,13 @@ function goTo(page: string) {
 
 const BOOT_SHELL = 'plugin-manager-boot-shell'
 let stopWaiting: (() => void) | null = null
+let stopStanding: (() => void) | null = null
 onMounted(() => {
   void store.start()
+  carryOn(store)
   window.addEventListener('resize', fit)
   window.addEventListener('keydown', onKey)
-  ;(window as GoesWithin).nekoAgencyGo = goTo
+  stopStanding = standAsAgency(goTo)
   // The picture shown before the application was there (index.html) goes once this one stands.
   stopWaiting = waitForPendingPaletteBoot(() => document.getElementById(BOOT_SHELL)?.remove())
 })
@@ -199,7 +209,7 @@ onBeforeUnmount(() => {
   if (losing) clearTimeout(losing)
   window.removeEventListener('resize', fit)
   window.removeEventListener('keydown', onKey)
-  delete (window as GoesWithin).nekoAgencyGo
+  stopStanding?.()
 })
 </script>
 

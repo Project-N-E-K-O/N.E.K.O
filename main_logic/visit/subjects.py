@@ -670,11 +670,6 @@ def _rotate_marker_sync(path: Path, slot_key: str, queue_key: str, expected: Any
         return copy.deepcopy(item)
 
 
-def rotate_roster_marker_sync(config_dir: str | Path, slot_key: str, queue_key: str, expected: Any) -> Any:
-    """Blocking :func:`rotate_roster_marker`, for callers already off the event loop (a startup import thread)."""
-    return _rotate_marker_sync(Path(config_dir) / VISIT_PEERS_FILENAME, slot_key, queue_key, expected)
-
-
 async def rotate_roster_marker(config_dir: str | Path, slot_key: str, queue_key: str, expected: Any) -> Any:
     """Swap the slot ``slot_key`` (while it equals ``expected``) to the end of ``queue_key``; return the new slot.
 
@@ -682,7 +677,9 @@ async def rotate_roster_marker(config_dir: str | Path, slot_key: str, queue_key:
     slot changed or the queue is empty (nothing is written). An unreadable
     roster raises :class:`RosterCorruptError`.
     """
-    return await asyncio.to_thread(rotate_roster_marker_sync, config_dir, slot_key, queue_key, expected)
+    return await asyncio.to_thread(
+        _rotate_marker_sync, Path(config_dir) / VISIT_PEERS_FILENAME, slot_key, queue_key, expected,
+    )
 
 
 def _park_marker_sync(path: Path, slot_key: str, queue_key: str, expected: Any) -> bool:

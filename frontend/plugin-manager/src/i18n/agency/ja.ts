@@ -51,8 +51,8 @@ const messages: AgencyMessages = {
   kind: {
     house: 'うちの子',
     asks: {
-      every_tool: { short: '毎回たずねる', long: 'ひとつするたびに先にたずねます' },
-      writes_and_commands: { short: '変える前にたずねる', long: 'ファイルを読むときはたずねません' },
+      every_tool: { short: 'コマンドの前にたずねる', long: 'コマンドとフォルダー外は先に確認' },
+      writes_and_commands: { short: '外を変える前にたずねる', long: 'フォルダー内は聞かずに読み書きも' },
       none: { short: 'たずねない', long: '何をするにもたずねません' },
       untried: { short: 'まだ試していません', long: 'この種類はまだ試していません。たずねずに動くことがあります' },
     },
@@ -135,7 +135,6 @@ const messages: AgencyMessages = {
   trouble: {
     unsaid: {
       plain: '聞いていない言葉が **{count} 件**あります',
-      left: '聞いていない言葉が **{count} 件**あります。「{act}」でも伝わりません',
       told: '聞いていない言葉が **{count} 件**あります。「{act}」で一緒に伝わります',
     },
     failed: 'この用事はできませんでした',
@@ -166,6 +165,8 @@ const messages: AgencyMessages = {
       host_model_chatgpt: '「AIサービス」が ChatGPT サブスクリプションのため使えません',
       host_model_none: '「AIサービス」にモデルが未設定です',
       host_model_unsupported: '「AIサービス」のモデルは使えません',
+      process_exited: 'プログラムが途中で止まりました',
+      host_ended: '終わる前に N.E.K.O が閉じられました',
     },
   },
   notice: {
@@ -191,6 +192,8 @@ const messages: AgencyMessages = {
       run_command: '{name}がコマンドを実行したいそうです',
       outside_read: '{name}がフォルダーの外を見たいそうです',
       outside_write: '{name}がフォルダーの外を変えたいそうです',
+      own_read: '{name}が見たい場所に N.E.K.O のデータがあります',
+      own_write: '{name}が N.E.K.O のデータを変えたいそうです',
       workdir_files: '{name}がファイルを変えたいそうです',
       browser: '{name}がブラウザーを使いたいそうです',
       keyboard_mouse: '{name}がキーボードとマウスを使いたいそうです',
@@ -202,6 +205,8 @@ const messages: AgencyMessages = {
       run_command: 'コマンドを実行したい',
       outside_read: 'フォルダーの外を見たい',
       outside_write: 'フォルダーの外を変えたい',
+      own_read: 'N.E.K.O のデータが見えます',
+      own_write: 'N.E.K.O のデータを変えたい',
       workdir_files: 'ファイルを変えたい',
       browser: 'ブラウザーを使いたい',
       keyboard_mouse: 'キーボードとマウスを使いたい',

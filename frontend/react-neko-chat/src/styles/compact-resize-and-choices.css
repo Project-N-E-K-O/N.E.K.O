@@ -295,6 +295,15 @@ body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-g
   opacity: .5;
 }
 
+/* 毛线球收放时仍要量到选项，显示时才开始入场动画。 */
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][inert] {
+  opacity: 0;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][inert] .composer-galgame-option {
+  animation: none;
+}
+
 /* 鼠标没动之前（选项刚冒出来）：没有悬停反应 */
 .app-shell[data-compact-guarded="true"] ~ .compact-chat-choice-anchor .composer-galgame-option:hover,
 body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-chat-choice-anchor .composer-galgame-option:hover {
