@@ -294,6 +294,15 @@
   const VISION_MAX_EXPS = 24;
   // 0 是「看不出变化」，不是没给；没给、不是数字的用 .7
   const strength = v => ((typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(+v) ? +v : .7);
+  // 这个接口花模型额度，要带页面共用的令牌；令牌过期了（后端重启过）就刷新一次再试
+  async function postImages(url, images) {
+    for (let again = false; ; again = true) {
+      const S = root.nekoLocalMutationSecurity, headers = { 'Content-Type': 'application/json' };
+      if (S) { try { if (again) await S.refreshToken(); Object.assign(headers, await S.getMutationHeaders()); } catch (_) {} }
+      const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ images }) });
+      if (res.status !== 403 || again || !S) return res;
+    }
+  }
   async function labelExpsByVision(app, model, prof, opts = {}) {
     const open = prof.exps.filter(x => !x.label && x.kind !== 'costume' && !x.unasked), todo = open.slice(0, VISION_MAX_EXPS);
     if (open.length > todo.length) { for (const X of open.slice(VISION_MAX_EXPS)) X.unasked = true; prof.report.push(`认不出的表情有 ${open.length} 个，只截图问前 ${VISION_MAX_EXPS} 个`); }
@@ -338,7 +347,7 @@
       let asked = 0;
       for (const { batch, images } of batches) {
         let r = null;
-        try { const res = await fetch(opts.endpoint || '/api/live2d/label_expressions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images }) }); r = res.ok ? await res.json() : { ok: false, reason: 'HTTP ' + res.status }; }
+        try { const res = await postImages(opts.endpoint || '/api/live2d/label_expressions', images); r = res.ok ? await res.json() : { ok: false, reason: 'HTTP ' + res.status }; }
         catch (e) { r = { ok: false, reason: (e && e.name) || 'Error' }; }
         asked++;
         if (!r || !r.ok) { prof.report.push('✗ 截图判断失败：' + (r && r.reason)); if (r && r.reason === 'image_unsupported') prof.noImages = ask.refused = true; return false; }

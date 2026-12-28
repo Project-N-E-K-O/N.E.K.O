@@ -2519,7 +2519,8 @@ def _expression_label_content(images) -> list[dict]:
 
 @router.post("/label_expressions")
 async def label_expressions(request: Request):
-    rejected = _validate_local_mutation_request(request, require_csrf=False, error_defaults={"ok": False})
+    # Spends model quota: takes the shared local-mutation token.
+    rejected = _validate_local_mutation_request(request, error_defaults={"ok": False})
     if rejected is not None:
         return rejected
     try:

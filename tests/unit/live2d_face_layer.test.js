@@ -1068,6 +1068,23 @@ test('a model with very many unknown expressions asks about 24 of them in all, r
     } finally { globalThis.fetch = realFetch; delete globalThis.PIXI; delete globalThis.document; }
 });
 
+test('the pictures are sent with the shared token; one that has expired is renewed once', async () => {
+    const realFetch = globalThis.fetch, core = { getParameterCount: () => 1, getParameterValueByIndex: () => 0, setParameterValueByIndex() {}, getParameterDefaultValue: () => 0, update() {}, _model: { parameters: { count: 1, ids: ['A'] } } };
+    const P2 = () => ({ x: 1, y: 1, set() {} }), model = { x: 0, y: 0, scale: P2(), anchor: P2(), mask: null, internalModel: { width: 10, height: 10, coreModel: core } };
+    const canvas = () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,AA' });
+    globalThis.PIXI = { RenderTexture: { create: () => ({ destroy() {} }) } }; globalThis.document = { createElement: canvas };
+    const app = { renderer: { render() {}, extract: { pixels: () => new Uint8Array(4), canvas } } };
+    let token = 'old', good = 'new'; const sent = [];
+    globalThis.nekoLocalMutationSecurity = { getMutationHeaders: async () => ({ 'X-CSRF-Token': token }), refreshToken: async () => { token = 'new'; } };
+    globalThis.fetch = async (_url, { headers }) => { sent.push(headers['X-CSRF-Token']); const ok = headers['X-CSRF-Token'] === good; return { ok, status: ok ? 200 : 403, json: async () => ({ ok: true, text: '{"E1":{"emotion":"shy"}}' }) }; };
+    const prof = () => ({ exps: [{ name: 'e', kind: 'face', label: null, params: [['A', 1, 'Add']] }], report: [], ids: {} });
+    try {
+        const p = prof(); assert.equal(await adapter.labelExpsByVision(app, model, p), 1);
+        assert.deepEqual([sent, p.exps[0].label.emo], [['old', 'new'], 'shy']);
+        sent.length = 0; good = 'other'; assert.equal(await adapter.labelExpsByVision(app, model, prof()), false); assert.equal(sent.length, 2, 'not again and again');
+    } finally { globalThis.fetch = realFetch; delete globalThis.PIXI; delete globalThis.document; delete globalThis.nekoLocalMutationSecurity; }
+});
+
 test('a chat model that cannot read images is mentioned once per character; a timeout is not', async () => {
     const store = {}; globalThis.localStorage = { getItem: k => store[k] ?? null, setItem(k, v) { store[k] = v; } };
     const realFetch = globalThis.fetch, realNow = Date.now; let clock = 1e12; Date.now = () => clock;

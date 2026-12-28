@@ -84,6 +84,28 @@ async def test_only_a_chat_model_that_cannot_read_images_gets_the_stable_reason(
     assert json.loads(response.body) == {"ok": False, "reason": reason}
 
 
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"Origin": "http://testserver"}, 403),                                        # it spends model quota: no token, no call
+        ({"Origin": "http://testserver", "X-CSRF-Token": "wrong"}, 403),
+        ({"Origin": "https://evil.example", "X-CSRF-Token": "right"}, 403),
+        ({"Origin": "http://testserver", "X-CSRF-Token": "right"}, 400),               # let in; then the images are looked at
+    ],
+)
+def test_takes_the_shared_mutation_token(monkeypatch, headers, status):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from main_routers.system_router import _shared
+
+    monkeypatch.setattr(_shared, "AUTOSTART_CSRF_TOKEN", "right")
+    app = FastAPI()
+    app.include_router(live2d_router.router)
+    response = TestClient(app).post("/api/live2d/label_expressions", json={"images": []}, headers=headers)
+    assert response.status_code == status and response.json()["ok"] is False
+
+
 def test_labels_are_truncated():
     content = live2d_router._expression_label_content(
         [{"data_url": JPEG, "label": "x" * 500}, {"data_url": JPEG}]
