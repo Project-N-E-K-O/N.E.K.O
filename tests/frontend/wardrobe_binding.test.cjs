@@ -2672,7 +2672,7 @@ function vrmReloadFixture() {
     let failed = true, light, ready = true;
     const ctx = vm.createContext({
         isMmdAnimationPlaying:false, isMmdIdlePlaying:false, vrmManager:null,
-        vrmAdmittedSelectionLoad:null, selectionJob:{}, isVrmAnimationPlaying:false,
+        vrmIdleEditRevision:0, vrmAdmittedSelectionLoad:null, selectionJob:{}, isVrmAnimationPlaying:false,
         linkedTarget:'B', linkedUid:'uid-b', showModelManagerToast:noop, document:{getElementById:()=>null,createElement:()=>({
             setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}
         })}, console:{log:noop,error:noop}, t:k=>k, showStatus:noop, window:{VRM_DEFAULT_LIGHTING:{main:2}},
@@ -3251,7 +3251,7 @@ function useVrmIdlePicker(t, ctx, catalog) {
     return ()=>ctx.getSelectedIdleAnimations('vrm-idle-animation-multiselect');
 }
 
-for (const key of ['characterRevision','modelDisplaySwitchGeneration','userModelSelectionGeneration','manual edit']) {
+for (const key of ['characterRevision','modelDisplaySwitchGeneration','userModelSelectionGeneration','manual edit','edit and revert']) {
     test('late VRM restore cannot add old options after a change to '+key,async t=>{
         const {ctx}=vrmReloadFixture();
         const current='/static/vrm/animation/wait01.vrma';
@@ -3262,8 +3262,10 @@ for (const key of ['characterRevision','modelDisplaySwitchGeneration','userModel
         ctx.RequestHelper.fetchJson=()=>{started.resolve();return pending.promise;};
         const stale=ctx.restoreVrmIdleAnimation();
         await started.promise;
-        if (key==='manual edit') {
-            ctx.document.querySelector('input').click();
+        if (key==='manual edit' || key==='edit and revert') {
+            const option=ctx.document.querySelector('input');
+            option.click();
+            if (key==='edit and revert') option.click();
         } else {
             ctx[key]++;
             ctx.getCharacterName=async()=>'B';
@@ -3278,6 +3280,43 @@ for (const key of ['characterRevision','modelDisplaySwitchGeneration','userModel
         assert.equal(ctx.document.querySelectorAll('input').length,1);
     });
 }
+
+test('VRM rotation checks only supported clips on loop and timer reads',async t=>{
+    const {ctx}=vrmReloadFixture();
+    const one='/user_vrm/animation/one.vrma', two='/user_vrm/animation/two.vrma';
+    const selected=useVrmIdlePicker(t,ctx,[one,two]);
+    await ctx.loadIdleAnimationOptions();
+    const played=[];
+    const timers=new Set();
+    let loop;
+    Object.assign(ctx.window,require('../../static/js/model_manager/idle-rotation.js'),{
+        setTimeout(fn){timers.add(fn);return fn;},clearTimeout(fn){timers.delete(fn);}
+    });
+    Object.assign(ctx,{
+        currentModelType:'live3d', currentLive3dSubType:'vrm', materialFade:{restore(){},fadeAlpha(){}},
+        vrmManager:{currentModel:{},animation:{vrmaMixer:{
+            addEventListener(_,fn){loop=fn;},removeEventListener(){loop=null;}
+        }},async playVRMAAnimation(url){played.push(url);return true;}}
+    });
+    const rotation=vm.runInContext('(()=>{'+section('const { startIdleRotation, stopIdleRotation } =', '    const {')
+        +'return {startIdleRotation,stopIdleRotation};})()',ctx);
+    rotation.startIdleRotation('vrm',ctx.applyVrmIdleSelection([one,'old.vrma']));
+    await new Promise(setImmediate);
+    assert.deepEqual(selected(),[one,'old.vrma']);
+    assert.equal(timers.size,0);
+    loop({});
+    await new Promise(setImmediate);
+    assert.deepEqual(played,[one]);
+    ctx.applyVrmIdleSelection([one,two,'old.vrma']);
+    rotation.startIdleRotation('vrm',[one]);
+    await new Promise(setImmediate);
+    assert.equal(timers.size,1);
+    const [tick]=timers;
+    tick();
+    await new Promise(setImmediate);
+    assert.deepEqual(played,[one,one,two]);
+    rotation.stopIdleRotation('vrm');
+});
 
 test('unsupported legacy VRM idle paths cannot block model or lighting writes',async t=>{
     const fixture=vrmReloadFixture();

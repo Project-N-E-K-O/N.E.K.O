@@ -41,6 +41,14 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
         release_first = threading.Event()
         fence_entries = 0
         import_calls = 0
+        enrichment_started = asyncio.Event()
+        finish_enrichment = asyncio.Event()
+
+        async def enrich(payload):
+            if payload.get("finished") and not enrichment_started.is_set():
+                enrichment_started.set()
+                await finish_enrichment.wait()
+            return payload
 
         @asynccontextmanager
         async def tracked_fence(*_args, **_kwargs):
@@ -54,7 +62,7 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
             if import_calls == 1:
                 first_started.set()
                 assert release_first.wait(3)
-            return {"detail": {}, "backup_path": ""}
+            return {"detail": {"finished": True}, "backup_path": ""}
 
         with patch("utils.config_manager._config_manager", cm):
             module = importlib.import_module("main_routers.cloudsave_router")
@@ -73,7 +81,7 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
             ), patch.object(
                 module,
                 "_enrich_cloudsave_payload_with_workshop_status",
-                AsyncMock(side_effect=lambda payload: payload),
+                enrich,
             ), patch.object(
                 module, "build_cloudsave_character_detail", side_effect=lambda *_: {},
             ), patch.object(
@@ -104,8 +112,14 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
                     with pytest.raises(asyncio.CancelledError):
                         await waiter
                     assert (await module.get_cloudsave_character_detail("B"))["download_in_progress"]
+                    release_first.set()
+                    await asyncio.wait_for(enrichment_started.wait(), timeout=3)
+                    # A is committed. The remaining Workshop lookup is read-only.
+                    assert not first.done()
+                    assert not (await module.get_cloudsave_character_detail("A")).get("download_in_progress")
                 finally:
                     release_first.set()
+                    finish_enrichment.set()
                     await asyncio.gather(first, second)
 
         assert not module._character_downloads

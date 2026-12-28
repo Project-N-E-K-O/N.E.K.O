@@ -729,7 +729,7 @@ async def post_cloudsave_character_download(name: str, request: Request):
     # the request exits before it can acquire the apply lock.
     _character_downloads[name] += 1
     try:
-        return await _download_cloudsave_character(
+        result = await _download_cloudsave_character(
             config_manager, name, overwrite=overwrite,
             backup_before_overwrite=backup_before_overwrite, force=force_val,
         )
@@ -737,6 +737,22 @@ async def post_cloudsave_character_download(name: str, request: Request):
         _character_downloads[name] -= 1
         if not _character_downloads[name]:
             del _character_downloads[name]
+
+    if isinstance(result, JSONResponse):
+        return result
+
+    # Import, runtime reload and any rollback are finished. Read-only Workshop
+    # and Steam lookups must not keep other windows from restoring this character.
+    backup_path = str(result.get("backup_path") or "")
+    refreshed_detail = build_cloudsave_character_detail(config_manager, name) or result.get("detail")
+    return {
+        "success": True,
+        "character_name": name,
+        "detail": await _enrich_cloudsave_payload_with_workshop_status(refreshed_detail),
+        "backup_path": backup_path,
+        "sync_backend": STEAM_AUTO_CLOUD_SYNC_BACKEND,
+        "steam_autocloud": await asyncio.to_thread(_build_steam_autocloud_payload, config_manager),
+    }
 
 
 async def _download_cloudsave_character(
@@ -912,13 +928,4 @@ async def _download_cloudsave_character(
     if reload_error_response is not None:
         return reload_error_response
 
-    backup_path = str(result.get("backup_path") or "")
-    refreshed_detail = build_cloudsave_character_detail(config_manager, name) or result.get("detail")
-    return {
-        "success": True,
-        "character_name": name,
-        "detail": await _enrich_cloudsave_payload_with_workshop_status(refreshed_detail),
-        "backup_path": backup_path,
-        "sync_backend": STEAM_AUTO_CLOUD_SYNC_BACKEND,
-        "steam_autocloud": await asyncio.to_thread(_build_steam_autocloud_payload, config_manager),
-    }
+    return result

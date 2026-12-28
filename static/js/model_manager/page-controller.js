@@ -1105,7 +1105,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         window, getVrmManager: () => vrmManager,
     });
     const { startIdleRotation, stopIdleRotation } = window.createModelManagerIdleRotation({
-        window, materialFade, getSelectedIdleAnimations,
+        window, materialFade,
+        // Rotation re-reads the picker on every loop and fallback timeout.
+        getSelectedIdleAnimations(containerId) {
+            const checked = getSelectedIdleAnimations(containerId);
+            return containerId === 'vrm-idle-animation-multiselect'
+                ? checked.filter(isSupportedVrmIdlePath) : checked;
+        },
         getVrmManager: () => vrmManager,
         getCurrentModelType: () => currentModelType,
         getCurrentLive3dSubType: () => currentLive3dSubType,
@@ -1351,6 +1357,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 且后续保存的就是 A。
     let userModelSelectionGeneration = 0;
     let vrmLightingOwner = null;
+    let vrmIdleEditRevision = 0;
     let mmdIdleOwner = null;
     let mmdMotionSelection = null;
     let characterRevision = 0;
@@ -5954,7 +5961,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         const checked = getSelectedIdleAnimations(containerId);
         const urls = type === 'vrm' ? checked.filter(isSupportedVrmIdlePath) : checked;
         // A late settings or catalog response must not undo an edit made during this load.
-        if (type === 'vrm' && vrmAdmittedSelectionLoad) vrmAdmittedSelectionLoad.idleSelection = checked;
+        if (type === 'vrm') {
+            vrmIdleEditRevision++;
+            if (vrmAdmittedSelectionLoad) vrmAdmittedSelectionLoad.idleSelection = checked;
+        }
         if (urls.length === 0) {
             if (type === 'vrm') {
                 stopVrmIdlePlayback();
@@ -6059,7 +6069,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         const display = modelDisplaySwitchGeneration;
         const selection = userModelSelectionGeneration;
         const owner = vrmLightingOwner;
-        return () => revision !== characterRevision || display !== modelDisplaySwitchGeneration
+        // An uncheck followed by a recheck is still a newer choice.
+        const edit = vrmIdleEditRevision;
+        return () => edit !== vrmIdleEditRevision || revision !== characterRevision || display !== modelDisplaySwitchGeneration
             || selection !== userModelSelectionGeneration || owner !== vrmLightingOwner || isSuperseded?.();
     }
 
