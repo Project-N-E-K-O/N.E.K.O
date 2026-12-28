@@ -988,6 +988,55 @@ async def test_what_went_out_with_one_stopped_before_that_was_heard_of_was_said_
 
 
 @runtimes(BUILTIN)
+@pytest.mark.parametrize("where", ["in-the-session", "in-a-copy-of-before", "in-a-copy-of-after", "begun-anew"])
+async def test_what_a_stopped_one_had_was_said_though_it_is_not_on_record_that_it_had_begun(world: World, where: str) -> None:
+    """Stopped as its session said that it has it, with a ledger that did not take that it had begun: the session does not hear it twice, and nobody misses it."""
+    first, source, ledger, agents = await undone(world), await session_id(world), world.host.ledger, world.host.task_agents
+    place = (await world.host.fork_session(source)).id if where == "in-a-copy-of-before" else source
+    appends, takes, turns = ledger.append_event, agents._on_taken, world.turns()
+
+    async def not_that(of: str, kind: str, *args: Any, **values: Any) -> Any:
+        if kind == "opened":
+            raise OSError("the disk is full")
+        return await appends(of, kind, *args, **values)
+
+    async def as_it_is_stopped(session: Any, event: Any) -> None:
+        await wait_until(lambda: session.stands is not None and session.stands.status == "cancelled", timeout=30, what="the stop being on record")
+        await takes(session, event)
+
+    world.monkeypatch.setattr(ledger, "append_event", not_that)
+    world.monkeypatch.setattr(agents, "_on_taken", as_it_is_stopped)
+    world.script(held())
+    second = await hand_over(world, D)
+    await world.at_turn(turns + 1)
+    await wait_until(lambda: agents._sessions[second].taken >= 1, what="its opening being taken")
+    await world.host.abort(second)
+    await world.released()
+    world.monkeypatch.setattr(ledger, "append_event", appends)
+    world.monkeypatch.setattr(agents, "_on_taken", takes)
+    await world.read_anew()
+    assert await ledger.to_tell_waiting(first) == [] and (await _states(world, second))[B] == "taken"
+    assert not any(event.type == "opened" for event in await ledger.events(second))
+    if where == "in-a-copy-of-after":
+        place = (await world.host.fork_session(source)).id
+    if where == "begun-anew":
+        await forgets(world, first)
+    world.script()
+    made, _ = await ledger.create(
+        lanlan_name="Lan", title=C, dispatch_text=C, user_text=C, source="console", route="task_agent", session_id=place, continues=first, delivery="silent",
+    )
+    await world.host.task_agents.submit(made)
+    await world.status(made.id, "done")
+    heard = [re.sub(r'(earlier commission,? )".*?"', r"\1", each) for each in world.heard(place)]
+    before, now = before_and_now(heard[-1])
+    # (The titles of what it did before are told one begun anew too: only what was said to these is looked for.)
+    assert told_in([now], A, B, C) == [C]
+    # (Of a copy it is not known whether it was made before that was taken: said once more at worst.)
+    assert told_in([before], A, B, C) == {"in-the-session": [], "begun-anew": [A, B]}.get(where, [B])
+    assert B in told_in(heard, B)
+
+
+@runtimes(BUILTIN)
 @pytest.mark.parametrize("why", ["the-disk-is-full", "the-host-shuts-down"])
 async def test_what_went_out_is_said_once_more_where_it_is_not_on_record_that_the_stopped_one_had_begun(world: World, why: str) -> None:
     """Called off all the same, it would be lost to a copy: nothing says that it was said."""

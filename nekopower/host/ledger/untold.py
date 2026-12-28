@@ -409,15 +409,19 @@ class UntoldMixin:
                 # (Or by a page's "try again", which gives it to a commission as its own words. And one that had begun was given it with
                 # what opened it, also where it was stopped before its session said so: as ``said_earlier`` has it.)
                 by = conn.execute(
-                    "SELECT commission_id FROM to_tell WHERE (state IN ('taken', 'acted') OR state = 'void' AND reason = ?) "
+                    "SELECT commission_id, CASE WHEN state != 'void' THEN session_id END AS had_by FROM to_tell "
+                    "WHERE (state IN ('taken', 'acted') OR state = 'void' AND reason = ?) "
                     "AND CASE WHEN json_valid(more) THEN json_extract(more, '$.of') END = ? "
-                    "UNION SELECT events.commission_id FROM commissions JOIN events ON events.commission_id = commissions.id "
+                    "UNION SELECT events.commission_id, NULL FROM commissions JOIN events ON events.commission_id = commissions.id "
                     "WHERE commissions.continues IS NOT NULL AND events.type = 'created' "
                     "AND CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$._again') END = ?",
                     (COMMISSION_OVER_REASON, *(f"{item['commission_id']}:{item['event_seq']}",) * 2),
                 ).fetchall()
-                by = [each["commission_id"] for each in by if was_opened(each["commission_id"])]
-                return bool(by) and not any(map(openings_there, by))
+                opened = [each["commission_id"] for each in by if was_opened(each["commission_id"])]
+                # (That one was opened may not have got on record: what a session had of it says so too. Whether that is in the conversation
+                # is known of the session itself, never begun anew; of any other it is said once more at worst, and not lost.)
+                had = [each["had_by"] for each in by if each["had_by"] and each["commission_id"] not in opened]
+                return bool(opened or had) and not any(map(openings_there, opened)) and not any(held.get(place) == (None, 0) for place in had)
 
             for row in [*sorted(went.values(), key=lambda each: each["number"]), itself]:
                 filed = conn.execute(
