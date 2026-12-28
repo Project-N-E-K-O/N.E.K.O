@@ -62,7 +62,7 @@ test('every page that saves model settings or uploads a model sends the token', 
         const html = read(template), at = html.indexOf(helper);
         assert.ok(at > 0 && at < html.indexOf(user), template);
     }
-    assert.match(read('static/js/live2d_parameter_editor.js'), /dependencies\.fetchImpl \|\| window\.localMutationFetch;[\s\S]{0,1200}?await fetchImpl\(`\/api\/live2d\/save_model_parameters/);
+    assert.match(read('static/js/live2d_parameter_editor.js'), /dependencies\.fetchImpl\s+\|\| \(\(url, options\) => window\.localMutationFetch\(url, [\s\S]{0,1200}?await fetchImpl\(`\/api\/live2d\/save_model_parameters/);
     assert.match(read('static/js/vrm_emotion_manager.js'), /localMutationFetch\(`\/api\/model\/vrm\/emotion_mapping\//);
     assert.match(read('static/js/mmd_emotion_manager.js'), /localMutationFetch\('\/api\/model\/mmd\/emotion_mapping'/);
     assert.match(read('static/js/emote_maker.js'), /localMutationFetch\(packModule\.uploadUrl\(\)/);

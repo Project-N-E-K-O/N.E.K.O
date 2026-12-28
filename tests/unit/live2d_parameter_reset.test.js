@@ -80,13 +80,14 @@ test('an unavailable default releases the override without inventing a preview v
     assert.deepEqual(editor.parameters(), {});
 }));
 
-test('a mirror write that never answers does not hold back the preference', { timeout: 5000 }, () => withMao(async f => {
-    const saved = new Promise(resolve => {
-        prepareEditor(f);
-        f.runtime.context.persistParameterDraft({ name: 'mao_pro', path: f.manager._lastLoadedModelPath }, f.model,
-            { ParamAngleX: 12 }, { manager: { saveUserPreferences: async (...args) => resolve(args[3]) }, fetchImpl: () => new Promise(() => {}) });
+test('neither the preference nor its copy in the model folder waits for the other', () => withMao(f => {
+    prepareEditor(f);
+    const sent = [], never = new Promise(() => {});
+    f.runtime.context.persistParameterDraft({ name: 'mao_pro', path: f.manager._lastLoadedModelPath }, f.model, { ParamAngleX: 12 }, {
+        manager: { saveUserPreferences: (...args) => { sent.push(args[3]); return never; } },
+        fetchImpl: (_url, options) => { sent.push(JSON.parse(options.body).parameters); return never; }
     });
-    assert.deepEqual(await saved, { ParamAngleX: 12 });
+    assert.deepEqual(sent, [{ ParamAngleX: 12 }, { ParamAngleX: 12 }]);
 }));
 
 test('reset persists and reloads even when the model directory is read-only', () => withMao(async f => {
