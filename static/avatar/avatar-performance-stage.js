@@ -3197,3 +3197,42 @@
         contracts: CONTRACTS
     };
 })();
+
+// 表情层（static/live2d/face/）：只在主界面（pet-all）按顺序加载通用适配器、引擎和桥接。
+// 不占 templates/index.html 的脚本名额；跟本文件同一个 ?v= 版本。
+// 关闭：localStorage.setItem('neko.face.enabled', '0') 或 window.NEKO_FACE_DISABLED = true
+(function () {
+    'use strict';
+    if (typeof window === 'undefined' || typeof document === 'undefined' || !document.querySelector) return;
+    if (window.NekoFaceBridge || window.__nekoFaceLoading) return;
+    var version = '';
+    try {
+        var me = document.currentScript && document.currentScript.src;
+        var m = me && /[?&]v=([^&]+)/.exec(me);
+        version = m ? m[1] : '';
+    } catch (_) { version = ''; }
+    function disabled() {
+        if (window.NEKO_FACE_DISABLED === true) return true;
+        try { return window.localStorage && window.localStorage.getItem('neko.face.enabled') === '0'; } catch (_) { return false; }
+    }
+    function isPetHost() {
+        return !!document.querySelector('script[data-init-domain="pet-all"]');
+    }
+    var FILES = ['neko-face-adapter.js', 'neko-face.js', 'neko-face-bridge.js'];
+    function load(i) {
+        if (i >= FILES.length) return;
+        var s = document.createElement('script');
+        s.src = '/static/live2d/face/' + FILES[i] + (version ? '?v=' + encodeURIComponent(version) : '');
+        s.async = false;
+        s.onload = function () { load(i + 1); };
+        s.onerror = function () { console.warn('[NekoFace] 加载失败：' + FILES[i]); };
+        (document.head || document.documentElement).appendChild(s);
+    }
+    function start() {
+        if (disabled() || !isPetHost()) return;
+        window.__nekoFaceLoading = true;
+        load(0);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+    else start();
+})();

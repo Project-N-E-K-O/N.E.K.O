@@ -217,6 +217,7 @@ async def test_a_write_cut_off_by_the_timeout_is_not_delivered_twice(monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["id_expires", "window_closes", "speech"])
+@pytest.mark.usefixtures("wall_clock_timeouts")  # The moved clock closes the window.
 async def test_id_expiring_behind_a_queued_frame_still_leaves_the_lookup_window(monkeypatch, case):
     from main_logic.omni_realtime_client._live_dialogue import LiveDelegation
 

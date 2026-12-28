@@ -701,9 +701,9 @@ def test_hopscotch_maps_only_measured_glm_ids():
 
 @pytest.mark.unit
 def test_haryai_default_model_sends_the_native_deepseek_bodies():
-    """HaryAI keeps the vendor's id, so every slot's default uses the registered DeepSeek forms,
-    the cap goes in max_tokens and memory calls send reasoning_effort=low. This pins the request
-    we send; what the endpoint does with it has not been measured."""
+    """HaryAI keeps the vendor's id, so every slot's default uses the registered DeepSeek forms.
+    The provider row covers every model on the host, so the cap stays in max_completion_tokens
+    and memory calls send no extra_body."""
     from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
 
     profile = DEFAULT_ASSIST_API_PROFILES['haryai']
@@ -713,6 +713,7 @@ def test_haryai_default_model_sends_the_native_deepseek_bodies():
     assert P.resolve_router_model(model, _dialect(HARYAI)) == model
     assert P.MODELS_EXTRA_BODY_MAP[model] is P.EXTRA_BODY_CLAUDE
     memory = P.memory_thinking_extra_body(_dialect(HARYAI), 8192)
+    assert memory is None
     bodies, _ = _wire_bodies(model, HARYAI, (
         {}, {'extra_body': focus_extra_body(model, _dialect(HARYAI))},
         {'extra_body': memory}, {'max_completion_tokens': 64},
@@ -720,7 +721,7 @@ def test_haryai_default_model_sends_the_native_deepseek_bodies():
     assert [body.get('thinking') for body in bodies] == [
         {'type': 'disabled'}, {'type': 'enabled'}, None, {'type': 'disabled'},
     ]
-    assert [body.get('reasoning_effort') for body in bodies] == [None, None, 'low', None]
-    assert P.get_token_limit_field(_dialect(HARYAI)) == 'max_tokens'
-    assert bodies[3]['max_tokens'] == 64
-    assert 'max_completion_tokens' not in bodies[3]
+    assert [body.get('reasoning_effort') for body in bodies] == [None, None, None, None]
+    assert P.get_token_limit_field(_dialect(HARYAI)) == 'max_completion_tokens'
+    assert bodies[3]['max_completion_tokens'] == 64
+    assert 'max_tokens' not in bodies[3]

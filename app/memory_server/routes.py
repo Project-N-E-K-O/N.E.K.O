@@ -136,6 +136,8 @@ class HistoryRequest(BaseModel):
     boundary_id: str | None = Field(default=None, max_length=128)
     # Theater archive request id; /cache accepts it only on a theater episode write.
     idempotency_key: str | None = None
+    # Required for owner-dm-memo keys; checked against live global owner scope.
+    owner_dm_account_id: str | None = None
     # Theater archive attempt number; lets a retraction fence late writes of
     # attempts issued before the player declined the archive.
     theater_archive_attempt: int | None = Field(default=None, ge=0)
@@ -1420,6 +1422,11 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
     LLM waste is fully gone.
     """
     lanlan_name = validate_character_name_param(lanlan_name)
+    denial = _owner_dm_memo_denial(
+        str(request.idempotency_key or "").strip(), request.owner_dm_account_id,
+    )
+    if denial is not None:
+        return denial
     locale_admission_order = (
         locale_state.allocate_character_prompt_locale_order(lanlan_name)
         if is_supported_language_code(request.language)
@@ -1477,6 +1484,7 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                     lanlan_name, request.input_history, input_history, idempotency_key,
                     language=memory_language,
                     experience_forget_keys=request.experience_forget_keys,
+                    owner_dm_account_id=request.owner_dm_account_id,
                 )
             # Writes without a visit-diary key strip all caller-provided idempotency_key metadata,
             # otherwise an ordinary message could impersonate an already-written diary.
@@ -1635,9 +1643,25 @@ def _keyed_unconfirmed(message: str) -> JSONResponse:
     return JSONResponse({"status": "error", "message": message}, status_code=503)
 
 
+def _owner_dm_memo_denial(key: str, account_id: str | None) -> JSONResponse | None:
+    """Check live account authorization for owner memo writes, including retries."""
+    if not key.startswith("owner-dm-memo:"):
+        return None
+    from memory import trust_store
+
+    snap = trust_store.trust_snapshot()
+    if not snap.loaded:
+        return JSONResponse({"status": "error", "reason": "trust_pool_unloaded"}, status_code=503)
+    profile = snap.profile(account_id)
+    if not isinstance(profile, dict) or profile.get("is_owner") is not True:
+        return JSONResponse({"status": "error", "reason": "not_verified_owner"}, status_code=403)
+    return None
+
+
 async def _cache_keyed(
     character_name: str, raw_history: str, input_history: list, key: str, *,
     language: str | None = None, experience_forget_keys=None,
+    owner_dm_account_id: str | None = None,
 ):
     """Keyed ``/cache`` write, idempotent per character (design section 4.6 ``/cache``).
 
@@ -1658,6 +1682,9 @@ async def _cache_keyed(
 
     from . import idempotency
 
+    denial = _owner_dm_memo_denial(key, owner_dm_account_id)
+    if denial is not None:
+        return denial
     if any(getattr(message, "type", "") != "ai" for message in input_history):
         # Keyed writes serve only save-as-diary AI monologue batches: no postprocessing; recovery checks both stores only.
         return JSONResponse({"status": "error", "message": "keyed cache writes accept assistant messages only"},
@@ -1671,6 +1698,9 @@ async def _cache_keyed(
             record = await idempotency.read_key(character_name, key)
         except (idempotency.IdempotencyStateError, OSError):
             return _keyed_unconfirmed("idempotency state unreadable; retry later")
+        denial = _owner_dm_memo_denial(key, owner_dm_account_id)
+        if denial is not None:
+            return denial
         if record is not None and record.get("kind") != "cache":
             # Key records are shared with keyed /scoped_history: same-name keys from other endpoints cannot prove this endpoint wrote.
             return JSONResponse({"status": "error", "message": "idempotency_key belongs to another endpoint"},
@@ -1691,6 +1721,9 @@ async def _cache_keyed(
                 # write neither store again (cloud restore rolling back time_indexed.db must not refill restored-away diary index rows).
                 # Perform no bookkeeping writes first either: return duplicate truthfully even when cloud-maintenance blocks writes.
                 outcome = await runtime.recent_history_manager.keyed_state(character_name, key)
+                denial = _owner_dm_memo_denial(key, owner_dm_account_id)
+                if denial is not None:
+                    return denial
                 if outcome == "absent":
                     await idempotency.update_key(
                         character_name, key,
@@ -1699,10 +1732,29 @@ async def _cache_keyed(
                     )
                     had_row = await runtime.time_manager.ahas_conversation(session_id, character_name)
                     if not had_row:
+                        denial = _owner_dm_memo_denial(key, owner_dm_account_id)
+                        if denial is not None:
+                            return denial
                         await runtime.time_manager.astore_conversation_strict(
                             session_id, input_history, character_name,
                         )
-                    outcome = await runtime.recent_history_manager.append_keyed(input_history, character_name, key)
+                    # The append waits for write preparation and the recent-file
+                    # lock, so the owner check runs inside it, right before the write.
+                    outcome = await runtime.recent_history_manager.append_keyed(
+                        input_history, character_name, key,
+                        admit=lambda: _owner_dm_memo_denial(key, owner_dm_account_id) is None,
+                    )
+                    if outcome == "refused":
+                        if not had_row:
+                            # Undo only this attempt's index insert, under the
+                            # same key/settle locks. Preserve pending for retry;
+                            # cleanup failure must return unconfirmed, not 403.
+                            await runtime.time_manager.adelete_conversation_strict(
+                                session_id, character_name,
+                            )
+                        # Granted again since the refusal: nothing was written, retry.
+                        return _owner_dm_memo_denial(key, owner_dm_account_id) or _keyed_unconfirmed(
+                            "owner authorization changed during the write; retry later")
                     if outcome == "written" and key.startswith("visit-debrief:"):
                         # First real write of a visit diary only: a retry that finds
                         # it present must not put back a card a forget removed, and

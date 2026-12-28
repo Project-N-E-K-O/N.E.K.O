@@ -290,6 +290,20 @@ test('the sway comes back after the model is reloaded in the same manager', asyn
     assert.equal(h.api.snapshot().installed, true);
 });
 
+test('she sways to an outside player while the face layer holds the motion lock, and to nobody else\'s', async () => {
+    const h = harness();
+    h.manager.locked = true;
+    await h.run(2, h.music());
+    assert.equal(h.manager._temporaryPoseOverrides.has('music_groove'), false, 'someone else performs');
+    h.window.NekoFaceBridge = { holding: true };
+    await h.run(3, h.music());
+    assert.ok(Math.abs(h.api.snapshot().offsets.ParamAngleZ) + Math.abs(h.api.snapshot().offsets.ParamBodyAngleZ) > 0.05);
+    assert.ok(h.manager._temporaryPoseOverrides.has('music_groove'));
+    h.window.NekoFaceBridge.holding = false;      // the lock went to another performance
+    await h.run(3, h.music());
+    assert.equal(h.manager._temporaryPoseOverrides.has('music_groove'), false);
+});
+
 test('a module that takes over stops the writes at once', async () => {
     const h = harness();
     await h.run(3, h.music());
