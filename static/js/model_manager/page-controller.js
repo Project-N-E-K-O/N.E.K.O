@@ -3,7 +3,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     console.log('[模型管理] DOMContentLoaded 开始初始化');
 
     let _modelManagerCsrfToken = '';
-    async function getModelManagerMutationHeaders(forceRefresh) {
+    async function getModelManagerMutationHeaders(forceRefresh, signal) {
         try {
             const security = window.nekoLocalMutationSecurity;
             if (security && typeof security.getMutationHeaders === 'function') {
@@ -21,20 +21,23 @@ document.addEventListener('DOMContentLoaded', async () => {
             return { 'X-CSRF-Token': _modelManagerCsrfToken };
         }
         try {
-            const resp = await fetch('/api/config/page_config', { cache: 'no-store' });
+            const resp = await fetch('/api/config/page_config', { cache: 'no-store', signal });
             const cfg = resp && resp.ok ? await resp.json() : null;
             const token = cfg && cfg.autostart_csrf_token;
             if (typeof token === 'string' && token) {
                 _modelManagerCsrfToken = token;
                 return { 'X-CSRF-Token': token };
             }
-        } catch (_) { /* guarded POST will surface rejection */ }
+        } catch (error) {
+            if (signal && signal.aborted) throw error;
+            /* guarded POST will surface rejection */
+        }
         return {};
     }
 
     async function modelManagerMutationFetch(url, options) {
         async function send(forceRefresh) {
-            const csrfHeaders = await getModelManagerMutationHeaders(forceRefresh);
+            const csrfHeaders = await getModelManagerMutationHeaders(forceRefresh, options && options.signal);
             return fetch(url, Object.assign({}, options, {
                 headers: Object.assign({}, (options && options.headers) || {}, csrfHeaders),
             }));
@@ -7369,7 +7372,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const formData = new FormData();
                 formData.append('file', file);
                 const uploadUrl = isZip ? '/api/model/mmd/upload_zip' : '/api/model/mmd/upload';
-                const response = await fetch(uploadUrl, {
+                const response = await modelManagerMutationFetch(uploadUrl, {
                     method: 'POST',
                     body: formData
                 });
@@ -7430,7 +7433,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             try {
                 const formData = new FormData();
                 formData.append('file', file);
-                const response = await fetch('/api/model/mmd/upload_animation', {
+                const response = await modelManagerMutationFetch('/api/model/mmd/upload_animation', {
                     method: 'POST',
                     body: formData
                 });
@@ -7660,7 +7663,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 formData.append('files', file, file.webkitRelativePath || file.name);
             }
 
-            const response = await fetch('/api/model/pngtuber/upload_model', {
+            const response = await modelManagerMutationFetch('/api/model/pngtuber/upload_model', {
                 method: 'POST',
                 body: formData
             });
@@ -7735,7 +7738,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             try {
                 const formData = new FormData();
                 formData.append('file', zipFile);
-                const response = await fetch('/api/model/mmd/upload_zip', {
+                const response = await modelManagerMutationFetch('/api/model/mmd/upload_zip', {
                     method: 'POST',
                     body: formData
                 });

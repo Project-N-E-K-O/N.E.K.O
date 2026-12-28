@@ -41,11 +41,10 @@ from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Request, File, UploadFile
 from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute
 
 from .model_file_errors import model_file_error, model_file_error_body
 from .shared_state import get_config_manager
-from .system_router._shared import _validate_local_mutation_request
+from .system_router._shared import LocalMutationRoute, _validate_local_mutation_request
 from .workshop_router import get_subscribed_workshop_items
 from contextlib import suppress
 
@@ -72,28 +71,8 @@ from utils.url_utils import drop_non_utf8_entries, encode_url_path, is_utf8_text
 from utils.workshop_utils import get_workshop_path
 
 router = APIRouter(prefix="/api/live2d", tags=["live2d"])
-
-
-class _Live2dGuardedRoute(APIRoute):
-    """Reject unauthenticated or cross-site Live2D uploads and settings writes before their body is read."""
-
-    def get_route_handler(self):
-        downstream = super().get_route_handler()
-
-        async def guarded(request: Request):
-            if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-                rejected = _validate_local_mutation_request(
-                    request,
-                    error_defaults={"success": False},
-                )
-                if rejected is not None:
-                    return rejected
-            return await downstream(request)
-
-        return guarded
-
-
-guarded_router = APIRouter(route_class=_Live2dGuardedRoute)
+# Uploads and settings writes.
+guarded_router = APIRouter(route_class=LocalMutationRoute)
 
 logger = get_module_logger(__name__, "Main")
 

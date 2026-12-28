@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import urlparse, urlsplit
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
 from main_routers.local_access import is_direct_loopback_request as _is_loopback_request
 from ..shared_state import get_config_manager
 from main_logic.activity.system_signals import is_remote_backend_deployment
@@ -220,6 +221,22 @@ def _validate_local_mutation_request(
         status_code=403,
         defaults=error_defaults,
     )
+
+
+class LocalMutationRoute(APIRoute):
+    """Take writes from this app's own pages only, checked before their body is read (uploads included)."""
+
+    def get_route_handler(self):
+        downstream = super().get_route_handler()
+
+        async def guarded(request: Request):
+            if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                rejected = _validate_local_mutation_request(request, error_defaults={"success": False})
+                if rejected is not None:
+                    return rejected
+            return await downstream(request)
+
+        return guarded
 
 
 async def _read_json_object(request: Request) -> dict[str, object]:

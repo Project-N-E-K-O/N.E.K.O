@@ -4,6 +4,8 @@
 
 这 17 个路由服务于 N.E.K.O. 第一方 Live2D 模型管理器和参数编辑器。它们会读取和修改本机模型文件，不是远程模型托管 API。
 
+这里的 `POST` 都会写本机文件，只收 N.E.K.O. 自己页面发来的请求，并且要带 `X-CSRF-Token` 头（值是 `/api/config/page_config` 的 `autostart_csrf_token`）；否则返回 `403` 和 `error_code: "csrf_validation_failed"`。
+
 ## 路由清单
 
 | 方法 | 路径 | 用途 |

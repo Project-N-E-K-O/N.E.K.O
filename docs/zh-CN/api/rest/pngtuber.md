@@ -6,6 +6,8 @@
 
 这是三个第一方本地模型管理路由：`POST /api/model/pngtuber/upload_model`、`GET /api/model/pngtuber/models` 和 `DELETE /api/model/pngtuber/model`。上传/删除会写入用户模型目录，失败结构为 `{ "success": false, "error": "..." }`，且没有单独认证层。路径末尾没有 `/`。
 
+这里的 `POST` 都会写本机文件，只收 N.E.K.O. 自己页面发来的请求，并且要带 `X-CSRF-Token` 头（值是 `/api/config/page_config` 的 `autostart_csrf_token`）；否则返回 `403` 和 `error_code: "csrf_validation_failed"`。
+
 ## 模型包
 
 PNGTuber 模型是一个文件夹（以多文件包形式上传），其中包含一个 `model.json`，且 `model_type` 为 `"pngtuber"`。`pngtuber` 配置块将各形象状态映射到对应图片文件。`idle_image` 为必填，其余状态均为可选。

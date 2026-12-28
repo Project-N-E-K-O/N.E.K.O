@@ -4,6 +4,8 @@
 
 These 17 routes back N.E.K.O.'s first-party Live2D model manager and parameter editor. They read and mutate model files on the local machine; they are not a remote model-hosting API.
 
+Every `POST` here writes to the local machine. It is accepted from N.E.K.O.'s own pages only and needs the `X-CSRF-Token` header (`autostart_csrf_token` from `/api/config/page_config`); anything else gets `403` with `error_code: "csrf_validation_failed"`.
+
 ## Route inventory
 
 | Method | Path | Purpose |

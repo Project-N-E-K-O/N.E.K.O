@@ -445,7 +445,7 @@ for(const scenario of ['newly-ready','already-ready','other-resource'])test(`com
 
 for(const scenario of ['superseded-list','changed-selection','list-failure'])test(`upload operation handles list replacement without losing valid preview (${scenario})`,async()=>{
  const f=concurrentSwitchFixture(),selected=[],fallback=[];f.box.uploadStatus={style:{}};f.box.uploadBtn={};f.box.setUploadStatusMessage=()=>{};
- f.box.fetch=async()=>({json:async()=>({success:true,folder:'imported',pngtuber:{idle_image:'imported.png'}})});
+ f.box.modelManagerMutationFetch=async()=>({json:async()=>({success:true,folder:'imported',pngtuber:{idle_image:'imported.png'}})});
  f.box.FormData=class{append(){}};f.box.Event=class{};f.box.setTimeout=()=>0;f.select.dispatchEvent=()=>selected.push(f.select.value);
  f.box.window.loadPNGTuberAvatar=async config=>fallback.push(config.idle_image);
  vm.runInNewContext(pageBlock('    async function uploadPNGTuberFiles(', '    if (pngtuberModelUpload)'),f.box);
@@ -459,7 +459,7 @@ for(const scenario of ['superseded-list','changed-selection','list-failure'])tes
 
 test('invalidated upload never replaces a newer valid mode-switch list task',async()=>{
  const f=concurrentSwitchFixture();let finishUpload;f.box.uploadStatus={style:{}};f.box.uploadBtn={};f.box.setUploadStatusMessage=()=>{};f.box.FormData=class{append(){}};f.box.Event=class{};f.box.setTimeout=()=>0;
- f.box.fetch=()=>new Promise(resolve=>finishUpload=()=>resolve({json:async()=>({success:true,folder:'imported',pngtuber:{}})}));
+ f.box.modelManagerMutationFetch=()=>new Promise(resolve=>finishUpload=()=>resolve({json:async()=>({success:true,folder:'imported',pngtuber:{}})}));
  vm.runInNewContext(pageBlock('    async function uploadPNGTuberFiles(', '    if (pngtuberModelUpload)'),f.box);
  const uploading=f.box.uploadPNGTuberFiles([{name:'model.json'}]);f.box.modelDisplaySwitchGeneration+=2;
  const latest=f.box.loadPNGTuberModels();assert.equal(f.requests.length,1);finishUpload();await uploading;assert.equal(f.requests.length,1);

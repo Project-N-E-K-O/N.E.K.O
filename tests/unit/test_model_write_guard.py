@@ -1,4 +1,4 @@
-"""The Live2D settings endpoints only take writes from this app's own pages.
+"""The avatar model endpoints only take writes from this app's own pages.
 
 A page of any website can send a POST with a text/plain body to the local
 service without asking first, and the endpoints read JSON whatever the content
@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from main_routers import live2d_router
+from main_routers import live2d_router, mmd_router, pngtuber_router, vrm_router
 from main_routers.system_router import _shared
 from utils.instance_access import InstanceAccessMiddleware
 
@@ -50,12 +50,16 @@ def _files(path):
     return {item.name: item.read_bytes() for item in path.iterdir()}
 
 
-def _post(url, headers):
+def _client():
     app = FastAPI()
-    app.include_router(live2d_router.router)
+    for module in (live2d_router, vrm_router, mmd_router, pngtuber_router):
+        app.include_router(module.router)
     app.add_middleware(InstanceAccessMiddleware)
-    client = TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 50000))
-    return client.post(url, content=json.dumps(WRITES[url]), headers=headers)
+    return TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 50000))
+
+
+def _post(url, headers):
+    return _client().post(url, content=json.dumps(WRITES[url]), headers=headers)
 
 
 @pytest.mark.parametrize("url", WRITES)
@@ -87,3 +91,31 @@ def test_the_apps_own_pages_still_save(model_dir, url, where):
     response = _post(url, {**where, "X-CSRF-Token": TOKEN, "Content-Type": "application/json"})
     assert response.status_code == 200 and response.json()["success"] is True, response.text
     assert _files(model_dir) != before
+
+
+@pytest.mark.parametrize("path", ["mmd/upload", "mmd/upload_animation", "mmd/upload_zip", "pngtuber/upload_model", "vrm/upload"])
+def test_uploads_from_the_apps_own_pages_get_past_the_check(monkeypatch, path):
+    monkeypatch.setattr(_shared, "AUTOSTART_CSRF_TOKEN", TOKEN)
+    response = _client().post(f"/api/model/{path}", headers={"Origin": ORIGIN, "X-CSRF-Token": TOKEN})
+    assert response.status_code == 422      # let in; now the file itself is missing
+
+
+def test_no_write_of_any_avatar_type_is_left_open(monkeypatch):
+    """Also the next endpoint somebody adds: put it on ``guarded_router``.
+
+    A DELETE from another website needs a preflight, which nothing here answers.
+    """
+    monkeypatch.setattr(_shared, "AUTOSTART_CSRF_TOKEN", TOKEN)
+    client = _client()
+    writes = [
+        (method.upper(), path)
+        for path, operations in client.app.openapi()["paths"].items()
+        for method in operations
+        if method in {"post", "put", "patch"}
+    ]
+    assert len(writes) >= 17
+    website = {"Origin": "https://evil.example", "Content-Type": "text/plain"}
+    for headers in (website, {"Origin": ORIGIN}):
+        answers = {f"{method} {path}": client.request(method, path.replace("{", "").replace("}", ""), content=b"{}", headers=headers) for method, path in writes}
+        assert {name: answer.status_code for name, answer in answers.items() if answer.status_code != 403} == {}
+        assert all(answer.json()["error_code"] == "csrf_validation_failed" for answer in answers.values())

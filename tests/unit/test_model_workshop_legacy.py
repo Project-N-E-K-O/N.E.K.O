@@ -17,6 +17,7 @@ from main_routers import live2d_router, mmd_router, vrm_router
 from main_routers.characters_router import live2d_models
 from services.model_workshop import catalog, runtime
 from services.model_workshop.paths import WorkshopError
+from main_routers.system_router import _shared as system_shared
 from tests.unit.test_model_workshop_install import (
     bundle_path,
     config as config,
@@ -25,6 +26,9 @@ from tests.unit.test_model_workshop_install import (
     fail_registration,
     journal,
 )
+
+# What the app's own pages send with a write.
+OWN_PAGE = {'Origin': 'http://testserver', 'X-CSRF-Token': system_shared.AUTOSTART_CSRF_TOKEN}
 
 
 @pytest.fixture
@@ -68,7 +72,7 @@ def legacy(service, monkeypatch, tmp_path):
     for module in (live2d_router, mmd_router, vrm_router):
         app.include_router(module.router)
     app.add_middleware(ModelWorkshopRequestGate, config_getter=lambda: config)
-    with TestClient(app) as client:
+    with TestClient(app, headers=OWN_PAGE) as client:
         yield client, config, service
     live2d_router._MODEL_CONFIG_WRITE_LOCKS.clear()
 

@@ -8919,7 +8919,7 @@
         try {
             // 一个文件一个 part、文件名带相对路径 —— 与模型管理选择文件夹时发出的
             // 请求完全同形，所以复用它的全部校验、限额、不覆盖和原子发布逻辑。
-            const response = await fetch(packModule.uploadUrl(), {
+            const response = await window.localMutationFetch(packModule.uploadUrl(), {
                 method: 'POST',
                 body: packModule.appendMultipart(built.files),
                 credentials: 'same-origin',

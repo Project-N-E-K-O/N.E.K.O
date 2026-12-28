@@ -18,6 +18,8 @@ Every path in this table is relative to `/api/model/mmd` and has no trailing sla
 MMD expressions are morph-target / blendshape based: an emotion is rendered by driving the model's named morphs. The emotion mapping endpoints below associate emotion labels with a model's morph targets.
 :::
 
+Every `POST` here writes to the local machine. It is accepted from N.E.K.O.'s own pages only and needs the `X-CSRF-Token` header (`autostart_csrf_token` from `/api/config/page_config`); anything else gets `403` with `error_code: "csrf_validation_failed"`.
+
 ## Upload
 
 ### `POST /api/model/mmd/upload`

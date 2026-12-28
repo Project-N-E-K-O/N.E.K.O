@@ -1481,7 +1481,7 @@ def test_steam_nested_vrm_apply_reopen_save_and_home_render(playwright, full_man
 
             # Deeply nested Steam VRM must also be discoverable when saving its emotion mapping.
             mapping_url = url + '/api/model/vrm/emotion_mapping/' + quote(Path(entry).stem, safe='')
-            saved_map = page.request.post(mapping_url, data={'happy': ['joy']})
+            saved_map = page.request.post(mapping_url, data={'happy': ['joy']}, headers=write_headers(page, url))
             assert saved_map.ok and saved_map.json()['success'], saved_map.text()
             assert page.request.get(mapping_url).json()['config'] == {'happy': ['joy']}
 
@@ -1595,7 +1595,7 @@ def test_steam_mmd_special_names_apply_reopen_save_and_home_render(
             assert saved['asset_source'] == 'steam_workshop'
             assert saved['asset_source_id'] == '200'
 
-            saved_map = page.request.post(url + '/api/model/mmd/emotion_mapping', data={
+            saved_map = page.request.post(url + '/api/model/mmd/emotion_mapping', headers=write_headers(page, url), data={
                 'model': Path(entry).stem,
                 'model_url': expected_saved,
                 'mapping': {'happy': ['笑い']},
