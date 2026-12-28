@@ -359,6 +359,16 @@ async def test_what_the_user_says_as_a_worse_end_is_put_down_at_last(world: Worl
     assert (status in stood) == (on_record in ("after-that", "as-it-is-closed"))
 
 
+async def test_no_more_is_waited_for_than_tells_that_it_goes_on(world: World) -> None:
+    """Whoever handles the events of every task agent is not held up by all that is said to one of them."""
+    agents, loop, said = world.host.task_agents, asyncio.get_running_loop(), []
+    first, later = loop.create_future(), loop.create_future()
+    world.monkeypatch.setitem(agents._being_put_down, "c1", {first, later})
+    loop.call_soon(lambda: said.append(A) or first.set_result(None))
+    await asyncio.wait_for(agents._all_put_down("c1", lambda: bool(said)), 5)
+    assert said == [A] and not later.done()
+
+
 async def held_end(world: World, *statuses: str) -> tuple[Any, asyncio.Event]:
     """Have a run end, and how it ended wait to be written until the event is set; returns its session between two looks at that."""
     agents, writable = world.host.task_agents, asyncio.Event()

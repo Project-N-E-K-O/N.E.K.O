@@ -1367,8 +1367,8 @@ class RuntimeEventsMixin:
         except Exception:  # noqa: BLE001 - showing it must not disturb the work
             logger.debug("a milestone listener failed", exc_info=True)
 
-    async def _on_report(self, session: _Session, event: dict[str, Any], *, again: bool = False) -> None:
-        """Act on what a session reported; ``again`` where that could not be put on record before (``_reported_after_all``)."""
+    async def _on_report(self, session: _Session, event: dict[str, Any], *, retried: bool = False) -> None:
+        """Act on what a session reported; ``retried`` where that could not be put on record before (``_reported_after_all``)."""
         status = str(event.get("status") or "")
         summary = str(event.get("summary") or "")
         details = str(event.get("details") or "")
@@ -1487,8 +1487,9 @@ class RuntimeEventsMixin:
             suggested_delivery=event.get("delivery"),
             result_summary=self._summary(text),
             report_artifacts=report_artifacts,
-            unless=told_more if target == "done" else since if again else None,
+            unless=told_more if target == "done" else None,
             since=since,
+            retried=retried,
             hold=target == "done",
             of=session,
         )
@@ -2050,7 +2051,7 @@ class RuntimeEventsMixin:
             await self._goes_on(session, event)
             return
         # And so is what is said from here until that is written.
-        unless = since if _LOOKS in event else None
+        retried = _LOOKS in event
         if reason == "completed":
             if isinstance(inputs, int) and inputs < session.sent:
                 # Text sent after this run had finished (a result from a
@@ -2167,7 +2168,7 @@ class RuntimeEventsMixin:
             if not session.wound_up:
                 # (One the host ended itself, for what it used, was put
                 # down as stuck before its run was stopped: it stays so.)
-                ended = await self._end(commission_id, "cancelled", reason="the run was stopped", text="", unless=unless, since=since, of=session)
+                ended = await self._end(commission_id, "cancelled", reason="the run was stopped", text="", since=since, retried=retried, of=session)
                 if not ended and since():
                     await self._goes_on(session, event)
                     return
@@ -2220,7 +2221,7 @@ class RuntimeEventsMixin:
                     event[_COUNTED] = self._start_failed(commission.session_id, session.stops_seen)
                 ended = await self._fail(
                     commission_id, error or "the run failed", said=said, detail=error, free=session.free, start_noted=event[_COUNTED],
-                    stuck_on=self._stuck_on_account(session, event), unless=unless, since=since, of=session, once=event, owe=False,
+                    stuck_on=self._stuck_on_account(session, event), since=since, retried=retried, of=session, once=event, owe=False,
                 )
             else:
                 # A run takes its prompt into the session's transcript before
@@ -2251,7 +2252,7 @@ class RuntimeEventsMixin:
                 error = str(event.get("error") or "")
                 ended = await self._fail(
                     commission_id, error or "the run failed", said="run", detail=error, free=session.free,
-                    stuck_on=self._stuck_on_account(session, event), at_work=True, unless=unless, since=since, of=session, once=event, owe=False,
+                    stuck_on=self._stuck_on_account(session, event), at_work=True, since=since, retried=retried, of=session, once=event, owe=False,
                 )
             if not ended and since():
                 await self._goes_on(session, event)
@@ -2290,7 +2291,7 @@ class RuntimeEventsMixin:
             await self._reported_before_that(session, left[0])
             return False
         try:
-            await self._on_report(session, left[0], again=True)
+            await self._on_report(session, left[0], retried=True)
         except BaseException:
             session.report_left = left
             raise
@@ -2681,7 +2682,7 @@ class RuntimeEventsMixin:
         self, commission_id: str, reason: str, done: dict[str, Any], *, said: str, detail: str = "", free: bool = False,
         start_noted: bool | None = None, stops_seen: int | None = None, stuck_on: RuntimeUnavailable | None = None,
         at_work: bool = False, unless: Callable[[], bool] | None = None, since: Callable[[], bool] | None = None,
-        of: _Session | None = None,
+        retried: bool = False, of: _Session | None = None,
     ) -> bool:
         """One try of ``_fail``. ``done``: what an earlier one of the same did, which is not done twice.
 
@@ -2812,6 +2813,7 @@ class RuntimeEventsMixin:
             result_summary=self._summary(told),
             unless=unless,
             since=since,
+            retried=retried,
             of=of,
         )
 
@@ -3031,8 +3033,8 @@ class RuntimeEventsMixin:
             return [], ""
 
     async def _end(
-        self, commission_id: str, target: str, *, unless: Callable[[], bool] | None = None,
-        since: Callable[[], bool] | None = None, of: _Session | None = None, **how: Any,
+        self, commission_id: str, target: str, *, since: Callable[[], bool] | None = None, retried: bool = False,
+        of: _Session | None = None, **how: Any,
     ) -> bool:
         """Move a commission to a final status and tell whoever commissioned it (``how``: see ``_end_once``).
 
@@ -3069,15 +3071,14 @@ class RuntimeEventsMixin:
         is over would leave its commission at work. Between two tries
         nobody is held, and ``unless`` is asked anew. So is ``since``, which
         is asked only then: for an end that what was said before does not
-        keep from being written, whether something was said to it since. (One
-        that could not be written as it was looked at before, and is looked
-        at again, has it for its ``unless`` as well.) What it raises in the
-        end is the caller's to come back to.
+        keep from being written, whether something was said to it since. What
+        it raises in the end is the caller's to come back to; ``retried`` where
+        that did, and this is not its first try.
 
-        Where either is asked, that is up to the moment it is written, with
-        what is being put on record just then waited for (``_all_put_down``):
-        whoever says something is told that it is passed on as soon as that
-        is on record, and with an end written over it nobody would do that.
+        ``since`` is asked up to the moment it is written, with what is being
+        put on record just then waited for (``_all_put_down``): whoever says
+        something is told that it is passed on as soon as that is on record,
+        and with an end written over it nobody would do that.
 
         ``of`` is the session it is said of, for whoever handles its events
         (nobody else writes its rows): what waits of its journal is put on
@@ -3090,14 +3091,12 @@ class RuntimeEventsMixin:
         async def once() -> tuple[Commission, str, bool] | None:
             nonlocal tries
             tries += 1
-            if tries > 1 and since is not None and since():
+            late = since if retried or tries > 1 else None
+            if late is not None and late():
                 return None
             if of is not None:
                 await self._after_its_journal(of)
-            asked = [look for look in (unless, since if tries > 1 else None) if look is not None]
-            return await self._end_once(
-                commission_id, target, unless=(lambda: any(look() for look in asked)) if asked else None, **how,
-            )
+            return await self._end_once(commission_id, target, since=late, **how)
 
         ended = await self._looked(once, what="to put down how a commission ended")
         if ended is None:
@@ -3127,6 +3126,7 @@ class RuntimeEventsMixin:
         highlights: Sequence[str] = (),
         preserve_archive_full_result: bool = False,
         unless: Callable[[], bool] | None = None,
+        since: Callable[[], bool] | None = None,
         hold: bool = False,
         **values: Any,
     ) -> tuple[Commission, str, bool] | None:
@@ -3134,12 +3134,14 @@ class RuntimeEventsMixin:
 
         None where nothing was changed.
         """
+
+        def goes_on() -> bool:
+            return unless is not None and unless() or since is not None and since()
+
         # What the user said that it has is not to be put down as not told (``_untold`` of the move).
         await self._write_settled()
         commission = await self._ledger.get(commission_id)
-        if commission is None:
-            return None
-        if unless is not None and unless():
+        if commission is None or goes_on():
             return None
         from nekopower.host.handed_files import is_file_entry
 
@@ -3190,8 +3192,8 @@ class RuntimeEventsMixin:
                         TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
                     )
                     media_artifacts, output_hint = [], ""
-            if unless is not None:
-                await self._all_put_down(commission_id)
+            if since is not None:
+                await self._all_put_down(commission_id, since)
             if self._reported.get(commission_id) is kept:
                 # (Else it reported once more in that while: put together anew, with nothing awaited from here on.)
                 break
@@ -3212,7 +3214,7 @@ class RuntimeEventsMixin:
             images = [item for item in media_artifacts if not is_file_entry(item)]
             report_media = None if (quiet or delivery == "silent") else (images or None)
             report_output_hint = "" if (quiet or delivery == "silent") else output_hint
-            if unless is not None and unless():
+            if goes_on():
                 return None
             report = self._reporter.task_result_report(
                 commission,
@@ -3236,14 +3238,14 @@ class RuntimeEventsMixin:
                 has_plan=archive_has_plan,
                 landed_files_count=landed_files_count,
             )
-        elif unless is not None and unless():
+        elif goes_on():
             return None
         # Capture external taint before transition notifies _on_commission_change
         # (which clears the child's own commission-level taint entry on done/cancelled).
         child_tainted = commission_id in self._tainted_commissions or bool(
             commission.session_id and commission.session_id in self._tainted_sessions
         )
-        # (Nothing is awaited between ``unless`` and here.)
+        # (Nothing is awaited between ``goes_on`` and here.)
         # Preservation of an existing archived full_result is enforced atomically
         # inside Ledger.transition's SQLite transaction via preserve_archive_full_result.
         with self._nothing_more_said(commission_id) if hold else contextlib.nullcontext():

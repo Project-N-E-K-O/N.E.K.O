@@ -1894,10 +1894,15 @@ class SteeringMixin:
                 del self._being_put_down[commission_id]
             through.set_result(None)
 
-    async def _all_put_down(self, commission_id: str) -> None:
-        """Wait until nothing that is to be said to a commission is being put on record: what waits for it is all there is."""
-        while writing := self._being_put_down.get(commission_id):
-            await asyncio.wait(writing)
+    async def _all_put_down(self, commission_id: str, enough: Callable[[], bool]) -> None:
+        """Wait until nothing that is to be said to a commission is being put on record, or what is by then is ``enough`` for whoever asks.
+
+        So that no more is waited for than it takes to tell, however much
+        is said meanwhile: each is a write that is before the next one of
+        whoever waits here in the ledger's queue.
+        """
+        while (writing := self._being_put_down.get(commission_id)) and not enough():
+            await asyncio.wait(writing, return_when=asyncio.FIRST_COMPLETED)
 
     async def _read_untold(self, commission_id: str) -> None:
         """Have the index hold all that waits to be said to a commission, and no more, by the ledger: another process may have left some, and what waits with others as well may be over with one of those (``Ledger.to_tell_carry``)."""
