@@ -14,7 +14,23 @@ async def test_a_limit_cuts_it_off():
         await asyncio.wait_for(cut_off_work.until_cut_off(), 0.01)
 
 
-async def test_without_a_limit_that_works_it_fails_instead_of_hanging(monkeypatch):
+async def test_work_that_goes_on_after_its_limit_ends_when_let_go():
+    let_go = asyncio.Event()
+    work = asyncio.ensure_future(cut_off_work.until_let_go(let_go))
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(asyncio.shield(work), 0.01)
+    let_go.set()
+    await work
+
+
+async def test_a_product_that_takes_any_error_for_a_timeout_does_not_hide_a_broken_limit(monkeypatch):
     monkeypatch.setattr(cut_off_work, "_LIMIT_IS_BROKEN_S", 0.01)
-    with pytest.raises(AssertionError, match="nothing cut this off"):
-        await cut_off_work.until_cut_off()
+
+    async def product():
+        try:
+            await cut_off_work.until_cut_off()
+        except Exception:
+            return "failed"
+
+    with pytest.raises(pytest.fail.Exception, match="the time limit the test is about did not work"):
+        await asyncio.ensure_future(product())

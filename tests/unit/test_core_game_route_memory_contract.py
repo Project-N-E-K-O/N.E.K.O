@@ -1186,7 +1186,7 @@ async def test_game_speech_preload_retires_legacy_worker_after_item_timeout():
             if first_item:
                 first_item = False
                 # Late: done with it only once asked for something else, so after it was given up on.
-                asked_next = request_queue.get()
+                asked_next = request_queue.get(timeout=30)
                 response_queue.put(b"late-untagged-first-item")
             else:
                 response_queue.put(b"second-item-audio")

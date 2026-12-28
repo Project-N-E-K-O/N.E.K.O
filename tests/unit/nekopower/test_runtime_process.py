@@ -32,6 +32,7 @@ from tests.unit.nekopower.fake_openai_server import (
     sse_usage,
 )
 from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, call, finish, make_spec, say
+from tests.support.cut_off_work import until_let_go
 
 pytestmark = pytest.mark.integration_serial
 
@@ -560,7 +561,7 @@ class _SlowToClose:
 
     async def close(self) -> None:
         self._order.append(f"closing {self.name}")
-        await (self._may_close.wait() if self._may_close else asyncio.sleep(0.3))
+        await (until_let_go(self._may_close) if self._may_close else asyncio.sleep(0.3))
         self._order.append(f"closed {self.name}")
 
 
@@ -687,7 +688,7 @@ async def test_a_session_is_not_reopened_while_an_abandoned_shutdown_still_close
 
         async def close(self) -> None:
             order.append(f"closing {self.name}")
-            await may_close.wait()
+            await until_let_go(may_close)
             order.append(f"closed {self.name}")
 
     async def open_session(spec, host, emit):  # noqa: ANN001, ANN202

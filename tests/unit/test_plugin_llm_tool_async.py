@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 
 from tests.support.loop_waits import WaitBudget
-from tests.support.cut_off_work import until_cut_off
+from tests.support.cut_off_work import until_cut_off, until_let_go
 
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
@@ -492,7 +492,7 @@ class _MainServerWithIds:
                 return dict(_ALL_SYNC_FAILED)  # stored, every sync failed
             return {"ok": True, "affected_roles": ["Lanlan"], "failed_roles": []}
         if self.may_unregister is not None:
-            await self.may_unregister.wait()
+            await until_let_go(self.may_unregister)
         expected = data.get("expected_registration_id")
         current = self.remote.get(name)
         if current is not None and expected is not None and current != expected:

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.fake_clock import patch_module_asyncio
+from tests.support.cut_off_work import until_let_go
 
 pytestmark = pytest.mark.unit
 
@@ -451,7 +452,7 @@ def test_a_slow_doubao_first_token_is_read_as_the_chat_answer_without_a_second_r
             outer = self
 
             async def _gen():
-                await given_up.wait()  # past the first-token wait
+                await until_let_go(given_up)  # past the first-token wait
                 for c in outer.chunks:
                     yield c
 

@@ -41,6 +41,7 @@ from memory.timeindex import (
 from memory.script_fold import fold_script
 
 from tests.support.loop_waits import wait_until
+from tests.support.cut_off_work import until_let_go
 
 
 # ── 1. tokenization ──────────────────────────────────────────────────
@@ -525,7 +526,7 @@ async def test_a_background_enqueue_failure_is_logged(tmp_path):
     let_go = _asyncio.Event()
 
     async def _slow_boom(*_a, **_k):
-        await let_go.wait()
+        await until_let_go(let_go)
         raise RuntimeError("queue unwritable")
 
     resolver = MagicMock()

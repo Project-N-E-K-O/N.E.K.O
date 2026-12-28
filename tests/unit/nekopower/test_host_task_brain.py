@@ -44,6 +44,7 @@ from tests.unit.nekopower.plugin_server_fake import (
     finish,
     plugin,
 )
+from tests.support.cut_off_work import until_let_go
 
 
 @pytest.fixture
@@ -1353,7 +1354,7 @@ async def test_a_stop_of_the_one_it_names_says_what_of_its_project_was_not_shown
 
         async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
             if tier == "under_way":
-                await self.let_go.wait()
+                await until_let_go(self.let_go)
                 self.let_go.clear()
                 return self.reading
             return await super().complete(tier, messages)
@@ -2012,7 +2013,7 @@ async def test_a_late_receipt_that_could_not_tell_what_the_sentence_did_wakes_he
     class Slow(FakeDecisionLLM):
         async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
             if tier == "under_way":
-                await let_go.wait()
+                await until_let_go(let_go)
                 raise RuntimeError("the model did not answer")
             return await super().complete(tier, messages)
 
@@ -2047,7 +2048,7 @@ async def test_a_late_receipt_is_not_told_once_everything_was_stopped(server, ho
     class Slow(FakeDecisionLLM):
         async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
             if tier == "under_way":
-                await let_go.wait()
+                await until_let_go(let_go)
                 # Everything is stopped while the first round is still reading.
                 host.brain._dispatch_generation += 1
                 return '{"does": "stop", "items": [1], "named": true}'
@@ -2080,7 +2081,7 @@ async def test_a_late_receipt_is_not_told_once_everything_was_stopped(server, ho
     class Quick(FakeDecisionLLM):
         async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
             if tier == "under_way":
-                await let_go.wait()
+                await until_let_go(let_go)
                 return '{"does": "stop", "items": [1], "named": true}'
             return await super().complete(tier, messages)
 

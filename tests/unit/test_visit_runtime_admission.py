@@ -48,7 +48,7 @@ from tests.unit.visit_runtime_harness import (
     ticket,
     wait_for,
 )
-from tests.support.cut_off_work import until_cut_off
+from tests.support.cut_off_work import until_cut_off, until_let_go
 from utils import external_route_registry as registry
 from utils import visit_route_state
 
@@ -1470,7 +1470,7 @@ async def test_an_activation_cancelled_while_writing_the_state_still_leaves_memo
     cancelled = asyncio.Event()
 
     async def late_write(self, state):
-        await cancelled.wait()                           # Under way until activation is cancelled, however long that takes.
+        await until_let_go(cancelled)                    # Under way until activation is cancelled, however long that takes.
         await asyncio.sleep(1.0)                         # Cancellation during state write; it persists after cleanup's update.
         await real_write(self, state)
 
@@ -2400,7 +2400,7 @@ async def test_stop_all_waits_for_orphan_room_cancels_alongside_the_shutdowns(tm
     orphan_cut_off = asyncio.Event()
 
     async def slow_shutdown():
-        await orphan_cut_off.wait()                           # This visit shuts down slowly, longer than orphan wait caps.
+        await until_let_go(orphan_cut_off)                    # This visit shuts down slowly, longer than orphan wait caps.
         await real_shutdown()
         order.append("shutdown_done")
 
