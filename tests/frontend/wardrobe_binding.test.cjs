@@ -240,7 +240,8 @@ test('incompatible idle ends link mode without clearing the old action on an unr
 test('portrait selection forwards the rendered UID even after the roster changes', async () => {
     const code = fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
     const calls = [];
-    const ctx = {target:'A', roster:{B:{_reserved:{character_uid:'original'}},C:{}},
+    let refreshed=0;
+    const ctx = {target:'A', roster:{B:{_reserved:{character_uid:'original'}},C:{}}, refreshOtherCards(){refreshed++;},
         window:{previewWardrobeCharacter:async (...args)=>{calls.push(args);return false;}},
         panel:{},switching:false,touchHost:null,Image:class {},
         document:{createElement:()=>({setAttribute(){},append(){}})}};
@@ -254,6 +255,7 @@ test('portrait selection forwards the rendered UID even after the roster changes
         await new Promise(resolve=>setImmediate(resolve));
     }
     assert.deepEqual(calls,[['B',false,'original'],['C',false,null]]);
+    assert.equal(refreshed,2);
 });
 
 test('linked Live2D requires the submitted entry even when a fallback loads successfully', async () => {
@@ -3384,7 +3386,7 @@ test('unsupported legacy VRM idle paths cannot block model or lighting writes',a
     });
     ctx.document.body.insertAdjacentHTML('beforeend','<input id="ambient-light-slider" value="0.6"><input id="main-light-slider" value="1.5">');
     assert.equal(await ctx.loadCharacterLighting({restore:true,restoreOwner:{name:'B',uid:'uid-b',savedControls}}),target);
-    ctx.window._savedModelSnapshot=savedControls;
+    ctx.window._savedModelSnapshot=null; // early slider edit before the first page snapshot
     ctx.RequestHelper.fetchJson=async (url,opts)=>{writes.push([url,JSON.parse(opts.body)]);return {success:true};};
     const save=section('// An unavailable catalog is not', 'if (error?.writeUnconfirmed)').split('} catch (error) {')[0];
     const submit=()=>{
@@ -3669,6 +3671,7 @@ for (const background of [false,true]) {
         else await ctx.characters('',new Set(['A','B']),true);
         assert.deepEqual(loads,[['A','uid-a']]);
         assert.equal(ctx.roster.A.live2d,'X');
+        assert.equal(ctx.roster.B,next.B);
         let prompts=0;
         ctx.window.confirmWardrobeOverwrite=async()=>++prompts===2;
         assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
@@ -3699,6 +3702,60 @@ test('a delayed background roster read follows the confirmed link without replac
     assert.equal(ctx.pendingTransfer,draft);
     assert.equal(ctx.roster.B,next.B);
     assert.deepEqual(loads,[]);
+});
+
+test('refreshing stale portraits updates other UIDs but never acknowledges a replacement preview',async()=>{
+    const {ctx,next}=restoreRosterFixture();
+    ctx.roster.B={character_uid:'removed'};
+    await ctx.refreshOtherCards();
+    assert.equal(ctx.roster.B.character_uid,'uid-b');
+    assert.equal(ctx.roster.A.live2d,'X');
+    next.A.character_uid='replacement';
+    await ctx.refreshBindings({afterSave:true});
+    assert.equal(ctx.roster.A.character_uid,'uid-a');
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
+});
+
+test('a slider edit during save refreshes the baseline only for the same preview',async()=>{
+    const {ctx,next}=restoreRosterFixture();
+    const save=section('// Slider edits during the request','if (modelFullySaved && saveContextStillCurrent)');
+    Object.assign(ctx,{saveContextStillCurrent:false,modelFullySaved:true,bindingOnly:false,
+        restoreOnly:false,linkedTarget:null,isCurrentPreview:()=>true,saveContext:{characterName:'A'}});
+    Object.assign(ctx.window,{hasUnsavedChanges:true,_modelManagerCharacterName:'A',refreshWardrobeBindings:ctx.refreshBindings});
+    const refresh=()=>vm.runInNewContext('(async()=>{'+save+'})()',ctx);
+    await refresh();
+    assert.equal(ctx.roster.A.live2d,'Y');
+    assert.equal(ctx.window.hasUnsavedChanges,true);
+    ctx.RequestHelper.fetchJson=async()=>({猫娘:{A:{...next.A,live2d:'Z'}}});
+    ctx.isCurrentPreview=()=>false;
+    await refresh();
+    assert.equal(ctx.roster.A.live2d,'Y');
+});
+
+test('cancelling a new card switch updates the available cards without adopting a restore',async()=>{
+    const {ctx,next,loads}=restoreRosterFixture();
+    next.C={character_uid:'uid-c'};
+    await ctx.characters('C',new Set(['A','B']),true);
+    assert.deepEqual(loads,[['C','uid-c']]);
+    assert.equal(ctx.roster.A.live2d,'X');
+    assert.equal(ctx.roster.C,next.C);
+    assert.equal(ctx.roster.B,next.B);
+});
+
+test('closing create after a restore keeps the loaded appearance until overwrite is confirmed',async()=>{
+    const {ctx,next}=restoreRosterFixture();
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    const start=src.indexOf('dialog.onclose = async () => {',src.indexOf('function reopenForRestore('));
+    let added;
+    Object.assign(ctx,{dialog:{remove(){}},suspendedCards:false,checks:new Set(),create:true,
+        previous:new Set(['A']),manage:{focus(){}},showBinding:name=>{added=name;}});
+    vm.runInNewContext(src.slice(start,src.indexOf('        dialog.showModal();',start)),ctx);
+    await ctx.dialog.onclose();
+    assert.equal(added,'B');
+    assert.equal(ctx.roster.B,next.B);
+    assert.equal(ctx.roster.A.live2d,'X');
+    ctx.window.confirmWardrobeOverwrite=async()=>false;
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
 });
 
 test('cancelling a switch keeps the previous preview baseline after a cloud restore',async()=>{
@@ -5285,19 +5342,34 @@ test('transfer preserves the source until a confirmed matching link and successf
     assert.equal(notices.at(-1),'wardrobe.saved');
 });
 
-test('remembered draft keeps an unsaved Live2D selection until switching characters', () => {
-    const src = fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
-    const options = [{key:'A'}, {key:'B', selected:true}];
-    const ctx = {target:'A', switching:false, family:()=> 'live2d', wide:{matches:true},
-        catalog:()=>options, initGroups(){}, ownedGroup:()=>({last:'A'}), modelKey:o=>o.key,
-        window:{wardrobeStagedOption:()=>null,hasUnsavedChanges:true}, savedOptions:()=>[options[0]]};
-    vm.runInNewContext(src.slice(src.indexOf('window.wardrobePreferredOption ='),src.indexOf('function translateIntent(')),ctx);
-    assert.equal(ctx.window.wardrobePreferredOption('live2d'),options[1]);
-    ctx.window.hasUnsavedChanges = false;
-    assert.equal(ctx.window.wardrobePreferredOption('live2d'),options[0]);
-    ctx.switching = true;
-    assert.equal(ctx.window.wardrobePreferredOption('live2d'),null);
-});
+for (const type of ['live2d','live3d','pngtuber']) {
+    test(type+' only prefers a manual choice from this session to the saved skin', () => {
+        const src = fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+        const options = [{key:'X'}, {key:'Y',selected:true}];
+        const group = {keys:['X','Y'],last:'Y'};
+        const ctx = {target:'A', switching:false, family:()=>type, wide:{matches:true},
+            catalog:()=>options, initGroups(){}, ownedGroup:()=>group, modelKey:o=>o.key,
+            groups:[group], groupKey:name=>name, persistGroups:()=>true, sync(){},
+            window:{wardrobeStagedOption:()=>null,hasUnsavedChanges:true}, savedOptions:()=>[options[0]]};
+        vm.runInNewContext(src.slice(src.indexOf('    window.wardrobeStagedOption ='),src.indexOf('function translateIntent('))
+            +src.slice(src.indexOf('function commitChoice('),src.indexOf('function binding(name)')),ctx);
+        ctx.pendingTransfer=null;
+        const preferred=()=>ctx.window.wardrobePreferredOption(type);
+        const choice={owner:'A',family:type,group};
+        assert.equal(preferred(),options[0]);
+        ctx.commitChoice(options[1],{...choice,automatic:true});
+        assert.equal(preferred(),options[0]);
+        ctx.commitChoice(options[1],choice);
+        assert.equal(preferred(),options[1]);
+        ctx.target='B';
+        assert.equal(preferred(),options[0]);
+        ctx.target='A';
+        ctx.window.clearWardrobeManualOptions();
+        assert.equal(preferred(),options[0]);
+        ctx.switching=true;
+        assert.equal(preferred(),null);
+    });
+}
 
 function cardRefreshFixture(document) {
     const src = fs.readFileSync(path.join(__dirname,'../../static/js/character_card_manager/character-data-and-transfer.js'),'utf8');

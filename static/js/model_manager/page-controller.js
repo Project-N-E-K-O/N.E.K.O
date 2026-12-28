@@ -2198,7 +2198,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             // Report a partial save if a new idle selection still contains one.
             if (savingModelType === 'live3d' && effectiveLive3dSubType === 'vrm'
                 && modelData.idle_animation?.some(url => !isSupportedVrmIdlePath(url))) {
-                idleDraftSkipped = window._savedModelSnapshot?.idleAnimation !== JSON.stringify(modelData.idle_animation);
+                const baseline = window._savedModelSnapshot?.idleAnimation ?? lightingOwner?.idleAnimation;
+                idleDraftSkipped = baseline != null && baseline !== JSON.stringify(modelData.idle_animation);
                 delete modelData.idle_animation;
             }
             let submittedMotion, submittedIdle;
@@ -3435,7 +3436,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 切换到 Live3D 模式时，在合并列表中查找当前角色配置的模型
             else if (type === 'live3d') {
                 try {
-                    const staged = window.wardrobeStagedOption?.(type);
+                    const staged = window.wardrobeStagedOption?.(type) || window.wardrobeManualOption?.(type);
                     if (staged && vrmModelSelect) {
                         vrmModelSelect.selectedIndex = staged.index;
                         dispatchModelManagerChange(vrmModelSelect);
@@ -6453,8 +6454,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // Read the destination in picker order (including catalog defaults)
                 // before replaying edits made while the model was loading.
                 let rotation = Array.isArray(storedIdle) ? applyVrmIdleSelection(storedIdle) : null;
-                if (owner?.savedControls) {
-                    owner.savedControls.idleAnimation = JSON.stringify(getSelectedIdleAnimations(picker));
+                if (vrmLoad || owner?.savedControls) {
+                    const baseline = JSON.stringify(getSelectedIdleAnimations(picker));
+                    if (vrmLoad) vrmLoad.idleAnimation = baseline;
+                    if (owner?.savedControls) owner.savedControls.idleAnimation = baseline;
                 }
                 if (editedIdle) rotation = applyVrmIdleSelection(editedIdle);
                 if (requestedIdle == null && options.restore) rotation = getSelectedIdleAnimations(picker);
@@ -7825,6 +7828,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                     showStatus(message, 2000);
                     showModelManagerToast(message, 2600, window.hasUnsavedChanges ? 'warning' : 'success');
                 }
+            }
+            // Slider edits during the request stay dirty, but the previous
+            // submission is now the baseline for the next overwrite check.
+            if (!saveContextStillCurrent && modelFullySaved && !bindingOnly && !restoreOnly &&
+                !linkedTarget && isCurrentPreview() && window._modelManagerCharacterName === saveContext.characterName) {
+                await window.refreshWardrobeBindings?.({afterSave:true});
             }
             if (modelFullySaved && saveContextStillCurrent) {
                 await clearPendingParameterEditorSaveState();

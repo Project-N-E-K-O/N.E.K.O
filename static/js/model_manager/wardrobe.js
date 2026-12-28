@@ -368,16 +368,24 @@
         return options.find(o => modelKey(o) === last) ||
             options.find(o => pendingTransfer.keys.includes(modelKey(o))) || null;
     };
+    // A mode change dirties the page too. Only a successful manual selection
+    // in this editing session can override a card's saved appearance.
+    const manualSkins = new Map();
+    window.clearWardrobeManualOptions = () => manualSkins.clear();
+    window.wardrobeManualOption = type => {
+        const draft = manualSkins.get(type);
+        if (!draft || !target || switching || family() !== type || !wide.matches ||
+            draft.owner !== groupKey(target, type)) return null;
+        return catalog().find(option => modelKey(option) === draft.key) || null;
+    };
     window.wardrobePreferredOption = type => {
         if (!target || switching || family() !== type || !wide.matches) return null;
         const options = catalog();
         initGroups(options);
-        const draft = window.hasUnsavedChanges && type === 'live2d' && options.find(o => o.selected);
+        const draft = window.wardrobeStagedOption(type) || window.wardrobeManualOption(type);
         const owned = ownedGroup();
-        if (!owned) return draft || null;
-        const remembered = options.find(o => modelKey(o) === owned.last);
-        return window.wardrobeStagedOption(type) || draft || (window.hasUnsavedChanges && remembered)
-            || savedOptions(options)[0] || remembered
+        if (draft || !owned) return draft;
+        return savedOptions(options)[0] || options.find(o => modelKey(o) === owned.last)
             || options.find(o => owned.keys.includes(modelKey(o)));
     };
     function translateIntent() {
@@ -407,7 +415,7 @@
     addSkin.onclick = () => beginAdd('skin');
     for (const select of [picker, models]) select.addEventListener('change', event => {
         if (select === selector()) {
-            const choice = {mode:addMode, group:event.detail?.wardrobeGroup || activeGroup, owner:target, family:family()};
+            const choice = {mode:addMode, automatic:event.automaticModelSelection, group:event.detail?.wardrobeGroup || activeGroup, owner:target, family:family()};
             choices.set(event, choice);
             if (choice.family !== 'live2d') pendingPreview = {key:modelKey(select.selectedOptions[0]), choice};
         }
@@ -460,6 +468,7 @@
             mergeKeys(activeGroup, [key]);
         } else if (!activeGroup.keys.includes(key)) activeGroup.keys.push(key);
         activeGroup.last = key;
+        if (!choice.automatic) manualSkins.set(choice.family, {owner:groupKey(target), key});
         if (!persistGroups()) return sync();
         if (choice.mode && addMode === choice.mode && choice.mode !== 'manage') view('looks');
         sync();
@@ -904,6 +913,7 @@
             }
             if (!await window.previewWardrobeCharacter(name, false, uid)) return false;
             pendingTransfer = null;
+            window.clearWardrobeManualOptions?.();
             view('looks');
             await characters();
             return true;
@@ -1430,6 +1440,7 @@
                         keys: [...keys], group: JSON.stringify(choice.group) } : null,
                 remaining: groups.filter(group => group !== choice.group)
             };
+            if (target !== name) window.clearWardrobeManualOptions?.();
             target = name;
             loadGroups(destination);
             initGroups(catalog());
@@ -1675,11 +1686,9 @@
                     // A reopened dialog owns a new selection. A late create
                     // read must not overwrite a more recent restore refresh.
                     if (before !== previous) return;
-                    if (generation === portraitGeneration) {
-                        roster = data['猫娘'] || {};
-                    }
+                    if (generation !== portraitGeneration) return;
+                    mergeRosterKeepingPreview(data['猫娘'] || {});
                     const added = Object.keys(roster).filter(name => !before.has(name));
-                    sync();
                     showBinding(added.length === 1 ? added[0] : '');
                 } else await characters(selected, previous, true);
             } catch (error) {
@@ -1795,12 +1804,34 @@
         img.src = '/api/characters/catgirl/' + encodeURIComponent(name) + '/card-face';
         button.append(img);
         button.onclick = () => {
-            if (name !== target) selectCharacter(name, uid).catch(error => console.warn('Preview failed', error));
+            if (name !== target) selectCharacter(name, uid)
+                .then(ok => ok === false && refreshOtherCards())
+                .catch(error => console.warn('Preview failed', error));
         };
         return button;
     }
 
     let portraitGeneration = 0;
+    // Refresh other portraits and binding choices without acknowledging a
+    // replacement or cloud restore that the preview has not actually loaded.
+    function mergeRosterKeepingPreview(next) {
+        const before = roster[target];
+        roster = {...next};
+        if (target && Object.hasOwn(next, target)) {
+            if (before) roster[target] = before;
+            else delete roster[target];
+        }
+        stripSignature = '';
+        sync();
+    }
+    async function refreshOtherCards() {
+        const generation = ++portraitGeneration;
+        const owner = target;
+        const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'});
+        if (generation === portraitGeneration && owner === target && !switching) {
+            mergeRosterKeepingPreview(data['猫娘'] || {});
+        }
+    }
     // A cloud restore may keep the same model but change settings that the next
     // save would overwrite. Ignore inactive models and object key order.
     function appearanceKey(card) {
@@ -1845,14 +1876,28 @@
         if (changed()) return characters('', null, checkRestore);
         if (checkRestore && switching) return;
         const next = data['猫娘'] || {};
+        const trySwitch = async name => {
+            let loaded;
+            try {
+                loaded = await selectCharacter(name, rosterUid(next[name]) || null);
+                return loaded;
+            } finally {
+                if (!loaded && generation === portraitGeneration && !changed()) mergeRosterKeepingPreview(next);
+            }
+        };
         const before = roster[current];
         const latest = next[current];
+        if (!checkRestore && !switching && target === current && before && latest &&
+            rosterUid(before) !== rosterUid(latest)) {
+            // A save receipt for the old UID cannot admit a namesake.
+            return mergeRosterKeepingPreview(next);
+        }
         if (checkRestore && target === current && before && latest &&
             (!selected || selected === current) && !pendingTransfer?.detached &&
             (rosterUid(before) !== rosterUid(latest) || appearanceKey(before) !== appearanceKey(latest))) {
             // The normal character loader asks before discarding a draft. On
             // cancellation keep the old baseline for the pre-save comparison.
-            return selectCharacter(current, rosterUid(latest) || null);
+            return trySwitch(current);
         }
         const names = Object.keys(next);
         if (!switching && names.length && !pendingTransfer?.detached) {
@@ -1864,7 +1909,7 @@
                 if (changed()) return characters('', null, checkRestore);
                 desired = names.includes(active) ? active : names[0];
             }
-            if (desired !== current) return selectCharacter(desired, rosterUid(next[desired]) || null);
+            if (desired !== current) return trySwitch(desired);
         }
         // A successful switch refreshes the roster itself. Until then, a
         // cancelled or failed switch must leave the loaded baseline intact.
@@ -1886,6 +1931,7 @@
     }
     async function refreshBindings({afterSave = false} = {}) {
         try {
+            if (afterSave) window.clearWardrobeManualOptions?.();
             await characters('', null, !afterSave);
             return !!target;
         } catch (error) {

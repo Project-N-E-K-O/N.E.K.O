@@ -412,6 +412,7 @@ function isSuppressedModelManagerChangeEvent(event) {
 function dispatchModelManagerChange(target, options = {}) {
     if (!target) return false;
     const event = new Event('change', { bubbles: true });
+    event.automaticModelSelection = true;
     if (options.suppress || window._suppressModelManagerChange) {
         event._suppressModelManagerChange = true;
     }

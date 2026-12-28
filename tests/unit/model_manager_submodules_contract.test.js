@@ -1185,6 +1185,25 @@ function rotationFixture(type) {
     return { api, win, state, listeners, played, fade, vrm };
 }
 
+for (const fail of ['false', 'throw', 'all']) {
+    test('VRM idle skips unavailable clips and bounds retries: ' + fail, async () => {
+        const { api, vrm, played, listeners } = rotationFixture('vrm');
+        vrm.playVRMAAnimation = async url => {
+            played.push(url);
+            if (fail === 'throw' && played.length === 1) throw Error('missing clip');
+            return fail !== 'all' && played.length > 1;
+        };
+        api.startIdleRotation('vrm', ['a', 'b']);
+        await new Promise(setImmediate);
+        assert.deepEqual(played.slice().sort(), ['a', 'b']);
+        assert.equal(listeners.size, fail === 'all' ? 0 : 1);
+        for (const handler of [...listeners]) handler({});
+        await new Promise(setImmediate);
+        assert.equal(played.length, 2);
+        api.stopIdleRotation('vrm');
+    });
+}
+
 test('clearing the VRM idle list invalidates a clip still loading', async () => {
     const { api, vrm, listeners } = rotationFixture('vrm');
     const pending = Promise.withResolvers();

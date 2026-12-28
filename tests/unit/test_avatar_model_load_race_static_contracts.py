@@ -64,9 +64,11 @@ def test_model_manager_starts_saved_idle_rotation_with_normalized_urls():
         "// 加载MMD待机动作选项", 1
     )[0]
     stored = restore_body.index("let rotation = Array.isArray(storedIdle) ? applyVrmIdleSelection(storedIdle)")
-    baseline = restore_body.index("owner.savedControls.idleAnimation = JSON.stringify(getSelectedIdleAnimations(picker))")
+    baseline = restore_body.index("const baseline = JSON.stringify(getSelectedIdleAnimations(picker))")
     draft = restore_body.index("if (editedIdle) rotation = applyVrmIdleSelection(editedIdle)")
     assert stored < baseline < draft < restore_body.index("startIdleRotation('vrm', rotation);")
+    assert baseline < restore_body.index("owner.savedControls.idleAnimation = baseline") < draft
+    assert baseline < restore_body.index("vrmLoad.idleAnimation = baseline") < draft
 
 
 def test_vrm_reset_uses_the_same_desktop_framing_ratio_as_initial_load():
