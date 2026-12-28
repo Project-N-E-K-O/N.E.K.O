@@ -89,7 +89,7 @@ test('no save waits for the model lookup behind page_config, which may wait for 
             },
         };
         vm.runInNewContext(source + ';globalThis.send = ' + send, context);
-        await Promise.race([context.send('/x', { method: 'POST' }), new Promise(done => setTimeout(done, 200))]);
+        await context.send('/x', { method: 'POST' });
         assert.deepEqual(sent, [['/api/config/mutation_token', undefined], ['/x', 'one']], send);
     }
 });
