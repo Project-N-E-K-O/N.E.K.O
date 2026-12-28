@@ -914,8 +914,8 @@ async def test_what_went_out_with_one_stopped_as_it_began_is_with_its_session(wo
     await world.read_anew()
 
 
-async def _stopped_before_that_is_heard_of(world: World, text: str) -> str:
-    """Hand over one that is stopped with its model at work and before its session says that it has what it was given: that is said once it is in the transcript."""
+async def _stopped_before_that_is_heard_of(world: World, text: str, *, puts_out: str = "") -> str:
+    """Hand over one that is stopped with its model at work and before its session says that it has what it was given: that is said once it is in the transcript. (``puts_out``: something the model says before that, and is heard of after the stop.)"""
     from nekopower.runtime.session import SessionRecorder
 
     agents, turns, appends = world.host.task_agents, world.turns(), SessionRecorder._append
@@ -924,7 +924,12 @@ async def _stopped_before_that_is_heard_of(world: World, text: str) -> str:
         return any(each.stands is not None and each.stands.status == "cancelled" for each in agents._sessions.values())
 
     async def once_stopped(recorder: Any, entry: Any) -> None:
+        nonlocal puts_out
         await wait_until(is_stopped, timeout=30, what="the stop being on record")
+        if puts_out:
+            session = agents._sessions[commission_id]
+            said, puts_out = {"type": "text", "session_id": session.session_id, "delta": puts_out}, ""
+            agents._events.put_nowait(said)
         await appends(recorder, entry)
 
     world.monkeypatch.setattr(SessionRecorder, "_append", once_stopped)
@@ -955,10 +960,23 @@ async def test_what_went_out_is_with_its_session_too_where_that_is_heard_of_only
 
 
 @runtimes(BUILTIN)
-async def test_what_went_out_with_one_stopped_before_that_was_heard_of_was_said_before_in_a_copy(world: World) -> None:
+async def test_what_went_out_is_said_nowhere_else_also_where_its_model_was_heard_first(world: World) -> None:
+    """By what the model says it is on record already that the stopped one had begun."""
+    first = await undone(world)
+    second = await _stopped_before_that_is_heard_of(world, D, puts_out="on it")
+    opened = [event for event in await world.host.ledger.events(second) if event.type == "opened"]
+    assert len(opened) == 1 and await world.host.ledger.to_tell_waiting(first) == []
+    await world.read_anew()
+    _third, told = await goes_on(world, C)
+    assert told_in([told], *ALL) == [C]
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("puts_out", ["", "on it"], ids=["nothing-heard", "its-model-heard-first"])
+async def test_what_went_out_with_one_stopped_before_that_was_heard_of_was_said_before_in_a_copy(world: World, puts_out: str) -> None:
     first, source, ledger = await undone(world), await session_id(world), world.host.ledger
     copy = (await world.host.fork_session(source)).id
-    await _stopped_before_that_is_heard_of(world, D)
+    await _stopped_before_that_is_heard_of(world, D, puts_out=puts_out)
     world.script()
     made, _ = await ledger.create(
         lanlan_name="Lan", title=C, dispatch_text=C, user_text=C, source="console", route="task_agent", session_id=copy, continues=first, delivery="silent",
@@ -1387,6 +1405,39 @@ async def test_what_the_one_was_told_as_the_other_was_about_to_be_was_said_befor
     assert B in told_in(world.heard(source)[-1:], *ALL)
     before, now = before_and_now(re.sub(r'(earlier commission,? )".*?"', r"\1", world.heard(copy)[-1]))
     assert (told_in([before], *ALL), told_in([now], *ALL)) == ([B], [C])
+
+
+@runtimes(BUILTIN, ACP)
+async def test_what_is_carried_along_is_in_the_index_before_it_is_looked_up_what_became_of_the_rest(world: World) -> None:
+    """Of two things that wait the user takes one back as the next is to be told both: what is awaited then finds the other where it belongs."""
+    world.script(held())
+    first = await hand_over(world, WORK)
+    await world.at_turn(1)
+    await add(world, first, A)
+    world.let_go_to(held("acts"))
+    await world.at_turn(2)
+    await add(world, first, B, "in capitals")
+    world.acted = True
+    world.let_go()
+    await world.failed(first)
+    ledger, agents = world.host.ledger, world.host.task_agents
+    carries, looks, kept = ledger.to_tell_carry, ledger.said_along, []
+
+    async def one_taken_back(commission_id: str, said: Any) -> Any:
+        (row,) = [row for row in await ledger.to_tell_waiting(first) if row.text == B]
+        assert await ledger.take_back_said(first, row.event_seq)
+        agents._untold.settle([row.id])
+        world.monkeypatch.setattr(ledger, "said_along", looked_up)
+        return await carries(commission_id, said)
+
+    async def looked_up(commission_id: str) -> Any:
+        kept.append([word.text for word in agents._untold.of(commission_id)])
+        return await looks(commission_id)
+
+    world.monkeypatch.setattr(ledger, "to_tell_carry", one_taken_back)
+    _second, told = await goes_on(world, C)
+    assert kept == [["in capitals"]]
+    assert told_in([told], "in capitals", *ALL) == ["in capitals", C]
 
 
 @runtimes(BUILTIN)

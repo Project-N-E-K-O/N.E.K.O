@@ -1277,9 +1277,11 @@ class RuntimeEventsMixin:
         (``_Session.hears_later``): that is no sign that the agent ever came
         to it, and what it did not have is not to be lost.
         """
-        if not session.opening_sent or session.hears_later or session.stands is None or session.stands.status != "cancelled":
+        if session.hears_later or session.stands is None or session.stands.status != "cancelled":
             return
-        await self._note_opened_or_later(session)
+        if session.opening_sent:
+            # (Else it is on record by something else the session put out since the stop, or was before that.)
+            await self._note_opened_or_later(session)
         if session.opening_sent:
             # Not on record, and not tried again later: another may have begun there by then, and this one would pass for what the
             # session was at last (``Ledger.opened_last``). It never began, then: what it was to tell is said once more, and not lost.

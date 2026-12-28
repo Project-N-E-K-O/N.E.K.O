@@ -479,6 +479,10 @@ class OpeningMixin:
         if not await self._write_settled():
             raise RuntimeError("what became of what was said to it could not be put on record")
         rows = await self._ledger.to_tell_carry(commission.id, [(each.waiting, each.shown(), each.carried()) for each, _text in kept])
+        # (Before anything else is awaited: what becomes of them meanwhile is told by the index.)
+        words = [self._untold.add(Word.of(row)) for row in rows]
+        for word in words:
+            word.give_to(session)
         carried = {row.more["of"] for row in rows}
         if any(each.entry not in carried for each, _text in kept):
             # Said by somebody else since it was looked up, in another session maybe, where it was heard then.
@@ -486,9 +490,6 @@ class OpeningMixin:
         # (What the ledger did not take either: it waits where it was said, or somebody else says it by now.)
         earlier.leave_out({each.entry for each in earlier.now} - carried)
         session.said_once_more = tuple(earlier.over)
-        words = [self._untold.add(Word.of(row)) for row in rows]
-        for word in words:
-            word.give_to(session)
         return words, is_left_out
 
     async def _said_before_it(self, earlier: Earlier, opening: Sequence[Word]) -> tuple[list[Word], bool]:
