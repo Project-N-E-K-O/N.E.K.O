@@ -2266,7 +2266,7 @@ function buildParametersFromDraft(parameters, parameterIndexes, manager, coreMod
 }
 
 async function persistParameterDraft(modelInfo, model, parameters, dependencies = {}) {
-    const fetchImpl = dependencies.fetchImpl || fetch;
+    const fetchImpl = dependencies.fetchImpl || window.localMutationFetch;
     const manager = dependencies.manager || window.live2dManager;
     const position = { x: model.x, y: model.y };
     const scale = { x: model.scale.x, y: model.scale.y };

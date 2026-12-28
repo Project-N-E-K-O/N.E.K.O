@@ -8611,6 +8611,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const saveData = await RequestHelper.fetchJson(
                 mappingUrl,
                 {
+                    send: modelManagerMutationFetch,
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(currentConfig)
@@ -8663,6 +8664,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const saveData = await RequestHelper.fetchJson(
                         mappingUrl,
                         {
+                            send: modelManagerMutationFetch,
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify(currentConfig)

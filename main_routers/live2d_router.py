@@ -72,6 +72,29 @@ from utils.url_utils import drop_non_utf8_entries, encode_url_path, is_utf8_text
 from utils.workshop_utils import get_workshop_path
 
 router = APIRouter(prefix="/api/live2d", tags=["live2d"])
+
+
+class _Live2dGuardedRoute(APIRoute):
+    """Reject unauthenticated or cross-site Live2D uploads and settings writes before their body is read."""
+
+    def get_route_handler(self):
+        downstream = super().get_route_handler()
+
+        async def guarded(request: Request):
+            if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                rejected = _validate_local_mutation_request(
+                    request,
+                    error_defaults={"success": False},
+                )
+                if rejected is not None:
+                    return rejected
+            return await downstream(request)
+
+        return guarded
+
+
+guarded_router = APIRouter(route_class=_Live2dGuardedRoute)
+
 logger = get_module_logger(__name__, "Main")
 
 
@@ -802,7 +825,7 @@ def get_model_config(model_name: str):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
-@router.post("/model_config/{model_name}")
+@guarded_router.post("/model_config/{model_name}")
 async def update_model_config(model_name: str, request: Request):
     """
     Update the model3.json config of the specified Live2D model.
@@ -964,7 +987,7 @@ def _match_managed_expression_group(name: str, managed_prefixes: list[str]) -> s
     return None
 
 
-@router.post('/emotion_mapping/{model_name}')
+@guarded_router.post('/emotion_mapping/{model_name}')
 async def update_emotion_mapping(model_name: str, request: Request, entry: str | None = None):
     """
     Update the emotion mapping config of the specified Live2D model.
@@ -1424,7 +1447,7 @@ def get_model_parameters(model_name: str):
         return {"success": False, "error": str(e)}
 
 
-@router.post('/save_model_parameters/{model_name}')
+@guarded_router.post('/save_model_parameters/{model_name}')
 async def save_model_parameters(model_name: str, request: Request):
     """
     Save model parameters to parameters.json in the model directory.
@@ -1558,7 +1581,7 @@ def get_model_config_by_id(model_id: str):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
-@router.post("/model_config_by_id/{model_id}")
+@guarded_router.post("/model_config_by_id/{model_id}")
 async def update_model_config_by_id(model_id: str, request: Request):
     """
     Update the model3.json config of the specified Live2D model.
@@ -1783,28 +1806,6 @@ def get_model_files_by_id(model_id: str, entry: str | None = None):
 # Steam Workshop management API routes.
 # Ensure route registered correctly.
 
-class _Live2dUploadGuardedRoute(APIRoute):
-    """Reject unauthenticated or cross-site Live2D uploads before multipart parsing."""
-
-    def get_route_handler(self):
-        downstream = super().get_route_handler()
-
-        async def guarded(request: Request):
-            if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-                rejected = _validate_local_mutation_request(
-                    request,
-                    error_defaults={"success": False},
-                )
-                if rejected is not None:
-                    return rejected
-            return await downstream(request)
-
-        return guarded
-
-
-upload_router = APIRouter(route_class=_Live2dUploadGuardedRoute)
-
-
 def _is_windows() -> bool:
     """Return True when running on Windows."""
     return os.name == "nt"
@@ -1848,7 +1849,7 @@ async def _write_staged_upload_bytes(target_file_path: pathlib.Path, content: by
     await _run_cancellation_safe_io(target_file_path.write_bytes, content)
 
 
-@upload_router.post('/upload_model')
+@guarded_router.post('/upload_model')
 async def upload_live2d_model(files: list[UploadFile] = File(...)):
     """Upload a Live2D model to the user documents directory."""
     import shutil
@@ -2094,7 +2095,7 @@ def _upload_file_model_directory(model_name: str, entry: str | None):
     return model_dir if model_dir and os.path.exists(model_dir) else None
 
 
-@upload_router.post('/upload_file/{model_name}')
+@guarded_router.post('/upload_file/{model_name}')
 async def upload_file_to_model(
     model_name: str, file: UploadFile = File(...), file_type: str = "motion", entry: str | None = None
 ):
@@ -2481,7 +2482,7 @@ def get_user_models():
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
-router.include_router(upload_router)
+router.include_router(guarded_router)
 
 
 # ---------------------------------------------------------------------------

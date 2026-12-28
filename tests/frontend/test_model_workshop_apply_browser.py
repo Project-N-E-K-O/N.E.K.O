@@ -220,15 +220,19 @@ def real_package(tmp_path, kind):
     return make_native_bundle(tmp_path, kind=kind, entry=entry, files=files)
 
 
+def write_headers(page, url):
+    """What the app's own pages send with a write to the local service."""
+    return {'Origin': url, 'X-CSRF-Token': page.request.get(url + '/api/config/page_config').json()['autostart_csrf_token']}
+
+
 def legacy_import_and_preview(page, url, package, kind):
     """Keep N3 compatibility/GPU coverage through its still-supported local API.
 
     The removed manual panel is not recreated for tests. The actual native
     selectors and their voice restrictions still drive this explicit preview.
     """
-    token = page.request.get(url + '/api/config/page_config').json()['autostart_csrf_token']
     accepted = page.request.post(url + '/api/model-market/imports',
-        headers={'Origin': url, 'X-CSRF-Token': token},
+        headers=write_headers(page, url),
         multipart={'file': {'name': package.name, 'mimeType': 'application/zip', 'buffer': package.read_bytes()}})
     assert accepted.status == 202, accepted.text()
     task = accepted.json()['task_id']; deadline = time.monotonic() + 60
@@ -581,7 +585,7 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(playwr
             expanded = [motion, rewritten_motion, '.././idle.motion3.json', '.././idle.motion3.json']
             mapping['motions']['wave'] = expanded
             for attempt in range(2):
-                assert page.request.post(saved.value.url, data=mapping).ok
+                assert page.request.post(saved.value.url, data=mapping, headers=write_headers(page, url)).ok
                 wave = json.loads(entry.read_text())['FileReferences']['Motions']['wave']
                 if attempt == 0:
                     first_save = wave
@@ -660,11 +664,11 @@ def test_home_restores_workshop_model_with_its_own_expressions(playwright, full_
                 mapping['expressions'][emotion] = [f'expressions/{quote(name)}.exp3.json']
             for invalid in ['%FE', '%FF']:
                 bad = {'expressions': {'joy': [f'expressions/{invalid}.exp3.json']}}
-                assert page.request.post(mapping_url, params={'entry': entry}, data=bad).status == 400
+                assert page.request.post(mapping_url, params={'entry': entry}, data=bad, headers=write_headers(page, url)).status == 400
             mapping['expressions']['delight'] = [mapping['expressions']['joy'][0].replace('expressions/', './expressions/')]
             mapping['expressions']['legacy'] = ['EXP_01.EXP3.JSON']
             mapping['expressions']['missing'] = ['other/exp_01.exp3.json']
-            saved = page.request.post(mapping_url, params={'entry': entry}, data=mapping)
+            saved = page.request.post(mapping_url, params={'entry': entry}, data=mapping, headers=write_headers(page, url))
             assert saved.ok and saved.json()['success']
             assert json.loads((item / entry).read_text())['EmotionMapping']['motions']['wave'] == [declared_motion]
             page.reload()
@@ -692,7 +696,7 @@ def test_home_restores_workshop_model_with_its_own_expressions(playwright, full_
                 return Boolean(await manager.loadExpression(manager.getExpressionIndex('happy_happy')));
             }""")
             mapping['expressions']['常驻'] = ['EXP_01.EXP3.JSON']
-            assert page.request.post(mapping_url, params={'entry': entry}, data=mapping).ok
+            assert page.request.post(mapping_url, params={'entry': entry}, data=mapping, headers=write_headers(page, url)).ok
             page.evaluate('window.live2dManager.syncEmotionMappingWithServer()')
             page.evaluate('window.live2dManager.setupPersistentExpressions()')
             resident = json.loads(((item / entry).parent / 'expressions/exp_01.exp3.json').read_text())['Parameters']

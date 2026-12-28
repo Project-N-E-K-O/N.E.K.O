@@ -80,6 +80,7 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
         Live2DManager: { workshopModelFilesUrl: () => false },
         RequestHelper: {
             async fetchJson(_, options) {
+                if (options?.method === 'POST') assert.equal(options.send, ctx.modelManagerMutationFetch, 'a write is sent with the token');
                 if (holdPost && options?.method === 'POST') {
                     started.resolve();
                     return playback.promise;
@@ -88,6 +89,7 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
                     : { success: true, config: { expressions: { '常驻': ['old.exp3.json'] } } };
             },
         },
+        modelManagerMutationFetch() {},
         emotionMappingUrl() { return '/mapping'; },
         workshopPreviewLoaded() { return false; },
         samePersistentExpression(left, right) { return left === right; },
