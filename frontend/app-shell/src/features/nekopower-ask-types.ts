@@ -120,14 +120,6 @@ export interface WaitingQuestion {
 export type QuestionFrame = Omit<WaitingQuestion, 'question'> & {
     type?: 'nekopower_question';
     action_scope?: string;
-    // Direct controller frame only. Old pages see a closed card.
-    window_confirmation?: {
-        question: string;
-        overview_request_id: string;
-        window_id: string;
-        window_number: number;
-        expires_in_ms: number;
-    };
     question?: AgentQuestion | null;
     question_id?: string;
 };
@@ -331,10 +323,7 @@ export interface NekoPowerAsk {
     classifyHudTier(question: AgentQuestion, shown?: AskView): 'light' | 'words' | 'heavy';
     buildDetailRef(options: AskTarget, shown?: AskView): PowerDetailRef | null;
     focusChatForApproval(options: AskTarget, shown?: AskView): boolean;
-    // Missing on old hosts, null while the controller has no local overview.
-    onWindowQuestion?: ((frame: QuestionFrame) => void) | null;
-    answer(taskId: string, questionId: string, given: Answer,
-        target?: { windowId: string; scope: string }): Promise<AnswerResult>;
+    answer(taskId: string, questionId: string, given: Answer): Promise<AnswerResult>;
     waiting(): Promise<WaitingQuestion[] | null>;
     render(options: RenderOptions): AskBox;
     receive(frame: QuestionFrame): void;

@@ -20,9 +20,7 @@ from utils.llm_client.messages import message_metadata
 from utils.llm_client.tool_support import classify_tools_refusal
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
 
-from ._turn_context import (
-    CardProjection, ScreenNoticeProjection, TurnContext, _TurnContextMixin, is_turn_context_message,
-)
+from ._turn_context import CardProjection, TurnContext, _TurnContextMixin, is_turn_context_message
 from ._shared import (
     _chat_route_config,
     _clean_safety_reason_token,
@@ -60,9 +58,7 @@ from main_logic.tool_calling import (
     _TOOL_IMAGE_TURN_MAX_COUNT,
 )
 from utils.llm_client.generation import GenerationStream
-from config.prompts.prompts_screen_inspection import text as screen_text
 from config.prompts.prompts_sys import _loc
-from config.prompts.prompts_toolkit import TOOLKIT_TOOL_NAME
 from config.prompts.prompts_tool import (
     TOOL_IMAGE_CAPTION,
     TOOL_IMAGE_DEFAULT_CAPTION,
@@ -134,7 +130,7 @@ def _is_screen_result_message(message):
 class _ToolingMixin(_TurnContextMixin):
     # The request view below splices the session's resident turn context
     # (``_turn_context``), so every client that builds one carries it.
-    def _dialog_messages_for_provider(self, messages, *, instruction=None, own_rounds=None, screen_notice=None):
+    def _dialog_messages_for_provider(self, messages, *, instruction=None, own_rounds=None):
         """Build the request view of ``messages``; the saved history is untouched.
 
         ``instruction`` is a ``prompt_ephemeral`` turn's message, which the
@@ -179,7 +175,7 @@ class _ToolingMixin(_TurnContextMixin):
         # The synthetic context blocks are not the user's turn: the screen
         # projection still cuts its head right after the real user message.
         projected = self._projected_dialog_messages(
-            messages, context_ids=context_ids, own_rounds=own_rounds, screen_notice=screen_notice,
+            messages, context_ids=context_ids, own_rounds=own_rounds,
         )
         return self._seat_tool_rounds(projected)
 
@@ -200,30 +196,16 @@ class _ToolingMixin(_TurnContextMixin):
         else:
             card = None
 
-        def request_view(messages, *, images_only=False, with_tools=True, preview=False, pending_notice=None):
+        def request_view(messages, *, images_only=False, with_tools=True):
             # Role advice is text-only. Image preflight needs the original instruction
             # but must not read live advice or consume a single-use proposal.
             current = instruction.ephemeral if images_only and isinstance(instruction, TurnContext) else instruction
             if not with_tools and isinstance(current, TurnContext):
                 # Never ask for a call in a request that carries no tools.
                 current = replace(current, task_note=None)
-            # Only the first outgoing request after this tool batch gets the
-            # explanation. Probes do not spend it. A rebuilt request stays short.
-            # OpenAI accepts the view directly. A provider that still needs
-            # local conversion commits its projection at dispatch instead.
-            notice = None
-            if tool_rounds and not images_only and not preview:
-                turn = self._current_context_tool_turn()
-                if (turn and not turn.screen_notice_used and turn.unconfirmed_screen
-                        and turn.unconfirmed_screen[0] is tool_rounds[-1]):
-                    notice = pending_notice or ScreenNoticeProjection()
-                    notice.turn = turn
-            view = self._dialog_messages_for_provider(
-                messages, instruction=current, own_rounds=tool_rounds, screen_notice=notice,
+            return self._dialog_messages_for_provider(
+                messages, instruction=current, own_rounds=tool_rounds,
             )
-            if notice is not None and pending_notice is None:
-                notice.commit()
-            return view
         return tool_rounds, instruction, request_view, card
 
     def _proactive_round_generation(self, message):
@@ -300,7 +282,7 @@ class _ToolingMixin(_TurnContextMixin):
             seated.append(message)
         return messages if stand_in is None else seated
 
-    def _projected_dialog_messages(self, messages, *, context_ids=frozenset(), own_rounds=None, screen_notice=None):
+    def _projected_dialog_messages(self, messages, *, context_ids=frozenset(), own_rounds=None):
         """Pair tool rounds and project screen comments (see
         ``_dialog_messages_for_provider``). ``context_ids`` are synthetic
         turn-context messages, which never count as the turn's user message.
@@ -316,20 +298,6 @@ class _ToolingMixin(_TurnContextMixin):
              and not _is_screen_image_message(paired[index])),
             0,
         )
-        # Pairing may have dropped the call. Do not cross a newer input or
-        # change the short receipt in history, even if a provider reuses IDs.
-        receipt = screen_notice.receipt if screen_notice is not None else None
-        if receipt is not None and (index := _find_by_identity(paired, -1, receipt)) > last_user:
-            lang = self._tool_image_locale()
-            content = json.dumps({
-                "status": "unavailable", "reason": "action_not_confirmed",
-                "message": screen_text("action_not_confirmed", lang),
-                "guidance": screen_text("unavailable", lang),
-            }, ensure_ascii=False, separators=(",", ":"))
-            paired = list(paired)
-            paired[index] = {**receipt, "content": content}
-            screen_notice.projected = True
-
         def is_screen_evidence(message):
             return _is_screen_image_message(message) or _is_screen_result_message(message)
 
@@ -362,6 +330,8 @@ class _ToolingMixin(_TurnContextMixin):
                 elif not own and is_screen_evidence(message):
                     released.add(index)
         if released:
+            from config.prompts.prompts_screen_inspection import text as screen_text
+
             receipt = self._released_screen_result_content()
             placeholder = screen_text("released", self._tool_image_locale())
             paired = [
@@ -1123,11 +1093,6 @@ class _ToolingMixin(_TurnContextMixin):
                     # Error results carry no image or window list; keep them
                     # readable in later turns instead of projecting a receipt.
                     tool_result_message.setdefault("metadata", {})["screen_inspection_error"] = True
-                    if (tool_call.name == TOOLKIT_TOOL_NAME and isinstance(result.output, dict)
-                            and result.output.get("reason") == "action_not_confirmed"):
-                        turn = self._current_context_tool_turn()
-                        if turn and turn.unconfirmed_screen is None:
-                            turn.unconfirmed_screen = (assistant_turn, tool_result_message)
                 elif screen_result:
                     # Mark screen evidence explicitly so ``toolkit`` screen
                     # calls are projected into release receipts across turns
@@ -1496,6 +1461,7 @@ class _ToolingMixin(_TurnContextMixin):
             tool_name=result.name, recall_suffix=recall_suffix,
         )
         if _is_screen_tool_result(result):
+            from config.prompts.prompts_screen_inspection import text as screen_text
             placeholder = screen_text("released", lang)
         slots.append((messages, index, message, placeholder))
         return message
@@ -1574,6 +1540,8 @@ class _ToolingMixin(_TurnContextMixin):
 
     def _released_screen_result_content(self) -> str:
         """Keep a short valid tool reply without stale titles or snapshot handles."""
+        from config.prompts.prompts_screen_inspection import text as screen_text
+
         return json.dumps({
             "status": "released",
             "message": screen_text("released", self._tool_image_locale()),
@@ -1971,7 +1939,7 @@ class _ToolingMixin(_TurnContextMixin):
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
             if not generation_is_active():
                 return
-            if self._tool_rounds_spent(tool_iter, tool_image_slots, lambda: request_view(messages, preview=True)):
+            if self._tool_rounds_spent(tool_iter, tool_image_slots, lambda: request_view(messages)):
                 round_cap = tool_iter
                 break
             deltas_per_chunk: list = []
@@ -2003,7 +1971,7 @@ class _ToolingMixin(_TurnContextMixin):
                     tool_image_slots, tool_bus_frames
                 ),
                 rounds_spent=lambda: self._tool_rounds_spent(
-                    tool_iter, tool_image_slots, lambda: request_view(messages, preview=True)
+                    tool_iter, tool_image_slots, lambda: request_view(messages)
                 ),
             ):
                 if not tool_frames_published:

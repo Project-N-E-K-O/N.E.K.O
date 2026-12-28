@@ -21,11 +21,8 @@ import asyncio
 import base64
 import binascii
 import io
-import json
 import math
 import time
-from contextvars import Context, ContextVar
-from typing import TYPE_CHECKING, Callable, NamedTuple
 from uuid import uuid4
 
 from PIL import Image, UnidentifiedImageError
@@ -33,11 +30,6 @@ from PIL import Image, UnidentifiedImageError
 from config.prompts.prompts_screen_inspection import ERRORS, text
 from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
-
-if TYPE_CHECKING:
-    from main_logic.role_runtime.action_confirm import Controller
-    from main_logic.role_runtime.runtime import RoleRuntime
-    from main_logic.toolkit.turn_check import RegisteredUserTurn
 
 logger = get_module_logger(__name__, "Main")
 SNAPSHOT_TTL = 120
@@ -50,158 +42,6 @@ CAPTURE_TIMEOUT = 10
 
 class InspectionError(ValueError):
     """A stable error code, localized only at the model boundary."""
-
-
-class _Binding(NamedTuple):
-    owner: RoleRuntime
-    controller: Controller
-    turn: RegisteredUserTurn | None
-    current: Callable[[], bool]
-
-
-screen_call: ContextVar[_Binding | None] = ContextVar("screen_call", default=None)
-
-
-def capture_call(manager, session, call) -> _Binding | None:
-    """Pin the original built-in call before dispatch yields to the wait bubble."""
-    from main_logic.core.session_records import SessionIdentity
-    from main_logic.role_runtime import action_confirm
-    from main_logic.role_runtime.actions import capture
-    from main_logic.toolkit.turn_check import registered_user_turn
-
-    generation = getattr(session, "_active_response_generation", None)
-    if generation is None:
-        return None
-    ticket = capture(manager, "screen")
-    if ticket.owner is None:
-        return None
-    controller = action_confirm.Controller(manager)
-    identity = SessionIdentity.capture(manager, session)
-    source = _owner(manager)
-    registry = manager.tool_registry
-    name, call_id = call.name, call.call_id
-    tool = registry.get(name)
-    if tool is None:
-        return None
-    handler = tool.handler
-    reply = getattr(session, "_active_reply_owner", None)
-    call_reply = call.reply_owner
-    turn = registered_user_turn(manager, getattr(call_reply, "speech_id", None))
-    try:
-        arguments = json.dumps(call.arguments, allow_nan=False)
-    except (ValueError, TypeError, RecursionError):
-        return None
-
-    def current():
-        return (
-            ticket.current() and controller.current(manager) and identity.is_current(manager)
-            and not action_confirm.is_remote_backend_deployment()
-            and source == _owner(manager)
-            and getattr(session, "_active_reply_owner", None) is reply
-            and session._response_generation_is_active(generation)
-            and manager.tool_registry is registry and registry.get(name) is tool
-            and tool.handler is handler and (tool.metadata or {}).get("source") == "builtin"
-            and call.name == name and call.call_id == call_id
-            and call.reply_owner is call_reply and (call_reply is None or call_reply is reply)
-            and json.dumps(call.arguments, allow_nan=False) == arguments
-            and (call.matches_definition is None or call.matches_definition(tool))
-            and (call.may_run is None or call.may_run(name))
-        )
-
-    return _Binding(ticket.owner, controller, turn, current)
-
-
-class _Window(NamedTuple):
-    snapshot_id: str
-    saved: dict
-    number: int
-    window_id: str
-    overview_request_id: str | None
-
-    def current(self, manager):
-        windows = self.saved["windows"]
-        return (
-            _state(manager)["images"].get(self.snapshot_id) is self.saved
-            and self.saved.get("overview_request_id") == self.overview_request_id
-            and self.number <= len(windows) and windows[self.number - 1]["window_id"] == self.window_id
-        )
-
-
-async def _confirm_new_capture(manager, operation, source, window: _Window | None):
-    """Only the original tool task may use a single affirmative click."""
-    from main_logic import screen_confirmation
-    from main_logic.role_runtime import action_confirm
-
-    binding = screen_call.get()
-    if binding is None:
-        raise InspectionError("action_not_confirmed")
-
-    def current():
-        return binding.current() and (window is None or window.current(manager))
-
-    if binding.owner.manager is not manager or not current():
-        raise InspectionError("superseded")
-    # Legacy controllers and unidentifiable entries cannot display this
-    # private question. Do not hold the tool round for an invisible card.
-    if window is not None and window.number not in window.saved.get("confirmable_windows", ()):
-        raise InspectionError("action_not_confirmed")
-    # The capability lives only on the approved overview in the host cache.
-    # Consume it before the offer, even if the card expires or is declined.
-    window_after = window.saved.pop("window_after", None) if window is not None else None
-    target = None
-    if operation == "window":
-        if window_after is None or window is None or not window.overview_request_id:
-            raise InspectionError("action_not_confirmed")
-        target = action_confirm.WindowTarget(window.overview_request_id, window.window_id, window.number)
-    question = screen_confirmation.question(
-        operation, getattr(manager, "user_language", None), manager.lanlan_name,
-        window_number=window.number if window is not None else None,
-    )
-    approved = False
-    reason = "action_not_confirmed"
-    card_valid = None
-
-    def bind_card(valid):
-        nonlocal card_valid
-        card_valid = valid
-
-    async def release():
-        nonlocal approved, reason
-        try:
-            await _check_permission(manager, source)
-        except InspectionError as exc:
-            reason = str(exc)
-            return False
-        # A window confirmation inherits the original overview deadline.
-        # The settings read above may have consumed the remaining time.
-        if card_valid is None or not card_valid():
-            return False
-        approved = True
-        # The transport has not yet returned any pixels. Its response
-        # remains the only execution receipt; a click just releases this task.
-        return "pending"
-
-    # A synthetic interruption can advance the role's card slot without a
-    # new user input. Reserve a proven input before yielding to the card.
-    turn = binding.turn if window is None else None
-    if turn is not None:
-        if turn.screen_offered:
-            raise InspectionError("action_not_confirmed")
-        turn.screen_offered = True
-    grants = []
-    try:
-        shown = await action_confirm.offer_and_wait(
-            binding.owner, question, release, current=current, controller=binding.controller,
-            tool_arguments=False, on_card_ready=bind_card, window_after=window_after, window_target=target,
-            on_overview_approved=grants.append if window is None else None,
-        )
-        if turn is not None and not shown:
-            turn.screen_offered = False
-        if not approved or card_valid is None or not card_valid():
-            raise InspectionError(reason)
-        return grants[0] if grants else None
-    finally:
-        card_valid = None
 
 
 def _validate_region_values(region):
@@ -266,11 +106,6 @@ async def read_screen(manager, arguments=None):
 
 
 def failure(manager, code):
-    if code == "action_not_confirmed":
-        return {
-            "is_error": True, "images": [],
-            "output": {"status": "unavailable", "reason": code, "retry": False},
-        }
     if code not in ERRORS:
         code = "capture_failed"
     language = getattr(manager, "user_language", None)
@@ -296,20 +131,9 @@ def failure(manager, code):
 def _owner(manager):
     # The scope epoch stays last: tool dispatch tells a move of it alone
     # (the handler's own void report) from a replaced session or reply.
-    # Keep this identity on the image after the dispatch context is reset.
-    # A reconnect or control transfer can reuse the same session or socket.
-    role = getattr(manager, "_role_runtime", None)
-    role_scope = (id(role), role.current(), role.input_revision) if role is not None else None
-    return (
-        manager.session, manager.current_speech_id, id(manager.websocket), manager.websocket,
-        getattr(manager, "_session_generation", None),
-        getattr(manager.session, "_connection_generation", None),
-        getattr(manager.websocket, "_neko_action_scope", None),
-        getattr(manager, "_reload_generation", 0), getattr(manager, "_reload_pending", False),
-        getattr(manager, "_user_turn_serial", None), getattr(manager, "lanlan_name", None), role_scope,
-        getattr(manager, "_proactive_vision_revocation_epoch", 0),
-        getattr(manager, "_screen_inspection_scope_epoch", 0),
-    )
+    return (manager.session, manager.current_speech_id, id(manager.websocket), manager.websocket,
+            getattr(manager, "_proactive_vision_revocation_epoch", 0),
+            getattr(manager, "_screen_inspection_scope_epoch", 0))
 
 
 def _void_captures(manager):
@@ -356,8 +180,7 @@ async def _check_permission(manager, owner):
     """Recheck consent after asynchronous image work, including revoke/re-enable."""
     if await _screen_gates_closed(manager):
         raise InspectionError("disabled")
-    binding = screen_call.get()
-    if owner != _owner(manager) or (binding is not None and not binding.current()):
+    if owner != _owner(manager):
         raise InspectionError("superseded")
 
 
@@ -393,7 +216,7 @@ def resolve_response(manager, websocket, message):
             future.set_result(message)
 
 
-async def _request(manager, operation, *, parent=None, **kwargs):
+async def _request(manager, operation, **kwargs):
     pending = getattr(manager, "_screen_inspection_pending", None)
     if pending and not pending["future"].done():
         raise InspectionError("busy")
@@ -401,18 +224,8 @@ async def _request(manager, operation, *, parent=None, **kwargs):
     if not websocket:
         raise InspectionError("disconnected")
     owner = _owner(manager)
-    # A retained crop only validates its source. All operations asking the
-    # frontend for new pixels must first pass the local confirmation card.
-    window_after = None
-    if operation != "validate":
-        window_after = await _confirm_new_capture(manager, operation, owner, parent)
-        if operation == "overview_region":
-            operation = "overview"
-        pending = getattr(manager, "_screen_inspection_pending", None)
-        if pending and not pending["future"].done():
-            raise InspectionError("busy")
     pending = {
-        "id": window_after.request_id if window_after is not None else uuid4().hex,
+        "id": uuid4().hex,
         "websocket": websocket,
         "future": asyncio.get_running_loop().create_future(),
     }
@@ -443,7 +256,7 @@ async def _request(manager, operation, *, parent=None, **kwargs):
             raise InspectionError("scope_changed")
         if operation == "window" and reply.get("source_id") != kwargs["window_id"]:
             raise InspectionError("window_unavailable")
-        return reply, window_after
+        return reply
     finally:
         if not pending["future"].done():
             pending["future"].cancel()
@@ -530,7 +343,7 @@ def _encode_preview(image, kind):
 
 
 async def _publish(
-    manager, image, reply, *, kind, parent_id=None, region=None, captured_at=None, window_after=None
+    manager, image, reply, *, kind, parent_id=None, region=None, captured_at=None
 ):
     owner = _owner(manager)
     encoded, preview_size = await asyncio.to_thread(_encode_preview, image, kind)
@@ -555,33 +368,19 @@ async def _publish(
         and isinstance(w.get("id"), str)
         and w["id"].startswith("window:")
     ]
-    # This optional, host-only readiness receipt is never a user approval.
-    # Positions refer to the exact list above; do not coerce or renumber.
-    numbers = reply.get("window_confirmation_numbers")
-    if not (
-        window_after is not None and isinstance(numbers, list) and len(numbers) <= len(windows)
-        and all(type(n) is int and 1 <= n <= len(windows) for n in numbers)
-        and numbers == sorted(set(numbers))
-    ):
-        numbers = ()
     captured_at = captured_at or time.time()
     images[snapshot_id] = {
         "image": image,
         "expires": time.monotonic() + SNAPSHOT_TTL,
         "scope": reply["scope"],
-        # The returned tool payload must not be able to rewrite this list.
-        "windows": [entry.copy() for entry in windows],
-        "confirmable_windows": frozenset(numbers),
-        "window_after": window_after,
-        "overview_request_id": reply.get("request_id") if window_after is not None else None,
+        "windows": windows,
         "avatar": avatar,
         "source_id": reply.get("source_id"),
         "title": str(reply.get("title", ""))[:200],
         "captured_at": captured_at,
     }
     # Release pixels even if the user makes no subsequent inspection call.
-    # Do not retain the call's context (session, card and manager) for the TTL.
-    asyncio.get_running_loop().call_later(SNAPSHOT_TTL, images.pop, snapshot_id, None, context=Context())
+    asyncio.get_running_loop().call_later(SNAPSHOT_TTL, images.pop, snapshot_id, None)
     output = {
         "status": "captured",
         "snapshot_id": snapshot_id,
@@ -600,7 +399,7 @@ async def _publish(
     }
     language = getattr(manager, "user_language", None)
     output["next_steps"] = [text("region", language)]
-    if numbers:
+    if windows:
         output["next_steps"].insert(0, text("window", language))
     logger.info(
         "[screen-inspection] %s snapshot=%s source=%s original=%s preview=%s parent=%s",
@@ -640,15 +439,15 @@ async def inspect(manager, operation="overview", arguments=None):
         owner = _owner(manager)
         await _check_permission(manager, owner)
         if operation == "overview":
-            reply, grant = await _request(manager, "overview")
+            reply = await _request(manager, "overview")
             image = await asyncio.to_thread(decode_image, reply.get("data_url"))
             if owner != _owner(manager):
                 raise InspectionError("superseded")
-            return await _publish(manager, image, reply, kind="overview", window_after=grant)
+            return await _publish(manager, image, reply, kind="overview")
         if operation == "overview_region":
             region = arguments.get("region")
             _validate_region_values(region)
-            reply, grant = await _request(manager, "overview_region")
+            reply = await _request(manager, "overview")
             image = await asyncio.to_thread(decode_image, reply.get("data_url"))
             if owner != _owner(manager):
                 raise InspectionError("superseded")
@@ -662,7 +461,6 @@ async def inspect(manager, operation="overview", arguments=None):
                 reply,
                 kind="region",
                 region=list(region),
-                window_after=grant,
             )
         snapshot_id = arguments.get("snapshot_id")
         saved = (
@@ -672,14 +470,10 @@ async def inspect(manager, operation="overview", arguments=None):
             return failure(manager, "stale_snapshot")
         if operation == "window":
             window_id = arguments.get("window_id")
-            number = next((i for i, entry in enumerate(saved["windows"], 1)
-                           if entry["window_id"] == window_id), None)
-            if number is None:
+            if window_id not in [w["window_id"] for w in saved["windows"]]:
                 return failure(manager, "window_not_allowed")
-            target = _Window(snapshot_id, saved, number, window_id, saved.get("overview_request_id"))
-            reply, _ = await _request(
-                manager, "window", parent=target, scope=saved["scope"], window_id=window_id,
-                overview_request_id=target.overview_request_id,
+            reply = await _request(
+                manager, "window", scope=saved["scope"], window_id=window_id
             )
             image = await asyncio.to_thread(decode_image, reply.get("data_url"))
             if owner != _owner(manager):

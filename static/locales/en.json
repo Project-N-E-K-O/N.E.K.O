@@ -32,9 +32,6 @@
     },
     "companionSession": {
         "intentConfirm": {
-            "screenOverview": "Let “{role}” capture the current screen or shared window once? The screenshot and titles of permitted windows may be sent to the selected model. Choose “No” to cancel.",
-            "screenOverviewRegion": "Let “{role}” capture the entire screen or shared window once to crop the requested area? The crop and titles of permitted windows may be sent to the selected model. Choose “No” to cancel.",
-            "screenWindow": "Let “{role}” capture window #{window_number} from the overview list once? The window image and titles of permitted windows may be sent to the selected model. Choose “No” to cancel.",
             "stageAdopt": "Save stage {stage} as the goal for the current draft ({work})?",
             "stageCancel": "Cancel the stage {stage} goal and its time budget for the current draft ({work})? Completed work will be kept.",
             "budgetClear": "Remove the time limit on stage {stage} of the current draft ({work})? The goal will stay in place.",

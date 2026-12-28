@@ -83,28 +83,6 @@ class _ContextToolTurn:
     generation: int
     results: list = field(default_factory=list)
     closed: bool = False
-    # Object identities, never reusable call IDs. Neither field is serialized.
-    unconfirmed_screen: tuple[dict, dict] | None = None
-    screen_notice_used: bool = False
-
-
-@dataclass
-class ScreenNoticeProjection:
-    """One request's notice. Local assembly failures leave it for the fallback."""
-
-    turn: _ContextToolTurn | None = None
-    projected: bool = False
-
-    @property
-    def receipt(self) -> dict | None:
-        if self.turn is not None and self.turn.unconfirmed_screen:
-            return self.turn.unconfirmed_screen[1]
-        return None
-
-    def commit(self) -> None:
-        if self.projected and self.turn is not None:
-            self.turn.screen_notice_used = True
-            self.turn = None
 
 
 # The reply (one stream_text / prompt_ephemeral call) the running task serves.
@@ -466,7 +444,6 @@ class _TurnContextMixin:
         if turn is None or turn.closed:
             return
         turn.closed = True
-        turn.unconfirmed_screen = None
         for message in turn.results:
             message["content"] = CONTEXT_TOOL_EXPIRED
         turn.results.clear()
@@ -493,17 +470,15 @@ class _TurnContextMixin:
         """Every tool definition the current request carries."""
         return list(self._registered_request_tools())
 
-    def _current_context_tool_turn(self) -> Optional[_ContextToolTurn]:
-        turn = _context_tool_turn.get()
-        if (turn is not None and turn.client is self and not turn.closed
-                and turn.generation == getattr(self, "_active_response_generation", None)):
-            return turn
-        return None
-
     def _record_context_tool_result(self, tool_result_message: dict) -> None:
         """Record a reply-scoped result so the reply's end expires it."""
-        turn = self._current_context_tool_turn()
-        if turn is not None:
+        turn = _context_tool_turn.get()
+        if (
+            turn is not None
+            and turn.client is self
+            and not turn.closed
+            and turn.generation == getattr(self, "_active_response_generation", None)
+        ):
             turn.results.append(tool_result_message)
             return
         # No live reply owns it: never leave the evidence behind.

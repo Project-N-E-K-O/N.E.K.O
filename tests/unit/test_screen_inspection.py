@@ -2,7 +2,6 @@ import asyncio
 import base64
 import io
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 from PIL import Image
@@ -23,17 +22,8 @@ def saved_screen_consent(monkeypatch):
 
     monkeypatch.setattr(core_facade, "aload_global_conversation_settings", load)
 
-    # These legacy image and provider fixtures exercise already-approved
-    # captures. test_screen_before_capture drives the actual one-shot card.
-    async def approved(manager, operation, source, window):
-        if window is None:
-            return SimpleNamespace(request_id=uuid4().hex)
-        return None
 
-    monkeypatch.setattr(m, "_confirm_new_capture", approved)
-
-
-def fixture(*, window_confirmation_numbers=None):
+def fixture():
     from main_logic.core.tool_calling import ToolCallingMixin
     from main_logic.tool_calling import ToolRegistry
 
@@ -73,8 +63,6 @@ def fixture(*, window_confirmation_numbers=None):
                 "height": 0.8,
             },
         }
-        if message["operation"] == "overview" and window_confirmation_numbers is not None:
-            reply["window_confirmation_numbers"] = window_confirmation_numbers
         m.resolve_response(manager, manager.websocket, reply)
 
     manager.websocket = SimpleNamespace(send_json=send)

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from main_logic import core, nekopower_enable, screen_inspection
+from main_logic import core, nekopower_enable
 from main_logic.core import tool_calling
 from main_logic.role_runtime import settings
 from main_logic.session_state import SessionStateMachine
@@ -42,19 +42,18 @@ def test_same_input_and_verified_continuations_share_one_local_identity():
     original = turn_check.registered_user_turn(manager)
     assert original is not None
     assert turn_check.registered_user_turn(_manager("B")) is not original
-    assert not original.screen_offered and not original.enable_declined
+    assert not original.enable_declined
     original.enable_declined = True
-    assert not original.screen_offered
-    original.screen_offered = True
     for index in range(40):
         _continue(manager, str(index))
         assert turn_check.registered_user_turn(manager) is original
+        assert original.enable_declined
     assert turn_check.registered_user_turn(manager, "first") is None
     assert len(manager._user_turn_serial_by_speech_id) == 32
     manager.current_speech_id = "next"
     manager._note_user_turn(text="synthetic")
     fresh = turn_check.registered_user_turn(manager)
-    assert fresh is not original and not fresh.enable_declined and not fresh.screen_offered
+    assert fresh is not None and fresh is not original and not fresh.enable_declined
     assert turn_check.registered_user_turn(manager, "39") is None
 
 
@@ -119,17 +118,12 @@ def test_unknown_id_cannot_replace_proven_id_then_reuse_its_identity():
     assert turn_check.registered_user_turn(manager) is None
 
 
-@pytest.mark.parametrize("screen", [True, False])
 @pytest.mark.parametrize("cancel", [True, False])
-async def test_dispatch_captures_before_wait_and_resets_host_only_context(monkeypatch, screen, cancel):
+async def test_dispatch_captures_before_wait_and_resets_host_only_context(monkeypatch, cancel):
     manager = _manager()
-    monkeypatch.setattr(settings, "enabled", lambda: screen)
+    monkeypatch.setattr(settings, "enabled", lambda: False)
     manager.tool_registry = ToolRegistry()
-    manager._turn_toolkit_outcomes = []
-    manager._turn_provisional_acts = set()
-    manager._is_screen_toolkit_call = lambda call: screen
-    module = screen_inspection if screen else nekopower_enable
-    name = tool_calling.TOOLKIT_TOOL_NAME if screen else tool_calling.ENABLE_NEKOPOWER_TOOL_NAME
+    name = tool_calling.ENABLE_NEKOPOWER_TOOL_NAME
     var = ContextVar("test_call", default=None)
     binding = object()
     phases = []
@@ -150,9 +144,8 @@ async def test_dispatch_captures_before_wait_and_resets_host_only_context(monkey
         return "ok"
 
     manager._push_focus_thinking = wait_bubble
-    monkeypatch.setattr(module, "capture_call", capture)
-    monkeypatch.setattr(module, "screen_call" if screen else "enable_call", var)
-    monkeypatch.setattr(screen_inspection, "_owner", lambda host: ("test",))
+    monkeypatch.setattr(nekopower_enable, "capture_call", capture)
+    monkeypatch.setattr(nekopower_enable, "enable_call", var)
     manager.tool_registry.register(ToolDefinition(name, "", handler=handle, metadata={"source": "builtin"}))
     call = ToolCall(name, {}, call_id="synthetic")
     if cancel:

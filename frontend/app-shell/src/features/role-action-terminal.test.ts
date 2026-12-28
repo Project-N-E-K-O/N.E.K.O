@@ -5,8 +5,6 @@ import { initAppTerminalControl } from '../foundation/app-terminal-control';
 import type { TerminalGlobals } from '../foundation/terminal-types';
 import type { BusHandler, BusRuntime, HostBus } from '../foundation/messaging-types';
 import { init as initAsk } from './app-nekopower-ask';
-import { handleScreenInspection } from '../media/app-screen-inspection';
-import type { DecisionPromptOptions } from './prompt-types';
 import type { AskMessage, AskWindow } from './nekopower-ask-types';
 
 describe('desktop role confirmation routing', () => {
@@ -61,127 +59,6 @@ describe('desktop role confirmation routing', () => {
     const control = (window as unknown as TerminalGlobals).nekoTerminalControl!;
     return { control, state };
   }
-
-  async function windowFixture(mode = 'ready') {
-    vi.useFakeTimers();
-    const { control, state } = terminal();
-    initAsk();
-    asks = (window as unknown as AskWindow).NekoPowerAsk;
-    control.receive({ event: 'action_scope', action_scope: 'pet-Lan' });
-    const title = 'Synthetic Editor <i>draft</i>';
-    const sources = [{ id: 'screen:1', name: 'Desktop' }, { id: 'window:9', name: 'Other' },
-      { id: 'window:24:0', name: title }];
-    if (mode === 'old') delete asks.onWindowQuestion;
-    if (mode === 'duplicate') sources[1].name = title;
-    if (mode === 'missing') sources[2].name = '';
-    if (mode === 'partial') sources[1].name = ' ';
-    if (mode === 'sharing') vi.stubGlobal('nekoSessionControl', { isScreenSharing: () => true });
-    const capture = vi.fn(async (_id: string) => ({ success: true, dataUrl: 'synthetic' }));
-    vi.stubGlobal('getDesktopCaptureProvider', () => ({
-      sourceEnumerationMayPrompt: false, getSources: async () => sources, captureSourceAsDataUrl: capture,
-    }));
-    const overlay = document.createElement('div');
-    const body = document.createElement('div');
-    body.className = 'modal-body';
-    overlay.appendChild(body);
-    let decide!: (choice: string | null) => void;
-    const prompt = vi.fn((options: DecisionPromptOptions) => new Promise<string | null>(resolve => {
-      decide = choice => { options.onResolve?.(choice, { overlay }); resolve(choice); };
-      options.onShown?.({ overlay, close: decide });
-    }));
-    vi.stubGlobal('showDecisionPrompt', prompt);
-    const request = 'a'.repeat(32);
-    const frame = {
-      task_id: taskId, question_id: 'q2', lanlan_name: 'Lan', action_scope: 'pet-Lan', question: null,
-      window_confirmation: { question: 'Lan — window 2?', overview_request_id: request,
-        window_id: 'window:24:0', window_number: 2, expires_in_ms: 1000 },
-    };
-    const run = (args: Parameters<typeof handleScreenInspection>[0]) =>
-      handleScreenInspection(args, state as unknown as Parameters<typeof handleScreenInspection>[1],
-        state.socket as unknown as WebSocket);
-    await run({ operation: 'overview', request_id: request });
-    const follow = () => run({ operation: 'window', request_id: 'next', scope: 'desktop',
-      overview_request_id: request, window_id: 'window:24:0' });
-    expect(capture.mock.calls).toEqual([['screen:1']]);
-    const receipt = JSON.parse(state.socket.send.mock.calls[0][0]);
-    return { frame, sources, capture, title, body, prompt, follow, control, receipt, choose: (value: string) => decide(value) };
-  }
-
-  it.each([
-    ['old', undefined], ['sharing', undefined], ['duplicate', undefined],
-    ['ready', [1, 2]], ['partial', [2]], ['missing', [1]],
-  ] as const)('reports only identifiable original positions on the overview: %s', async (mode, positions) => {
-    const f = await windowFixture(mode);
-    expect(f.receipt.window_confirmation_numbers).toEqual(positions);
-    expect(f.receipt.windows.map((w: {id: string}) => w.id)).toEqual(['window:9', 'window:24:0']);
-    asks.receive(f.frame);
-    expect(f.prompt.mock.calls.length).toBe(positions?.some(n => n === 2) ? 1 : 0);
-    expect(calls).toEqual([]);
-    expect(messages).toEqual([]);
-    window.dispatchEvent(new Event('pagehide'));
-  });
-
-  it('shows only the controller the actual window and takes the clicked target once even if sources reorder', async () => {
-    const f = await windowFixture();
-    asks.receive(f.frame);
-    asks.receive(f.frame);
-    expect(f.prompt).toHaveBeenCalledTimes(1);
-    expect(f.body.textContent).toBe(f.title);
-    expect(f.body.querySelector('i')).toBeNull();
-    expect(f.prompt.mock.calls[0][0].buttons[0].value).toBe('no');
-    expect(JSON.stringify(f.prompt.mock.calls)).not.toContain(f.title);
-    expect(messages).toEqual([]);
-    expect(calls).toEqual([]);
-    f.choose('yes');
-    expect(f.body.textContent).toBe('');
-    await vi.advanceTimersByTimeAsync(0);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].headers['X-Neko-Action-Scope']).toBe('pet-Lan');
-    expect(JSON.parse((calls[0] as unknown as RequestInit).body as string)).toEqual({
-      question_id: 'q2', choice: 'yes', window_id: 'window:24:0',
-    });
-    asks.receive({ task_id: taskId, question_id: 'q2', question: null });
-    f.sources.reverse();
-    await f.follow();
-    await f.follow();
-    expect(f.capture.mock.calls).toEqual([['screen:1'], ['window:24:0']]);
-    expect(messages).toEqual([]);
-  });
-
-  it.each(['closed', 'expired', 'demoted', 'wrong-id', 'wrong-overview', 'old-client', 'other-role', 'other-controller'])
-  ('does not offer an ordinary fallback or take a late click on %s', async mode => {
-    const f = await windowFixture();
-    if (mode === 'wrong-id') f.frame.window_confirmation.window_id = 'window:9';
-    if (mode === 'wrong-overview') f.frame.window_confirmation.overview_request_id = 'b'.repeat(32);
-    if (mode === 'other-role') f.frame.lanlan_name = 'Other';
-    if (mode === 'other-controller') f.frame.action_scope = 'other';
-    if (mode === 'old-client') delete asks.onWindowQuestion;
-    asks.receive(f.frame);
-    if (mode === 'closed') asks.receive({ task_id: taskId, question_id: 'q2', question: null });
-    if (mode === 'expired') await vi.advanceTimersByTimeAsync(1000);
-    if (mode === 'demoted') f.control.receive({ event: 'role', role: 'readonly' });
-    if (f.prompt.mock.calls.length) f.choose('yes');
-    await vi.advanceTimersByTimeAsync(0);
-    await f.follow();
-    expect(f.body.textContent).toBe('');
-    expect(calls).toEqual([]);
-    expect(messages).toEqual([]);
-    expect(f.capture.mock.calls).toEqual([['screen:1']]);
-  });
-
-  it.each(['renamed', 'gone', 'duplicate', 'declined'])('does not take a %s window', async mode => {
-    const f = await windowFixture();
-    asks.receive(f.frame);
-    f.choose(mode === 'declined' ? 'no' : 'yes');
-    await vi.advanceTimersByTimeAsync(0);
-    if (mode === 'renamed') f.sources[2].name = 'Reused ID';
-    if (mode === 'gone') f.sources.pop();
-    if (mode === 'duplicate') f.sources.push({ ...f.sources[2] });
-    await f.follow();
-    expect(f.capture.mock.calls).toEqual([['screen:1']]);
-    expect(calls).toHaveLength(1);
-    expect(JSON.stringify(calls)).not.toContain(f.title);
-  });
 
   it('keeps all tool parameters in a keyboard-scrollable confirmation', () => {
     terminal();

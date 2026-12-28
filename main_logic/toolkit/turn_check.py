@@ -160,7 +160,6 @@ class RegisteredUserTurn:
         self.voice_scope = None
         self.ids = {sid}
         self.enable_declined = False
-        self.screen_offered = False
 
     def _current(self, mgr: Any, sid: str) -> bool:
         from main_logic.core.session_records import SessionIdentity

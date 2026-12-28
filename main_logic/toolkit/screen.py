@@ -26,7 +26,6 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from main_logic.role_runtime import settings
 from main_logic.screen_inspection import failure, read_screen
 from main_logic.toolkit.registry import ActionOutcome, ActionSpec, ComponentSpec, ParamSpec
 
@@ -79,8 +78,6 @@ async def region(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Ac
 
 COMPONENT = ComponentSpec(
     name="screen",
-    # Only the local role runtime can ask for one-shot capture consent.
-    available=lambda manager: settings.enabled(),
     offline_only=True,
     strict_optional=True,
     counts_for_turn_check=False,

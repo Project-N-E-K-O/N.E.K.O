@@ -1,4 +1,4 @@
-"""Provider tool rounds, local confirmation route and synthetic desktop frames."""
+"""NekoPower refusal through text and voice tool dispatch and the local answer route."""
 
 import asyncio
 import json
@@ -8,12 +8,12 @@ from unittest.mock import Mock
 import pytest
 
 from config.prompts.prompts_nekopower_enable import ENABLE_ASKED, ENABLE_NEKOPOWER_TOOL_NAME as ENABLE
-from main_logic import nekopower_enable as cards, screen_inspection
+from main_logic import nekopower_enable as cards
 from main_logic.core.tool_calling import ToolCallingMixin
 from main_logic.core.turn import TurnMixin
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.omni_realtime_client import OmniRealtimeClient
-from main_logic.role_runtime import action_confirm, runtime
+from main_logic.role_runtime import runtime
 from main_logic.tool_calling import ToolCall, ToolRegistry
 from main_routers import agent_router
 
@@ -30,8 +30,7 @@ class Desktop(ToolCallingMixin, TurnMixin):
         self._activity_tracker = Mock()
         self.frames, self.tasks, self.reports = [], [], []
         self.submit_proactive_callback = self.reports.append
-        self.first_frame = asyncio.Event()
-        self.websocket = SimpleNamespace(send_json=self.send, _neko_action_scope=f"page-{name}")
+        self.websocket = SimpleNamespace(send_json=self.send)
         self.tool_registry = ToolRegistry()
         self._register_enable_nekopower_tool()
         self._register_toolkit_tool()
@@ -55,13 +54,6 @@ class Desktop(ToolCallingMixin, TurnMixin):
 
     async def send(self, frame):
         self.frames.append(frame)
-        self.first_frame.set()
-        if "operation" in frame:
-            # Nothing leaves the test process. A user click is never proof
-            # that the desktop obtained an image.
-            screen_inspection.resolve_response(self, self.websocket, {
-                "request_id": frame["request_id"], "success": False, "error": "capture_failed",
-            })
 
     async def round(self, *calls):
         if isinstance(self.session, OmniRealtimeClient):
@@ -87,19 +79,13 @@ class Desktop(ToolCallingMixin, TurnMixin):
 async def roles(monkeypatch):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
-    monkeypatch.setattr(action_confirm, "is_remote_backend_deployment", lambda: False)
     monkeypatch.setattr("main_logic.core.tool_calling.is_remote_backend_deployment", lambda: False)
-
-    async def settings(*, strict):
-        return {"proactiveVisionEnabled": True, "proactiveVisionChatEnabled": True}
-
-    monkeypatch.setattr("main_logic.core.aload_global_conversation_settings", settings)
     managers = {}
     monkeypatch.setattr(agent_router, "get_session_manager", lambda: managers)
     monkeypatch.setattr(agent_router, "_get_http_client", lambda: pytest.fail("Unexpected agent request"))
     cards.reset_for_tests()
 
-    def create(name, client=OmniOfflineClient):
+    def create(name, client):
         managers[name] = Desktop(name, client)
         return managers[name]
 
@@ -114,10 +100,9 @@ async def roles(monkeypatch):
         cards.reset_for_tests()
 
 
-async def click(frame, choice="no", scope=None):
+async def decline(frame):
     return await agent_router.proxy_commission_answer(
-        frame["task_id"], {"question_id": frame["question_id"], "choice": choice},
-        action_scope=scope or frame.get("action_scope", ""),
+        frame["task_id"], {"question_id": frame["question_id"], "choice": "no"},
     )
 
 
@@ -127,7 +112,7 @@ async def test_rejected_enable_does_not_reopen_on_tool_continuation(roles, clien
     asked = ENABLE_ASKED["en"]
     assert await a.round(("ask", ENABLE, {})) == [asked]
     first = a.frames[0]
-    assert await click(first) == {"success": True, "outcome": cards.DECLINED}
+    assert await decline(first) == {"success": True, "outcome": cards.DECLINED}
     if client is OmniRealtimeClient:
         # A response.done rotation in a voice tool loop is not new user input.
         a.current_speech_id = "continued"
@@ -142,62 +127,6 @@ async def test_rejected_enable_does_not_reopen_on_tool_continuation(roles, clien
     assert await b.round(("ask", ENABLE, {})) == [asked]
     a.new_input("two")
     assert await a.round(("fresh", ENABLE, {})) == [asked]
-    assert (await click(first)).status_code == 409
+    assert (await decline(first)).status_code == 409
     assert cards.waiting_card("A") == a.frames[-1]["question_id"] != first["question_id"]
     assert cards.waiting_card("B") == b.frames[0]["question_id"]
-
-
-async def test_screen_batch_cannot_capture_before_click_or_after_decline_and_displacement(roles):
-    a, b = roles("A"), roles("B")
-    region = {"component": "screen", "action": "region"}
-    jobs = [
-        asyncio.create_task(a.round(
-            ("left", "toolkit", {**region, "region": [0, 0, 0.5, 1]}),
-            ("stop", "toolkit", STOP),
-            ("right", "toolkit", {**region, "region": [0.5, 0, 1, 1]}),
-        )),
-        asyncio.create_task(b.round(("other", "toolkit", {"component": "screen", "action": "overview"}))),
-    ]
-    try:
-        async with asyncio.timeout(3):
-            await asyncio.gather(a.first_frame.wait(), b.first_frame.wait())
-            for host in (a, b):
-                assert [f["type"] for f in host.frames] == ["nekopower_question"]
-                assert host.frames[0]["lanlan_name"] == host.lanlan_name
-            first, other = a.frames[0], b.frames[0]
-            assert (await click(first, "yes", scope=other["action_scope"])).status_code == 409
-            b.new_input("replaced")
-            assert (await click(other, "yes")).status_code == 409
-            assert await click(first) == {"success": True, "applied": False}
-            assert (await click(first, "yes")).status_code == 409
-            (left, stop, right), (stale,) = await asyncio.gather(*jobs)
-        assert json.loads(stop)["status"] == "nothing_playing"
-        for receipt in (left, right):
-            assert json.loads(receipt) == {"status": "unavailable", "reason": "action_not_confirmed", "retry": False}
-        assert json.loads(stale)["status"] == "unavailable"
-        for host in (a, b):
-            assert not any("operation" in f for f in host.frames)
-            assert len([f for f in host.frames if f.get("question")]) == 1
-    finally:
-        for job in jobs:
-            job.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
-
-
-async def test_click_releases_one_capture_but_only_the_desktop_supplies_its_receipt(roles):
-    a = roles("A")
-    job = asyncio.create_task(a.round(("read", "toolkit", {"component": "screen", "action": "overview"})))
-    try:
-        async with asyncio.timeout(3):
-            await a.first_frame.wait()
-            assert [f["type"] for f in a.frames] == ["nekopower_question"]
-            result = await click(a.frames[0], "yes")
-            assert result.status_code == 202
-            assert json.loads(result.body) == {"success": True, "applied": False, "pending": True}
-            (receipt,) = await job
-            assert json.loads(receipt)["reason"] == "capture_failed"
-            assert (await click(a.frames[0], "yes")).status_code == 409
-            assert [f["operation"] for f in a.frames if "operation" in f] == ["overview"]
-    finally:
-        job.cancel()
-        await asyncio.gather(job, return_exceptions=True)
