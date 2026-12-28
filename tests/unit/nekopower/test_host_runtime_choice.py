@@ -140,6 +140,44 @@ async def test_a_runtime_that_cannot_take_a_kind_of_familiar_is_refused_when_it_
 # ---------------------------------------------------------------------------
 
 
+async def test_what_keeps_its_runtime_from_coming_up_by_now_is_told_though_it_cannot_be_put_on_record_at_first(hosts, tmp_path, monkeypatch):
+    """It was stuck before, on something else, and stands so until this is on record."""
+    monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    # (Long enough for whoever says something to be through with it, as in earnest.)
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.5)
+    installation, tried, refused = Installation(), [], "dsh refused the session: no such directory"
+    host = _host(hosts, tmp_path, ScriptedLLM(), installation)
+    await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
+    host.fake.behaviour["refuses"] = refused
+    commission_id = await _dispatch(host, "fix the header of the shop site")
+    await wait_status(host, commission_id, "blocked")
+    await _at_rest(host)
+
+    installation.is_installed = False
+    writes = host.task_agents._reporter.transition
+
+    async def writing(cid: str, status: str, **values: Any) -> Any:
+        if status == "blocked" and len(tried) < 3:
+            tried.append((await host.ledger.get(cid)).status)
+            raise OSError("the disk is full")
+        return await writes(cid, status, **values)
+
+    monkeypatch.setattr(host.task_agents._reporter, "transition", writing)
+    assert not await host.tell(commission_id, "try once more")
+
+    async def told() -> list[str]:
+        return [row.payload["summary"] for row in await outbox(host, "task_result")]
+
+    async def told_of_both() -> bool:
+        return len(await told()) == 2
+
+    await wait_until(told_of_both, what="what keeps it now being told")
+    assert tried == ["blocked"] * 3
+    assert [why["reason"] for why in await _events(host, commission_id, "runtime_unavailable")] == [refused, "dsh is not installed"]
+    assert (await host.commission_detail(commission_id))["stuck_on_runtime"]["reason"] == "dsh is not installed"
+    assert (await host.ledger.get(commission_id)).status == "blocked" and "dsh is not installed" in (await told())[-1]
+
+
 @pytest.mark.parametrize("stage", ["gone", "not ready", "refuses"])
 async def test_a_commission_whose_runtime_does_not_come_up_is_stuck_and_the_user_can_give_it_to_the_built_in_one(
     hosts, tmp_path, stage

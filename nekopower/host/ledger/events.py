@@ -1463,7 +1463,7 @@ class EventsMixin:
             return None
         for event in conn.execute(
             "SELECT type, payload FROM events WHERE commission_id = ? "
-            "AND type IN ('runtime_unavailable', 'runtime_changed', 'report', 'status') ORDER BY seq DESC",
+            "AND type IN ('runtime_unavailable', 'runtime_changed', 'status') ORDER BY seq DESC",
             (commission_id,),
         ):
             payload = _load(event["payload"])
@@ -1476,8 +1476,7 @@ class EventsMixin:
                     # Which account it is about, and when that has something left again.
                     **{name: payload[name] for name in ("account", "resets_at") if name in payload},
                 }
-            if event["type"] in ("runtime_changed", "report") or payload.get("to") in ("working", "failed"):
-                # (It reported something since: it was at work again, and is stuck on what it says.)
+            if event["type"] == "runtime_changed" or payload.get("to") in ("working", "failed"):
                 return None
         return None
 

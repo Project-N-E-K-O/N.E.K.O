@@ -427,7 +427,7 @@ async def test_one_that_was_stuck_before_its_run_failed_is_taken_up_again_with_w
 
 @pytest.mark.parametrize("said", ["before-it-is-looked-at-again", "as-it-is-looked-at-again"])
 async def test_one_that_is_stuck_on_its_account_is_at_work_again_with_what_the_user_says(world: World, said: str) -> None:
-    """It was down as stuck before that, and is not to be left between the two on record, with nobody to start it."""
+    """It was down as stuck before that, and stands so until the other is on record: never between the two, with nobody to start it."""
     from nekopower.host.runtimes import RuntimeUnavailable
 
     if world.name == BUILTIN:
@@ -457,12 +457,64 @@ async def test_one_that_is_stuck_on_its_account_is_at_work_again_with_what_the_u
     world.monkeypatch.setattr(agents, "_collect_report_media_artifacts", collecting)
     world.script(Turn("is_stuck_and_fails", says=STUCK))
     commission_id = await world.dispatch()
-    await wait_until(lambda: saying, timeout=30, what="its being said")
+
+    async def is_stuck_on_that() -> bool:
+        return any(NO_LOGO in text for text in await told(world))
+
+    # (Not once its session is gone: it is taken up again in another a moment after that.)
+    await wait_until(is_stuck_on_that, timeout=30, what="its being at work again, and stuck on something else")
     await world.released()
     assert (saying, told_in(world.heard(), A), len(tried)) == ([True], [A], AT_ONCE)
-    # And what it is stuck on since then is not taken for the account.
+    # And what it is stuck on since then is not taken for the account, which it was not put down as stuck on.
     stuck = await ledger.get(commission_id)
-    assert (stuck.status, await agents.stuck_on_runtime(stuck)) == ("blocked", None) and NO_LOGO in (await told(world))[-1]
+    assert (stuck.status, await agents.stuck_on_runtime(stuck)) == ("blocked", None)
+    assert "runtime_unavailable" not in [event.type for event in await ledger.events(commission_id)]
+
+
+@pytest.mark.parametrize("where", ["as-how-it-stands-is-read", "as-its-files-are-gathered"])
+async def test_the_session_it_is_taken_up_in_meanwhile_is_not_closed(world: World, where: str) -> None:
+    """The one its run failed in is gone by then, as one that is idle is closed by its runtime; the other has the same id."""
+    agents, ledger, saying, over = world.host.task_agents, world.host.ledger, [], asyncio.Event()
+    writes, gets, collects = agents._reporter.transition, ledger.get, agents._collect_report_media_artifacts
+
+    async def writing(commission_id: str, status: str, **values: Any) -> Any:
+        if status == "failed" and not over.is_set():
+            raise OSError("the disk is full")
+        return await writes(commission_id, status, **values)
+
+    async def said(commission_id: str) -> None:
+        if over.is_set() and not saying:
+            saying.append(None)
+            world.script()
+            saying[0] = await world.host.tell(commission_id, A)
+            await wait_until(
+                lambda: (live := agents._sessions.get(commission_id)) is not None and live.ready, timeout=30, what="its being taken up",
+            )
+
+    async def getting(commission_id: str) -> Any:
+        found = await gets(commission_id)
+        if where == "as-how-it-stands-is-read":
+            await said(commission_id)
+        return found
+
+    async def collecting(commission: Any, *args: Any, **more: Any) -> Any:
+        if where == "as-its-files-are-gathered":
+            await said(commission.id)
+        return await collects(commission, *args, **more)
+
+    world.monkeypatch.setattr(agents._reporter, "transition", writing)
+    world.monkeypatch.setattr(ledger, "get", getting)
+    world.monkeypatch.setattr(agents, "_collect_report_media_artifacts", collecting)
+    world.script(Turn("fails"))
+    commission_id = await world.dispatch()
+    await wait_until(lambda: any(live.held_end for live in agents._sessions.values()), timeout=30, what="its end being held")
+    (session,) = agents._sessions.values()
+    await agents._runtime_of(session).close(session.session_id)
+    await world.released()
+    over.set()
+    await world.status(commission_id, "done", "failed", "cancelled")
+    await world.released()
+    assert (saying, told_in(world.heard(), A), (await stood(world, commission_id))[-1]) == ([True], [A], "done")
 
 
 async def test_no_more_is_waited_for_than_tells_that_it_goes_on(world: World) -> None:

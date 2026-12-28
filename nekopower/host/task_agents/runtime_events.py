@@ -69,7 +69,6 @@ from .types import (
     _LOOKS,
     _COUNTED,
     _RUN_OVER,
-    _STUCK_ON,
     _SINCE,
     _DUE,
     _NEXT,
@@ -1893,10 +1892,10 @@ class RuntimeEventsMixin:
         reported, down = self._reported.pop(commission_id, None), False
         try:
             commission = await self._ledger.get(commission_id)
-            # (Or put down as waiting for its turn on the way to being stuck, ``_fail_once``, and no further: with
-            # nothing to start it, it would wait for good.)
+            # (Or it was stuck before that, and what it is stuck on now is what cannot be put on record.)
             if commission is not None and (
-                commission.status == "working" or commission.status == "queued" and not self._taken_up_since(commission_id, session)
+                commission.status == "working"
+                or await self._stuck_anew(commission, self._stuck_on_account(session, event) if event.get("reason") == "error" else None)
             ):
                 failed = await self._fail(
                     commission_id, _NOT_ON_RECORD_REASON, said="run", owe=False,
@@ -2173,7 +2172,7 @@ class RuntimeEventsMixin:
                     await self._goes_on(session, event)
                     return
         elif reason == "error" and _LOOKS in event and commission.status in ENDED_STATUSES and not (
-            commission.status in ("failed", "blocked") and _STUCK_ON not in event and self._stuck_on_account(session, event) is not None
+            await self._stuck_anew(commission, self._stuck_on_account(session, event))
         ):
             # Down as failed since this was looked at first: only its session was still to be let go. (Not one that
             # failed or was stuck before that, where what it is stuck on now is not on record yet.)
@@ -2274,6 +2273,9 @@ class RuntimeEventsMixin:
         """
         from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
+        if self._sessions.get(session.commission_id) is not session:
+            # Gone by now, and the commission is at work in another, or on its way to one: that is not to be closed.
+            return
         stuck = session.stands is not None and session.stands.status in ENDED_STATUSES
         if event.get("error") == PROCESS_EXITED_ERROR or stuck or self._taken_up_since(session.commission_id, session):
             await self._close_session(session)
@@ -2341,6 +2343,13 @@ class RuntimeEventsMixin:
         if code not in ACCOUNT_REFUSALS or not session.runtime_name:
             return None
         return RuntimeUnavailable(session.runtime_name, str(event.get("error") or ""), code, event.get("params"))
+
+    async def _stuck_anew(self, commission: Commission, stuck_on: RuntimeUnavailable | None) -> bool:
+        """Whether a commission that is over failed of something else, or was stuck on that, before what it is stuck on now (``stuck_on``), which is not on record yet."""
+        if stuck_on is None or commission.status not in ENDED_STATUSES - FINAL_STATUSES:
+            return False
+        on_record = await self._looked(lambda: self._ledger.stuck_on_runtime(commission.id)) or {}
+        return (on_record.get("wanted"), on_record.get("reason")) != (stuck_on.runtime, str(stuck_on.reason))
 
     async def _said_of_account(self, stuck_on: RuntimeUnavailable) -> dict[str, Any]:
         """Return what goes on record beside the code of what a commission is stuck on: which account it is about, as a page names it."""
@@ -2644,7 +2653,7 @@ class RuntimeEventsMixin:
         # (True only where it was written: nothing is, and nothing is owed, where ``unless`` says so.)
         return await self._put_down_at_last(
             commission_id, "failed", lambda: self._fail_once(commission_id, reason, done, **how),
-            later=self._unless_it_goes_on(commission_id, failed),
+            later=self._unless_it_goes_on(commission_id, failed, how.get("stuck_on")),
         ) is True
 
     def _taken_up_since(self, commission_id: str, was: _Session | None) -> bool:
@@ -2655,7 +2664,7 @@ class RuntimeEventsMixin:
         )
 
     def _unless_it_goes_on(
-        self, commission_id: str, write: Callable[[Callable[[], bool]], Awaitable[Any]]
+        self, commission_id: str, write: Callable[[Callable[[], bool]], Awaitable[Any]], stuck_on: RuntimeUnavailable | None = None,
     ) -> Callable[[], Awaitable[None]]:
         """Return what writes later that a commission failed (``_put_down_at_last``), unless it goes on by then.
 
@@ -2676,7 +2685,7 @@ class RuntimeEventsMixin:
 
         async def later() -> None:
             stands = None if goes_on() else await self._ledger.get(commission_id)
-            if stands is None or stands.status in ENDED_STATUSES or goes_on():
+            if stands is None or stands.status in ENDED_STATUSES and not await self._stuck_anew(stands, stuck_on) or goes_on():
                 return
             await write(goes_on)
             said = next((word for word in self._untold.of(commission_id) if word.by_the_user and word not in before), None)
@@ -2791,25 +2800,13 @@ class RuntimeEventsMixin:
                         }
                     )
                 ui_notice = {"parts": parts}
-        if stuck_on is not None and _STUCK_ON not in done:
-            if of is not None:
-                # (Before anything is changed: it stands as it did, where that cannot be written.)
-                await self._after_its_journal(of)
-            if commission is not None and commission.status in ("failed", "blocked"):
-                # Taken up again after it failed of something else, or was stuck before: what it is
-                # stuck on now is on record and told, which a commission that is over goes back for. (Its
-                # session is open where it was at work: what is said to it goes there, and is worked on.)
-                await self._ledger.transition(commission_id, "working" if at_work else "queued", reason="taken up again")
-            # Before its status: whoever reads that it is stuck finds on what.
-            await self._ledger.append_event(
-                commission_id,
-                "runtime_unavailable",
-                {
-                    "wanted": stuck_on.runtime, "reason": str(stuck_on.reason), "code": stuck_on.code,
-                    **await self._said_of_account(stuck_on), **({"at_work": True} if at_work else {}),
-                },
-            )
-            done[_STUCK_ON] = True
+        stuck: dict[str, Any] = {}
+        if stuck_on is not None:
+            # (With its status, and also for one that was over before: ``Ledger.transition``.)
+            stuck["stuck_on"] = {
+                "wanted": stuck_on.runtime, "reason": str(stuck_on.reason), "code": stuck_on.code,
+                **await self._said_of_account(stuck_on), **({"at_work": True} if at_work else {}),
+            }
         return await self._end(
             commission_id,
             "failed" if stuck_on is None else "blocked",
@@ -2823,6 +2820,7 @@ class RuntimeEventsMixin:
             since=since,
             retried=retried,
             of=of,
+            **stuck,
         )
 
     def _start_failed(self, session_id: str, stops_seen: int | None = None) -> bool:
