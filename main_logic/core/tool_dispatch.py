@@ -187,9 +187,12 @@ class ToolDispatchCoordinator(SessionCollaborator):
         # at turn close, but keep their own removable mark while the holder
         # may change. A rejected call must not undo another tool's action.
         self_marking_names = (host._self_settings_tool_name(), bridge.TOOLKIT_TOOL_NAME)
+        # The enable tool rechecks its holder after the wait in both modes.
+        # Its mark must be removable until that check admits this call.
+        check_holder = use_runtime or enable_call
         provisional_entry = None
         if invoke_plugin is None and not host._only_looks_up(call.name) and not host._defers_acted_mark(call.name):
-            if use_runtime or call.name in self_marking_names:
+            if check_holder or call.name in self_marking_names:
                 provisional_entry = object()
                 provisional = getattr(host, "_turn_provisional_acts", None)
                 if not isinstance(provisional, set):
@@ -198,7 +201,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 provisional.add(provisional_entry)
             else:
                 host._turn_acted_through_tools = True
-        if use_runtime:
+        if check_holder:
             action_turn = getattr(host, "_turn_provisional_acts", None)
 
             def turn_open():
@@ -384,7 +387,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
             if screen_toolkit_call:
                 result.not_screen_evidence = True
             return result
-        if use_runtime and provisional_entry is not None and call.name not in self_marking_names:
+        if check_holder and provisional_entry is not None and call.name not in self_marking_names:
             provisional.discard(provisional_entry)
             if turn_open():
                 host._turn_acted_through_tools = True

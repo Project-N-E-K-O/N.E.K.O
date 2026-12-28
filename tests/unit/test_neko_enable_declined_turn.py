@@ -1,5 +1,6 @@
 """The real dispatcher and enable card, with synthetic roles and no capability backend."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -129,6 +130,48 @@ async def test_only_a_current_negative_click_marks_the_turn(roles):
     assert await a.answer_enable_nekopower_card("wrong", choice="no") == cards.STALE
     assert await a.answer_enable_nekopower_card(question, text="no") == cards.WORDS
     assert await a.ask() != question
+
+
+@pytest.mark.parametrize("other_acted", [False, True])
+@pytest.mark.parametrize("outcome", ["replaced", "cancelled", "offered"])
+async def test_enable_wait_marks_only_the_call_that_ran(roles, outcome, other_acted):
+    a, _ = roles
+    a.sync_message_queue = Mock()
+    replacement = AsyncMock(return_value="unexpected")
+    other = AsyncMock(return_value="done")
+    a.tool_registry.register(ToolDefinition("other", "", handler=other, metadata={"source": "builtin"}))
+
+    async def wait_bubble(visible):
+        if not visible:
+            return
+        if other_acted:
+            a._turn_has_spoken = True
+            assert (await a.call(name="other")).output == "done"
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        if outcome == "replaced":
+            a.tool_registry.register(ToolDefinition(
+                ENABLE, "", handler=replacement, metadata={"source": "plugin:synthetic"},
+            ), replace=True)
+
+    a._push_focus_thinking = wait_bubble
+    call = ToolCall(ENABLE, {}, call_id="waiting", never_ran=[])
+    if outcome == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await a._on_tool_call(call, invoking_session=a.session)
+    else:
+        result = await a._on_tool_call(call, invoking_session=a.session)
+        if outcome == "replaced":
+            assert result.is_error and result.output == {"error": "tool_unavailable", "retry": False}
+            assert call.never_ran == [ENABLE]
+        else:
+            assert not result.is_error and not call.never_ran
+    replacement.assert_not_awaited()
+    assert other.await_count == int(other_acted)
+    assert bool(cards.waiting_card("A")) is (outcome == "offered")
+    assert not getattr(a, "_turn_provisional_acts", None)
+    end = a._queue_turn_end(None)
+    assert end.get("acted_through_tools", False) is (other_acted or outcome == "offered")
 
 
 async def test_tool_cannot_open_a_card_after_wait_bubble_reconnect(roles):
