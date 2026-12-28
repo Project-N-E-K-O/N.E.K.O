@@ -496,6 +496,7 @@ def _along(*told: dict[str, Any]) -> list[Any]:
         along.append(SaidTo(
             commission, f"c{at}:1", one.get("again", ""), one.get("opened", True), one.get("is_there", False), tuple(rows),
             filed_at=at * 100, said_at=tuple(one.get("at", range(at * 100 + 1, at * 100 + 1 + len(rows)))),
+            **{name: frozenset(row.id for row in rows if row.text in one.get(name, ())) for name in ("elsewhere", "maybe_elsewhere")},
         ))
     return along
 
@@ -575,6 +576,23 @@ def test_what_the_conversation_holds_is_not_said_again_and_all_else_is() -> None
     assert _found(first, {**second, "is_there": True}, new)["had"] == []
     # Worked on in a copy, or in another session, or begun anew and never opened: whatever is in the conversation, that is not.
     assert _found(first, second, new)["had"] == [WORK, A, C]
+
+
+def test_what_the_conversation_may_hold_takes_no_room_from_what_it_does_not() -> None:
+    from nekopower.host.task_agents.earlier import of_before, said_earlier
+    from utils.tokenize import count_tokens
+
+    def told(room: int, *, not_there: str, maybe: str, cuts: bool = False) -> tuple[list[str], bool]:
+        one = {"given": WORK, "is_there": True, "said": [(A, "taken"), (B, "taken")], "elsewhere": [not_there], "maybe_elsewhere": [maybe]}
+        kept, is_left_out = of_before(said_earlier(_along(one, {"given": D, "status": "queued"})).before, room, cuts=cuts)
+        return [text for _each, text in kept], is_left_out
+
+    both = count_tokens(A) + count_tokens(B)
+    assert told(both, not_there=A, maybe=B) == told(both, not_there=B, maybe=A) == ([A, B], False)
+    assert told(both - 1, not_there=A, maybe=B) == ([A], True) and told(both - 1, not_there=B, maybe=A) == ([B], True)
+    # (What is said by half is what there would be without the other.)
+    (part,), is_left_out = told(2, not_there=A, maybe=B, cuts=True)
+    assert part and A.startswith(part) and is_left_out
 
 
 def test_what_she_handed_over_is_said_with_the_task_and_not_by_the_words_that_led_to_it_alone() -> None:
@@ -987,13 +1005,10 @@ async def test_what_went_out_with_one_stopped_before_that_was_heard_of_was_said_
     assert (told_in([before], *ALL), told_in([now], *ALL)) == ([B], [C])
 
 
-@runtimes(BUILTIN)
-@pytest.mark.parametrize("where", ["in-the-session", "in-a-copy-of-before", "in-a-copy-of-after", "begun-anew"])
-async def test_what_a_stopped_one_had_was_said_though_it_is_not_on_record_that_it_had_begun(world: World, where: str) -> None:
-    """Stopped as its session said that it has it, with a ledger that did not take that it had begun: the session does not hear it twice, and nobody misses it."""
-    first, source, ledger, agents = await undone(world), await session_id(world), world.host.ledger, world.host.task_agents
-    place = (await world.host.fork_session(source)).id if where == "in-a-copy-of-before" else source
-    appends, takes, turns = ledger.append_event, agents._on_taken, world.turns()
+async def _stopped_off_the_record(world: World, text: str) -> str:
+    """Hand over one that is stopped just as its session said that it has what it was given, with a ledger that does not take that it had begun; returns its id."""
+    ledger, agents, turns = world.host.ledger, world.host.task_agents, world.turns()
+    appends, takes = ledger.append_event, agents._on_taken
 
     async def not_that(of: str, kind: str, *args: Any, **values: Any) -> Any:
         if kind == "opened":
@@ -1007,33 +1022,81 @@ async def test_what_a_stopped_one_had_was_said_though_it_is_not_on_record_that_i
     world.monkeypatch.setattr(ledger, "append_event", not_that)
     world.monkeypatch.setattr(agents, "_on_taken", as_it_is_stopped)
     world.script(held())
-    second = await hand_over(world, D)
+    commission_id = await hand_over(world, text)
     await world.at_turn(turns + 1)
-    await wait_until(lambda: agents._sessions[second].taken >= 1, what="its opening being taken")
-    await world.host.abort(second)
+    await wait_until(lambda: agents._sessions[commission_id].taken >= 1, what="its opening being taken")
+    await world.host.abort(commission_id)
     await world.released()
     world.monkeypatch.setattr(ledger, "append_event", appends)
     world.monkeypatch.setattr(agents, "_on_taken", takes)
     await world.read_anew()
-    assert await ledger.to_tell_waiting(first) == [] and (await _states(world, second))[B] == "taken"
-    assert not any(event.type == "opened" for event in await ledger.events(second))
+    assert not any(event.type == "opened" for event in await ledger.events(commission_id))
+    return commission_id
+
+
+async def _done_in(world: World, place: str, text: str, continues: str) -> list[str]:
+    """Have one that goes on with another be done in a session; returns what that has heard, but for what names an earlier commission."""
+    world.script()
+    made, _ = await world.host.ledger.create(
+        lanlan_name="Lan", title=text, dispatch_text=text, user_text=text, source="console", route="task_agent", session_id=place, continues=continues, delivery="silent",
+    )
+    await world.host.task_agents.submit(made)
+    await world.status(made.id, "done")
+    await world.released()
+    return [re.sub(r'(earlier commission,? )".*?"', r"\1", each) for each in world.heard(place)]
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("where", ["in-the-session", "in-a-copy-of-before", "in-a-copy-of-after", "begun-anew"])
+async def test_what_a_stopped_one_had_was_said_though_it_is_not_on_record_that_it_had_begun(world: World, where: str) -> None:
+    """Stopped as its session said that it has it, with a ledger that did not take that it had begun: the session does not hear it twice, and nobody misses it."""
+    first, source = await undone(world), await session_id(world)
+    place = (await world.host.fork_session(source)).id if where == "in-a-copy-of-before" else source
+    second = await _stopped_off_the_record(world, D)
+    assert await world.host.ledger.to_tell_waiting(first) == [] and (await _states(world, second))[B] == "taken"
     if where == "in-a-copy-of-after":
         place = (await world.host.fork_session(source)).id
     if where == "begun-anew":
         await forgets(world, first)
-    world.script()
-    made, _ = await ledger.create(
-        lanlan_name="Lan", title=C, dispatch_text=C, user_text=C, source="console", route="task_agent", session_id=place, continues=first, delivery="silent",
-    )
-    await world.host.task_agents.submit(made)
-    await world.status(made.id, "done")
-    heard = [re.sub(r'(earlier commission,? )".*?"', r"\1", each) for each in world.heard(place)]
+    heard = await _done_in(world, place, C, first)
     before, now = before_and_now(heard[-1])
     # (The titles of what it did before are told one begun anew too: only what was said to these is looked for.)
     assert told_in([now], A, B, C) == [C]
     # (Of a copy it is not known whether it was made before that was taken: said once more at worst.)
     assert told_in([before], A, B, C) == {"in-the-session": [], "begun-anew": [A, B]}.get(where, [B])
     assert B in told_in(heard, B)
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("made", ["before", "after"])
+async def test_what_may_be_in_a_copy_already_does_not_crowd_out_what_is_not(world: World, made: str) -> None:
+    """What a stopped one had is said once more in a copy, not knowing whether that has it: not in the room of what another copy heard, and this one did not."""
+    from config.nekopower_settings import TASK_AGENT_SAID_EARLIER_MAX_TOKENS
+    from config.prompts.prompts_nekopower_brain import TASK_AGENT_SAID_EARLIER_LEFT_OUT as LEFT_OUT
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    first, source = await undone(world), await session_id(world)
+    await world.released()
+    assert B in told_in(await _done_in(world, (await world.host.fork_session(source)).id, C, first), B)
+    # Taken up again itself, it is told more, which takes all the room there is, and waits.
+    long = truncate_to_tokens("the footer is to be blue " * TASK_AGENT_SAID_EARLIER_MAX_TOKENS, TASK_AGENT_SAID_EARLIER_MAX_TOKENS - 1).strip()
+    assert 0 <= TASK_AGENT_SAID_EARLIER_MAX_TOKENS - count_tokens(long) < count_tokens(B)
+    turns = world.turns()
+    world.script(held("acts"))
+    assert await world.host.tell(first, "go on with it")
+    await world.at_turn(turns + 1)
+    await add(world, first, long)
+    world.let_go()
+    await world.failed(first)
+    await world.released()
+    copy = (await world.host.fork_session(source)).id if made == "before" else ""
+    second = await _stopped_off_the_record(world, D)
+    assert (await _states(world, second))[long] == "taken" and told_in(world.heard(source)[-1:], B, long) == [long]
+    copy = copy or (await world.host.fork_session(source)).id
+    heard = await _done_in(world, copy, "and a border", first)
+    before, _now = before_and_now(heard[-1])
+    assert told_in([before], B, long) == [B] and LEFT_OUT in heard[-1]
+    assert told_in(heard, B, long) == ([B] if made == "before" else [long, B])
 
 
 @runtimes(BUILTIN)
