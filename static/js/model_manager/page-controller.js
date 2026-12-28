@@ -6008,27 +6008,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const fileName = finalUrl.split('/').pop() || '';
                     const isDefault = /^wait\d*\.vrma(?:\.gz)?$/i.test(fileName) || /\/wait\d*\.vrma(?:\.gz)?$/i.test(animPath);
 
-                    const item = document.createElement('div');
-                    item.className = 'multiselect-item';
-                    const checkbox = document.createElement('input');
-                    checkbox.type = 'checkbox';
-                    checkbox.value = finalUrl;
-                    checkbox.checked = isDefault;
-                    const span = document.createElement('span');
-                    span.textContent = displayName;
-                    item.appendChild(checkbox);
-                    item.appendChild(span);
-                    item.addEventListener('click', (e) => {
-                        if (e.target.tagName !== 'INPUT') checkbox.checked = !checkbox.checked;
-                        onIdleAnimationCheckboxChange('vrm');
-                        e.stopPropagation();
-                    });
-                    optionsEl.appendChild(item);
+                    appendVrmIdleOption(optionsEl, finalUrl, displayName, isDefault);
                 });
                 console.log(`[VRM IdleAnimation] 待机动作列表加载成功，共 ${animations.length} 个动画`);
             } else {
                 const empty = document.createElement('div');
-                empty.className = 'multiselect-item';
+                empty.className = 'multiselect-item idle-catalog-empty';
                 empty.textContent = t('live2d.vrmAnimation.noAnimations', '未找到动作文件');
                 optionsEl.appendChild(empty);
             }
@@ -6073,7 +6058,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!Array.isArray(vrmIdleAnimation)) return;
 
             console.log('[VRM] restoreVrmIdleAnimation - vrmIdleAnimation:', vrmIdleAnimation);
-            setSelectedIdleAnimations('vrm-idle-animation-multiselect', vrmIdleAnimation);
+            applyVrmIdleSelection(vrmIdleAnimation);
         } catch (error) {
             console.error('[VRM] 恢复待机动作失败:', error);
         }
@@ -6277,6 +6262,47 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    function appendVrmIdleOption(optionsEl, finalUrl, displayName, isDefault) {
+        const item = document.createElement('div');
+        item.className = 'multiselect-item';
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = finalUrl;
+        checkbox.checked = isDefault;
+        const span = document.createElement('span');
+        span.textContent = displayName;
+        item.appendChild(checkbox);
+        item.appendChild(span);
+        item.addEventListener('click', (e) => {
+            if (e.target.tagName !== 'INPUT') checkbox.checked = !checkbox.checked;
+            onIdleAnimationCheckboxChange('vrm');
+            e.stopPropagation();
+        });
+        optionsEl.appendChild(item);
+    }
+
+    // The catalog can omit saved or recently edited clips. Keep them selectable
+    // until the user unchecks them, using the same URLs for playback and saving.
+    function applyVrmIdleSelection(urls) {
+        const picker = 'vrm-idle-animation-multiselect';
+        const container = document.getElementById(picker);
+        const options = container?.querySelector('.idle-animation-options');
+        const available = new Set(Array.from(
+            options?.querySelectorAll('input[type="checkbox"]') || [], input => input.value
+        ));
+        const selected = [...new Set(urls.filter(url => typeof url === 'string' && url)
+            .map(url => normalizeBundledVrmAnimationUrl(url, available)))];
+        if (options && container.dataset.catalogFailed !== 'true') {
+            for (const url of selected) {
+                if (available.has(url)) continue;
+                options.querySelector('.idle-catalog-empty')?.remove();
+                appendVrmIdleOption(options, url, url.split('/').pop() || url, true);
+            }
+        }
+        setSelectedIdleAnimations(picker, selected);
+        return selected;
+    }
+
     function stopVrmIdlePlayback() {
         stopIdleRotation('vrm');
         vrmManager?.cancelIdleAnimationRetry?.();
@@ -6343,8 +6369,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 let storedIdle = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation;
                 if (typeof storedIdle === 'string') storedIdle = storedIdle ? [storedIdle] : [];
                 const editedIdle = options.selectionJob?.idleSelection;
-                let vrmIdleAnims = editedIdle ?? storedIdle;
-                if (Array.isArray(vrmIdleAnims) && !vrmIdleAnims.length) stopVrmIdlePlayback();
+                const requestedIdle = editedIdle ?? storedIdle;
+                if (Array.isArray(requestedIdle) && !requestedIdle.length) stopVrmIdlePlayback();
                 if (options.restore && !vrmIdleReady) {
                     if (linkedTarget) return false;
                     showModelManagerToast(t('modelManager.loadAnimationListFailed', '加载动作列表失败'), 4000, 'warning');
@@ -6352,27 +6378,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
                 // Read the destination in picker order (including catalog defaults)
                 // before replaying edits made while the model was loading.
-                if (Array.isArray(storedIdle)) setSelectedIdleAnimations(picker, storedIdle);
+                let rotation = Array.isArray(storedIdle) ? applyVrmIdleSelection(storedIdle) : null;
                 if (owner?.savedControls) {
                     owner.savedControls.idleAnimation = JSON.stringify(getSelectedIdleAnimations(picker));
                 }
-                if (editedIdle) setSelectedIdleAnimations(picker, editedIdle);
-                if (vrmIdleAnims == null && options.restore) {
-                    const defaults = getSelectedIdleAnimations(picker);
-                    if (defaults.length) startIdleRotation('vrm', defaults);
-                }
-                if (Array.isArray(vrmIdleAnims)) {
-                    const idleAnimationContainer = document.getElementById('vrm-idle-animation-multiselect');
-                    const availableIdleAnimationValues = new Set(Array.from(
-                        idleAnimationContainer?.querySelectorAll('.idle-animation-options input[type="checkbox"]') || []
-                    ).map(input => input.value));
-                    vrmIdleAnims = vrmIdleAnims.map(url =>
-                        normalizeBundledVrmAnimationUrl(url, availableIdleAnimationValues));
-                    if (vrmIdleAnims.length > 0) {
-                        startIdleRotation('vrm', vrmIdleAnims);
-                    }
-                    console.log('[VRM] 已恢复待机动作:', vrmIdleAnims);
-                }
+                if (editedIdle) rotation = applyVrmIdleSelection(editedIdle);
+                if (requestedIdle == null && options.restore) rotation = getSelectedIdleAnimations(picker);
+                if (rotation?.length) startIdleRotation('vrm', rotation);
             }
 
             // 加载MMD待机动作选项并恢复保存的选择（仅对 MMD 角色生效）

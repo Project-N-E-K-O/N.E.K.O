@@ -3230,6 +3230,64 @@ test('restoring MMD keeps catalog defaults unless an empty list was explicitly s
     assert.deepEqual(await save(),{...modelOnly,mmd_idle_animation:[]});
 });
 
+function useVrmIdlePicker(t, ctx, catalog) {
+    const {createRequire} = require('node:module');
+    const {JSDOM} = createRequire(path.resolve(__dirname,'../../frontend/react-neko-chat/package.json'))('jsdom');
+    const dom = new JSDOM('<div id="vrm-idle-animation-multiselect" data-type="vrm">'
+        + '<div class="multiselect-header"></div><div class="idle-animation-options"></div></div>');
+    t.after(()=>dom.window.close());
+    const {document}=dom.window;
+    const {createModelManagerIdleAnimationPicker}=require('../../static/js/model_manager/idle-animation-picker.js');
+    vm.runInContext(section('function normalizeBundledVrmAnimationUrl(', 'async function loadVrmModelWithCatalogReset(')
+        + section('function onIdleAnimationCheckboxChange(', '// 与 restoreVrmIdleAnimation 对偶'),ctx);
+    Object.assign(ctx,createModelManagerIdleAnimationPicker({
+        document, window:dom.window, t:ctx.t, normalizeBundledVrmAnimationUrl:ctx.normalizeBundledVrmAnimationUrl
+    }),{document,captureVrmLightingSnapshot:()=>({}),startIdleRotation(){}});
+    const fetch=ctx.RequestHelper.fetchJson;
+    ctx.RequestHelper.fetchJson=async url=>url==='/api/model/vrm/animations'
+        ? {success:true,animations:catalog} : fetch(url);
+    return ()=>ctx.getSelectedIdleAnimations('vrm-idle-animation-multiselect');
+}
+
+test('VRM picker preserves absent clips and resolves legacy paths for playback and save',async t=>{
+    const fixture=vrmReloadFixture();
+    fixture.failed=false;
+    const {ctx,target}=fixture;
+    const legacy='/static/vrm/animation/wait01.vrma', compressed=legacy+'.gz';
+    const missing='/user_vrm/animation/custom.vrma';
+    const catalog=[compressed];
+    const selected=useVrmIdlePicker(t,ctx,catalog);
+    const savedControls={};
+    let playing;
+    ctx.startIdleRotation=(_,urls)=>{playing=Array.from(urls);};
+    ctx.stopIdleRotation=()=>{playing=[];};
+    const restore=()=>ctx.loadCharacterLighting({restore:true,restoreOwner:{name:'B',uid:'uid-b',savedControls}});
+    target.idle_animation=[legacy,missing];
+    assert.equal(await restore(),target);
+    assert.deepEqual(selected(),[compressed,missing]);
+    assert.deepEqual(playing,selected());
+    assert.equal(savedControls.idleAnimation,JSON.stringify(selected()));
+    const payload=()=>vm.runInContext('(()=>{const modelData={};'+
+        section("const vrmIdleUrls = getSelectedIdleAnimations(", '// The selected catalog row').split('}')[0]
+        +'return modelData.idle_animation;})()',ctx);
+    assert.deepEqual(payload(),[compressed,missing]);
+    ctx.document.querySelectorAll('input')[1].click();
+    assert.deepEqual(playing,[compressed]);
+    assert.deepEqual(payload(),[compressed]);
+    catalog.length=0;
+    await ctx.loadIdleAnimationOptions();
+    await ctx.restoreVrmIdleAnimation();
+    assert.deepEqual(selected(),[legacy,missing]);
+    assert.equal(ctx.document.querySelectorAll('.multiselect-item').length,2);
+    for (const input of ctx.document.querySelectorAll('input')) input.click();
+    assert.deepEqual(payload(),[]);
+    assert.deepEqual(playing,[]);
+    target.idle_animation=[];
+    await restore();
+    assert.equal(ctx.document.querySelectorAll('input').length,0);
+    assert.equal(savedControls.idleAnimation,'[]');
+});
+
 test('restoring VRM uses the fresh default selection only for a missing idle list', async () => {
     const fixture=vrmReloadFixture();
     fixture.failed=false;
@@ -4440,7 +4498,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
     });
 
     for (const scenario of ['committed','lost-reply','orphaned','switch-during-cleanup','edit-during-cleanup',
-        ...(mode==='vrm'?['clear-during-reload','edit-during-reload','revert-during-reload']:[])]) test(mode+' linked save retry: '+scenario, async () => {
+        ...(mode==='vrm'?['clear-during-reload','edit-during-reload','revert-during-reload']:[])]) test(mode+' linked save retry: '+scenario, async t => {
         const staged=await stageCollectionLink([],false,type);
         const checks=[];
         let destination, save, server, available=false, fallback=false;
@@ -4512,34 +4570,32 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
             const defaults=['wait01.vrma'];
             const saved=scenario==='edit-during-reload' ? defaults : ['saved.vrma'];
             if (saved!==defaults) fixture.target.idle_animation=saved[0];
-            let selected=[];
+            const catalog=['other.vrma'];
+            const selected=useVrmIdlePicker(t,reload,catalog);
+            await reload.loadIdleAnimationOptions();
+            reload.vrmAdmittedSelectionLoad=reload.selectionJob;
+            const loadOptions=reload.loadIdleAnimationOptions;
+            reload.loadIdleAnimationOptions=async()=>{
+                const input=reload.document.querySelector('input');
+                input.click();
+                if (scenario==='clear-during-reload') input.click();
+                catalog.splice(0,1,...defaults);
+                return loadOptions();
+            };
             const edited=scenario==='clear-during-reload' ? [] : ['other.vrma'];
-            Object.assign(reload,{
-                vrmAdmittedSelectionLoad:reload.selectionJob,
-                getSelectedIdleAnimations:()=>selected,
-                setSelectedIdleAnimations:(_,urls)=>{selected=Array.from(urls);},
-                startIdleRotation(){}, captureVrmLightingSnapshot:()=>({}),
-                loadIdleAnimationOptions:async()=>{
-                    selected=edited;
-                    reload.onIdleAnimationCheckboxChange('vrm');
-                    selected=defaults;
-                    return true;
-                }
-            });
-            vm.runInContext(section('function onIdleAnimationCheckboxChange(', 'async function loadIdleAnimationOptions()'),reload);
-            ctx.captureSettingsSnapshot=()=>({idleAnimation:JSON.stringify(selected)});
+            ctx.captureSettingsSnapshot=()=>({idleAnimation:JSON.stringify(selected())});
             ctx.loadCurrentCharacterModel=async (binding,uid,savedControls)=>{
                 reload.e.restoreOwner={name:'B',uid,savedControls};
                 return fixture.reload();
             };
             staged.ctx.RequestHelper.fetchJson=async()=>{
-                if (scenario==='revert-during-reload') selected=saved;
+                if (scenario==='revert-during-reload') reload.setSelectedIdleAnimations('vrm-idle-animation-multiselect',saved);
                 return {'猫娘':{B:destination}};
             };
             await save();
             const dirty=scenario!=='revert-during-reload';
             assert.equal(ctx.linkedTarget,null);
-            assert.deepEqual(selected,dirty ? edited : saved);
+            assert.deepEqual(selected(),dirty ? edited : saved);
             assert.equal(window._savedModelSnapshot.idleAnimation,JSON.stringify(saved));
             assert.equal(window.hasUnsavedChanges,dirty);
             assert.equal(notices.at(-1),dirty?'wardrobe.unsaved':'wardrobe.saved');
