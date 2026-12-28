@@ -1437,9 +1437,11 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
     ),
     # HaryAI lists models under the vendors' own ids, so its default, deepseek-flash, resolves to
     # the registered DeepSeek entry without a router row. The cap field and the memory body are
-    # the "deepseek" row's, because every slot defaults to that model. Not measured on this host
-    # (no paid request was sent): whether thinking:{type:disabled} brings reasoning tokens to 0,
-    # which of max_tokens / max_completion_tokens caps thinking + answer, and reasoning_effort=low.
+    # the "deepseek" row's, because every slot defaults to that model. Observed on this host with
+    # deepseek-flash (2026-12-28): thinking:{type:disabled} gives 0 reasoning tokens (7/7, incl.
+    # image, tool and streaming requests; ~150-190 by default), and max_tokens and
+    # max_completion_tokens both cap thinking + answer. reasoning_effort=low is accepted, but on
+    # one short question it did not think less than high (170-217 vs 99-222).
     "haryai": CacheProviderConfig(
         provider_id="haryai",
         memory_thinking_extra_body=EXTRA_BODY_DEEPSEEK_MEMORY_THINKING,
