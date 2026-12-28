@@ -1005,8 +1005,17 @@ async def test_what_went_out_with_one_stopped_before_that_was_heard_of_was_said_
     assert (told_in([before], *ALL), told_in([now], *ALL)) == ([B], [C])
 
 
-async def _stopped_off_the_record(world: World, text: str) -> str:
-    """Hand over one that is stopped just as its session said that it has what it was given, with a ledger that does not take that it had begun; returns its id."""
+async def _goes_on_in(world: World, place: str, text: str, continues: str) -> str:
+    """Have one that goes on with another be worked on in a session, a copy say; returns its id."""
+    made, _ = await world.host.ledger.create(
+        lanlan_name="Lan", title=text, dispatch_text=text, user_text=text, source="console", route="task_agent", session_id=place, continues=continues, delivery="silent",
+    )
+    await world.host.task_agents.submit(made)
+    return made.id
+
+
+async def _stopped_off_the_record(world: World, text: str, continues: str, place: str) -> str:
+    """Have one that goes on with another be stopped just as its session said that it has what it was given, with a ledger that does not take that it had begun; returns its id."""
     ledger, agents, turns = world.host.ledger, world.host.task_agents, world.turns()
     appends, takes = ledger.append_event, agents._on_taken
 
@@ -1022,7 +1031,7 @@ async def _stopped_off_the_record(world: World, text: str) -> str:
     world.monkeypatch.setattr(ledger, "append_event", not_that)
     world.monkeypatch.setattr(agents, "_on_taken", as_it_is_stopped)
     world.script(held())
-    commission_id = await hand_over(world, text)
+    commission_id = await _goes_on_in(world, place, text, continues)
     await world.at_turn(turns + 1)
     await wait_until(lambda: agents._sessions[commission_id].taken >= 1, what="its opening being taken")
     await world.host.abort(commission_id)
@@ -1037,22 +1046,18 @@ async def _stopped_off_the_record(world: World, text: str) -> str:
 async def _done_in(world: World, place: str, text: str, continues: str) -> list[str]:
     """Have one that goes on with another be done in a session; returns what that has heard, but for what names an earlier commission."""
     world.script()
-    made, _ = await world.host.ledger.create(
-        lanlan_name="Lan", title=text, dispatch_text=text, user_text=text, source="console", route="task_agent", session_id=place, continues=continues, delivery="silent",
-    )
-    await world.host.task_agents.submit(made)
-    await world.status(made.id, "done")
+    await world.status(await _goes_on_in(world, place, text, continues), "done")
     await world.released()
     return [re.sub(r'(earlier commission,? )".*?"', r"\1", each) for each in world.heard(place)]
 
 
 @runtimes(BUILTIN)
-@pytest.mark.parametrize("where", ["in-the-session", "in-a-copy-of-before", "in-a-copy-of-after", "begun-anew"])
+@pytest.mark.parametrize("where", ["in-the-session", "in-a-copy-of-before", "in-a-copy-of-after", "begun-anew", "had-in-a-copy"])
 async def test_what_a_stopped_one_had_was_said_though_it_is_not_on_record_that_it_had_begun(world: World, where: str) -> None:
     """Stopped as its session said that it has it, with a ledger that did not take that it had begun: the session does not hear it twice, and nobody misses it."""
     first, source = await undone(world), await session_id(world)
     place = (await world.host.fork_session(source)).id if where == "in-a-copy-of-before" else source
-    second = await _stopped_off_the_record(world, D)
+    second = await _stopped_off_the_record(world, D, first, (await world.host.fork_session(source)).id if where == "had-in-a-copy" else source)
     assert await world.host.ledger.to_tell_waiting(first) == [] and (await _states(world, second))[B] == "taken"
     if where == "in-a-copy-of-after":
         place = (await world.host.fork_session(source)).id
@@ -1090,7 +1095,7 @@ async def test_what_may_be_in_a_copy_already_does_not_crowd_out_what_is_not(worl
     await world.failed(first)
     await world.released()
     copy = (await world.host.fork_session(source)).id if made == "before" else ""
-    second = await _stopped_off_the_record(world, D)
+    second = await _stopped_off_the_record(world, D, first, source)
     assert (await _states(world, second))[long] == "taken" and told_in(world.heard(source)[-1:], B, long) == [long]
     copy = copy or (await world.host.fork_session(source)).id
     heard = await _done_in(world, copy, "and a border", first)
