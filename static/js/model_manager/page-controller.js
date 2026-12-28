@@ -8226,6 +8226,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
 
+            const uploadRevision = characterRevision;
             const uploadOwner = captureMmdEditOwner();
             const selectionAtUpload = mmdMotionSelection;
             isMmdAnimationUploading = true;
@@ -8245,7 +8246,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     // Uploading adds an option without interrupting a manual preview
                     // or changing the selected motion while it is still loading.
-                    if (refreshed === 'ready' && mmdAnimationSelect && mmdMotionSelection === selectionAtUpload &&
+                    if (refreshed === 'ready' && characterRevision === uploadRevision &&
+                        mmdAnimationSelect && mmdMotionSelection === selectionAtUpload &&
                         !isMmdAnimationPlaying && !pendingMmdPreview?.()) {
                         const newOption = findUploadedMMDAnimationOption(mmdAnimationSelect.options, result);
                         
@@ -9663,7 +9665,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.wardrobeRollbackPending = () => !!linkedSaveReceipt?.cleanup?.restoreSource;
     window.wardrobeSaving = () => savingInProgress || characterLoading || (currentModelType === 'live3d' && Boolean(vrmSelectionLoad));
     window.confirmWardrobeOverwrite = () => showConfirm(
-        t('wardrobe.bindingChanged', '角色卡的模型已变更。确定用当前预览覆盖吗？'),
+        t('wardrobe.bindingChanged', '角色卡的外形设置已变更。确定用当前预览覆盖吗？'),
         t('dialogs.confirm', '确认'), { danger:true });
     window.confirmWardrobeDiscard = () => showConfirm(
         t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),

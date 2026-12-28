@@ -719,6 +719,7 @@ test('embedded card model edits return to the same form without opening a popup'
     assert.equal(ctx.window.resumeWardrobeCards(),true);
     assert.equal(dialog.open,true);
     assert.equal(receipt.embedded,false);
+    assert.equal(refreshes,2);
     assert.deepEqual(calls,[['B','b']]);
     // A later save outside the suspended form must not settle its unsaved receipt.
     const other={name:'B',uid:'other'};
@@ -1465,7 +1466,7 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
     const group = {name:'skin',keys:['skin','alternate']};
     const prior = serverOnly ? (extra.length ? JSON.stringify(extra) : null) : JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
     const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
-    const ctx = {console:{warn(){}}, target:'A', switching:false, panel:{}, family:()=>type, groups:[group], roster:{B:{}},
+    const ctx = {console:{warn(){}}, target:'A', switching:false, panel:{}, family:()=>type, groups:[group], roster:{A:{character_uid:sourceUid},B:{}},
         modelKey:option=>option.key, addMode:'', selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
         groupKey:name=>name, cardUid:name=>name==='A'?'uid-a':uid,
         RequestHelper:{fetchJson:async()=>({'猫娘':{B:{character_uid:uid}}})},
@@ -2600,6 +2601,26 @@ test('a server-only skin can initialize an unchanged partition alongside existin
     ]);
 });
 
+for (const mode of ['renamed','missing','modified','overlap']) {
+    test('transfer retry after source rename with concurrent changes: '+mode,async()=>{
+        const {ctx,data,group,prior}=await stageCollectionLink([],false,'live2d','uid-b',true);
+        const key=ctx.groupKey('A');
+        const other={name:'other',keys:[mode==='overlap'?'alternate':'independent']};
+        const changed=JSON.stringify([mode==='modified'?{...group,name:'edited'}:group,other]);
+        data.set(key,changed);
+        if(mode!=='missing') ctx.roster.A2=ctx.roster.A;
+        ctx.roster.A={character_uid:'replacement'};
+        assert.equal(commitAndFinish(ctx),false);
+        assert.equal(commitAndFinish(ctx),mode==='renamed');
+        assert.equal(data.get(key),mode==='renamed'?JSON.stringify([other]):changed);
+        if(mode==='missing') {
+            data.set(key,JSON.stringify([group]));
+            assert.equal(commitAndFinish(ctx),false);
+        }
+        if(mode!=='renamed') assert.equal(data.get(ctx.groupKey('B')),prior);
+    });
+}
+
 test('preflight rejects source changes and retry preserves unrelated source edits', async () => {
     const { ctx, data, group, prior } = await stageCollectionLink();
     const other = {name:'unrelated',keys:['other']};
@@ -3277,13 +3298,43 @@ test('a delayed background roster read follows the confirmed link without replac
     assert.deepEqual(loads,[]);
 });
 
-test('saved binding comparison covers 3D formats and PNGTuber images, ignoring placement',()=>{
+test('cancelling a switch keeps the previous preview baseline after a cloud restore',async()=>{
+    const {ctx,loads}=restoreRosterFixture();
+    await ctx.characters('B',new Set(['A','B']),true);
+    assert.deepEqual(loads,[['B','uid-b']]);
+    assert.equal(ctx.roster.A.live2d,'X');
+    ctx.window.confirmWardrobeOverwrite=async()=>false;
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
+});
+
+for (const [type,kind,change] of [
+    ['live3d','vrm',{lighting:{ambient:0.1}}],
+    ['live3d','mmd',{idle_animation:[]}],
+    ['live2d','live2d',{idle_animation:'wave'}],
+    ['pngtuber','pngtuber',{x:12,scale:1.1}]
+]) {
+    test('same model restore checks settings for '+kind,async()=>{
+        const {ctx,loads,next}=restoreRosterFixture();
+        const settings=kind==='pngtuber'?{idle_image:'idle.png'}:{model_path:'same'};
+        const card=values=>({character_uid:'uid-a',model_type:type,_reserved:{avatar:{[kind]:{...settings,...values}}}});
+        ctx.roster.A=card({});
+        next.A=card(change);
+        await ctx.refreshBindings();
+        assert.deepEqual(loads,[['A','uid-a']]);
+        ctx.window.confirmWardrobeOverwrite=async()=>false;
+        assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
+    });
+}
+
+test('saved binding comparison includes placement, ignores key order and dormant settings',()=>{
     const {ctx}=restoreRosterFixture();
     const key=avatar=>ctx.appearanceKey({_reserved:{avatar},model_type:avatar.pngtuber?'pngtuber':'live3d'});
     assert.notEqual(key({vrm:'v'}),key({mmd:'v'}));
     assert.notEqual(key({mmd:{model_path:'a'}}),key({mmd:{model_path:'b'}}));
     assert.notEqual(key({pngtuber:{idle_image:'a'}}),key({pngtuber:{idle_image:'b'}}));
-    assert.equal(key({pngtuber:{idle_image:'a',x:10}}),key({pngtuber:{idle_image:'a',x:15}}));
+    assert.notEqual(key({pngtuber:{idle_image:'a',x:10}}),key({pngtuber:{idle_image:'a',x:15}}));
+    assert.equal(key({pngtuber:{idle_image:'a',x:10}}),key({pngtuber:{x:10,idle_image:'a'},vrm:'dormant'}));
+    assert.notEqual(ctx.appearanceKey({vrm:'v',idleAnimations:[]}),ctx.appearanceKey({vrm:'v'}));
 });
 
 test('first MMD binding on Live2D keeps checked defaults, but respects an explicit empty selection', async t => {

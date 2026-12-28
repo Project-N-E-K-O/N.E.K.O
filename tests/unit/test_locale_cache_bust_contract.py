@@ -1055,6 +1055,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-27-memory-nebula-theater-merge",
         "2026-12-27-visit-data-refusal-theater-cast-merge",
         "2026-12-28-wardrobe-memory-merge",
+        "2026-12-28-wardrobe-restore",
         "2026-12-27-wardrobe-visit-data-merge",
         "2026-12-27-memory-nebula-visit-merge",
     }

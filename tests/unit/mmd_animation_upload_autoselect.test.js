@@ -224,11 +224,32 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
             select.value = value;
             sandbox.mmdMotionSelection = {value};
         },
+        switchCharacter() { sandbox.characterRevision++; },
         get uploadOwner() { return sandbox.mmdMotionSelection?.owner; },
         loadInitialList: () => sandbox.helpers.loadMMDAnimations(),
         upload: filename => changeHandler({ target: { files: [{ name: filename }] } }),
     };
 }
+
+test('VMD upload does not select the previous character’s motion after a switch', async () => {
+    const previous = listEntry('/user_mmd/animation', 'previous.vmd');
+    const uploaded = listEntry('/user_mmd/animation', 'new.vmd');
+    let finish;
+    const page = loadVmdUploadHandler({
+        listBefore: { success: true, animations: [previous] },
+        listAfter: new Promise(resolve => { finish = resolve; }),
+        uploadResponse: uploadResult('new.vmd'),
+    });
+    await page.loadInitialList();
+    page.select.value = previous.url;
+    const uploading = page.upload('new.vmd');
+    await new Promise(resolve => setImmediate(resolve));
+    page.switchCharacter();
+    finish({success:true,animations:[previous,uploaded]});
+    await uploading;
+    assert.equal(page.select.value,previous.url);
+    assert.equal(page.uploadOwner,undefined);
+});
 
 for (const playing of [true, false]) {
     test('VMD upload preserves a playback '+(playing ? 'start' : 'stop')+' during refresh', async () => {

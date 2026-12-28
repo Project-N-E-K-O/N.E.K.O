@@ -9831,7 +9831,7 @@
         "linked": "Vinculada",
         "link": "Vincular ficha",
         "unlinked": "Sin vínculo · Vincular",
-        "bindingChanged": "El modelo de la tarjeta ha cambiado. ¿Quieres sustituirlo por la vista previa actual?",
+        "bindingChanged": "Los ajustes de apariencia de la tarjeta han cambiado. ¿Quieres sobrescribirlos con la vista previa actual?",
         "bindingChangedRetry": "El personaje ha cambiado. Vuelve a seleccionarlo antes de guardar.",
         "saveTo": "Guardar en",
         "chooseCard": "Elegir ficha",

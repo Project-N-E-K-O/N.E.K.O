@@ -974,16 +974,32 @@
             }
             if (!transfer.keys.every(key => owned.keys.includes(key))) throw new Error('Incomplete transfer');
             const source = transfer.source;
-            if (source && localStorage.getItem(source.key) !== source.raw) {
-                // On explicit retry, remove only the exact unmodified group.
-                if (!transfer.retry || groupKey(source.owner) !== source.key) throw new WardrobeConflictError('Source wardrobe changed');
-                const latest = readGroups(source.owner, true);
-                const remaining = latest.entries.filter(g => JSON.stringify(g) !== source.group);
-                if (latest.raw === null || remaining.length !== latest.entries.length - 1) {
-                    throw new WardrobeConflictError('Source collection changed');
+            const original = source && JSON.parse(source.group);
+            // A UID partition survives renames. Match only an unchanged,
+            // unambiguous group and leave concurrent siblings untouched.
+            function withoutOriginal(raw) {
+                const entries = parseGroups(raw);
+                const remaining = entries.filter(group => JSON.stringify(group) !== source.group);
+                if (remaining.length !== entries.length - 1 || remaining.some(group =>
+                    group.name === original.name || group.keys.some(key => source.keys.includes(key)))) return null;
+                return remaining;
+            }
+            if (source) {
+                // The saved name can now belong to a different character.
+                if (transfer.retry) {
+                    const owners = source.uid
+                        ? Object.keys(roster).filter(key => cardUid(key) === source.uid) : [source.owner];
+                    if (owners.length !== 1 || groupKey(owners[0]) !== source.key) {
+                        throw new WardrobeConflictError('Source wardrobe changed');
+                    }
                 }
-                transfer.remaining = remaining;
-                source.raw = latest.raw;
+                const raw = localStorage.getItem(source.key);
+                if (raw !== source.raw) {
+                    const remaining = transfer.retry && withoutOriginal(raw);
+                    if (!remaining) throw new WardrobeConflictError('Source collection changed');
+                    transfer.remaining = remaining;
+                    source.raw = raw;
+                }
             }
             // Keep the staged preview intact on failure. On retry merge only
             // explicitly transferred skins into the latest destination.
@@ -1003,16 +1019,6 @@
                 const destination = { key: dest.key, raw: dest.raw };
                 let replacement;
                 deferredDestination = destination;
-                // A UID partition survives renames. Match only an unchanged,
-                // unambiguous group and leave concurrent siblings untouched.
-                const original = JSON.parse(source.group);
-                function withoutOriginal(raw) {
-                    const entries = parseGroups(raw);
-                    const remaining = entries.filter(group => JSON.stringify(group) !== source.group);
-                    if (remaining.length !== entries.length - 1 || remaining.some(group =>
-                        group.name === original.name || group.keys.some(key => source.keys.includes(key)))) return null;
-                    return remaining;
-                }
                 function retainDraft(draft) {
                     pendingTransfer = draft;
                     window._modelManagerDraftExitConfirmed = false;
@@ -1789,22 +1795,26 @@
     }
 
     let portraitGeneration = 0;
-    // Compare the active binding, not lighting, positioning or dormant skins.
+    // A cloud restore may keep the same model but change settings that the next
+    // save would overwrite. Ignore inactive models and object key order.
     function appearanceKey(card) {
-        const avatar = card?._reserved?.avatar ?? card?.avatar ?? {};
-        const path = key => {
-            const value = avatar[key] ?? card?.[key];
-            return typeof value === 'string' ? value : value?.model_path;
-        };
-        const type = card?.model_type || (path('vrm') || path('mmd') ? 'live3d' : 'live2d');
-        if (type === 'pngtuber') {
-            const png = avatar.pngtuber ?? card.pngtuber ?? {};
-            return JSON.stringify([type, ...Object.keys(png).filter(k => k.endsWith('_image') ||
-                k === 'metadata' || k === 'layered_metadata').sort().map(k => [k, png[k]])]);
-        }
+        const avatar = card._reserved?.avatar ?? card.avatar ?? {};
+        const config = key => avatar[key] ?? card[key];
+        const path = key => typeof config(key) === 'string' ? config(key) : config(key)?.model_path;
+        const type = card.model_type || avatar.model_type || (path('vrm') || path('mmd') ? 'live3d' : 'live2d');
         const kind = type === 'live3d' || type === 'vrm'
-            ? avatar.live3d_sub_type || card.live3d_sub_type || (path('vrm') ? 'vrm' : 'mmd') : 'live2d';
-        return JSON.stringify([kind, path(kind)]);
+            ? avatar.live3d_sub_type || card.live3d_sub_type || (path('vrm') ? 'vrm' : 'mmd') : type;
+        const active = config(kind);
+        const settings = [kind, active];
+        if (kind === 'vrm') {
+            settings.push(card.lighting, card.vrm_animation, card.idle_animation ?? card.idleAnimations ?? card.idleAnimation);
+        } else if (kind === 'mmd') {
+            settings.push(card.mmd_animation, card.mmd_idle_animations ?? card.mmd_idle_animation);
+        } else if (kind === 'live2d') {
+            settings.push(avatar.asset_source_id ?? card.live2d_item_id, card.live2d_idle_animation);
+        }
+        return JSON.stringify(settings, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+            ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
     }
     const rosterUid = card => card?._reserved?.character_uid || card?.character_uid || '';
     window.wardrobeCheckSaveTarget = async name => {
@@ -1838,8 +1848,7 @@
             // cancellation keep the old baseline for the pre-save comparison.
             return selectCharacter(current, rosterUid(latest) || null);
         }
-        roster = next;
-        const names = Object.keys(roster);
+        const names = Object.keys(next);
         if (!switching && names.length && !pendingTransfer?.detached) {
             const added = previous && names.find(name => !previous.has(name));
             let desired = names.includes(selected) ? selected : added || current;
@@ -1849,8 +1858,11 @@
                 if (changed()) return characters('', null, checkRestore);
                 desired = names.includes(active) ? active : names[0];
             }
-            if (desired !== current) return selectCharacter(desired);
+            if (desired !== current) return selectCharacter(desired, rosterUid(next[desired]) || null);
         }
+        // A successful switch refreshes the roster itself. Until then, a
+        // cancelled or failed switch must leave the loaded baseline intact.
+        roster = next;
         if (target !== current || !groups.length || groupSnapshot?.key !== groupKey(current)) {
             target = current;
             loadGroups();

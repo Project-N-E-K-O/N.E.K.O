@@ -842,10 +842,8 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
     const frame = window.frameElement;
     if (frame?.id === 'wardrobe-card-frame' && frame.openWardrobeModel) {
         const opened = await frame.openWardrobeModel(catgirlName, receipt?.uid);
-        if (opened && !receipt) {
-            frame.addEventListener('wardrobe-resume', () => {
-                requestCloudsaveCardRefresh();
-            }, {once:true});
+        if (opened) {
+            frame.addEventListener('wardrobe-resume', requestCloudsaveCardRefresh, {once:true});
         }
         if (opened && receipt) {
             // Settle this receipt at save time. Selecting another preview resets
