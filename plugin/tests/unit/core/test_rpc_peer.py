@@ -440,7 +440,7 @@ async def test_internal_timeout_has_its_own_error_code():
 
 async def test_dispatcher_cuts_off_a_handler_at_the_deadline():
     async def slow(ctx, request):
-        await asyncio.sleep(1)
+        await asyncio.sleep(30)  # Only the limit ends this, also when the machine stands still for seconds.
 
     reply = await RpcDispatcher({"slow": slow}).dispatch(
         {"type": "slow", "from_plugin": "a", "request_id": "1", "timeout": 0.05}

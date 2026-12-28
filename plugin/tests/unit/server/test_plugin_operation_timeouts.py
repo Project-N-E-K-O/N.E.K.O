@@ -766,8 +766,9 @@ async def test_the_tool_cleanup_is_bounded_as_a_whole_not_per_phase(
 
     class _Client:
         async def post(self, url, json=None, timeout=None, headers=None):
-            # Every phase stays under its timeout but never finishes overall.
-            await asyncio.sleep(5)
+            # Every phase stays under its timeout but never finishes overall, not even
+            # while the machine stands still for seconds.
+            await asyncio.sleep(30)
             raise AssertionError("should have been cut off")
 
     monkeypatch.setattr(module, "_get_http_client", lambda: _Client())
@@ -776,7 +777,7 @@ async def test_the_tool_cleanup_is_bounded_as_a_whole_not_per_phase(
     result = await module.clear_plugin_tools("demo", timeout=0.2)
     elapsed = _time.monotonic() - started
 
-    assert elapsed < 2.0, f"整通调用没有被总时长兜住，花了 {elapsed:.1f}s"
+    assert elapsed < 20.0, f"整通调用没有被总时长兜住，花了 {elapsed:.1f}s"
     assert result["ok"] is False and result.get("error") == "timeout", (
         f"超时没有按尽力而为处理：{result}"
     )

@@ -269,7 +269,7 @@ async def test_timeout_cancellation_and_oversize(monkeypatch):
     class Sender:
         async def _send_request_and_wait_async(self, **kwargs):
             try:
-                await asyncio.sleep(1)
+                await asyncio.sleep(30)  # Only the limit ends this, also when the machine stands still for seconds.
             finally:
                 cancelled.set()
 

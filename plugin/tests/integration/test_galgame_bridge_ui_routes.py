@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import os
+import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -688,12 +689,13 @@ async def test_galgame_plugin_textractor_install_start_route_creates_run_and_see
 async def test_run_blocking_times_out_blocking_io(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(galgame_install_route_module, "_BLOCKING_IO_TIMEOUT_SECONDS", 0.01, raising=False)
 
-    def _slow_blocking_call() -> str:
-        time.sleep(0.05)
-        return "late"
-
-    with pytest.raises(TimeoutError):
-        await galgame_install_route_module._run_blocking(_slow_blocking_call)
+    release = threading.Event()
+    try:
+        with pytest.raises(TimeoutError):
+            # Only the limit ends this, also when the machine stands still for seconds.
+            await galgame_install_route_module._run_blocking(release.wait, 30)
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio

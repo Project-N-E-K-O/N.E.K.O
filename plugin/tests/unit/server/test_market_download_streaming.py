@@ -31,6 +31,8 @@ import pytest
 from plugin.server.routes import market_bridge as module
 from plugin.server.infrastructure import package_download as download_io, package_sources as sources
 from plugin.server.infrastructure import package_transfer as transfer
+from tests.fake_clock import patch_module_asyncio
+from tests.support.loop_waits import wait_until
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -710,6 +712,13 @@ async def test_slow_file_io_drains_without_blocking_the_loop(
     monkeypatch.setattr(load_httpx(), "AsyncClient", Client)
     monkeypatch.setattr(download_io, "cleanup_download_file", cleanup)
     monkeypatch.setattr(module, "_DOWNLOAD_TOTAL_TIMEOUT", 0.05 if cancellation == "timeout" else 10)
+    limits = []
+
+    def timeout(delay):
+        limits.append(asyncio.timeout(delay))
+        return limits[-1]
+
+    patch_module_asyncio(monkeypatch, download_io, timeout=timeout)
     # A regressed synchronous close must fail within a bounded time, not hang pytest.
     fallback_release = threading.Timer(1.5, release.set)
     fallback_release.start()
@@ -725,6 +734,9 @@ async def test_slow_file_io_drains_without_blocking_the_loop(
         assert time.perf_counter() - tick_started < 0.5, "File cleanup blocked the event loop"
         assert not download.done()
         assert cleanup_threads == []
+        if cancellation == "timeout":
+            # After a stall the limit runs for another round, longer than the sleep above.
+            await wait_until(lambda: any(limit.expired() for limit in limits))
         release.set()
         expected = module._DownloadAttemptError if cancellation == "timeout" else asyncio.CancelledError
         with pytest.raises(expected):

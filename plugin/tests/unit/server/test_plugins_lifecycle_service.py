@@ -2225,7 +2225,7 @@ async def test_start_plugin_applies_runtime_startup_timeout_to_legacy_host_and_c
 
         async def start(self) -> None:
             self.started = True
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(30)  # Only the limit ends this, also when the machine stands still for seconds.
 
         async def shutdown(self, timeout: float = module.PLUGIN_SHUTDOWN_TIMEOUT) -> None:
             self.stopped = True

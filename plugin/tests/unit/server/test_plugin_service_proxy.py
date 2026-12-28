@@ -826,7 +826,7 @@ async def test_trailing_empty_segment_redirect_base_query_port_and_stalled_uploa
 
             async def stream(self):
                 yield b"part-1"
-                await asyncio.sleep(5.0)
+                await asyncio.sleep(30)  # Only the limit ends this, also when the machine stands still for seconds.
 
         class _StallAwareClient:
             is_closed = False
