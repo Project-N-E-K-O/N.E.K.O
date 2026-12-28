@@ -126,6 +126,13 @@ class ClientBootstrapCoordinator(SessionCollaborator):
         # OmniRealtimeClient stores as .on_connection_error
         if isinstance(session, realtime_type):
             session.on_connection_error = on_connection_error
+
+            async def on_external_submit_reconnect(session_ref=session):
+                # Preparation already handles its own reconnect. A later one
+                # inside submission needs the same Core-owned listener swap.
+                return await host._restart_message_handler_after_session_reconnect(session_ref)
+
+            session.on_external_submit_reconnect = on_external_submit_reconnect
         # OmniOfflineClient stores as .handle_connection_error
         elif isinstance(session, offline_type):
             session.handle_connection_error = on_connection_error

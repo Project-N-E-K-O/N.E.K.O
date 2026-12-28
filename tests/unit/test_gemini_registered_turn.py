@@ -456,7 +456,7 @@ async def test_gemini_external_asr_decline_follows_the_submitted_input(native, a
     assert registered_user_turn(manager) is original and original.enable_declined
 
 
-async def _submit_across_reconnect(manager, *, during_wait=None):
+async def _submit_across_reconnect(manager, *, during_wait=None, replacement=None):
     """A predecessor becomes outstanding between ASR preparation and send."""
     await _prepare_independent_input(manager)
     client = manager.session
@@ -470,7 +470,8 @@ async def _submit_across_reconnect(manager, *, during_wait=None):
     async def reconnect(*args, **kwargs):
         if during_wait is not None:
             during_wait()
-        client.ws = client._gemini_session = _GeminiSession()
+        client.ws = client._gemini_session = replacement or _GeminiSession()
+        client._fatal_error_occurred = False
         client._on_connection_attached()
 
     client.connect = reconnect
@@ -677,3 +678,109 @@ async def test_early_decline_cannot_follow_a_new_owner(native, change):
     await receive(output_transcription=SimpleNamespace(text="Reply"))
     current = registered_user_turn(manager)
     assert current is None or not current.enable_declined
+
+
+@pytest.mark.parametrize("signal", ["start", "activity", "words", "together", "tool_first"])
+async def test_silent_gemini_completion_keeps_retry_but_not_next_input(native, signal):
+    manager, session, receive = native
+    await receive(input_transcription=SimpleNamespace(text="First request"))
+    await receive(call="ask")
+    await _decline(manager)
+    await receive(turn_complete=True)
+    await receive(call="same-request")
+    assert cards.waiting_card(manager.lanlan_name) is None
+    if signal in ("start", "activity", "tool_first"):
+        await receive(start=signal != "activity", activity=signal == "activity")
+    if signal != "tool_first":
+        await receive(start=signal == "together", input_transcription=SimpleNamespace(text="New request"))
+    await receive(call="next-request")
+    assert [row[0].id for row in session.tool_responses] == ["ask", "same-request", "next-request"]
+    assert cards.waiting_card(manager.lanlan_name)
+    await _decline(manager)
+    if signal == "tool_first":
+        await receive(input_transcription=SimpleNamespace(text="New request"))
+    await receive(output_transcription=SimpleNamespace(text="Reply"))
+    assert registered_user_turn(manager).enable_declined
+
+
+async def test_gemini_submit_reconnect_delivers_through_replacement_listener(native):
+    import asyncio
+
+    from tests.unit.test_realtime_tool_ownership import _GeminiReceiveSession
+
+    manager, _, _ = native
+    client = manager.session
+    manager._init_session_lifecycle_state()
+    manager.is_active = True
+    old = client.ws = client._gemini_session = _GeminiReceiveSession()
+    replacement = _GeminiReceiveSession()
+    received = asyncio.Queue()
+    responses = asyncio.Queue()
+
+    async def on_text(text, first):
+        received.put_nowait((text, first))
+
+    async def on_result(*, function_responses):
+        responses.put_nowait(function_responses[0].id)
+
+    client.on_text_delta = on_text
+    replacement.send_tool_response = on_result
+    manager._bind_session_lifecycle_callbacks(client)
+    listener = manager.message_handler_task = asyncio.create_task(client.handle_messages())
+    try:
+        async with asyncio.timeout(4):
+            await old.receive_started.wait()
+            original = await _submit_across_reconnect(manager, replacement=replacement)
+            assert manager.message_handler_task is not listener
+            assert listener.done()
+            await replacement.receive_started.wait()
+            reply = _gemini_response()
+            reply.server_content = SimpleNamespace(
+                model_turn=None, output_transcription=SimpleNamespace(text="Reply")
+            )
+            replacement._responses.put_nowait(reply)
+            assert await received.get() == ("Reply", True)
+            current = registered_user_turn(manager)
+            assert current is not None and current.serial == original.serial
+            for call_id in ("ask", "retry"):
+                replacement._responses.put_nowait(_gemini_response(calls=((call_id, ENABLE_NEKOPOWER_TOOL_NAME),)))
+                assert await responses.get() == call_id
+                if call_id == "ask":
+                    await _decline(manager)
+            assert cards.waiting_card(manager.lanlan_name) is None
+    finally:
+        for task in {listener, manager.message_handler_task}:
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        await _wait_for_tool_tasks(client)
+
+
+@pytest.mark.parametrize("change", ["ended", "swapped", "another_connection"])
+async def test_gemini_submit_reconnect_cannot_send_after_losing_the_listener(native, change):
+    manager, _, _ = native
+    manager._init_session_lifecycle_state()
+    manager.is_active = True
+    manager.message_handler_task = None
+    client = manager.session
+    manager._bind_session_lifecycle_callbacks(client)
+    replacement = _GeminiSession()
+
+    def lose_listener():
+        if change == "ended":
+            manager.is_active = False
+        elif change == "swapped":
+            manager.session = object()
+        else:
+            async def replaced_again(session):
+                assert session is client
+                client._on_connection_attached()
+                return True
+
+            manager._restart_message_handler_after_session_reconnect = replaced_again
+
+    with pytest.raises(RuntimeError, match="lost its receive loop"):
+        await _submit_across_reconnect(manager, during_wait=lose_listener, replacement=replacement)
+    assert manager.message_handler_task is None
+    assert not replacement.client_contents
+    assert client._gemini_external_outcome_token is None

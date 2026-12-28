@@ -177,6 +177,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self.on_output_transcript = on_output_transcript
         self.turn_detection_mode = turn_detection_mode
         self.on_connection_error = on_connection_error
+        self.on_external_submit_reconnect = None
         self.on_response_done = on_response_done
         self.on_silence_timeout = on_silence_timeout
         self.on_status_message = on_status_message

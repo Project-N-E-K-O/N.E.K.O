@@ -134,6 +134,7 @@ class TranscriptRotation:
         self.opened_sid = None
         self.scope = getattr(client, "_tool_scope_generation", 0)
         self.after_reply = after_reply
+        self.completed = False
         self.first_on_connection = getattr(client, "_voice_connection_epoch", None) == (
             getattr(client, "_connection_generation", None), getattr(client, "_current_turn_epoch", None)
         )

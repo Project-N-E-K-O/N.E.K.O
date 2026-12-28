@@ -956,12 +956,16 @@ class _GeminiMixin:
         if self._is_responding and not interrupted:
             return
         if pending is not None:
-            # A late start retires tool tasks, not the input they belong to.
-            # Keep the old callback scoped to its original generation.
-            if pending.scope != self._tool_scope_generation:
+            # A tool-only reply may finish without opening a speech ID. Keep
+            # its receipt for retries until a new onset or new words arrive.
+            if pending.completed and (speech_started or words):
+                self._pending_voice_rotation = TranscriptRotation(self, after_reply=True)
+            # A late start before completion retires tasks, not the input.
+            elif pending.scope != self._tool_scope_generation:
                 successor = TranscriptRotation(self, after_reply=pending.after_reply or interrupted)
                 successor.tool_key = pending.tool_key
                 successor.registration = pending.registration
+                successor.completed = pending.completed
                 self._pending_voice_rotation = successor
             return
         # A transcript tail buffered during output cannot start a turn by
@@ -1347,6 +1351,11 @@ class _GeminiMixin:
                         and event_owner_is_current()
                     ):
                         self._gemini_completed_epoch = self._current_turn_epoch
+                        pending = TranscriptRotation.pending(self)
+                        if (pending is not None and pending.registration is None
+                                and not self._skip_until_next_response and proactive_token is None
+                                and external_outcome_token is None):
+                            pending.completed = True
                         # Gemini has no per-event turn ID. Use the existing
                         # turn/cancellation classification and this event's
                         # snapshot, never a marker replaced across callbacks.
