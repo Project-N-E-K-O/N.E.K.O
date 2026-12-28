@@ -714,6 +714,55 @@ async def test_gemini_completion_keeps_retry_but_not_next_input(native, signal, 
     assert registered_user_turn(manager).enable_declined
 
 
+@pytest.mark.parametrize("case", ["late_tail", "at_limit", "new_voice", "after_limit"])
+async def test_gemini_decline_distinguishes_late_output_from_new_speech(native, monkeypatch, case):
+    from main_logic.omni_realtime_client import _audio
+
+    manager, _, receive = native
+    client = manager.session
+    now = 100.0
+    clock = Mock(wraps=_gemini_support.time)
+    clock.time = lambda: now
+    monkeypatch.setattr(_gemini_support, "time", clock)
+    monkeypatch.setattr(_audio, "time", clock)
+    client.on_text_delta = AsyncMock()
+
+    await receive(input_transcription=SimpleNamespace(text="First request"))
+    await receive(output_transcription=SimpleNamespace(text="First reply"))
+    client.on_text_delta.assert_awaited_once_with("First reply", True)
+    assert client._ai_recent_activity_time == now
+    first = registered_user_turn(manager)
+    first_id = manager.current_speech_id
+    await receive(call="ask")
+    await _decline(manager)
+    await receive(turn_complete=True)
+
+    window = client._ai_recent_activity_window
+    now += {"at_limit": window, "after_limit": window + 0.01}.get(case, window / 2)
+    if case in ("late_tail", "at_limit"):
+        await receive(output_transcription=SimpleNamespace(text="Late fragment"))
+        client.on_text_delta.assert_awaited_with("Late fragment", False)
+        assert manager.current_speech_id == first_id and registered_user_turn(manager) is first
+        await receive(call="retry")
+        assert cards.waiting_card(manager.lanlan_name) is None
+        return
+
+    # An immediate answer needs fresh speech activity. Outside the window
+    # the new output can open its own reply without a local audio sample.
+    if case == "new_voice":
+        loud = client.note_pcm16_ingress_activity((12000).to_bytes(2, "little") * 320)
+        assert loud
+    await receive(start=True)
+    await receive(call="new")
+    assert cards.waiting_card(manager.lanlan_name)
+    await receive(input_transcription=SimpleNamespace(text="Second request"))
+    await receive(output_transcription=SimpleNamespace(text="Second reply"))
+    client.on_text_delta.assert_awaited_with("Second reply", True)
+    second = registered_user_turn(manager)
+    assert manager.current_speech_id != first_id and second is not None and second is not first
+    assert first.enable_declined and not second.enable_declined
+
+
 async def test_gemini_submit_reconnect_delivers_through_replacement_listener(native):
     import asyncio
 
