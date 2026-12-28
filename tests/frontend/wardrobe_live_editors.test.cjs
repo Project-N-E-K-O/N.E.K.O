@@ -42,7 +42,7 @@ function fixture(t) {
         }
     });
     window.eval(read('js/local-mutation-fetch.js'));
-    const RequestHelper = {async fetchJson(url,opts) {
+    const RequestHelper = {async fetchJson(url,opts = {}) {
         if (opts?.method === 'POST') assert.equal(opts.send,window.localMutationFetch);
         if (url==='/api/config/preferences') return [structuredClone(state.prefs)];
         if (url==='/api/live2d/model_parameters/cat') return {success:true};
@@ -54,9 +54,23 @@ function fixture(t) {
             return {success: !state.failMirror};
         }
         assert.equal(url,'/mapping');
-        if (opts.body) state.mapping = JSON.parse(opts.body);
+        if (opts.body) {
+            await state.beforeWrite?.();
+            state.mapping = JSON.parse(opts.body);
+        }
         return {success:true,config:structuredClone(state.mapping)};
     }};
+    const controller = read('js/model_manager/page-controller.js');
+    const sidebar = {
+        RequestHelper, modelManagerMutationFetch:window.localMutationFetch,
+        emotionMappingUrl:()=>active.mappingUrl, live2dPreviewStillCurrent:()=>true
+    };
+    vm.runInNewContext(
+        controller.slice(controller.indexOf('const mappingChanges = '),controller.indexOf('// 添加常驻表情')) +
+        controller.slice(controller.indexOf('function savePersistentExpressions('),controller.indexOf('// 删除常驻表情')),
+        sidebar
+    );
+    active.queueMappingChange = sidebar.queueMappingChange;
     vm.runInNewContext(helpers + read('js/model_manager/live-editors.js'), {
         Live2DManager, window, document:window.document, structuredClone, RequestHelper, sendMessageToMainPage(){}
     });
@@ -66,7 +80,7 @@ function fixture(t) {
         field.value = value;
         field.onchange();
     };
-    return {window,panel,state,manager,editor,set,save:panel.querySelector('.le-save')};
+    return {window,panel,state,manager,editor,set,sidebar,save:panel.querySelector('.le-save')};
 }
 
 test('face edits merge with fresh layout and parameters, excluding blink overrides', async t => {
@@ -226,6 +240,52 @@ for (const success of [true,false]) {
         assert.equal(writes.length,2);
         assert.equal(Boolean(writes[1].extra),success);
         assert.ok(writes[1].head);
+    });
+}
+
+test('mapping queues isolate models and release failed saves', async t => {
+    const {sidebar:{queueMappingChange}} = fixture(t);
+    const gate = Promise.withResolvers();
+    const first = queueMappingChange('/cat', () => gate.promise);
+    const next = queueMappingChange('/cat', () => 'recovered');
+    assert.equal(await queueMappingChange('/other', () => 'independent'), 'independent');
+    gate.reject(new Error('save failed'));
+    await assert.rejects(first, /save failed/);
+    assert.equal(await next, 'recovered');
+});
+
+for (const moodFirst of [true, false]) {
+    test('mood edits survive overlapping persistent expression ' + (moodFirst ? 'add' : 'remove'), async t => {
+        const {panel,state,editor,save,sidebar} = fixture(t);
+        const files = ['idle.exp3.json'];
+        if (!moodFirst) state.mapping.expressions['常驻'] = files;
+        await editor.open('mood');
+        panel.querySelector('.le-choices input').click();
+        const editPersistent = () => sidebar.changePersistentExpressions(1, ({config}) => {
+            config.expressions['常驻'] = moodFirst ? files : [];
+            return config;
+        });
+        const started = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        let writes = 0;
+        state.beforeWrite = async () => {
+            if (++writes === 1) {
+                started.resolve();
+                await release.promise;
+            }
+        };
+        const first = moodFirst ? save.onclick() : editPersistent();
+        await started.promise;
+        if (moodFirst) editor.close();
+        const second = moodFirst ? editPersistent() : save.onclick();
+        await new Promise(resolve => setImmediate(resolve));
+        const concurrentWrites = writes;
+        release.resolve();
+        await Promise.all([first,second]);
+        assert.equal(concurrentWrites,1);
+        assert.equal(writes,2);
+        assert.deepEqual(state.mapping.expressions.happy,[]);
+        assert.deepEqual(state.mapping.expressions['常驻'],moodFirst ? files : []);
     });
 }
 

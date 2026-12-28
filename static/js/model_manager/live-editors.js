@@ -204,18 +204,20 @@ window.createLiveEditors = function (panel, tr, framePreview) {
             render();
         };
         s.persist = async () => {
-            const {config} = await request(s.mappingUrl);
-            if (!config) throw new Error(tr('missing'));
-            for (const [key, changes] of Object.entries(s.draft)) {
-                config[key] ||= {};
-                for (const [name, list] of Object.entries(changes)) {
-                    // An explicit [] clears the server's matching FileReferences too.
-                    config[key][name] = list;
-                    if (config[name]) delete config[name][key.slice(0,-1)];
+            base = await s.queueMappingChange(s.mappingUrl, async () => {
+                const {config} = await request(s.mappingUrl);
+                if (!config) throw new Error(tr('missing'));
+                for (const [key, changes] of Object.entries(s.draft)) {
+                    config[key] ||= {};
+                    for (const [name, list] of Object.entries(changes)) {
+                        // An explicit [] clears the server's matching FileReferences too.
+                        config[key][name] = list;
+                        if (config[name]) delete config[name][key.slice(0,-1)];
+                    }
                 }
-            }
-            await request(s.mappingUrl,config);
-            base = config;
+                await request(s.mappingUrl,config);
+                return config;
+            });
             // A panel switch can finish before the write. Update only the
             // committed model and leave its verified, unrelated groups intact.
             if (window.getWardrobeLiveModel()?.model === s.model) {

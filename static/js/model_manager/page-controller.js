@@ -9433,7 +9433,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             character: window._modelManagerCharacterName,
             markPath: currentModelInfo.path,
             layout: wardrobeInitialLayout, model: live2dModel, name: currentModelInfo.name, path: live2DPreferencePath(currentModelInfo),
-            mappingUrl: emotionMappingUrl(), workshop: workshopPreviewLoaded(),
+            mappingUrl: emotionMappingUrl(), queueMappingChange, workshop: workshopPreviewLoaded(),
             motions: currentModelFiles.motion_files || [], expressions: currentModelFiles.expression_files || [],
             reloadMapping: () => loadEmotionMappingForModel(currentModelInfo.name)
         };
@@ -9494,18 +9494,27 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    // 每次增删都是读出整份配置、改完写回，要一个接一个做，否则后写的会盖掉先写的
-    let lastPersistentChange = Promise.resolve();
+    // 情感和常驻表情共用整份配置。同一地址的读、改、写必须一起排队，切换面板也不能中断。
+    const mappingChanges = new Map();
+    function queueMappingChange(mappingUrl, operation) {
+        const previous = mappingChanges.get(mappingUrl) || Promise.resolve();
+        const result = previous.then(operation);
+        const release = () => {
+            if (mappingChanges.get(mappingUrl) === tail) mappingChanges.delete(mappingUrl);
+        };
+        const tail = result.then(release, release);
+        mappingChanges.set(mappingUrl, tail);
+        return result;
+    }
+
     function changePersistentExpressions(loadGeneration, change) {
         const mappingUrl = emotionMappingUrl();     // 排队时可能换了模型，地址以点的那一刻为准
-        const result = lastPersistentChange.then(async () => {
+        return queueMappingChange(mappingUrl, async () => {
             if (!live2dPreviewStillCurrent(loadGeneration)) return null;
             const data = await RequestHelper.fetchJson(mappingUrl);
             const config = live2dPreviewStillCurrent(loadGeneration) ? change(data) : null;
             return config && savePersistentExpressions(mappingUrl, config);
         });
-        lastPersistentChange = result.catch(() => {});
-        return result;
     }
 
     // 添加常驻表情
