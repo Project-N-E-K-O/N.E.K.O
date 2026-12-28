@@ -1781,7 +1781,7 @@ class VRMManager {
         const isCurrent = () => this._idleRecovery === recovery
             && !this._isDisposed && this._isLoadTokenActive(loadToken);
         const MAX_ATTEMPTS = 20;      // 最多尝试 20 次
-        const INTERVAL_MS = 500;      // 每次间隔 500ms -> 总计最长约 10s
+        const INTERVAL_MS = 500;      // 等待其他播放请求期间暂停计时
         let attempts = 0;
 
         const attempt = async () => {
@@ -1810,7 +1810,14 @@ class VRMManager {
 
             // A newer request may still be parsing. Starting another clip now
             // would invalidate that request before it can produce an action.
-            if (this.animation && this._pendingVrmPlayback?.loadToken !== loadToken) {
+            if (this._pendingVrmPlayback?.loadToken === loadToken) {
+                recovery.resume = () => {
+                    recovery.resume = null;
+                    if (isCurrent()) recovery.timer = setTimeout(attempt, INTERVAL_MS);
+                };
+                return;
+            }
+            if (this.animation) {
                 try {
                     const started = await this.playVRMAAnimation(idleAnimationUrl, {
                         loop: true,
@@ -1849,7 +1856,10 @@ class VRMManager {
             try {
                 return await this.animation.playVRMAAnimation(normalizeBundledVrmAnimationPath(url), opts);
             } finally {
-                if (this._pendingVrmPlayback === request) this._pendingVrmPlayback = null;
+                if (this._pendingVrmPlayback === request) {
+                    this._pendingVrmPlayback = null;
+                    this._idleRecovery?.resume?.();
+                }
             }
         }
         return false;

@@ -3360,7 +3360,10 @@ for (const success of [true,false]) {
         first.resolve(false);
         await interrupted;
         await tick();
+        // More than 20 half-second intervals may elapse before parsing finishes.
+        for (let i=0;i<25 && timers.size;i++) await tick();
         assert.equal(attempts,1);
+        assert.equal(timers.size,0);
         motion.resolve();
         if (success) await manual;
         else await assert.rejects(manual,/bad manual clip/);
@@ -3369,6 +3372,36 @@ for (const success of [true,false]) {
         assert.equal(timers.size,0);
     });
 }
+
+test('VRM recovery waits for the latest clip and respects cancellation while paused',async()=>{
+    for (const reason of ['cancel','dispose','replace','retry']) {
+        const {manager,timers,tick} = vrmBootstrapFixture();
+        const older=Promise.withResolvers(), newer=Promise.withResolvers();
+        let attempts=0;
+        manager.animation.playVRMAAnimation = async (url,opts)=>{
+            if (opts.isIdle) { attempts++; return false; }
+            return url==='older' ? older.promise : newer.promise;
+        };
+        manager._scheduleIdleAnimationRetry(1,'wait03');
+        const first=manager.playVRMAAnimation('older',{});
+        await tick();
+        assert.equal(timers.size,0);
+        const second=manager.playVRMAAnimation('newer',{});
+        older.resolve(false);
+        await first;
+        assert.equal(timers.size,0);
+        if (reason==='cancel') manager.cancelIdleAnimationRetry();
+        if (reason==='dispose') manager._isDisposed=true;
+        if (reason==='replace') manager._activeLoadToken++;
+        newer.resolve(false);
+        await second;
+        if (reason==='retry') {
+            for(let i=0;i<20;i++) await tick();
+            assert.equal(attempts,20);
+        }
+        assert.equal(timers.size,0);
+    }
+});
 
 test('a cancelled VRM bootstrap retry cannot start or reschedule after a pending load', async()=>{
     const {manager,timers} = vrmBootstrapFixture();
@@ -4406,7 +4439,8 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         assert.ok(JSON.parse(data.get('B'))[0].keys.includes('alternate'));
     });
 
-    for (const scenario of ['committed','lost-reply','orphaned','switch-during-cleanup','edit-during-cleanup']) test(mode+' linked save retry: '+scenario, async () => {
+    for (const scenario of ['committed','lost-reply','orphaned','switch-during-cleanup','edit-during-cleanup',
+        ...(mode==='vrm'?['clear-during-reload','edit-during-reload','revert-during-reload']:[])]) test(mode+' linked save retry: '+scenario, async () => {
         const staged=await stageCollectionLink([],false,type);
         const checks=[];
         let destination, save, server, available=false, fallback=false;
@@ -4469,6 +4503,48 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady(')
             + section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'),ctx);
         const originalSource=staged.data.get('A');
+        if (scenario.endsWith('-during-reload')) {
+            available=true;
+            destination={_reserved:{character_uid:'uid-b',get avatar(){return avatar();}}};
+            const fixture=vrmReloadFixture();
+            fixture.failed=false;
+            const reload=fixture.ctx;
+            const defaults=['wait01.vrma'];
+            const saved=scenario==='edit-during-reload' ? defaults : ['saved.vrma'];
+            if (saved!==defaults) fixture.target.idle_animation=saved[0];
+            let selected=[];
+            const edited=scenario==='clear-during-reload' ? [] : ['other.vrma'];
+            Object.assign(reload,{
+                vrmAdmittedSelectionLoad:reload.selectionJob,
+                getSelectedIdleAnimations:()=>selected,
+                setSelectedIdleAnimations:(_,urls)=>{selected=Array.from(urls);},
+                startIdleRotation(){}, captureVrmLightingSnapshot:()=>({}),
+                loadIdleAnimationOptions:async()=>{
+                    selected=edited;
+                    reload.onIdleAnimationCheckboxChange('vrm');
+                    selected=defaults;
+                    return true;
+                }
+            });
+            vm.runInContext(section('function onIdleAnimationCheckboxChange(', 'async function loadIdleAnimationOptions()'),reload);
+            ctx.captureSettingsSnapshot=()=>({idleAnimation:JSON.stringify(selected)});
+            ctx.loadCurrentCharacterModel=async (binding,uid,savedControls)=>{
+                reload.e.restoreOwner={name:'B',uid,savedControls};
+                return fixture.reload();
+            };
+            staged.ctx.RequestHelper.fetchJson=async()=>{
+                if (scenario==='revert-during-reload') selected=saved;
+                return {'猫娘':{B:destination}};
+            };
+            await save();
+            const dirty=scenario!=='revert-during-reload';
+            assert.equal(ctx.linkedTarget,null);
+            assert.deepEqual(selected,dirty ? edited : saved);
+            assert.equal(window._savedModelSnapshot.idleAnimation,JSON.stringify(saved));
+            assert.equal(window.hasUnsavedChanges,dirty);
+            assert.equal(notices.at(-1),dirty?'wardrobe.unsaved':'wardrobe.saved');
+            return;
+        }
         if (scenario==='edit-during-cleanup') {
             available=true;
             destination={_reserved:{character_uid:'uid-b',get avatar(){return avatar();}}};

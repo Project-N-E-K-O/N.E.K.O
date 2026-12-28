@@ -6327,6 +6327,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // Missing or partial settings must not inherit the prior character's sliders.
                 const lighting = { outlineWidthScale: 1, ...window.VRM_DEFAULT_LIGHTING, ...charData.lighting };
                 if (applyLightingValues(lighting, { requireReady: true }) === false) return false;
+                if (owner?.savedControls) Object.assign(owner.savedControls, captureVrmLightingSnapshot());
                 vrmLoad.name = characterName;
                 vrmLoad.uid = uid;
             }
@@ -6338,17 +6339,26 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 否则我的 loadModel bootstrap (wait03) 会在此后无法被用户保存的 idle 列表覆盖。
                 const vrmIdleReady = await loadIdleAnimationOptions();
                 if (isSuperseded()) return false;
-                let vrmIdleAnims = options.selectionJob?.idleSelection
-                    ?? charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation;
-                if (typeof vrmIdleAnims === 'string') vrmIdleAnims = vrmIdleAnims ? [vrmIdleAnims] : [];
+                const picker = 'vrm-idle-animation-multiselect';
+                let storedIdle = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation;
+                if (typeof storedIdle === 'string') storedIdle = storedIdle ? [storedIdle] : [];
+                const editedIdle = options.selectionJob?.idleSelection;
+                let vrmIdleAnims = editedIdle ?? storedIdle;
                 if (Array.isArray(vrmIdleAnims) && !vrmIdleAnims.length) stopVrmIdlePlayback();
                 if (options.restore && !vrmIdleReady) {
                     if (linkedTarget) return false;
                     showModelManagerToast(t('modelManager.loadAnimationListFailed', '加载动作列表失败'), 4000, 'warning');
                     return charData;
                 }
+                // Read the destination in picker order (including catalog defaults)
+                // before replaying edits made while the model was loading.
+                if (Array.isArray(storedIdle)) setSelectedIdleAnimations(picker, storedIdle);
+                if (owner?.savedControls) {
+                    owner.savedControls.idleAnimation = JSON.stringify(getSelectedIdleAnimations(picker));
+                }
+                if (editedIdle) setSelectedIdleAnimations(picker, editedIdle);
                 if (vrmIdleAnims == null && options.restore) {
-                    const defaults = getSelectedIdleAnimations('vrm-idle-animation-multiselect');
+                    const defaults = getSelectedIdleAnimations(picker);
                     if (defaults.length) startIdleRotation('vrm', defaults);
                 }
                 if (Array.isArray(vrmIdleAnims)) {
@@ -6358,7 +6368,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     ).map(input => input.value));
                     vrmIdleAnims = vrmIdleAnims.map(url =>
                         normalizeBundledVrmAnimationUrl(url, availableIdleAnimationValues));
-                    setSelectedIdleAnimations('vrm-idle-animation-multiselect', vrmIdleAnims);
                     if (vrmIdleAnims.length > 0) {
                         startIdleRotation('vrm', vrmIdleAnims);
                     }
@@ -7660,7 +7669,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (!restoreOnly) await window.refreshWardrobeBindings?.({afterSave:true});
                 if (bindingOnly && modelFullySaved) {
                     const entry = modelSaveResult.details?.workshopEntry;
-                    if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expectedBinding, linkedSaveReceipt.uid) !== true
+                    const savedControls = {};
+                    if (!isCurrentPreview() || await loadCurrentCharacterModel(
+                        modelSaveResult.details?.expectedBinding, linkedSaveReceipt.uid, savedControls
+                    ) !== true
                         || (entry && window.live2dManager?._lastLoadedModelPath !== entry)) {
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
                         const sourceState = await linkedSaveReceipt.cleanup?.checkSource?.();
@@ -7678,7 +7690,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     // Binding only restores the destination controls. Edits during
                     // either cleanup read have not been submitted to the server.
-                    const restoredSettings = captureSettingsSnapshot();
+                    const restoredSettings = { ...captureSettingsSnapshot(), ...savedControls };
                     if (linkedSaveReceipt.cleanup) {
                         const receipt = linkedSaveReceipt;
                         const valid = await verifyTransferDestination(receipt).catch(() => null);
@@ -9760,7 +9772,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else {
             characterLoading = true;
             try {
-                if (await loadCurrentCharacterModel(null, uid) !== true) {
+                const savedControls = {};
+                if (await loadCurrentCharacterModel(null, uid, savedControls) !== true) {
                     history.replaceState(history.state, '', previous.url);
                     window._modelManagerCharacterName = previous.name;
                     window._modelManagerLocalLink = previous.localLink;
@@ -9775,7 +9788,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     return false;
                 }
                 window._modelManagerModelChangedSinceSave = false;
-                window._savedModelSnapshot = captureSettingsSnapshot();
+                window._savedModelSnapshot = { ...captureSettingsSnapshot(), ...savedControls };
             } finally {
                 characterLoading = false;
             }
@@ -9915,7 +9928,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    async function loadCurrentCharacterModel(expectedBinding = null, expectedUid = expectedBinding ? linkedUid : null) {
+    async function loadCurrentCharacterModel(expectedBinding = null, expectedUid = expectedBinding ? linkedUid : null, savedControls = null) {
         try {
             window._modelManagerLoadedFallbackModel = false;
             // 自动加载链携带的手动选择世代号：本链的任何 await（取角色名、
@@ -9941,7 +9954,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if ((expectedBinding || expectedUid) && ownerUid !== expectedUid) return false;
             // Bind the async 3D change events to this read, including a legacy null UID.
             // A missing settings service is recoverable, a different card is not.
-            const restoreOwner = { name: characterName, uid: ownerUid };
+            const restoreOwner = { name: characterName, uid: ownerUid, savedControls };
 
             // 手动选择世代号复查（在 catgirlConfig 提取之后）：用户已手动选过模型，
             // 自动加载链整体让位——但休眠 Live2D 绑定仍须记录。当前类型不是 live2d
