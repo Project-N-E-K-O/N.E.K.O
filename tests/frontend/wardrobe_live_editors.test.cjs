@@ -249,6 +249,7 @@ for (const type of ['mmd', 'vrm']) {
             wardrobe.indexOf("document.getElementById('live3d-emotion-config-btn').addEventListener")),ctx);
         const html = fs.readFileSync(path.join(root,'templates',type+'_emotion_manager.html'),'utf8');
         const flush = () => new Promise(resolve=>setImmediate(resolve));
+        const mappings = new Map();
         async function open(url) {
             models.selectedOptions = [{value:url, dataset:{subType:type}, textContent:'cat'}];
             ctx.syncMoodFrame('looks');
@@ -261,9 +262,21 @@ for (const type of ['mmd', 'vrm']) {
             window.mmdManager = {currentModel:{url},expression:{getMorphNames:()=>['happy','sad']}};
             window.VRMEmotionSource = {request:info=>({state:'ready', modelUrl:info.url, expressions:['happy','sad']}),
                 isCurrent:()=>true};
-            const mapping = {happy:['happy']};
-            w.fetch = async endpoint => ({ok:true,json:async()=>endpoint.endsWith('/models')
-                ? {success:true,models:[{name:'cat',url},{name:'other',url:'/other'}]} : {success:true,config:mapping,mapping}});
+            w.fetch = async (endpoint,init) => {
+                if (endpoint.endsWith('/models')) return {ok:true,json:async()=>({
+                    success:true,models:[{name:'cat',url},{name:'other',url:'/other'}]
+                })};
+                const route = new URL(endpoint,'http://neko.test');
+                const model = type === 'mmd' ? route.searchParams.get('model') : decodeURIComponent(route.pathname.split('/').pop());
+                if (init?.method === 'POST') {
+                    const body = JSON.parse(init.body);
+                    if (type === 'mmd') mappings.set(body.model,body.mapping);
+                    else mappings.set(model,body);
+                    return {ok:true,json:async()=>({success:true})};
+                }
+                const mapping = mappings.get(model) ?? {happy:['happy']};
+                return {ok:true,json:async()=>type === 'mmd' ? {success:true,mapping} : {success:true,config:mapping}};
+            };
             w.eval(read('js/'+type+'_emotion_manager.js'));
             await flush();
             assert.equal(w.document.getElementById('save-btn').disabled,false);
@@ -272,6 +285,65 @@ for (const type of ['mmd', 'vrm']) {
         }
         return {window, open, flush};
     }
+
+    test(type + ' reloads the submitted mapping after the host clears its draft', async t => {
+        const {window, open} = inlineFixture(t);
+        const first = await open('/a/cat');
+        first.check('happy').click();
+        first.check('sad').click();
+        await first.save();
+        assert.equal(window.hasWardrobeEditorDrafts(),false);
+        await open('/b/cat');
+        const back = await open('/a/cat');
+        assert.equal(back.check('happy').checked,false);
+        assert.equal(back.check('sad').checked,true);
+    });
+
+    if (type === 'mmd') test('MMD blocks overlapping saves until the original model finishes', async t => {
+        const {window, open, flush} = inlineFixture(t);
+        const {w, check, save} = await open('/a/cat');
+        const saveBtn = w.document.getElementById('save-btn');
+        const resetBtn = w.document.getElementById('reset-btn');
+        const select = async name => {
+            w.document.querySelector('.singleselect-item[data-value="'+name+'"]').click();
+            await flush();
+        };
+        const pending = Promise.withResolvers();
+        const fetch = w.fetch;
+        let posts = 0;
+        w.fetch = async (url,init) => {
+            if (init?.method === 'POST' && ++posts === 1) await pending.promise;
+            return fetch(url,init);
+        };
+        check('sad').click();
+        const first = save();
+        check('happy').click();
+        const duplicate = save();
+        assert.equal(posts,1);
+        assert.equal(saveBtn.disabled,true);
+        assert.equal(resetBtn.disabled,true);
+        await select('other');
+        assert.equal(saveBtn.disabled,false);
+        await select('cat');
+        assert.equal(saveBtn.disabled,true);
+        assert.equal(resetBtn.disabled,true);
+        await save();
+        assert.equal(posts,1);
+        pending.resolve();
+        await Promise.all([first,duplicate]);
+        assert.equal(saveBtn.disabled,false);
+        assert.equal(resetBtn.disabled,false);
+        assert.equal(window.hasWardrobeEditorDrafts(),true);
+        assert.equal(check('happy').checked,false);
+        await save();
+        assert.equal(posts,2);
+        assert.equal(window.hasWardrobeEditorDrafts(),false);
+        await select('other');
+        assert.equal(check('sad').checked,false);
+        await select('cat');
+        assert.equal(check('happy').checked,false);
+        assert.equal(check('sad').checked,true);
+    });
 
     test(type + ' inline emotions survive frame replacement and only a matching save clears the draft', async t => {
         const {window, open} = inlineFixture(t);

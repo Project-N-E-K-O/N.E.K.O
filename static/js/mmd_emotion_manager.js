@@ -32,6 +32,15 @@
     let availableMorphs = [];
     let currentSavedMorphs = [];
     let currentSelectionId = 0;
+    // Mapping requests are keyed by model name, even across a picker round trip.
+    const savingModels = new Set();
+
+    function syncMappingButtons() {
+        const disabled = !currentModelInfo || emotionConfig.inert || savingModels.has(currentModelInfo.name);
+        saveBtn.disabled = disabled;
+        resetBtn.disabled = disabled;
+    }
+
     let readyMorphRevision = 0;
     let _statusHideTimer = null;
     let _statusMessageSource = null;
@@ -421,8 +430,7 @@
         currentSavedMorphs = [];
         availableMorphs = [];
         populateSelects();
-        saveBtn.disabled = true;
-        resetBtn.disabled = true;
+        syncMappingButtons();
         if (previewSection) previewSection.hidden = true;
         modelSelect.value = modelName;
         modelSingleselectText.removeAttribute('data-i18n');
@@ -442,8 +450,7 @@
                 const loaded = await loadEmotionMapping(modelName, selectionId);
                 if (selectionId === currentSelectionId) {
                     emotionConfig.inert = !loaded;
-                    saveBtn.disabled = !loaded;
-                    resetBtn.disabled = !loaded;
+                    syncMappingButtons();
                 }
             }
         });
@@ -940,6 +947,7 @@
         }
 
         const modelName = currentModelInfo.name;
+        if (savingModels.has(modelName)) return;
         const mapping = collectMapping();
         const submittedDraft = draft;
         const submitted = submittedDraft?.read();
@@ -949,6 +957,8 @@
             if (selectionId === currentSelectionId) showStatus(message, type);
         }
 
+        savingModels.add(modelName);
+        syncMappingButtons();
         try {
             const response = await fetch('/api/model/mmd/emotion_mapping', {
                 method: 'POST',
@@ -1008,11 +1018,15 @@
         } catch (error) {
             console.error('保存情感映射配置失败:', error);
             showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
+        } finally {
+            savingModels.delete(modelName);
+            if (currentModelInfo?.name === modelName) syncMappingButtons();
         }
     }
 
     // 重置配置
     function resetConfig() {
+        if (resetBtn.disabled) return;
         applyDefaultConfig();
         draft?.write(collectMapping());
         showStatus(() => t('mmdEmotionManager.configReset', '已重置为默认配置'), 'info');
