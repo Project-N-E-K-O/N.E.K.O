@@ -278,6 +278,87 @@ async def test_what_the_user_says_as_its_process_is_gone_is_told_to_the_next(wor
     assert (await saying[0], told_in(world.heard(), A)) == (True, [A])
 
 
+@pytest.mark.parametrize("on_record", ["before-that", "with-that", "after-that", "as-it-is-closed"])
+@pytest.mark.parametrize(("turn", "status"), [("goes_away", "failed"), ("fails", "failed"), ("is_stuck", "blocked")])
+async def test_what_the_user_says_as_a_worse_end_is_put_down_at_last(world: World, turn: str, status: str, on_record: str) -> None:
+    """They began to say it as that could not be written, and it comes to be on record as that is looked at again: just
+    before how it ended is, at the same moment, or once it is. Whichever comes first, they are not made to say it again."""
+    if world.name == BUILTIN and turn == "goes_away":
+        pytest.skip("it is worked on in no process of its own")
+    agents, ledger, saying, tried = world.host.task_agents, world.host.ledger, [], []
+    begun, goes_on = asyncio.Event(), asyncio.Event()
+    writes, gets, adds = agents._reporter.transition, ledger.get, ledger.to_tell_add
+    collects, closes = agents._collect_report_media_artifacts, agents._close_session
+
+    async def held_back() -> None:
+        if saying and asyncio.current_task() is saying[0] and not goes_on.is_set():
+            begun.set()
+            await goes_on.wait()
+
+    async def said() -> None:
+        goes_on.set()
+        assert await asyncio.wait_for(asyncio.shield(saying[0]), 10)
+
+    async def getting(commission_id: str) -> Any:
+        found = await gets(commission_id)
+        if on_record != "with-that":
+            # At work still, as whoever says it sees it.
+            await held_back()
+        return found
+
+    async def adding(*args: Any, **more: Any) -> Any:
+        row = await adds(*args, **more)
+        # On record, and whoever says it does not know yet.
+        await held_back()
+        return row
+
+    async def writing(commission_id: str, to: str, **values: Any) -> Any:
+        if to != status or goes_on.is_set():
+            return await writes(commission_id, to, **values)
+        if len(tried) < AT_ONCE:
+            tried.append(to)
+            if len(tried) == AT_ONCE:
+                world.script()
+                saying.append(asyncio.ensure_future(world.host.tell(commission_id, A)))
+                await begun.wait()
+            raise OSError("the disk is full")
+        if on_record == "with-that":
+            # (Written with nobody having waited to hear of it.)
+            await said()
+        moved = await writes(commission_id, to, **values)
+        if on_record == "after-that":
+            await said()
+        return moved
+
+    async def collecting(*args: Any, **more: Any) -> Any:
+        # (Nothing else takes time between this and how it ended being written.)
+        if len(tried) == AT_ONCE and not goes_on.is_set():
+            if on_record == "before-that":
+                await said()
+            elif on_record == "with-that":
+                asyncio.get_running_loop().call_later(0.05, goes_on.set)
+        return await collects(*args, **more)
+
+    async def closing(session: Any) -> None:
+        if on_record == "as-it-is-closed" and not goes_on.is_set():
+            await said()
+        await closes(session)
+
+    world.monkeypatch.setattr(ledger, "get", getting)
+    world.monkeypatch.setattr(ledger, "to_tell_add", adding)
+    world.monkeypatch.setattr(agents._reporter, "transition", writing)
+    world.monkeypatch.setattr(agents, "_collect_report_media_artifacts", collecting)
+    world.monkeypatch.setattr(agents, "_close_session", closing)
+    world.script(Turn(turn, says=STUCK))
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "done")
+    await world.released()
+    assert (len(tried), await saying[0], told_in(world.heard(), A)) == (AT_ONCE, True, [A])
+    # And they are told that it failed, or is stuck, only where it stood so by the time they said it.
+    stood = [event.payload["to"] for event in await ledger.events(commission_id) if event.type == "status"]
+    assert (status in stood) == (on_record in ("after-that", "as-it-is-closed"))
+
+
 async def held_end(world: World, *statuses: str) -> tuple[Any, asyncio.Event]:
     """Have a run end, and how it ended wait to be written until the event is set; returns its session between two looks at that."""
     agents, writable = world.host.task_agents, asyncio.Event()

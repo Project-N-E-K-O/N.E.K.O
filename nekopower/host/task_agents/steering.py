@@ -1882,8 +1882,22 @@ class SteeringMixin:
 
     async def _put_down(self, commission_id: str, kind: str, text: str, **more: Any) -> Word | None:
         """Put on record what is to be said to a commission (``Ledger.to_tell_add``); None for one that is done or stopped."""
-        row = await self._ledger.to_tell_add(commission_id, kind, text, **more)
-        return self._untold.add(Word.of(row)) if row is not None else None
+        through = asyncio.get_running_loop().create_future()
+        self._being_put_down.setdefault(commission_id, set()).add(through)
+        try:
+            row = await self._ledger.to_tell_add(commission_id, kind, text, **more)
+            return self._untold.add(Word.of(row)) if row is not None else None
+        finally:
+            left = self._being_put_down[commission_id]
+            left.discard(through)
+            if not left:
+                del self._being_put_down[commission_id]
+            through.set_result(None)
+
+    async def _all_put_down(self, commission_id: str) -> None:
+        """Wait until nothing that is to be said to a commission is being put on record: what waits for it is all there is."""
+        while writing := self._being_put_down.get(commission_id):
+            await asyncio.wait(writing)
 
     async def _read_untold(self, commission_id: str) -> None:
         """Have the index hold all that waits to be said to a commission, and no more, by the ledger: another process may have left some, and what waits with others as well may be over with one of those (``Ledger.to_tell_carry``)."""
@@ -1954,13 +1968,17 @@ class SteeringMixin:
         It is on its way to a place, being started, or being handed on; or
         its session is on its way out, or the end of its run being looked at:
         whoever sees to that comes back to what waits (``_start``,
-        ``_on_ended``, ``_release``).
+        ``_on_ended``, ``_release``). Not where the commission is over on
+        record by then: nobody comes back for that, and whoever says it has
+        it taken up again.
         """
         if commission_id in self._queue or commission_id in self._requeueing or self._being_handed_over(commission_id):
             return True
         session = self._sessions.get(commission_id)
         if session is None:
             return commission_id in self._taking_up
+        if session.stands is not None and session.stands.status in ENDED_STATUSES:
+            return False
         return (
             not session.ready or session.closing or session.settling > 0 or session.ending is not None
             or session.handing_back is not None or self._runtime_of(session) is None
