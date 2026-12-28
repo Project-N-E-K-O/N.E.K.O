@@ -6402,17 +6402,19 @@ async def test_current_rename_cancel_after_finalize_notifies_all_pages_before_pr
             patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=True)),
             patch.object(crud, "finalize_character_recent_rename", side_effect=finalize_success),
         ):
-            rename = asyncio.create_task(
-                crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
-            )
-            await asyncio.wait_for(finalize_entered.wait(), timeout=5)
-            # The notification code must retain sockets captured before the
-            # rename and also discover a manager socket replaced during finalize.
-            watcher_manager.websocket = reconnected_watcher_socket
-            rename.cancel()
-            with pytest.raises(asyncio.TimeoutError):
-                await asyncio.wait_for(asyncio.shield(rename), timeout=0.1)
-            release_finalize.set()
+            try:
+                rename = asyncio.create_task(
+                    crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+                )
+                await asyncio.wait_for(finalize_entered.wait(), timeout=5)
+                # The notification code must retain sockets captured before the
+                # rename and also discover a manager socket replaced during finalize.
+                watcher_manager.websocket = reconnected_watcher_socket
+                rename.cancel()
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(rename), timeout=0.1)
+            finally:
+                release_finalize.set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(rename, timeout=5)
 

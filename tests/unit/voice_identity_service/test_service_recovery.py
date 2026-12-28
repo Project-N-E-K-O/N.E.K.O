@@ -135,22 +135,24 @@ async def test_late_inference_is_wiped_and_cannot_commit_after_cancel(
         model=model,
         model_timeout_seconds=1.0,
     )
-    await service.initialize()
-    enrollment = await service.start_enrollment()
-    submission = asyncio.create_task(
-        service.submit_enrollment_segment(
-            enrollment.enrollment_id,
-            "profile-a",
-            1,
-            _pcm(),
+    try:
+        await service.initialize()
+        enrollment = await service.start_enrollment()
+        submission = asyncio.create_task(
+            service.submit_enrollment_segment(
+                enrollment.enrollment_id,
+                "profile-a",
+                1,
+                _pcm(),
+            )
         )
-    )
-    assert await asyncio.to_thread(model.started.wait, 1.0)
-    service._model_timeout_seconds = 0.05  # type: ignore[attr-defined]
-    assert await service.cancel_enrollment(enrollment.enrollment_id)
-    with pytest.raises(VoiceIdentityServiceError, match="model_unavailable"):
-        await service.start_enrollment()
-    model.release.set()
+        assert await asyncio.to_thread(model.started.wait, 1.0)
+        service._model_timeout_seconds = 0.05  # type: ignore[attr-defined]
+        assert await service.cancel_enrollment(enrollment.enrollment_id)
+        with pytest.raises(VoiceIdentityServiceError, match="model_unavailable"):
+            await service.start_enrollment()
+    finally:
+        model.release.set()
     with pytest.raises(VoiceIdentityServiceError, match="stale_enrollment"):
         await submission
     await _wait_until(
@@ -434,21 +436,24 @@ async def test_timed_out_embedding_is_cancelled_and_model_is_released(
     await service.initialize()
     enrollment = await service.start_enrollment()
 
-    with pytest.raises(VoiceIdentityServiceError, match="model_unavailable"):
-        await service.complete_enrollment(
-            enrollment.enrollment_id,
-            "profile",
-            _pcm(),
-        )
-    assert await asyncio.to_thread(model.embedding_started.wait, 1.0)
-    assert model.closed
-    assert suppression_events[-1] == "restore:voice_identity_enrollment"
-    assert await asyncio.to_thread(model.close_finished.wait, 1.0)
-    assert service._model_inference_cleanup_task is None  # type: ignore[attr-defined]
-    retry = await service.start_enrollment()
-    assert model.load_calls == 2
-    assert await service.cancel_enrollment(retry.enrollment_id)
-    await service.close()
+    try:
+        with pytest.raises(VoiceIdentityServiceError, match="model_unavailable"):
+            await service.complete_enrollment(
+                enrollment.enrollment_id,
+                "profile",
+                _pcm(),
+            )
+        assert await asyncio.to_thread(model.embedding_started.wait, 1.0)
+        assert model.closed
+        assert suppression_events[-1] == "restore:voice_identity_enrollment"
+        assert await asyncio.to_thread(model.close_finished.wait, 1.0)
+        assert service._model_inference_cleanup_task is None  # type: ignore[attr-defined]
+        retry = await service.start_enrollment()
+        assert model.load_calls == 2
+        assert await service.cancel_enrollment(retry.enrollment_id)
+        await service.close()
+    finally:
+        model.embedding_release.set()
 
 @pytest.mark.unit
 @pytest.mark.asyncio

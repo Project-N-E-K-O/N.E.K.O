@@ -307,10 +307,12 @@ async def test_scoring_timeout_never_releases_audio() -> None:
     gate.append_pcm(
         PrewireStreamKey("session", 1), start_sample=0, pcm16=b"\x01\x00" * 8
     )
-    submission = gate.submit_interval(_spec(1))
+    try:
+        submission = gate.submit_interval(_spec(1))
 
-    plan = await gate.resolve(submission)
-    backend.release.set()
+        plan = await gate.resolve(submission)
+    finally:
+        backend.release.set()
 
     assert plan is not None
     assert isinstance(plan.events[0], PrewireGapEvent)

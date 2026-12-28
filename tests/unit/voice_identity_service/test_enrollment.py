@@ -242,15 +242,16 @@ class _BlockingSileroVad(_FakeSileroVad):
 async def test_silero_close_waits_for_in_flight_validation() -> None:
     vad = _BlockingSileroVad()
     validator = SileroEnrollmentSpeechValidator(vad=vad)
-    assert await validator.load()
-    validation = asyncio.create_task(validator.validate_pcm16(_pcm(3_000)))
-    assert await asyncio.to_thread(vad.started.wait, 5.0)
+    try:
+        assert await validator.load()
+        validation = asyncio.create_task(validator.validate_pcm16(_pcm(3_000)))
+        assert await asyncio.to_thread(vad.started.wait, 5.0)
 
-    closing = asyncio.create_task(validator.close())
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(asyncio.shield(closing), timeout=0.05)
-
-    vad.release.set()
+        closing = asyncio.create_task(validator.close())
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(closing), timeout=0.05)
+    finally:
+        vad.release.set()
     assert (await validation).active_window_count == 93
     await closing
     assert vad.close_count == 1

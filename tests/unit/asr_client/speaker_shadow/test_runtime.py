@@ -1383,29 +1383,30 @@ async def test_close_tracks_cancelled_off_loop_host_start_without_leaks(
             process_terminate_timeout_seconds=0.05,
         ),
     )
-    assert runtime.submit(
-        _pcm(10),
-        sample_rate_hz=SPEAKER_SHADOW_SAMPLE_RATE_HZ,
-        candidate=_candidate(30),
-    )
-    await _wait_until(start_entered.is_set)
+    try:
+        assert runtime.submit(
+            _pcm(10),
+            sample_rate_hz=SPEAKER_SHADOW_SAMPLE_RATE_HZ,
+            candidate=_candidate(30),
+        )
+        await _wait_until(start_entered.is_set)
 
-    loop_progressed = False
+        loop_progressed = False
 
-    async def mark_loop_progress() -> None:
-        nonlocal loop_progressed
-        await asyncio.sleep(0)
-        loop_progressed = True
+        async def mark_loop_progress() -> None:
+            nonlocal loop_progressed
+            await asyncio.sleep(0)
+            loop_progressed = True
 
-    await mark_loop_progress()
-    close_task = asyncio.create_task(runtime.close())
-    # Exceed both cleanup cancellation budgets. Repeated cancellation must not
-    # detach the off-loop start task and orphan the host it eventually returns.
-    await asyncio.sleep(0.35)
-    assert loop_progressed is True
-    assert close_task.done() is False
-
-    start_release.set()
+        await mark_loop_progress()
+        close_task = asyncio.create_task(runtime.close())
+        # Exceed both cleanup cancellation budgets. Repeated cancellation must not
+        # detach the off-loop start task and orphan the host it eventually returns.
+        await asyncio.sleep(0.35)
+        assert loop_progressed is True
+        assert close_task.done() is False
+    finally:
+        start_release.set()
     await asyncio.wait_for(close_task, 2.0)
     await _wait_until(lambda: not _speaker_host_pids())
     metrics = runtime.snapshot()

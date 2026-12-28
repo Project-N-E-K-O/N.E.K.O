@@ -530,17 +530,18 @@ async def test_a_cancelled_request_keeps_its_slot_until_its_thread_ends(tmp_path
     with patch.object(hr, "_bm25_scores", slow_scores), \
          patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
-        first = asyncio.create_task(mtc.amemory_turn_context(budget_ms=5000, **kwargs))
-        while not started.is_set():
-            await asyncio.sleep(0.005)
-        first.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await first
-        # The cancelled request's BM25 thread still runs: no second pass yet.
-        second = await mtc.amemory_turn_context(budget_ms=200, **kwargs)
-        assert second["result"] == "busy"
-
-        proceed.set()
+        try:
+            first = asyncio.create_task(mtc.amemory_turn_context(budget_ms=5000, **kwargs))
+            while not started.is_set():
+                await asyncio.sleep(0.005)
+            first.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await first
+            # The cancelled request's BM25 thread still runs: no second pass yet.
+            second = await mtc.amemory_turn_context(budget_ms=200, **kwargs)
+            assert second["result"] == "busy"
+        finally:
+            proceed.set()
         for _ in range(500):
             if not mtc._in_flight.get(loop):
                 break
