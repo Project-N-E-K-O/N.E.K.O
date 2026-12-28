@@ -132,6 +132,16 @@ async def test_uploaded_model_emotion_mapping_roundtrip(vrm_async_api, model_nam
     assert (config.vrm_dir / filename).read_bytes() == content
 
 
+def test_empty_mapping_does_not_replace_saved_expressions(vrm_api):
+    client, config = vrm_api
+    (config.vrm_dir / "cat.vrm").write_bytes(b"glTF")
+    url = f"{API}/emotion_mapping/cat"
+    mapping = {"happy": ["smile"]}
+    assert client.post(url, json=mapping).status_code == 200
+    assert client.post(url, json={}).status_code == 400
+    assert client.get(url).json()["config"] == mapping
+
+
 def test_bundled_model_with_punctuation_can_save_mapping(vrm_api):
     client, config = vrm_api
     model_name = "Built-in Avatar(1)"

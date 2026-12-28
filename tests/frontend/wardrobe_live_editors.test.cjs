@@ -297,13 +297,88 @@ for (const type of ['mmd', 'vrm']) {
         const empty = await open('/a/cat');
         assert.equal(empty.check('happy').checked,false);
         assert.equal(empty.check('sad').checked,false);
+        if (type === 'vrm') {
+            // The VRM route rejects an empty object. A failed save must keep the draft.
+            const bodies = [];
+            empty.w.fetch = async (_url, init) => {
+                const body = JSON.parse(init.body);
+                bodies.push(body);
+                return Object.keys(body).length
+                    ? {ok:true,json:async()=>({success:true})}
+                    : {ok:false,status:400,text:async()=>'empty mapping'};
+            };
+            await empty.save();
+            assert.deepEqual(bodies,[{}]);
+            assert.equal(window.hasWardrobeEditorDrafts(),true);
+            empty.check('happy').click();
+        }
         await empty.save();
         assert.equal(window.hasWardrobeEditorDrafts(),false);
         empty.w.document.getElementById('reset-btn').click();
         assert.equal(window.hasWardrobeEditorDrafts(),true);
     });
 
+    test(type + ' returning during a save ignores a mapping read from before the commit',async t=>{
+        const {window, open, flush} = inlineFixture(t);
+        const {w, check, save} = await open('/a/cat');
+        check('happy').click();
+        check('sad').click();
+        const post = Promise.withResolvers();
+        const staleRead = Promise.withResolvers();
+        const fetch = w.fetch;
+        const reads = [];
+        let committed = false;
+        w.fetch = (url, init) => {
+            if (init?.method === 'POST') return post.promise;
+            if (!url.includes('emotion_mapping') || !url.endsWith('cat')) return fetch(url,init);
+            reads.push(committed);
+            if (!committed) return staleRead.promise;
+            const saved = {happy:['sad']};
+            return {ok:true,json:async()=>({success:true,config:saved,mapping:saved})};
+        };
+        const select = async name => {
+            w.document.querySelector('.singleselect-item[data-value="'+name+'"]').click();
+            await flush();
+        };
+        const saving = save();
+        await select('other');
+        assert.equal(check('happy').checked,true);
+        await select('cat');
+        assert.equal(window.hasWardrobeEditorDrafts(),true);
+        committed = true;
+        post.resolve({ok:true,json:async()=>({success:true})});
+        await saving;
+        assert.equal(window.hasWardrobeEditorDrafts(),false);
+        const old = {happy:['happy']};
+        staleRead.resolve({ok:true,json:async()=>({success:true,config:old,mapping:old})});
+        await flush();
+        assert.deepEqual(reads,[false,true]);
+        assert.equal(w.document.getElementById('save-btn').disabled,false);
+        assert.equal(check('happy').checked,false);
+        assert.equal(check('sad').checked,true);
+        assert.equal(window.hasWardrobeEditorDrafts(),false);
+    });
+
     if (type !== 'vrm') continue;
+    test('replacing a VRM iframe keeps a draft when the save is unconfirmed',async t=>{
+        const {window, open} = inlineFixture(t);
+        const first = await open('/a/cat');
+        first.check('sad').click();
+        const pending = Promise.withResolvers();
+        let signal;
+        first.w.fetch = (_url,init) => { signal=init.signal; return pending.promise; };
+        const saving = first.save();
+        // jsdom does not dispatch pagehide on iframe removal.
+        first.w.dispatchEvent(new first.w.Event('pagehide'));
+        await open('/b/cat');
+        assert.equal(signal.aborted,true);
+        pending.resolve({ok:true,json:async()=>({success:true})});
+        await saving;
+        const back = await open('/a/cat');
+        assert.equal(back.check('sad').checked,true);
+        assert.equal(window.hasWardrobeEditorDrafts(),true);
+    });
+
     for (const stage of ['response','body','failed']) {
         test('VRM save after model switch only clears the confirmed draft: '+stage, async t => {
             const {window, open, flush} = inlineFixture(t);

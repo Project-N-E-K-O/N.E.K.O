@@ -829,6 +829,7 @@
     // 加载情感映射配置
     async function loadEmotionMapping(modelName, selectionId) {
         try {
+            const draftAtStart = draft?.read();
             const response = await fetch(`/api/model/mmd/emotion_mapping?model=${encodeURIComponent(modelName)}`);
 
             if (selectionId != null && selectionId !== currentSelectionId) return false;
@@ -844,7 +845,10 @@
             if (data?.success !== true || !data.mapping || typeof data.mapping !== 'object' || Array.isArray(data.mapping)) {
                 throw new Error('Invalid emotion mapping response');
             }
-            const config = draft?.read() ?? data.mapping;
+            const currentDraft = draft?.read();
+            // A save cleared the draft during this read. Re-read the committed mapping.
+            if (draftAtStart && !currentDraft) return loadEmotionMapping(modelName, selectionId);
+            const config = currentDraft ?? data.mapping;
             if (Object.keys(config).length > 0) {
                 const savedMorphs = emotions.flatMap(emotion => {
                     const names = config[emotion];

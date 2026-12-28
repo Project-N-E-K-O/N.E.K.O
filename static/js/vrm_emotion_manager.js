@@ -822,6 +822,7 @@
 
     // 加载情感映射配置
     async function loadEmotionMapping(modelName, selectionId = currentSelectionId, signal = operation?.controller.signal) {
+        const draftAtStart = draft?.read();
         const response = await fetch(`/api/model/vrm/emotion_mapping/${encodeURIComponent(modelName)}`, { signal });
         if (!response.ok) {
             const status = response.status;
@@ -830,8 +831,12 @@
         const data = await response.json();
         if (disposed || signal?.aborted || selectionId !== currentSelectionId) return;
         if (!data.success) throw createLocalizedError(() => t('vrmEmotionManager.configLoadFailed', '配置加载失败'));
+        const currentDraft = draft?.read();
+        // Only a confirmed save clears this draft. The first read may predate
+        // that commit, so start a fresh read (now without a pending draft).
+        if (draftAtStart && !currentDraft) return loadEmotionMapping(modelName, selectionId, signal);
         retainedBindings = {};
-        const config = draft?.read() ?? data.config;
+        const config = currentDraft ?? data.config;
         if (!config) {
             applyDefaultConfig();
             return;
