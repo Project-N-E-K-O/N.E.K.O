@@ -5,7 +5,7 @@ import io
 import socket
 import wave
 import zipfile
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from PIL import Image
@@ -69,10 +69,15 @@ def test_real_desktop_document_parser_and_plain_text():
 @pytest.mark.parametrize("url", ["file:///c:/private", "http://127.0.0.1/a", "http://[::1]/a",
     "http://169.254.169.254/latest", "http://10.0.0.1/a", "https://user:secret@example.com/a",
     "http://224.0.0.1/a", "https://example.com:999/a", "http://[::ffff:127.0.0.1]/a",
-    "http://example.com/a\nsecret"])
-async def test_download_refuses_local_and_credential_urls(url):
-    with pytest.raises(media.MediaError):
+    "http://example.com/a\nsecret", "http://１６９.２５４.１６９.２５４/latest", "http://１２７.0.0.1/",
+    "http://127。0。0。1/", "http://①②⑦.0.0.1/"])
+async def test_download_refuses_local_and_credential_urls(url, monkeypatch):
+    import aiohttp
+    request = AsyncMock(side_effect=AssertionError("unexpected request"))
+    monkeypatch.setattr(aiohttp.ClientSession, "_request", request)
+    with pytest.raises(media.MediaNotReadError):
         await media.download_media(url)
+    request.assert_not_awaited()
 
 
 async def test_dns_private_resolution_never_connects(monkeypatch):
@@ -82,7 +87,7 @@ async def test_dns_private_resolution_never_connects(monkeypatch):
     import aiohttp
     connect = AsyncMock(side_effect=AssertionError("private address reached connection phase"))
     monkeypatch.setattr(aiohttp.TCPConnector, "_wrap_create_connection", connect)
-    with pytest.raises(media.MediaError, match="^unsafe_media_address$"):
+    with pytest.raises(media.MediaNotReadError, match="^unsafe_media_address$"):
         await media.download_media("http://cdn.example/image")
     lookup.assert_awaited_once()
     connect.assert_not_awaited()
@@ -99,7 +104,7 @@ async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
 
     class Response:
         status = 302 if case == "redirect_private" else 404 if case == "http404" else 200
-        headers = ({"Location": "http://127.0.0.1/secret"} if case == "redirect_private"
+        headers = ({"Location": "http://１２７.0.0.1/secret"} if case == "redirect_private"
                    else {"Content-Encoding": "gzip"} if case == "encoded" else {})
         content_length = 999 if case == "declared_large" else 4 if case == "declared_batch_large" else None
         @property
@@ -117,6 +122,7 @@ async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
     class Session:
         def __init__(self, **kwargs):
             assert kwargs["trust_env"] is False and kwargs["auto_decompress"] is False
+            assert kwargs["headers"]["Accept-Encoding"] == "identity"
             assert isinstance(kwargs["cookie_jar"], aiohttp.DummyCookieJar)
             self.connector = kwargs["connector"]
         async def __aenter__(self):
@@ -137,10 +143,76 @@ async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
     else:
         with pytest.raises(media.MediaError) as exc:
             await media.download_media("https://cdn.example/image", max_bytes=limit)
-        assert isinstance(exc.value, media.MediaNotReadError) is (case in {"http404", "declared_large", "declared_batch_large", "encoded"})
+        assert isinstance(exc.value, media.MediaNotReadError) is (case in {"http404", "declared_large", "declared_batch_large", "encoded", "redirect_private"})
         if case == "declared_large" or (case == "stream_large" and limit == 8):
             assert str(exc.value) == "media_too_large"
         elif case in {"ok", "declared_batch_large", "stream_large"}:
             assert str(exc.value) == "media_batch_too_large"
     assert len(seen) == 1  # No private redirect request, no second DNS lookup.
     lookup.assert_awaited_once()
+
+
+def _converted(image, fmt, **kwargs):
+    out = io.BytesIO()
+    image.save(out, format=fmt, **kwargs)
+    result = media.prepare_image(out.getvalue())
+    assert not result["first_frame_only"]
+    return Image.open(io.BytesIO(base64.b64decode(result["data"])))
+
+
+def test_image_strips_jpeg_comment():
+    with _converted(Image.new("RGB", (16, 16)), "JPEG", comment=b"private metadata") as result:
+        assert "comment" not in result.info
+
+
+def test_image_uses_primary_mpo_photo():
+    photo = Image.new("RGB", (16, 16), "red")
+    with _converted(photo, "MPO", save_all=True, append_images=[Image.new("RGB", (16, 16))]) as result:
+        assert result.getpixel((0, 0))[0] > 240
+
+
+def test_transparent_png_keeps_black_ink_on_white():
+    image = Image.new("RGBA", (32, 16), (0, 0, 0, 0))
+    image.paste((0, 0, 0, 255), (0, 0, 16, 16))
+    with _converted(image, "PNG") as result:
+        assert max(result.getpixel((4, 4))) < 10
+        assert min(result.getpixel((24, 4))) > 245
+
+
+def test_grayscale_png_preserves_midtones():
+    with _converted(Image.new("I;16", (8, 8), 32768), "PNG") as result:
+        assert 125 <= result.getpixel((0, 0))[0] <= 130
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "gbk", "gb18030"])
+def test_platform_document_text_encodings(encoding):
+    result = media.read_document("表格.csv", "", "姓名,数量\r\n小明,3".encode(encoding))
+    assert result["content"] == "姓名,数量\n小明,3"
+
+
+@pytest.mark.parametrize("data", [b"a\x00b", b"\x01\x02", "坏\ufffd文本".encode()])
+def test_platform_document_rejects_binary_and_replacement_text(data):
+    with pytest.raises(media.MediaError):
+        media.read_document("note.txt", "text/plain", data)
+
+
+def test_raw_aac_uses_pcm_not_duration_estimate(monkeypatch):
+    from types import SimpleNamespace
+    import av
+
+    # Feed real frames with the inaccurate duration metadata of a raw stream.
+    original = av.open
+    def estimated(*args, **kwargs):
+        container = original(*args, **kwargs)
+        wrapped = MagicMock(wraps=container)
+        wrapped.__enter__.return_value = wrapped
+        wrapped.__exit__.side_effect = container.__exit__
+        wrapped.format = SimpleNamespace(name="aac")
+        wrapped.duration = 1380 * av.time_base
+        return wrapped
+
+    monkeypatch.setattr(av, "open", estimated)
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_AUDIO_SECONDS", 1)
+    assert len(media.decode_audio(wav())) == 32000
+    with pytest.raises(media.MediaError, match="audio_too_long"):
+        media.decode_audio(wav(2))

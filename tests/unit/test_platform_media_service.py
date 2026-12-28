@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import sys
 import wave
 from unittest.mock import AsyncMock
 
@@ -10,13 +11,30 @@ from PIL import Image
 
 from config import platform_settings as limits
 from services.platform_media import PlatformMedia
+from tests.process_isolation import child_process_env
+from utils import process_creation
 from utils.platform_attachments import normalize_attachments
 
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def isolated_workers(monkeypatch, tmp_path):
+    launch = process_creation.popen
+    env = child_process_env(tmp_path)
+
+    def spawn(*args, **kwargs):
+        return launch(*args, env=env, **kwargs)
+
+    monkeypatch.setattr(process_creation, "popen", spawn)
+
+
 def attachment(kind, **extra):
     return normalize_attachments([{"type": kind, "url": "https://cdn.example/media", **extra}])[0]
+
+
+def records(text):
+    return json.loads(text.rsplit("\n", 1)[-1])
 
 
 def wav():
@@ -67,7 +85,10 @@ async def test_partial_failure_keeps_speech_and_reports_unread_video():
     media.downloader.side_effect = RuntimeError("secret URL and api_key")
     text = await media.prepare("cat", "", [attachment("audio", transcript="问候"),
         attachment("file"), attachment("video")], check=AsyncMock())
-    assert "问候" in text and "unavailable" in text and "video_understanding_unavailable" in text
+    speech, file, video = records(text)
+    assert speech["text"] == "问候"
+    assert file == {"type": "file", "name": "", "status": "unavailable", "reason": "media_read_failed"}
+    assert video["status"] == "unavailable" and video["reason"] == "video_understanding_unavailable"
     assert "api_key" not in text and "secret" not in text
     assert media.downloader.await_count == 1
 
@@ -89,7 +110,7 @@ async def test_total_bytes_are_bounded_even_on_partial_failure(monkeypatch):
 
 
 async def test_json_escaped_document_respects_combined_budget():
-    media = engine(("\x01\\\"" * 20000).encode())
+    media = engine(("\t\\\"" * 20000).encode())
     text = await media.prepare("cat", "正文", [attachment("file", name="a.txt")],
                                check=AsyncMock(), max_chars=4000)
     assert len(text) <= 4000 and '"truncated": true' in text
@@ -122,7 +143,7 @@ async def test_cancel_aborts_inflight_download_without_provider():
 
 
 async def test_wall_clock_deadline_reports_unavailable(monkeypatch):
-    monkeypatch.setattr(limits, "PLATFORM_MEDIA_RESOLVE_SECONDS", .02)
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_RESOLVE_SECONDS", .4)
     media = engine()
     async def never(*args, **kwargs):
         await asyncio.Event().wait()
@@ -159,7 +180,7 @@ async def test_cancelled_cpu_retains_capacity_until_native_work_finishes(monkeyp
     started = asyncio.Event(); release = threading.Event(); done = asyncio.Event()
     def native():
         loop.call_soon_threadsafe(started.set)
-        release.wait(3)
+        release.wait()
         return "finished"
     task = asyncio.create_task(media._cpu(native))
     try:
@@ -189,4 +210,133 @@ async def test_document_name_preserved_without_exceeding_escaped_budget():
     media = engine(b"hello")
     text = await media.prepare("cat", "", [attachment("file", name='a"\\' * 80 + '.txt')],
                                check=AsyncMock(), max_chars=1500)
-    assert len(text) <= 1500 and '"name":' in text and "hello" in text
+    assert len(text) <= 1500 and "hello" in text
+    assert records(text)[0]["name"] == ('a"\\' * 80 + '.txt')[:128]
+
+
+async def test_existing_transcript_has_priority_over_long_document():
+    media = engine(b"x" * 8000)
+    speech = '请总结"第三节"' * 40
+    text = await media.prepare("cat", "", [attachment("file", name="a.txt"),
+        attachment("audio", transcript=speech)], check=AsyncMock(), max_chars=1500)
+    file, audio = records(text)
+    assert file["truncated"] and file["text"]
+    assert audio["status"] == "platform_transcript" and audio["text"] == speech
+    assert len(text) <= 1500
+
+
+@pytest.mark.parametrize("budget", [1, 2, 3])
+async def test_no_empty_success_when_json_will_not_fit(monkeypatch, budget):
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_TEXT_CHARS", budget)
+    text = await engine().prepare("cat", "", [attachment("audio", transcript='"')], check=AsyncMock())
+    item, = records(text)
+    assert item["status"] == "unavailable" and item["reason"] == "media_text_limit"
+    assert "text" not in item
+
+
+async def test_permission_error_from_provider_is_not_access_revocation():
+    media = engine(png())
+    media.describe.side_effect = PermissionError("private path")
+    text = await media.prepare("cat", "", [attachment("image")], check=AsyncMock())
+    assert records(text)[0]["reason"] == "media_read_failed" and "private path" not in text
+
+
+async def test_queue_timeout_reports_busy_without_starting_work(monkeypatch):
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_QUEUE_SECONDS", .02)
+    media = engine()
+    media.slots = asyncio.Semaphore(1)
+    async with media.slots, asyncio.timeout(2):
+        with pytest.raises(ValueError, match="media_busy"):
+            await media.prepare("cat", "", [attachment("file")], check=AsyncMock())
+        assert media.slots.locked()
+    media.downloader.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stall_at", [1, 2, 3, 4])
+async def test_stalled_access_check_aborts_batch_and_releases_slot(monkeypatch, stall_at):
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_RESOLVE_SECONDS", .2)
+    media = engine(png())
+    media.slots = asyncio.Semaphore(1)
+    calls = 0
+    async def check():
+        nonlocal calls
+        calls += 1
+        if calls == stall_at:
+            await asyncio.Event().wait()
+    async with asyncio.timeout(2):
+        with pytest.raises(PermissionError, match="media_access_timeout"):
+            await media.prepare("cat", "", [attachment("image"), attachment("file")], check=check)
+    assert not media.slots.locked() and calls == stall_at
+    assert media.describe.await_count == (stall_at == 4)
+
+
+async def test_preflight_refunds_allow_next_valid_file():
+    from utils.platform_media import download_media
+    media = engine()
+    async def download(url, **kwargs):
+        if url.endswith("/valid"):
+            return b"hello"
+        return await download_media(url, **kwargs)
+    media.downloader.side_effect = download
+    items = [attachment("file", url="http://127.0.0.1/")] * 2 + [
+        attachment("file", name="ok.txt", url="https://cdn.example/valid")]
+    text = await media.prepare("cat", "", items, check=AsyncMock())
+    assert records(text)[-1]["text"] == "hello"
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_document_worker_reaped_and_capacity_recovered(monkeypatch, cancel):
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_CONCURRENCY", 1)
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_DOCUMENT_SECONDS", 10 if cancel else .5)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    workers = []
+    launch = process_creation.popen
+
+    def stalled_worker(argv, **kwargs):
+        child = launch([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+        workers.append(child)
+        loop.call_soon_threadsafe(started.set)
+        return child
+
+    monkeypatch.setattr(process_creation, "popen", stalled_worker)
+    media = engine(b"%PDF-" + b" " * 1000000)
+    task = asyncio.create_task(media.prepare("cat", "", [attachment("file", name="slow.pdf")], check=AsyncMock()))
+    async with asyncio.timeout(5):
+        await started.wait()
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert records(await task)[0]["reason"] == "media_timeout"
+        await asyncio.gather(*media.cpu_jobs, return_exceptions=True)
+    assert workers[0].poll() is not None and not media.cpu_jobs
+    media.downloader.return_value = png()
+    text = await media.prepare("cat", "", [attachment("image")], check=AsyncMock())
+    assert records(text)[0]["status"] == "image_description"
+
+
+async def test_platform_vision_awaits_and_closes_async_client(monkeypatch):
+    from types import SimpleNamespace
+    from utils import config_manager, platform_vision
+
+    manager = SimpleNamespace(aensure_region_resolved=AsyncMock())
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda **kwargs: manager)
+    monkeypatch.setattr(platform_vision, "aresolve_image_model", AsyncMock(return_value="choice"))
+    async def invoke(choice, call, **kwargs):
+        return await call({"model": "vision"})
+    monkeypatch.setattr(platform_vision, "run_image_call", invoke)
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.ainvoke.return_value = SimpleNamespace(content="red")
+    factory = AsyncMock(return_value=client)
+    monkeypatch.setattr(platform_vision, "create_chat_llm_async", factory)
+    assert await platform_vision.describe_platform_image({"mime_type": "image/jpeg", "data": "abc"}, "?") == "red"
+    factory.assert_awaited_once()
+    client.__aexit__.assert_awaited_once()
+
+
+async def test_document_worker_preserves_parser_error_without_disclosing_data():
+    text = await engine(b"private").prepare("cat", "", [attachment("file", name="a.pdf")], check=AsyncMock())
+    assert records(text)[0]["reason"] == "invalid_pdf" and "private" not in text

@@ -49,21 +49,6 @@ def _paragraphs(text: str, location: dict) -> list[dict]:
     ]
 
 
-def _decode(data: bytes) -> str:
-    """Reuse attachment encoding rules with strict, non-lossy decoding."""
-    encodings = ["utf-16"] if data.startswith((b"\xff\xfe", b"\xfe\xff")) else ["utf-8-sig", "gb18030"]
-    for encoding in encodings:
-        try:
-            text = data.decode(encoding)
-        except UnicodeError:
-            continue
-        # A binary file or replacement decoding must never become a completed document.
-        controls = sum(ord(char) < 32 and char not in "\n\r\t" for char in text)
-        if "\ufffd" not in text and "\x00" not in text and controls <= len(text) * 0.01:
-            return text.replace("\r\n", "\n").replace("\r", "\n")
-    raise SourceError("invalid_text_encoding")
-
-
 def _redact_pdf_diagnostic(record):
     thread_id = record.thread
     with _PDF_LOG_LOCK:
@@ -127,7 +112,7 @@ def parse_source(filename: str, data: bytes, limits: SourceLimits) -> dict:
                                           max_pdf_pages=limits.max_pdf_pages)
     try:
         if extension in {"txt", "md", "markdown"}:
-            text = _decode(data)
+            text = office.decode_document_text(data)
             # Reject guaranteed oversize text before allocating paragraph/location records.
             if len(text) > limits.max_document_chars:
                 raise SourceError("document_text_too_large")

@@ -79,6 +79,22 @@ _SPREADSHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _OFFICE_REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 
+def decode_document_text(data: bytes) -> str:
+    """Reuse attachment encoding rules with strict, non-lossy decoding."""
+    encodings = ["utf-16"] if data.startswith((b"\xff\xfe", b"\xfe\xff")) else ["utf-8-sig", "gb18030"]
+    for encoding in encodings:
+        try:
+            text = data.decode(encoding)
+        except UnicodeError:
+            continue
+        # A binary file or replacement decoding must never become a completed document.
+        controls = sum(ord(char) < 32 and char not in "\n\r\t" for char in text)
+        if "\ufffd" not in text and "\x00" not in text and controls <= len(text) * 0.01:
+            return text.replace("\r\n", "\n").replace("\r", "\n")
+        break  # Decoded but invalid text must not be reinterpreted as another encoding.
+    raise DocumentParseError("invalid_text_encoding")
+
+
 def parse_document(filename: str, content_type: str, data: bytes, *, limits: DocumentLimits | None = None) -> dict[str, Any]:
     limits = limits or DocumentLimits()
     if not isinstance(data, (bytes, bytearray)) or not data:

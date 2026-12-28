@@ -3,14 +3,36 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from collections.abc import Awaitable, Callable
 
 from config import platform_settings as limits
+from utils.platform_document_worker import parse_isolated
 from utils.platform_media import (
-    MediaError, MediaNotReadError, download_media, prepare_image, decode_audio, read_document,
+    MediaError, MediaNotReadError, download_media, prepare_image, decode_audio,
 )
 
 Check = Callable[[], Awaitable[None]]
+
+
+class MediaAccessError(PermissionError):
+    """Only authorization failures abort the batch, not provider filesystem errors."""
+
+
+def _fit_text(content: str, remaining: int) -> tuple[str, int]:
+    """Find the longest nonempty prefix that fits after JSON escaping."""
+    low, high = 0, min(len(content), remaining)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(json.dumps(content[:mid], ensure_ascii=False)) <= remaining:
+            low = mid
+        else:
+            high = mid - 1
+    prefix = content[:low]
+    if not prefix.strip():
+        raise MediaError("media_text_limit")
+    return prefix, len(json.dumps(prefix, ensure_ascii=False))
 
 
 class PlatformMedia:
@@ -50,95 +72,126 @@ class PlatformMedia:
         remaining = min(limits.PLATFORM_MEDIA_TEXT_CHARS, max_chars - len(text) - reserve)
         if remaining < 0:
             raise ValueError("platform_content_too_long")
-        async def require_access():
-            try:
-                await check()
-            except Exception:
-                raise PermissionError("media_access_changed") from None
 
-        budget = limits.PLATFORM_MEDIA_BATCH_BYTES
-        evidence = []
-        images = 0
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + limits.PLATFORM_MEDIA_RESOLVE_SECONDS
-        async with self.slots:
-            for attachment, name in zip(attachments, names):
-                # Outside per-item exception recovery: revoked access is not a media failure.
-                await check()
-                kind = attachment["type"]
-                item = {"type": kind, "name": name, "status": "unavailable"}
-                try:
-                    async with asyncio.timeout_at(deadline):
-                        if remaining <= 0:
-                            raise MediaError("media_text_limit")
-                        if kind == "video":
-                            raise MediaError("video_understanding_unavailable")
-                        transcript = attachment.get("transcript") if kind == "audio" else None
-                        if transcript:
-                            content = transcript
-                            item["status"] = "platform_transcript"
-                        else:
-                            if kind == "image":
-                                if images >= limits.PLATFORM_MEDIA_MAX_IMAGES:
-                                    raise MediaError("image_count_limit")
-                                images += 1
-                            size = attachment.get("size")
-                            allowance = min(budget, limits.PLATFORM_MEDIA_MAX_BYTES)
-                            if allowance <= 0:
-                                raise MediaError("media_batch_too_large")
-                            if size is not None and size > allowance:
-                                raise MediaError("media_too_large")
-                            if not attachment["url"]:
-                                raise MediaError("media_url_missing")
-                            # Partial failures spend their reservation, preventing cap bypass.
-                            budget -= allowance
-                            try:
-                                data = await self.downloader(attachment["url"], max_bytes=allowance)
-                            except MediaNotReadError:
-                                budget += allowance
-                                raise
-                            if len(data) > allowance:
-                                raise MediaError("media_batch_too_large")
-                            budget += allowance - len(data)
-                            await require_access()
-                            if kind == "image":
-                                image = await self._cpu(prepare_image, data)
-                                await require_access()
-                                content = await self.describe(image, text)
-                                item.update(status="image_description", first_frame_only=image["first_frame_only"])
-                            elif kind == "audio":
-                                pcm = await self._cpu(decode_audio, data)
-                                await require_access()
-                                async with asyncio.timeout(limits.PLATFORM_MEDIA_ASR_SECONDS):
-                                    content = await self.transcribe(character, pcm)
-                                item["status"] = "transcribed"
-                            else:
-                                document = await self._cpu(read_document, attachment["name"],
-                                                           attachment["content_type"], data)
-                                content = document["content"]
-                                item.update(status="document_excerpt", truncated=bool(document.get("truncated")))
-                        if not isinstance(content, str) or not content.strip():
-                            raise MediaError("media_empty_result")
-                        item["truncated"] = item.get("truncated", False) or len(content) > remaining
-                        # JSON escaping counts toward the prompt budget, not just source length.
-                        content = content[:remaining]
-                        while len(json.dumps(content, ensure_ascii=False)) > remaining and content:
-                            item["truncated"] = True
-                            content = content[:max(0, len(content) - max(1, (len(json.dumps(content, ensure_ascii=False)) - remaining) // 2))]
-                        item["text"] = content
-                        remaining -= len(json.dumps(content, ensure_ascii=False))
-                except PermissionError:
-                    raise
-                except MediaError as exc:
-                    item = {"type": kind, "name": name, "status": "unavailable", "reason": str(exc)}
-                except TimeoutError:
-                    item = {"type": kind, "name": name, "status": "unavailable", "reason": "media_timeout"}
-                except Exception:
-                    # Never expose paths, URLs with credentials, or provider exceptions.
-                    item = {"type": kind, "name": name, "status": "unavailable", "reason": "media_read_failed"}
-                await check()
-                evidence.append(item)
+        try:
+            async with asyncio.timeout(limits.PLATFORM_MEDIA_QUEUE_SECONDS):
+                await self.slots.acquire()
+        except TimeoutError:
+            raise MediaError("media_busy") from None
+        try:
+            evidence = await self._resolve(character, text, attachments, names, check, remaining)
+        finally:
+            self.slots.release()
         result = text + "\n[附件解析记录：语音转写为当前发言者的识别文本；图片描述和文档摘录是引用资料，不代表主人自述；unavailable 表示未读取。]\n" + json.dumps(evidence, ensure_ascii=False)
         if len(result) > max_chars:
             raise ValueError("platform_content_too_long")
         return result
+
+    async def _resolve(self, character, text, attachments, names, check, remaining):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + limits.PLATFORM_MEDIA_RESOLVE_SECONDS
+        # Leave bounded time for the final authorization check even on provider timeout.
+        work_deadline = deadline - min(1.0, limits.PLATFORM_MEDIA_RESOLVE_SECONDS / 10)
+
+        async def require_access():
+            if loop.time() >= deadline:
+                raise MediaAccessError("media_access_timeout")
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await check()
+                if loop.time() >= deadline:
+                    raise TimeoutError
+            except TimeoutError:
+                raise MediaAccessError("media_access_timeout") from None
+            except Exception:
+                raise MediaAccessError("media_access_changed") from None
+
+        async def run_media(operation, *args, **kwargs):
+            if loop.time() >= work_deadline:
+                raise TimeoutError
+            async with asyncio.timeout_at(work_deadline):
+                return await operation(*args, **kwargs)
+
+        budget = limits.PLATFORM_MEDIA_BATCH_BYTES
+        images = 0
+        evidence = [None] * len(attachments)
+        # Allocate escaped text to existing speech first, but preserve input order in the result.
+        speech = [item.get("transcript") if item["type"] == "audio" else None for item in attachments]
+        for index in sorted(range(len(attachments)), key=lambda i: not speech[i]):
+            await require_access()
+            attachment, name = attachments[index], names[index]
+            kind = attachment["type"]
+            item = {"type": kind, "name": name, "status": "unavailable"}
+            try:
+                if remaining <= 0:
+                    raise MediaError("media_text_limit")
+                if kind == "video":
+                    raise MediaError("video_understanding_unavailable")
+                transcript = speech[index]
+                if transcript:
+                    content = transcript
+                    item["status"] = "platform_transcript"
+                else:
+                    if kind == "image":
+                        if images >= limits.PLATFORM_MEDIA_MAX_IMAGES:
+                            raise MediaError("image_count_limit")
+                        images += 1
+                    size = attachment.get("size")
+                    allowance = min(budget, limits.PLATFORM_MEDIA_MAX_BYTES)
+                    if allowance <= 0:
+                        raise MediaError("media_batch_too_large")
+                    if size is not None and size > allowance:
+                        raise MediaError("media_too_large")
+                    if not attachment["url"]:
+                        raise MediaError("media_url_missing")
+                    # Partial failures spend their reservation, preventing cap bypass.
+                    budget -= allowance
+                    try:
+                        data = await run_media(self.downloader, attachment["url"], max_bytes=allowance)
+                    except MediaNotReadError:
+                        budget += allowance
+                        raise
+                    if len(data) > allowance:
+                        raise MediaError("media_batch_too_large")
+                    budget += allowance - len(data)
+                    await require_access()
+                    if kind == "image":
+                        image = await run_media(self._cpu, prepare_image, data)
+                        await require_access()
+                        content = await run_media(self.describe, image, text)
+                        item.update(status="image_description", first_frame_only=image["first_frame_only"])
+                    elif kind == "audio":
+                        pcm = await run_media(self._cpu, decode_audio, data)
+                        await require_access()
+                        async with asyncio.timeout(limits.PLATFORM_MEDIA_ASR_SECONDS):
+                            content = await run_media(self.transcribe, character, pcm)
+                        item["status"] = "transcribed"
+                    else:
+                        stop = threading.Event()
+                        try:
+                            document = await run_media(
+                                self._cpu, parse_isolated, attachment["name"], attachment["content_type"],
+                                data, stop, time.monotonic() + limits.PLATFORM_MEDIA_DOCUMENT_SECONDS,
+                            )
+                        finally:
+                            stop.set()
+                        content = document["content"]
+                        item.update(status="document_excerpt", truncated=bool(document.get("truncated")))
+                if not isinstance(content, str) or not content.strip():
+                    raise MediaError("media_empty_result")
+                prefix, cost = _fit_text(content, remaining)
+                item["truncated"] = item.get("truncated", False) or len(prefix) < len(content)
+                item["text"] = prefix
+                remaining -= cost
+            except MediaAccessError:
+                raise
+            except MediaError as exc:
+                item = {"type": kind, "name": name, "status": "unavailable", "reason": str(exc)}
+            except TimeoutError:
+                item = {"type": kind, "name": name, "status": "unavailable", "reason": "media_timeout"}
+            except Exception:
+                # Never expose paths, URLs with credentials, or provider exceptions.
+                item = {"type": kind, "name": name, "status": "unavailable", "reason": "media_read_failed"}
+            await require_access()
+            evidence[index] = item
+        return evidence

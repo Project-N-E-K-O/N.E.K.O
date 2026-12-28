@@ -7,7 +7,9 @@ import io
 import ipaddress
 import socket
 import time
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
+
+from yarl import URL
 
 from config import platform_settings as settings
 
@@ -17,7 +19,7 @@ class MediaError(ValueError):
 
 
 class MediaNotReadError(MediaError):
-    """Downloader rejected headers/status without reading any response body."""
+    """Preflight or headers rejected before reading any response body."""
 
 
 async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
@@ -30,11 +32,14 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
 
     class PublicResolver(aiohttp.abc.AbstractResolver):
         async def resolve(self, host, port=0, family=socket.AF_INET):
-            rows = await asyncio.get_running_loop().getaddrinfo(
-                host, port, type=socket.SOCK_STREAM, family=family,
-            )
+            try:
+                rows = await asyncio.get_running_loop().getaddrinfo(
+                    host, port, type=socket.SOCK_STREAM, family=family,
+                )
+            except OSError:
+                raise MediaNotReadError("media_dns_failed") from None
             if not rows or any(not _public_address(row[4][0]) for row in rows):
-                raise MediaError("unsafe_media_address")
+                raise MediaNotReadError("unsafe_media_address")
             # The connector connects to THESE addresses, never a second DNS lookup.
             return [{"hostname": host, "host": row[4][0], "port": port,
                      "family": row[0], "proto": row[2], "flags": socket.AI_NUMERICHOST}
@@ -49,12 +54,16 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
     async with asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS):
         async with aiohttp.ClientSession(connector=connector, timeout=timeout, trust_env=False,
                                          cookie_jar=aiohttp.DummyCookieJar(),
+                                         headers={"Accept-Encoding": "identity"},
                                          auto_decompress=False) as client:
             for _ in range(4):
-                _validate_url(url)
-                async with client.get(url, allow_redirects=False) as response:
+                target = _validate_url(url)
+                async with client.get(target, allow_redirects=False) as response:
                     if response.status in {301, 302, 303, 307, 308}:
-                        url = urljoin(url, response.headers.get("Location", ""))
+                        try:
+                            url = urljoin(str(target), response.headers.get("Location", ""))
+                        except ValueError:
+                            raise MediaNotReadError("unsafe_media_url") from None
                         continue
                     if response.status != 200:
                         raise MediaNotReadError("media_http_error")
@@ -78,7 +87,7 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
                     if not data:
                         raise MediaError("media_empty")
                     return bytes(data)
-    raise MediaError("media_redirect_limit")
+    raise MediaNotReadError("media_redirect_limit")
 
 
 def _public_address(address: str) -> bool:
@@ -95,25 +104,29 @@ def _public_address(address: str) -> bool:
         return False
 
 
-def _validate_url(url: str) -> None:
+def _validate_url(url: str) -> URL:
+    # Validate the exact canonical URL used by aiohttp, including on redirects.
+    # IP literals bypass the connector's DNS resolver.
     try:
-        parsed = urlsplit(url)
         if (len(url) > settings.PLATFORM_INPUT_MAX_URL_CHARS
-                or parsed.scheme not in {"http", "https"} or not parsed.hostname
-                or parsed.username is not None or parsed.password is not None
-                or parsed.port not in {None, 80, 443}
-                or any(ord(c) < 33 or ord(c) == 127 for c in url)
-                or "%" in parsed.hostname):
+                or any(ord(c) < 33 or ord(c) == 127 for c in url)):
+            raise ValueError
+        target = URL(url)
+        host = target.raw_host
+        if (target.scheme not in {"http", "https"} or not host or "%" in host
+                or target.raw_user is not None or target.raw_password is not None
+                or target.port not in {80, 443}):
             raise ValueError
         try:
-            ipaddress.ip_address(parsed.hostname)
+            ipaddress.ip_address(host)
         except ValueError:
             pass  # Hostnames are validated against actual DNS results by the connector.
         else:
-            if not _public_address(parsed.hostname):
+            if not _public_address(host):
                 raise ValueError
+        return target
     except (ValueError, TypeError):
-        raise MediaError("unsafe_media_url") from None
+        raise MediaNotReadError("unsafe_media_url") from None
 
 
 def prepare_image(data: bytes) -> dict:
@@ -121,13 +134,22 @@ def prepare_image(data: bytes) -> dict:
     from PIL import Image, ImageOps
 
     with Image.open(io.BytesIO(data)) as image:
-        if image.format not in {"JPEG", "PNG", "WEBP", "GIF", "BMP"}:
+        if image.format not in {"JPEG", "MPO", "PNG", "WEBP", "GIF", "BMP"}:
             raise MediaError("image_format_unsupported")
         if image.width * image.height > settings.PLATFORM_MEDIA_IMAGE_PIXELS:
             raise MediaError("image_too_many_pixels")
-        animated = bool(getattr(image, "is_animated", False))
+        animated = image.format != "MPO" and bool(getattr(image, "is_animated", False))
         image.seek(0)
-        image = ImageOps.exif_transpose(image).convert("RGB")
+        image = ImageOps.exif_transpose(image)
+        if image.mode.startswith("I;16"):
+            image = image.convert("I").point(lambda value: value * (1 / 257)).convert("L")
+        if "A" in image.getbands() or "transparency" in image.info:
+            rgba = image.convert("RGBA")
+            image = Image.new("RGB", rgba.size, "white")
+            image.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            image = image.convert("RGB")
+        image.info.clear()  # Do not forward JPEG comments, EXIF or other metadata.
         image.thumbnail((settings.PLATFORM_MEDIA_IMAGE_EDGE, settings.PLATFORM_MEDIA_IMAGE_EDGE))
         for quality in (85, 65, 45):
             buffer = io.BytesIO()
@@ -159,7 +181,9 @@ def decode_audio(data: bytes) -> bytes:
             raise MediaError("audio_format_unsupported")
         if not container.streams.audio:
             raise MediaError("audio_stream_missing")
-        if container.duration and container.duration / av.time_base > settings.PLATFORM_MEDIA_AUDIO_SECONDS:
+        # Raw AAC duration is a bitrate estimate. Enforce the decoded PCM cap below.
+        if (container.format.name != "aac" and container.duration
+                and container.duration / av.time_base > settings.PLATFORM_MEDIA_AUDIO_SECONDS):
             raise MediaError("audio_too_long")
         resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
 
@@ -182,7 +206,7 @@ def decode_audio(data: bytes) -> bytes:
 
 def read_document(name: str, mime: str, data: bytes) -> dict:
     """Reuse the desktop Office/PDF parser, with a bounded plain-text fallback."""
-    from utils.document_parser import DocumentLimits, DocumentParseError, parse_document
+    from utils.document_parser import DocumentLimits, DocumentParseError, decode_document_text, parse_document
 
     # Use desktop format detection first: a misleading text/plain MIME must
     # not bypass supported binary formats or their validation/policy errors.
@@ -198,12 +222,9 @@ def read_document(name: str, mime: str, data: bytes) -> dict:
     plain_text = mime.split(";", 1)[0].strip().lower() == "text/plain"
     if extension in {"txt", "md", "csv", "json", "log"} or plain_text:
         try:
-            text = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            # Invalid bytes are deterministic, not a transient download failure.
-            raise MediaError("unsupported_document") from None
-        if "\x00" in text:
-            raise MediaError("document_binary_text")
+            text = decode_document_text(data)
+        except DocumentParseError:
+            raise MediaError("document_binary_text") from None
         return {"content": text[:settings.PLATFORM_MEDIA_TEXT_CHARS],
                 "truncated": len(text) > settings.PLATFORM_MEDIA_TEXT_CHARS}
     raise MediaError("unsupported_document")

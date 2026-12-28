@@ -1,6 +1,6 @@
 """Bounded attachment vision using the existing image-model selection policy."""
 from config import platform_settings as limits
-from utils.llm_client import create_chat_llm, HumanMessage, SystemMessage
+from utils.llm_client import create_chat_llm_async, HumanMessage, SystemMessage
 from utils.legacy_vision import aresolve_image_model, run_image_call
 
 
@@ -15,10 +15,11 @@ async def describe_platform_image(image, question):
         {"type": "image_url", "image_url": {"url": "data:" + image["mime_type"] + ";base64," + image["data"]}},
     ]
     async def call(config):
-        async with create_chat_llm(**{key: config.get(key) for key in (
+        llm = await create_chat_llm_async(**{key: config.get(key) for key in (
             "model", "base_url", "api_key", "provider_type", "api_protocol")},
             max_retries=0, max_completion_tokens=1024,
-            timeout=limits.PLATFORM_MEDIA_ASR_SECONDS) as client:
+            timeout=limits.PLATFORM_MEDIA_VISION_SECONDS)
+        async with llm as client:
             # LLM_INPUT_BUDGET: one sanitized <=1536px image, question<=2000 chars,
             # fixed instruction, no history/tools; output<=1024 tokens.
             result = await client.ainvoke([SystemMessage(content=(
