@@ -56,11 +56,13 @@ async def native(monkeypatch):
     session = client.ws = client._gemini_session = _GeminiSession()
     client._on_connection_attached()
 
-    async def receive(*, call=None, start=False, music=False, **content):
+    async def receive(*, call=None, start=False, activity=False, music=False, **content):
         event = _gemini_response(
             calls=((call, TOOLKIT_TOOL_NAME if music else ENABLE_NEKOPOWER_TOOL_NAME),) if call else (),
             vad_signal_type="VAD_SIGNAL_TYPE_SOS" if start else None,
         )
+        if activity:
+            event.voice_activity = SimpleNamespace(voice_activity_type="ACTIVITY_START")
         if music:
             event.tool_call.function_calls[0].args = {"component": "music", "action": "status"}
         if content:
@@ -266,24 +268,32 @@ async def test_an_old_reply_cannot_supply_a_new_voice_registration(native, case)
     assert registered_user_turn(manager) is None
 
 
-@pytest.mark.parametrize("start", [False, True])
-@pytest.mark.parametrize("during_open", [False, True])
-async def test_gemini_tool_before_speech_output_counts_only_for_its_input(native, start, during_open):
-    manager, _, receive = native
+@pytest.mark.parametrize("timing", [
+    "absent", "before", "late_sos", "late_activity", "late_interrupt", "during_open", "start_and_open",
+])
+async def test_gemini_tool_before_speech_output_counts_only_for_its_input(native, timing):
+    manager, session, receive = native
     installed = manager._register_toolkit_tool()
     assert installed
     await receive(input_transcription=SimpleNamespace(text="First"))
     await receive(output_transcription=SimpleNamespace(text="Reply"))
     previous = manager.current_speech_id
     await receive(turn_complete=True)
-    if start:
+    if timing in ("before", "start_and_open"):
         await receive(start=True)
     await receive(input_transcription=SimpleNamespace(text="Is music playing?"))
-    if during_open:
+    if timing in ("during_open", "start_and_open"):
         # The host can yield while clearing TTS, before assigning a reply ID.
         manager.send_user_activity = lambda: receive(call="lookup", music=True)
     else:
         await receive(call="lookup", music=True)
+        if timing in ("late_sos", "late_activity", "late_interrupt"):
+            # The provider already received the result before this signal.
+            assert [row[0].id for row in session.tool_responses] == ["lookup"]
+            await receive(
+                start=timing == "late_sos", activity=timing == "late_activity",
+                interrupted=timing == "late_interrupt",
+            )
     await receive(output_transcription=SimpleNamespace(text="Second reply"))
     (entry,) = manager._turn_toolkit_outcomes
     assert entry[0] == "music.status"

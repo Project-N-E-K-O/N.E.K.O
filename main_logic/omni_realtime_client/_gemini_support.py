@@ -1147,23 +1147,30 @@ class _GeminiMixin:
                 starts_reply=starts_reply, collector=collector,
                 interrupted=was_interrupted, complete=complete,
             )
-            if (
+            speech_started = (
                 (vad_signal_type is not None and str(getattr(vad_signal_type, 'value', vad_signal_type)).endswith("_SOS"))
                 or getattr(activity_type, 'value', activity_type) == "ACTIVITY_START"
-            ):
+            )
+            # A delayed marker retires tool work, but the buffered words are
+            # still the same. Check the old scope before advancing it.
+            has_buffer = (speech_started or was_interrupted) and bool(self._gemini_user_transcript.strip())
+            buffered = TranscriptRotation.pending(self) if has_buffer and not new_words else None
+            if speech_started:
                 self.note_user_turn_started()
-                # Some transports send the start marker *after* the words.
-                new_words = bool(self._gemini_user_transcript.strip())
             elif retire_tools:
                 self._retire_interrupted_gemini_tools()
 
             # Pin the boundary when words arrive. A later turn_complete must
             # not retroactively promote an already buffered transcript.
-            if (new_words and not self._is_responding) or (was_interrupted and self._gemini_user_transcript.strip()):
+            if (new_words or has_buffer) and (not self._is_responding or was_interrupted):
                 after_reply = was_interrupted or self._interrupted or (
                     getattr(self, "_gemini_completed_epoch", None) == event_epoch
                 )
-                self._pending_voice_rotation = TranscriptRotation(self, after_reply=after_reply)
+                rotation = TranscriptRotation(self, after_reply=after_reply)
+                if buffered is not None and buffered.registration is None:
+                    # Preserve accounting only, never the old registration or tasks.
+                    rotation.tool_key = buffered.tool_key
+                self._pending_voice_rotation = rotation
 
             if server_content:
                 proactive_owner = getattr(self, "_gemini_proactive_outcome_owner", None)
