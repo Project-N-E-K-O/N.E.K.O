@@ -778,7 +778,13 @@ def test_watched_workflows_drop_a_stuck_checkout_so_it_is_retried(workflow):
         env = parsed[name].get("env") or {}
         assert env.get("GIT_HTTP_LOW_SPEED_LIMIT") == "1000000", name
         assert env.get("GIT_HTTP_LOW_SPEED_TIME") == "60", name
-        called = [job.get("uses", "") for job in parsed[name]["jobs"].values()]
+        jobs = parsed[name]["jobs"].values()
+        for step in (step for job in jobs for step in job.get("steps", [])):
+            if step.get("uses", "").startswith("actions/checkout@"):
+                # Both options move the file contents from `git fetch`, which checkout
+                # retries, to `git checkout`, which it runs once.
+                assert not {"filter", "sparse-checkout"} & set(step.get("with") or {}), name
+        called = [job.get("uses", "") for job in jobs]
         pending += [Path(uses).name for uses in called if uses.startswith("./.github/workflows/")]
     assert {"unit-tests.yml", "unit-test-shards.yml", "plugin-tests.yml", "frontend-app-shell.yml"} <= checked
 

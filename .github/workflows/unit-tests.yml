@@ -321,10 +321,9 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          # The merge-base needs history; blob:none keeps that to commits and
-          # trees, since the diff only reads names.
+          # The merge-base needs history. No filter: blob:none here: it leaves the file
+          # contents to `git checkout`, which actions/checkout does not retry (see env above).
           fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
 
       - name: Set up Python 3.11
