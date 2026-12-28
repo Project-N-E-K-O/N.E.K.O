@@ -3932,6 +3932,20 @@ test('MMD restores target physics before loading and verifies the engine before 
     assert.equal(await load(),false);
     assert.equal(manager.enablePhysics,false);
     assert.equal(manager.currentModel,priorModel);
+
+    // Ordinary restores must reject a replacement both before and after physics initialization.
+    ctx.linkedTarget = ctx.linkedUid = null;
+    ctx.e.restoreOwner = {name:'B',uid:'uid-b'};
+    assert.equal(await load(),false);
+    assert.equal(ctx.e.restoreOwner.changed,true);
+    assert.equal(manager.currentModel,priorModel);
+    const owner = {name:'B',uid:'uid-b'};
+    const priorAmbient = manager.ambient;
+    ambient = 7;
+    assert.equal(await ctx.loadCharacterLighting({restore:true,restoreOwner:owner,
+        isMmdSuperseded:()=>false,mmdSnapshot:snapshot}),false);
+    assert.equal(owner.changed,true);
+    assert.equal(manager.ambient,priorAmbient);
 });
 
 test('failed idle catalogs block VRM and MMD restore while successful empty lists are valid', async () => {
@@ -4026,6 +4040,57 @@ test('a new character restore still supersedes a pending VRM motion request', as
     assert.equal(select.value,'b.vrma');
 });
 
+for (const initialUid of ['uid-b',null]) {
+    for (const fallback of [false,true]) {
+        test('ordinary VRM restore pins the first UID, initial='+initialUid+', fallback='+fallback,async()=>{
+            const fixture = vrmReloadFixture();
+            const {ctx,target,reload} = fixture;
+            fixture.failed = false;
+            const option = {value:'b.vrm',getAttribute:key=>key==='data-sub-type'?'vrm':'sister1.0.vrm'};
+            const select = new EventTarget();
+            select.options = [option];
+            select.addEventListener('change', event=>{
+                ctx.e = event;
+                event.modelLoad = reload();
+            });
+            Object.assign(ctx,{
+                linkedTarget:null,linkedUid:null,userModelSelectionGeneration:0,Event,
+                currentModelType:'live3d',currentLive3dSubType:'vrm',vrmModelSelect:select,
+                currentModelInfo:{path:'b.vrm'},savePositionBtn:{disabled:false},
+                switchModelDisplay:async()=>true,rememberDormantLive2DModelFromCharacterConfig(){},
+                InitializationTouchSet(){},updateVRMModelSelectButtonText(){},
+            });
+            ctx.console.warn = ()=>{};
+            ctx.ModelPathHelper.findVrmOption = ()=>fallback ? null : option;
+            const request = ctx.RequestHelper.fetchJson;
+            const load = uid=>{
+                let first = true;
+                target.character_uid = uid;
+                ctx.RequestHelper.fetchJson = async url=>{
+                    if (url==='/api/characters' && first) {
+                        first = false;
+                        return {猫娘:{B:{model_type:'live3d',vrm:option.value,_reserved:{character_uid:initialUid}}}};
+                    }
+                    return request(url);
+                };
+                return ctx.loadCurrentCharacterModel(null,initialUid);
+            };
+            vm.runInContext(bridge.slice(bridge.indexOf('function dispatchModelManagerChange('),
+                bridge.indexOf('async function suppressModelManagerChange('))
+                + section('function selectDefaultLive3DModel(', 'let mmdModelLoadGeneration =')
+                + section('async function loadCurrentCharacterModel(', '// 所有事件监听器已注册'),ctx);
+            assert.equal(await load('replacement'),false);
+            assert.equal(ctx.window._modelManagerLoadedOwner,undefined);
+            assert.equal(ctx.savePositionBtn.disabled,true);
+            assert.equal(ctx.currentModelInfo,null);
+            assert.equal(fixture.light,undefined);
+            assert.equal(await load(initialUid),true);
+            assert.equal(ctx.window._modelManagerLoadedOwner.uid,initialUid);
+            assert.equal(fixture.light.ambient,0.4);
+        });
+    }
+}
+
 test('ordinary VRM switch keeps the model usable without saving stale settings until recovery', async () => {
     const fixture = vrmReloadFixture();
     const {ctx, reload} = fixture;
@@ -4073,6 +4138,16 @@ test('ordinary VRM switch keeps the model usable without saving stale settings u
     assert.equal(await reload(),true);
     assert.equal(await submit(),'partial');
     assert.equal(writes.length,5);
+
+    // The first read still owns a model-only save if lighting is unavailable.
+    ctx.window._modelManagerLoadedOwner = {name:'B',uid:'uid-b'};
+    assert.equal(await submit(),'partial');
+    assert.equal(writes[5][1].expected_character_uid,'uid-b');
+    fixture.failed = false;
+    fixture.target.character_uid = 'successor';
+    assert.equal(await reload(),true);
+    await assert.rejects(submit(),/loadCurrentModelFailed/);
+    assert.equal(writes.length,6);
 });
 
 test('VRM reload requires target settings, replaces the prior motion and preserves same-card edits', async () => {

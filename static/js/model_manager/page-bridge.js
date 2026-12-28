@@ -415,6 +415,7 @@ function dispatchModelManagerChange(target, options = {}) {
     if (options.suppress || window._suppressModelManagerChange) {
         event._suppressModelManagerChange = true;
     }
+    if (options.restoreOwner) event.restoreOwner = options.restoreOwner;
     const dispatched = target.dispatchEvent(event);
     // Native dispatchEvent only reports cancellation, not async loader completion.
     return options.waitForLoad ? event.modelLoad ?? false : dispatched;

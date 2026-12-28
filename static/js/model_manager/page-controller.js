@@ -2181,7 +2181,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // Both selectors can also still show the previous card after a failed settings read.
                 delete modelData.idle_animation;
                 delete modelData.vrm_animation;
-            } else if (saveLighting && !linking && lightingOwner.uid) {
+            } else if (saveLighting && !linking) {
                 modelData.expected_character_uid = lightingOwner.uid;
             }
             let submittedMotion, submittedIdle;
@@ -2269,6 +2269,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
                 if ('mmd_animation' in modelData) submittedMotion = motion;
                 if ('mmd_idle_animation' in modelData) submittedIdle = idle;
+            }
+            // A later settings read must never authorize a model PUT to a successor.
+            const loadedOwner = window._modelManagerLoadedOwner;
+            if (!linking && savingModelType === 'live3d' && loadedOwner?.name === characterName) {
+                if (modelData.expected_character_uid !== undefined && modelData.expected_character_uid !== loadedOwner.uid) {
+                    throw new Error(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
+                }
+                modelData.expected_character_uid = loadedOwner.uid;
             }
             // 模型与光照分别提交。各自发送时记录对应控件，不用回执到达时的值覆盖。
             const submittedSettings = savingModelType === 'live3d' ? captureSettingsSnapshot() : null;
@@ -3236,7 +3244,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     try {
                         const ordinaryFor = await getCharacterName();
                         await loadMmdSettingsFromServer({
-                            ordinaryFor, isSuperseded, expectedUid: window.wardrobeCardUid?.(ordinaryFor)
+                            ordinaryFor, isSuperseded, restoreOwner: options.restoreOwner,
+                            expectedUid: options.restoreOwner ? options.restoreOwner.uid : window.wardrobeCardUid?.(ordinaryFor)
                         });
                     } catch (error) {
                         console.error('加载MMD服务器设置失败:', error);
@@ -4028,8 +4037,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 currentLive3dSubType = 'mmd';
                 localStorage.setItem('live3dSubType', 'mmd');
                 if (!wasAlreadyMmd) {
-                    await switchModelDisplay('live3d', 'mmd');
+                    await switchModelDisplay('live3d', 'mmd', { restoreOwner: e.restoreOwner });
                     if (!isCurrentSelection()) return;
+                    if (e.restoreOwner?.changed) return false;
                 }
 
                 // switchModelDisplay 重建了 vrmModelSelect，需要重新选中当前模型
@@ -4059,7 +4069,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // 触发 MMD 模型选择的 change 事件来加载模型
                     const switchGeneration = modelDisplaySwitchGeneration;
                     const pendingMmd = dispatchModelManagerChange(mmdModelSelect, {
-                        suppress: isSuppressedModelManagerChangeEvent(e), waitForLoad: true
+                        suppress: isSuppressedModelManagerChangeEvent(e), waitForLoad: true, restoreOwner: e.restoreOwner
                     });
                     // Dispatch starts the inner job synchronously. A superseded job returns
                     // undefined; only a failure of this exact selection may clear shared state.
@@ -4366,9 +4376,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 主动加载动作列表，解开下拉菜单的锁定状态
                 const restoring = isSuppressedModelManagerChangeEvent(e);
                 const settings = await loadCharacterLighting({
-                    restore: restoring, isSuperseded: () => !isCurrentSelection()
+                    restore: restoring, restoreOwner: e.restoreOwner, isSuperseded: () => !isCurrentSelection()
                 });
                 if (!isCurrentSelection()) return;
+                if (e.restoreOwner?.changed) {
+                    // This selection was enabled before loading started. It is no longer safe to submit.
+                    currentModelInfo = null;
+                    if (savePositionBtn) savePositionBtn.disabled = true;
+                    return false;
+                }
                 if (restoring && linkedTarget && !settings) return false;
                 const animationsReady = await loadVRMAnimations(false, restoring ? settings : null, isCurrentSelection);
                 if (!isCurrentSelection()) return;
@@ -5350,7 +5366,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (mmdOption) {
                 vrmModelSelect.value = mmdOption.value;
                 window._modelManagerLoadedFallbackModel = true;
-                if (options.waitForLoad) return dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true });
+                if (options.waitForLoad) return dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true, restoreOwner: options.restoreOwner });
                 if (options.suppressChange) {
                     suppressModelManagerChange(() => dispatchModelManagerChange(vrmModelSelect));
                 } else {
@@ -5369,7 +5385,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (matchedOption) {
             vrmModelSelect.value = matchedOption.value;
             window._modelManagerLoadedFallbackModel = true;
-            if (options.waitForLoad) return dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true });
+            if (options.waitForLoad) return dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true, restoreOwner: options.restoreOwner });
             if (options.suppressChange) {
                 suppressModelManagerChange(() => dispatchModelManagerChange(vrmModelSelect));
             } else {
@@ -5558,12 +5574,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const characterName = await getCharacterName();
                     if (characterName && !isMmdLoadSuperseded(true)) {
                         try {
-                            mmdSnapshot = await fetchMmdSettings(characterName, linkedUid);
+                            mmdSnapshot = await fetchMmdSettings(characterName, linkedUid, e.restoreOwner);
                         } catch (error) {
                             console.warn('[MMD] Settings unavailable before loading', error);
                         }
                     }
-                    if (isMmdLoadSuperseded(true) || (linkedTarget && !mmdSnapshot)) {
+                    if (isMmdLoadSuperseded(true) || e.restoreOwner?.changed || (linkedTarget && !mmdSnapshot)) {
                         abortSupersededMmdLoad();
                         return false;
                     }
@@ -5616,7 +5632,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
 
                 const settings = await loadCharacterLighting({
-                    restore: restoring, mmdSnapshot, isMmdSuperseded: () => isMmdLoadSuperseded(true)
+                    restore: restoring, restoreOwner: e.restoreOwner, mmdSnapshot, isMmdSuperseded: () => isMmdLoadSuperseded(true)
                 });
                 if (isMmdLoadSuperseded(true)) {
                     abortSupersededMmdLoad();
@@ -5636,6 +5652,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window.MMDLoadingOverlay.end(loadingSessionId);
                 }
                 restoreMMDCanvasForLoadingSession(mmdCanvas, loadingSessionId);
+                if (e.restoreOwner?.changed) return false;
                 if (restoring && !linkedTarget && (!settings || !mmdSnapshot ||
                     (window.mmdManager.enablePhysics && !loadedModel.hasPhysics))) {
                     showModelManagerToast(t('modelManager.loadLightingConfigFailed', '加载打光配置失败'), 4000, 'warning');
@@ -6271,28 +6288,32 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (isSuperseded()) return false;
 
             // 使用 RequestHelper 确保统一的错误处理和超时
-            const data = await RequestHelper.fetchJson('/api/characters');
+            const data = await RequestHelper.fetchJson('/api/characters', { cache: 'no-store' });
             if (isSuperseded()) return false;
             const charData = data['猫娘']?.[characterName];
-            if (!charData) return false;
-            if (options.restore && linkedUid &&
-                (charData._reserved?.character_uid || charData.character_uid) !== linkedUid) return false;
+            const uid = charData?._reserved?.character_uid || charData?.character_uid || null;
+            const owner = options.restoreOwner;
+            if (owner && (!charData || owner.name !== characterName || owner.uid !== uid)) {
+                owner.changed = true;
+                return false;
+            }
+            if (!charData || (options.restore && linkedUid && uid !== linkedUid)) return false;
             const restoringMmd = options.restore && !!options.isMmdSuperseded;
             if (restoringMmd) {
                 // Recheck the target after loading; the physics engine was built from the earlier snapshot.
                 const restored = await loadMmdSettingsFromServer({
                     ...(linkedTarget ? {restoreFor:characterName} : {ordinaryFor:characterName}),
                     isSuperseded, mmdSnapshot: options.mmdSnapshot,
-                    expectedUid: linkedUid || charData._reserved?.character_uid || charData.character_uid
+                    expectedUid: linkedUid || uid, restoreOwner: owner
                 });
-                if (isSuperseded() || (!restored && linkedTarget)) return false;
+                if (isSuperseded() || owner?.changed || (!restored && linkedTarget)) return false;
                 if (!restored) showModelManagerToast(t('modelManager.loadLightingConfigFailed', '加载打光配置失败'), 4000, 'warning');
             } else if (vrmLoad) {
                 // Missing or partial settings must not inherit the prior character's sliders.
                 const lighting = { outlineWidthScale: 1, ...window.VRM_DEFAULT_LIGHTING, ...charData.lighting };
                 if (applyLightingValues(lighting, { requireReady: true }) === false) return false;
                 vrmLoad.name = characterName;
-                vrmLoad.uid = charData._reserved?.character_uid || charData.character_uid || null;
+                vrmLoad.uid = uid;
             }
 
             if (!restoringMmd) {
@@ -9905,6 +9926,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             const ownerUid = catgirlConfig._reserved?.character_uid || catgirlConfig.character_uid || null;
             if (linkedTarget === characterName && linkedUid && ownerUid !== linkedUid) return false;
             if ((expectedBinding || expectedUid) && ownerUid !== expectedUid) return false;
+            // Bind the async 3D change events to this read, including a legacy null UID.
+            // A missing settings service is recoverable, a different card is not.
+            const restoreOwner = { name: characterName, uid: ownerUid };
 
             // 手动选择世代号复查（在 catgirlConfig 提取之后）：用户已手动选过模型，
             // 自动加载链整体让位——但休眠 Live2D 绑定仍须记录。当前类型不是 live2d
@@ -9958,7 +9982,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     || catgirlConfig[subType]?.model_path || catgirlConfig[subType];
                 if (storedLive3dSubType !== subType || stored !== path) return false;
 
-                const switched = await switchModelDisplay('live3d', subType);
+                const switched = await switchModelDisplay('live3d', subType, { restoreOwner });
+                if (restoreOwner.changed) return false;
                 const stillCurrent = () => selectionGenerationAtStart === userModelSelectionGeneration
                     && currentModelType === 'live3d' && currentLive3dSubType === subType;
                 if (switched !== true || !stillCurrent() || !vrmModelSelect) return false;
@@ -9974,7 +9999,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 vrmModelSelect.selectedIndex = index;
                 updateVRMModelSelectButtonText();
                 if (index < 0) return false;
-                const loaded = await dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true });
+                const loaded = await dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true, restoreOwner });
                 if (loaded !== true || !stillCurrent() || vrmModelSelect.value !== value
                     || currentModelInfo?.type !== subType
                     || !matchesPath(currentModelInfo.path)) return false;
@@ -10114,7 +10139,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             // 先切换模型类型，清理旧模型资源（传递 live3d 子类型）
-            await switchModelDisplay(modelType, live3dSubType);
+            await switchModelDisplay(modelType, live3dSubType, { restoreOwner });
+            if (restoreOwner.changed) return false;
 
             // 只有当模型类型是 Live3D 且存在有效的 VRM/MMD 路径时才加载
             if (modelType === 'live3d' && (hasValidVRMPath || hasValidMMDPath)) {
@@ -10130,10 +10156,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const matchedOption = ModelPathHelper.findMmdOption(vrmModelSelect.options, mmdPath);
                     if (matchedOption) {
                         vrmModelSelect.value = matchedOption.value;
-                        if (await dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true }) !== true) return false;
+                        if (await dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true, restoreOwner }) !== true) return false;
                     } else {
                         console.warn('[模型管理] 未找到匹配的 MMD 选项:', mmdPath);
-                        if (await selectDefaultLive3DModel({ suppressChange: true, waitForLoad: true }) !== true) return false;
+                        if (await selectDefaultLive3DModel({ suppressChange: true, waitForLoad: true, restoreOwner }) !== true) return false;
                     }
                 } else if (live3dSubType === 'vrm' && hasValidVRMPath && vrmModelSelect) {
                     // VRM 模型：安全获取路径并在合并列表中查找 [VRM] 选项
@@ -10231,16 +10257,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     if (matchedOption) {
                         vrmModelSelect.value = matchedOption.value;
-                        if (await dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true }) !== true) return false;
+                        if (await dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true, restoreOwner }) !== true) return false;
                     } else {
                         console.warn('[模型管理] 未找到匹配的 VRM 选项:', vrmModelPath, '，尝试加载默认模型');
-                        if (await selectDefaultLive3DModel({ suppressChange: true, waitForLoad: true }) !== true) return false;
+                        if (await selectDefaultLive3DModel({ suppressChange: true, waitForLoad: true, restoreOwner }) !== true) return false;
                     }
                 }
             } else if (modelType !== 'live2d') {
                 // Live3D 但无有效路径 → 尝试加载内置默认模型
                 console.warn(`[模型管理] 模型类型 ${modelType} 无有效路径，尝试加载默认模型`);
-                if (await selectDefaultLive3DModel({ suppressChange: true, waitForLoad: true }) !== true) return false;
+                if (await selectDefaultLive3DModel({ suppressChange: true, waitForLoad: true, restoreOwner }) !== true) return false;
             } else {
                 // Live2D 模型
                 if (currentModelType !== 'live2d'

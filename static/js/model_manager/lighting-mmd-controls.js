@@ -437,10 +437,15 @@
             failedMmdLoad = null;
         }
 
-        async function fetchMmdSettings(characterName, expectedUid) {
+        async function fetchMmdSettings(characterName, expectedUid, restoreOwner) {
             const result = await requestHelper.fetchJson(
                 `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`
             );
+            if (restoreOwner && result?.success &&
+                (restoreOwner.name !== characterName || restoreOwner.uid !== (result.character_uid || null))) {
+                restoreOwner.changed = true;
+                return null;
+            }
             if (!result?.success || !result.settings || (expectedUid && result.character_uid !== expectedUid)) return null;
             return { characterName, uid: result.character_uid, settings: result.settings };
         }
@@ -450,10 +455,10 @@
          * 在切换到MMD模式时调用
          * @returns {Promise} 设置加载完成的 Promise
          */
-        function loadMmdSettingsFromServer({ ordinaryFor, restoreFor, isSuperseded = () => false, mmdSnapshot, expectedUid } = {}) {
+        function loadMmdSettingsFromServer({ ordinaryFor, restoreFor, isSuperseded = () => false, mmdSnapshot, expectedUid, restoreOwner } = {}) {
             if (isSuperseded()) return Promise.resolve(false);
             const existingPromise = getMmdSettingsLoadPromise();
-            if (existingPromise && !restoreFor && activeMmdRequest && !activeMmdRequest.restoreFor &&
+            if (existingPromise && !restoreFor && !restoreOwner && activeMmdRequest && !activeMmdRequest.restoreFor &&
                 activeMmdRequest.ordinaryFor === ordinaryFor && activeMmdRequest.uid === expectedUid &&
                 !activeMmdRequest.isSuperseded()) {
                 return existingPromise;
@@ -479,7 +484,7 @@
                     }
                     if (!characterName) return false;
                     request.characterName = characterName;
-                    const result = await fetchMmdSettings(characterName, expectedUid);
+                    const result = await fetchMmdSettings(characterName, expectedUid, restoreOwner);
                     if (stale() || !result) return false;
                     request.uid = result.uid;
                     if (mmdSnapshot && (mmdSnapshot.characterName !== characterName || mmdSnapshot.uid !== result.uid ||
