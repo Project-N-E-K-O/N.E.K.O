@@ -271,6 +271,47 @@ async def test_no_action_or_report_crosses_a_connection_swap_during_close(
         assert result.status_code == 409
 
 
+@pytest.mark.parametrize("during_close", ["reconnect", "replace", "supersede", "accepted", "switch_failed"])
+async def test_only_an_accepted_yes_breaks_the_refusal_streak(roles, monkeypatch, during_close):
+    a, b = roles
+    await a.decline(await a.ask())
+    await b.decline(await b.ask())
+    a.note("second")
+    question = await a.ask()
+    switch = AsyncMock(return_value="unreachable" if during_close == "switch_failed" else "")
+    monkeypatch.setattr(router, "get_session_manager", lambda: {"A": a, "B": b})
+    monkeypatch.setattr(router, "_switch_nekopower_on", switch)
+
+    async def close(_frame):
+        if during_close == "reconnect":
+            a.session._connection_generation += 1
+        elif during_close == "replace":
+            a.session = SimpleNamespace(_connection_generation=1)
+        elif during_close == "supersede":
+            cards.supersede("A")
+
+    a.websocket.send_json.side_effect = close
+    result = await router.proxy_commission_answer(
+        cards.task_id_for("A"), {"question_id": question, "choice": "yes"},
+    )
+    a.websocket.send_json.side_effect = None
+    stale = during_close in ("reconnect", "replace", "supersede")
+    if stale:
+        assert result.status_code == 409
+        switch.assert_not_awaited()
+    else:
+        assert result == {"success": True, "outcome": cards.ACCEPTED}
+        switch.assert_awaited_once_with(a, "A")
+
+    # A simulated switch leaves the master off so both roles can ask again.
+    a.note("third")
+    await a.decline(await a.ask())
+    assert cards.cooling_down("A") is stale
+    b.note("second")
+    await b.decline(await b.ask())
+    assert cards.cooling_down("B")
+
+
 async def test_current_decline_forwards_the_note_once(roles, monkeypatch):
     a, _ = roles
     question = await a.ask()

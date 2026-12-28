@@ -24,8 +24,8 @@ them to the agent process.
 
 Rules (owner, 2026-11-27):
 - Only a click on "no" counts as a refusal. Two in a row and she may not ask
-  again for ``COOLDOWN_SECONDS``: the tool fails at once meanwhile. A click on
-  "yes" starts the count again.
+  again for ``COOLDOWN_SECONDS``: the tool fails at once meanwhile. An accepted
+  "yes" starts the count again, even if the switch itself later fails.
 - A declined card cannot be offered again on that same registered user input,
   including tool continuations. A fallback serial alone identifies no input.
 - A card nobody answers is withdrawn after ``CARD_SECONDS``; that is no refusal.
@@ -128,7 +128,11 @@ class _EnableCall:
         return self._same_target() and self.action.current()
 
     def claim(self, key: str) -> bool:
-        return self._same_target() and self.action.claim(key)
+        """Commit the yes only after the router rechecks the manager and card revision."""
+        if not self._same_target() or not self.action.claim(key):
+            return False
+        _state(self.role[0] or "").refusals = 0
+        return True
 
     def finish(self, outcome: str) -> None:
         self.action.finish(outcome)
@@ -343,7 +347,10 @@ def answer(
         return STALE
     if choice == "yes":
         outcome = ACCEPTED
-        state.refusals = 0
+        # Unbound cards have no later claim. A bound card can still be
+        # superseded during the await that closes it on the page.
+        if card.ticket is None:
+            state.refusals = 0
     elif choice == "no":
         outcome = DECLINED
         # A second call can arrive while the page is closing. Mark the
