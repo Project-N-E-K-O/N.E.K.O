@@ -2348,8 +2348,20 @@ class RuntimeEventsMixin:
         """Whether a commission that is over failed of something else, or was stuck on that, before what it is stuck on now (``stuck_on``), which is not on record yet."""
         if stuck_on is None or commission.status not in ENDED_STATUSES - FINAL_STATUSES:
             return False
-        on_record = await self._looked(lambda: self._ledger.stuck_on_runtime(commission.id)) or {}
-        return (on_record.get("wanted"), on_record.get("reason")) != (stuck_on.runtime, str(stuck_on.reason))
+
+        def shown(why: dict[str, Any]) -> tuple[Any, ...]:
+            # (All that a page shows of it. An account by its id: what it is called may change.)
+            account = why.get("account")
+            return (
+                why.get("wanted"), why.get("reason"), why.get("code") or None,
+                account.get("id") if isinstance(account, dict) else account, why.get("resets_at"),
+            )
+
+        on_record = await self._looked(lambda: self._ledger.stuck_on_runtime(commission.id))
+        return on_record is None or shown(on_record) != shown({
+            **(stuck_on.more if stuck_on.code in ACCOUNT_REFUSALS else {}),
+            "wanted": stuck_on.runtime, "reason": str(stuck_on.reason), "code": stuck_on.code,
+        })
 
     async def _said_of_account(self, stuck_on: RuntimeUnavailable) -> dict[str, Any]:
         """Return what goes on record beside the code of what a commission is stuck on: which account it is about, as a page names it."""

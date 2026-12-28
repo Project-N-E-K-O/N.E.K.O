@@ -178,6 +178,47 @@ async def test_what_keeps_its_runtime_from_coming_up_by_now_is_told_though_it_ca
     assert (await host.ledger.get(commission_id)).status == "blocked" and "dsh is not installed" in (await told())[-1]
 
 
+@pytest.mark.parametrize(
+    ("by_now", "told_again"), [({"resets_at": 2000.0}, True), ({"account": "b"}, True), ({}, False)],
+    ids=["back-at-another-time", "another-account", "the-same"],
+)
+async def test_when_its_account_is_back_is_on_record_as_of_now_though_it_cannot_be_put_there_at_first(
+    hosts, tmp_path, monkeypatch, by_now, told_again,
+):
+    """It was stuck on that before, in the same words."""
+    from nekopower.host.runtimes import RuntimeUnavailable
+
+    monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.5)
+    tried, why = [], {"account": "a", "resets_at": 1000.0}
+    host = _host(hosts, tmp_path, ScriptedLLM())
+    agents = host.task_agents
+
+    async def choosing(*_args: Any, **_more: Any) -> Any:
+        raise RuntimeUnavailable(RUNTIME_DSH, "out of credit", "account_quota", why)
+
+    monkeypatch.setattr(agents._runtimes, "choose", choosing)
+    await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
+    commission_id = await _dispatch(host, "fix the header of the shop site")
+    await wait_status(host, commission_id, "blocked")
+    await _at_rest(host)
+    writes = agents._reporter.transition
+
+    async def writing(cid: str, status: str, **values: Any) -> Any:
+        if status == "blocked" and len(tried) < 3:
+            tried.append(status)
+            raise OSError("the disk is full")
+        return await writes(cid, status, **values)
+
+    monkeypatch.setattr(agents._reporter, "transition", writing)
+    why.update(by_now)
+    assert not await host.tell(commission_id, "try once more")
+    await wait_until(lambda: not agents._rows_owed, what="what was owed being seen to")
+    stuck = (await host.commission_detail(commission_id))["stuck_on_runtime"]
+    assert (len(tried), stuck["account"]["id"], stuck["resets_at"]) == (3, why["account"], why["resets_at"])
+    assert len(await outbox(host, "task_result")) == (2 if told_again else 1)
+
+
 async def test_what_kept_its_runtime_from_coming_up_is_not_put_on_record_over_what_it_is_stuck_on_since(hosts, tmp_path, monkeypatch):
     """It was about to be, and it was at work again and over again in that while."""
     monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
