@@ -6013,11 +6013,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         const optionsEl = container.querySelector('.idle-animation-options');
         if (!optionsEl) return false;
 
+        const ownerChanged = captureVrmIdleOwnerGuard();
+        const edit = vrmIdleEditRevision;
         try {
             console.log('[VRM IdleAnimation] 正在从 API 加载待机动作列表...');
             const data = await RequestHelper.fetchJson('/api/model/vrm/animations');
             if (!data?.success || !Array.isArray(data.animations)) throw new Error('Invalid idle animation list');
             const animations = data.animations;
+            // A model load replays its own edits after recording the destination defaults.
+            const edited = edit !== vrmIdleEditRevision && !ownerChanged() && !vrmAdmittedSelectionLoad?.idleSelection
+                ? getSelectedIdleAnimations('vrm-idle-animation-multiselect') : null;
             optionsEl.innerHTML = '';
             optionsEl.onclick = (e) => e.stopPropagation();
 
@@ -6051,7 +6056,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleIdleMultiselect(e); }
                 };
             }
-            updateIdleMultiselectHeader(container);
+            if (edited) {
+                container.dataset.catalogFailed = 'false';
+                applyVrmIdleSelection(edited);
+            } else {
+                updateIdleMultiselectHeader(container);
+            }
             return true;
         } catch (error) {
             console.error('[VRM IdleAnimation] 加载待机动作列表失败:', error);
@@ -6064,15 +6074,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    function captureVrmIdleRestoreGuard(isSuperseded) {
+    function captureVrmIdleOwnerGuard() {
         const revision = characterRevision;
         const display = modelDisplaySwitchGeneration;
         const selection = userModelSelectionGeneration;
         const owner = vrmLightingOwner;
+        return () => revision !== characterRevision || display !== modelDisplaySwitchGeneration
+            || selection !== userModelSelectionGeneration || owner !== vrmLightingOwner;
+    }
+
+    function captureVrmIdleRestoreGuard(isSuperseded) {
         // An uncheck followed by a recheck is still a newer choice.
         const edit = vrmIdleEditRevision;
-        return () => edit !== vrmIdleEditRevision || revision !== characterRevision || display !== modelDisplaySwitchGeneration
-            || selection !== userModelSelectionGeneration || owner !== vrmLightingOwner || isSuperseded?.();
+        const ownerChanged = captureVrmIdleOwnerGuard();
+        return () => edit !== vrmIdleEditRevision || ownerChanged() || isSuperseded?.();
     }
 
     async function restoreVrmIdleAnimation(stale = captureVrmIdleRestoreGuard()) {

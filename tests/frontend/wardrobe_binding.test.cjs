@@ -2672,6 +2672,7 @@ function vrmReloadFixture() {
     let failed = true, light, ready = true;
     const ctx = vm.createContext({
         isMmdAnimationPlaying:false, isMmdIdlePlaying:false, vrmManager:null,
+        characterRevision:1, modelDisplaySwitchGeneration:1, userModelSelectionGeneration:0,
         vrmIdleEditRevision:0, vrmAdmittedSelectionLoad:null, selectionJob:{}, isVrmAnimationPlaying:false,
         linkedTarget:'B', linkedUid:'uid-b', showModelManagerToast:noop, document:{getElementById:()=>null,createElement:()=>({
             setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}
@@ -3278,6 +3279,25 @@ for (const key of ['characterRevision','modelDisplaySwitchGeneration','userModel
         await stale;
         assert.deepEqual(selected(),expected);
         assert.equal(ctx.document.querySelectorAll('input').length,1);
+    });
+}
+
+for (const change of ['keep','clear','characterRevision','modelDisplaySwitchGeneration','userModelSelectionGeneration','owner']) {
+    test('VRM catalog refresh preserves only current edits: '+change,async t=>{
+        const {ctx}=vrmReloadFixture();
+        const custom='/user_vrm/animation/custom.vrma', next='/static/vrm/animation/wait02.vrma';
+        const selected=useVrmIdlePicker(t,ctx,[custom]);
+        await ctx.loadIdleAnimationOptions();
+        const pending=Promise.withResolvers();
+        ctx.RequestHelper.fetchJson=()=>pending.promise;
+        const refresh=ctx.loadIdleAnimationOptions();
+        ctx.document.querySelector('input').click();
+        if (change==='clear') ctx.document.querySelector('input').click();
+        else if (change==='owner') vm.runInContext('vrmLightingOwner={}',ctx);
+        else if (change!=='keep') ctx[change]++;
+        pending.resolve({success:true,animations:[next]});
+        assert.equal(await refresh,true);
+        assert.deepEqual(selected(),change==='clear'?[]:change==='keep'?[custom]:[next]);
     });
 }
 
