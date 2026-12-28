@@ -36,6 +36,13 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from utils.file_utils import atomic_write_bytes, atomic_write_json, extract_unc_share as _extract_unc_share
 from utils.config_manager import get_reserved
+from utils.card_face_files import (
+    card_face_path,
+    card_meta_path,
+    normalize_card_asset_path,
+    normalize_card_face_files,
+    roster_loader,
+)
 from utils.workshop_utils import get_workshop_path_async
 
 from .content_gate import ContentFolderBusy, claim_partial_writer
@@ -461,6 +468,22 @@ def _should_refresh_workshop_card_face(face_path: Path, meta_path: Path) -> bool
     return not _is_workshop_card_face_normalized(face_path)
 
 
+def _sidecars_allow_face_refresh(config_mgr, face_path: Path, meta_path: Path) -> bool:
+    """Decide whether ``face_path`` can be replaced when its sidecar may be spelled differently.
+
+    Picture and sidecar are looked up separately, so their names can differ in
+    case (custom ``Yui.png`` next to a stale ``YUI.json``) and need not belong
+    together. Both the sidecar spelled like the picture and the one selected for
+    the character must allow the replacement; for the usual exact names they are
+    the same file.
+    """
+    own_meta_path = config_mgr.card_face_meta_path(face_path.stem)
+    return (
+        _should_refresh_workshop_card_face(face_path, own_meta_path)
+        and _should_refresh_workshop_card_face(face_path, meta_path)
+    )
+
+
 def _render_workshop_card_face_image(img):
     """Render a workshop preview into the normalized 3:4 in-app card-face layout."""
     from PIL import Image as PILImage, ImageFilter, ImageOps
@@ -556,9 +579,11 @@ def _ensure_workshop_card_face_from_preview(
     if not config_mgr.ensure_card_faces_directory():
         return False
 
-    face_path = config_mgr.card_faces_dir / f"{chara_name}.png"
-    meta_path = config_mgr.card_face_meta_path(chara_name)
-    if not _should_refresh_workshop_card_face(face_path, meta_path):
+    # The face may be stored under a name differing only in case (YUI.png for Yui).
+    roster = roster_loader(config_mgr)
+    face_path = card_face_path(config_mgr, chara_name, roster)
+    meta_path = card_meta_path(config_mgr, chara_name, roster)
+    if not _sidecars_allow_face_refresh(config_mgr, face_path, meta_path):
         return False
 
     from PIL import Image as PILImage
@@ -580,6 +605,10 @@ def _ensure_workshop_card_face_from_preview(
             temp_file.flush()
             os.fsync(temp_file.fileno())
         os.replace(temp_path, face_path)
+        # Give the picture the exact name only now that it carries the marker: a
+        # failed render must not leave it spelled unlike its sidecar. An existing
+        # sidecar is not written here, so it is not moved either.
+        normalize_card_asset_path(config_mgr.card_faces_dir / f"{chara_name}.png", chara_name, roster)
         if item and not meta_path.exists():
             atomic_write_json(meta_path, _build_workshop_card_face_meta(item), ensure_ascii=False, indent=2)
     except Exception:
@@ -597,14 +626,15 @@ def _ensure_workshop_card_face_meta(config_mgr, chara_name: str, item: dict) -> 
     if not config_mgr.ensure_card_faces_directory():
         return False
 
-    face_path = config_mgr.card_faces_dir / f"{chara_name}.png"
+    roster = roster_loader(config_mgr)
+    face_path = card_face_path(config_mgr, chara_name, roster)
     if not face_path.exists() or not _has_workshop_card_face_marker(face_path):
         return False
 
-    meta_path = config_mgr.card_face_meta_path(chara_name)
-    if meta_path.exists():
+    if card_meta_path(config_mgr, chara_name, roster).exists():
         return False
 
+    face_path, meta_path = normalize_card_face_files(config_mgr, chara_name, roster)
     atomic_write_json(meta_path, _build_workshop_card_face_meta(item), ensure_ascii=False, indent=2)
     return True
 
