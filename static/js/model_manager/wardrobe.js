@@ -791,6 +791,7 @@
         if (mode !== 'mood' || moodFrame) return;
         moodFrame = document.createElement('iframe');
         moodFrame.id = 'salon-3d-emotion';
+        moodFrame.emotionDraft = liveEditor.emotionDraft;
         moodFrame.title = type.toUpperCase() + (' ' + tr('mapping'));
         Object.assign(moodFrame.dataset, {path, type, model:selected?.textContent.trim() || ''});
         moodFrame.src = '/' + type + '_emotion_manager';

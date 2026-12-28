@@ -415,5 +415,19 @@ window.createLiveEditors = function (panel, tr, framePreview) {
     window.addEventListener('wardrobe:model-ready', () => {
         if (session) open(session.kind);
     });
-    return {open, close};
+    // Keep only data in the wardrobe, never the replaced iframe or its DOM.
+    function emotionDraft(type, model) {
+        const key = JSON.stringify([type, model.url || model.path, model.name]);
+        return {
+            read: () => drafts.get(key),
+            write(mapping) {
+                window._modelManagerDraftExitConfirmed = false;
+                drafts.set(key, structuredClone(mapping));
+            },
+            saved(snapshot) {
+                if (drafts.get(key) === snapshot) drafts.delete(key);
+            }
+        };
+    }
+    return {open, close, emotionDraft};
 };

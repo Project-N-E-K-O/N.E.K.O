@@ -27,6 +27,7 @@
     // 状态变量
     const emotions = ['neutral', 'happy', 'relaxed', 'sad', 'angry', 'surprised', 'fear'];
     let currentModelInfo = null;
+    let draft;
     let modelListState = 'loading';
     let availableMorphs = [];
     let currentSavedMorphs = [];
@@ -414,6 +415,7 @@
         const selectionId = currentSelectionId;
 
         currentModelInfo = modelInfo;
+        draft = inlineFrame?.emotionDraft?.('mmd', modelInfo);
         emotionConfig.inert = true;
         emotionConfig.style.display = 'none';
         currentSavedMorphs = [];
@@ -796,6 +798,7 @@
                             else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                         }
                         updateMultiselectHeader(morphContainer.closest('.custom-multiselect'));
+                        draft?.write(collectMapping());
                     };
 
                     checkbox.addEventListener('change', syncCheckboxFeedback);
@@ -841,8 +844,8 @@
             if (data?.success !== true || !data.mapping || typeof data.mapping !== 'object' || Array.isArray(data.mapping)) {
                 throw new Error('Invalid emotion mapping response');
             }
-            if (Object.keys(data.mapping).length > 0) {
-                const config = data.mapping;
+            const config = draft?.read() ?? data.mapping;
+            if (Object.keys(config).length > 0) {
                 const savedMorphs = emotions.flatMap(emotion => {
                     const names = config[emotion];
                     return Array.isArray(names) ? names.filter(name => typeof name === 'string')
@@ -910,15 +913,7 @@
         });
     }
 
-    // 保存情感映射配置
-    async function saveEmotionMapping() {
-        if (saveBtn.disabled) return;
-        if (!currentModelInfo) {
-            showStatus(() => t('mmdEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
-            return;
-        }
-
-        const modelName = currentModelInfo.name;
+    function collectMapping() {
         const mapping = {};
 
         emotions.forEach(emotion => {
@@ -929,6 +924,21 @@
                 mapping[emotion] = selected;
             }
         });
+        return mapping;
+    }
+
+    // 保存情感映射配置
+    async function saveEmotionMapping() {
+        if (saveBtn.disabled) return;
+        if (!currentModelInfo) {
+            showStatus(() => t('mmdEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
+            return;
+        }
+
+        const modelName = currentModelInfo.name;
+        const mapping = collectMapping();
+        const submittedDraft = draft;
+        const submitted = submittedDraft?.read();
 
         try {
             const response = await fetch('/api/model/mmd/emotion_mapping', {
@@ -953,6 +963,7 @@
             const data = await response.json();
 
             if (data.success) {
+                submittedDraft?.saved(submitted);
                 showStatus(() => t('mmdEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
 
                 // 主页面和模型预览窗口均可能持有模型；同源通知也适用于没有 opener 的 Electron 窗口。
@@ -994,6 +1005,7 @@
     // 重置配置
     function resetConfig() {
         applyDefaultConfig();
+        draft?.write(collectMapping());
         showStatus(() => t('mmdEmotionManager.configReset', '已重置为默认配置'), 'info');
     }
 

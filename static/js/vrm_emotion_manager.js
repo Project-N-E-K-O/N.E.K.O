@@ -30,6 +30,7 @@
     // 状态变量
     const emotions = ['neutral', 'happy', 'relaxed', 'sad', 'angry', 'surprised'];
     let currentModelInfo = null;
+    let draft;
     let modelListState = 'loading';
     let availableExpressions = [];
     let currentSelectionId = 0;
@@ -501,6 +502,7 @@
         const selectionId = currentSelectionId;
         
         currentModelInfo = modelInfo;
+        draft = inlineFrame?.emotionDraft?.('vrm', modelInfo);
         modelSelect.value = modelName;
         modelSingleselectText.removeAttribute('data-i18n');
         modelSingleselectText.textContent = modelName;
@@ -783,6 +785,7 @@
                             else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                         }
                         updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
+                        draft?.write(collectMapping());
                     };
 
                     checkbox.addEventListener('change', () => {
@@ -828,14 +831,15 @@
         if (disposed || signal?.aborted || selectionId !== currentSelectionId) return;
         if (!data.success) throw createLocalizedError(() => t('vrmEmotionManager.configLoadFailed', '配置加载失败'));
         retainedBindings = {};
-        if (!data.config) {
+        const config = draft?.read() ?? data.config;
+        if (!config) {
             applyDefaultConfig();
             return;
         }
         emotions.forEach(emotion => {
             const expressionMS = document.querySelector(`.emotion-expression-select[data-emotion="${emotion}"]`);
             expressionMS.querySelectorAll('input').forEach(cb => { cb.checked = false; });
-            const value = data.config[emotion];
+            const value = config[emotion];
             const names = (Array.isArray(value) ? value : value ? [value] : []).filter(name => typeof name === 'string');
             names.forEach(name => {
                 const cb = expressionMS.querySelector(`input[value="${CSS.escape(name)}"]`);
@@ -872,6 +876,23 @@
         });
     }
 
+    function collectMapping() {
+        const config = {};
+
+        emotions.forEach(emotion => {
+            const expressionMS = document.querySelector(`.emotion-expression-select[data-emotion="${emotion}"]`);
+
+            if (expressionMS) {
+                const selected = [...new Set([
+                    ...Array.from(expressionMS.querySelectorAll('input:checked')).map(cb => cb.value),
+                    ...(retainedBindings[emotion] || [])
+                ])];
+                if (selected.length > 0) config[emotion] = selected;
+            }
+        });
+        return config;
+    }
+
     // 保存情感映射配置
     async function saveEmotionMapping() {
         if (!currentModelInfo) {
@@ -893,19 +914,9 @@
         }, LOAD_TIMEOUT_MS);
         saveDeadline = deadline;
 
-        const config = {};
-
-        emotions.forEach(emotion => {
-            const expressionMS = document.querySelector(`.emotion-expression-select[data-emotion="${emotion}"]`);
-
-            if (expressionMS) {
-                const selected = [...new Set([
-                    ...Array.from(expressionMS.querySelectorAll('input:checked')).map(cb => cb.value),
-                    ...(retainedBindings[emotion] || [])
-                ])];
-                if (selected.length > 0) config[emotion] = selected;
-            }
-        });
+        const config = collectMapping();
+        const submittedDraft = draft;
+        const submitted = submittedDraft?.read();
 
         try {
             const response = await fetch(`/api/model/vrm/emotion_mapping/${encodeURIComponent(modelName)}`, {
@@ -931,6 +942,7 @@
             if (disposed || controller.signal.aborted || selectionId !== currentSelectionId) return;
 
             if (data.success) {
+                submittedDraft?.saved(submitted);
                 showStatus(() => t('vrmEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
             } else {
                 const detail = data.error;
@@ -963,6 +975,7 @@
             refreshMultiselectLabels(labelMap);
         }
         applyDefaultConfig();
+        draft?.write(collectMapping());
         showStatus(() => t('vrmEmotionManager.configReset', '已重置为默认配置'), 'info');
     }
 

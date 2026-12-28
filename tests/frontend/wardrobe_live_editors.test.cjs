@@ -14,7 +14,8 @@ const helpers = model.slice(model.indexOf('Live2DManager.prototype._normalizeMod
 function fixture(t) {
     const dom = new JSDOM('<section id="live-editor"><strong></strong><small></small>' +
         '<div class="le-meta"><span></span></div><div class="le-body"></div><div class="le-note"></div>' +
-        '<button class="le-zoom"></button><button class="le-reset"></button></section><button class="le-save"></button>');
+        '<button class="le-zoom"></button><button class="le-reset"></button></section><button class="le-save"></button>',
+        {url:'http://localhost/model_manager', runScripts:'outside-only'});
     const {window} = dom;
     t.after(() => window.close());
     const panel = window.document.body;
@@ -236,3 +237,64 @@ test('unchecking the final expression explicitly clears the saved and active gro
     assert.deepEqual(state.mapping.expressions.happy,[]);
     assert.deepEqual([...manager.emotionMapping.expressions.happy],[]);
 });
+
+for (const type of ['mmd', 'vrm']) {
+    test(type + ' inline emotions survive frame replacement and only a matching save clears the draft', async t => {
+        const {window, panel, editor} = fixture(t);
+        const wardrobe = read('js/model_manager/wardrobe.js');
+        const models = {selectedOptions:[]};
+        const ctx = {window, document:window.document, liveEditor:editor, models,
+            controls:panel.querySelector('.le-save'), is3D:()=>true, tr:key=>key};
+        vm.runInNewContext('let moodFrame;' + wardrobe.slice(wardrobe.indexOf('function syncMoodFrame('),
+            wardrobe.indexOf("document.getElementById('live3d-emotion-config-btn').addEventListener")),ctx);
+        const html = fs.readFileSync(path.join(root,'templates',type+'_emotion_manager.html'),'utf8');
+        const flush = () => new Promise(resolve=>setImmediate(resolve));
+        async function open(url) {
+            models.selectedOptions = [{value:url, dataset:{subType:type}, textContent:'cat'}];
+            ctx.syncMoodFrame('looks');
+            ctx.syncMoodFrame('mood');
+            const w = panel.querySelector('#salon-3d-emotion').contentWindow;
+            w.document.open();
+            w.document.write(html);
+            w.document.close();
+            w.CSS = {escape:String};
+            window.mmdManager = {currentModel:{url},expression:{getMorphNames:()=>['happy','sad']}};
+            window.VRMEmotionSource = {request:()=>({state:'ready', modelUrl:url, expressions:['happy','sad']}),
+                isCurrent:()=>true};
+            const mapping = {happy:['happy']};
+            w.fetch = async endpoint => ({ok:true,json:async()=>endpoint.endsWith('/models')
+                ? {success:true,models:[{name:'cat',url}]} : {success:true,config:mapping,mapping}});
+            w.eval(read('js/'+type+'_emotion_manager.js'));
+            await flush();
+            assert.equal(w.document.getElementById('save-btn').disabled,false);
+            const check = name => w.document.querySelector('[data-emotion="happy"] input[value="'+name+'"]');
+            return {w, check, save:()=>w[type.toUpperCase()+'EmotionManager'].saveEmotionMapping()};
+        }
+        const first = await open('/a/cat');
+        first.check('happy').click();
+        first.check('sad').closest('.multiselect-item').click();
+        assert.equal(window.hasWardrobeEditorDrafts(),true);
+        const other = await open('/b/cat');
+        assert.equal(other.check('sad').checked,false);
+        assert.equal(other.check('happy').checked,true);
+        const back = await open('/a/cat');
+        assert.equal(back.check('happy').checked,false);
+        assert.equal(back.check('sad').checked,true);
+        back.w.fetch = async()=>({ok:true,json:async()=>({success:false})});
+        await back.save();
+        assert.equal(window.hasWardrobeEditorDrafts(),true);
+        back.w.fetch = async()=>({ok:true,json:async()=>({success:true})});
+        const saving = back.save();
+        back.check('sad').click();
+        await saving;
+        assert.equal(window.hasWardrobeEditorDrafts(),true);
+        await open('/b/cat');
+        const empty = await open('/a/cat');
+        assert.equal(empty.check('happy').checked,false);
+        assert.equal(empty.check('sad').checked,false);
+        await empty.save();
+        assert.equal(window.hasWardrobeEditorDrafts(),false);
+        empty.w.document.getElementById('reset-btn').click();
+        assert.equal(window.hasWardrobeEditorDrafts(),true);
+    });
+}
