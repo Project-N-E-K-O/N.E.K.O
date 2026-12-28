@@ -272,11 +272,14 @@ class _FailingBackend:
 class _LateFailOnceBackend:
     def __init__(self) -> None:
         self.calls = 0
+        self.release = threading.Event()
+        self.failing = threading.Event()
 
     def score(self, pcm16: bytes, sample_rate_hz: int) -> float:
         self.calls += 1
         if self.calls == 1:
-            time.sleep(0.15)
+            self.release.wait(30)
+            self.failing.set()
             raise RuntimeError("late failure")
         return 0.6
 
@@ -524,8 +527,12 @@ async def test_late_backend_exception_after_timeout_does_not_kill_worker() -> No
     backend = _LateFailOnceBackend()
     scheduler = _scheduler(backend, deadline_seconds=0.1)
     first = scheduler.submit(_request("late-failure"))
-    assert (await scheduler.await_result(first)).status is ScoreResultStatus.TIMED_OUT
-    await asyncio.sleep(0.17)
+    try:
+        assert (await scheduler.await_result(first)).status is ScoreResultStatus.TIMED_OUT
+    finally:
+        backend.release.set()
+    assert await asyncio.to_thread(backend.failing.wait, 5)
+    await asyncio.sleep(0.02)
     second = scheduler.submit(_request("next", start=10))
     assert (await scheduler.await_result(second)).status is ScoreResultStatus.COMPLETED
     assert backend.calls == 2

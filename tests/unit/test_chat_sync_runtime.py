@@ -19,6 +19,7 @@ import pytest
 
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401
 from tests.chat_sync_legacy_ledger import insert_legacy_original
+from tests.support.loop_waits import wait_until
 
 from services.chat_sync.ledger import ChatDomain, ChatOriginal
 from utils.recent_memory_protocol import merge, mutation
@@ -1561,6 +1562,7 @@ def test_sqlite_worker_failure_is_bounded_observed_and_private(tmp_path, monkeyp
         # Stay above the Windows event-loop clock resolution (~15.6 ms).
         monkeypatch.setattr(module, "_RECENT_FALLBACK_SECONDS", 0.05)
         runtime.start_scheduler()
+        await wait_until(lambda: calls)
         # Each failed pass waits out the 0.2 s write coalescing before retrying.
         await asyncio.sleep(0.6)
         assert 1 <= calls <= 5

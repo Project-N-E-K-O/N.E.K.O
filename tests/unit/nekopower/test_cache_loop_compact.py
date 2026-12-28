@@ -70,6 +70,7 @@ from nekopower.runtime.model import (
 from nekopower.runtime.protocol import ModelConfig
 from nekopower.runtime.tools.base import SpillStore
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, open_session, say, think
+from tests.support.cut_off_work import until_cut_off
 from utils.llm_client.anthropic_client import ChatAnthropic, _replay_context_key
 from utils.llm_client.cache_control import (
     _apply_anthropic_cache_control,
@@ -457,7 +458,7 @@ async def test_stream_idle_watchdog_triggers_retry_and_404_falls_back_to_non_str
     monkeypatch.setattr(settings, "TASK_AGENT_STREAM_MAX_RETRIES", 2)
 
     async def stall() -> None:
-        await asyncio.sleep(5.0)
+        await until_cut_off()
 
     # Mid-stream stall (after first chunk) trips the idle watchdog and retries cleanly.
     llm = ScriptedLLM([[think("started"), stall], [say("after stall"), finish()]])
@@ -1256,7 +1257,7 @@ async def test_model_empty_tool_args_and_anthropic_drop_retry_and_404_cancel(
 
         async def ainvoke_raw(self, _msgs: Any, **_kw: Any):
             entered.set()
-            await asyncio.sleep(5.0)
+            await until_cut_off()
             return SimpleNamespace(choices=[])
 
     token = SimpleCancellationToken()
@@ -2165,7 +2166,7 @@ async def test_pre_output_idle_retry_resets_think_tag_splitter(monkeypatch: pyte
             if attempts == 1:
                 # Buffered inside _ThinkTagSplitter with no emitted output yet.
                 yield LLMStreamChunk(content="<thi")
-                await asyncio.sleep(0.3)
+                await until_cut_off()
                 return
             yield LLMStreamChunk(content="<think>hidden</think>Visible answer")
             yield LLMStreamChunk(content="", finish_reason="stop")

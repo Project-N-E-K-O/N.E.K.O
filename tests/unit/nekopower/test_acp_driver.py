@@ -29,6 +29,7 @@ from nekopower.runtime.host import HostCallbacks
 from nekopower.runtime.protocol import ModelConfig, TaskAgentSpec
 from tests.unit.nekopower.fakes import Recorder
 from tests.unit.nekopower.fakes import make_spec as _make_spec
+from tests.support.loop_waits import wait_until
 
 pytestmark = pytest.mark.integration_serial
 
@@ -83,6 +84,16 @@ class Agent:
         position = len(self.events.events)
         await self.runtime.prompt(session_id, text, opening=opening)
         return await self.events.wait_ended(session_id, timeout, start=position)
+
+
+async def _outlasts_its_answer(driver: Agent, seconds: float) -> None:
+    """For a call of a host tool: go on for so long after it was answered that it takes longer (``ACP_TOOL_CALL_SECONDS``).
+
+    Not for a number of seconds from its start: a machine that stands still lets those pass before the call's time is up.
+    """
+    before = len(driver.record("host-call"))
+    await wait_until(lambda: len(driver.record("host-call")) > before, 30)
+    await asyncio.sleep(seconds)
 
 
 @pytest.fixture
@@ -525,7 +536,7 @@ async def test_a_turn_that_ends_as_it_should_begins_the_count_of_refused_ones_an
     calls = 0
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.sleep(1.0)
+        await _outlasts_its_answer(driver, 0.7)
         return {"ok": True, "title": "kept"}
 
     async def refuse_twice(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1524,11 +1535,13 @@ async def test_a_session_that_was_stopped_is_not_set_going_again_by_a_late_resul
     lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
     await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}")
     # Its turn is over, told the call goes on; the user stops it, and the call finishes after that.
-    await asyncio.sleep(1.0)
+    await wait_until(lambda: driver.record("host-call"), 30)
+    await asyncio.sleep(0.7)
     await driver.runtime.abort("s1")
     assert (await driver.events.wait_ended("s1", 10))["reason"] == "aborted"
     let_go.set()
-    await asyncio.sleep(1.0)
+    await driver.events.wait_for(lambda e: e["type"] == "notice")
+    await asyncio.sleep(0.5)
     # Not sent now, and told so.
     assert len(driver.record("session/prompt")) == 1
     (notice,) = driver.events.of("notice")
@@ -1568,7 +1581,7 @@ async def test_a_late_result_waiting_when_the_session_is_stopped_is_told_of_not_
     monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.sleep(0.6)
+        await _outlasts_its_answer(driver, 0.3)
         return {"ok": True, "title": "kept"}
 
     driver = agent(HostCallbacks(note_lesson=note_lesson))
@@ -1576,8 +1589,7 @@ async def test_a_late_result_waiting_when_the_session_is_stopped_is_told_of_not_
     lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
     # The call outlasts its answer and ends while the turn goes on: its result waits for the next turn.
     await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}\n!sleep 30")
-    await asyncio.sleep(1.5)
-    assert len(driver.runtime._sessions["s1"].queue) == 1
+    await wait_until(lambda: len(driver.runtime._sessions["s1"].queue) == 1 and driver.record("host-call"), 30)
     # Stopped (the user, or a limit the user would not raise): it sets nothing going, and that is told.
     await driver.runtime.abort("s1")
     await asyncio.sleep(0.5)
@@ -1889,7 +1901,8 @@ async def test_a_late_result_goes_with_the_turn_its_call_was_made_in(tmp_path: P
     await driver.events.wait_ended("s1", 10)
     position = len(driver.events.events)
     await driver.runtime.prompt("s1", "!sleep 3")
-    await asyncio.sleep(1.5)
+    await wait_until(lambda: driver.record("host-call"), 30)
+    await asyncio.sleep(0.5)
     let_go.set()
     await driver.events.wait_ended("s1", 20, start=position)
     # What came of the stopped turn's call does not set another going after this one.
@@ -1945,7 +1958,8 @@ async def test_what_is_said_while_a_late_result_is_waited_for_is_sent_at_once(tm
     await driver.started(make_spec(tmp_path))
     lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
     await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}")
-    await asyncio.sleep(1.0)
+    await wait_until(lambda: driver.record("host-call"), 30)
+    await asyncio.sleep(0.7)
     # Its turn is over and the result still to come: what the user says now does not wait for it.
     await driver.runtime.steer("s1", "and the footer too")
     for _ in range(100):
@@ -2122,7 +2136,7 @@ async def test_after_the_turn_to_hand_over_in_a_late_result_is_waited_for_by_nob
     asked, budget = _budget([{"notice": "[From the host] Hand over now."}])
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.sleep(3.0)
+        await _outlasts_its_answer(driver, 2.7)
         return {"ok": True, "title": "kept"}
 
     driver = agent(HostCallbacks(budget=budget, note_lesson=note_lesson))
@@ -2133,7 +2147,8 @@ async def test_after_the_turn_to_hand_over_in_a_late_result_is_waited_for_by_nob
     # Over once that turn is: not when the call is done.
     ended = await driver.run("s1", f"!host note_lesson {json.dumps(lesson)}", timeout=2)
     assert ended["reason"] == "completed" and len(driver.record("session/prompt")) == 2
-    await asyncio.sleep(3.5)
+    await driver.events.wait_for(lambda e: e["type"] == "notice")
+    await asyncio.sleep(0.5)
     # Over: the host settles it. What came late is kept, and sets nothing going.
     assert len(driver.record("session/prompt")) == 2 and len(driver.events.of("ended")) == 2
     (notice,) = driver.events.of("notice")
@@ -2148,7 +2163,7 @@ async def test_a_late_result_of_the_turn_to_hand_over_in_is_noted_by_the_end_of_
     _asked, budget = _budget([{"notice": "[From the host] Hand over now."}])
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.sleep(0.6)
+        await _outlasts_its_answer(driver, 0.3)
         return {"ok": True, "title": "kept"}
 
     driver = agent(HostCallbacks(budget=budget, note_lesson=note_lesson))
@@ -2229,7 +2244,7 @@ async def test_a_late_result_waiting_as_its_turn_fails_sets_nothing_going(tmp_pa
     monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.sleep(0.6)
+        await _outlasts_its_answer(driver, 0.3)
         return {"ok": True, "title": "kept"}
 
     driver = agent(HostCallbacks(note_lesson=note_lesson))
@@ -2266,7 +2281,7 @@ async def test_a_late_result_of_a_turn_that_failed_sets_nothing_going(tmp_path: 
     monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.sleep(1.0)
+        await _outlasts_its_answer(driver, 0.7)
         return {"ok": True, "title": "kept"}
 
     driver = agent(HostCallbacks(note_lesson=note_lesson))
@@ -2274,7 +2289,8 @@ async def test_a_late_result_of_a_turn_that_failed_sets_nothing_going(tmp_path: 
     lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
     ended = await driver.run("s1", f"!host note_lesson {json.dumps(lesson)}\n!fail out of sorts")
     assert ended["reason"] == "error"
-    await asyncio.sleep(1.5)
+    await driver.events.wait_for(lambda e: e["type"] == "notice")
+    await asyncio.sleep(0.5)
     # Whether it is tried again is the host's: the call that ended late does not set it going.
     assert len(driver.record("session/prompt")) == 1 and len(driver.events.of("ended")) == 1
     (notice,) = driver.events.of("notice")
@@ -2290,7 +2306,7 @@ async def _with_a_late_result(tmp_path: Path, agent, monkeypatch, seconds: float
     monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.sleep(seconds)
+        await _outlasts_its_answer(driver, seconds - 0.3)
         return {"ok": True, "title": "kept"}
 
     driver = agent(HostCallbacks(note_lesson=note_lesson), **env)
@@ -3235,7 +3251,7 @@ async def test_allowed_more_after_handing_over_once_it_is_at_work_again(tmp_path
     asked, budget = _budget([{"notice": "[From the host] Hand over now."}, None])
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.sleep(1.0)
+        await _outlasts_its_answer(driver, 0.7)
         return {"ok": True, "title": "kept"}
 
     driver = agent(HostCallbacks(budget=budget, note_lesson=note_lesson))

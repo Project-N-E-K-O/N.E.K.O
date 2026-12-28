@@ -3,7 +3,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     console.log('[模型管理] DOMContentLoaded 开始初始化');
 
     let _modelManagerCsrfToken = '';
-    async function getModelManagerMutationHeaders(forceRefresh) {
+    async function getModelManagerMutationHeaders(forceRefresh, signal) {
         try {
             const security = window.nekoLocalMutationSecurity;
             if (security && typeof security.getMutationHeaders === 'function') {
@@ -15,26 +15,29 @@ document.addEventListener('DOMContentLoaded', async () => {
                     return headers;
                 }
             }
-        } catch (_) { /* fall back to page_config */ }
+        } catch (_) { /* fall back to our own request */ }
         if (forceRefresh) _modelManagerCsrfToken = '';
         if (_modelManagerCsrfToken) {
             return { 'X-CSRF-Token': _modelManagerCsrfToken };
         }
         try {
-            const resp = await fetch('/api/config/page_config', { cache: 'no-store' });
+            const resp = await fetch('/api/config/mutation_token', { cache: 'no-store', signal });
             const cfg = resp && resp.ok ? await resp.json() : null;
             const token = cfg && cfg.autostart_csrf_token;
             if (typeof token === 'string' && token) {
                 _modelManagerCsrfToken = token;
                 return { 'X-CSRF-Token': token };
             }
-        } catch (_) { /* guarded POST will surface rejection */ }
+        } catch (error) {
+            if (signal && signal.aborted) throw error;
+            /* guarded POST will surface rejection */
+        }
         return {};
     }
 
     async function modelManagerMutationFetch(url, options) {
         async function send(forceRefresh) {
-            const csrfHeaders = await getModelManagerMutationHeaders(forceRefresh);
+            const csrfHeaders = await getModelManagerMutationHeaders(forceRefresh, options && options.signal);
             return fetch(url, Object.assign({}, options, {
                 headers: Object.assign({}, (options && options.headers) || {}, csrfHeaders),
             }));
@@ -8289,7 +8292,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const formData = new FormData();
                 formData.append('file', file);
                 const uploadUrl = isZip ? '/api/model/mmd/upload_zip' : '/api/model/mmd/upload';
-                const response = await fetch(uploadUrl, {
+                const response = await modelManagerMutationFetch(uploadUrl, {
                     method: 'POST',
                     body: formData
                 });
@@ -8353,7 +8356,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             try {
                 const formData = new FormData();
                 formData.append('file', file);
-                const response = await fetch('/api/model/mmd/upload_animation', {
+                const response = await modelManagerMutationFetch('/api/model/mmd/upload_animation', {
                     method: 'POST',
                     body: formData
                 });
@@ -8575,7 +8578,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 formData.append('files', file, file.webkitRelativePath || file.name);
             }
 
-            const response = await fetch('/api/model/pngtuber/upload_model', {
+            const response = await modelManagerMutationFetch('/api/model/pngtuber/upload_model', {
                 method: 'POST',
                 body: formData
             });
@@ -8650,7 +8653,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             try {
                 const formData = new FormData();
                 formData.append('file', zipFile);
-                const response = await fetch('/api/model/mmd/upload_zip', {
+                const response = await modelManagerMutationFetch('/api/model/mmd/upload_zip', {
                     method: 'POST',
                     body: formData
                 });
@@ -9491,6 +9494,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    // 每次增删都是读出整份配置、改完写回，要一个接一个做，否则后写的会盖掉先写的
+    let lastPersistentChange = Promise.resolve();
+    function changePersistentExpressions(loadGeneration, change) {
+        const mappingUrl = emotionMappingUrl();     // 排队时可能换了模型，地址以点的那一刻为准
+        const result = lastPersistentChange.then(async () => {
+            if (!live2dPreviewStillCurrent(loadGeneration)) return null;
+            const data = await RequestHelper.fetchJson(mappingUrl);
+            const config = live2dPreviewStillCurrent(loadGeneration) ? change(data) : null;
+            return config && savePersistentExpressions(mappingUrl, config);
+        });
+        lastPersistentChange = result.catch(() => {});
+        return result;
+    }
+
     // 添加常驻表情
     const persistentSelect = document.getElementById('persistent-expression-select');
     persistentSelect.addEventListener('change', async () => {
@@ -9505,47 +9522,36 @@ document.addEventListener('DOMContentLoaded', async () => {
         const finishEdit = beginPersistentEdit(loadGeneration);
 
         try {
-            // 获取当前配置（使用 RequestHelper 确保统一的错误处理和超时）
-            const mappingUrl = emotionMappingUrl();
-            const data = await RequestHelper.fetchJson(mappingUrl);
-            if (!live2dPreviewStillCurrent(loadGeneration)) return;
-            if (!data?.success || !data.config) {
-                showStatus(t('live2d.persistentExpressionAddFailed', '添加常驻表情失败'), 2000);
-                return;
-            }
-            const currentConfig = data.config;
-
-            // 确保expressions对象存在
-            if (!currentConfig.expressions) {
-                currentConfig.expressions = {};
-            }
-
-            // 确保常驻表情数组存在
-            if (!currentConfig.expressions['常驻']) {
-                currentConfig.expressions['常驻'] = [];
-            }
-
-            // 检查是否已存在。工坊配置可能仍保存原始文件名，选项值则是 URL 拼写。
-            const workshop = workshopPreviewLoaded();
-            if (currentConfig.expressions['常驻'].some(file => samePersistentExpression(file, selectedFile, workshop))) {
-                showStatus(t('live2d.persistentExpressionExists', '该表情已添加为常驻表情'), 2000);
-                persistentSelect.value = '';
-                return; // 注意：这里return后会在finally中恢复disabled状态
-            }
-
-            // 添加到常驻表情列表
-            currentConfig.expressions['常驻'].push(selectedFile);
-
-            // 保存配置（使用 RequestHelper 确保统一的错误处理和超时）
-            const saveData = await RequestHelper.fetchJson(
-                mappingUrl,
-                {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(currentConfig)
+            const saveData = await changePersistentExpressions(loadGeneration, data => {
+                if (!data?.success || !data.config) {
+                    showStatus(t('live2d.persistentExpressionAddFailed', '添加常驻表情失败'), 2000);
+                    return null;
                 }
-            );
-            if (!live2dPreviewStillCurrent(loadGeneration)) return;
+                const currentConfig = data.config;
+
+                // 确保expressions对象存在
+                if (!currentConfig.expressions) {
+                    currentConfig.expressions = {};
+                }
+
+                // 确保常驻表情数组存在
+                if (!currentConfig.expressions['常驻']) {
+                    currentConfig.expressions['常驻'] = [];
+                }
+
+                // 检查是否已存在。工坊配置可能仍保存原始文件名，选项值则是 URL 拼写。
+                const workshop = workshopPreviewLoaded();
+                if (currentConfig.expressions['常驻'].some(file => samePersistentExpression(file, selectedFile, workshop))) {
+                    showStatus(t('live2d.persistentExpressionExists', '该表情已添加为常驻表情'), 2000);
+                    persistentSelect.value = '';
+                    return null;
+                }
+
+                // 添加到常驻表情列表
+                currentConfig.expressions['常驻'].push(selectedFile);
+                return currentConfig;
+            });
+            if (!saveData || !live2dPreviewStillCurrent(loadGeneration)) return;
             if (saveData.success) {
                 showStatus(t('live2d.persistentExpressionAdded', '常驻表情已添加'), 2000);
                 await loadPersistentExpressions();
@@ -9568,6 +9574,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
+    function savePersistentExpressions(mappingUrl, config) {
+        return RequestHelper.fetchJson(mappingUrl, {
+            send: modelManagerMutationFetch,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(config)
+        });
+    }
+
     // 删除常驻表情
     window.removePersistentExpression = async function (file) {
         if (!currentModelInfo || !live2dModel) return;
@@ -9576,37 +9591,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         const finishEdit = beginPersistentEdit(loadGeneration);
 
         try {
-            // 使用 RequestHelper 确保统一的错误处理和超时
-            const mappingUrl = emotionMappingUrl();
-            const data = await RequestHelper.fetchJson(mappingUrl);
-            if (!live2dPreviewStillCurrent(loadGeneration)) return;
-
-            const currentConfig = data && data.success ? (data.config || { motions: {}, expressions: {} }) : { motions: {}, expressions: {} };
-
-            if (currentConfig.expressions && currentConfig.expressions['常驻']) {
-                const index = currentConfig.expressions['常驻'].indexOf(file);
-                if (index > -1) {
-                    currentConfig.expressions['常驻'].splice(index, 1);
-
-                    // 使用 RequestHelper 确保统一的错误处理和超时
-                    const saveData = await RequestHelper.fetchJson(
-                        mappingUrl,
-                        {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify(currentConfig)
-                        }
-                    );
-                    if (!live2dPreviewStillCurrent(loadGeneration)) return;
-                    if (saveData.success) {
-                        showStatus(t('live2d.persistentExpressionRemoved', '常驻表情已删除'), 2000);
-                        await loadPersistentExpressions();
-                        if (!live2dPreviewStillCurrent(loadGeneration)) return;
-                        await applyPersistentEdit(loadGeneration, previousPreview);
-                    } else {
-                        showStatus(t('live2d.persistentExpressionRemoveFailed', '删除常驻表情失败'), 2000);
-                    }
-                }
+            const saveData = await changePersistentExpressions(loadGeneration, data => {
+                const currentConfig = data?.success ? data.config : null;
+                const files = currentConfig?.expressions?.['常驻'];
+                const index = files ? files.indexOf(file) : -1;
+                if (index < 0) return null;
+                files.splice(index, 1);
+                return currentConfig;
+            });
+            if (!saveData || !live2dPreviewStillCurrent(loadGeneration)) return;
+            if (saveData.success) {
+                showStatus(t('live2d.persistentExpressionRemoved', '常驻表情已删除'), 2000);
+                await loadPersistentExpressions();
+                if (!live2dPreviewStillCurrent(loadGeneration)) return;
+                await applyPersistentEdit(loadGeneration, previousPreview);
+            } else {
+                showStatus(t('live2d.persistentExpressionRemoveFailed', '删除常驻表情失败'), 2000);
             }
         } catch (e) {
             console.error('删除常驻表情失败:', e);

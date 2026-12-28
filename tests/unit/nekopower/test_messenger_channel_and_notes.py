@@ -59,6 +59,7 @@ from tests.unit.nekopower.messenger_dispatch_helpers import (
     state_by_external,
     store_message,
 )
+from tests.support.cut_off_work import until_cut_off
 from utils import preferences
 
 pytestmark = pytest.mark.unit
@@ -3251,7 +3252,7 @@ async def test_round9_codex_and_coderabbit_fixes(
 
     # 2. push_messenger_outbound returns None (uncertain) on timeout instead of False.
     async def _slow_sender(_frame: dict[str, Any]) -> None:
-        await asyncio.sleep(5.0)
+        await until_cut_off()
 
     monkeypatch.setattr(zmq_messenger, "_DOWNLINK_PUSH_TIMEOUT_SECONDS", 0.02)
     monkeypatch.setattr(zmq_messenger, "granted_capabilities", lambda _pid: ({zmq_messenger.MESSENGER_CHANNEL_BRIDGE_PERMISSION}, True))

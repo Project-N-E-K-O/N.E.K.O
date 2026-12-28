@@ -2266,48 +2266,44 @@ function buildParametersFromDraft(parameters, parameterIndexes, manager, coreMod
 }
 
 async function persistParameterDraft(modelInfo, model, parameters, dependencies = {}) {
-    const fetchImpl = dependencies.fetchImpl || fetch;
+    const fetchImpl = dependencies.fetchImpl
+        || ((url, options) => window.localMutationFetch(url, { ...options, signal: AbortSignal.timeout(10000) }));
     const manager = dependencies.manager || window.live2dManager;
     const position = { x: model.x, y: model.y };
     const scale = { x: model.scale.x, y: model.scale.y };
-    // 目录镜像可能晚于主页的新拖动完成，布局顺序以本次采集为准。
+    // 布局顺序以本次采集为准，晚于它的主页拖动不能被盖掉。
     const layoutWrite = manager?._beginLive2DLayoutWrite?.(modelInfo.path);
 
-    let fileSuccess = false;
-    let fileError = null;
-    try {
-        const fileResponse = await fetchImpl(`/api/live2d/save_model_parameters/${encodeURIComponent(modelInfo.name)}`, {
+    // 真正生效的是偏好，模型目录里的镜像可以失败。两份互不依赖，同时发，谁也不等谁
+    const savePreference = async () => manager.saveUserPreferences(
+        modelInfo.path,
+        position,
+        scale,
+        parameters,
+        undefined,
+        undefined,
+        'replace',
+        { layoutWrite }
+    );
+    const saveMirror = async () => {
+        const response = await fetchImpl(`/api/live2d/save_model_parameters/${encodeURIComponent(modelInfo.name)}`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ parameters })
         });
-        const fileResult = await fileResponse.json();
-        fileSuccess = fileResponse.ok !== false && fileResult.success === true;
-        if (!fileSuccess) fileError = fileResult.error || `HTTP ${fileResponse.status}`;
-    } catch (error) {
-        fileError = error.message;
-    }
+        const result = await response.json();
+        if (response.ok === false || result.success !== true) throw new Error(result.error || `HTTP ${response.status}`);
+    };
+    const [preference, mirror] = await Promise.allSettled([savePreference(), saveMirror()]);
 
-    let prefSuccess = false;
-    let prefError = null;
-    try {
-        prefSuccess = await manager.saveUserPreferences(
-            modelInfo.path,
-            position,
-            scale,
-            parameters,
-            undefined,
-            undefined,
-            'replace',
-            { layoutWrite }
-        );
-    } catch (error) {
-        prefError = error.message;
-    }
-
-    return { fileSuccess, fileError, prefSuccess, prefError };
+    return {
+        fileSuccess: mirror.status === 'fulfilled',
+        fileError: mirror.reason?.message ?? null,
+        prefSuccess: preference.status === 'fulfilled' && preference.value,
+        prefError: preference.reason?.message ?? null
+    };
 }
 
 if (saveBtn) {

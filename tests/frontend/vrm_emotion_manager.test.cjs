@@ -200,6 +200,7 @@ function surface(t, options = {}) {
         }
         return { ok: !options.apiError, status: 500, json: async () => ({ success: true, expressions: ['neutral', 'happy'] }) };
     };
+    w.eval(fs.readFileSync(path.join(root, 'static/js/local-mutation-fetch.js'), 'utf8'));
     w.eval(source);
     t.after(() => { w.dispatchEvent(new w.Event('pagehide')); dom.window.close(); });
     return {

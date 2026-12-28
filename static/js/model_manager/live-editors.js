@@ -42,6 +42,7 @@ window.createLiveEditors = function (panel, tr, framePreview) {
     }
     async function request(url, payload) {
         const data = await RequestHelper.fetchJson(url, payload ? {
+            send:window.localMutationFetch,
             method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
         } : {});
         if (!data?.success) throw new Error(data?.error || tr('failed'));
@@ -440,7 +441,7 @@ window.createLiveEditors = function (panel, tr, framePreview) {
         if (mmdSaves.has(name)) return;
         mmdSaves.add(name);
         try {
-            const response = await window.fetch('/api/model/mmd/emotion_mapping', {
+            const response = await window.localMutationFetch('/api/model/mmd/emotion_mapping', {
                 method:'POST', headers:{'Content-Type':'application/json'}, body
             });
             if (!response.ok) throw new Error('HTTP ' + response.status);

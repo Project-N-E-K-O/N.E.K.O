@@ -61,8 +61,10 @@ class Said:
     is_its_own: bool = False
     # It was said before what the commission was given.
     is_before: bool = True
-    # The one that heard it last did so in another conversation (``SaidTo.elsewhere``).
-    is_elsewhere: bool = False
+    # The one that heard it last did so in another conversation (``SaidTo.elsewhere``); None where that is not known.
+    is_elsewhere: bool | None = False
+    # It may be in the conversation this one is worked on in: said once more, it is to take no room from what is not.
+    may_be_there: bool = False
     # It is what one of the commissions was given, and not only what one was told since.
     was_given: bool = False
 
@@ -75,6 +77,11 @@ class Said:
 
         task, words = self.parts
         return TASK_AGENT_COMMISSION_TEMPLATE.format(commission_id=self.entry.rpartition(":")[0], dispatch_text=task, user_text=words)
+
+    @property
+    def asked(self) -> dict[str, Any]:
+        """What it is the answer to; empty for all else."""
+        return (self.row.more.get("asked") or {}) if self.row is not None else {}
 
     def became(self, at: int, *, heard: bool, waits: bool) -> None:
         self.last, self.heard_with, self.waits = at, at if heard else self.heard_with, waits
@@ -210,7 +217,8 @@ def said_earlier(along: Sequence[SaidTo], left_out: Collection[str] = ()) -> Ear
             )
             has = row.state in _HAD or was_told
             each.became(at, heard=has, waits=waits)
-            each.is_elsewhere = row.id in told.elsewhere if has else each.is_elsewhere
+            if has:
+                each.is_elsewhere = None if row.id in told.maybe_elsewhere else row.id in told.elsewhere
             if waits:
                 each.waiting.append(row.id)
             each.is_its_own = each.is_its_own or (at == itself and row.state != "void")
@@ -220,12 +228,14 @@ def said_earlier(along: Sequence[SaidTo], left_out: Collection[str] = ()) -> Ear
     said.sort(key=lambda each: each.at)
     words = _given(along[itself].commission) if given is not None else ()
 
-    def is_there(heard: Said) -> bool:
-        """Whether something that was heard is in the conversation this one is worked on in: with the one that heard it, or told with one opened there since."""
+    def is_there(heard: Said) -> bool | None:
+        """Whether something that was heard is in the conversation this one is worked on in: with the one that heard it, or told with one opened there since; None where that is not known."""
         had, *since = along[heard.heard_with or 0:]
-        return had.is_there and not heard.is_elsewhere and (had.there_upto is None or heard.at <= had.there_upto) or any(
-            told.is_there and (told.opened_at is None or heard.at <= told.opened_at) for told in since
-        )
+        if any(told.is_there and (told.opened_at is None or heard.at <= told.opened_at) for told in since):
+            return True
+        if not had.is_there or heard.is_elsewhere or had.there_upto is not None and heard.at > had.there_upto:
+            return False
+        return None if heard.is_elsewhere is None else True
 
     found = Earlier(along=along)
     where = said.index(given) if given is not None else len(said)
@@ -249,7 +259,9 @@ def said_earlier(along: Sequence[SaidTo], left_out: Collection[str] = ()) -> Ear
             continue
         each.parts = left or each.parts
         if each.heard_with is not None:
-            if not is_there(each):
+            there = is_there(each)
+            if not there:
+                each.may_be_there = there is None
                 found.before.append(each)
         elif each.waits and given is not None:
             # (Not to one that nobody but another session, or a schedule, had filed: the user is not speaking then.)
@@ -289,12 +301,22 @@ def within(said: Iterable[Said], room: int, *, cuts: bool = False) -> tuple[list
     kept: list[tuple[Said, str]] = []
     said = list(said)
     for each in reversed(said):
-        asked = (each.row.more.get("asked") or {}) if each.row is not None else {}
-        needs = _needs(each.kind, each.text, asked)
+        needs = _needs(each.kind, each.text, each.asked)
         if needs > room:
             # (What was asked is said with an answer all the same.)
-            cut = truncate_to_tokens(each.text, room - _needs(each.kind, "", asked)) if cuts and not kept else ""
+            cut = truncate_to_tokens(each.text, room - _needs(each.kind, "", each.asked)) if cuts and not kept else ""
             return [*([(each, cut)] if cut else []), *reversed(kept)], True
         kept.append((each, each.text))
         room -= needs
     return kept[::-1], False
+
+
+def of_before(said: Sequence[Said], room: int, *, cuts: bool = False) -> tuple[list[tuple[Said, str]], bool]:
+    """Return what there is room for of what was heard before, as ``within`` does: what may be in the conversation already comes after all that is not, and is told in its order all the same."""
+    kept, is_left_out = within([each for each in said if not each.may_be_there], room, cuts=cuts)
+    if maybe := [each for each in said if each.may_be_there]:
+        room -= sum(_needs(each.kind, text, each.asked) for each, text in kept)
+        more, are_left_out = within(maybe, room, cuts=cuts and not kept)
+        told = {id(each): text for each, text in (*kept, *more)}
+        kept, is_left_out = [(each, told[id(each)]) for each in said if id(each) in told], is_left_out or are_left_out
+    return kept, is_left_out

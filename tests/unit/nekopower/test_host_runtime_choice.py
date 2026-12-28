@@ -531,6 +531,9 @@ async def test_what_is_said_to_a_task_agent_that_did_not_start_in_the_runtime_na
     monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
     monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_MAX_SECONDS", 0.02)
     lead, release = _waiting_llm()
+    # The one that is taken up again waits as well: with nothing left to answer it, it would be done and gone
+    # within milliseconds, between two looks of the wait below.
+    lead.add(*lead.turns[0])
     host = _host(hosts, tmp_path, lead, Installation())
     commission_id = await _working(host)
     agents, moves, full = host.task_agents, host.ledger.transition, [True]

@@ -967,7 +967,7 @@
                 data = await submittedDraft.saveMmd(body, submitted);
                 if (!inlineFrame.isConnected) return;
             } else {
-                const response = await fetch('/api/model/mmd/emotion_mapping', {
+                const response = await window.localMutationFetch('/api/model/mmd/emotion_mapping', {
                     method: 'POST', headers: {'Content-Type': 'application/json'}, body
                 });
                 if (!response.ok) {

@@ -14,6 +14,8 @@ import sys
 import httpx2 as httpx
 import pytest
 
+from tests.support.cut_off_work import until_cut_off
+
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../')))
 
 
@@ -102,7 +104,7 @@ def test_model_list_total_timeout_cancels_fetch(config_manager, model_catalog, m
 
     async def slow(*_args):
         try:
-            await asyncio.sleep(1)
+            await until_cut_off()
         finally:
             cancelled.append(True)
 

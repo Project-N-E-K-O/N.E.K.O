@@ -10,6 +10,7 @@ import pytest
 from main_routers import community_remote_proxy as P
 from tests.fake_clock import patch_module_clock
 from tests.support.desktop_contract import desktop_fields
+from tests.support.cut_off_work import until_cut_off
 from utils.instance_access import InstanceAccessMiddleware
 
 
@@ -510,7 +511,7 @@ async def test_recommendation_transport_failure_is_optional():
 @pytest.mark.asyncio
 async def test_recommendation_timeout_is_optional(monkeypatch):
     async def upstream(_request):
-        await asyncio.sleep(0.05)
+        await until_cut_off()
         return httpx.Response(200, json={"items": []})
 
     monkeypatch.setattr(P, "RECOMMENDATION_TIMEOUT_SECONDS", 0.01)

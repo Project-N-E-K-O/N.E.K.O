@@ -35,6 +35,7 @@ from nekopower.host.permissions import (
 from nekopower.host.plugin_dev import DEPENDENCIES_PENDING, PluginDesk, Workbench, WorkbenchError
 
 from tests.support import loop_waits
+from tests.support.cut_off_work import until_cut_off
 
 pytestmark = pytest.mark.unit
 
@@ -1060,7 +1061,7 @@ async def test_reading_the_permissions_to_tell_is_given_a_few_seconds_and_the_qu
     setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
 
     async def slow(plugin_id: str, **_: Any) -> list[dict[str, Any]]:
-        await asyncio.sleep(5)
+        await until_cut_off()
         return [{"id": "x", "declared": True, "reason": "r"}]
 
     setup.bench.undecided_permissions = slow  # type: ignore[method-assign]

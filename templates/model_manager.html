@@ -29,6 +29,7 @@
     {# A running server may have indexed its versioned assets before the salon bundle existed. #}
     {% set salon_revision = 'salon-44' %}
     <link rel="stylesheet" href="/static/css/wardrobe.css?v={{ static_asset_version | default('0') }}-{{ salon_revision }}">
+    <script defer src="/static/js/local-mutation-fetch.js?v={{ static_asset_version | default('0') }}"></script>
     <script defer src="/static/js/model_manager/live-editors.js?v={{ static_asset_version | default('0') }}-{{ salon_revision }}"></script>
     <script defer src="/static/js/model_manager/wardrobe.js?v={{ static_asset_version | default('0') }}-{{ salon_revision }}"></script>
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>

@@ -119,6 +119,7 @@ POST 请求体使用第一方设置页返回的字段名，例如 `coreApi`、`c
 | 方法和路径 | 用途 |
 |---|---|
 | `GET /api/config/page_config` | 解析指定/当前角色及 Live2D、VRM、MMD、PNGTuber 模型路径；查询参数 `lanlan_name` 可选，响应为 `no-store`。 |
+| `GET /api/config/mutation_token` | 只返回 `autostart_csrf_token`，即 `X-CSRF-Token` 头要带的值。`page_config` 也会返回它，但可能要先等 Steam 查询；响应为 `no-store`。 |
 | `GET /api/config/character_reserved_fields` | 返回前后端共用的角色档案保留字段配置。 |
 | `GET /api/config/steam_language` | 返回 Steam locale 和可用时的 GeoIP 语言提示。 |
 | `GET /api/config/user_language` | 返回前端/字幕使用的用户语言。 |
@@ -151,6 +152,7 @@ GET  /api/config/steam_language
 GET  /api/config/user_language
 GET  /api/config/character_reserved_fields
 GET  /api/config/page_config
+GET  /api/config/mutation_token
 GET  /api/config/preferences
 POST /api/config/preferences
 POST /api/config/preferences/set-preferred

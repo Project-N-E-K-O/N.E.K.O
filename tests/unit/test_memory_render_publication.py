@@ -155,7 +155,7 @@ async def test_locale_worker_drains_before_release_on_cancellation(monkeypatch, 
 
     def reserve(name, *, order):
         loop.call_soon_threadsafe(started.set)
-        assert finish.wait(5)
+        assert finish.wait(30)
         return order
 
     monkeypatch.setattr(locale_state, "reserve_character_prompt_locale_order", reserve)
@@ -364,7 +364,7 @@ async def test_cancelled_render_keeps_admission_and_lock_until_worker_finishes(
             return original(*args, **kwargs)
         loop.call_soon_threadsafe(started.set)
         try:
-            assert finish.wait(5)
+            assert finish.wait(30)
             return original(*args, **kwargs)
         finally:
             loop.call_soon_threadsafe(stopped.set)

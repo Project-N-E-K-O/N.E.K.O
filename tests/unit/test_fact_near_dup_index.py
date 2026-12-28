@@ -40,6 +40,9 @@ from memory.timeindex import (
 )
 from memory.script_fold import fold_script
 
+from tests.support.loop_waits import wait_until
+from tests.support.cut_off_work import until_let_go
+
 
 # ── 1. tokenization ──────────────────────────────────────────────────
 
@@ -520,8 +523,10 @@ async def test_a_background_enqueue_failure_is_logged(tmp_path):
     harness = _harness(tmp_path, [("existing", 0.87)])
     _seed(harness, "用户最近养了一只猫")
 
+    let_go = _asyncio.Event()
+
     async def _slow_boom(*_a, **_k):
-        await _asyncio.sleep(0.05)
+        await until_let_go(let_go)
         raise RuntimeError("queue unwritable")
 
     resolver = MagicMock()
@@ -530,11 +535,8 @@ async def test_a_background_enqueue_failure_is_logged(tmp_path):
 
     with patch("memory.facts.FACT_NEAR_DUP_ENQUEUE_TIMEOUT_SECONDS", 0.01),             patch.object(facts_logger, "warning") as warning:
         await _persist(harness, "用户最近养了一只狗")
-        await _asyncio.sleep(0.1)
-
-    assert any(
-        "后台投递" in str(call.args[0]) for call in warning.call_args_list
-    )
+        let_go.set()
+        await wait_until(lambda: any("后台投递" in str(call.args[0]) for call in warning.call_args_list))
 
 
 def test_a_missing_index_table_reopens_the_backfill(index):

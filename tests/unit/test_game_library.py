@@ -126,7 +126,7 @@ async def test_cancelled_write_cannot_restore_a_later_forgotten_guide(chat, matc
     def slow_write(*args, **kwargs):
         started.set()
         try:
-            assert release.wait(5)
+            assert release.wait(30)
             write(*args, **kwargs)
         finally:
             finished.set()

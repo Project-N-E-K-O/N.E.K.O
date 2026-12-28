@@ -41,7 +41,9 @@ function fixture(t) {
             return true;
         }
     });
+    window.eval(read('js/local-mutation-fetch.js'));
     const RequestHelper = {async fetchJson(url,opts) {
+        if (opts?.method === 'POST') assert.equal(opts.send,window.localMutationFetch);
         if (url==='/api/config/preferences') return [structuredClone(state.prefs)];
         if (url==='/api/live2d/model_parameters/cat') return {success:true};
         if (url==='/api/live2d/load_model_parameters/cat') {
@@ -263,12 +265,14 @@ for (const type of ['mmd', 'vrm']) {
             window.VRMEmotionSource = {request:info=>({state:'ready', modelUrl:info.url, expressions:['happy','sad']}),
                 isCurrent:()=>true};
             w.fetch = async (endpoint,init) => {
+                if (endpoint.endsWith('/mutation_token')) return {ok:true,json:async()=>({autostart_csrf_token:'test'})};
                 if (endpoint.endsWith('/models')) return {ok:true,json:async()=>({
                     success:true,models:[{name:'cat',url},{name:'other',url:'/other'}]
                 })};
                 const route = new URL(endpoint,'http://neko.test');
                 const model = type === 'mmd' ? route.searchParams.get('model') : decodeURIComponent(route.pathname.split('/').pop());
                 if (init?.method === 'POST') {
+                    assert.equal(init.headers['X-CSRF-Token'],'test');
                     const body = JSON.parse(init.body);
                     if (type === 'mmd') mappings.set(body.model,body.mapping);
                     else mappings.set(model,body);
@@ -279,6 +283,7 @@ for (const type of ['mmd', 'vrm']) {
             };
             // Embedded POSTs belong to the host. Forward them to the current test transport.
             window.fetch = (...args) => w.fetch(...args);
+            w.eval(read('js/local-mutation-fetch.js'));
             w.eval(read('js/'+type+'_emotion_manager.js'));
             await flush();
             assert.equal(w.document.getElementById('save-btn').disabled,saving);
@@ -318,6 +323,7 @@ for (const type of ['mmd', 'vrm']) {
                 return fetch(url,init);
             };
             const saving = first.save();
+            await flush();
             assert.equal(posts,1);
             await open('/b/cat',true);
             const back = await open('/a/cat',true);
@@ -371,6 +377,7 @@ for (const type of ['mmd', 'vrm']) {
         const first = save();
         check('happy').click();
         const duplicate = save();
+        await flush();
         assert.equal(posts,1);
         assert.equal(saveBtn.disabled,true);
         assert.equal(resetBtn.disabled,true);

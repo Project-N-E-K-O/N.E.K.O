@@ -760,23 +760,27 @@ async def test_the_tool_cleanup_is_bounded_as_a_whole_not_per_phase(
 
     Mutation: drop the ``asyncio.wait_for`` wrapper.
     """
-    import time as _time
-
     from plugin.server.messaging import llm_tool_registry as module
+    from tests.fake_clock import patch_module_asyncio
 
     class _Client:
         async def post(self, url, json=None, timeout=None, headers=None):
             # Every phase stays under its timeout but never finishes overall.
-            await asyncio.sleep(5)
-            raise AssertionError("should have been cut off")
+            await asyncio.Event().wait()
+
+    limits = []
+
+    def wait_for(awaitable, timeout):
+        limits.append(timeout)
+        return asyncio.wait_for(awaitable, timeout)
 
     monkeypatch.setattr(module, "_get_http_client", lambda: _Client())
+    patch_module_asyncio(monkeypatch, module, wait_for=wait_for)
 
-    started = _time.monotonic()
-    result = await module.clear_plugin_tools("demo", timeout=0.2)
-    elapsed = _time.monotonic() - started
+    result = await asyncio.wait_for(module.clear_plugin_tools("demo", timeout=0.2), 30)
 
-    assert elapsed < 2.0, f"整通调用没有被总时长兜住，花了 {elapsed:.1f}s"
+    # The limit itself, not the time it took: a stalled machine makes that any length.
+    assert limits == [0.2], f"整通调用没有用传入的总时长兜住：{limits}"
     assert result["ok"] is False and result.get("error") == "timeout", (
         f"超时没有按尽力而为处理：{result}"
     )

@@ -169,7 +169,7 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         console,
         window: { _modelManagerCharacterName: 'B', wardrobeCardUid: () => 'replacement', mmdManager: modelLoaded ? { currentModel: {} } : null },
         FormData: class { append() {} },
-        fetch: async () => {
+        modelManagerMutationFetch: async () => {
             listPayload = listAfter;
             return { json: async () => uploadResponse };
         },

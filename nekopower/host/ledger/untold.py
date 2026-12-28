@@ -402,22 +402,28 @@ class UntoldMixin:
                     if place in held and (held[place][0] is None or at <= held[place][0]) and time == held[place][1]
                 ]
 
-            def was_said_elsewhere(item: sqlite3.Row) -> bool:
-                """Whether what was said to one first was said by others that went on with it (``to_tell_carry``), and none of these is in the conversation."""
+            def was_said_elsewhere(item: sqlite3.Row) -> bool | None:
+                """Whether what was said to one first was said by others that went on with it (``to_tell_carry``), and none of these is in the conversation; None where that they are not is not known."""
                 if item["state"] != "void" or item["reason"] != SAID_WITH_THE_NEXT_REASON or _load(item["more"]).get("of"):
                     return False
                 # (Or by a page's "try again", which gives it to a commission as its own words. And one that had begun was given it with
                 # what opened it, also where it was stopped before its session said so: as ``said_earlier`` has it.)
                 by = conn.execute(
-                    "SELECT commission_id FROM to_tell WHERE (state IN ('taken', 'acted') OR state = 'void' AND reason = ?) "
+                    "SELECT commission_id, CASE WHEN state != 'void' THEN session_id END AS had_by FROM to_tell "
+                    "WHERE (state IN ('taken', 'acted') OR state = 'void' AND reason = ?) "
                     "AND CASE WHEN json_valid(more) THEN json_extract(more, '$.of') END = ? "
-                    "UNION SELECT events.commission_id FROM commissions JOIN events ON events.commission_id = commissions.id "
+                    "UNION SELECT events.commission_id, NULL FROM commissions JOIN events ON events.commission_id = commissions.id "
                     "WHERE commissions.continues IS NOT NULL AND events.type = 'created' "
                     "AND CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$._again') END = ?",
                     (COMMISSION_OVER_REASON, *(f"{item['commission_id']}:{item['event_seq']}",) * 2),
                 ).fetchall()
-                by = [each["commission_id"] for each in by if was_opened(each["commission_id"])]
-                return bool(by) and not any(map(openings_there, by))
+                opened = [each["commission_id"] for each in by if was_opened(each["commission_id"])]
+                # (That one was opened may not have got on record: what a session had of it says so too. Whether that is in the conversation
+                # is known of the session itself, never begun anew; not of a copy, which may have been made before that or since.)
+                had = [each["had_by"] for each in by if each["had_by"] and each["commission_id"] not in opened]
+                if any(map(openings_there, opened)) or any(held.get(place) == (None, 0) for place in had):
+                    return False
+                return True if opened else None if had else False
 
             for row in [*sorted(went.values(), key=lambda each: each["number"]), itself]:
                 filed = conn.execute(
@@ -430,7 +436,7 @@ class UntoldMixin:
                     f"WHERE commission_id = ? AND kind IN ({', '.join('?' for _ in users)}) AND COALESCE(text, '') != '' ORDER BY id",
                     (row["id"], *users),
                 ).fetchall()
-                found = _commission(row)
+                found, elsewhere = _commission(row), {each["id"]: was_said_elsewhere(each) for each in said}
                 assert found is not None
                 along.append(SaidTo(
                     commission=found,
@@ -443,7 +449,8 @@ class UntoldMixin:
                     said_at=tuple(self._first_said_at(conn, _load(each["more"]).get("of")) or each["at"] for each in said),
                     opened_at=max((at for at, _upto in there), default=None),
                     there_upto=None if any(upto is None for _at, upto in there) else max((upto for _at, upto in there), default=None),
-                    elsewhere=frozenset(each["id"] for each in said if was_said_elsewhere(each)),
+                    elsewhere=frozenset(number for number, is_so in elsewhere.items() if is_so),
+                    maybe_elsewhere=frozenset(number for number, is_so in elsewhere.items() if is_so is None),
                 ))
             return along
 

@@ -23,6 +23,9 @@ import pytest
 from utils.connection.qq import open_platform as mod
 from utils.connection.qq.open_platform import QQOpenPlatformConnection
 
+from tests.support.loop_waits import wait_until
+from tests.support.cut_off_work import until_cut_off
+
 
 class _Log:
     def __init__(self):
@@ -89,14 +92,14 @@ def test_sink_timeout_is_reported_and_the_notice_still_drains(monkeypatch):
     reached: list[str] = []
 
     async def sleeper(event_type, payload):
-        await asyncio.sleep(5)
+        await until_cut_off()
         reached.append(event_type)
 
     conn.add_event_sink(sleeper)
 
     async def go():
         await conn._dispatch_event("GROUP_ADD_ROBOT", {"group_openid": "G1"}, "e1")
-        await asyncio.sleep(0.08)
+        await wait_until(lambda: conn.logger.warnings and not conn._sink_tasks)
         return list(conn._sink_tasks)
 
     tasks = run(go())
@@ -523,7 +526,9 @@ def test_future_returning_sink_is_timed_out_not_parked_forever(monkeypatch):
     async def go():
         await conn._dispatch_event("FRIEND_ADD", {"user_openid": "U1"}, "e1")
         tasks = list(conn._sink_tasks)
-        await asyncio.sleep(0.2)               # five times the deadline
+        # Until the deadline ended it. Decided by the asserts below, should it not.
+        await asyncio.wait(tasks, timeout=5)
+        await asyncio.sleep(0)
         # Decided here, while the loop is still open: closing the loop cancels pending
         # tasks on its own, and that would hide a missing deadline.
         return (bool(tasks), all(t.cancelled() or t.done() for t in tasks),

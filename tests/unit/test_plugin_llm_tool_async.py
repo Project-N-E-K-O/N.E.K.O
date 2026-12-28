@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from tests.support.loop_waits import WaitBudget
+from tests.support.cut_off_work import until_cut_off, until_let_go
 
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
@@ -478,7 +479,7 @@ class _MainServerWithIds:
 
     def __init__(self):
         self.remote: dict[str, str] = {}  # name -> registration_id
-        self.unregister_delay = 0.0
+        self.may_unregister: asyncio.Event | None = None
         self.background: list[asyncio.Task] = []
         self.first_register_fails = True
 
@@ -490,7 +491,8 @@ class _MainServerWithIds:
                 self.first_register_fails = False
                 return dict(_ALL_SYNC_FAILED)  # stored, every sync failed
             return {"ok": True, "affected_roles": ["Lanlan"], "failed_roles": []}
-        await asyncio.sleep(self.unregister_delay)
+        if self.may_unregister is not None:
+            await until_let_go(self.may_unregister)
         expected = data.get("expected_registration_id")
         current = self.remote.get(name)
         if current is not None and expected is not None and current != expected:
@@ -1022,13 +1024,14 @@ async def test_timed_out_cleanup_does_not_remove_the_retry(monkeypatch):
     monkeypatch.setattr(base, "_LLM_TOOL_CLEANUP_TIMEOUT", 0.05)
     plugin, _ = _make_plugin()
     server = _MainServerWithIds()
-    server.unregister_delay = 0.2
+    server.may_unregister = asyncio.Event()
     _install_host(plugin, server)
 
     failed = await plugin.register_llm_tool_async(**_register_kwargs())
     assert failed["ok"] is False and failed["cleanup"]["error"] == "timeout"
     retry = await plugin.register_llm_tool_async(**_register_kwargs())
     assert retry["ok"] is True
+    server.may_unregister.set()
     await asyncio.gather(*server.background)
 
     assert server.remote == {"tool_a": plugin._llm_tools["tool_a"].registration_id}
@@ -2359,7 +2362,7 @@ async def test_end_to_end_host_timeout_rolls_back_both_sides(monkeypatch, regist
             self.posts.append((url, json))
             if url.endswith("/register"):
                 remote.add(json["name"])
-                await asyncio.sleep(5.0)
+                await until_cut_off()
                 return _FakeResp({"ok": True, "affected_roles": ["Lanlan"], "failed_roles": []})
             assert json["expected_source"] == f"plugin:{PLUGIN_ID}"
             removed = json["name"] in remote
@@ -2414,7 +2417,7 @@ async def test_end_to_end_cleanup_after_the_entry_deadline_is_busy_not_timeout(m
                                   "failed_roles": [], "refused_roles": []})
             # The register was sent: the entry's budget is now used up.
             scope_holder[0].deadline = time.monotonic() - 1.0
-            await asyncio.sleep(5.0)
+            await until_cut_off()
             return _FakeResp({"ok": True, "affected_roles": ["Lanlan"], "failed_roles": []})
 
     server = _use_main_server(monkeypatch, registry, _Hangs())

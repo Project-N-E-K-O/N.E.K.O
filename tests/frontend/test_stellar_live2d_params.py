@@ -684,7 +684,8 @@ def test_live2d_parameter_editor_controls_sliders_groups_reset_and_save(page: Pa
     assert edit_check["afterSingleReset"]["inputVal"] == pytest.approx(edit_check["afterSingleReset"]["sliderVal"])
     assert edit_check["afterSingleReset"]["isModified"] is False
 
-    page.locator("#save-btn").click()
+    with page.expect_response("**/api/live2d/save_model_parameters/**"):  # the copy in the model folder
+        page.locator("#save-btn").click()
     page.wait_for_function("() => window.__stellarSavedPrefs.length === 1", timeout=5000)
     assert len(saved_file_requests) == 1
     assert saved_file_requests[0]["parameters"]["ParamEyeLOpen"] == pytest.approx(0.6)
@@ -1275,7 +1276,8 @@ def test_live2d_parameter_editor_number_input_preserves_precision_on_blur(page: 
     assert max_boundary["overMaxCore"] == pytest.approx(0.123456)
     assert max_boundary["withinMax"] is True
 
-    page.locator("#save-btn").click()
+    with page.expect_response("**/api/live2d/save_model_parameters/**"):  # the copy in the model folder
+        page.locator("#save-btn").click()
     page.wait_for_function("() => window.__stellarSavedPrefs.length === 1", timeout=5000)
     assert saved_file_requests[0]["parameters"]["ParamEyeLOpen"] == pytest.approx(0.123456)
     assert saved_file_requests[0]["parameters"]["ParamEyeROpen"] == pytest.approx(0.123456)
@@ -1925,7 +1927,8 @@ def test_live2d_parameter_editor_narrow_landscape_keeps_save_visible_with_long_e
     assert metrics["saveBottom"] <= metrics["viewportH"], metrics
     assert metrics["saveBottom"] <= metrics["dockBottom"] + 1, metrics
 
-    page.locator("#save-btn").click()
+    with page.expect_response("**/api/live2d/save_model_parameters/**"):  # the copy in the model folder
+        page.locator("#save-btn").click()
     page.wait_for_function("() => window.__stellarSavedPrefs.length === 1", timeout=5000)
     assert len(saved_file_requests) == 1
 

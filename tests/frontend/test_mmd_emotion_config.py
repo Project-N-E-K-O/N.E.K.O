@@ -164,6 +164,7 @@ def setup_editor(page: Page):
             return {ok: true, json: async () => ({success: true, mapping})};
         };
     }""", EMOTIONS)
+    page.add_script_tag(path=str(ROOT / "static/js/local-mutation-fetch.js"))
     page.add_script_tag(path=str(ROOT / "static/js/mmd_emotion_manager.js"))
     page.locator('.singleselect-item[data-value="花火3.0"]').click()
     page.wait_for_function("document.getElementById('status-message').textContent.includes('配置加载成功')")

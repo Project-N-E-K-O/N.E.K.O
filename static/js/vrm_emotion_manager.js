@@ -924,7 +924,7 @@
         const submitted = submittedDraft?.read();
 
         try {
-            const response = await fetch(`/api/model/vrm/emotion_mapping/${encodeURIComponent(modelName)}`, {
+            const response = await window.localMutationFetch(`/api/model/vrm/emotion_mapping/${encodeURIComponent(modelName)}`, {
                 method: 'POST',
                 signal: controller.signal,
                 headers: {

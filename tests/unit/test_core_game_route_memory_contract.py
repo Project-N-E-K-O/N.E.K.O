@@ -3,7 +3,6 @@ import json
 import logging
 from collections import deque
 import queue
-import time
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
@@ -1172,8 +1171,10 @@ async def test_game_speech_preload_retires_legacy_worker_after_item_timeout():
         response_queue.put(("__ready__", True))
         active_speech_id = None
         first_item = True
+        asked_next = None
         while True:
-            speech_id, _text = request_queue.get()
+            speech_id, _text = asked_next or request_queue.get()
+            asked_next = None
             if speech_id == "__shutdown__":
                 return
             if speech_id is not None:
@@ -1184,7 +1185,8 @@ async def test_game_speech_preload_retires_legacy_worker_after_item_timeout():
                 continue
             if first_item:
                 first_item = False
-                time.sleep(0.5)
+                # Late: done with it only once asked for something else, so after it was given up on.
+                asked_next = request_queue.get(timeout=30)
                 response_queue.put(b"late-untagged-first-item")
             else:
                 response_queue.put(b"second-item-audio")

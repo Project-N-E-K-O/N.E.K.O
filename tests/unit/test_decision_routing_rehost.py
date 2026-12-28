@@ -29,6 +29,8 @@ from utils.decision_client.routing import (
     native_decision_usable,
 )
 
+from tests.support.cut_off_work import until_cut_off
+
 
 # The request dialect (``api_protocol``) a slot on each test endpoint carries:
 # the key of the built-in provider whose own URL it is. Routing looks the vendor
@@ -261,7 +263,7 @@ async def test_rehost_choice_returns_none_on_any_miss(llm):
 async def test_rehost_choice_gives_up_at_its_timeout():
     class _Slow(_FakeLLM):
         async def ainvoke_raw(self, messages, **kw):
-            await asyncio.sleep(5)
+            await until_cut_off()
 
     with patch("utils.llm_client.warm_pool.get_warm_chat_llm", AsyncMock(return_value=_Slow())):
         assert await rehost_choice(state="s", question=_question(2), chat_config=DOUBAO_CHAT, timeout=0.05) is None
