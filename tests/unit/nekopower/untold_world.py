@@ -51,7 +51,7 @@ class Turn(str):
     """What the agent does with what it is told next.
 
     ``works`` (and ends with what it ``says``), ``reports`` (that it is done: ``says``; ``is_stuck``, that it is that; ``reports_early`` and ``is_stuck_early``, not built in: with its turn going on until ``let_end``), ``fails``, ``acts`` (and then fails), ``asks``,
-    ``asks_with_a_tool`` (built in alone), ``asks_and_fails``, ``hands_over``, ``cannot_reach`` its service (ACP alone;
+    ``asks_with_a_tool`` (built in alone), ``asks_and_fails``, ``is_stuck_and_fails``, ``hands_over``, ``cannot_reach`` its service (ACP alone;
     it tries again by itself for a while, and then fails), ``goes_away`` (not built in: its process does), ``stops`` (ACP alone: by itself).
 
     ``held``: only once the test lets it go on (``World.let_go``); one that asks and fails asks before that.
@@ -209,6 +209,8 @@ class World:
         asks = f"host report {json.dumps({'status': 'waiting', 'summary': 'Which colour?'})}"
         if turn == "asks_and_fails":
             return ["say on it", asks, *waits, "fail out of sorts"]
+        if turn == "is_stuck_and_fails":
+            return ["say on it", f"host report {json.dumps({'status': 'blocked', 'summary': turn.says})}", *waits, "fail out of sorts"]
         if turn == "cannot_reach":
             return [*waits, "offline 3", "fail offline"]
         if turn in ("reports_early", "is_stuck_early"):

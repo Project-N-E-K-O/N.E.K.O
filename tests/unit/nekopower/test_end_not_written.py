@@ -33,6 +33,7 @@ from tests.unit.nekopower.untold_world import ACP, BUILTIN, Turn, World, held, t
 pytestmark = pytest.mark.integration_serial
 
 A, FIXED, STUCK = "make it blue", "the footer is fixed", "the footer is not mine to change"
+NO_LOGO = "there is no logo"
 # As often as an end is tried before it is left to be looked at again.
 AT_ONCE = 3
 
@@ -278,17 +279,17 @@ async def test_what_the_user_says_as_its_process_is_gone_is_told_to_the_next(wor
     assert (await saying[0], told_in(world.heard(), A)) == (True, [A])
 
 
-@pytest.mark.parametrize("on_record", ["before-that", "with-that", "after-that", "as-it-is-closed"])
-@pytest.mark.parametrize(("turn", "status"), [("goes_away", "failed"), ("fails", "failed"), ("is_stuck", "blocked")])
-async def test_what_the_user_says_as_a_worse_end_is_put_down_at_last(world: World, turn: str, status: str, on_record: str) -> None:
-    """They began to say it as that could not be written, and it comes to be on record as that is looked at again: just
-    before how it ended is, at the same moment, or once it is. Whichever comes first, they are not made to say it again."""
-    if world.name == BUILTIN and turn == "goes_away":
-        pytest.skip("it is worked on in no process of its own")
+def said_as_it_is_looked_at_again(world: World, status: str, on_record: str, says: Any) -> tuple[list[str], list[Any]]:
+    """Have how a run ended not be written at first, and the user begin to say something as that is given up on for the moment.
+
+    What they say comes to be on record as that is looked at again: just
+    before how it ended is, at the same moment, or once it is, as its
+    session is closed or before. Returns how often it was tried, and their
+    saying it.
+    """
     agents, ledger, saying, tried = world.host.task_agents, world.host.ledger, [], []
     begun, goes_on = asyncio.Event(), asyncio.Event()
-    writes, gets, adds = agents._reporter.transition, ledger.get, ledger.to_tell_add
-    collects, closes = agents._collect_report_media_artifacts, agents._close_session
+    writes, gets, collects, closes = agents._reporter.transition, ledger.get, agents._collect_report_media_artifacts, agents._close_session
 
     async def held_back() -> None:
         if saying and asyncio.current_task() is saying[0] and not goes_on.is_set():
@@ -297,7 +298,7 @@ async def test_what_the_user_says_as_a_worse_end_is_put_down_at_last(world: Worl
 
     async def said() -> None:
         goes_on.set()
-        assert await asyncio.wait_for(asyncio.shield(saying[0]), 10)
+        await asyncio.wait_for(asyncio.shield(saying[0]), 10)
 
     async def getting(commission_id: str) -> Any:
         found = await gets(commission_id)
@@ -306,11 +307,14 @@ async def test_what_the_user_says_as_a_worse_end_is_put_down_at_last(world: Worl
             await held_back()
         return found
 
-    async def adding(*args: Any, **more: Any) -> Any:
-        row = await adds(*args, **more)
-        # On record, and whoever says it does not know yet.
-        await held_back()
-        return row
+    def putting(puts: Any) -> Any:
+        async def put(*args: Any, **more: Any) -> Any:
+            row = await puts(*args, **more)
+            # On record, and whoever says it does not know yet.
+            await held_back()
+            return row
+
+        return put
 
     async def writing(commission_id: str, to: str, **values: Any) -> Any:
         if to != status or goes_on.is_set():
@@ -319,7 +323,7 @@ async def test_what_the_user_says_as_a_worse_end_is_put_down_at_last(world: Worl
             tried.append(to)
             if len(tried) == AT_ONCE:
                 world.script()
-                saying.append(asyncio.ensure_future(world.host.tell(commission_id, A)))
+                saying.append(asyncio.ensure_future(says(commission_id)))
                 await begun.wait()
             raise OSError("the disk is full")
         if on_record == "with-that":
@@ -345,18 +349,120 @@ async def test_what_the_user_says_as_a_worse_end_is_put_down_at_last(world: Worl
         await closes(session)
 
     world.monkeypatch.setattr(ledger, "get", getting)
-    world.monkeypatch.setattr(ledger, "to_tell_add", adding)
+    world.monkeypatch.setattr(ledger, "to_tell_add", putting(ledger.to_tell_add))
+    world.monkeypatch.setattr(ledger, "to_tell_answer", putting(ledger.to_tell_answer))
     world.monkeypatch.setattr(agents._reporter, "transition", writing)
     world.monkeypatch.setattr(agents, "_collect_report_media_artifacts", collecting)
     world.monkeypatch.setattr(agents, "_close_session", closing)
+    return tried, saying
+
+
+async def stood(world: World, commission_id: str) -> list[str]:
+    """How it has stood so far, by what is on record."""
+    return [event.payload["to"] for event in await world.host.ledger.events(commission_id) if event.type == "status"]
+
+
+@pytest.mark.parametrize("on_record", ["before-that", "with-that", "after-that", "as-it-is-closed"])
+@pytest.mark.parametrize(
+    ("turn", "status"), [("goes_away", "failed"), ("fails", "failed"), ("is_stuck", "blocked"), ("is_stuck_and_fails", "blocked")],
+)
+async def test_what_the_user_says_as_a_worse_end_is_put_down_at_last(world: World, turn: str, status: str, on_record: str) -> None:
+    """Whichever comes first, they are not made to say it again."""
+    if world.name == BUILTIN and turn in ("goes_away", "is_stuck_and_fails"):
+        pytest.skip("it is worked on in no process of its own, and its turn is over with that report")
+    tried, saying = said_as_it_is_looked_at_again(world, status, on_record, lambda of: world.host.tell(of, A))
     world.script(Turn(turn, says=STUCK))
     commission_id = await world.dispatch()
     await world.status(commission_id, "done")
     await world.released()
     assert (len(tried), await saying[0], told_in(world.heard(), A)) == (AT_ONCE, True, [A])
     # And they are told that it failed, or is stuck, only where it stood so by the time they said it.
-    stood = [event.payload["to"] for event in await ledger.events(commission_id) if event.type == "status"]
-    assert (status in stood) == (on_record in ("after-that", "as-it-is-closed"))
+    assert (status in await stood(world, commission_id)) == (on_record in ("after-that", "as-it-is-closed"))
+
+
+@pytest.mark.parametrize("on_record", ["before-that", "with-that", "after-that", "as-it-is-closed"])
+@pytest.mark.parametrize("says", ["answers", "has-it-do-something-else"])
+async def test_what_they_answer_or_have_it_do_instead_then(world: World, says: str, on_record: str) -> None:
+    """The same; but for one that is over by the time it is on record, that is no answer to anything and nothing it can do instead: they are told so."""
+    if (world.name == ACP) != (says == "answers"):
+        pytest.skip("nothing is said there after it asks" if says == "answers" else "it is not to be redirected")
+    tried, saying = said_as_it_is_looked_at_again(
+        world, "failed", on_record, lambda of: world.host.tell(of, A) if says == "answers" else world.host.task_agents.redirect(of, A),
+    )
+    world.script("asks_and_fails" if says == "answers" else "fails")
+    commission_id = await world.dispatch()
+    if on_record in ("before-that", "with-that"):
+        await world.status(commission_id, "done")
+        await world.released()
+        assert (await saying[0], told_in(world.heard(), A), "failed" in await stood(world, commission_id)) == (True, [A], False)
+    else:
+        await world.failed(commission_id)
+        assert (await saying[0], world.host.task_agents._untold.of(commission_id)) == (False, ())
+    assert len(tried) == AT_ONCE
+
+
+async def test_one_that_was_stuck_before_its_run_failed_is_taken_up_again_with_what_the_user_says(world: World) -> None:
+    """Which waits for the session it is in to be gone: that is not kept for them to say it there."""
+    if world.name == BUILTIN:
+        pytest.skip("its turn is over with that report")
+    agents, saying, tried = world.host.task_agents, [], []
+    writes = agents._reporter.transition
+
+    async def writing(commission_id: str, to: str, **values: Any) -> Any:
+        if to == "failed" and len(tried) < AT_ONCE:
+            tried.append(to)
+            if len(tried) == AT_ONCE:
+                world.script()
+                saying.append(await world.host.tell(commission_id, A))
+            raise OSError("the disk is full")
+        return await writes(commission_id, to, **values)
+
+    world.monkeypatch.setattr(agents._reporter, "transition", writing)
+    world.script(Turn("is_stuck_and_fails", says=STUCK))
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "done")
+    await world.released()
+    assert (len(tried), saying, told_in(world.heard(), A)) == (AT_ONCE, [True], [A])
+
+
+@pytest.mark.parametrize("said", ["before-it-is-looked-at-again", "as-it-is-looked-at-again"])
+async def test_one_that_is_stuck_on_its_account_is_at_work_again_with_what_the_user_says(world: World, said: str) -> None:
+    """It was down as stuck before that, and is not to be left between the two on record, with nobody to start it."""
+    from nekopower.host.runtimes import RuntimeUnavailable
+
+    if world.name == BUILTIN:
+        pytest.skip("its turn is over with that report")
+    agents, ledger, saying, tried = world.host.task_agents, world.host.ledger, [], []
+    writes, collects = agents._reporter.transition, agents._collect_report_media_artifacts
+
+    async def writing(commission_id: str, to: str, **values: Any) -> Any:
+        if to == "blocked" and "blocked" in await stood(world, commission_id) and len(tried) < AT_ONCE:
+            tried.append(to)
+            if len(tried) == AT_ONCE and said == "before-it-is-looked-at-again":
+                world.script(Turn("is_stuck", says=NO_LOGO))
+                saying.append(await world.host.tell(commission_id, A))
+            raise OSError("the disk is full")
+        return await writes(commission_id, to, **values)
+
+    async def collecting(commission: Any, *args: Any, **more: Any) -> Any:
+        if len(tried) == AT_ONCE and not saying:
+            world.script(Turn("is_stuck", says=NO_LOGO))
+            saying.append(await world.host.tell(commission.id, A))
+        return await collects(commission, *args, **more)
+
+    world.monkeypatch.setattr(agents, "_stuck_on_account", lambda session, _event: RuntimeUnavailable(
+        session.runtime_name, "out of credit", "account_quota",
+    ))
+    world.monkeypatch.setattr(agents._reporter, "transition", writing)
+    world.monkeypatch.setattr(agents, "_collect_report_media_artifacts", collecting)
+    world.script(Turn("is_stuck_and_fails", says=STUCK))
+    commission_id = await world.dispatch()
+    await wait_until(lambda: saying, timeout=30, what="its being said")
+    await world.released()
+    assert (saying, told_in(world.heard(), A), len(tried)) == ([True], [A], AT_ONCE)
+    # And what it is stuck on since then is not taken for the account.
+    stuck = await ledger.get(commission_id)
+    assert (stuck.status, await agents.stuck_on_runtime(stuck)) == ("blocked", None) and NO_LOGO in (await told(world))[-1]
 
 
 async def test_no_more_is_waited_for_than_tells_that_it_goes_on(world: World) -> None:

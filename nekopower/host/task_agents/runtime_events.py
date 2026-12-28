@@ -2050,8 +2050,8 @@ class RuntimeEventsMixin:
             # is put down, as the user was told.
             await self._goes_on(session, event)
             return
-        # And so is what is said from here until that is written.
-        retried = _LOOKS in event
+        # And so is what is said from here until that is written. (Or was, as what it reported before that was tried again.)
+        retried = _LOOKS in event or session.report_left is not None
         if reason == "completed":
             if isinstance(inputs, int) and inputs < session.sent:
                 # Text sent after this run had finished (a result from a
@@ -2267,14 +2267,21 @@ class RuntimeEventsMixin:
         The user was told that it is passed on, and it begins another run.
         In a session whose process is gone it begins none: that is let go
         of, and the commission, at work still, is taken up again with it
-        (``_release``). It is not over, and so what it started goes on.
+        (``_release``). So it is where it was stuck on record before that:
+        whoever says something has it taken up again then, which waits for
+        this session to be gone. It is not over, and so what it started
+        goes on.
         """
         from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
-        if event.get("error") == PROCESS_EXITED_ERROR:
+        stuck = session.stands is not None and session.stands.status in ENDED_STATUSES
+        if event.get("error") == PROCESS_EXITED_ERROR or stuck or self._taken_up_since(session.commission_id, session):
             await self._close_session(session)
-        else:
-            session.held_end = event
+            return
+        if session.awaiting_prompt:
+            # The run that asked is over: the answer is its next work.
+            session.run_ended = True
+        session.held_end = event
 
     async def _reported_after_all(self, session: _Session) -> bool:
         """Act on what a session reported in the run that is over, where that could not be put on record; returns whether its commission is handed back by that.
@@ -2790,8 +2797,9 @@ class RuntimeEventsMixin:
                 await self._after_its_journal(of)
             if commission is not None and commission.status in ("failed", "blocked"):
                 # Taken up again after it failed of something else, or was stuck before: what it is
-                # stuck on now is on record and told, which a commission that is over goes back for.
-                await self._ledger.transition(commission_id, "queued", reason="taken up again")
+                # stuck on now is on record and told, which a commission that is over goes back for. (Its
+                # session is open where it was at work: what is said to it goes there, and is worked on.)
+                await self._ledger.transition(commission_id, "working" if at_work else "queued", reason="taken up again")
             # Before its status: whoever reads that it is stuck finds on what.
             await self._ledger.append_event(
                 commission_id,

@@ -22,10 +22,11 @@ Method-only mixin: every instance attribute is initialized in
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from nekopower.host.ledger import (
@@ -1077,8 +1078,9 @@ class SteeringMixin:
 
     async def _put_down_answer(self, commission_id: str, question_id: str, text: str, *, raw: dict[str, Any] | None = None, **more: Any) -> Word | None:
         """Put the user's answer on record (``Ledger.to_tell_answer``); None where the question took one already, or is gone."""
-        row = await self._ledger.to_tell_answer(commission_id, question_id, text, more={"raw": raw} if raw else None, **more)
-        return self._untold.add(Word.of(row)) if row is not None else None
+        with self._putting_down(commission_id):
+            row = await self._ledger.to_tell_answer(commission_id, question_id, text, more={"raw": raw} if raw else None, **more)
+            return self._untold.add(Word.of(row)) if row is not None else None
 
     @staticmethod
     def _in_words(question: dict[str, Any], text: str, selected: Any, replied_in_chat: bool) -> tuple[str, dict[str, Any]]:
@@ -1171,31 +1173,35 @@ class SteeringMixin:
         # on its way by then. (One that is not sent after all leaves its number unused.)
         session.serial += 1
         serial = session.serial
-        try:
-            row = await self._ledger.to_tell_add(
-                commission_id,
-                "redirect",
-                text,
-                noted=("redirected", {
-                    "text": text, "spare_background_jobs": spare_background_jobs, "serial": serial, **({"_request": request} if request else {}),
-                }),
-            )
-        except Exception:  # noqa: BLE001 - what cannot be put on record is not said
-            logger.warning("recording soft redirect for commission %s failed", commission_id, exc_info=True)
-            return False
-        if row is None:
-            return False
-        word = Word.of(row)
-        if commission_id in self._landing_ends and not await self._still_at_work(commission_id):
-            # Put down as done just as this was put on record.
-            await self._not_told_after_all([word], "the commission is not at work")
-            return False
-        if self._closed or self._sessions.get(commission_id) is not session or session.closing:
-            await self._not_told_after_all([word], "its session was gone")
-            return False
-        self._untold.add(word).give_to(session)
-        word.sent(session)
-        session.given.append(Given(serial, words=(word,)))
+        with self._putting_down(commission_id):
+            try:
+                row = await self._ledger.to_tell_add(
+                    commission_id,
+                    "redirect",
+                    text,
+                    noted=("redirected", {
+                        "text": text, "spare_background_jobs": spare_background_jobs, "serial": serial, **({"_request": request} if request else {}),
+                    }),
+                )
+            except Exception:  # noqa: BLE001 - what cannot be put on record is not said
+                logger.warning("recording soft redirect for commission %s failed", commission_id, exc_info=True)
+                return False
+            if row is None:
+                return False
+            word = Word.of(row)
+            if (
+                commission_id in self._landing_ends and not await self._still_at_work(commission_id)
+                or session.stands is not None and session.stands.status in ENDED_STATUSES
+            ):
+                # Put down as done, as failed or as stuck just as this was put on record.
+                await self._not_told_after_all([word], "the commission is not at work")
+                return False
+            if self._closed or self._sessions.get(commission_id) is not session or session.closing:
+                await self._not_told_after_all([word], "its session was gone")
+                return False
+            self._untold.add(word).give_to(session)
+            word.sent(session)
+            session.given.append(Given(serial, words=(word,)))
         session.idle = False
         try:
             await runtime.redirect(
@@ -1882,11 +1888,17 @@ class SteeringMixin:
 
     async def _put_down(self, commission_id: str, kind: str, text: str, **more: Any) -> Word | None:
         """Put on record what is to be said to a commission (``Ledger.to_tell_add``); None for one that is done or stopped."""
+        with self._putting_down(commission_id):
+            row = await self._ledger.to_tell_add(commission_id, kind, text, **more)
+            return self._untold.add(Word.of(row)) if row is not None else None
+
+    @contextlib.contextmanager
+    def _putting_down(self, commission_id: str) -> Iterator[None]:
+        """What is to be said to a commission is being put on record, and is not among what waits (``_untold``) yet: known for as long as that takes (``_all_put_down``)."""
         through = asyncio.get_running_loop().create_future()
         self._being_put_down.setdefault(commission_id, set()).add(through)
         try:
-            row = await self._ledger.to_tell_add(commission_id, kind, text, **more)
-            return self._untold.add(Word.of(row)) if row is not None else None
+            yield
         finally:
             left = self._being_put_down[commission_id]
             left.discard(through)
