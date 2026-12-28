@@ -4,6 +4,7 @@ import asyncio
 from contextvars import ContextVar
 import dataclasses
 import json
+import math
 
 from fastapi import FastAPI
 import httpx2 as httpx
@@ -365,8 +366,8 @@ async def test_concurrent_callers_share_one_probe(index):
 
 async def test_a_slow_route_times_out_as_a_failure(index, monkeypatch):
     monkeypatch.setattr(sources, "PYPI_PROBE_TIMEOUT", 0.05)
-    index.delay = 30.0  # Only the limit ends this, also when the machine stands still for seconds.
-    await sources.select_pypi_index_url(sources.DownloadPreferences())
+    index.delay = math.inf  # Never answers: a stall must not let an answer come before the limit.
+    await asyncio.wait_for(sources.select_pypi_index_url(sources.DownloadPreferences()), 30)
     assert all(sources._routes[key].failures == 1.0 for key in PYPI_IDS)
 
 

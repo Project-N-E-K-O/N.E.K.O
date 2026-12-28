@@ -282,7 +282,7 @@ async def test_stalled_memory_import_releases_update_queue_without_false_success
         assert market._update_lock.locked()
         delays.append(delay)
         if len(delays) >= 3:
-            await asyncio.sleep(30)  # Only the limit ends this, also when the machine stands still for seconds.
+            await asyncio.Event().wait()  # Never ends by itself: a stall must not let it finish before the limit.
 
     monkeypatch.setattr(market, "_sleep", interrupted_reads)
     main.on("POST", "subscriptions/apply", {"ok": True, "job_id": "i", "state": "queued"})

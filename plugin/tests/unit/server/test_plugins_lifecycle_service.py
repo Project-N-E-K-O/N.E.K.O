@@ -2225,7 +2225,7 @@ async def test_start_plugin_applies_runtime_startup_timeout_to_legacy_host_and_c
 
         async def start(self) -> None:
             self.started = True
-            await asyncio.sleep(30)  # Only the limit ends this, also when the machine stands still for seconds.
+            await asyncio.Event().wait()  # Never ends by itself: a stall must not let it finish before the limit.
 
         async def shutdown(self, timeout: float = module.PLUGIN_SHUTDOWN_TIMEOUT) -> None:
             self.stopped = True
@@ -2269,7 +2269,9 @@ async def test_start_plugin_applies_runtime_startup_timeout_to_legacy_host_and_c
         monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: None)
 
         with pytest.raises(ServerDomainError) as exc_info:
-            await module.PluginLifecycleService().start_plugin("slow_adapter", refresh_registry=False)
+            await asyncio.wait_for(
+                module.PluginLifecycleService().start_plugin("slow_adapter", refresh_registry=False), 30
+            )
 
         assert exc_info.value.code == "PLUGIN_START_TIMEOUT"
         assert _SlowProcessHost.instances

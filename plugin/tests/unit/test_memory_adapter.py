@@ -269,13 +269,13 @@ async def test_timeout_cancellation_and_oversize(monkeypatch):
     class Sender:
         async def _send_request_and_wait_async(self, **kwargs):
             try:
-                await asyncio.sleep(30)  # Only the limit ends this, also when the machine stands still for seconds.
+                await asyncio.Event().wait()  # Never ends by itself: a stall must not let it finish before the limit.
             finally:
                 cancelled.set()
 
-    result = await MemoryClient(Sender()).search(
+    result = await asyncio.wait_for(MemoryClient(Sender()).search(
         target=MemoryTarget.private("YUI"), query="tea", timeout=0.01
-    )
+    ), 30)
     assert isinstance(result, Err) and result.error.code == "MEMORY_TIMEOUT"
     assert cancelled.is_set()
     http = httpx.AsyncClient(
