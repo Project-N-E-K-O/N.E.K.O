@@ -111,8 +111,9 @@ export function useCompactSpeechPresentation({
       && compactPreviewText === compactEmptyStateText
       && !compactMessagePreview?.text));
   const [compactSpeechExpanded, setCompactSpeechExpanded] = useState(false);
-  const [compactSpeechRows, setCompactSpeechRows] = useState(1);
-  const [compactSpeechOverflowing, setCompactSpeechOverflowing] = useState(false);
+  const [compactSpeechWrapHeight, setCompactSpeechWrapHeight] = useState(0);
+  const compactSpeechRows = Math.max(1, Math.round(compactSpeechWrapHeight / COMPACT_SURFACE_LINE_HEIGHT));
+  const compactSpeechOverflowing = compactSpeechWrapHeight > COMPACT_SURFACE_LINE_HEIGHT + 1;
   const [compactSpeechPosition, setCompactSpeechPosition] = useState<CompactSpeechPosition>('inline');
   const compactSpeechPositionRef = useRef<CompactSpeechPosition>('inline');
   useLayoutEffect(() => {
@@ -159,19 +160,20 @@ export function useCompactSpeechPresentation({
     );
   const compactSpeechShownRows = compactSpeechExpanded ? Math.min(COMPACT_SPEECH_MAX_ROWS, compactSpeechRows) : 1;
 
+  const measureSpeechHeight = useCallback(() => {
+    const wrap = compactSpeechRef.current?.querySelector<HTMLElement>('.compact-chat-speech-wrap');
+    if (wrap) setCompactSpeechWrapHeight(wrap.offsetHeight);
+  }, [compactSpeechRef]);
+
   // 量她的话：一行放不放得下（放不下才能展开看全文）、折行有几行、句尾要往左挪多少
   useLayoutEffect(() => {
     const node = compactSpeechRef.current;
     if (!isCompactSurface || !node) return;
-    const wrap = node.querySelector<HTMLElement>('.compact-chat-speech-wrap');
     const line = node.querySelector<HTMLElement>('.compact-chat-capsule-text');
     const view = node.querySelector<HTMLElement>('.compact-chat-speech-view');
-    if (!wrap || !line || !view) return;
-    const wrapHeight = wrap.offsetHeight;
-    const overflowing = wrapHeight > COMPACT_SURFACE_LINE_HEIGHT + 1;
-    setCompactSpeechOverflowing(current => (current === overflowing ? current : overflowing));
-    const rows = Math.max(1, Math.round(wrapHeight / COMPACT_SURFACE_LINE_HEIGHT));
-    setCompactSpeechRows(current => (current === rows ? current : rows));
+    if (!line || !view) return;
+    // 拖动时流式文字继续更新和滚动，松手再量行数，避免折行触发新的高度过渡。
+    if (!compactSpeechExpanded || !compactToolOriginDragRef.current?.moved) measureSpeechHeight();
     if (compactSpeechExpanded) {
       view.style.setProperty('--compact-speech-fade-l', '0px');
       view.style.setProperty('--compact-speech-fade-r', '0px');
@@ -237,7 +239,7 @@ export function useCompactSpeechPresentation({
     if (!isCompactSurface) return undefined;
     let enterTimer = 0;
     let leaveTimer = 0;
-    let desktopReleasePointerId: number | null = null;
+    let pendingRelease: { pointerId: number; expiresAt: number } | null = null;
     let lastPoint: { x: number; y: number } | null = null;
     const onHandle = (x: number, y: number) => {
       const handle = document.querySelector('.compact-history-visibility-handle');
@@ -251,13 +253,11 @@ export function useCompactSpeechPresentation({
     const clearLeave = () => {
       if (leaveTimer) window.clearTimeout(leaveTimer);
       leaveTimer = 0;
-      desktopReleasePointerId = null;
     };
     const scheduleCollapse = () => {
       if (!compactSpeechExpandedRef.current || leaveTimer || compactSpeechKeyboardExpandRef.current) return;
       leaveTimer = window.setTimeout(() => {
         leaveTimer = 0;
-        desktopReleasePointerId = null;
         if (lastPoint && compactSpeechZoneRef.current(lastPoint.x, lastPoint.y)) return;
         setCompactSpeechExpandedState(false);
       }, COMPACT_SPEECH_COLLAPSE_DELAY_MS);
@@ -292,7 +292,7 @@ export function useCompactSpeechPresentation({
     // 触屏：长按展开，点别处收回
     let longPressTimer = 0;
     const handlePointerDown = (event: PointerEvent) => {
-      desktopReleasePointerId = null;
+      pendingRelease = null;
       if (event.pointerType !== 'touch') return;
       const point = { x: event.clientX, y: event.clientY };
       if (compactSpeechZoneRef.current(point.x, point.y)) {
@@ -311,11 +311,13 @@ export function useCompactSpeechPresentation({
     };
     const handlePointerUp = (event: PointerEvent) => {
       cancelLongPress();
-      // 桌面壳先结束拖动时，收回前仍可用这次 pointerup 的实际落点修正最后一次移动的位置。
-      if (desktopReleasePointerId === event.pointerId) {
-        lastPoint = { x: event.clientX, y: event.clientY };
-        desktopReleasePointerId = null;
-      }
+      // 经过文字会取消收回计时器，但在桌面壳松手后的短时间内仍要认同一指针的实际落点。
+      if (!pendingRelease || pendingRelease.pointerId !== event.pointerId) return;
+      const { expiresAt } = pendingRelease;
+      pendingRelease = null;
+      if (performance.now() >= expiresAt) return;
+      lastPoint = { x: event.clientX, y: event.clientY };
+      scheduleCollapse();
     };
     const clearTimers = () => {
       clearEnter();
@@ -337,6 +339,7 @@ export function useCompactSpeechPresentation({
       if (!drag?.moved) return;
       resumeHeights?.();
       resumeHeights = undefined;
+      if (compactSpeechExpandedRef.current) measureSpeechHeight();
       // 触屏长按展开后，等下次点在文字外面再收回。
       if (drag.pointerType === 'touch') return;
       // 松手后未必还有 pointermove，用落点和移动后的文字区域重新判断。
@@ -345,7 +348,9 @@ export function useCompactSpeechPresentation({
       const released = desktopRelease || detail?.reason === 'pointerup' || detail?.reason === 'buttons-release';
       lastPoint = released ? { x: detail.clientX, y: detail.clientY } : null;
       scheduleCollapse();
-      if (desktopRelease && leaveTimer) desktopReleasePointerId = detail.pointerId;
+      if (desktopRelease && leaveTimer) {
+        pendingRelease = { pointerId: detail.pointerId, expiresAt: performance.now() + COMPACT_SPEECH_COLLAPSE_DELAY_MS };
+      }
     };
     window.addEventListener('neko:compact-surface-drag-grab', handleDragGrab);
     window.addEventListener('neko:compact-surface-drag-end', handleDragEnd);
@@ -363,7 +368,7 @@ export function useCompactSpeechPresentation({
       document.removeEventListener('pointerup', handlePointerUp, true);
       document.removeEventListener('pointercancel', cancelLongPress, true);
     };
-  }, [isCompactSurface, setCompactSpeechExpandedState]);
+  }, [isCompactSurface, measureSpeechHeight, setCompactSpeechExpandedState]);
 
   // 她的话：和你的话共用中间那一行。同一个元素在条里、上沿外面的小字之间连续地移动、缩小；
   // 放不下时鼠标停一会儿往上长成全文。它不接点击（点这一行是下面那颗透明的「点进去打字」），只有展开着、或者是上沿的小字时接鼠标。

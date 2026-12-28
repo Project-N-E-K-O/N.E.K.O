@@ -261,12 +261,20 @@ export function useCompactSurfaceDrag(compactYarnFoldRef: React.RefObject<Compac
       if (desktopDragging && !dragging) handleDesktopRelease();
       desktopDragging = dragging;
     };
+    const handleWindowBlur = () => {
+      // 网页切到其他标签页可能再也收不到松手。桌面跨屏也会失焦，仍由宿主结束拖动。
+      if (desktopDragging || document.body.classList.contains('electron-chat-window')) return;
+      const drag = compactToolOriginDragRef.current;
+      if (drag?.moved && !drag.hostDragEnded) cancelCompactToolOriginDrag('window-blur');
+    };
+    window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('neko:same-window-chat-host-drag-release', handleDesktopRelease);
     window.addEventListener('neko:desktop-compact-layout-change', handleDesktopLayout);
     document.addEventListener('pointermove', handleDocumentPointerMove, true);
     document.addEventListener('pointerup', handleDocumentPointerEnd, true);
     document.addEventListener('pointercancel', handleDocumentPointerEnd, true);
     compactToolOriginDocumentCleanupRef.current = () => {
+      window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('neko:same-window-chat-host-drag-release', handleDesktopRelease);
       window.removeEventListener('neko:desktop-compact-layout-change', handleDesktopLayout);
       document.removeEventListener('pointermove', handleDocumentPointerMove, true);

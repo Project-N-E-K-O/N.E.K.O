@@ -9116,7 +9116,7 @@ describe('compact composer behaviors kept from the design review', () => {
     }));
 
     it.each([
-      'pointerUp', 'pointerCancel', 'desktopRelease', 'earlyDesktopGrab', 'sameWindowRelease', 'buttonsReleased',
+      'pointerUp', 'pointerCancel', 'desktopRelease', 'earlyDesktopGrab', 'sameWindowRelease', 'buttonsReleased', 'webBlur',
     ] as const)('keeps the bar expanded during a yarn-ball drag until %s', async (end) => {
       vi.useFakeTimers();
       const { container } = renderLongLine();
@@ -9142,6 +9142,15 @@ describe('compact composer behaviors kept from the design review', () => {
         expect(speech).toHaveAttribute('data-speech-expanded', 'true');
         desktopLayout(true);
       }
+      if (end === 'desktopRelease' || end === 'sameWindowRelease') {
+        // Electron 跨屏期间即使窗口失焦，仍要等宿主确认松手。
+        document.body.classList.add('electron-chat-window');
+        try {
+          fireEvent.blur(window);
+        } finally {
+          document.body.classList.remove('electron-chat-window');
+        }
+      }
       await advance(800);
       expect(speech).toHaveAttribute('data-speech-expanded', 'true');
       expect(shell.style.getPropertyValue('--compact-frame-h')).toBe(height);
@@ -9150,6 +9159,7 @@ describe('compact composer behaviors kept from the design review', () => {
       if (end === 'desktopRelease' || end === 'earlyDesktopGrab') desktopLayout(false);
       else if (end === 'sameWindowRelease') fireEvent(window, new CustomEvent('neko:same-window-chat-host-drag-release'));
       else if (end === 'buttonsReleased') fireEvent.pointerMove(document, { ...pointer, clientY: 185, buttons: 0 });
+      else if (end === 'webBlur') fireEvent.blur(window);
       else fireEvent[end](document, { ...pointer, clientY: 180 });
       await advance(400);
       expect(speech).not.toHaveAttribute('data-speech-expanded');
@@ -9159,7 +9169,13 @@ describe('compact composer behaviors kept from the design review', () => {
       expect(speech).toHaveAttribute('data-speech-expanded', 'true');
     });
 
-    it('uses a late pointerup over the text without ending the desktop drag twice', async () => {
+    it.each([
+      { moveInside: false, releaseX: 150, delay: 0, expanded: true },
+      { moveInside: true, releaseX: 500, delay: 100, expanded: false },
+      { moveInside: true, releaseX: 500, delay: 350, expanded: true },
+    ])('checks a late pointerup at $releaseX after $delay ms without ending the desktop drag twice', async ({
+      moveInside, releaseX, delay, expanded,
+    }) => {
       vi.useFakeTimers();
       const { container } = renderLongLine();
       const ball = container.querySelector('.compact-chat-minimize-ball') as HTMLElement;
@@ -9175,13 +9191,51 @@ describe('compact composer behaviors kept from the design review', () => {
         desktopLayout(true);
         desktopLayout(false);
         expect(onEnd).toHaveBeenCalledTimes(1);
-        fireEvent.pointerUp(document, { ...pointer, clientX: 150 });
+        if (moveInside) fireEvent.pointerMove(document, { ...pointer, clientX: 150, movementX: 123, buttons: 1 });
+        await advance(delay);
+        fireEvent.pointerUp(document, { ...pointer, clientX: releaseX });
         expect(onEnd).toHaveBeenCalledTimes(1);
         await advance(400);
-        expect(container.querySelector('.compact-chat-speech')).toHaveAttribute('data-speech-expanded', 'true');
+        expect(container.querySelector('.compact-chat-speech')?.hasAttribute('data-speech-expanded')).toBe(expanded);
       } finally {
         window.removeEventListener('neko:compact-surface-drag-end', onEnd);
       }
+    });
+
+    it('keeps the frame stable as an expanded reply streams more rows and applies the latest height on release', async () => {
+      vi.useFakeTimers();
+      const { container } = renderLongLine({ messages: [] });
+      const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+      const ball = container.querySelector('.compact-chat-minimize-ball') as HTMLElement;
+      const wrap = container.querySelector('.compact-chat-speech-wrap') as HTMLElement;
+      const turnId = 'speech-stream-drag';
+      const updateCaption = (text: string) => fireEvent(window, new CustomEvent('neko-compact-caption-update', {
+        detail: { turnId, segmentId: turnId + ':1', text },
+      }));
+      fireEvent(window, new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+      const text = '她说了很长很长的一段话，后面还有好几句没有说完。';
+      updateCaption(text);
+      await advance(1200);
+      moveTo(150, 140);
+      await advance(320);
+      const height = () => shell.style.getPropertyValue('--compact-frame-h');
+      const speechHeight = () => shell.style.getPropertyValue('--compact-speech-h');
+      expect([height(), speechHeight()]).toEqual(['98px', '66px']);
+
+      const pointer = { pointerId: 1, pointerType: 'mouse', clientY: 127 };
+      fireEvent.pointerDown(ball, { ...pointer, clientX: 27, button: 0, buttons: 1 });
+      fireEvent.pointerMove(document, { ...pointer, clientX: 40, buttons: 1 });
+      let rows = 4;
+      Object.defineProperty(wrap, 'offsetHeight', { get: () => rows * 22 });
+      updateCaption(text.repeat(2));
+      await advance(400);
+      expect([height(), speechHeight()]).toEqual(['98px', '66px']);
+      rows = 5;
+      updateCaption(text.repeat(3));
+      await advance(400);
+      expect([height(), speechHeight()]).toEqual(['98px', '66px']);
+      fireEvent.pointerUp(document, { ...pointer, clientX: 150 });
+      expect([height(), speechHeight()]).toEqual(['142px', '110px']);
     });
 
     it.each(['pointerUp', 'pointerCancel'] as const)('keeps touch long-press text open after a drag ends with %s', async end => {
