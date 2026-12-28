@@ -819,6 +819,49 @@ async def test_gemini_completion_keeps_retry_but_not_next_input(native, signal, 
     assert registered_user_turn(manager).enable_declined
 
 
+@pytest.mark.parametrize("onset, boundary", [
+    ("none", "interrupt"),
+    ("none", "mixed_terminal"),
+    ("none", "complete"),
+    ("none", "transcript_complete"),
+    *((signal, boundary) for signal in ("start", "activity")
+      for boundary in ("interrupt", "late_start", "complete", "transcript_complete")),
+])
+async def test_gemini_barge_in_does_not_inherit_previous_refusal(native, onset, boundary):
+    manager, _, receive = native
+    await receive(input_transcription=SimpleNamespace(text="First request"))
+    await receive(output_transcription=SimpleNamespace(text="First reply"))
+    await receive(call="first")
+    await _decline(manager)
+    previous = registered_user_turn(manager)
+    assert previous is not None and previous.enable_declined
+
+    if boundary == "late_start":
+        await receive(interrupted=True)
+    if onset != "none":
+        await receive(**{onset: True})
+    if boundary == "transcript_complete":
+        await receive(input_transcription=SimpleNamespace(text="Next request" if onset != "none" else "tail"))
+    if boundary in ("interrupt", "mixed_terminal"):
+        await receive(interrupted=True, turn_complete=boundary == "mixed_terminal")
+    elif boundary != "late_start":
+        await receive(turn_complete=True)
+
+    await receive(call="next")
+    if onset == "none" and boundary in ("complete", "transcript_complete"):
+        # Completion or trailing transcription alone must not clear a refusal.
+        assert cards.waiting_card(manager.lanlan_name) is None
+        return
+
+    assert cards.waiting_card(manager.lanlan_name)
+    await _decline(manager)
+    if boundary != "transcript_complete":
+        await receive(input_transcription=SimpleNamespace(text="Next request"))
+    await receive(output_transcription=SimpleNamespace(text="Next reply"))
+    current = registered_user_turn(manager)
+    assert current is not None and current is not previous and current.enable_declined
+
+
 @pytest.mark.parametrize("case", ["late_tail", "at_limit", "new_voice", "after_limit"])
 async def test_gemini_decline_distinguishes_late_output_from_new_speech(native, monkeypatch, case):
     from main_logic.omni_realtime_client import _audio

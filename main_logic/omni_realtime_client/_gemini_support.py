@@ -957,6 +957,11 @@ class _GeminiMixin:
             self._retire_interrupted_gemini_tools()
 
         if self._is_responding and not interrupted:
+            # A transcript tail can still belong to this reply. Only an onset
+            # identifies overlapping speech, and the old reply owns its tools
+            # until the provider ends it.
+            if speech_started:
+                self._gemini_onset_during_reply = (self._connection_generation, self._current_turn_epoch)
             return
         # A spoken reply releases its rotation. A tool-only reply keeps it
         # for retries. Both end at the next explicit onset or new words.
@@ -978,10 +983,25 @@ class _GeminiMixin:
             return
         # A transcript tail buffered during output cannot start a turn by
         # itself, nor can it hide the first new words after that output.
-        if words or (interrupted and self._gemini_user_transcript.strip()):
+        if words or (interrupted and self._gemini_user_transcript.strip()) or (speech_started and self._interrupted):
             self._pending_voice_rotation = TranscriptRotation(
                 self, after_reply=interrupted or self._interrupted,
             )
+
+    def _finish_gemini_input(self, *, interrupted: bool) -> None:
+        """Keep a tool-only retry with its input, or hand off to overlapping speech."""
+        pending = TranscriptRotation.pending(self)
+        onset = getattr(self, "_gemini_onset_during_reply", None)
+        self._gemini_onset_during_reply = None
+        if pending is not None:
+            if not interrupted and pending.registration is None:
+                pending.completed = True
+        elif self._is_responding and (
+            interrupted or onset == (self._connection_generation, self._current_turn_epoch)
+        ):
+            # The next tool can precede transcription. This provisional key
+            # is not a transcript admission and cannot enable anything.
+            self._pending_voice_rotation = TranscriptRotation(self, after_reply=True)
 
     async def _admit_gemini_input(self, *, external=None) -> TranscriptRotation:
         """Both normal replies and interruptions use the same admission."""
@@ -1324,6 +1344,14 @@ class _GeminiMixin:
                 # Their ownership checks exclude a successor's cancellation.
                 # A combined interrupted/complete frame spends one record.
                 _owed_to_cancelled = (was_interrupted or complete) and self._consume_cancelled_terminal()
+                current_terminal = (
+                    (was_interrupted or complete) and not _owed_to_cancelled and not self._interrupted
+                    and handoff_turn_epoch == self._turn_epoch == self._current_turn_epoch
+                    and event_owner_is_current()
+                )
+                if (current_terminal and not self._skip_until_next_response
+                        and external_outcome_token is None and proactive_token is None):
+                    self._finish_gemini_input(interrupted=was_interrupted)
 
                 # Warning: deliberately do **not** trigger on_audio_done here (issue #1566's audio-completion signal;
                 # see _transport.py's response.audio.done branch). Gemini (native +
@@ -1357,19 +1385,8 @@ class _GeminiMixin:
                         )
                     if not was_interrupted:
                         settle_event_outcome()
-                    if (
-                        not was_interrupted
-                        and not _owed_to_cancelled
-                        and not self._interrupted
-                        and handoff_turn_epoch == self._turn_epoch == self._current_turn_epoch
-                        and event_owner_is_current()
-                    ):
+                    if current_terminal and not was_interrupted:
                         self._gemini_completed_epoch = self._current_turn_epoch
-                        pending = TranscriptRotation.pending(self)
-                        if (pending is not None and pending.registration is None
-                                and not self._skip_until_next_response and proactive_token is None
-                                and external_outcome_token is None):
-                            pending.completed = True
                         # Gemini has no per-event turn ID. Use the existing
                         # turn/cancellation classification and this event's
                         # snapshot, never a marker replaced across callbacks.
