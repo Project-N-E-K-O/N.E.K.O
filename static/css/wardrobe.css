@@ -15,7 +15,7 @@ body:has(#sidebar.mode-live2d) .holo-rail .touch-icon {display:block}
         background:var(--nk-bg);
     }
     body.model-manager-page:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber))::before {
-        background:linear-gradient(var(--salon-tint),var(--salon-tint)),url('../assets/wardrobe/salon.png') 0 0/108% 100%;
+        background:linear-gradient(var(--salon-tint),var(--salon-tint)),url('../assets/wardrobe/salon.webp') 0 0/108% 100%;
         opacity:1;mix-blend-mode:normal;animation:none;filter:blur(1.6px);
     }
     body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .mm-page-header {
