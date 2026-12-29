@@ -125,6 +125,13 @@ def fields(owner) -> dict:
     return dict(creation_enabled=False if locked else enabled, creation_locked=locked)
 
 
+def resume_creation(owner) -> None:
+    """Reconcile a paused desk with the latest published choice, without a new settings read."""
+    studio = owner.component("life")
+    if studio is not None and studio.disabled and fields(owner)["creation_enabled"] is True:
+        studio.creation_changed(True)
+
+
 async def change(owner, enabled: bool, *, current: Callable[[], bool]) -> bool:
     """Write one field at the displayed revision. Never replay a stale click."""
     view = _view(owner)

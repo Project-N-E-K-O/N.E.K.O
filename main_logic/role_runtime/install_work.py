@@ -82,6 +82,12 @@ async def send_action_state(manager, websocket):
         return
     owner = getattr(manager, "_role_runtime", None)
     work = owner.component("work") if owner is not None else None
+    if work is not None and websocket is not None and getattr(manager, "websocket", None) is websocket:
+        # Both reconnect and promotion bind the live desk here. A reader
+        # gets the same quiet snapshot without starting any work.
+        from . import life_settings
+
+        life_settings.resume_creation(owner)
     quiet = work._sync_quiet(snapshot=websocket) if work is not None else False
     await _send_quiet(manager, websocket, quiet)
 

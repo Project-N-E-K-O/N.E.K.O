@@ -213,6 +213,10 @@ class Studio:
         if self._closed or (enabled and not self.disabled) or (not enabled and self._off.is_set()):
             return False
         if enabled:
+            # During reload the saved choice is already on, but this desk
+            # cannot start a visit yet. Leave it paused until reattachment.
+            if not self.owner.current():
+                return False
             if self._off.is_set():
                 self._off = Event()
             if self._outcome == "off":

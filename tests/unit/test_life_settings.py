@@ -98,6 +98,63 @@ async def test_old_profile_one_opt_in_reaches_both_roles_even_during_reload(desk
     assert preferences.load_global_conversation_settings_snapshot().revision == 2
 
 
+@pytest.mark.parametrize("boundary", ["work", "focus", "expired", "disabled", "retired", "sync"])
+async def test_enabling_during_reload_starts_only_on_the_live_desk(desks, monkeypatch, boundary):
+    a, b, path, _ = desks
+    path.with_name(FIRST_WORK_MARKER).touch()
+    await life_settings.load(a)
+    studio = b.component("life")
+    now = 0
+    monkeypatch.setattr(studio.desk, "clock", lambda: now)
+    monkeypatch.setattr(studio.desk.timer, "_clock", studio.desk.clock)
+    if boundary in ("focus", "expired"):
+        _say(b, "/neko focus")
+        await studio.desk._pending
+    else:
+        _say(b, "/neko work")
+    await studio.wait_active_save()
+    draft = studio.work.id
+    now += 90
+    studio._timer._run()
+    await studio.wait_active_save()
+    assert studio.work.seconds == 90
+    assert await life_settings.change(a, False, current=a.current)
+
+    b.manager._reload_pending = True
+    now += 120
+    assert await life_settings.change(a, True, current=a.current)
+    assert not studio.writing and studio._timer is None
+    if boundary == "disabled":
+        assert await life_settings.change(a, False, current=a.current)
+    elif boundary == "expired":
+        now = studio.desk.timer.read().deadline
+    elif boundary == "retired":
+        b.revoke()
+
+    now += 180
+    b.manager._reload_pending = False
+    socket = b.manager.websocket = AsyncMock()
+    await install_work.send_action_state(b.manager, AsyncMock())  # Reader only.
+    assert not studio.writing and not studio.working
+    if boundary == "sync":
+        await life_settings.load(b)
+    else:
+        await install_work.send_action_state(b.manager, socket)
+    await studio.wait_active_save()
+    if boundary in ("expired", "disabled", "retired"):
+        assert not studio.working and studio._timer is None and studio.work is None
+        return
+
+    assert studio.working and studio.work.id == draft and studio.work.seconds == 90
+    timer = studio._timer
+    await install_work.send_action_state(b.manager, socket)
+    assert not studio.writing and studio._timer is timer
+    now += 90
+    timer._run()
+    await studio.wait_active_save()
+    assert studio.work.seconds == 180
+
+
 async def test_settings_endpoint_resumes_and_stops_an_installed_desk_without_reconnect(desks, monkeypatch):
     from main_routers.config_router import preferences as router
     from tests.unit.test_preferences_concurrency import _Request
