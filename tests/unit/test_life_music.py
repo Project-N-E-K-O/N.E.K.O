@@ -90,7 +90,7 @@ async def test_work_opens_distinct_covers_and_reopens_originals_next_day(desk, c
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["same", "reenter", "restart", "switch"])
+@pytest.mark.parametrize("boundary", ["same", "reenter", "restart", "switch", "window", "renewed", "reload"])
 async def test_only_a_blank_cover_in_its_first_seat_can_take_later_music(desk, cache, boundary):
     open_role, _, now, _ = desk
     owner, studio = open_role()
@@ -112,6 +112,10 @@ async def test_only_a_blank_cover_in_its_first_seat_can_take_later_music(desk, c
             _say(owner, "/neko journal")
             await studio.settle()
             _say(owner, "/neko cover")
+        elif boundary in ("window", "renewed"):
+            _handoff_controller(owner, boundary)
+        elif boundary == "reload":
+            owner.manager._reload_generation = owner.reload_generation + 1
         await studio.settle()
         _play(owner, cache, "calm")
         cache.peek = Mock(wraps=cache.peek)

@@ -8,13 +8,30 @@ from time import time
 
 
 @dataclass(frozen=True, slots=True, repr=False)
-class Inspiration:
-    """A short-lived receipt stamp, with no track metadata or connection references."""
-
+class _Seat:
     manager: int
     generation: int
     controller: int
-    scope: str
+    scope: str | None
+
+
+def seat(manager, previous: object | None = None) -> _Seat:
+    """Keep time across a handoff, but never extend an old blank cover's permission."""
+    controller = getattr(manager, "websocket", None)
+    current = _Seat(
+        id(manager), getattr(manager, "_reload_generation", 0),
+        id(controller), getattr(controller, "_neko_action_scope", None),
+    )
+    # The ledger compares by identity. Re-entering after a break passes no
+    # previous seat, even if the controller itself has not changed.
+    return previous if isinstance(previous, _Seat) and previous == current else current
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Inspiration:
+    """A short-lived receipt stamp, with no track metadata or connection references."""
+
+    seat: _Seat
     receipt: int
     confirmed: float
 
@@ -44,9 +61,7 @@ def capture(manager) -> Inspiration | None:
         return None
     # Each accepted event replaces the record, even pause -> play on the
     # same song. A repeated receipt may also hand the record to a new socket.
-    return Inspiration(
-        id(manager), getattr(manager, "_reload_generation", 0), id(player), scope, id(state), confirmed,
-    )
+    return Inspiration(seat(manager), id(state), confirmed)
 
 
 def category(manager, receipt: Inspiration | None) -> str | None:
