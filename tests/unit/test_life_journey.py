@@ -299,3 +299,21 @@ async def test_old_profile_without_a_hobby_choice_stays_off(tmp_path, window, wo
                    for frame in _frames(owner))
     assert not HobbyLedger(*studio.identity, create=False).path.exists()
     assert path.read_text(encoding="utf-8") == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["choose_journal", "work", "sync"])
+async def test_only_passive_window_updates_preserve_feedback_on_an_opened_cover(window, work_clock, op):
+    async with window() as (owner, studio):
+        assert (await _action(owner, "work"))["working"]
+        work_clock.seconds += 2700
+        found = await _action(owner, "leisure")
+        assert found["discover"] and studio.work.complete
+        await _open_original(owner, studio.work, "show_work")
+
+        # A late badge receipt and ordinary refresh are not user requests.
+        await _action(owner, "displayed", revision=found["revision"])
+        assert (await _action(owner, op))["result"] == "ok"
+        await _send_text(owner, "这次标题很好下次用蓝色")
+        expected = {"next_palette": "blue"} if op == "sync" else {}
+        assert HobbyLedger(*studio.identity, create=False).preferences() == expected
