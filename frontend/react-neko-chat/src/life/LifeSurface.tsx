@@ -12,6 +12,7 @@ type LifeHost = Window & {
 type Props = {
   messages: ChatMessage[];
   openHistory?: (opts: { persist: boolean }) => void;
+  historyOpen?: boolean;
 };
 const tr = (key: string, fallback: string, vars?: Record<string, string>) => i18n('lifeSurface.' + key, fallback, vars);
 const snapshot = () => (window as LifeHost).__nekoLifeSurface ?? null;
@@ -28,9 +29,10 @@ function subscribe(refresh: () => void) {
 function whenVisible(element: Element | null, visible: () => void) {
   if (!element || !window.IntersectionObserver) return;
   let intersecting = false;
+  let disposed = false;
   const row = element.closest('[data-compact-export-history-message-id], [data-message-id]');
   const ready = () => {
-    if (!intersecting || document.hidden || !element.isConnected) return;
+    if (disposed || !intersecting || document.hidden || !element.isConnected) return;
     if (element.closest('[hidden], .is-minimized, .neko-e-collapsed')) return;
     if (element.checkVisibility && !element.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return;
     if (element instanceof HTMLImageElement && (!element.complete || !element.naturalWidth)) return;
@@ -42,6 +44,7 @@ function whenVisible(element: Element | null, visible: () => void) {
     ready();
   });
   function cleanup() {
+    disposed = true;
     observer.disconnect();
     document.removeEventListener('visibilitychange', ready);
     element?.removeEventListener('load', ready);
@@ -60,7 +63,7 @@ export function LifeSurface(props: Props) {
   return <Studio key={view.lanlan_name} view={view} {...props} />;
 }
 
-function Studio({ view, messages, openHistory }: Props & { view: LifeSnapshot }) {
+function Studio({ view, messages, openHistory, historyOpen = true }: Props & { view: LifeSnapshot }) {
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [request, setRequest] = useState<{ op: LifeAction['op']; from: LifeSnapshot } | null>(null);
@@ -100,7 +103,8 @@ function Studio({ view, messages, openHistory }: Props & { view: LifeSnapshot })
   }, [discover, view]);
 
   useEffect(() => {
-    if (!card || card.revision !== revision) return;
+    // Compact history replaces its DOM after closing, often without a new message.
+    if (!historyOpen || !card || card.revision !== revision) return;
     // The existing adapter assigns system posts plugin-blocks-<request_id>-<time>-<seq>.
     const prefix = 'plugin-blocks-' + card.id + '-';
     const item = messages.find(message => message.role === 'system' && message.id.startsWith(prefix));
@@ -113,7 +117,7 @@ function Studio({ view, messages, openHistory }: Props & { view: LifeSnapshot })
       send(view, { op: 'opened', request_id: card.id });
       setCard(null);
     });
-  }, [card, messages, view, revision]);
+  }, [card, messages, view, revision, historyOpen]);
 
   useEffect(() => {
     if (!open) return;

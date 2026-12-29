@@ -1,5 +1,5 @@
 import type { WebSocketServices } from '../services';
-import type { WsFrame, WsHandlers } from '../types';
+import type { ChatSocket, WsFrame, WsHandlers } from '../types';
 
 export function createVisitAndSettingsHandlers(services: WebSocketServices) {
     const { window } = services;
@@ -8,13 +8,23 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
 
     let _lastAppliedUiLanguageRevision: number | null = null;
     let _lastAppliedUiLanguageFallbackRevision: number | null = null;
+    const lastHandback = new WeakMap<ChatSocket, string>();
 
     // 串门帧（§4.5 全部 visit_* 下行）：交给聊天面；visit_state_change 另交父页取帧桥
-    function handleVisitFrame(response: WsFrame) {
+    function handleVisitFrame(response: WsFrame, socket: ChatSocket) {
         if (response.type === 'visit_state_change') {
             if (!_isVisitChatFollowerWindow() && window.nekoVisitParentBridge
                     && typeof window.nekoVisitParentBridge.onStateChange === 'function') {
                 try { window.nekoVisitParentBridge.onStateChange(response); } catch (_) { /* noop */ }
+            }
+            // A page opened during a visit could not subscribe to the studio.
+            // Input returns at ending, or directly at ended on an early exit.
+            const id = response.visit_id;
+            if ((response.action === 'ending' || response.action === 'ended')
+                    && typeof id === 'string' && id && lastHandback.get(socket) !== id
+                    && socket === services.S.socket) {
+                lastHandback.set(socket, id);
+                if (!window.__nekoLifeSurface && !services.S.isSwitchingCatgirl) services.life.sync(socket);
             }
         }
         if (window.nekoVisitChat && typeof window.nekoVisitChat.handleFrame === 'function') {

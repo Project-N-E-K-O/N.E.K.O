@@ -2284,7 +2284,8 @@ function CompactChatApp(props: CompactChatAppProps) {
       ) : null}
       {compactMusicPlayerMountNode}
       {isCompactSurface && !catLocalTextOnly && !theaterActive && !compactCollapsing &&
-        <LifeSurface messages={messages} openHistory={history.openCompactExportHistory} />}
+        <LifeSurface messages={messages} openHistory={history.openCompactExportHistory}
+          historyOpen={compactExportHistoryMounted && compactExportHistoryOpen} />}
       {compactChoiceLayerNode}
       {compactVisitLayerNode}
       <AvatarToolItemManager

@@ -26,7 +26,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
             && !window.nekoWindowRole?.leaving && !window.nekoTerminalControl?.isReadonly();
     }
 
-    function sync(socket: ChatSocket) {
+    function sync(socket: ChatSocket | null) {
         reset();
         if (!active(socket)) return;
         try {
@@ -50,6 +50,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
         publish(undisplayed && !snapshot.discover ? { ...snapshot, discover: true } : snapshot);
     }
 
+    mod.syncLifeSurface = () => sync(S.socket);
     mod.sendLifeAction = (snapshot, action) => {
         if (action.op === 'displayed' && !undisplayed) return false;
         if (snapshot !== current || !snapshot || !active(owner) || S.isSwitchingCatgirl

@@ -590,6 +590,62 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(errors).not.toHaveBeenCalled();
     });
 
+    it('restores a missing studio once when a visit hands input back on the same socket', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate, errors } = renderer(pathname, '', doc);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const syncs = (ws: Socket) => ws.sent.map(frame => JSON.parse(frame))
+            .filter(frame => frame.action === 'life_surface');
+        const visit = (ws: Socket, action: string, visit_id = 'a') =>
+            ws.deliver({ type: 'visit_state_change', action, visit_id, side: 'host' });
+        // The initial sync goes unanswered while the visit owns input.
+        for (const action of ['started', 'departed', 'ending_soon', 'wrap_up', 'voice_off']) visit(socket, action);
+        visit(socket, 'ended', '');
+        expect(syncs(socket)).toEqual([{ action: 'life_surface', op: 'sync' }]);
+        visit(socket, 'ending');
+        expect(syncs(socket)).toHaveLength(2);
+        visit(socket, 'ending');
+        visit(socket, 'ended');
+        expect(syncs(socket)).toHaveLength(2);
+
+        // No 'ending' for an admission failure. An old connection cannot
+        // consume the handback or trigger the new connection's subscription.
+        socket.readyState = 3;
+        host.connectWebSocket();
+        const next = state.socket!;
+        next.open();
+        visit(socket, 'ended', 'b');
+        expect(syncs(socket)).toHaveLength(2);
+        expect(syncs(next)).toHaveLength(1);
+        visit(next, 'ended', 'b');
+        expect(syncs(next)).toHaveLength(2);
+        next.deliver({ type: 'life_surface', revision: 'live', lanlan_name: '猫', mode: 'work' });
+        const current = Reflect.get(host, '__nekoLifeSurface');
+        expect(current.revision).toBe('live');
+        visit(next, 'ending', 'c');
+        visit(next, 'ended', 'c');
+        expect(syncs(next)).toHaveLength(2);
+        expect(Reflect.get(host, '__nekoLifeSurface')).toBe(current);
+        // Promotion has its own sync. A delayed ended must not double it.
+        let readonly = false;
+        Object.assign(host, { nekoTerminalControl: {
+            isReadonly: () => readonly,
+            receive: (msg: { role: string }) => { readonly = msg.role === 'readonly'; },
+        } });
+        next.deliver({ type: 'terminal_control', event: 'role', role: 'readonly' });
+        visit(next, 'ending', 'd');
+        expect(syncs(next)).toHaveLength(2);
+        next.deliver({ type: 'terminal_control', event: 'role', role: 'controller' });
+        visit(next, 'ended', 'd');
+        expect(syncs(next)).toHaveLength(3);
+        expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
+        expect(errors).not.toHaveBeenCalled();
+    });
+
     it('keeps browser pairing on the live controlling window and clears it on handover', () => {
         const { host, state, activate, errors } = renderer(pathname);
         const pairing = { reset: vi.fn(), receive: vi.fn() };

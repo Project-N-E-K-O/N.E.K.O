@@ -332,6 +332,53 @@ function createSwitchHarness(opts = {}) {
     };
 }
 
+for (const outcome of ['success', 'failure', 'watchdog']) {
+    test(`studio follows the live character socket through switch ${outcome}`, async () => {
+        const audio = Promise.withResolvers();
+        const h = createSwitchHarness({
+            pathname: '/chat',
+            onClearAudioQueue: () => audio.promise,
+            fetchImpl: async () => ({ ok: true, json: async () => ({ 猫娘: { CatB: { model_type: 'live2d' } } }) }),
+        });
+        const { win, appState, oldSocket } = h;
+        const requests = [];
+        oldSocket.send = raw => requests.push(JSON.parse(raw));
+        h.doc.documentElement = { getAttribute: key => key === 'data-neko-role-runtime' ? '1' : null };
+        const { createLifeSurface } = runMigratedPartInContext('frontend/app-shell/src/websocket/life-surface.ts', h.ctx);
+        win.appWebSocket = {};
+        const studio = createLifeSurface({ window: win, S: appState, mod: win.appWebSocket }, () => win.lanlan_config.lanlan_name);
+        const old = { lanlan_name: 'CatA', revision: 'old', mode: 'leisure', discover: true,
+            work: { key: 'cover', title: 'Old cover', complete: true } };
+        studio.receive(old, oldSocket);
+        assert.equal(win.__nekoLifeSurface, old);
+
+        const switching = win.handleCatgirlSwitch('CatB', 'CatA');
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(appState.socket, null);
+        assert.equal(h.getReactMessages().length, 0);
+        assert.equal(win.__nekoLifeSurface, null, 'clear before audio cleanup finishes');
+        studio.receive(old, oldSocket);
+        assert.equal(win.__nekoLifeSurface, null, 'late delivery from detached socket');
+        if (outcome === 'watchdog') h.scheduledTimers.find(t => t.ms === 45000 && !t.cleared).fn();
+        if (outcome === 'failure') audio.reject(new Error('audio cleanup failed'));
+        else audio.resolve();
+        await switching;
+        assert.equal(win.__nekoLifeSurface, null);
+        const committed = outcome === 'success';
+        assert.equal(appState.socket === oldSocket, !committed);
+        assert.deepEqual(requests, committed ? [] : [{ action: 'life_surface', op: 'sync' }]);
+        const fresh = { ...old, revision: 'fresh', lanlan_name: committed ? 'CatB' : 'CatA', discover: false };
+        studio.receive(fresh, appState.socket);
+        if (committed) studio.receive(old, oldSocket);
+        assert.equal(win.__nekoLifeSurface, fresh, 'old discovery does not carry over');
+        assert.equal(win.appWebSocket.sendLifeAction(old, { op: 'show_work' }), false);
+        if (!committed) {
+            assert.equal(win.appWebSocket.sendLifeAction(fresh, { op: 'show_work' }), true);
+            assert.deepEqual(requests.at(-1), { action: 'life_surface', op: 'show_work', revision: 'fresh' });
+        }
+    });
+}
+
 function bindLocalWindow(h, search, enabled = true) {
     h.doc.documentElement = {dataset: enabled ? {nekoRoleRuntime: '1'} : {}};
     const index = fs.readFileSync(path.join(ROOT, 'static/js/index.js'), 'utf8');

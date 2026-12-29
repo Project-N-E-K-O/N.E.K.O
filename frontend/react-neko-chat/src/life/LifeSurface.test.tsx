@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { LifeAction, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
-import App from '../App';
+import App, { COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS } from '../App';
 import type { ChatMessage } from '../message-schema';
 import { LifeSurface } from './LifeSurface';
 
@@ -158,4 +158,52 @@ it.each(['compact', 'full'] as const)('acknowledges only the matching rendered %
   fireEvent.load(original);
   expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
   expect(ops()).toEqual(['show_work', 'opened']);
+});
+
+it('observes the replacement original when compact history reopens without a message update', async () => {
+  push({});
+  const id = 'hobby:life:reopen';
+  const work: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+    blocks: [{ type: 'image', alt: 'Reopened', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+  const toggleHistory = () => fireEvent.click(document.querySelector('.compact-history-visibility-handle')!);
+  const load = (image: HTMLElement) => {
+    Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 360 } });
+    fireEvent.load(image);
+  };
+  const key = 'neko.reactChatWindow.compactExportHistoryOpen';
+  vi.useFakeTimers();
+  try {
+    render(<App chatSurfaceMode="compact" messages={[work]} />);
+    click('toggle');
+    click('show_work');
+    push({ op: 'show_work', request_id: id, result: 'ok' });
+    const first = screen.getByAltText('Reopened');
+    const oldObserver = watched.get(first)!;
+    oldObserver(true);
+    toggleHistory();
+    // The retiring node is still connected during the closing animation.
+    expect(first).toBeInTheDocument();
+    expect(watched.has(first)).toBe(false);
+    load(first);
+    oldObserver(true);
+    expect(ops()).toEqual(['show_work']);
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS + 1); });
+    expect(first).not.toBeInTheDocument();
+    toggleHistory();
+    const next = screen.getByAltText('Reopened');
+    expect(next).not.toBe(first);
+    oldObserver(true);
+    expect(ops()).toEqual(['show_work']);
+    const newObserver = watched.get(next)!;
+    newObserver(true);
+    load(next);
+    newObserver(true);
+    expect(ops()).toEqual(['show_work', 'opened']);
+    expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+    expect(watched.has(first)).toBe(false);
+    expect(watched.has(next)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    window.localStorage.removeItem(key);
+  }
 });

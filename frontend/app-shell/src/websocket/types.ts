@@ -29,6 +29,7 @@ export interface WebSocketCommands {
     ensureAssistantTurnStarted(source: string, serverTurnId: unknown, meta: Payload | undefined, requestId: unknown): unknown;
     clearPendingAssistantTurnStart(): void;
     sendBrowserPairing(op: string, requestId: string, pairingId?: string): boolean;
+    syncLifeSurface(): void;
     sendLifeAction(snapshot: LifeSnapshot, action: LifeAction): boolean;
     send(payload: unknown): void;
     stopHeartbeat(): void;
