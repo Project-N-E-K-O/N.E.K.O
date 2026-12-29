@@ -31,7 +31,7 @@ export type {
 } from './chat-surface-protocol';
 
 export type AvatarKind = 'live2d' | 'vrm' | 'mmd' | 'pngtuber';
-export type { LifePlan, LifeSnapshot, LifeAction } from './life-surface';
+export type { LifePlan, LifeSnapshot, LifeAction, LifeMemoryArticle } from './life-surface';
 
 /**
  * Known Strangler Fig domain identifiers registered on `window.__NEKO_APP_SHELL__`.

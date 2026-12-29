@@ -5,6 +5,7 @@ export type LifeAction =
       | 'reserve' | 'reschedule' | 'cancel' | 'compare' | 'review' | 'restore' }
   | { op: 'opened'; request_id: string }
   | { op: 'feedback'; work_key: string; value: Direction | 'clear' }
+  | { op: 'show_source'; memory_request: string; work_key?: string }
   | { op: 'archive'; archive_request: string }
   | { op: 'archive'; archive_request: string; archive_key: string; direction: 'older' | 'newer' }
   | { op: 'show_archive'; archive_request: string; archive_key: string }
@@ -12,6 +13,16 @@ export type LifeAction =
 
 type Direction = 'encourage' | 'redirect';
 type WorkKind = 'cover' | 'journal';
+
+/** Sent once to the open panel, never part of the cached studio snapshot. */
+export interface LifeMemoryArticle {
+  title: string;
+  text: string;
+  created: string;
+  source_title: string;
+  original_title: string;
+  source_image: string;
+}
 
 export interface LifePlan {
   next: 'cover_layout' | 'journal' | 'name_together';
@@ -43,6 +54,8 @@ export interface LifeSnapshot {
     title: string;
     /** Absent when feedback is unavailable. Null means no direction was chosen. */
     feedback?: Direction | null;
+    /** The confirmed cover title when this story was started. */
+    source_title?: string;
   } | null;
   activity?: {
     state: 'creating' | 'resting' | 'switched' | 'shelved' | null;
@@ -62,6 +75,8 @@ export interface LifeSnapshot {
   can_postpone: boolean;
   can_compare: boolean;
   can_browse_archive?: boolean;
+  can_read_memory?: boolean;
+  memory_request?: string;
   archive_request?: string;
   /** Only returned on an explicit page read, independent of the active work. */
   archive?: {
