@@ -1,0 +1,185 @@
+"""A studio switch is one global settings edit, shared even with a desk that has no page."""
+
+import asyncio
+import json
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+import pytest_asyncio
+
+from main_logic.role_runtime import install_life, install_work, life_settings, life_surface
+from tests.unit.test_companion_first_install import fresh_manager
+from tests.unit.test_installed_work import _role, _say
+from utils import chat_avatar_connections, preferences
+from utils.conversation_settings_constants import FIRST_WORK_MARKER
+from utils.preferences_sanitize import GLOBAL_CONVERSATION_KEY
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def desks(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.delenv("NEKO_HOBBIES", raising=False)
+    config = fresh_manager(tmp_path, monkeypatch)
+    config.config_dir.mkdir(parents=True)
+    path = config.config_dir / "user_preferences.json"
+    monkeypatch.setattr(preferences, "_config_manager", config)
+    monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
+    monkeypatch.setattr(preferences, "_get_active_preferences_path", lambda: str(path))
+    broadcast = AsyncMock()
+    monkeypatch.setattr(chat_avatar_connections, "notify_conversation_settings_changed", broadcast)
+    a, b = _role("a"), _role("b")
+    try:
+        for role in (a, b):
+            role.manager._config_manager = config
+            install_life.install(role)
+        yield a, b, path, broadcast
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+@pytest.mark.parametrize("profile, expected", [
+    ("empty", False), ("first", True), ("old", False), ("off", False), ("on", True),
+    ("default_on", True), ("explicit_off", False), ("locked", False), ("unreadable", None),
+])
+async def test_open_matches_the_existing_desk_without_writing(desks, monkeypatch, profile, expected):
+    a, _, path, broadcast = desks
+    if profile != "empty":
+        path.with_name(FIRST_WORK_MARKER).touch()
+    if profile in ("default_on", "explicit_off"):
+        monkeypatch.setenv("NEKO_HOBBIES", "1")
+    if profile == "locked":
+        monkeypatch.setenv("NEKO_HOBBIES", "0")
+    if profile == "unreadable":
+        path.write_text("[", encoding="utf-8")
+    elif profile not in ("first", "empty"):
+        row = dict(model_path=GLOBAL_CONVERSATION_KEY)
+        if profile not in ("old", "default_on"):
+            row["companionHobbies"] = profile in ("on", "locked")
+        path.write_text(json.dumps([row]), encoding="utf-8")
+    before = path.read_bytes() if path.exists() else None
+    await life_settings.load(a)
+    assert life_settings.fields(a) == dict(creation_enabled=expected, creation_locked=profile == "locked")
+    assert await install_work.selected("hobbies") is expected
+    if profile in ("locked", "unreadable"):
+        assert not await life_settings.change(a, True, current=lambda: True)
+    assert (path.read_bytes() if path.exists() else None) == before
+    broadcast.assert_not_awaited()
+
+
+async def test_old_profile_one_opt_in_reaches_both_roles_even_during_reload(desks, monkeypatch):
+    a, b, path, broadcast = desks
+    existing = dict(model_path=GLOBAL_CONVERSATION_KEY, userLanguage="ja", companionFocus=False, uiLanguage="ko")
+    path.write_text(json.dumps([existing]), encoding="utf-8")
+    left, right = a.component("life"), b.component("life")
+    await life_settings.load(a)
+    _say(b, "/neko work")
+    await right.settle()
+    assert right.work is None
+    notify = Mock()
+    monkeypatch.setattr(life_surface, "changed", notify)
+    assert await life_settings.change(a, True, current=lambda: True)
+    assert life_settings.fields(b)["creation_enabled"] is True
+    await right.settle()
+    assert right.work and right.working and left.work is None
+    assert {call.args[0] for call in notify.call_args_list} == {left, right}
+    broadcast.assert_awaited_once_with(1, ["companionHobbies"])
+    row, = json.loads(path.read_text(encoding="utf-8"))
+    assert existing.items() <= row.items() and row["companionHobbies"] is True
+    b.manager._reload_pending = True
+    assert await life_settings.change(a, False, current=lambda: True)
+    b.manager._reload_pending = False
+    assert right.disabled and not right.working and b.component("work").mode == "work"
+    assert life_settings.fields(b)["creation_enabled"] is False
+    assert broadcast.await_count == 2
+    assert not await life_settings.change(a, False, current=lambda: True)
+    assert preferences.load_global_conversation_settings_snapshot().revision == 2
+
+
+async def test_no_silent_retry_after_a_version_conflict_or_a_stale_page(desks):
+    a, _, path, broadcast = desks
+    assert not await life_settings.change(a, True, current=lambda: True)
+    await life_settings.load(a)
+    assert not await life_settings.change(a, True, current=lambda: False)
+    stale = asyncio.Event()
+    asyncio.get_running_loop().call_soon(stale.set)
+    assert not await life_settings.change(a, True, current=lambda: not stale.is_set())
+    assert not await life_settings.change(a, 1, current=lambda: True)
+    assert not path.exists()
+    saved = await preferences.asave_global_conversation_settings_versioned({"companionFocus": False})
+    assert not await life_settings.change(a, True, current=lambda: True)
+    assert preferences.load_global_conversation_settings_snapshot() == saved.snapshot
+    broadcast.assert_not_awaited()
+    assert await life_settings.change(a, True, current=lambda: True)
+    broadcast.assert_awaited_once_with(2, ["companionHobbies"])
+
+
+async def test_simultaneous_clicks_share_one_commit_and_one_broadcast(desks, monkeypatch):
+    a, b, _, broadcast = desks
+    await life_settings.load(a)
+    save = AsyncMock(wraps=preferences.asave_global_conversation_settings_versioned)
+    monkeypatch.setattr(preferences, "asave_global_conversation_settings_versioned", save)
+    results = await asyncio.gather(*(life_settings.change(role, True, current=lambda: True) for role in (a, b)))
+    assert sorted(results) == [False, True]
+    save.assert_awaited_once_with({"companionHobbies": True}, expected_revision=0)
+    broadcast.assert_awaited_once_with(1, ["companionHobbies"])
+
+
+async def test_closing_a_page_after_commit_cannot_leave_other_studios_running(desks, monkeypatch):
+    a, b, path, broadcast = desks
+    path.with_name(FIRST_WORK_MARKER).touch()
+    await life_settings.load(a)
+    committed, release = asyncio.Event(), asyncio.Event()
+    write = preferences.asave_global_conversation_settings_versioned
+
+    async def save(*args, **kwargs):
+        result = await write(*args, **kwargs)
+        committed.set()
+        await release.wait()
+        return result
+
+    monkeypatch.setattr(preferences, "asave_global_conversation_settings_versioned", save)
+    click = asyncio.create_task(life_settings.change(a, False, current=a.current))
+    await asyncio.wait_for(committed.wait(), timeout=5)
+    click.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await click
+    assert preferences.load_global_conversation_settings() == {"companionHobbies": False}
+    assert life_settings.fields(b)["creation_enabled"] is False and b.component("life").disabled
+    broadcast.assert_awaited_once_with(1, ["companionHobbies"])
+
+
+@pytest.mark.parametrize("boundary", ["save", "page", "desk", "broadcast"])
+async def test_unconfirmed_changes_never_report_success(desks, monkeypatch, boundary):
+    a, b, path, broadcast = desks
+    await life_settings.load(a)
+    active = True
+    if boundary == "save":
+        monkeypatch.setattr(preferences, "asave_global_conversation_settings_versioned",
+                            AsyncMock(side_effect=OSError("busy")))
+    elif boundary == "desk":
+        original = a.component("life").creation_changed
+        monkeypatch.setattr(a.component("life"), "creation_changed", Mock(side_effect=RuntimeError))
+    elif boundary == "broadcast":
+        broadcast.side_effect = OSError("closed")
+    else:
+        def leave(*args):
+            nonlocal active
+            active = False
+
+        broadcast.side_effect = leave
+    assert not await life_settings.change(a, True, current=lambda: active)
+    if boundary == "save":
+        assert not path.exists()
+        broadcast.assert_not_awaited()
+    else:
+        assert preferences.load_global_conversation_settings() == {"companionHobbies": True}
+        assert life_settings.fields(b)["creation_enabled"] is True and not b.component("life").disabled
+        if boundary == "desk":
+            monkeypatch.setattr(a.component("life"), "creation_changed", original)
+            await life_settings.load(a)
+            assert not a.component("life").disabled
+        broadcast.assert_awaited_once()
