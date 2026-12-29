@@ -275,6 +275,12 @@ class _Page:
         await self.publish(op, "ok" if ok else "unavailable", request_id)
 
 
+def visible(studio) -> bool:
+    """A live controlling page has requested a studio projection."""
+    view = studio.owner.component("life_surface")
+    return bool(view and view.studio is studio and view.page and view.page.current())
+
+
 def changed(studio):
     """Called after a studio transition/commit or completion of a requested judgment."""
     surface = studio.owner.component("life_surface")
