@@ -1578,6 +1578,18 @@ Live2DManager.prototype.playExpression = function(emotion, specifiedExpressionFi
     });
 };
 
+// An explicit empty group disables playback. FileReferences can include
+// every file on disk, even after the author cleared this mood's aliases.
+Live2DManager.prototype._expressionFilesForEmotion = function(emotion) {
+    const mapped = this.emotionMapping?.expressions?.[emotion];
+    if (Array.isArray(mapped)) return mapped;
+    if (typeof mapped === 'string' && mapped) return [mapped];
+    const refs = this.fileReferences?.Expressions;
+    if (!Array.isArray(refs)) return [];
+    return refs.filter(e => typeof e?.Name === 'string' && e.Name.startsWith(emotion))
+        .map(e => e.File).filter(Boolean);
+};
+
 // 播放表情（优先使用 EmotionMapping.expressions）
 Live2DManager.prototype._playExpressionNow = async function(emotion, specifiedExpressionFile = null, expressionModel = this.currentModel, generation = this._transientExpressionGeneration || 0, options = {}) {
     const expressionInternalModel = expressionModel?.internalModel;
@@ -1613,14 +1625,7 @@ Live2DManager.prototype._playExpressionNow = async function(emotion, specifiedEx
     let choiceFile = specifiedExpressionFile;
     
     if (!choiceFile) {
-        // EmotionMapping.expressions 规范：{ emotion: ["expressions/xxx.exp3.json", ...] }
-        let expressionFiles = (this.emotionMapping && this.emotionMapping.expressions && this.emotionMapping.expressions[emotion]) || [];
-
-        // 兼容旧结构：从 FileReferences.Expressions 里按前缀分组
-        if ((!expressionFiles || expressionFiles.length === 0) && this.fileReferences && Array.isArray(this.fileReferences.Expressions)) {
-            const candidates = this.fileReferences.Expressions.filter(e => (e.Name || '').startsWith(emotion));
-            expressionFiles = candidates.map(e => e.File).filter(Boolean);
-        }
+        let expressionFiles = this._expressionFilesForEmotion(emotion);
 
         if (!expressionFiles || expressionFiles.length === 0) {
             console.log(`未找到情感 ${emotion} 对应的表情，将跳过表情播放`);
@@ -1795,6 +1800,58 @@ Live2DManager.prototype.playMotion = async function(emotion, options = {}) {
     finally { operation.dispose(); }
 };
 
+// Resolve an edited file against Cubism's registered indexes for playback and click previews.
+Live2DManager.prototype._findMotionInRuntimeDefinitions = function(groupName, motionFile) {
+    const getMotionFile = (motionItem) => motionItem && (motionItem.File || motionItem.file);
+    const normalizeMotionFileKey = (motionFile) => {
+        return String(motionFile || '')
+            .replace(/\\/g, '/')
+            .replace(/^(?:\.\/)+/, '');
+    };
+    const targetKey = normalizeMotionFileKey(motionFile);
+    if (!targetKey) return null;
+
+    // Prefer an exact path in any group over a case-insensitive match
+    // in the original group. Keep the first legacy match as a fallback.
+    const legacyKey = key => key.replace(/^[./]+/, '').toLowerCase();
+    const foldedTarget = legacyKey(targetKey);
+    let fallback = null;
+    const motionManager = this.currentModel?.internalModel?.motionManager;
+    const definitionSources = [
+        motionManager?.definitions,
+        motionManager?._definitions,
+        this.fileReferences?.Motions
+    ].filter(Boolean);
+    const findInGroup = (definitions, name) => {
+        const group = definitions && definitions[name];
+        if (!Array.isArray(group)) return null;
+        for (let index = 0; index < group.length; index++) {
+            const file = getMotionFile(group[index]);
+            const key = normalizeMotionFileKey(file);
+            if (key === targetKey) return { group: name, index, file };
+            if (!fallback && foldedTarget && legacyKey(key) === foldedTarget) {
+                fallback = { group: name, index, file };
+            }
+        }
+        return null;
+    };
+
+    for (const definitions of definitionSources) {
+        const preferred = findInGroup(definitions, groupName);
+        if (preferred) return preferred;
+    }
+
+    for (const definitions of definitionSources) {
+        for (const name of Object.keys(definitions || {})) {
+            if (name === groupName) continue;
+            const match = findInGroup(definitions, name);
+            if (match) return match;
+        }
+    }
+
+    return fallback;
+};
+
 Live2DManager.prototype._playMotionNow = async function(emotion, options = {}) {
     if (typeof options.isCurrent === 'function' && !options.isCurrent()) return false;
     if (!this.currentModel) {
@@ -1826,56 +1883,12 @@ Live2DManager.prototype._playMotionNow = async function(emotion, options = {}) {
         && (typeof options.isCurrent !== 'function' || options.isCurrent())
     );
 
-    // 优先使用 Cubism 原生 Motion Group（FileReferences.Motions）
-    // 格式: { emotion: [{ File: "motions/xxx.motion3.json" }, ...] }
-    const getMotionFile = (motionItem) => motionItem && (motionItem.File || motionItem.file);
-    const normalizeMotionFileKey = (motionFile) => {
-        return String(motionFile || '')
-            .replace(/\\/g, '/')
-            .replace(/^[./]+/, '')
-            .toLowerCase();
-    };
-    const findMotionInRuntimeDefinitions = (groupName, motionFile) => {
-        const targetKey = normalizeMotionFileKey(motionFile);
-        if (!targetKey) return null;
-
-        const motionManager = this.currentModel?.internalModel?.motionManager;
-        const definitionSources = [
-            motionManager?.definitions,
-            motionManager?._definitions,
-            this.fileReferences?.Motions
-        ].filter(Boolean);
-        const findInGroup = (definitions, name) => {
-            const group = definitions && definitions[name];
-            if (!Array.isArray(group)) return null;
-            for (let index = 0; index < group.length; index++) {
-                const file = getMotionFile(group[index]);
-                if (normalizeMotionFileKey(file) === targetKey) {
-                    return { group: name, index, file };
-                }
-            }
-            return null;
-        };
-
-        for (const definitions of definitionSources) {
-            const preferred = findInGroup(definitions, groupName);
-            if (preferred) return preferred;
-        }
-
-        for (const definitions of definitionSources) {
-            for (const name of Object.keys(definitions || {})) {
-                if (name === groupName) continue;
-                const match = findInGroup(definitions, name);
-                if (match) return match;
-            }
-        }
-
-        return null;
-    };
-
     let motions = null;
     let motionsUseRuntimeIndexes = false;
-    if (this.fileReferences && this.fileReferences.Motions && this.fileReferences.Motions[emotion]) {
+    // The editor may have replaced or explicitly cleared this group since
+    // model load. Resolve its new files against the original runtime indexes.
+    const edited = this._editedMotionGroups?.get(playMotionModel)?.has(emotion);
+    if (!edited && this.fileReferences?.Motions?.[emotion]) {
         motions = this.fileReferences.Motions[emotion]; // 形如 [{ File: "motions/xxx.motion3.json" }, ...]
         motionsUseRuntimeIndexes = true;
     } else if (this.emotionMapping && this.emotionMapping.motions && this.emotionMapping.motions[emotion]) {
@@ -1922,13 +1935,13 @@ Live2DManager.prototype._playMotionNow = async function(emotion, options = {}) {
 
     const choiceIndex = Math.floor(Math.random() * motions.length);
     const choice = motions[choiceIndex];
-    const choiceFile = getMotionFile(choice);
+    const choiceFile = choice?.File || choice?.file;
     if (!choice || !choiceFile) {
         console.warn(`motion配置无效: ${JSON.stringify(choice)}，回退到简单动作`);
         this.playSimpleMotion(emotion);
         return false;
     }
-    const runtimeChoice = findMotionInRuntimeDefinitions(emotion, choiceFile)
+    const runtimeChoice = this._findMotionInRuntimeDefinitions(emotion, choiceFile)
         || (motionsUseRuntimeIndexes ? { group: emotion, index: choiceIndex, file: choiceFile } : null);
     if (!runtimeChoice) {
         console.warn(`motion文件未注册到运行时motion组: ${choiceFile}，回退到简单动作`);
@@ -2251,19 +2264,8 @@ Live2DManager.prototype.setEmotion = async function(emotion, options = {}) {
     // 获取将要使用的表情文件（用于精确比较）
     let targetExpressionFile = null;
     
-    // 使用防御性模式计算expressionFiles
-    let expressionFiles = (this.emotionMapping && this.emotionMapping.expressions && this.emotionMapping.expressions[emotion]) || [];
-    
-    // 如果为空，回退到检查FileReferences并按前缀推导
-    if (expressionFiles.length === 0) {
-        if (this.fileReferences && Array.isArray(this.fileReferences.Expressions)) {
-            const candidates = this.fileReferences.Expressions.filter(e => (e.Name || '').startsWith(emotion));
-            expressionFiles = (candidates.map(e => e.File) || []).filter(Boolean);
-        } else {
-            expressionFiles = [];
-        }
-    }
-    
+    const expressionFiles = this._expressionFilesForEmotion(emotion);
+
     // 如果有可用文件，随机选择一个
     if (expressionFiles.length > 0) {
         targetExpressionFile = this.getRandomElement(expressionFiles);

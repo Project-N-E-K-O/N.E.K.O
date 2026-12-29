@@ -543,6 +543,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     form.id = name ? 'catgirl-form-' + name : 'catgirl-form-new';
     form.style.padding = '0';
     form._catgirlName = name;
+    form._wardrobeUid = cat._reserved?.character_uid || cat.character_uid || null;
     form._isNew = !!isNew;
     form.onsubmit = function (e) { e.preventDefault(); };
 
@@ -3672,6 +3673,9 @@ function _broadcastCommittedRename(result) {
 
 function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0, renamedUid = '') {
     if (!newCatgirl || newCatgirl === oldCatgirl) return;
+    if (window.frameElement?.id === 'wardrobe-card-frame') {
+        window.frameElement.dispatchEvent(new CustomEvent('wardrobe-selection', {detail: {name: newCatgirl, renamedFrom: renamedUid ? oldCatgirl : ''}}));
+    }
     if (typeof BroadcastChannel === 'undefined') return;
     try {
         const channel = _ensureCharaSwitchChannel();

@@ -5194,3 +5194,84 @@ body.nk-standalone-page.character-card-manager-page {
     padding-inline: 4px;
   }
 }
+
+/* Inside the fitting room the host already owns the title bar and window controls. */
+html.wardrobe-embedded:has(> body.nk-standalone-page),
+.wardrobe-embedded body.character-card-manager-page {background:transparent}
+.wardrobe-embedded body.character-card-manager-page::before,
+.wardrobe-embedded body.character-card-manager-page > .page-title-bar {display:none}
+.wardrobe-embedded .layout-container {gap:2%;padding:2% 3% 3%}
+.wardrobe-embedded #sidebar {
+  flex:0 0 clamp(178px,21%,260px);width:auto;padding:0 3px 8px;
+  background:none;border:0;box-shadow:none;
+}
+.wardrobe-embedded #sidebar .sidebar-cloudsave-section {order:1}
+.wardrobe-embedded #sidebar .master-profile-section {order:2}
+.wardrobe-embedded #sidebar .character-card-cover-section {order:3}
+.wardrobe-embedded #sidebar .workshop-integration-info {
+  order:0;margin:0;padding:12px;border:1px solid var(--nk-card-edge);
+  border-radius:var(--nk-r-ctl);background:var(--nk-surface-1);
+}
+.wardrobe-embedded .sidebar-guide-summary {display:none}
+.wardrobe-embedded .workshop-integration-info .info-text {padding:0}
+.wardrobe-embedded .chara-cards-toolbar-right .sidebar-api-key-btn {width:auto;margin:0}
+.wardrobe-embedded .chara-cards-toggle-bar .nk-btn {padding-inline:12px}
+.wardrobe-embedded .chara-search-wrapper {flex:1 1 120px;min-width:112px;max-width:220px}
+.wardrobe-embedded .chara-search-wrapper .nk-input {width:100%}
+.wardrobe-embedded .wardrobe-card-surface {
+  display:flex;flex:1 1 auto;min-width:0;min-height:0;overflow:hidden;
+  border:1px solid var(--nk-card-edge);border-radius:var(--nk-r-card);
+  box-shadow:var(--nk-card-shadow);
+}
+.wardrobe-embedded .main-content {padding:clamp(14px,2vw,22px)}
+.wardrobe-embedded .chara-cards-header-row {gap:clamp(12px,1.5vw,16px)}
+.wardrobe-embedded .chara-cards-toggle-bar {flex:1 0 100%;justify-content:flex-start}
+.wardrobe-embedded .chara-cards-toolbar-left {order:-1;flex-wrap:wrap}
+.wardrobe-embedded .chara-add-btn {order:-1}
+.wardrobe-embedded .chara-cards-toolbar-right {margin-inline-start:auto}
+.wardrobe-embedded .chara-toolbar-sep {display:none}
+.wardrobe-embedded .chara-cards-grid {grid-template-columns:repeat(auto-fill,minmax(154px,1fr))}
+.wardrobe-embedded .chara-card-item.active {background:var(--nk-primary-soft)}
+.wardrobe-embedded .wardrobe-linked {outline:2px solid var(--nk-primary);outline-offset:2px}
+.wardrobe-embedded .card-face-img {object-fit:contain}
+.wardrobe-embedded .character-card-cover:has(> .cover-placeholder:not([style*="display: none"])) .cover-image-stack {display:flex}
+.wardrobe-embedded .character-card-cover .cover-placeholder {display:none}
+
+/* Match the import chooser while retaining native dialog focus and Escape. */
+body.character-card-manager-page #character-profile-sync-dialog.cloud-import {
+  width:min(460px,calc(100vw - 2 * var(--nk-s-5)));max-height:none;
+  padding:0;overflow:visible;border:0;background:transparent;
+  border-radius:var(--nk-r-panel);box-shadow:none;font-family:var(--nk-font);
+}
+#character-profile-sync-dialog.cloud-import::backdrop {
+  background:var(--nk-scrim);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+}
+#character-profile-sync-dialog.cloud-import:has([data-profile-preview]) {
+  width:min(640px,calc(100vw - 2 * var(--nk-s-5)));
+}
+.cloud-import-surface.ccm-modal-dialog {width:100%}
+.cloud-import-surface .ccm-modal-desc:empty {display:none}
+#character-profile-sync-dialog.cloud-import .chat-sync-role-list:not(:empty) {
+  display:grid;gap:var(--nk-s-4);margin:0;overflow-wrap:anywhere;
+}
+#character-profile-sync-dialog.cloud-import [data-profile-preview] {margin:0;overflow-wrap:anywhere}
+#character-profile-sync-dialog.cloud-import .chat-sync-profile-preview {
+  background:var(--nk-card);border-color:var(--nk-card-edge);color:var(--nk-ink);
+  font:var(--nk-type-hint);letter-spacing:var(--nk-type-hint-track);margin-bottom:16px;
+}
+#character-profile-sync-dialog.cloud-import .chat-sync-actions {
+  display:flex;justify-content:flex-end;margin:0;padding:0;
+}
+.cloud-import .chat-sync-actions .nk-btn {min-width:92px}
+
+/* The cloud manager has its own scroll area and stays within the card window. */
+#card-cloudsave-dialog {
+  width:min(870px,calc(100vw - 2 * var(--nk-s-5)));
+  height:min(720px,86dvh);max-width:none;max-height:none;
+  padding:0;overflow:hidden;border:1px solid var(--nk-line-strong);
+  border-radius:var(--nk-r-panel);background:var(--nk-glass-ice);box-shadow:var(--nk-shadow-2);
+}
+#card-cloudsave-dialog::backdrop {
+  background:var(--nk-scrim);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+}
+#card-cloudsave-frame {display:block;width:100%;height:100%;border:none}

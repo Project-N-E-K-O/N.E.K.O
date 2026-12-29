@@ -427,6 +427,7 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     const fetchCalls = [];
     let modelListReloaded = 0;
     let animListReloaded = 0;
+    let refreshStatus = 'ready';
 
     win.mmdManager = {
         currentAnimationUrl: '/user_vmd/dance.vmd',
@@ -471,13 +472,21 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
         t: (_k, fallback, params = {}) => fallback.replace(/\{\{(\w+)\}\}/g, (_, k) => String(params[k] ?? '')),
         focusController: focusCtrl,
         getMmdModelSelect: () => mmdModelSelect,
-        getMmdAnimationSelect: () => mmdAnimationSelect,
         getPlayMmdAnimationBtn: () => playMmdAnimationBtn,
         getDeleteMmdAnimationBtn: () => deleteMmdAnimationBtn,
         loadMMDModels: async () => { modelListReloaded += 1; },
-        loadMMDAnimations: async () => {
+        loadMMDAnimations: async ({ onSelectionRemoved }) => {
             animListReloaded += 1;
-            mmdAnimationSelect.options = [];
+            if (refreshStatus === 'stale') {
+                mmdAnimationSelect.value = '/user_vmd/new.vmd';
+                mmdAnimationSelect.options = [{value:'/user_vmd/dance.vmd'}, {value:mmdAnimationSelect.value}];
+            } else if (refreshStatus === 'ready' && mmdAnimationSelect.value === '/user_vmd/dance.vmd') {
+                const removed = mmdAnimationSelect.value;
+                mmdAnimationSelect.value = '';
+                mmdAnimationSelect.options = [];
+                onSelectionRemoved(removed);
+            }
+            return refreshStatus;
         },
         resetMmdPlaybackState: () => { resetPlaybackCount += 1; },
     });
@@ -517,7 +526,42 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     assert.equal(animListReloaded, 1);
     assert.ok(statusCalls.length >= 2);
 
+    // A failed refresh cannot prove that an unrelated playing file disappeared.
+    refreshStatus = 'failed';
+    mmdAnimationSelect.value = '/user_vmd/keep.vmd';
+    win.mmdManager.currentAnimationUrl = mmdAnimationSelect.value;
+    playMmdAnimationBtn.disabled = false;
+    const resetsBeforeFailure = resetPlaybackCount;
+    const retryCheckbox = mmdUserAnimList.children[0].children[0];
+    retryCheckbox.checked = true;
+    retryCheckbox.dispatchEvent({ type: 'change' });
+    await modals.deleteSelectedMMDAnimations();
+    assert.equal(stoppedCount, 1);
+    assert.equal(resetPlaybackCount, resetsBeforeFailure);
+    assert.equal(playMmdAnimationBtn.disabled, false);
+    assert.equal(statusCalls.at(-1).tone, 'ok');
+
+    // The user closes the dialog and chooses a different motion during DELETE.
     const fetchJson = requestHelper.fetchJson;
+    refreshStatus = 'ready';
+    let finishDelete;
+    requestHelper.fetchJson = (url, opts) => opts?.method === 'DELETE'
+        ? new Promise(resolve => { finishDelete = resolve; }) : fetchJson(url, opts);
+    const delayedCheckbox = mmdUserAnimList.children[0].children[0];
+    delayedCheckbox.checked = true;
+    delayedCheckbox.dispatchEvent({ type: 'change' });
+    const deleting = modals.deleteSelectedMMDAnimations();
+    await new Promise(resolve => setImmediate(resolve));
+    modals.hideDeleteMMDAnimationModal();
+    mmdAnimationSelect.value = '/user_vmd/new.vmd';
+    win.mmdManager.currentAnimationUrl = mmdAnimationSelect.value;
+    finishDelete({success:true});
+    await deleting;
+    assert.equal(mmdAnimationSelect.value, '/user_vmd/new.vmd');
+    assert.equal(stoppedCount, 1);
+    assert.equal(resetPlaybackCount, resetsBeforeFailure);
+    assert.equal(playMmdAnimationBtn.disabled, false);
+
     requestHelper.fetchJson = async (url, opts) => {
         if (opts?.method === 'DELETE') throw Object.assign(new Error('lost reply'), { writeUnconfirmed: true });
         return fetchJson(url, opts);
@@ -527,9 +571,20 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
         checkbox.dispatchEvent({ type: 'change' });
     }
     await modals.deleteSelectedMMDModels();
+    // The write already completed when a newer upload supersedes this refresh.
+    refreshStatus = 'stale';
+    mmdAnimationSelect.value = '/user_vmd/dance.vmd';
+    const notices = statusCalls.length;
+    const resets = resetPlaybackCount;
+    let focusCleanup;
+    focusCtrl.syncDeleteModalFocusAfterConfirm = modal => { focusCleanup = modal; };
     await modals.deleteSelectedMMDAnimations();
+    assert.equal(statusCalls.length, notices + 1);
+    assert.equal(mmdAnimationSelect.value, '/user_vmd/new.vmd');
+    assert.equal(resetPlaybackCount, resets);
+    assert.equal(focusCleanup, deleteMmdAnimModal);
     assert.equal(modelListReloaded, 2);
-    assert.equal(animListReloaded, 2);
+    assert.equal(animListReloaded, 4);
     for (const status of statusCalls.slice(-2)) {
         assert.equal(status.tone, 'warning');
         assert.match(status.msg, /1.*未确认/);
@@ -1129,6 +1184,93 @@ function rotationFixture(type) {
     });
     return { api, win, state, listeners, played, fade, vrm };
 }
+
+for (const fail of ['false', 'throw', 'all']) {
+    test('VRM idle skips unavailable clips and bounds retries: ' + fail, async () => {
+        const { api, vrm, played, listeners } = rotationFixture('vrm');
+        vrm.playVRMAAnimation = async url => {
+            played.push(url);
+            if (fail === 'throw' && played.length === 1) throw Error('missing clip');
+            return fail !== 'all' && played.length > 1;
+        };
+        api.startIdleRotation('vrm', ['a', 'b']);
+        await new Promise(setImmediate);
+        assert.deepEqual(played.slice().sort(), ['a', 'b']);
+        assert.equal(listeners.size, fail === 'all' ? 0 : 1);
+        for (const handler of [...listeners]) handler({});
+        await new Promise(setImmediate);
+        assert.equal(played.length, 2);
+        api.stopIdleRotation('vrm');
+    });
+}
+
+test('choosing an imported VRMA retires pending idle retries before the manual clip loads', async () => {
+    const { api, vrm, listeners, played } = rotationFixture('vrm');
+    const idle = Promise.withResolvers();
+    const manual = Promise.withResolvers();
+    vrm.playVRMAAnimation = (url, options) => {
+        played.push(url);
+        return options.isIdle ? idle.promise : manual.promise;
+    };
+    api.startIdleRotation('vrm', ['a', 'b']);
+    await new Promise(setImmediate);
+    const source = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
+    const ctx = { vrmManager: vrm, vrmMotionCatalogPlayer: null, stopIdleRotation: api.stopIdleRotation,
+        ModelPathHelper: { vrmToUrl: url => url }, showStatus() {}, t: key => key };
+    vm.runInNewContext(source.slice(source.indexOf('async function playSelectedVrmAnimationOption('),
+        source.indexOf('// VRM动作选择按钮点击事件')), ctx);
+    const pending = ctx.playSelectedVrmAnimationOption({ getAttribute: () => null, value: 'manual.vrma' });
+    idle.resolve(false);
+    await new Promise(setImmediate);
+    manual.resolve(true);
+    assert.equal(await pending, true);
+    assert.equal(listeners.size, 0);
+    assert.deepEqual(played.slice(1), ['manual.vrma']);
+});
+
+for (const stale of [false,true]) {
+    test('failed imported VRMA resumes idle only while current, stale='+stale, async () => {
+        const { api, vrm, played } = rotationFixture('vrm');
+        const manual = Promise.withResolvers();
+        vrm.playVRMAAnimation = (url, options) => {
+            played.push(url);
+            return options.isIdle ? true : manual.promise;
+        };
+        const source = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
+        const ctx = { vrmManager:vrm, vrmMotionCatalogPlayer:null, vrmAnimationPlaybackRequestId:1,
+            currentModelType:'live3d', currentLive3dSubType:'vrm', isVrmAnimationPlaying:false,
+            getSelectedIdleAnimations:()=>['a','bad'],isSupportedVrmIdlePath:url=>url==='a',
+            stopIdleRotation:api.stopIdleRotation,startIdleRotation:api.startIdleRotation,
+            ModelPathHelper:{vrmToUrl:url=>url} };
+        vm.runInNewContext(source.slice(source.indexOf('async function playSelectedVrmAnimationOption('),
+            source.indexOf('// VRM动作选择按钮点击事件')),ctx);
+        const pending=ctx.playSelectedVrmAnimationOption({getAttribute:()=>null,value:'missing.vrma'},1);
+        if (stale) ctx.vrmAnimationPlaybackRequestId++;
+        manual.resolve(false);
+        await assert.rejects(pending,/did not start/);
+        await new Promise(setImmediate);
+        assert.deepEqual(played,stale?['missing.vrma']:['missing.vrma','a']);
+        api.stopIdleRotation('vrm');
+    });
+}
+
+test('clearing the VRM idle list invalidates a clip still loading', async () => {
+    const { api, vrm, listeners } = rotationFixture('vrm');
+    const pending = Promise.withResolvers();
+    let shouldStart;
+    vrm.playVRMAAnimation = (_, options) => {
+        shouldStart = options.shouldStart;
+        return pending.promise;
+    };
+    api.startIdleRotation('vrm', ['a', 'b']);
+    await new Promise(setImmediate);
+    assert.equal(shouldStart(), true);
+    api.stopIdleRotation('vrm');
+    assert.equal(shouldStart(), false);
+    pending.resolve(false);
+    await new Promise(setImmediate);
+    assert.equal(listeners.size, 0);
+});
 
 for (const type of ['vrm', 'mmd']) {
     test(type + ' idle playback keeps a single loop listener and clears its fallback timer on stop', async () => {

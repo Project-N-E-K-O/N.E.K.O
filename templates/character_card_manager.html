@@ -15,7 +15,12 @@
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version | default('0') }}">
-    <link rel="stylesheet" href="/static/css/character_card_manager.css?v={{ static_asset_version | default('0') }}">
+    <script>
+        if (window.frameElement?.id === 'wardrobe-card-frame') {
+            document.documentElement.classList.add('wardrobe-embedded');
+        }
+    </script>
+    <link rel="stylesheet" href="/static/css/character_card_manager.css?v=cards9-{{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/character_card_motion.css?v={{ static_asset_version | default('0') }}">
     <link id="character-personality-onboarding-style" rel="stylesheet" href="/static/css/character_personality_onboarding.css?v={{ static_asset_version | default('0') }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
@@ -62,7 +67,7 @@
 
             <!-- 云存档管理入口 -->
             <div class="menu-section sidebar-cloudsave-section">
-                <button type="button" class="btn sm sidebar-cloudsave-btn nk-btn nk-btn--secondary" id="open-cloudsave-manager-btn" data-i18n-title="character.openCloudsaveManager" title="云存档管理">
+                <button type="button" class="btn sm sidebar-cloudsave-btn nk-btn nk-btn--secondary" id="open-cloudsave-manager-btn" aria-haspopup="dialog" data-i18n-title="character.openCloudsaveManager" title="云存档管理">
                     <span class="sidebar-cloudsave-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm" data-nk-icon="cloud" aria-hidden="true"></svg></span>
                     <span data-i18n="character.openCloudsaveManager">云存档管理</span>
                 </button>
@@ -479,13 +484,13 @@
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version | default('0') }}" data-init-domain="app-character-profile-sync"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version | default('0') }}" data-init-domain="app-chat-sync"></script>
     <!-- Character card manager parts share the classic-script global scope; keep this dependency order. -->
-    <script src="/static/js/character_card_manager/core-and-upload.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/character_card_manager/core-and-upload.js?v=inline1-{{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/subscriptions-and-scan.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/character-data-and-transfer.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/empty-photo.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/card-motion.js?v={{ static_asset_version | default('0') }}"></script>
-    <script src="/static/js/character_card_manager/card-list-and-panel.js?v={{ static_asset_version | default('0') }}"></script>
-    <script src="/static/js/character_card_manager/card-form-and-actions.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/character_card_manager/card-list-and-panel.js?v=cards4-{{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/character_card_manager/card-form-and-actions.js?v=cards1-{{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/workshop-card-and-upload.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/model-previews.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/avatar-cropper.js?v={{ static_asset_version | default('0') }}"></script>
@@ -572,6 +577,19 @@
 
         // 页面加载时查询当前最大化状态，确保图标正确
         document.addEventListener('DOMContentLoaded', async function() {
+            if (document.documentElement.classList.contains('wardrobe-embedded')) {
+                // Keep the refraction layer stationary when the card list scrolls.
+                const main = document.querySelector('.main-content');
+                const glass = document.createElement('div');
+                glass.className = 'wardrobe-card-surface nk-glass--ice nk-glass--breathe';
+                main.before(glass);
+                glass.append(main);
+                const guide = document.querySelector('.sidebar-guide-note');
+                guide.open = true;
+                const apiKey = document.getElementById('api-key-settings-btn');
+                document.querySelector('.chara-cards-toolbar-right').prepend(apiKey);
+                return;
+            }
             if (typeof initPageTutorialManager === 'function') {
                 initPageTutorialManager();
             }

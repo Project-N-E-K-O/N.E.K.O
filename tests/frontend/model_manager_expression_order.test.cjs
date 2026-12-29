@@ -114,7 +114,7 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false, hol
     vm.runInContext([
         section('let live2dModelLoadGeneration = 0;', 'let pngtuberModelListSequence = 0;'),
         section("if (expressionSelect) {\n        expressionSelect.addEventListener(", 'let savingInProgress = false;'),
-        section('let lastPersistentChange = ', '// 添加常驻表情'),
+        section('const mappingChanges = ', '// 添加常驻表情'),
         section("persistentSelect.addEventListener('change', async () => {", 'function setControlsDisabled(disabled)'),
     ].join('\n'), ctx);
     return {

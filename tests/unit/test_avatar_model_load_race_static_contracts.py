@@ -54,16 +54,21 @@ def test_model_manager_starts_saved_idle_rotation_with_normalized_urls():
     source = (PROJECT_ROOT / "static/js/model_manager/page-controller.js").read_text(
         encoding="utf-8"
     )
-    restore_body = source.split("let vrmIdleAnims =", 1)[1].split(
-        "// 加载MMD待机动作选项",
-        1,
+    helper = source.split("function applyVrmIdleSelection(urls)", 1)[1].split(
+        "function stopVrmIdlePlayback(", 1
     )[0]
+    normalize = helper.index("normalizeBundledVrmAnimationUrl(url, available)")
+    assert normalize < helper.index("setSelectedIdleAnimations(picker, selected)") < helper.index("return selected.filter(isSupportedVrmIdlePath);")
 
-    normalization = "vrmIdleAnims = vrmIdleAnims.map(url =>"
-    start = "startIdleRotation('vrm', vrmIdleAnims);"
-    assert normalization in restore_body
-    assert "normalizeBundledVrmAnimationUrl(url, availableIdleAnimationValues)" in restore_body
-    assert restore_body.index(normalization) < restore_body.index(start)
+    restore_body = source.split("async function loadCharacterLighting(", 1)[1].split(
+        "// 加载MMD待机动作选项", 1
+    )[0]
+    stored = restore_body.index("let rotation = Array.isArray(storedIdle) ? applyVrmIdleSelection(storedIdle)")
+    baseline = restore_body.index("const baseline = JSON.stringify(getSelectedIdleAnimations(picker))")
+    draft = restore_body.index("if (editedIdle) rotation = applyVrmIdleSelection(editedIdle)")
+    assert stored < baseline < draft < restore_body.index("startIdleRotation('vrm', rotation);")
+    assert baseline < restore_body.index("owner.savedControls.idleAnimation = baseline") < draft
+    assert baseline < restore_body.index("vrmLoad.idleAnimation = baseline") < draft
 
 
 def test_vrm_reset_uses_the_same_desktop_framing_ratio_as_initial_load():

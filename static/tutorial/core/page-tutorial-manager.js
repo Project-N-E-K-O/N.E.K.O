@@ -495,14 +495,14 @@
                     }
                 },
                 {
-                    element: '#emotion-config-btn',
+                    element: '#emotion-config-btn, .holo-rail [data-target="#emotion-config-btn"]',
                     popover: {
                         title: this.t('tutorial.model_manager.live2d.step5.title', '情感配置'),
                         description: this.t('tutorial.model_manager.live2d.step5.desc', '进入前请先选择一个模型。点击这里配置 Live2D 模型的情感表现，可为不同的情感设置对应的表情和动作组合。')
                     }
                 },
                 {
-                    element: '#parameter-editor-btn',
+                    element: '#parameter-editor-btn, .holo-rail [data-target="#parameter-editor-btn"]',
                     popover: {
                         title: this.t('tutorial.model_manager.live2d.step6.title', '捏脸系统'),
                         description: this.t('tutorial.model_manager.live2d.step6.desc', '点击这里进入捏脸系统，可以精细调整 Live2D 模型的面部参数，打造独特的猫娘形象。')
@@ -877,14 +877,15 @@
         captureModelManagerTutorialUiState() {
             if (this.currentPage !== 'model_manager' || this._modelManagerTutorialUiState) return;
             const disclosure = document.getElementById('persistent-disclosure');
-            if (!disclosure) return;
             this._modelManagerTutorialUiState = {
-                persistentDisclosureOpen: !!disclosure.open
+                persistentDisclosureOpen: !!disclosure?.open
             };
         }
 
         prepareModelManagerTutorialUi() {
             if (this.currentPage !== 'model_manager') return;
+            const state = this._modelManagerTutorialUiState;
+            if (state && !state.restoreView) state.restoreView = window.prepareWardrobeTutorial?.();
             if (PageTutorialManager.getModelManagerDisplayMode() !== 'live2d') return;
             const disclosure = document.getElementById('persistent-disclosure');
             if (disclosure && !disclosure.open) {
@@ -896,6 +897,7 @@
             const state = this._modelManagerTutorialUiState;
             this._modelManagerTutorialUiState = null;
             if (!state) return;
+            state.restoreView?.();
             const disclosure = document.getElementById('persistent-disclosure');
             if (disclosure) {
                 disclosure.open = !!state.persistentDisclosureOpen;

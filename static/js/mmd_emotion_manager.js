@@ -7,6 +7,10 @@
     'use strict';
 
     // DOM 元素
+    const inlineFrame = window.frameElement?.id === 'salon-3d-emotion' ? window.frameElement : null;
+    const getHost = () => inlineFrame ? window.parent : window.opener;
+    if (inlineFrame) document.body.classList.add('emotion-inline');
+
     const modelSelect = document.getElementById('model-select');
     const modelSingleselect = document.getElementById('model-singleselect');
     const modelSingleselectHeader = modelSingleselect.querySelector('.singleselect-header');
@@ -23,10 +27,22 @@
     // 状态变量
     const emotions = ['neutral', 'happy', 'relaxed', 'sad', 'angry', 'surprised', 'fear'];
     let currentModelInfo = null;
+    let draft;
     let modelListState = 'loading';
     let availableMorphs = [];
     let currentSavedMorphs = [];
     let currentSelectionId = 0;
+    let mappingRevision = 0;
+    // Mapping requests are keyed by model name, even across a picker round trip.
+    const savingModels = new Set();
+
+    function syncMappingButtons() {
+        const disabled = !currentModelInfo || emotionConfig.inert || draft?.saving || savingModels.has(currentModelInfo.name);
+        saveBtn.disabled = disabled;
+        resetBtn.disabled = disabled;
+    }
+
+    let readyMorphRevision = 0;
     let _statusHideTimer = null;
     let _statusMessageSource = null;
     let _previewTimer = null;
@@ -42,10 +58,11 @@
             _previewTimer = null;
         }
         if (_activePreviewMorph !== null) {
-            const prevMorph = _activePreviewMorph;
+            const { model, expression, morphName } = _activePreviewMorph;
             _activePreviewMorph = null;
-            if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
-                window.opener.mmdManager.expression.setMorphWeight(prevMorph, 0);
+            const manager = getHost()?.mmdManager;
+            if (manager?.currentModel === model && manager?.expression === expression) {
+                expression.setMorphWeight(morphName, 0);
             }
         }
     }
@@ -372,6 +389,15 @@
 
                 syncModelSelectorPlaceholder();
                 syncEmptyHint();
+                if (inlineFrame && !currentModelInfo) {
+                    const {path, model} = inlineFrame.dataset;
+                    const options = Array.from(modelSelect.options).filter(option => option.dataset.info);
+                    const selected = options.find(option => {
+                        const info = JSON.parse(option.dataset.info);
+                        return path && (info.path === path || info.url === path);
+                    }) || options.find(option => option.value === model);
+                    if (selected) selectModelFromDropdown(selected.value, JSON.parse(selected.dataset.info));
+                }
             } else {
                 modelListState = 'empty';
                 const emptyText = getModelPlaceholderText();
@@ -399,8 +425,13 @@
         const selectionId = currentSelectionId;
 
         currentModelInfo = modelInfo;
-        saveBtn.disabled = true;
-        resetBtn.disabled = true;
+        draft = inlineFrame?.emotionDraft?.('mmd', modelInfo);
+        emotionConfig.inert = true;
+        emotionConfig.style.display = 'none';
+        currentSavedMorphs = [];
+        availableMorphs = [];
+        populateSelects();
+        syncMappingButtons();
         if (previewSection) previewSection.hidden = true;
         modelSelect.value = modelName;
         modelSingleselectText.removeAttribute('data-i18n');
@@ -417,13 +448,56 @@
         loadModelMorphs(modelName, selectionId).then(async (success) => {
             if (success && selectionId === currentSelectionId) {
                 if (previewSection) previewSection.hidden = false;
-                const loaded = await loadEmotionMapping(modelName, selectionId);
-                if (selectionId === currentSelectionId) {
-                    saveBtn.disabled = !loaded;
-                    resetBtn.disabled = !loaded;
-                }
+                await refreshMapping(modelName, selectionId);
             }
         });
+    }
+
+    async function refreshMapping(name, selectionId, retry = false) {
+        emotionConfig.inert = true;
+        syncMappingButtons();
+        const loaded = await loadEmotionMapping(name, selectionId, retry);
+        if (selectionId === currentSelectionId) {
+            emotionConfig.inert = !loaded;
+            syncMappingButtons();
+        }
+    }
+
+    if (inlineFrame) {
+        inlineFrame.addEventListener('mmd-save-finished', ({detail: {name, committed}}) => {
+            if (currentModelInfo?.name !== name) return;
+            // Another path can share this mapping. Never discard edits made in this frame.
+            if (committed && !draft?.read()) {
+                mappingRevision++;
+                if (!emotionConfig.inert && !savingModels.has(name)) {
+                    void refreshMapping(name, currentSelectionId, true);
+                    return;
+                }
+            }
+            syncMappingButtons();
+        });
+        const refreshMorphs = async () => {
+            const id = currentSelectionId;
+            if (!currentModelInfo || !inlineFrame.isConnected) return;
+            const morphs = await getMorphsFromParentWindow();
+            if (!morphs?.length || id !== currentSelectionId || !inlineFrame.isConnected || !hostMatchesSelection()) return;
+            const checked = Array.from(document.querySelectorAll('.emotion-morph-select input:checked'),
+                input => [input.closest('.emotion-morph-select').dataset.emotion, input.value]);
+            readyMorphRevision++;
+            emotionConfig.style.display = 'block';
+            availableMorphs = morphs;
+            populateSelects([...currentSavedMorphs, ...checked.map(([,value]) => value)]);
+            for (const input of document.querySelectorAll('.emotion-morph-select input')) {
+                input.checked = checked.some(([emotion,value]) =>
+                    input.value === value && input.closest('.emotion-morph-select').dataset.emotion === emotion);
+            }
+            for (const select of document.querySelectorAll('.emotion-morph-select')) {
+                updateMultiselectHeader(select.closest('.custom-multiselect'));
+            }
+            populatePreviewButtons();
+        };
+        window.parent.addEventListener('wardrobe:3d-ready', refreshMorphs);
+        window.addEventListener('pagehide', () => window.parent.removeEventListener('wardrobe:3d-ready', refreshMorphs), {once:true});
     }
 
     // 切换模型选择下拉框
@@ -457,11 +531,20 @@
     });
 
     // 从父窗口获取模型 Morph 列表
+    function hostMatchesSelection() {
+        if (!inlineFrame) return true;
+        const path = getHost()?.mmdManager?.currentModel?.url;
+        if (!path || !currentModelInfo) return false;
+        const href = value => new URL(value, window.location.href).href;
+        return [currentModelInfo.path, currentModelInfo.url].some(value => value && href(value) === href(path));
+    }
+
     function getMorphsFromParentWindow() {
         return new Promise((resolve) => {
+            if (!hostMatchesSelection()) return resolve(null);
             // 直接从父窗口的 mmdManager 获取
-            if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
-                const morphs = window.opener.mmdManager.expression.getMorphNames();
+            if (getHost() && !getHost().closed && getHost().mmdManager && getHost().mmdManager.expression) {
+                const morphs = getHost().mmdManager.expression.getMorphNames();
                 if (morphs && morphs.length > 0) {
                     console.log('[MMD Emotion] 从父窗口获取到 Morph 列表:', morphs.length, '个');
                     resolve(morphs);
@@ -470,12 +553,13 @@
             }
 
             // 尝试通过 postMessage 获取
-            if (window.opener && !window.opener.closed) {
+            if (getHost() && !getHost().closed) {
                 const messageHandler = (event) => {
                     if (event.origin !== window.location.origin) {
                         return;
                     }
                     if (event.data && event.data.type === 'mmd-morphs-response') {
+                        if (!hostMatchesSelection()) return;
                         window.removeEventListener('message', messageHandler);
                         if (event.data.morphs && event.data.morphs.length > 0) {
                             console.log('[MMD Emotion] 通过 postMessage 获取到 Morph 列表:', event.data.morphs.length, '个');
@@ -486,7 +570,7 @@
                     }
                 };
                 window.addEventListener('message', messageHandler);
-                window.opener.postMessage({ type: 'mmd-get-morphs' }, window.location.origin);
+                getHost().postMessage({ type: 'mmd-get-morphs' }, window.location.origin);
 
                 setTimeout(() => {
                     window.removeEventListener('message', messageHandler);
@@ -501,6 +585,7 @@
     // 加载模型 Morph 列表
     async function loadModelMorphs(modelName, selectionId) {
         // 优先从父窗口获取
+        const initialRevision = readyMorphRevision;
         let morphsFromParent = null;
         try {
             morphsFromParent = await getMorphsFromParentWindow();
@@ -512,7 +597,10 @@
             return false;
         }
 
-        if (morphsFromParent && morphsFromParent.length > 0) {
+        // A ready event may have populated the real list while the initial request timed out.
+        // Still allow the caller to load the saved mapping for this selection.
+        if (initialRevision !== readyMorphRevision) return true;
+        if (morphsFromParent?.length && hostMatchesSelection()) {
             availableMorphs = morphsFromParent;
             currentSavedMorphs = [];
             populateSelects();
@@ -575,6 +663,10 @@
             btn.setAttribute('aria-pressed', 'false');
 
             btn.addEventListener('click', () => {
+                if (!hostMatchesSelection()) {
+                    showStatus(() => t('live2d.pleaseLoadModel', '请先加载模型'), 'warning');
+                    return;
+                }
                 // 移除其他按钮的 playing 状态，并重置上一个仍在预览的自定义 morph，避免未绑定到 moodMap 的 morph 卡在 1.0
                 document.querySelectorAll('.preview-btn').forEach(b => {
                     b.classList.remove('playing');
@@ -587,17 +679,18 @@
 
                 // 发送 morph 预览到父窗口；仅在实际开始播放（setMorphWeight 返回 true）后才标记为 playing / aria-pressed
                 let previewStarted = false;
-                if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
+                if (getHost() && !getHost().closed && getHost().mmdManager && getHost().mmdManager.expression) {
                     // 先清除所有情感 morph
-                    window.opener.mmdManager.expression._clearEmotionMorphs();
+                    getHost().mmdManager.expression._clearEmotionMorphs();
                     // 设置预览的 morph
-                    if (window.opener.mmdManager.expression.setMorphWeight(morphName, 1.0) === true) {
-                        _activePreviewMorph = morphName;
+                    if (getHost().mmdManager.expression.setMorphWeight(morphName, 1.0) === true) {
+                        const { currentModel: model, expression } = getHost().mmdManager;
+                        _activePreviewMorph = { model, expression, morphName };
                         previewStarted = true;
                     }
-                } else if (window.opener && !window.opener.closed && typeof window.opener.postMessage === 'function') {
+                } else if (getHost() && !getHost().closed && typeof getHost().postMessage === 'function') {
                     // postMessage 通道无播放确认回执，仅转发请求而不置播放态，避免误报成功
-                    window.opener.postMessage({
+                    getHost().postMessage({
                         type: 'mmd-preview-morph',
                         morph: morphName
                     }, window.location.origin);
@@ -621,12 +714,7 @@
                     if (window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
                         window.NekoUI.cancelFlash(btn);
                     }
-                    if (_activePreviewMorph === morphName) {
-                        _activePreviewMorph = null;
-                    }
-                    if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
-                        window.opener.mmdManager.expression.setMorphWeight(morphName, 0);
-                    }
+                    resetActivePreviewMorph();
                 }, 3000);
             });
 
@@ -736,6 +824,7 @@
                             else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                         }
                         updateMultiselectHeader(morphContainer.closest('.custom-multiselect'));
+                        draft?.write(collectMapping());
                     };
 
                     checkbox.addEventListener('change', syncCheckboxFeedback);
@@ -764,8 +853,10 @@
     }
 
     // 加载情感映射配置
-    async function loadEmotionMapping(modelName, selectionId) {
+    async function loadEmotionMapping(modelName, selectionId, retry = false) {
         try {
+            const revision = mappingRevision;
+            const draftAtStart = draft?.read();
             const response = await fetch(`/api/model/mmd/emotion_mapping?model=${encodeURIComponent(modelName)}`);
 
             if (selectionId != null && selectionId !== currentSelectionId) return false;
@@ -781,8 +872,13 @@
             if (data?.success !== true || !data.mapping || typeof data.mapping !== 'object' || Array.isArray(data.mapping)) {
                 throw new Error('Invalid emotion mapping response');
             }
-            if (Object.keys(data.mapping).length > 0) {
-                const config = data.mapping;
+            const currentDraft = draft?.read();
+            // The read may predate a save, even when this path never had a draft.
+            if (!currentDraft && (draftAtStart || revision !== mappingRevision)) {
+                return loadEmotionMapping(modelName, selectionId, true);
+            }
+            const config = currentDraft ?? data.mapping;
+            if (Object.keys(config).length > 0) {
                 const savedMorphs = emotions.flatMap(emotion => {
                     const names = config[emotion];
                     return Array.isArray(names) ? names.filter(name => typeof name === 'string')
@@ -824,7 +920,7 @@
         } catch (error) {
             console.error('加载情感映射配置失败:', error);
             if (selectionId == null || selectionId === currentSelectionId) {
-                applyDefaultConfig();
+                if (!retry) applyDefaultConfig();
                 showStatus(() => t('mmdEmotionManager.configLoadFailed', '配置加载失败'), 'error');
             }
             return false;
@@ -850,15 +946,7 @@
         });
     }
 
-    // 保存情感映射配置
-    async function saveEmotionMapping() {
-        if (saveBtn.disabled) return;
-        if (!currentModelInfo) {
-            showStatus(() => t('mmdEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
-            return;
-        }
-
-        const modelName = currentModelInfo.name;
+    function collectMapping() {
         const mapping = {};
 
         emotions.forEach(emotion => {
@@ -869,31 +957,53 @@
                 mapping[emotion] = selected;
             }
         });
+        return mapping;
+    }
 
+    // 保存情感映射配置
+    async function saveEmotionMapping() {
+        if (saveBtn.disabled) return;
+        if (!currentModelInfo) {
+            showStatus(() => t('mmdEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
+            return;
+        }
+
+        const modelName = currentModelInfo.name;
+        if (draft?.saving || savingModels.has(modelName)) return;
+        const mapping = collectMapping();
+        const submittedDraft = draft;
+        const submitted = submittedDraft?.read();
+        const selectionId = currentSelectionId;
+        // Draft confirmation and model notifications still belong to the submitted model.
+        function showSaveStatus(message, type) {
+            if (selectionId === currentSelectionId) showStatus(message, type);
+        }
+
+        savingModels.add(modelName);
+        syncMappingButtons();
         try {
-            const response = await window.localMutationFetch('/api/model/mmd/emotion_mapping', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    model: modelName,
-                    model_url: currentModelInfo.url,
-                    mapping: mapping
-                })
-            });
-
-            if (!response.ok) {
-                console.error(`保存情感映射配置失败: HTTP ${response.status}`, await response.text().catch(() => ''));
-                const status = response.status;
-                showStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + `: HTTP ${status}`, 'error');
-                return;
+            const body = JSON.stringify({model:modelName, model_url:currentModelInfo.url, mapping});
+            let data;
+            if (submittedDraft?.saveMmd) {
+                data = await submittedDraft.saveMmd(body, submitted);
+                if (!inlineFrame.isConnected) return;
+            } else {
+                const response = await window.localMutationFetch('/api/model/mmd/emotion_mapping', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'}, body
+                });
+                if (!response.ok) {
+                    console.error(`保存情感映射配置失败: HTTP ${response.status}`, await response.text().catch(() => ''));
+                    const status = response.status;
+                    showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + `: HTTP ${status}`, 'error');
+                    return;
+                }
+                data = await response.json();
             }
 
-            const data = await response.json();
-
             if (data.success) {
-                showStatus(() => t('mmdEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+                showSaveStatus(() => t('mmdEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+                if (submittedDraft?.saveMmd) return; // The host confirmed the draft and notified runtimes.
+                submittedDraft?.saved(submitted);
 
                 // 主页面和模型预览窗口均可能持有模型；同源通知也适用于没有 opener 的 Electron 窗口。
                 // 通知只携带配置名，接收方从后端重读；存储项立即删除，不累积状态。
@@ -914,8 +1024,8 @@
                     } finally {
                         channel?.close();
                     }
-                    if (window.opener && !window.opener.closed) {
-                        const parentManager = window.opener.mmdManager;
+                    if (getHost() && !getHost().closed) {
+                        const parentManager = getHost().mmdManager;
                         if (parentManager?.currentModel?.configName === modelName) {
                             void parentManager.expression?.loadMoodMap(modelName);
                         }
@@ -923,17 +1033,23 @@
                 }
             } else {
                 const detail = data.error;
-                showStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + (detail || t('common.unknownError', '未知错误')), 'error');
+                showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + (detail || t('common.unknownError', '未知错误')), 'error');
             }
         } catch (error) {
+            if (inlineFrame && !inlineFrame.isConnected) return;
             console.error('保存情感映射配置失败:', error);
-            showStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
+            showSaveStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
+        } finally {
+            savingModels.delete(modelName);
+            if ((!inlineFrame || inlineFrame.isConnected) && currentModelInfo?.name === modelName) syncMappingButtons();
         }
     }
 
     // 重置配置
     function resetConfig() {
+        if (resetBtn.disabled) return;
         applyDefaultConfig();
+        draft?.write(collectMapping());
         showStatus(() => t('mmdEmotionManager.configReset', '已重置为默认配置'), 'info');
     }
 
