@@ -32,13 +32,7 @@ async def _ready(owner):
     return _frames(owner)[-1]["plan"]
 
 
-@pytest.mark.parametrize("state", ["pending", "ready", "unconfigured"])
-async def test_ordinary_save_updates_the_panel_without_restarting_or_extending_advice(
-    window, work_clock, dedicated, monkeypatch, state,
-):
-    factory, client = dedicated
-    if state == "unconfigured":
-        monkeypatch.delenv("NEKO_DELIBERATION_MODEL")
+def _hold_response(client):
     started, release = asyncio.Event(), asyncio.Event()
     answer = client.ainvoke.side_effect
 
@@ -48,6 +42,75 @@ async def test_ordinary_save_updates_the_panel_without_restarting_or_extending_a
         return await answer(messages)
 
     client.ainvoke.side_effect = respond
+    return started, release
+
+
+async def test_busy_shelf_offers_a_manual_retry_without_starting_it_on_refresh(
+    window, work_clock, dedicated, monkeypatch,
+):
+    factory, client = dedicated
+    pool = resources.InferenceBudget(max_concurrent=1)
+    monkeypatch.setattr(resources, "inference_budget", pool)
+    async with window() as (owner, studio):
+        await _reserve_pair(owner, studio, work_clock)
+        await _action(owner, "work")
+        initial = (await _action(owner, "compare"))["plan"]
+        assert initial["status"] == "available" and initial["journal_needed_s"] == 600
+        host = owner.component("reviews")
+        with pool.attempt("peer", "game") as occupied:
+            assert occupied
+            assert (await _action(owner, "review"))["plan"]["status"] == "pending"
+            await collect(host)
+            await wait_until(lambda: _frames(owner)[-1]["plan"]["status"] != "pending")
+            retry = _frames(owner)[-1]
+            assert "op" not in retry and pool.snapshot()["deliberation"]["busy"] == 1
+        # Only "available" shows the shelf's fee-labelled review button.
+        assert retry["plan"] == initial
+        assert (await _action(owner, "sync"))["plan"] == initial
+        latest = await _save(owner, studio, work_clock)
+        assert latest == {**initial, "journal_needed_s": 510}
+        assert (await _action(owner, "compare"))["plan"] == latest
+        await collect(host)
+        factory.assert_not_called()
+        client.ainvoke.assert_not_called()
+        assert pool.snapshot()["deliberation"]["attempts"] == 0
+
+        started, release = _hold_response(client)
+        first = len(_frames(owner))
+        try:
+            pending = (await _action(owner, "review"))["plan"]
+            assert pending == {**latest, "status": "pending"}
+            await wait_until(started.is_set)
+            review = host.active("life_plan")
+            expiry = review.timer
+            assert (await _action(owner, "review"))["plan"] == pending
+            # Retiring the busy review must not briefly expose a second button.
+            assert all(frame["plan"] == pending for frame in _frames(owner)[first:])
+        finally:
+            release.set()
+        ready = await _ready(owner)
+        assert all(frame["plan"] in (pending, ready) for frame in _frames(owner)[first:])
+        assert ready["journal_needed_s"] == 510 and ready["advice"]["suggestion"] == "Wait"
+        _, request = client.ainvoke.await_args.args[0]
+        assert json.loads(request.content)["facts"]["story_to_next_stage_s"] == "510"
+        monkeypatch.setattr(issues, "monotonic", lambda: review.issue._start + 119.99)
+        assert (await _action(owner, "review"))["plan"] == ready
+        assert host.active("life_plan") is review and review.timer is expiry and not expiry.cancelled()
+        factory.assert_awaited_once()
+        client.ainvoke.assert_awaited_once()
+        counts = pool.snapshot()["deliberation"]
+        assert counts["busy"] == counts["attempts"] == counts["usage_reports"] == 1
+        owner.manager.session.stream_text.assert_not_awaited()
+
+
+@pytest.mark.parametrize("state", ["pending", "ready", "unconfigured"])
+async def test_ordinary_save_updates_the_panel_without_restarting_or_extending_advice(
+    window, work_clock, dedicated, monkeypatch, state,
+):
+    factory, client = dedicated
+    if state == "unconfigured":
+        monkeypatch.delenv("NEKO_DELIBERATION_MODEL")
+    started, release = _hold_response(client)
     async with window() as (owner, studio):
         _, story = await _reserve_pair(owner, studio, work_clock)
         assert (await _action(owner, "work"))["working"]

@@ -457,6 +457,38 @@ async def test_last_two_shelf_slots_never_block_a_foreground_query(shelf, monkey
     assert reason.await_count == int(state != "budget")
 
 
+async def test_unstarted_busy_review_is_available_only_for_a_new_manual_request(shelf):
+    owner, host, reason, _, _ = shelf()
+    pool = resources.inference_budget
+    with pool.attempt("B", "game") as game, pool.attempt("C", "watch_live") as viewing:
+        assert game and viewing
+        assert plan(owner, request=True)["status"] == "pending"
+        await collect(host)
+        blocked = host.active("life_plan")
+        assert blocked.status == "busy"
+        idle_views = [plan(owner)["status"]]
+        assert pool.snapshot()["deliberation"]["attempts"] == 0
+
+    for source in ("specialist", "brainstem"):
+        refresh(owner, source=source)
+        assert host.active("life_plan") is blocked
+        idle_views.append(plan(owner)["status"])
+    await collect(host)
+    reason.assert_not_called()
+
+    assert plan(owner, request=True)["status"] == "pending"
+    assert idle_views == ["available"] * 3
+    retry = host.active("life_plan")
+    assert retry is not blocked
+    timer = retry.timer
+    assert plan(owner, request=True)["status"] == "pending"
+    await collect(host)
+    assert plan(owner, request=True)["status"] == "ready"
+    assert host.active("life_plan") is retry and retry.timer is timer
+    reason.assert_awaited_once()
+    assert pool.snapshot()["deliberation"]["attempts"] == 1
+
+
 @pytest.mark.parametrize("case", ["timeout", "bad_evidence", "budget"])
 async def test_incomplete_or_unavailable_advice_preserves_the_local_answer(shelf, case):
     async def unavailable(question, facts):
@@ -474,7 +506,8 @@ async def test_incomplete_or_unavailable_advice_preserves_the_local_answer(shelf
     local = plan(owner)
     assert plan(owner, request=True)["status"] == "pending"
     await collect(host)
-    assert plan(owner) == {**local, "status": "local"}
+    assert plan(owner) == plan(owner, request=True) == {**local, "status": "local"}
+    await collect(host)
     assert [row.kind for row in owner.kernel.list_sessions()] == ["expression"]
     assert reason.await_count == int(case != "budget")
     notify.assert_called_once_with(owner)

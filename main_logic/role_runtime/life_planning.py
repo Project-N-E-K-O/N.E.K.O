@@ -126,6 +126,10 @@ def plan(owner, *, request: bool = False) -> dict | None:
     controller = Controller(owner.manager)
     if not controller.current(owner.manager):
         return view
+    # Busy is a refusal before dispatch. Keep the manual action available,
+    # leaving the supervisor's record in place until the user asks again.
+    if prior is not None and prior.status == "busy":
+        prior = None
     if request is True and prior is None:
         prior = host.offer(_issue(owner, studio, agenda, today, controller, step), source="expression")
         if prior is None:
