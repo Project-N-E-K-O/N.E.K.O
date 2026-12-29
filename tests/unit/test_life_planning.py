@@ -5,13 +5,14 @@ import json
 from dataclasses import replace
 from datetime import date, timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from main_logic.hobby_ledger import HobbyLedger, WorkInfo
 from main_logic.role_runtime import expression, life_planning, resources
 from main_logic.role_runtime.life_planning import plan, refresh
+from tests.support.loop_waits import wait_until
 from tests.unit.test_role_supervisor import collect, create as create, reply, say
 
 pytestmark = pytest.mark.asyncio
@@ -254,3 +255,119 @@ async def test_incomplete_or_unavailable_advice_preserves_the_local_answer(shelf
     assert plan(owner) == {**local, "status": "local"}
     assert reason.await_count == int(case != "budget")
     notify.assert_called_once_with(owner)
+
+
+@pytest.mark.parametrize("finish", ["ready", "during_sync", "cancel", "postpone", "opt_out", "disabled"])
+async def test_real_shelf_clock_and_studio_share_one_manual_decision(create, tmp_path, monkeypatch, finish):
+    from main_logic.role_runtime import install_life, install_work, life_surface
+    from utils import preferences
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def reasoner(question, facts):
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            pass  # A late provider response cannot revive a withdrawn date.
+        return reply(question, facts)
+
+    monkeypatch.delenv("NEKO_HOBBIES", raising=False)
+    if finish == "disabled":
+        monkeypatch.delenv("NEKO_DELIBERATION")
+    choices = {"companionHobbies": True}
+    snapshot = SimpleNamespace(revision=1, settings=choices)
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings_snapshot", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings", AsyncMock(return_value=choices))
+    owner, host, reason = create(reasoner=reasoner)
+    manager = owner.manager
+    manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
+    manager.lanlan_name = "A"
+    manager.websocket = socket = SimpleNamespace(_neko_action_scope="page", send_json=AsyncMock())
+    manager.session = object()
+    install_work.install(owner)
+    install_life.install(owner)
+    studio = owner.component("life")
+    studio.today = lambda: THURSDAY
+    studio.desk.clock = lambda: 42.0
+    book = HobbyLedger(*studio.identity)
+    for kind, seconds in (("cover", 210), ("journal", 770)):
+        draft = book.visit(THURSDAY, choice=kind)
+        book.advance(draft.id, seconds=seconds, event_id=kind)
+
+    def frames():
+        return [c.args[0] for c in socket.send_json.await_args_list if c.args[0]["type"] == "life_surface"]
+
+    async def action(op):
+        before = len(frames())
+        revision = frames()[-1]["revision"] if before else None
+        await life_surface.handle(manager, socket, {"op": op, "revision": revision})
+        result, = [f for f in frames()[before:] if f.get("op") == op]
+        assert result["result"] == "ok"
+        return result["plan"]
+
+    await action("sync")
+    await action("reserve")
+    original = book.read_agenda()
+    assert original.naming_day == FRIDAY
+    local = await action("compare")
+    assert local["next"] == "cover_layout"
+    reason.assert_not_called()
+    if finish == "disabled":
+        assert (await action("review")) == local and local["status"] == "local"
+        reason.assert_not_called()
+        return
+    assert local["status"] == "available"
+    assert (await action("review"))["status"] == "pending"
+    await asyncio.wait_for(started.wait(), 1)
+    item = host.active("life_plan")
+    assert item.sources == {"expression"}
+    # Entering work visits the actual ledger. Leaving at the same instant
+    # observes the clock without crediting unearned time or changing either draft.
+    await action("work")
+    assert "specialist" in item.sources
+    await action("leisure")
+    assert item.sources == {"expression", "brainstem", "specialist"}
+    expression.observe_voice(manager, "明天再聊")
+    await asyncio.sleep(0)
+    assert (await action("review"))["status"] == "pending"
+    if finish == "cancel":
+        await action("cancel")
+        await action("reserve")
+        assert (await action("compare"))["status"] == "available"
+    elif finish == "postpone":
+        later = await action("postpone")
+        assert later["next"] == "journal" and later["status"] == "available"
+    elif finish == "opt_out":
+        choices["companionHobbies"] = False
+        assert await action("sync") is None
+    elif finish == "during_sync":
+        refreshing, resume = asyncio.Event(), asyncio.Event()
+
+        async def load(**kwargs):
+            refreshing.set()
+            await resume.wait()
+            return snapshot
+
+        monkeypatch.setattr(preferences, "aload_global_conversation_settings_snapshot", load)
+        sync = asyncio.create_task(action("sync"))
+        await asyncio.wait_for(refreshing.wait(), timeout=1)
+    release.set()
+    await collect(host)
+    if finish in ("cancel", "postpone", "opt_out"):
+        assert host.read(item) is None
+        if finish != "opt_out":
+            assert book.read_agenda().revision > original.revision
+        assert not any((f["plan"] or {}).get("advice") for f in frames())
+    else:
+        if finish == "during_sync":
+            resume.set()
+            assert (await sync)["status"] == "ready"
+            await asyncio.sleep(0)
+        await wait_until(lambda: frames()[-1]["plan"]["status"] == "ready")
+        pushed, = [f for f in frames() if (f["plan"] or {}).get("advice")]
+        assert pushed.get("op") == ("sync" if finish == "during_sync" else None)
+        assert pushed["plan"]["advice"]["suggestion"] == "Wait"
+        assert book.read_agenda() == original
+    reason.assert_awaited_once()
+    assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 1
