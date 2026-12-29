@@ -105,8 +105,13 @@ async def test_sync_briefly_joins_a_visit_started_in_chat_without_cancelling_it(
         writer = studio._worker
         if not slow:
             asyncio.get_running_loop().call_soon(release.set)
-        frame = await asyncio.wait_for(_act(owner, "sync"), 2)
+        # Check the actual deadline without timing a busy CI machine.
+        timeout = Mock(wraps=asyncio.timeout)
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "timeout", timeout)
+            frame = await asyncio.wait_for(_act(owner, "sync"), 2)
         if slow:
+            timeout.assert_any_call(0.25)
             assert frame["result"] == "unavailable" and not writer.done()
             release.set()
             await writer

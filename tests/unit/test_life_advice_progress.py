@@ -247,6 +247,62 @@ async def test_controller_recovers_the_last_save_after_exhausting_retries(window
         owner.manager.session.stream_text.assert_not_awaited()
 
 
+@pytest.mark.parametrize("case", ["resume", "last_retry", "new_save"])
+async def test_recovery_applies_only_to_the_saves_already_queued(window, work_clock, monkeypatch, case):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        draft = studio.work.id
+        # Manually advance the one scheduled retry so the last ordinary
+        # attempt and a controller recovery can be tested independently.
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60,))
+        with _locked_book(ledger, monkeypatch):
+            work_clock.seconds += 30
+            studio._checkpoint()
+            if case != "new_save":
+                work_clock.seconds += 15
+                studio.desk.select("leisure")
+            await studio.wait_active_save()
+            assert studio._retry is not None
+            if case != "last_retry":
+                studio._retry._run()
+                await studio.wait_active_save()
+                assert studio._retry is None
+
+        # The first slice commits. Only the second one is still busy.
+        advance = HobbyLedger.advance_interval
+        attempts = []
+
+        def busy_second(book, work_id, **kwargs):
+            attempts.append(kwargs["previous_seconds"])
+            if kwargs["previous_seconds"] == 30:
+                raise install_life.LedgerBusy()
+            return advance(book, work_id, **kwargs)
+
+        with monkeypatch.context() as blocked:
+            blocked.setattr(HobbyLedger, "advance_interval", busy_second)
+            if case == "resume":
+                assert (await _action(owner, "sync"))["result"] == "unavailable"
+            elif case == "last_retry":
+                studio._retry._run()
+            else:
+                studio.resume_stalled_save()
+                work_clock.seconds += 15
+                studio.desk.select("leisure")
+            await studio.wait_active_save()
+            assert attempts == [0, 30]
+            assert ledger.read(draft).seconds == 30 and studio.pending_seconds() == 15
+
+        if case == "resume":
+            assert studio._retry is None
+            assert (await _action(owner, "sync"))["result"] == "ok"
+        else:
+            assert studio._retry is not None
+            studio._retry._run()
+            await studio.wait_active_save()
+        assert ledger.read(draft).seconds == 45 and not studio.writing
+
+
 @pytest.mark.parametrize("boundary", ["current", "disabled", "handoff"])
 async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
     window, work_clock, dedicated, monkeypatch, boundary,

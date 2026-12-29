@@ -270,7 +270,7 @@ class Studio:
                 _BUSY_RETRIES[attempt], self._start_writer, attempt + 1,
             )
 
-    def _start_writer(self, attempt: int = 0):
+    def _start_writer(self, attempt: int = 0, *, recovering: bool = False):
         if self._retry is not None:
             self._retry.cancel()
             self._retry = None
@@ -286,7 +286,12 @@ class Studio:
             # An owner can be retired synchronously before aclose drains it.
             return
         writer = _WRITERS.setdefault(self.identity, _Writer())
-        self._worker = writer.tail = loop.create_task(self._run(writer, writer.tail, attempt), name="role-artwork")
+        # Snapshot the tail before the task starts. Later submissions keep
+        # their normal retries even when they join the same writer.
+        recover_through = self._queue[-1] if recovering else None
+        self._worker = writer.tail = loop.create_task(
+            self._run(writer, writer.tail, attempt, recover_through), name="role-artwork",
+        )
 
     def _accrue(self, until: float):
         if self.session.ended():
@@ -913,7 +918,7 @@ class Studio:
         self._queue.clear()
         self._pending = 0.0
 
-    async def _run(self, writer, prior, attempt):
+    async def _run(self, writer, prior, attempt, recover_through: _Change | None):
         refresh = False
         agenda_changed = False
         try:
@@ -938,7 +943,8 @@ class Studio:
                         if change.command == "visit":
                             self._clear("pending", keep_clock=True)
                         self._defer_write(writer)
-                        self._retry_writer(attempt)
+                        if recover_through is None:
+                            self._retry_writer(attempt)
                         if change.command == "visit" and self._retry is None and self._since is None:
                             self.session.pause()
                         break
@@ -948,6 +954,8 @@ class Studio:
                     self._write_failed(change)
                     _log.warning("Local artwork unavailable")
                 self._queue.popleft()
+                if change is recover_through:
+                    recover_through = None
                 # Cancellation can also precede _perform. The selection was
                 # already paused when enqueued. Only the confirmed draft may
                 # restart, and only from the instant this choice is resolved.
@@ -977,9 +985,7 @@ class Studio:
     def resume_stalled_save(self):
         """Give an exhausted queue one attempt on a fresh controller request."""
         if self._worker is None and self._retry is None and not self._closed and self.owner.current():
-            # Keep the original events. A still-busy ledger must not start
-            # another backoff cycle for every click or reconnect.
-            self._start_writer(attempt=len(_BUSY_RETRIES))
+            self._start_writer(recovering=True)
 
     async def wait_active_save(self):
         """Join only the current writer. Never start a stalled or exhausted retry."""
