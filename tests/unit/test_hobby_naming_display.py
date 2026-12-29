@@ -3,10 +3,11 @@
 from contextlib import closing
 from datetime import date, timedelta
 import sqlite3
+from unittest.mock import Mock
 
 import pytest
 
-from main_logic import hobby_preview as preview
+from main_logic import hobby_ledger, hobby_preview as preview
 from main_logic.hobby_ledger import HobbyLedger, WORK_SECONDS, _COVER_CYCLE, _cover, _digest, journal_insert
 from main_logic.role_runtime.life_agenda import NamingEdit
 
@@ -74,6 +75,19 @@ def test_named_print_is_consistent_across_reopen_pair_album_and_feedback(tmp_pat
     assert NamingEdit(old.id, 2, restore=True).apply(reopened, today=TOMORROW, authorized=lambda: True)
     assert preview.read_latest_completed(identity, "cover") == reopened.read() == original
     assert _originals(reopened) == saved
+
+
+def test_unreadable_alias_falls_back_to_the_original_without_erasing_the_choice(tmp_path, monkeypatch):
+    book = HobbyLedger(tmp_path, ROLE)
+    original = _finish(book, _reserve_fourth(book))
+    assert NamingEdit(original.id, 1, choice=1).apply(book, today=TOMORROW, authorized=lambda: True)
+    named = book.read()
+    assert named.title != original.title
+    with monkeypatch.context() as patch:
+        patch.setattr(hobby_ledger, "_alias_table", Mock(side_effect=sqlite3.OperationalError))
+        fallback = book.read()
+        assert (fallback.title, fallback.content) == (original.title, original.content)
+    assert book.read() == named
 
 
 def test_named_draft_keeps_its_own_title_through_redraw_and_later_story(tmp_path):

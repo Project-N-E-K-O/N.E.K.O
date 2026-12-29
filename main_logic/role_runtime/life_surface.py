@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from datetime import timedelta
 from uuid import uuid4
 
@@ -353,7 +354,6 @@ async def handle(manager, websocket, message, *, available=lambda: True):
             pass  # Wait for the next explicit sync. Never resend a card or a discovery.
         except Exception:
             _log.warning("Local studio action unavailable")
-            try:
+            # The socket may already be gone. Attempt one failure notice, never replay the action.
+            with suppress(Exception):
                 await page.publish(op, "unavailable")
-            except Exception:
-                pass

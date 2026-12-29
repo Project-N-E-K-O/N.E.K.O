@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import suppress
 from dataclasses import replace
 from datetime import date, timedelta
 from functools import partial
@@ -348,10 +349,9 @@ async def test_late_result_cannot_override_cancelled_plan_or_another_role(shelf)
 
     async def slow(question, facts):
         started.set()
-        try:
+        # Simulate a provider that returns a late result despite cancellation.
+        with suppress(asyncio.CancelledError):
             await release.wait()
-        except asyncio.CancelledError:
-            pass
         return reply(question, facts)
 
     owner, host, reason, studio, _ = shelf(reasoner=slow)
@@ -436,10 +436,9 @@ async def test_real_shelf_clock_and_studio_share_one_manual_decision(create, tmp
 
     async def reasoner(question, facts):
         started.set()
-        try:
+        # Even a late provider response must not revive a withdrawn date.
+        with suppress(asyncio.CancelledError):
             await release.wait()
-        except asyncio.CancelledError:
-            pass  # A late provider response cannot revive a withdrawn date.
         return reply(question, facts)
 
     monkeypatch.delenv("NEKO_HOBBIES", raising=False)

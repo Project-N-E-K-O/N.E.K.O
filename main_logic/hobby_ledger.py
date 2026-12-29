@@ -608,14 +608,18 @@ def _alias_table(db: sqlite3.Connection) -> bool | None:
 
 def alias(db: sqlite3.Connection, work_id: str, title: str) -> str | None:
     """Resolve a local display name, without changing the stored original."""
+    titles = cover_title_pair(title)
+    if not titles:
+        return None
     try:
-        titles = cover_title_pair(title)
-        if titles and _alias_table(db):
-            row = db.execute("SELECT choice FROM cover_aliases WHERE work_id=?", (work_id,)).fetchone()
-            if row and type(row[0]) is int and row[0] in (0, 1):
-                return titles[row[0]]
+        if not _alias_table(db):
+            return None
+        row = db.execute("SELECT choice FROM cover_aliases WHERE work_id=?", (work_id,)).fetchone()
     except sqlite3.Error:
-        pass
+        # Aliases are optional. Readers can still display the original title.
+        return None
+    if row and type(row[0]) is int and row[0] in (0, 1):
+        return titles[row[0]]
     return None
 
 

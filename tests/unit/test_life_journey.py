@@ -82,9 +82,10 @@ async def _action(owner, op, **fields):
     if op != "sync":
         message.setdefault("revision", _frames(owner)[-1]["revision"])
     await life_surface.handle(manager, manager.websocket, message)
-    if op not in ("opened", "displayed"):
-        reply, = [frame for frame in _frames(owner)[before:] if frame.get("op") == op]
-        return reply
+    if op in ("opened", "displayed"):
+        return None  # The page acknowledges a delivery without requesting another frame.
+    reply, = [frame for frame in _frames(owner)[before:] if frame.get("op") == op]
+    return reply
 
 
 async def _open_original(owner, work, op):

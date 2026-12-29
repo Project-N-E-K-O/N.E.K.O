@@ -3,7 +3,7 @@
 import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -155,6 +155,25 @@ async def test_original_in_flight_never_crosses_controller_handoff(pages, monkey
         assert await _act(owner, "show_work") is None
         owner.manager.render_chat_blocks.assert_not_awaited()
         assert not _frames(owner.manager.websocket)
+        assert owner.component("life_surface").opened is None
+    finally:
+        await owner.aclose()
+
+
+async def test_disconnected_failure_notice_does_not_replay_the_action(pages, monkeypatch):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        await _act(owner, "sync")
+        view = await _act(owner, "choose_journal")
+        card = Mock(side_effect=OSError)
+        monkeypatch.setattr(studio, "card", card)
+        send = AsyncMock(side_effect=ConnectionError)
+        monkeypatch.setattr(owner.manager.websocket, "send_json", send)
+        await _act(owner, "show_work", revision=view["revision"])
+        card.assert_called_once_with("show_work")
+        send.assert_awaited_once()
+        assert send.await_args.args[0]["result"] == "unavailable"
         assert owner.component("life_surface").opened is None
     finally:
         await owner.aclose()
