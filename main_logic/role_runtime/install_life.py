@@ -130,16 +130,14 @@ class _Change:
     disposition: str | None = None
     edit: _StageEdit | _PreferenceEdit | life_agenda.NamingEdit | None = None
     receipt: asyncio.Future | None = None
-    session: object | None = field(default=None, repr=False)
     authorized: Callable[[], bool] | None = field(default=None, repr=False)
     seat: object | None = field(default=None, repr=False)
     music: work_music.Inspiration | None = field(default=None, repr=False)
     disabled: Callable[[], bool] = field(default=lambda: False, repr=False)
 
     def card_current(self) -> bool:
-        # A new chat session can reuse this role and its last input revision.
-        return (not self.disabled() and self.turn is not None and self.turn.current()
-                and getattr(self.turn.owner.manager, "session", None) is self.session)
+        # Turn already scopes a read to this input, chat instance and reload.
+        return not self.disabled() and self.turn is not None and self.turn.current()
 
 
 @dataclass(slots=True)
@@ -449,8 +447,7 @@ class Studio:
         if not typed and not (command == "read" and scope):
             return None
         self._last, self._read_receipt = turn.revision, None
-        # A comparison also ends the reference to a single displayed cover.
-        self._shown = None
+        self.end_reference()
         if command in _SHOW:
             # Only the typed dispatcher has checked for mixed media. Ordinary
             # expression readers must never schedule a second, local reply.
@@ -462,7 +459,6 @@ class Studio:
         if command in _CHOOSE:
             self._changing_draft()
         self._recent = None
-        session = getattr(self.owner.manager, "session", None) if command in _SHOW or scope else None
         # Classify the exact write once. Never reinterpret user text after approval.
         preference = desk_intent.PREFERENCE_INTENTS.get(command)
         target = None
@@ -486,7 +482,7 @@ class Studio:
             edit = _PreferenceEdit(*preference, ticket, explicit, target)
         # A pending confirmation retains the exact operation and a turn boundary only.
         change = self._change(command, turn=replace(turn, text="") if edit else turn, edit=edit,
-                              receipt=self._read_receipt, session=session, recent=scope)
+                              receipt=self._read_receipt, recent=scope)
         self._submit(change)
 
         def read():
@@ -494,8 +490,6 @@ class Studio:
                 return None
             active = self._worker is not None or self._retry is not None
             if scope:
-                if getattr(self.owner.manager, "session", None) is not session:
-                    return None
                 if not typed and self._recent is None:
                     return None
                 status = "pending" if active else "unavailable"
@@ -678,6 +672,10 @@ class Studio:
         if command not in _SHOW or self._closed or not self.owner.current():
             return [], None
         return self._card(command)
+
+    def end_reference(self):
+        """A new explicit desk action ends the previous cover's feedback window."""
+        self._shown = None
 
     def opened(self, turn, sample, *, controller=None):
         """Retain a text-free feedback anchor only after the host reports success."""
@@ -971,11 +969,10 @@ async def try_local_read(owner, text: str) -> bool:
     receipt = studio._read_receipt
     if receipt is None:
         return False
-    session = getattr(owner.manager, "session", None)
     accepted = await asyncio.shield(receipt)
     if accepted is _BUSY_CARD:
         notice, = await asyncio.to_thread(studio._unavailable, None)
-        if turn.current() and getattr(owner.manager, "session", None) is session:
+        if turn.current():
             await owner.manager.send_status(notice["text"])
         return True
     return accepted
