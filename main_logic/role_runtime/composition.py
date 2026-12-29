@@ -48,9 +48,9 @@ async def backfill_startup_character_uids(config_manager, iter_managers):
 
 def install_reviews(owner: RoleRuntime):
     """Compose the built-in judgment domains for one role."""
-    from . import game_issue, stage_time, supervisor
+    from . import game_issue, life_planning, stage_time, supervisor
 
-    return supervisor.install(owner, domains=(stage_time.install, game_issue.install))
+    return supervisor.install(owner, domains=(stage_time.install, game_issue.install, life_planning.install))
 
 
 def install(owner: RoleRuntime) -> None:
