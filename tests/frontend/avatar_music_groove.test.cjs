@@ -98,6 +98,20 @@ function harness({ modelType = 'live2d', audible = false, storage = {}, ranges =
     return h;
 }
 
+test('quiet work keeps the music running but softens the automatic sway', async () => {
+    const h = harness();
+    let quiet = true;
+    h.window.AvatarRuntimeHost = { getWorkPose: () => quiet ? {} : null };
+    await h.run(4, h.music());
+    const strength = h.api.snapshot().strength;
+    assert.ok(strength > 0 && strength < 0.2);
+    quiet = false;
+    await h.run(4, h.music());
+    assert.ok(h.api.snapshot().strength > strength * 3);
+    assert.equal(h.sources.length, 1);
+    assert.deepEqual(h.storage, {});
+});
+
 test('nothing is written while no music app is playing', async () => {
     const h = harness();
     await h.run(1, () => ({ mode: 'idle' }));

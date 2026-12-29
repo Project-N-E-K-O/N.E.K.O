@@ -3195,6 +3195,24 @@ Live2DManager.prototype._scheduleReinstallOverride = function() {
     }, REINSTALL_OVERRIDE_DELAY_MS);
 };
 
+function live2dWorkChannels(core) {
+    const channels = [];
+    const count = core.getParameterCount?.() || 0;
+    for (const [id, axis, gain] of [
+        ['ParamEyeBallX', 'x', 1], ['ParamEyeBallY', 'y', 1],
+        ['ParamAngleX', 'x', 0.6], ['ParamAngleY', 'y', 0.6],
+        ['ParamAngleZ'], ['ParamBodyAngleX'], ['ParamBodyAngleY'], ['ParamBodyAngleZ']
+    ]) {
+        const index = core.getParameterIndex(id);
+        // Cubism may allocate a virtual index for a channel absent on this rig.
+        if (index < 0 || index >= count) continue;
+        const center = core.getParameterDefaultValue?.(index);
+        const span = axis ? (center - core.getParameterMinimumValue?.(index)) * gain : 0;
+        if (Number.isFinite(center) && Number.isFinite(span)) channels.push({ index, center, axis, span });
+    }
+    return channels;
+}
+
 // 安装口型同步覆盖（拦截 motionManager.update 和 coreModel.update 以实现口型、眨眼、视线微动）
 Live2DManager.prototype.installMouthOverride = function() {
     if (!this.currentModel || !this.currentModel.internalModel) {
@@ -3326,6 +3344,7 @@ Live2DManager.prototype.installMouthOverride = function() {
     // 每帧（30-60fps）重复分配 5-6 个 entries 数组带来的 GC 压力。
     const mouthParamEntries = Object.entries(mouthParamIndices);
     const lookAtParamEntries = Object.entries(lookAtParamIndices);
+    let workChannels;
     // 呼吸参数索引同理：参数索引对模型实例固定，安装期解析一次，
     // 免去每帧对 Cubism core 的 getParameterIndex 字符串查询。
     const breathParamEntries = [];
@@ -3725,6 +3744,17 @@ Live2DManager.prototype.installMouthOverride = function() {
                             } catch (_) {}
                         }
                     }
+                }
+            }
+
+            // Cubism has already saved the base pose. Affect this draw only,
+            // after both SDK pointer focus and NekoFace, before explicit poses.
+            const desk = window.AvatarRuntimeHost?.getWorkPose?.(this);
+            if (desk) {
+                if (!workChannels) workChannels = live2dWorkChannels(currentCoreModel);
+                for (const { index, center, axis, span } of workChannels) {
+                    const offset = axis ? desk[axis] * span : 0;
+                    currentCoreModel.setParameterValueByIndex(index, center + offset, axis ? 1 : 0.75);
                 }
             }
 

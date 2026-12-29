@@ -312,6 +312,7 @@ declare const window: Pick<Window, 'location' | 'localStorage' | 'setTimeout' | 
     addEventListener(name: string, listener: (event: CustomEvent<Report>) => void): void;
     __NEKO_CAT_MIND_DEBUG__?: unknown;
     NekoCatMindActionProviders?: ActionProviders;
+    AvatarRuntimeHost?: { getWorkPose?(): unknown };
     nekoAutoGoodbye?: { getState?(): { lastInteractionAt?: number } };
     NekoCatMindContract: {
         EVENT_NAMES: Readonly<Record<string, string>>;
@@ -2089,6 +2090,14 @@ export function init(): void {
             if (hasFreshActionIntent(scheduler.lastEvaluatedAt)) {
                 scheduler.providerRecheckNeeded = true;
             }
+            recordDecision(base);
+            return;
+        }
+
+        // Keep observing needs, but don't start a walk, yarn game or social
+        // ping on the clock during quiet work. Direct interactions still win.
+        if (window.AvatarRuntimeHost?.getWorkPose?.() && !triggerTypes.some(isUserInteractionObservationType)) {
+            base.reason = 'quiet_work';
             recordDecision(base);
             return;
         }

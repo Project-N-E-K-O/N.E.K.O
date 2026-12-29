@@ -251,7 +251,7 @@ class MMDCursorFollow {
 
     // ═══════════════════ 帧更新 ═══════════════════
 
-    update(delta) {
+    update(delta, workPose) {
         if (window.nekoYuiGuideFaceForwardLock === true && this.enabled) {
             this._disabledByYuiGuideFaceForwardLock = true;
             this.setEnabled(false);
@@ -265,9 +265,11 @@ class MMDCursorFollow {
             this._disabledByYuiGuideFaceForwardLock = false;
             this.setEnabled(true);
         }
-        if (!this.enabled || !THREE) return;
+        if (this._deskGaze && !workPose && (!this.enabled || !this._hasPointerInput)) this._restoreAndReset();
+        this._deskGaze = !!workPose;
+        if ((!workPose && !this.enabled) || !THREE) return;
         if (!this._headBone && !this._neckBone) return;
-        if (!this._hasPointerInput) return;
+        if (!workPose && !this._hasPointerInput) return;
 
         // 平滑过渡权重
         const wt = 1 - Math.exp(-this._weightTransitionSpeed * delta);
@@ -304,6 +306,13 @@ class MMDCursorFollow {
         // ── 保存当前帧的基准姿态（动画/物理后、cursor follow 前） ──
         if (this._neckBone) this._neckBaseQuat.copy(this._neckBone.quaternion);
         if (this._headBone) this._headBaseQuat.copy(this._headBone.quaternion);
+
+        // Keep the actual pointer target intact, including local tracking.
+        if (workPose) {
+            this._easeRotation(delta, workPose.x * this.maxYawDeg * Math.PI / 180,
+                -workPose.y * this.maxPitchDownDeg * Math.PI / 180);
+            return;
+        }
 
         // ── 屏幕坐标 → NDC ──
         const rect = this._getCanvasRect();
@@ -408,10 +417,13 @@ class MMDCursorFollow {
             }
         }
 
-        // 平滑插值
+        this._easeRotation(delta, this._targetYaw, this._targetPitch);
+    }
+
+    _easeRotation(delta, yaw, pitch) {
         const t = 1 - Math.exp(-this.smoothSpeed * delta);
-        this._currentYaw += (this._targetYaw - this._currentYaw) * t;
-        this._currentPitch += (this._targetPitch - this._currentPitch) * t;
+        this._currentYaw += (yaw - this._currentYaw) * t;
+        this._currentPitch += (pitch - this._currentPitch) * t;
 
         // 应用旋转到骨骼（在干净的基准姿态上叠加）
         this._applyRotation();

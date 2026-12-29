@@ -790,13 +790,14 @@ class VRMManager {
                 }
 
                 // 2. CursorFollow：更新眼睛目标位置
+                const workPose = window.AvatarRuntimeHost?.getWorkPose?.(this);
                 if (this._cursorFollow) {
-                    this._cursorFollow.updateTarget(delta);
+                    this._cursorFollow.updateTarget(delta, workPose);
                 }
 
                 // 3. 设置 lookAt 目标
                 if (this.currentModel.vrm.lookAt) {
-                    if (this._cursorFollow && this._cursorFollow.eyesTarget && this._cursorFollow.isEnabled()) {
+                    if (this._cursorFollow && this._cursorFollow.eyesTarget && (workPose || this._cursorFollow.isEnabled())) {
                         // CursorFollow 已加载且启用 → 使用 eyesTarget
                         if (this.currentModel.vrm.lookAt.target !== this._cursorFollow.eyesTarget) {
                             this.currentModel.vrm.lookAt.target = this._cursorFollow.eyesTarget;
@@ -806,7 +807,7 @@ class VRMManager {
                         if (this.currentModel.vrm.lookAt.target !== null) {
                             this.currentModel.vrm.lookAt.target = null;
                         }
-                    } else if (!this.isMouseTrackingEnabled()) {
+                    } else if (workPose || !this.isMouseTrackingEnabled()) {
                         // 旧 fallback 也必须遵守禁用状态（例如轻量卡片嵌入未加载 CursorFollow）
                         if (this.currentModel.vrm.lookAt.target !== null) {
                             this.currentModel.vrm.lookAt.target = null;
@@ -827,7 +828,7 @@ class VRMManager {
 
                 // 4. 动画更新（mixer.update → VRMA 动作）
                 if (this.animation) {
-                    this.animation.update(delta);
+                    this.animation.update(workPose && this.animation.isIdleAnimation ? delta * workPose.idleSpeed : delta);
                 }
 
                 // 5. VRM 核心更新（LookAt / SpringBone 物理）— 受画质设置影响

@@ -1316,8 +1316,10 @@ class MMDCore {
         // ── MMD 标准更新顺序：动画 → IK/Grant → 鼠标跟踪 → 物理 ──
 
         // 1. 更新动画（骨骼关键帧）
+        const workPose = window.AvatarRuntimeHost?.getWorkPose?.(this.manager);
         if (this.manager.animationModule && this.manager.animationModule.isPlaying) {
-            this.manager.animationModule.update(clampedDelta);
+            const idle = this.manager._currentAnimationMode === 'idle';
+            this.manager.animationModule.update(workPose && idle ? clampedDelta * workPose.idleSpeed : clampedDelta);
         }
 
         // 2. IK/Grant 求解（仅在无动画静止状态执行，暂停时跳过）
@@ -1336,7 +1338,7 @@ class MMDCore {
 
         // 3. 更新鼠标跟踪（在物理之前，让 kinematic 骨骼到位）
         if (this.manager.cursorFollow) {
-            this.manager.cursorFollow.update(clampedDelta);
+            this.manager.cursorFollow.update(clampedDelta, workPose);
         }
 
         // 4. 更新物理（库内部有 substep）

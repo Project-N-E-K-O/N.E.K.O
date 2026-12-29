@@ -674,6 +674,29 @@ test('compact surface dedupe ignores the per-notification lifecycle sequence', (
   assert.equal(compactFacts.length, 1);
 });
 
+test('quiet work skips clock-driven cat actions but still accepts an offered yarn ball', () => {
+  const runtime = createRuntime('cat1_social_ping');
+  let quiet = true;
+  runtime.win.AvatarRuntimeHost = { getWorkPose: () => quiet ? {} : null };
+  runtime.enter();
+  runtime.advanceNeed();
+  assert.equal(runtime.requests.length, 0);
+  assert.equal(runtime.win.nekoCatMind.getDebugSnapshot().lastDecision.reason, 'quiet_work');
+  quiet = false;
+  runtime.advanceNeed();
+  assert.equal(runtime.requests.length, 1);
+
+  const offer = createRuntime('cat1_play_yarn');
+  offer.win.AvatarRuntimeHost = { getWorkPose: () => ({}) };
+  offer.enter();
+  offer.observe('chat_yarn_drag_completed', {
+    userInitiated: true, startedFarFromCat: true, endedNearCat: true,
+    startDistanceToCatPx: 320, endDistanceToCatPx: 20, directApproachDistancePx: 300,
+    pathDistancePx: 310, movementThresholdPx: 24, playable: true,
+  });
+  assert.equal(offer.requests[0]?.actionId, 'cat1_play_yarn');
+});
+
 test('position presentation busy is a shared Cat Mind hard gate', () => {
   const runtime = createRuntime('cat1_social_ping');
   runtime.gates.cat1PositionPresentationBusy = true;

@@ -3280,6 +3280,11 @@
 
         layeredPointerForLayer(layer, layerState, frame, timestamp = performance.now(), delay = 0.1) {
             const pointer = this.updateLayeredPointer(timestamp, delay);
+            const desk = window.AvatarRuntimeHost?.getWorkPose?.(this);
+            if (desk) {
+                // PNG layer coordinates point down, unlike Cubism and VRM.
+                return { x: desk.x, y: -desk.y };
+            }
             const clientX = Number(pointer.clientX);
             const clientY = Number(pointer.clientY);
             if (!Number.isFinite(clientX) || !Number.isFinite(clientY) || !this.canvasElement) return pointer;

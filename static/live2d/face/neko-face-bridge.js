@@ -595,6 +595,7 @@
     B.face = new global.NekoFace(model, Object.assign({
       deferActive: true,             // 先不碰模型：拿到表演锁才接管
       keepIdle: () => B.keepIdle,
+      workPose: () => global.AvatarRuntimeHost?.getWorkPose?.(m),
       getTime: () => B.tl.time(now()),
       // 开了鼠标跟随且鼠标最近 2 秒在动：眼珠让给鼠标；鼠标停着时视线归表情层（移开 / 回看）
       pointerFollow: () => !!m._mouseTrackingEnabled && now() - B.lastPointer < 2,
