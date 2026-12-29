@@ -100,11 +100,12 @@ class _Surface:
 
 
 class _Page:
-    def __init__(self, surface, controller):
+    def __init__(self, surface, controller, available):
         self.surface = surface
         self.studio = surface.studio
         self.owner = self.studio.owner
         self.controller = controller
+        self.available = available
         self.generation = self.owner.reload_generation
         self.lock = asyncio.Lock()
         self.revision = self.version = self.last = None
@@ -116,7 +117,7 @@ class _Page:
     def current(self):
         return (self.surface.page is self and self.owner.current()
                 and self.owner.reload_generation == self.generation
-                and self.controller.current(self.owner.manager))
+                and self.controller.current(self.owner.manager) and self.available())
 
     def changed(self):
         self.dirty = True
@@ -307,10 +308,10 @@ def changed(studio):
         surface.changed()
 
 
-async def handle(manager, websocket, message):
+async def handle(manager, websocket, message, *, available=lambda: True):
     """A single controller subscription, with per-page serialization outside the voice receive loop."""
     controller = Controller(manager)
-    if controller.socket is not websocket or not controller.current(manager):
+    if controller.socket is not websocket or not controller.current(manager) or not available():
         return
     op = message.get("op")
     if not isinstance(op, str):
@@ -329,7 +330,7 @@ async def handle(manager, websocket, message):
         if op != "sync":
             return
         surface.revoke()
-        surface.page = page = _Page(surface, controller)
+        surface.page = page = _Page(surface, controller, available)
     async with page.lock:
         if not page.current():
             return

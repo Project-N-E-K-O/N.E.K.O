@@ -429,7 +429,16 @@ async def test_studio_actions_and_originals_stay_with_the_actual_controller(tmp_
 
     try:
         await _controller_grant(a, True, b)
+        # The desktop pages subscribe to visit updates even during ordinary chat.
+        setattr(a, VISIT_SOCKET_BOUND_ATTR, True)
         original = await request(a, "sync")
+        assert not list(tmp_path.rglob("*.sqlite3"))
+        with monkeypatch.context() as visit:
+            visit.setattr(websocket_router, "_visit_owns_input", lambda name: True)
+            a.push({"action": "life_surface", "op": "work", "revision": original["revision"]})
+            a.push({"action": "ping"})
+            await _until(lambda: any(f["type"] == "pong" for f in a.frames()))
+            assert not owner.component("work").mode and views(a) == [original]
         b.push({"action": "life_surface", "op": "work", "revision": original["revision"]})
         picked = await request(a, "choose_cover", original["revision"])
         assert not picked["working"] and picked["work"]["kind"] == "cover"

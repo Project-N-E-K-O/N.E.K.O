@@ -1955,11 +1955,16 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
 
             if action == "life_surface":
-                if not _terminals.input_blocked(_terminal) and not _visit_socket_bound(websocket):
+                # Ordinary index and chat pages bind to receive visit updates too.
+                # Only actual input ownership excludes studio traffic.
+                if not _terminals.input_blocked(_terminal) and not _visit_owns_input(lanlan_name):
                     from main_logic.role_runtime import life_surface
 
                     # Reading an original or settling work must never hold up microphone frames.
-                    _fire_task(life_surface.handle(session_manager[lanlan_name], websocket, message))
+                    _fire_task(life_surface.handle(
+                        session_manager[lanlan_name], websocket, message,
+                        available=lambda: not _visit_owns_input(lanlan_name),
+                    ))
                 continue
 
             if action == "browser_pairing":
