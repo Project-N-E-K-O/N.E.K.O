@@ -3527,6 +3527,7 @@
                 : { x: 0, y: 0 };
             const followsMouseVelocity = this.remixBool(layerState, 'follow_mouse_velocity');
             let velocity = { mouseDeltaX: 0, mouseDeltaY: 0, distanceX: 0, distanceY: 0, distanceLength: 0 };
+            let velocityTargetX = 0, velocityTargetY = 0;
             const rawX = Number(pointer.rawX);
             const rawY = Number(pointer.rawY);
             if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
@@ -3537,14 +3538,15 @@
                 const distanceX = Math.tanh(mouseDeltaX);
                 const distanceY = Math.tanh(mouseDeltaY);
                 const distanceLength = Math.hypot(distanceX, distanceY);
-                const velocityTargetX = -Math.sign(mouseDeltaX) * distanceLength * this.remixNumber(layerState, 'pos_x_max', 0);
-                const velocityTargetY = -Math.sign(mouseDeltaY) * distanceLength * this.remixNumber(layerState, 'pos_y_max', 0);
-                state.velocityDistX += (velocityTargetX - state.velocityDistX) * 0.5;
-                state.velocityDistY += (velocityTargetY - state.velocityDistY) * 0.5;
+                velocityTargetX = -Math.sign(mouseDeltaX) * distanceLength * this.remixNumber(layerState, 'pos_x_max', 0);
+                velocityTargetY = -Math.sign(mouseDeltaY) * distanceLength * this.remixNumber(layerState, 'pos_y_max', 0);
                 state.lastMouseX = rawX;
                 state.lastMouseY = rawY;
                 velocity = { mouseDeltaX, mouseDeltaY, distanceX, distanceY, distanceLength };
             }
+            // Ending work or disabling tracking can remove raw samples mid-impulse.
+            state.velocityDistX += (velocityTargetX - state.velocityDistX) * 0.5;
+            state.velocityDistY += (velocityTargetY - state.velocityDistY) * 0.5;
 
             let desiredX = 0;
             let desiredY = 0;
@@ -3555,11 +3557,12 @@
                 ? Math.max(0, Math.min(1, 1 / dragSpeed))
                 : Math.max(0, Math.min(1, mouseDelay * targetFollowMultiplier * dt * 60));
 
+            const snapPosition = followsMouseVelocity && this.remixBool(layerState, 'snap_pos');
             if (this.remixPositionFollowsMouse(layerState)) {
                 if (followsMouseVelocity) {
                     desiredX = state.velocityDistX;
                     desiredY = state.velocityDistY;
-                    if (this.remixBool(layerState, 'snap_pos')) {
+                    if (snapPosition) {
                         if (Math.abs(velocity.distanceX) > 0.5) {
                             state.targetX += (desiredX - state.targetX) * follow;
                         }
@@ -3672,11 +3675,13 @@
             state.stretch += (targetStretch - state.stretch) * 0.15;
             state.scaleX += (followScaleX - state.scaleX) * Math.max(0, Math.min(1, mouseDelay * dt * 60));
             state.scaleY += (followScaleY - state.scaleY) * Math.max(0, Math.min(1, mouseDelay * dt * 60));
-            // A nonzero gaze is a resting position. Only the remaining
-            // distance to the target requires another frame.
+            // A velocity target keeps moving after the layer catches it.
+            // Snapped layers deliberately hold the last target instead.
+            const impulsePending = followsMouseVelocity && !snapPosition
+                && (Math.abs(desiredX) > 0.02 || Math.abs(desiredY) > 0.02);
             state.pointerSettling = tracksPointer ? (
-                (follow > 0 && (Math.abs(state.x - targetX) > 0.02 || Math.abs(state.y - targetY) > 0.02
-                    || (!followsMouseVelocity && (Math.abs(state.targetX - desiredX) > 0.02
+                (follow > 0 && (impulsePending || Math.abs(state.x - targetX) > 0.02 || Math.abs(state.y - targetY) > 0.02
+                    || (!snapPosition && (Math.abs(state.targetX - desiredX) > 0.02
                         || Math.abs(state.targetY - desiredY) > 0.02))))
                 || Math.abs(state.rotation - targetRotation) > 0.0005
                 || Math.abs(state.stretch - targetStretch) > 0.0005

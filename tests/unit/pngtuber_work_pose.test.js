@@ -84,6 +84,35 @@ test('a stopped position-only canvas wakes for work, break and exit without a po
     assert.equal(f.m.isMouseTrackingEnabled(), false);
 });
 
+test('velocity-following layers return to rest even when they reach each moving target in one frame', () => {
+    for (const dragSpeed of [1, 3]) {
+        const f = fixture({ follow_type: 0, follow_mouse_velocity: true, dragSpeed, pos_x_max: 20, pos_y_max: 10 });
+        f.m.handleLayeredPointerMove({ clientX: 5, clientY: 5 });
+        f.settle();
+        f.change(desk);
+        f.frame();
+        assert.ok(Math.hypot(...f.last().offset) > 1, 'the pose change gives the layer an impulse');
+        f.settle();
+        assert.ok(Math.hypot(...f.last().offset) < 0.05, 'the impulse must decay before drawing stops');
+        f.change(rest);
+        f.frame();
+        f.m.setMouseTrackingEnabled(false);
+        f.change(null);
+        f.settle();
+        assert.ok(Math.hypot(...f.last().offset) < 0.05, 'losing pointer samples must not freeze the impulse');
+    }
+});
+
+test('a snapped velocity layer keeps its chosen position without running extra frames', () => {
+    const f = fixture({ follow_type: 0, follow_mouse_velocity: true, snap_pos: true, dragSpeed: 1, pos_x_max: 20 });
+    f.m.handleLayeredPointerMove({ clientX: 5, clientY: 5 });
+    f.settle();
+    f.change(desk);
+    f.frame();
+    assert.ok(Math.abs(f.last().offset[0]) > 1);
+    assert.equal(f.settle(), 0);
+});
+
 test('a hidden document waits for a browser frame instead of polling the unfinished pose', () => {
     const f = fixture({ follow_type: 0, pos_y_max: 10 });
     f.change(desk);
