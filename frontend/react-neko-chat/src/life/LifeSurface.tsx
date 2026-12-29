@@ -83,10 +83,17 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   const activeLabel = work?.kind === 'cover' ? tr('coverShort', 'Cover') : kind;
   const label = discover ? tr('discover', 'New work') : working && work ? activeLabel : shelf;
 
+  const compact = !!openHistory;
   useEffect(() => {
-    if (!openHistory) return;
-    window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
-  }, [openHistory, open, view, error]);
+    if (!compact) return;
+    const refresh = () => window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+    refresh();
+    return () => {
+      // Passive cleanup runs after DOM removal. Updates keep the ref, and a
+      // replacement studio in the same commit will report its own geometry.
+      if (!root.current && !document.querySelector('.life-studio.is-compact')) refresh();
+    };
+  }, [compact, open, view, error]);
 
   useEffect(() => {
     if (!view.reserved_for) return;
@@ -169,7 +176,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
     <button type="button" disabled={!!busy} data-life-action={op} onClick={() => act({ op })}>{text}</button>;
 
   return (
-    <div ref={root} className={'life-studio' + (openHistory ? ' is-compact' : '')} data-compact-no-drag="true"
+    <div ref={root} className={'life-studio' + (compact ? ' is-compact' : '')} data-compact-no-drag="true"
       data-neko-capture-mask="history" data-life-working={working} data-life-discover={!!discover}>
       <button ref={toggle} type="button" data-life-action="toggle" aria-expanded={open} aria-controls={open ? panelId : undefined}
         title={[shelf, work?.title, work && status].filter(Boolean).join(' · ')}

@@ -612,6 +612,12 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         visit(socket, 'ended');
         expect(syncs(socket)).toHaveLength(2);
 
+        // A failed send cannot consume the fallback 'ended' for this visit.
+        vi.spyOn(socket, 'send').mockImplementationOnce(() => { throw new Error('unavailable'); });
+        visit(socket, 'ending', 'failed-send');
+        visit(socket, 'ended', 'failed-send');
+        expect(syncs(socket)).toHaveLength(3);
+
         // No 'ending' for an admission failure. An old connection cannot
         // consume the handback or trigger the new connection's subscription.
         socket.readyState = 3;
@@ -619,7 +625,7 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         const next = state.socket!;
         next.open();
         visit(socket, 'ended', 'b');
-        expect(syncs(socket)).toHaveLength(2);
+        expect(syncs(socket)).toHaveLength(3);
         expect(syncs(next)).toHaveLength(1);
         visit(next, 'ended', 'b');
         expect(syncs(next)).toHaveLength(2);
@@ -642,8 +648,56 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         next.deliver({ type: 'terminal_control', event: 'role', role: 'controller' });
         visit(next, 'ended', 'd');
         expect(syncs(next)).toHaveLength(3);
+        // If the shelf existed at ending, a subsequent promotion still covers
+        // this visit before its new snapshot arrives.
+        next.deliver({ type: 'life_surface', revision: 'again', lanlan_name: '猫', mode: 'work' });
+        visit(next, 'ending', 'e');
+        next.deliver({ type: 'terminal_control', event: 'role', role: 'readonly' });
+        next.deliver({ type: 'terminal_control', event: 'role', role: 'controller' });
+        visit(next, 'ended', 'e');
+        expect(syncs(next)).toHaveLength(4);
         expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
         expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('merges visit handback with socket restoration and discards it on a new role', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate } = renderer(pathname, '', doc);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        const syncs = (ws: Socket) => ws.sent.map(frame => JSON.parse(frame))
+            .filter(frame => frame.action === 'life_surface');
+        const visit = (action: string, visit_id: string) =>
+            socket.deliver({ type: 'visit_state_change', action, visit_id });
+        const settle = () => {
+            Object.assign(state, { isSwitchingCatgirl: false });
+            host.dispatchEvent({ type: 'neko-character-switch-settled', detail: null });
+        };
+        socket.open();
+        Object.assign(state, { isSwitchingCatgirl: true });
+        visit('ending', 'first');
+        expect(syncs(socket)).toHaveLength(1);
+        state.socket = null;
+        host.appWebSocket.syncLifeSurface();
+        state.socket = socket;
+        host.appWebSocket.syncLifeSurface();
+        settle();
+        visit('ended', 'first');
+        expect(syncs(socket)).toHaveLength(2);
+
+        Object.assign(state, { isSwitchingCatgirl: true });
+        visit('ending', 'second');
+        socket.readyState = 3;
+        host.lanlan_config.lanlan_name = '乙';
+        host.connectWebSocket();
+        const next = state.socket!;
+        next.open();
+        settle();
+        visit('ended', 'second');
+        expect(syncs(socket)).toHaveLength(2);
+        expect(syncs(next)).toHaveLength(1);
     });
 
     it('keeps browser pairing on the live controlling window and clears it on handover', () => {

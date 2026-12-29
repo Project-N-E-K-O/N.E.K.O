@@ -379,6 +379,40 @@ for (const outcome of ['success', 'failure', 'watchdog']) {
     });
 }
 
+for (const phases of [['ending'], ['ended'], ['ending', 'ended']]) {
+    test(`studio recovers after a visit returns input during switch preflight (${phases.join(', ')})`, async () => {
+        const profiles = Promise.withResolvers();
+        const h = createSwitchHarness({ pathname: '/chat', fetchImpl: () => profiles.promise });
+        const { win, appState, oldSocket } = h;
+        const requests = [];
+        oldSocket.send = raw => requests.push(JSON.parse(raw));
+        h.doc.documentElement = { getAttribute: key => key === 'data-neko-role-runtime' ? '1' : null };
+        const listeners = new Map();
+        win.addEventListener = (type, fn) => listeners.set(type, fn);
+        win.dispatchEvent = event => listeners.get(event.type)?.(event);
+        const { createLifeSurface } = runMigratedPartInContext('frontend/app-shell/src/websocket/life-surface.ts', h.ctx);
+        const { createVisitAndSettingsHandlers } = runMigratedPartInContext('frontend/app-shell/src/websocket/handlers/visit-and-settings.ts', h.ctx);
+        const services = { window: win, S: appState, mod: {}, assistant: {}, visit: { _isVisitChatFollowerWindow: () => true } };
+        win.appWebSocket = services.mod;
+        services.life = createLifeSurface(services, () => win.lanlan_config.lanlan_name);
+        const handlers = createVisitAndSettingsHandlers(services);
+        const handback = action => handlers.visit_state_change({ type: 'visit_state_change', action, visit_id: 'one' }, oldSocket);
+
+        const switching = win.handleCatgirlSwitch('CatB', 'CatA');
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(appState.socket, oldSocket);
+        assert.equal(appState.isSwitchingCatgirl, true);
+        for (const phase of phases) handback(phase);
+        assert.deepEqual(requests, []);
+        profiles.reject(new Error('role unavailable'));
+        assert.equal(await switching, false);
+        assert.equal(appState.socket, oldSocket);
+        assert.deepEqual(requests, [{ action: 'life_surface', op: 'sync' }]);
+        handback('ended');
+        assert.equal(requests.length, 1);
+    });
+}
+
 function bindLocalWindow(h, search, enabled = true) {
     h.doc.documentElement = {dataset: enabled ? {nekoRoleRuntime: '1'} : {}};
     const index = fs.readFileSync(path.join(ROOT, 'static/js/index.js'), 'utf8');

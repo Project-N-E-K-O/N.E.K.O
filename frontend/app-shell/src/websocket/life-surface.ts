@@ -7,6 +7,8 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     let owner: ChatSocket | null = null;
     let current: LifeSnapshot | null = null;
     let undisplayed: string | null = null;
+    const pendingHandback = new WeakMap<ChatSocket, string>();
+    const lastHandback = new WeakMap<ChatSocket, string>();
 
     function publish(snapshot: LifeSnapshot | null) {
         current = snapshot;
@@ -27,12 +29,36 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     }
 
     function sync(socket: ChatSocket | null) {
+        if (socket && socket !== S.socket) return;
         reset();
         if (!active(socket)) return;
         try {
             socket.send(JSON.stringify({ action: 'life_surface', op: 'sync' }));
+            // Promotion and socket rollback can satisfy a queued handback too.
+            const id = pendingHandback.get(socket);
+            if (id) {
+                lastHandback.set(socket, id);
+                pendingHandback.delete(socket);
+            }
         } catch { /* A closing socket must not delay the chat handshake. */ }
     }
+
+    function restoreMissingStudio() {
+        const socket = S.socket;
+        // A live snapshot needs no refresh. Keep the ID available for a
+        // promotion between ending and ended, even if that snapshot is lost.
+        if (current || S.isSwitchingCatgirl || !socket || !pendingHandback.has(socket)) return;
+        if (active(socket)) sync(socket);
+    }
+
+    function handback(socket: ChatSocket, id: unknown) {
+        if (socket !== S.socket || typeof id !== 'string' || !id || lastHandback.get(socket) === id) return;
+        pendingHandback.set(socket, id);
+        restoreMissingStudio();
+    }
+
+    // A failed preflight keeps the original socket, so it has no new onopen.
+    window.addEventListener('neko-character-switch-settled', restoreMissingStudio);
 
     function receive(frame: WsFrame<'life_surface'>, socket: ChatSocket) {
         if (!active(socket) || character() !== frame.lanlan_name) return;
@@ -63,5 +89,5 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
         } catch { return false; }
     };
 
-    return { reset, receive, sync };
+    return { reset, receive, sync, handback };
 }

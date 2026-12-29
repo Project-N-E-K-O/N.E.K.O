@@ -78,6 +78,44 @@ it.each(['compact', 'full'] as const)('mounts in %s only for the connected role,
   expect(button('toggle')).toBeNull();
 });
 
+it('retires compact hit regions after the studio disappears without clearing a replacement', () => {
+  const event = 'neko:compact-interaction-geometry-refresh';
+  const samples: string[][] = [];
+  const collect = () => samples.push(Array.from(
+    document.querySelectorAll<HTMLElement>('[data-compact-geometry-item]'),
+    node => node.dataset.compactGeometryItem!,
+  ));
+  vi.useFakeTimers();
+  window.addEventListener(event, collect);
+  try {
+    const { unmount } = render(<LifeSurface messages={[]} openHistory={vi.fn()} />);
+    push({});
+    click('toggle');
+    push({ revision: 'r2' });
+    act(() => vi.advanceTimersToNextFrame());
+    expect(samples.splice(0)).toEqual([['lifeStudio'], ['lifeStudio', 'lifePanel'], ['lifeStudio', 'lifePanel']]);
+    push(null);
+    act(() => vi.advanceTimersToNextFrame());
+    expect(samples.splice(0)).toEqual([[]]);
+    push({});
+    click('toggle');
+    push({ lanlan_name: 'B' });
+    act(() => vi.advanceTimersToNextFrame());
+    expect(samples.splice(0)).toEqual([['lifeStudio'], ['lifeStudio', 'lifePanel'], ['lifeStudio']]);
+    unmount();
+    act(() => vi.advanceTimersToNextFrame());
+    expect(samples.splice(0)).toEqual([[]]);
+    const full = render(<LifeSurface messages={[]} />);
+    click('toggle');
+    full.unmount();
+    act(() => vi.advanceTimersToNextFrame());
+    expect(samples).toEqual([]);
+  } finally {
+    window.removeEventListener(event, collect);
+    vi.useRealTimers();
+  }
+});
+
 it('refreshes a promise when the shelf is opened the next day and keeps the named original separate from the active draft', () => {
   const appointment = { reserved_for: '2026-12-31', reserved_title: 'Moon', can_reserve: false };
   push(appointment);
