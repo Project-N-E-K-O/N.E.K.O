@@ -1012,6 +1012,35 @@ for (const web of [true, false]) {
   });
 }
 
+test('a hover before the desktop release does not cancel a cross-screen ball drag', async (t) => {
+  const page = await createWeb5Harness(t);
+  const { w, parts } = page;
+  const handle = w.document.getElementById('react-chat-window-drag-handle');
+  const phases = [];
+  w.addEventListener('neko:chat-yarn-user-drag', e => phases.push(e.detail.phase));
+  page.setMessage({ key: 'cross-screen', text: 'hello' });
+  w.document.elementFromPoint = (x, y) => x === 40 && y === 35 ? handle : null;
+  const mouse = (type, clientX, buttons) => {
+    handle.dispatchEvent(new w.MouseEvent(type, {
+      bubbles: true, buttons, clientX, clientY: 30, screenX: page.state.bounds.x + clientX, screenY: page.state.bounds.y + 30,
+    }));
+  };
+
+  mouse('mousedown', 30, 1);
+  mouse('mousemove', -page.state.bounds.x - 1, 1);
+  assert.equal(parts.dragState.hostDrag, true);
+  // 换屏后页面先收到悬停，真正的松手坐标稍后才由桌面端送达。
+  mouse('mousemove', 30, 0);
+  assert.equal(parts.dragState?.hostDrag, true);
+  w.dispatchEvent(new w.CustomEvent('neko:same-window-chat-host-drag-release', {
+    detail: { clientX: 40, clientY: 35 },
+  }));
+  assert.equal(parts.dragState, null);
+  assert.deepEqual(phases.filter(phase => phase === 'cancel' || phase === 'end'), ['end']);
+  await page.deliverViewportResizeObserver();
+  assert.equal(page.isOpen(), true);
+});
+
 test('Pure Web opens preview synchronously without syncBounds or viewport wait timers', async (t) => {
   const page = await createWeb5Harness(t, { web: true, text: { width: 200, height: 80 } });
   assert.equal(page.parts.isSameWindowChatHost(), false);
