@@ -341,7 +341,12 @@ describe('CompactExportHistoryPanel', () => {
     }
   });
 
-  it.each(['scroll', 'image'])('keeps following after the browser clamps scrollTop and %s arrives as content grows again', event => {
+  it.each([
+    ['resize', 'scroll'],
+    ['resize', 'image'],
+    ['surface', 'scroll'],
+    ['surface', 'image'],
+  ])('keeps following when %s reports a clamp and %s arrives as content grows again', (source, event) => {
     const resizeContent = stubContentResize();
     try {
       const props = createPanelProps({ previewOpen: false, visibilityState: 'open', autoScrollToBottom: true });
@@ -355,7 +360,12 @@ describe('CompactExportHistoryPanel', () => {
       // 变宽时浏览器把视口限制在新底边。前一次的 scroll 送达前，换行或图片可能再次增高内容。
       height = 540;
       scroll.scrollTop = 340;
-      resizeContent();
+      if (source === 'surface') {
+        // 图片可能在 ResizeObserver 前补回全部高度，此时没有中间尺寸通知。
+        fireEvent(window, new CustomEvent('neko:compact-surface-layout-change', { detail: { width: 480 } }));
+      } else {
+        resizeContent();
+      }
       height = 640;
       if (event === 'scroll') {
         fireEvent.scroll(scroll);
@@ -367,6 +377,8 @@ describe('CompactExportHistoryPanel', () => {
         fireEvent.load(image);
       }
       expect(scroll.scrollTop).toBe(440);
+      fireEvent.scroll(scroll);
+      expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(true);
     } finally {
       vi.unstubAllGlobals();
     }

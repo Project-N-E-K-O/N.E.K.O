@@ -665,8 +665,12 @@ export default function CompactExportHistoryPanel({
       // 缩小：同步钉底，把下端重新锚回可视窗口底部。
       pinHistoryBottom(scrollNode, bottom);
     }
+    // 宿主写入新宽度后立即记下浏览器收紧的底边。图片可能在 scroll 和 ResizeObserver
+    // 之前就补回内容高度，届时已经读不到变宽后短暂出现的底部位置。
+    window.addEventListener('neko:compact-surface-layout-change', handleGeometryRefresh);
     window.addEventListener('neko:compact-interaction-geometry-refresh', handleGeometryRefresh);
     return () => {
+      window.removeEventListener('neko:compact-surface-layout-change', handleGeometryRefresh);
       window.removeEventListener('neko:compact-interaction-geometry-refresh', handleGeometryRefresh);
     };
   }, []);
