@@ -105,14 +105,19 @@ export function useCompactHistory({
     window.clearTimeout(compactExportHistoryUnmountTimerRef.current);
     compactExportHistoryUnmountTimerRef.current = null;
   }, []);
+  const requestScrollToBottom = useCallback(() => {
+    // 上翻和打开历史或发送可能被 React 合并，即使跟随开关最终没变也要执行这次回底。
+    setCompactExportAutoScrollToBottom(true);
+    setScrollToBottomRequestId(id => id + 1);
+  }, []);
   const openCompactExportHistory = useCallback((opts?: { persist?: boolean }) => {
     clearCompactExportHistoryUnmountTimer();
     setCompactExportHistoryClosingMessages(null);
     setCompactExportHistoryMounted(true);
     setCompactExportHistoryOpen(true);
     if (opts?.persist !== false) persistCompactExportHistoryOpen(true);
-    setCompactExportAutoScrollToBottom(true);
-  }, [clearCompactExportHistoryUnmountTimer]);
+    requestScrollToBottom();
+  }, [clearCompactExportHistoryUnmountTimer, requestScrollToBottom]);
   // persist=false：只播收回动画、不把「历史区关闭」写进持久化偏好。折叠（minimize）时用，
   // 这样 minimize→恢复后历史区按折叠前状态重新打开，而不是把临时折叠误当成偏好变更。
   // 显式关闭（点蓝条/handle）仍默认 persist=true，正常写偏好。
@@ -342,11 +347,7 @@ export function useCompactHistory({
   }, [compactExportSelectedIds, compactExportSelectableIds]);
 
   function restoreCompactExportHistoryToBottomForOutgoingMessage() {
-    if (compactExportHistoryOpen) {
-      // 上翻和发送可能被 React 合并为一次更新，即使跟随开关最终没变也要执行这次回底。
-      setCompactExportAutoScrollToBottom(true);
-      setScrollToBottomRequestId(id => id + 1);
-    }
+    if (compactExportHistoryOpen) requestScrollToBottom();
   }
 
   const resetCompactExportControls = useCallback(() => {

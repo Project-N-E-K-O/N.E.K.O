@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import CompactExportHistoryPanel, { isCompactExportMessageSelectable } from './CompactExportHistoryPanel';
+import { useCompactHistory } from './useCompactHistory';
 import { parseChatMessage } from '../../message-schema';
 import compactChatStyles from '../../styles.css?inline';
 
@@ -371,17 +372,27 @@ describe('CompactExportHistoryPanel', () => {
     }
   });
 
-  it('resumes following on send even when the parent batches scrolling up and sending', () => {
+  it.each(['send', 'open'])('resumes following when the parent batches scrolling up and %s', action => {
     const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
-    const { container, rerender } = render(<CompactExportHistoryPanel {...props} scrollToBottomRequestId={0} />);
+    const { result } = renderHook(() => useCompactHistory({
+      messages: props.messages,
+      compactHistoryOpenRequest: undefined,
+      isMessageHidden: () => false,
+      theaterActive: false,
+      isCompactSurface: true,
+    }));
+    act(() => result.current.openCompactExportHistory({ persist: false }));
+    const { container, rerender } = render(<CompactExportHistoryPanel {...props} {...result.current.panelProps} />);
     const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
     Object.defineProperties(scroll, { scrollHeight: { value: 640 }, clientHeight: { value: 200 } });
     scroll.scrollTop = 310;
-    fireEvent.scroll(scroll);
-    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(false);
-
-    // 父组件合并了 false → true，只有发送请求发生变化。
-    rerender(<CompactExportHistoryPanel {...props} scrollToBottomRequestId={1} />);
+    act(() => {
+      fireEvent.scroll(scroll);
+      if (action === 'send') result.current.restoreCompactExportHistoryToBottomForOutgoingMessage();
+      else result.current.openCompactExportHistory({ persist: false });
+    });
+    // 父组件合并了 false → true，只有回底请求发生变化。
+    rerender(<CompactExportHistoryPanel {...props} {...result.current.panelProps} />);
     expect(scroll.scrollTop).toBeGreaterThanOrEqual(440);
   });
 
@@ -419,6 +430,37 @@ describe('CompactExportHistoryPanel', () => {
     expect(scroll.scrollTop).toBe(expected);
     if (source === 'pending') fireEvent.scroll(scroll);
     expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(source === 'auto');
+  });
+
+  it.each(['shrink', 'message'])('keeps following when the viewport grows and %s precedes its scroll event', event => {
+    const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
+    const { container, rerender } = render(<CompactExportHistoryPanel {...props} />);
+    const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+    let height = 200;
+    let content = 640;
+    let top = 440;
+    Object.defineProperties(scroll, {
+      clientHeight: { get: () => height },
+      scrollHeight: { get: () => content },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, content - height); } },
+    });
+    const refresh = () => act(() => { window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh')); });
+    refresh();
+    fireEvent.scroll(scroll);
+    // 视口增高时内容高度没变，浏览器自动把 scrollTop 限制在新底边，scroll 还没送达。
+    height = 280;
+    top = 360;
+    refresh();
+    if (event === 'shrink') {
+      height = 200;
+      refresh();
+    } else {
+      content += 100;
+      rerender(<CompactExportHistoryPanel {...props} messages={[message, { ...message, id: 'new' }]} />);
+    }
+    expect(scroll.scrollTop).toBe(content - height);
+    fireEvent.scroll(scroll);
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(true);
   });
 
   it('re-pins the history list to the bottom on geometry refresh only while shrinking and auto-following', () => {

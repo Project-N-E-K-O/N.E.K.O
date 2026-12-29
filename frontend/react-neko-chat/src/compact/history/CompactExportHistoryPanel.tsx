@@ -537,7 +537,7 @@ export default function CompactExportHistoryPanel({
 
   useLayoutEffect(() => {
     autoScrollToBottomRef.current = autoScrollToBottom;
-    // 切换预览会替换容器，主动发送则要回到底部，两者都不能沿用之前的滚动位置。
+    // 切换预览会替换容器，打开历史或主动发送则要回到底部，都不能沿用之前的滚动位置。
     pinnedScrollTopRef.current = null;
   }, [autoScrollToBottom, previewOpen, scrollToBottomRequestId]);
 
@@ -655,10 +655,15 @@ export default function CompactExportHistoryPanel({
       const previousClientHeight = lastGeometryClientHeightRef.current;
       lastGeometryClientHeightRef.current = nextClientHeight;
       if (!autoScrollToBottomRef.current) return;
-      // 增高 / 首帧基线缺失 / 不变：不强制写 scrollTop，浏览器自然 clamp 维持底部锚定，避免展开抖动。
-      if (previousClientHeight === null || nextClientHeight >= previousClientHeight) return;
+      const bottom = scrollNode.scrollHeight - nextClientHeight;
+      if (previousClientHeight === null || nextClientHeight >= previousClientHeight) {
+        // 视口增高时内容尺寸可能不变，ResizeObserver 不会更新浏览器自动调整后的底部位置。
+        // 只记录已到达的底边，不写 scrollTop，避免展开抖动或覆盖用户上翻的位置。
+        if (bottom - scrollNode.scrollTop <= 1) pinnedScrollTopRef.current = scrollNode.scrollTop;
+        return;
+      }
       // 缩小：同步钉底，把下端重新锚回可视窗口底部。
-      pinHistoryBottom(scrollNode, scrollNode.scrollHeight - nextClientHeight);
+      pinHistoryBottom(scrollNode, bottom);
     }
     window.addEventListener('neko:compact-interaction-geometry-refresh', handleGeometryRefresh);
     return () => {
