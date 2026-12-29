@@ -724,6 +724,13 @@ _HOPSCOTCH_REASONING = RouterReasoningConfig(
 #     onto qwen4-max and the body is sent unchanged.
 #   - max_completion_tokens and max_tokens both cap reasoning + answer (cap 40: 40 tokens,
 #     finish_reason length), so no token-limit row is needed.
+#   - Streamed with thinking on, the reasoning comes only in reasoning_content and content holds
+#     just the answer, no think tags (checked 2026-12-29), so leaks_thinking_in_content stays off.
+#   - Memory calls keep the default thinking with no budget (checked 2026-12-29, cap 8192):
+#     history review reasoned for 173-514 tokens on 6 to 30 turns and at most 2277 on 60 to 80;
+#     signal detection (20 facts x 32 observations) for 637-1006. All ended with stop.
+#     thinking_budget is accepted but not honoured (512 gave 1386, and 2829 with enable_thinking),
+#     so there is no DIALECT_MEMORY_THINKING_EXTRA_BODY row.
 # Only this measured id is aliased; any other id on the gateway sends no thinking body unless
 # it is registered by name.
 _VOIGHT_REASONING = RouterReasoningConfig(
