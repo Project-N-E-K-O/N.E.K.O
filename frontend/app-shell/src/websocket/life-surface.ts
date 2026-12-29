@@ -6,6 +6,7 @@ import type { ChatSocket, WebSocketEnvironment, WsFrame } from './types';
 export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, character: () => string | null) {
     let owner: ChatSocket | null = null;
     let current: LifeSnapshot | null = null;
+    let undisplayed: string | null = null;
 
     function publish(snapshot: LifeSnapshot | null) {
         current = snapshot;
@@ -15,6 +16,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
 
     function reset() {
         owner = null;
+        undisplayed = null;
         if (current) publish(null);
     }
 
@@ -39,14 +41,22 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
             return;
         }
         owner = socket;
-        publish(frame as LifeSnapshot);
+        const snapshot = frame as LifeSnapshot;
+        // A date refresh while minimized must not consume the single quiet
+        // discovery. A different work, mode or connection cannot inherit it.
+        const key = snapshot.mode === 'leisure' && snapshot.work?.complete && snapshot.work.key;
+        if (!key || key !== undisplayed) undisplayed = null;
+        if (key && snapshot.discover) undisplayed = key;
+        publish(undisplayed && !snapshot.discover ? { ...snapshot, discover: true } : snapshot);
     }
 
     mod.sendLifeAction = (snapshot, action) => {
-        if (snapshot !== current || !active(owner) || S.isSwitchingCatgirl
+        if (snapshot !== current || !snapshot || !active(owner) || S.isSwitchingCatgirl
+            || window.nekoTerminalControl?.isHandoverPending?.()
             || character() !== snapshot.lanlan_name) return false;
         try {
             owner.send(JSON.stringify({ ...action, action: 'life_surface', revision: snapshot.revision }));
+            if (action.op === 'displayed') undisplayed = null;
             return true;
         } catch { return false; }
     };

@@ -28,8 +28,10 @@ function subscribe(refresh: () => void) {
 function whenVisible(element: Element | null, visible: () => void) {
   if (!element || !window.IntersectionObserver) return;
   let intersecting = false;
+  const row = element.closest('[data-compact-export-history-message-id], [data-message-id]');
   const ready = () => {
     if (!intersecting || document.hidden || !element.isConnected) return;
+    if (element.closest('[hidden], .is-minimized, .neko-e-collapsed')) return;
     if (element.checkVisibility && !element.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return;
     if (element instanceof HTMLImageElement && (!element.complete || !element.naturalWidth)) return;
     cleanup();
@@ -43,10 +45,12 @@ function whenVisible(element: Element | null, visible: () => void) {
     observer.disconnect();
     document.removeEventListener('visibilitychange', ready);
     element?.removeEventListener('load', ready);
+    row?.removeEventListener('animationend', ready);
   }
   observer.observe(element);
   document.addEventListener('visibilitychange', ready);
   element.addEventListener('load', ready);
+  row?.addEventListener('animationend', ready);
   return cleanup;
 }
 
@@ -73,7 +77,22 @@ function Studio({ view, messages, openHistory }: Props & { view: LifeSnapshot })
   const kind = work?.kind === 'cover' ? tr('cover', 'Playlist cover') : tr('story', 'Short story');
   const status = !work ? tr('idle', 'No draft yet.') : work.complete ? tr('ready', 'Finished')
     : working ? tr('working', 'Creating') : tr('paused', 'Paused');
-  const label = discover ? tr('discover', 'New work') : working && work ? kind : shelf;
+  const activeLabel = work?.kind === 'cover' ? tr('coverShort', 'Cover') : kind;
+  const label = discover ? tr('discover', 'New work') : working && work ? activeLabel : shelf;
+
+  useEffect(() => {
+    if (!openHistory) return;
+    window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+  }, [openHistory, open, view, error]);
+
+  useEffect(() => {
+    if (!view.reserved_for) return;
+    const resume = () => {
+      if (!document.hidden && !busy) send(view, { op: 'sync' });
+    };
+    document.addEventListener('visibilitychange', resume);
+    return () => document.removeEventListener('visibilitychange', resume);
+  }, [view, busy]);
 
   useEffect(() => {
     if (!discover) return;
@@ -129,7 +148,7 @@ function Studio({ view, messages, openHistory }: Props & { view: LifeSnapshot })
     setRequest(null);
     if (view.result !== 'ok') {
       setError(view.result === 'stale' ? 'stale' : 'unavailable');
-    } else if (view.request_id && (busy === 'show_work' || busy === 'show_book' || busy === 'show_reserved')) {
+    } else if (view.request_id && busy?.startsWith('show_')) {
       setCard({ id: view.request_id, revision: view.revision });
       openHistory?.({ persist: false });
       setOpen(false);
@@ -142,7 +161,7 @@ function Studio({ view, messages, openHistory }: Props & { view: LifeSnapshot })
     if (!send(view, action)) setError('unavailable');
     else setRequest({ op: action.op, from: view });
   }
-  const button = (op: Exclude<LifeAction['op'], 'opened' | 'choose'>, text: string) =>
+  const button = (op: Exclude<LifeAction['op'], 'opened' | 'choose'>, text: React.ReactNode) =>
     <button type="button" disabled={!!busy} data-life-action={op} onClick={() => act({ op })}>{text}</button>;
 
   return (
@@ -152,7 +171,11 @@ function Studio({ view, messages, openHistory }: Props & { view: LifeSnapshot })
         title={[shelf, work?.title, work && status].filter(Boolean).join(' · ')}
         aria-label={label === shelf ? shelf : shelf + ' · ' + label}
         data-compact-geometry-owner="surface" data-compact-geometry-item="lifeStudio"
-        onClick={() => setOpen(!open)}>
+        onClick={() => {
+          // The promised day belongs to the role's clock, not the browser's.
+          if (!open && view.reserved_for) act({ op: 'sync' });
+          setOpen(!open);
+        }}>
         <NekoIcon name={!working ? 'book' : work?.kind === 'cover' ? 'palette' : 'pen'} entry />
         <span>{label}</span>
       </button>
@@ -199,12 +222,20 @@ function Studio({ view, messages, openHistory }: Props & { view: LifeSnapshot })
           </div>}
           {view.latest_alias && <div className="life-section">
             <b>{tr('sharedName', 'Our title')} · {view.latest_alias}</b>
-            <span>{tr('originalName', 'Original title')} · {view.latest_title}</span>
-            {button('restore', tr('clearName', 'Restore original title'))}
+            {view.latest_title !== view.latest_alias &&
+              <span>{tr('originalName', 'Original title')} · {view.latest_title}</span>}
+            <div className="life-row">
+              {button('show_named', tr('open', 'View original'))}
+              {button('restore', view.latest_title === view.latest_alias
+                ? tr('undoName', 'Undo title choice') : tr('clearName', 'Restore original title'))}
+            </div>
           </div>}
           {view.can_compare && <div className="life-section">
             {!view.plan ? button('compare', tr('compare', 'Which draft comes first?'))
-              : <Plan plan={view.plan} review={button('review', tr('review', 'Ask for a suggestion'))} />}
+              : <Plan plan={view.plan} review={button('review', <>
+                {tr('review', 'Ask for advice')}
+                <small>{tr('fee', 'One request. Model fees may apply.')}</small>
+              </>)} />}
           </div>}
         </>}
         {error && <span role="status">{error === 'stale' ? tr('stale', 'The work changed. Choose again.')
@@ -225,16 +256,13 @@ function Studio({ view, messages, openHistory }: Props & { view: LifeSnapshot })
 function Plan({ plan, review }: { plan: LifePlan; review: React.ReactNode }) {
   const { advice } = plan;
   const minutes = (seconds: number) => tr('remaining', '{{minutes}} min to next stage', { minutes: String(Math.ceil(seconds / 60)) });
-  const next = plan.next === 'cover_layout' ? tr('coverLayout', 'Lay out the cover, leaving space for a title')
+  const next = plan.next === 'cover_layout' ? tr('coverLayout', 'Lay out the cover first. Pick a title together on the agreed day.')
     : plan.next === 'journal' ? tr('journalFirst', 'Work on the story first') : tr('nameTogether', 'Name it together');
   return <>
     <b>{tr('next', 'Next')} · {next}</b>
     <span>{tr('cover', 'Playlist cover')} · {minutes(plan.cover_needed_s)}</span>
     <span>{tr('story', 'Short story')} · {minutes(plan.journal_needed_s)}</span>
-    {plan.status === 'available' && <>
-      {review}
-      <small>{tr('fee', 'One request. Model fees may apply.')}</small>
-    </>}
+    {plan.status === 'available' && review}
     {plan.status === 'pending' && <span role="status">{tr('waiting', 'Thinking…')}</span>}
     {plan.status === 'ready' && advice && <>
       <b>{advice.judgment}</b>

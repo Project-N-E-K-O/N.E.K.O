@@ -1,6 +1,6 @@
 /** One role's view of the ledger. All changes use the revision rendered by the caller. */
 export type LifeAction =
-  | { op: 'show_work' | 'show_book' | 'show_reserved' | 'displayed' | 'enable' | 'disable'
+  | { op: 'sync' | 'show_work' | 'show_book' | 'show_reserved' | 'show_named' | 'displayed' | 'enable' | 'disable'
       | 'work' | 'leisure' | 'choose_cover' | 'choose_journal' | 'postpone'
       | 'reserve' | 'reschedule' | 'cancel' | 'compare' | 'review' | 'restore' }
   | { op: 'opened'; request_id: string }
@@ -28,7 +28,7 @@ export interface LifeSnapshot {
   revision: string;
   mode: 'work' | 'leisure' | 'game' | null;
   working: boolean;
-  work: { kind: 'cover' | 'journal'; stage: number; complete: boolean; title: string } | null;
+  work: { key: string; kind: 'cover' | 'journal'; stage: number; complete: boolean; title: string } | null;
   discover: boolean;
   creation_enabled?: boolean;
   creation_locked?: boolean;
@@ -42,7 +42,7 @@ export interface LifeSnapshot {
   latest_alias: string | null;
   latest_title: string | null;
   plan: LifePlan | null;
-  op?: LifeAction['op'] | 'sync';
+  op?: LifeAction['op'];
   result?: 'ok' | 'stale' | 'unavailable';
   request_id?: string;
 }

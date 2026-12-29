@@ -33,8 +33,12 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
         },
 
         // Input control plus the active connection's optional role-action scope.
-        terminal_control(response) {
+        terminal_control(response, socket) {
+            const readonly = window.nekoTerminalControl?.isReadonly();
             if (window.nekoTerminalControl) window.nekoTerminalControl.receive(response);
+            // A reconnect may promote a locked terminal without resending the
+            // regular chat handshake. Restore only its local studio subscription.
+            if (readonly && !window.nekoTerminalControl?.isReadonly()) services.life.sync(socket);
             if (window.nekoTerminalControl?.isReadonly() || response.event === 'handover_pending') {
                 window.nekoBrowserPairing?.reset();
                 if (window.nekoTerminalControl?.isReadonly()) services.life.reset();

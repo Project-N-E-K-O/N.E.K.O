@@ -1,0 +1,157 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import type { LifeAction, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
+import App from '../App';
+import type { ChatMessage } from '../message-schema';
+import { LifeSurface } from './LifeSurface';
+
+const base: LifeSnapshot = {
+  type: 'life_surface', lanlan_name: 'A', revision: 'r1', mode: 'work', working: true, discover: false,
+  work: { key: 'a', kind: 'cover', title: 'Moon', complete: false, stage: 1 },
+  creation_enabled: true, creation_locked: false, can_compare: false, plan: null,
+  reserved_for: null, reserved_title: null, can_reserve: true, can_reschedule: false, can_postpone: false,
+  choices: null, latest_alias: null, latest_title: null,
+};
+const send = vi.fn((_view: LifeSnapshot, _action: LifeAction) => true);
+const ops = () => send.mock.calls.map(([, action]) => action.op);
+const button = (op: string) => document.querySelector<HTMLButtonElement>('[data-life-action="' + op + '"]')!;
+const click = (op: string) => fireEvent.click(button(op));
+function push(patch: Partial<LifeSnapshot> | null) {
+  act(() => {
+    Reflect.set(window, '__nekoLifeSurface', patch ? { ...base, ...patch } : null);
+    window.dispatchEvent(new Event('neko:life-surface'));
+  });
+}
+
+const watched = new Map<Element, (visible: boolean) => void>();
+beforeEach(() => {
+  send.mockClear();
+  vi.stubGlobal('appWebSocket', { sendLifeAction: send });
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly report: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+    observe(element: Element) {
+      this.tracked = (visible) => this.report([{ target: element, isIntersecting: visible, intersectionRatio: visible ? 1 : 0 }]);
+      watched.set(element, this.tracked);
+    }
+    disconnect() {
+      // Only release entries observed by this instance in tests with multiple controls.
+      for (const [element, report] of watched) if (report === this.tracked) watched.delete(element);
+    }
+    private tracked?: (visible: boolean) => void;
+    unobserve(element: Element) { watched.delete(element); }
+  });
+});
+afterEach(() => {
+  Reflect.deleteProperty(window, '__nekoLifeSurface');
+  vi.unstubAllGlobals();
+  watched.clear();
+});
+
+it.each(['compact', 'full'] as const)('mounts in %s only for the connected role, never changing the creation setting itself', mode => {
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  expect(button('toggle')).toBeNull();
+  push({ work: null, working: false, creation_enabled: false });
+  click('toggle');
+  expect(button('enable')).toHaveAttribute('aria-checked', 'false');
+  expect(button('choose_cover')).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  click('enable');
+  expect(button('enable')).toHaveAttribute('aria-checked', 'false');
+  push({ op: 'enable', result: 'ok', revision: 'r2' });
+  expect(button('disable')).toHaveAttribute('aria-checked', 'true');
+  click('choose_journal');
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: 'choose_journal' });
+  push({ result: 'stale', op: 'choose_journal' });
+  expect(screen.getByText(/The work changed/)).toHaveAttribute('role', 'status');
+  expect(ops()).toEqual(['enable', 'choose_journal']);
+  push({ lanlan_name: 'B', creation_locked: true, creation_enabled: false, work: null });
+  expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
+  click('toggle');
+  expect(screen.queryByRole('switch')).toBeNull();
+  expect(screen.queryByText('Moon')).toBeNull();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(button('toggle')).toHaveFocus();
+  push(null);
+  expect(button('toggle')).toBeNull();
+});
+
+it('refreshes a promise when the shelf is opened the next day and keeps the named original separate from the active draft', () => {
+  const appointment = { reserved_for: '2026-12-31', reserved_title: 'Moon', can_reserve: false };
+  push(appointment);
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  expect(ops()).toEqual(['sync']);
+  expect(button('cancel')).toBeDisabled();
+  push({ ...appointment, revision: 'r2', op: 'sync', result: 'ok', choices: ['Moon', 'Sun'] });
+  click('choose');
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: 'choose', choice: 0 });
+  const named = { latest_alias: 'Moon', latest_title: 'Moon', work: { ...base.work!, key: 'b', title: 'Autumn' } };
+  push({ ...named, op: 'choose', result: 'ok' });
+  expect(screen.getByText('Autumn')).toBeVisible();
+  expect(button('restore')).toHaveTextContent('Undo');
+  expect(screen.queryByText(/Original title/)).toBeNull();
+  click('show_named');
+  expect(ops()).toEqual(['sync', 'choose', 'show_named']);
+});
+
+it('offers a local comparison first, with no review while unavailable or in flight', () => {
+  const plan: LifePlan = { next: 'cover_layout', naming_day: '2026-12-31', status: 'local',
+    cover_needed_s: 61, journal_needed_s: 30 };
+  push({ can_compare: true });
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('compare');
+  push({ can_compare: true, plan, op: 'compare', result: 'ok' });
+  expect(button('review')).toBeNull();
+  expect(screen.getByText(/2 min to next stage/)).toBeVisible();
+  push({ can_compare: true, plan: { ...plan, status: 'available' } });
+  expect(button('review')).toHaveTextContent('fees may apply');
+  click('review');
+  expect(button('review')).toBeDisabled();
+  push({ can_compare: true, plan: { ...plan, status: 'pending' }, op: 'review', result: 'ok' });
+  expect(button('review')).toBeNull();
+  fireEvent.pointerDown(document.body);
+  push({ can_compare: true, plan: { ...plan, status: 'ready', advice: {
+    judgment: 'Cover', suggestion: 'Keep title open', conditions: 'If time permits',
+    tradeoff: 'Delay story', uncertainty: 'Availability', ask_user: 'Is that OK?',
+  } } });
+  expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
+  click('toggle');
+  expect(screen.getByText('Keep title open')).toBeVisible();
+  expect(ops()).toEqual(['compare', 'review']);
+});
+
+it('counts a visible quiet discovery, never a hidden/minimized one', () => {
+  push({ discover: true, mode: 'leisure', working: false, work: { ...base.work!, stage: 4, complete: true } });
+  const { container } = render(<LifeSurface messages={[]} />);
+  const toggle = button('toggle');
+  expect(toggle).toHaveTextContent('New work');
+  container.classList.add('is-minimized');
+  watched.get(toggle)!(true);
+  container.classList.remove('is-minimized');
+  watched.get(toggle)!(false);
+  expect(send).not.toHaveBeenCalled();
+  watched.get(toggle)!(true);
+  expect(ops()).toEqual(['displayed']);
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+});
+
+it.each(['compact', 'full'] as const)('acknowledges only the matching rendered %s original after image load', mode => {
+  push({});
+  const id = 'hobby:life:ab12';
+  const work: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+    blocks: [{ type: 'image', alt: 'Original', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+  const { rerender } = render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('show_work');
+  push({ op: 'show_work', request_id: id, result: 'ok' });
+  rerender(<App chatSurfaceMode={mode} messages={[{ ...work, id: 'other' }, work]} />);
+  const [other, original] = screen.getAllByAltText('Original');
+  expect(watched.has(other)).toBe(false);
+  expect(watched.has(original)).toBe(true);
+  watched.get(original)!(true);
+  expect(ops()).toEqual(['show_work']);
+  Object.defineProperties(original, { complete: { value: true }, naturalWidth: { value: 360 } });
+  fireEvent.load(original);
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+  expect(ops()).toEqual(['show_work', 'opened']);
+});

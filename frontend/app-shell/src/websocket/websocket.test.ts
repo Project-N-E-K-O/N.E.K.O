@@ -545,7 +545,10 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         const { host, state, activate, errors } = renderer(pathname, '', doc);
         let readonly = false;
         Object.assign(host, {
-            nekoTerminalControl: { urlQuery: () => 'tid=local', isReadonly: () => readonly, receive: vi.fn() },
+            nekoTerminalControl: {
+                urlQuery: () => 'tid=local', isReadonly: () => readonly,
+                receive: (msg: { role: string }) => { readonly = msg.role === 'readonly'; },
+            },
         });
         activate();
         host.connectWebSocket();
@@ -564,13 +567,22 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         socket.deliver({ ...frame, revision: 'b' });
         expect(host.appWebSocket.sendLifeAction(first, { op: 'review' })).toBe(false);
         const second = snapshot();
-        readonly = true;
-        socket.deliver({ type: 'terminal_control', event: 'readonly' });
+        socket.deliver({ type: 'terminal_control', event: 'role', role: 'readonly' });
         expect(snapshot()).toBeNull();
         expect(host.appWebSocket.sendLifeAction(second, { op: 'reserve' })).toBe(false);
         expect(requests().slice(1)).toEqual([{ action: 'life_surface', op: 'compare', revision: 'a' }]);
-        readonly = false;
-        socket.deliver(frame);
+        socket.deliver({ type: 'terminal_control', event: 'role', role: 'controller' });
+        expect(requests().at(-1)).toEqual({ action: 'life_surface', op: 'sync' });
+        const finished = { ...frame, mode: 'leisure', work: { key: 'same', complete: true, kind: 'cover', title: 'A', stage: 4 } };
+        socket.deliver({ ...finished, discover: true });
+        socket.deliver({ ...finished, revision: 'new-day' });
+        expect(snapshot().discover).toBe(true);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'displayed' })).toBe(true);
+        socket.deliver({ ...finished, revision: 'new-day' });
+        expect(snapshot().discover).toBe(false);
+        socket.deliver({ ...finished, discover: true });
+        socket.deliver({ ...finished, work: { ...finished.work, key: 'different' } });
+        expect(snapshot().discover).toBe(false);
         socket.onclose();
         expect(snapshot()).toBeNull();
         expect(host.appendReactChatBlocks).not.toHaveBeenCalled();

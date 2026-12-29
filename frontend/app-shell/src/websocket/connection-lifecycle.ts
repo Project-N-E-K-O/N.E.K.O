@@ -893,7 +893,6 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
             _syncRenderLanguageToBackend(getConversationLanguageForCurrentCharacter());
         }
         void _sendVisitBind(socket);
-        services.life.sync(socket);
         _syncVmcStateOnConnect();
         // A game may have started or ended while this page was read-only.
         syncGameWindowStateOnWsConnect();
