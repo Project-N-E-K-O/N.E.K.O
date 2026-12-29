@@ -548,7 +548,8 @@ def filter_catalog(config, items, *, url_encoded=True):
 
 
 def write_managed_json(
-    config, path, data, *, kind=None, name=None, model_path=None, indent=2, captured=_UNCAPTURED
+    config, path, data, *, kind=None, name=None, model_path=None, indent=2, captured=_UNCAPTURED,
+    reset_vrm_emotion=False,
 ):
     """Serialize existing local edits with managed install/delete; ordinary writers stay unchanged."""
     state = snapshot_for_mutation(config)
@@ -590,7 +591,7 @@ def write_managed_json(
         # The captured root may have an alternate spelling, but managed writes
         # always use a checked canonical path under that same owned root.
         relative = state.relative(path)
-        if relative is None:
+        if relative is None or reset_vrm_emotion:
             # VRM emotion maps already live in project static/vrm/configs,
             # outside app_docs_dir. Permit only that exact existing target,
             # under the same installation/fence checks, never an arbitrary path.
@@ -605,7 +606,10 @@ def write_managed_json(
             checked = expected
         else:
             checked = service.paths.checked(relative)
-        atomic_write_json(checked, data, ensure_ascii=False, indent=indent)
+        if reset_vrm_emotion:
+            checked.unlink(missing_ok=True)
+        else:
+            atomic_write_json(checked, data, ensure_ascii=False, indent=indent)
         sync_directory(checked.parent)
     return True
 

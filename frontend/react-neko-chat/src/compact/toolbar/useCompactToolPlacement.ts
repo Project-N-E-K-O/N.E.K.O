@@ -135,38 +135,33 @@ export function useCompactToolPlacement({
     compactToolbarHungCount,
     measureCompactSpaceBelow,
   ]);
-  // 往上挂着或弹出向上浮层时，条上方的东西（历史、音乐条、串门条、推荐卡）整体顺滑上移避让
-  const compactToolbarHangersReserve = compactDrawerShown && compactGrowDirection === 'up'
+  // 选项排在挂件外面，面板却可以盖在选项上。分别上报挂件和面板到聊天条的距离。
+  const compactToolbarReserve = compactDrawerShown && compactGrowDirection === 'up'
     ? Math.ceil(compactGlassTop - compactToolbarLayout.highest) + 12
     : 0;
-  const compactToolbarReserve = compactDrawerShown
-    ? Math.max(compactToolbarHangersReserve, compactPopoverReserve.above)
-    : 0;
-  // 往下挂着时它们吊在玻璃外面：条停得太靠上、那些东西到了条下方，要排在按钮下面
-  const compactToolbarHangersBelowReserve = compactDrawerShown && compactGrowDirection === 'down'
+  const compactToolbarBelowReserve = compactDrawerShown && compactGrowDirection === 'down'
     ? Math.ceil(compactToolbarLayout.box.height)
     : 0;
-  const compactToolbarBelowReserve = compactDrawerShown
-    ? Math.max(compactToolbarHangersBelowReserve, compactPopoverReserve.below)
-    : 0;
+  const popoverAbove = compactDrawerShown ? compactPopoverReserve.above : 0;
+  const popoverBelow = compactDrawerShown ? compactPopoverReserve.below : 0;
   useEffect(() => {
     const root = document.documentElement;
     if (!isCompactSurface) {
-      root.style.removeProperty('--compact-tool-hang-reserve');
-      root.style.removeProperty('--compact-tool-hang-below-reserve');
       refreshCompactStackPlacement();
       return undefined;
     }
     root.style.setProperty('--compact-tool-hang-reserve', `${compactToolbarReserve}px`);
     root.style.setProperty('--compact-tool-hang-below-reserve', `${compactToolbarBelowReserve}px`);
+    root.style.setProperty('--compact-tool-pop-above-reserve', `${popoverAbove}px`);
+    root.style.setProperty('--compact-tool-pop-below-reserve', `${popoverBelow}px`);
     refreshCompactStackPlacement();
-    return undefined;
-  }, [compactToolbarBelowReserve, compactToolbarReserve, isCompactSurface, refreshCompactStackPlacement]);
-  useEffect(() => () => {
-    const root = document.documentElement;
-    root.style.removeProperty('--compact-tool-hang-reserve');
-    root.style.removeProperty('--compact-tool-hang-below-reserve');
-  }, []);
+    return () => {
+      root.style.removeProperty('--compact-tool-hang-reserve');
+      root.style.removeProperty('--compact-tool-hang-below-reserve');
+      root.style.removeProperty('--compact-tool-pop-above-reserve');
+      root.style.removeProperty('--compact-tool-pop-below-reserve');
+    };
+  }, [compactToolbarBelowReserve, compactToolbarReserve, popoverAbove, popoverBelow, isCompactSurface, refreshCompactStackPlacement]);
 
   // 上方的东西（历史、音乐条、选项在上方时）要让开上沿的小字
   useEffect(() => {

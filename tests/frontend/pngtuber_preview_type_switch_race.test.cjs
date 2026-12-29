@@ -847,7 +847,7 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     const vrmHandler = source.indexOf('async function handleSelectedVrmModel(');
     assert.ok(source.includes("vrmModelSelect.addEventListener('change', loadSelectedVrmModel)"));
     assert.ok(vrmHandler > 0);
-    const vrmVoiceIdx = source.indexOf('const voiceStatus = await checkVoiceModeStatus();', vrmHandler);
+    const vrmVoiceIdx = source.indexOf('const voiceStatus = await checkVoiceModeStatus(e.restoreOwner);', vrmHandler);
     const vrmBumpIdx = source.indexOf('userModelSelectionGeneration += 1;', vrmHandler);
     assert.ok(vrmVoiceIdx > vrmHandler, 'vrm 语音检查不存在');
     assert.ok(vrmBumpIdx > vrmVoiceIdx, 'vrmModelSelect 自增必须在语音检查之后');
@@ -856,11 +856,12 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
 
     // 角色加载链：捕获先于链内第一个 await；/api/characters 返回后复查；
     // pngtuber 路径守卫并入同一复查（覆盖 switchModelDisplay 期间的手选）
-    const fnStart = source.indexOf('async function loadCurrentCharacterModel() {');
+    const fnStart = source.indexOf('async function loadCurrentCharacterModel(');
     assert.ok(fnStart > 0, 'loadCurrentCharacterModel 不存在');
     const captureIdx = source.indexOf('const selectionGenerationAtStart = userModelSelectionGeneration;', fnStart);
     const firstAwaitIdx = source.indexOf('await getCharacterName();', fnStart);
-    const fetchIdx = source.indexOf("await RequestHelper.fetchJson('/api/characters');", fnStart);
+    const fetchIdx = source.indexOf("await RequestHelper.fetchJson('/api/characters', readOptions);", fnStart);
+    assert.ok(fetchIdx > fnStart, 'loadCurrentCharacterModel 必须读取 /api/characters');
     assert.ok(captureIdx > fnStart && captureIdx < firstAwaitIdx, '捕获必须先于链内第一个 await');
     // 世代复查必须在 catgirlConfig 提取之后，且让位 return 前补记休眠 Live2D 绑定
     // （wehos 🔴 / Codex P2@9354：提前 return 吞掉 rememberDormant 会让之后切
@@ -961,6 +962,13 @@ test('世代号声明位置：必须先于初始化首个 switchModelDisplay 调
         'let pngtuberPreviewGeneration = 0;',
         'let pendingPNGTuberPreview = null;',
         'let unfinalizedPNGTuberCommit = null;',
+        'let characterRevision = 0;',
+        'let manualMmdOwner = null;',
+        'let nameLookupSequence = 0;',
+        'let appliedNameLookup = 0;',
+        'let vrmLightingOwner = null;',
+        'let mmdIdleOwner = null;',
+        'let mmdMotionSelection = null;',
     ];
     for (const decl of declarations) {
         const idx = source.indexOf(decl);

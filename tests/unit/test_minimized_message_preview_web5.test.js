@@ -975,6 +975,72 @@ test('all non-standalone hostKind values (pet, screen, game) are treated as same
   }
 });
 
+for (const web of [true, false]) {
+  test(`minimized ball stays at the screen edge after a missed mouseup (${web ? 'web' : 'same-window'})`, async (t) => {
+    const page = await createWeb5Harness(t, { web, initialViewport: web ? { width: 1920, height: 1040 } : null });
+    const { w, shell, parts } = page;
+    const handle = w.document.getElementById('react-chat-window-drag-handle');
+    const rect = handle.getBoundingClientRect();
+    const clientY = rect.top + rect.height / 2;
+    const viewX = () => web ? 0 : page.state.bounds.x;
+    const left = () => web ? shell.getBoundingClientRect().left : viewX();
+    const phases = [];
+    w.addEventListener('neko:chat-yarn-user-drag', e => phases.push(e.detail.phase));
+    const mouse = (type, screenX, buttons) => {
+      handle.dispatchEvent(new w.MouseEvent(type, {
+        bubbles: true, buttons, screenX, clientX: screenX - viewX(),
+        clientY, screenY: clientY + (web ? 0 : page.state.bounds.y),
+      }));
+    };
+
+    mouse('mousedown', viewX() + rect.left + rect.width / 2, 1);
+    mouse('mousemove', 0, 1);
+    assert.equal(left(), 0);
+    // 在屏幕外松手，页面没收到 mouseup。回到球上的第一帧就不能再挪动它。
+    mouse('mousemove', 54, 0);
+    assert.equal(left(), 0);
+    assert.equal(shell.classList.contains('is-dragging'), false);
+    assert.equal(w.document.body.classList.contains('react-chat-window-dragging'), false);
+    assert.equal(parts.minimized, true);
+    assert.deepEqual(phases, ['start', 'move', 'cancel']);
+
+    mouse('mousedown', 30, 1);
+    mouse('mousemove', 80, 1);
+    mouse('mouseup', 80, 0);
+    assert.equal(left(), 50);
+    assert.deepEqual(phases.slice(3), ['start', 'move', 'end']);
+  });
+}
+
+test('a hover before the desktop release does not cancel a cross-screen ball drag', async (t) => {
+  const page = await createWeb5Harness(t);
+  const { w, parts } = page;
+  const handle = w.document.getElementById('react-chat-window-drag-handle');
+  const phases = [];
+  w.addEventListener('neko:chat-yarn-user-drag', e => phases.push(e.detail.phase));
+  page.setMessage({ key: 'cross-screen', text: 'hello' });
+  w.document.elementFromPoint = (x, y) => x === 40 && y === 35 ? handle : null;
+  const mouse = (type, clientX, buttons) => {
+    handle.dispatchEvent(new w.MouseEvent(type, {
+      bubbles: true, buttons, clientX, clientY: 30, screenX: page.state.bounds.x + clientX, screenY: page.state.bounds.y + 30,
+    }));
+  };
+
+  mouse('mousedown', 30, 1);
+  mouse('mousemove', -page.state.bounds.x - 1, 1);
+  assert.equal(parts.dragState.hostDrag, true);
+  // 换屏后页面先收到悬停，真正的松手坐标稍后才由桌面端送达。
+  mouse('mousemove', 30, 0);
+  assert.equal(parts.dragState?.hostDrag, true);
+  w.dispatchEvent(new w.CustomEvent('neko:same-window-chat-host-drag-release', {
+    detail: { clientX: 40, clientY: 35 },
+  }));
+  assert.equal(parts.dragState, null);
+  assert.deepEqual(phases.filter(phase => phase === 'cancel' || phase === 'end'), ['end']);
+  await page.deliverViewportResizeObserver();
+  assert.equal(page.isOpen(), true);
+});
+
 test('Pure Web opens preview synchronously without syncBounds or viewport wait timers', async (t) => {
   const page = await createWeb5Harness(t, { web: true, text: { width: 200, height: 80 } });
   assert.equal(page.parts.isSameWindowChatHost(), false);
@@ -2814,6 +2880,8 @@ test('PR #4945 CodeRabbit R3: sync preview-open close preserves unread/tasks in 
   };
   header.dispatchEvent(makeTouchEvent('touchstart', 30, 30, 830, 730));
   assert.ok(dragPage.parts.dragState && dragPage.parts.dragState.touch === true, 'local touch drag started');
+  header.dispatchEvent(new dragPage.w.MouseEvent('mousemove', { bubbles: true, buttons: 0 }));
+  assert.equal(dragPage.parts.dragState?.touch, true, 'mouse hover must not cancel a touch drag');
   assert.notEqual(dragPage.parts.dragState.hostDrag, true, 'gesture has not handed off to host drag');
 
   // Unrelated global host drag activates via authoritative snapshot.

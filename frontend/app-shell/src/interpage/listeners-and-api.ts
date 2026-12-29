@@ -191,9 +191,10 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
         let goodbyeComposerRequestRetryIndex = 0;
         let goodbyeComposerRequestTimer = 0;
         const postAvatarRequest = function () {
-            rt.postYuiGuideMessageToPet('request_avatar', {
-                lanlan_name: rt.getCurrentCharacterName()
-            });
+            // Use the same applied name that the avatar_updated receiver checks.
+            const name = window.lanlan_config?.lanlan_name;
+            if (!name || window.appState?.isSwitchingCatgirl) return;
+            rt.postYuiGuideMessageToPet('request_avatar', { lanlan_name: name });
         };
         const scheduleGoodbyeComposerRequest = function (delayMs?: number) {
             rt.yuiGuideInterpageResources.clearTimeout(goodbyeComposerRequestTimer);
@@ -223,7 +224,17 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
             || rt.getGoodbyeChatComposerHiddenElectronBridge()
             || rt.getVoiceChatComposerHiddenElectronBridge()
         ) {
-            postAvatarRequest();
+            // Tray reload can deliver config-injected before the character check finishes.
+            // A cached Pet portrait may be the only update while the model loads.
+            if (window.pageConfigReady && !window.lanlan_config?.lanlan_name) {
+                const attempt = window.appState?._switchAttemptCounter || 0;
+                window.pageConfigReady.then(function () {
+                    if ((window.appState?._switchAttemptCounter || 0) !== attempt) return;
+                    if (!window.appChatAvatar?.getModelAvatarDataUrl?.()) postAvatarRequest();
+                }, function () { /* No confirmed character to request. */ });
+            } else {
+                postAvatarRequest();
+            }
             rt.requestVoiceChatComposerHiddenState();
             postGoodbyeComposerRequest();
             rt.postYuiGuideMessageToPet('request_tutorial_chat_identity');

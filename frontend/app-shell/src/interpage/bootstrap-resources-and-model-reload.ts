@@ -414,6 +414,7 @@ declare global {
         appChatAvatar?: {
             getScopedOwnerPreview?: (scope: any) => any;
             hasCurrentModelAvatar?: () => boolean;
+            getModelAvatarDataUrl?: () => string;
             setScopedExternalAvatar?: (dataUrl: string, modelType: string, scope: any) => void;
             setExternalAvatar?: (dataUrl: string, modelType: string) => void;
             getCachedPreview?: () => { dataUrl?: string; modelType?: string } | null;

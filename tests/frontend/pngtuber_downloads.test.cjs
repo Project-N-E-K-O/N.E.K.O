@@ -123,8 +123,8 @@ for(const language of ['zh-CN','zh-TW','en','ja','ko','ru','es','pt'])test(`same
  assert.equal(f.select.options[0].textContent,'YUI Chibi','an unambiguous built-in name stays unchanged');
 });
 test('save blocked notification uses the translation wrapper and exists in all supported locales',()=>{
- const block=pageBlock("        if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave())",'        savingInProgress = true;');
- let message;vm.runInNewContext('function save(){'+block+'};save()', {currentModelType:'pngtuber',optionalPNGTuberSelectionReadyToSave:()=>false,t:key=>key==='live2d.pngtuberDownload.saveBlocked'?'localized save message':key,showStatus:value=>message=value});
+ const block=pageBlock("        if (!restoreOnly && currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave())",'        savingInProgress = true;');
+ let message;vm.runInNewContext('function save(){'+block+'};save()', {restoreOnly:false,currentModelType:'pngtuber',optionalPNGTuberSelectionReadyToSave:()=>false,t:key=>key==='live2d.pngtuberDownload.saveBlocked'?'localized save message':key,showStatus:value=>message=value});
  assert.equal(message,'localized save message');
  for(const language of ['zh-CN','zh-TW','en','ja','ko','ru','es','pt'])assert.ok(localeTranslator(language)('live2d.pngtuberDownload.saveBlocked'));
 });

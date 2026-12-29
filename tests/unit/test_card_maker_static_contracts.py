@@ -33,6 +33,8 @@ CHARACTER_CARD_MANAGER_PART_NAMES = (
 )
 MODEL_MANAGER_PART_NAMES = (
     "named-window-registration.js",
+    "live-editors.js",
+    "wardrobe.js",
     "runtime-loaders.js",
     "dropdown-manager.js",
     "page-bridge.js",

@@ -737,6 +737,22 @@ def _model_emotion_config_path(model_name, row, *, for_read=False):
     return _get_emotion_config_path(model_name)
 
 
+def _has_legacy_emotion_alias(vrm_dir, model_path):
+    """Deleting the canonical mapping must not revive an old alias-specific mapping."""
+    for alias in _iter_vrm_model_files(vrm_dir):
+        if not alias.is_symlink() or alias.stem == model_path.stem:
+            continue
+        try:
+            if alias.resolve() != model_path:
+                continue
+        except (OSError, RuntimeError):
+            continue
+        legacy = _get_vrm_config_path(alias.stem, "_emotion.json", create_dir=False)
+        if legacy and legacy.is_file():
+            return True
+    return False
+
+
 def _read_emotion_config_path(model_name):
     from services.model_workshop.runtime import snapshot
 
@@ -1199,16 +1215,15 @@ async def get_emotion_mapping(model_name: str):
                 content={"success": False, "error": error_msg}
             )
 
-        if config_path.exists():
+        try:
             config = await read_json_async(config_path)
-            return {"success": True, "config": config}
-        else:
-            # Return default config.
-            return {"success": True, "config": DEFAULT_MOOD_MAP}
+        except FileNotFoundError:
+            config = DEFAULT_MOOD_MAP
+        return {"success": True, "config": config, "is_default": config == DEFAULT_MOOD_MAP}
 
     except json.JSONDecodeError as e:
         logger.warning(f"情感配置文件 JSON 损坏，回退到默认配置: {e}")
-        return {"success": True, "config": DEFAULT_MOOD_MAP}
+        return {"success": True, "config": DEFAULT_MOOD_MAP, "is_default": True}
 
     except Exception as e:
         logger.error(f"获取VRM情感映射配置失败: {e}")
@@ -1261,10 +1276,10 @@ async def update_emotion_mapping(model_name: str, request: Request):
         data = await request.json()
 
         # 1. Require a dict/object top-level payload.
-        if not isinstance(data, dict) or not data:
+        if not isinstance(data, dict):
             return JSONResponse(
                 status_code=400,
-                content={"success": False, "error": "无效的数据结构：必须是包含情感映射的非空对象"}
+                content={"success": False, "error": "无效的数据结构：必须是对象"}
             )
 
         # 2. Normalize each emotion-mapping value.
@@ -1289,8 +1304,8 @@ async def update_emotion_mapping(model_name: str, request: Request):
                     normalized_data[emotion_key] = str_items
             # Skip other types.
 
-        # 3. Require nonempty normalized data.
-        if not normalized_data:
+        # Only an explicit {} resets the model. Invalid entries must never erase a mapping.
+        if data and not normalized_data:
             return JSONResponse(
                 status_code=400,
                 content={"success": False, "error": "无效的数据：规范化后无有效情感映射"}
@@ -1321,9 +1336,23 @@ async def update_emotion_mapping(model_name: str, request: Request):
             )
 
         # Serialize this existing local edit with managed delete/reinstall.
-        if not await _drain_sync(lambda: write_managed_json(
-            config, config_path, normalized_data, kind='vrm', model_path=model_path, captured=captured,
-        )):
+        def save_mapping():
+            # Keep the canonical defaults only when deletion would expose a legacy alias.
+            keep_defaults = not data and captured is not None and _has_legacy_emotion_alias(
+                config.vrm_dir, model_path
+            )
+            if write_managed_json(
+                config, config_path, DEFAULT_MOOD_MAP if keep_defaults else normalized_data,
+                kind='vrm', model_path=model_path, captured=captured,
+                reset_vrm_emotion=not data and not keep_defaults,
+            ):
+                return True
+            if not data:
+                config_path.unlink(missing_ok=True)
+                return True
+            return False
+
+        if not await _drain_sync(save_mapping):
             await atomic_write_json_async(config_path, normalized_data, ensure_ascii=False, indent=2)
 
         logger.info(f"已保存VRM模型 {model_name} 的情感映射配置")
