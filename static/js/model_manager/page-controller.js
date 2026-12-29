@@ -4678,7 +4678,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const request = {};
         loadVRMAnimations.latest = request;
         const result = populateVrmAnimations(restoreSettings,
-            () => loadVRMAnimations.latest === request && isCurrent());
+            () => loadVRMAnimations.latest === request && isCurrent(), restoreOwner);
         if (!restoreSettings) return result;
         request.restore = { result, isCurrent };
         try {
@@ -4688,7 +4688,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    async function populateVrmAnimations(restoreSettings, isCurrentRequest) {
+    async function populateVrmAnimations(restoreSettings, isCurrentRequest, restoreOwner) {
         try {
             showStatus(t('live2d.vrmAnimation.loading', '正在加载动作列表...'));
             const data = await RequestHelper.fetchJson('/api/model/vrm/animations');

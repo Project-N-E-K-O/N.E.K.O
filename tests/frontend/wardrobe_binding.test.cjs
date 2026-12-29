@@ -2835,6 +2835,7 @@ function vrmReloadFixture() {
         }}
     });
     vm.runInContext('let vrmLightingOwner = null;'+section('function applyMmdIdleSelection(', '// 注意：VRM 模型列表')
+        + section('async function getSavedVrmAnimationUrl(', 'async function loadMmdIdleAnimationOptions(')
         + section('async function loadVRMAnimations(', 'function updateVRMAnimationDropdown('),ctx);
     const reload = () => vm.runInContext('(async()=>{' +
         section('const restoring = isSuppressedModelManagerChangeEvent(e);', "window.dispatchEvent(new Event('wardrobe:3d-ready'))") +
@@ -5107,6 +5108,20 @@ test('failed idle catalogs block VRM and MMD restore while successful empty list
         assert.equal(container.dataset.catalogFailed,'false');
     }
 });
+
+for (const pinned of [false,true]) {
+    test('VRM picker restores the saved motion from No motion, pinned='+pinned, async () => {
+        const fixture = vrmReloadFixture();
+        const {ctx, select} = fixture;
+        fixture.failed = false;
+        select.value = '_no_motion_';
+        ctx.getCharacterName = async () => pinned ? 'C' : 'B';
+        const owner = pinned ? {name:'B',uid:'uid-b'} : undefined;
+        assert.equal(await ctx.loadVRMAnimations(true,null,()=>true,owner),true);
+        assert.equal(select.value,'b.vrma');
+        assert.ok(select.options.some(option=>option.value==='a.vrma'));
+    });
+}
 
 test('opening the VRM motion picker shares a linked reload without interrupting it', async () => {
     const fixture = vrmReloadFixture();

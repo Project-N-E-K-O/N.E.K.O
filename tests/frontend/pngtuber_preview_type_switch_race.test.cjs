@@ -860,7 +860,8 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     assert.ok(fnStart > 0, 'loadCurrentCharacterModel 不存在');
     const captureIdx = source.indexOf('const selectionGenerationAtStart = userModelSelectionGeneration;', fnStart);
     const firstAwaitIdx = source.indexOf('await getCharacterName();', fnStart);
-    const fetchIdx = source.indexOf("await RequestHelper.fetchJson('/api/characters');", fnStart);
+    const fetchIdx = source.indexOf("await RequestHelper.fetchJson('/api/characters', readOptions);", fnStart);
+    assert.ok(fetchIdx > fnStart, 'loadCurrentCharacterModel 必须读取 /api/characters');
     assert.ok(captureIdx > fnStart && captureIdx < firstAwaitIdx, '捕获必须先于链内第一个 await');
     // 世代复查必须在 catgirlConfig 提取之后，且让位 return 前补记休眠 Live2D 绑定
     // （wehos 🔴 / Codex P2@9354：提前 return 吞掉 rememberDormant 会让之后切
