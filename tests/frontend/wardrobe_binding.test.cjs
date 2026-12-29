@@ -4061,6 +4061,77 @@ for (const mode of ['live2d','live3d','pngtuber']) {
     });
 }
 
+test('a save detecting a namesake leaves the requested card switch pending',async()=>{
+    const {ctx,next,loads,warnings}=restoreRosterFixture();
+    const read=Promise.withResolvers();
+    ctx.RequestHelper.fetchJson=()=>read.promise;
+    const closing=ctx.characters('B',new Set(['A','B']),true);
+    next.A={character_uid:'replacement'};
+    ctx.RequestHelper.fetchJson=async()=>({猫娘:next});
+    assert.equal(await ctx.window.wardrobeCheckSaveTarget('A'),false);
+    assert.deepEqual(warnings,['bindingChangedRetry']);
+    // The older read still has A's previous UID. Cancelling the switch must
+    // not remove the replacement just offered by the save check.
+    read.resolve({猫娘:{A:ctx.roster.A,B:next.B}});
+    await closing;
+    assert.deepEqual(loads,[['B','uid-b']]);
+    assert.equal(ctx.roster.A.character_uid,'uid-a');
+    assert.equal(vm.runInNewContext('replacementPortraits.get(roster)?.uid',ctx),'replacement');
+});
+
+test('an ownerless draft can explicitly link a new namesake without adopting a stale picker choice',async t=>{
+    const {ctx,data,group}=await stageCollectionLink([],false,'live2d','uid-b',true,null);
+    const oldKey=ctx.groupKey('B'),result={};
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+    const published=data.get(oldKey);
+    assert.equal(result.finishSource(),true);
+    ctx.RequestHelper.fetchJson=async()=>({猫娘:{}});
+    assert.equal(await result.verifyCleanup(),false);
+    assert.equal(result.reselectTarget,true);
+
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    const {window}=new (require('jsdom').JSDOM)('');
+    t.after(()=>window.close());
+    window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+    window.HTMLDialogElement.prototype.close=function(){this.open=false;};
+    const warnings=[],previews=[];
+    Object.assign(ctx,{document:window.document,Option:window.Option,URLSearchParams,CustomEvent,
+        location:{search:'?lanlan_name=B'},tr:key=>key,selector:()=>({selectedOptions:[{text:'skin'}]}),
+        currentChoice:()=>({key:'skin',owner:'B',type:'live2d',group:ctx.activeGroup})});
+    Object.assign(ctx.window,{NekoUI:{playLeave:(_,done)=>done()},dispatchEvent:e=>warnings.push(e.detail),
+        previewWardrobeCharacter:async(...args)=>{previews.push(args);return true;}});
+    vm.runInNewContext(src.slice(src.indexOf('let portraitGeneration ='),src.indexOf('function translateWardrobe()'))
+        +src.slice(src.indexOf('function showBinding('),src.indexOf('bindingButton.onclick =')),ctx);
+    const cards={B:{character_uid:'new'}};
+    ctx.RequestHelper.fetchJson=async()=>({猫娘:cards});
+    await ctx.refreshBindings();
+    await ctx.refreshOtherCards();
+    const choose=()=>{
+        ctx.showBinding();
+        const select=ctx.document.querySelector('select');
+        assert.equal(select.value,'');
+        select.value='B';
+        select.onchange();
+        const confirm=ctx.document.querySelector('footer button:last-child');
+        assert.equal(confirm.disabled,false);
+        return confirm;
+    };
+    const stale=choose();
+    cards.B={_reserved:{character_uid:'newer'}};
+    await ctx.refreshBindings();
+    stale.click();
+    assert.deepEqual(warnings,['bindingChangedRetry']);
+    assert.deepEqual(previews,[]);
+    assert.equal(ctx.cardUid('B'),'');
+    choose().click();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(previews,[['B',true,'newer']]);
+    assert.equal(ctx.cardUid('B'),'newer');
+    assert.equal(ctx.window.commitWardrobeTransfer('B','newer',{}),true);
+    assert.deepEqual(JSON.parse(data.get(ctx.groupKey('B')))[0].keys,group.keys);
+    assert.equal(data.get(oldKey),published);
+});
+
 test('an ownerless rollback draft keeps its groups and exposes the new card for explicit selection',async()=>{
     const {ctx,next}=restoreRosterFixture();
     delete ctx.roster.A;

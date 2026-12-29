@@ -136,8 +136,8 @@
     const selector = () => is3D() ? models : picker;
     const cardUid = name => roster[name]?._reserved?.character_uid || roster[name]?.character_uid || '';
     window.wardrobeCardUid = cardUid;
-    const groupKey = (name, mode = family()) => 'neko.wardrobe.' + mode +
-        (cardUid(name) ? '.v2:' + cardUid(name) : '.v1:' + name);
+    const groupKey = (name, mode = family(), uid = cardUid(name)) => 'neko.wardrobe.' + mode +
+        (uid ? '.v2:' + uid : '.v1:' + name);
     let groupSnapshot = null;
     let pendingTransfer = null;
     function modelKey(option) {
@@ -165,8 +165,8 @@
         }
         return entries;
     }
-    function readGroups(owner, previewOnly = false, retryMigration = true) {
-        const key = groupKey(owner);
+    function readGroups(owner, previewOnly = false, {retryMigration = true, uid} = {}) {
+        const key = groupKey(owner, family(), uid);
         const legacy = 'neko.wardrobe.' + family() + '.v1:' + owner;
         let raw = localStorage.getItem(key);
         let migration = null;
@@ -184,7 +184,7 @@
                         // A read can retry once with the latest version. Staged
                         // transfers must instead rebase their edits on retry.
                         if (retryMigration && error instanceof WardrobeConflictError) {
-                            return readGroups(owner, false, false);
+                            return readGroups(owner, false, {retryMigration:false});
                         }
                         throw error;
                     }
@@ -1364,12 +1364,27 @@
     function isListedCard(name) {
         return Object.prototype.propertyIsEnumerable.call(roster, name);
     }
+    // An ownerless draft can explicitly target a new namesake. Keep the
+    // candidate out of the loaded roster until the link is confirmed.
+    function recoveryCandidate() {
+        if (!pendingTransfer?.detached || pendingTransfer.destination !== groupSnapshot ||
+            Object.hasOwn(roster, target)) return;
+        const replacement = replacementPortraits.get(roster);
+        if (replacement?.name === target) return replacement;
+    }
+    function bindingCandidates() {
+        const candidates = new Map(Object.keys(roster).map(name => [name, cardUid(name)]));
+        const replacement = recoveryCandidate();
+        if (replacement) candidates.set(replacement.name, replacement.uid);
+        return candidates;
+    }
     async function linkCard(name, choice) {
-        if (switching || window.wardrobeSaving?.() || !isListedCard(name)
+        const replacement = name === target && recoveryCandidate();
+        if (switching || window.wardrobeSaving?.() || (!isListedCard(name) && !replacement)
             || choice.owner !== target || choice.type !== family() || choice.key !== currentChoice()?.key) return;
         const recovering = pendingTransfer?.detached && pendingTransfer.destination === groupSnapshot;
         const keys = choice.group.card && !recovering ? [choice.key] : [...choice.group.keys];
-        const uid = cardUid(name);
+        const uid = replacement ? replacement.uid : cardUid(name);
         if (!recovering && pendingTransfer && name === target && pendingTransfer.type === choice.type) {
             // Reconfirming the same link must not replace the source snapshot,
             // original ownership or retry state with the staged destination.
@@ -1406,7 +1421,7 @@
             const sourceUid = cardUid(target);
             const destination = !recovering && name === target
                 ? { ...source, entries: groups.map(group => ({ ...group, keys: [...group.keys] })) }
-                : readGroups(name, true);
+                : readGroups(name, true, {uid});
             const originalOwners = new Map(destination.entries.flatMap(g => g.keys.map(key => [key, g])));
             destination.entries = stageSkins(destination.entries, name, keys, choice.key);
             const recovered = recovering ? groups.filter(group => !group.card && group !== choice.group) : [];
@@ -1445,6 +1460,7 @@
                 remaining: groups.filter(group => group !== choice.group)
             };
             if (target !== name) window.clearWardrobeManualOptions?.();
+            if (replacement) roster = {...roster, [name]:replacement.card};
             target = name;
             loadGroups(destination);
             initGroups(catalog());
@@ -1483,9 +1499,9 @@
         const prompt = tr('chooseCard');
         select.setAttribute('aria-label', prompt);
         select.add(new Option(prompt, ''));
-        const candidates = new Map(Object.keys(roster).map(name => [name, cardUid(name)]));
+        const candidates = bindingCandidates();
         for (const name of candidates.keys()) select.add(new Option(name, name));
-        if (replacementPortraits.has(roster)) {
+        if (replacementPortraits.has(roster) && !recoveryCandidate()) {
             dialog.querySelector('p').textContent += ' ' + tr('bindingChangedRetry');
         }
         select.value = preferred || (pendingTransfer?.detached ? '' : choice.group.card) || '';
@@ -1514,7 +1530,7 @@
         create.onclick = () => close(() => openCards(true));
         link.onclick = () => close(() => {
             const name = select.value;
-            if (!isListedCard(name) || candidates.get(name) !== cardUid(name)) {
+            if (!candidates.has(name) || candidates.get(name) !== bindingCandidates().get(name)) {
                 return bindingChanged();
             }
             return linkCard(name, choice);
@@ -1761,7 +1777,8 @@
         if (retained) names.unshift(target);
         const identities = names.map(name => [name, cardUid(name)]);
         const replacement = replacementPortraits.get(roster);
-        const signature = JSON.stringify([target, family(), identities, retained, replacement, shown, groups.indexOf(activeGroup), previewKey]);
+        const signature = JSON.stringify([target, family(), identities, retained,
+            replacement && [replacement.name, replacement.uid], shown, groups.indexOf(activeGroup), previewKey]);
         if (signature === stripSignature) return;
         stripSignature = signature;
         panel.querySelector('.salon-current').textContent = activeGroup?.name || target;
@@ -1851,6 +1868,7 @@
     }
 
     let portraitGeneration = 0;
+    let pendingCardSelection = null;
     // A namesake can be selected through the normal discard check, but must
     // never be offered as a binding to the still-loaded preview's UID.
     const replacementPortraits = new WeakMap();
@@ -1862,7 +1880,7 @@
         const latest = target && Object.hasOwn(next, target) && next[target];
         // A detached rollback draft may no longer have a roster entry at all.
         const replaced = latest && (!before || rosterUid(before) !== rosterUid(latest));
-        if (replaced) replacementPortraits.set(roster, {name:target, uid:rosterUid(latest) || null});
+        if (replaced) replacementPortraits.set(roster, {name:target, uid:rosterUid(latest) || null, card:latest});
         if (target && before) {
             // Keep the preview UID available to save validation and relinking.
             // A removed name must not appear in the carousel or binding picker.
@@ -1922,7 +1940,10 @@
         if (!latest || rosterUid(before) !== rosterUid(latest)) {
             // Offer re-selection immediately, without superseding a newer read.
             if (next && generation === portraitGeneration && !switching) {
-                ++portraitGeneration;
+                // Preserve a pending switch, but don't let its older list undo
+                // this update if the user cancels the switch.
+                if (pendingCardSelection?.generation === generation) pendingCardSelection.latest = next;
+                else ++portraitGeneration;
                 mergeRosterKeepingPreview(next);
             }
             return bindingChanged();
@@ -1940,6 +1961,14 @@
     };
     async function characters(selected = '', previous = null, checkRestore = false) {
         const generation = ++portraitGeneration;
+        if (selected || previous) pendingCardSelection = {generation};
+        try {
+            return await loadCharacterRoster(generation, selected, previous, checkRestore);
+        } finally {
+            if (pendingCardSelection?.generation === generation) pendingCardSelection = null;
+        }
+    }
+    async function loadCharacterRoster(generation, selected, previous, checkRestore) {
         const owner = target;
         const search = location.search;
         const changed = () => owner !== target || search !== location.search;
@@ -1949,14 +1978,15 @@
         if (generation !== portraitGeneration) return;
         if (changed()) return characters('', null, checkRestore);
         if (checkRestore && switching) return;
-        const next = data['猫娘'] || {};
+        const selection = pendingCardSelection?.generation === generation ? pendingCardSelection : null;
+        let next = selection?.latest || data['猫娘'] || {};
         const trySwitch = async name => {
             let loaded;
             try {
                 loaded = await selectCharacter(name, rosterUid(next[name]) || null);
                 return loaded;
             } finally {
-                if (!loaded && generation === portraitGeneration && !changed()) mergeRosterKeepingPreview(next);
+                if (!loaded && generation === portraitGeneration && !changed()) mergeRosterKeepingPreview(selection?.latest || next);
             }
         };
         const before = roster[current];
@@ -1981,7 +2011,10 @@
                 const active = (await RequestHelper.fetchJson('/api/config/page_config')).lanlan_name;
                 if (generation !== portraitGeneration) return;
                 if (changed()) return characters('', null, checkRestore);
-                desired = names.includes(active) ? active : names[0];
+                next = selection?.latest || next;
+                const available = Object.keys(next);
+                if (!available.length) return mergeRosterKeepingPreview(next);
+                desired = available.includes(active) ? active : available[0];
             }
             if (desired !== current) return trySwitch(desired);
         }
