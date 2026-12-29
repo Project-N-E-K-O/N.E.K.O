@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const vm = require('node:vm');
+const { createAvatarRuntimeHost } = require('../../static/avatar/avatar-runtime-host.js');
 const source = readFileSync(join(__dirname, '../../static/pngtuber-core.js'), 'utf8');
 const desk = { x: -0.24, y: -0.48 };
 const rest = { x: -0.32, y: -0.09 };
@@ -174,6 +175,34 @@ test('a state change after settling renders the new range without waiting for cu
     f.settle();
     assert.ok(Math.abs(f.last().offset[1] - 14.4) < 0.05);
 });
+
+for (const kind of ['talking', 'click', 'drag']) {
+    test(`${kind} eases both ways when a slot changes the effective gaze without a life event`, () => {
+        const f = fixture({ follow_type: 0, pos_x_min: -20, pos_x_max: 20, pos_y_min: -10, pos_y_max: 10 });
+        f.window.AvatarRuntimeHost = createAvatarRuntimeHost({ window: f.window });
+        f.window.lanlan_config = { lanlan_name: 'A' };
+        f.m.layeredMetadata.state_count = 2;
+        f.m.layeredMetadata.state_catalog = [{ state_index: 1, name: kind + '_image' }];
+        f.layer.states = [f.layer.state, { ...f.layer.state }];
+        f.m.handleLayeredPointerMove({ clientX: 10, clientY: 0 });
+        f.settle();
+        f.window.__nekoLifeSurface = { lanlan_name: 'A', mode: 'work', working: true };
+        f.change(desk);
+        f.settle();
+        const distance = ([x, y], [u, v]) => Math.hypot(x - u, y - v);
+        const target = [20 * 5 / 115, -10];
+        const before = f.last().offset;
+        assert.ok(distance(before, [-4.8, 4.8]) < 0.05);
+        assert.equal(f.m.setLayeredTransientSlot(kind), true);
+        assert.ok(distance(f.last().offset, before) < 1, 'the first slot frame stays near the desk');
+        assert.ok(f.settle() > 0);
+        assert.ok(distance(f.last().offset, target) < 0.05);
+        assert.equal(f.m.clearLayeredTransientSlot(kind), true);
+        assert.ok(distance(f.last().offset, target) < 1, 'the first return frame stays near the pointer');
+        assert.ok(f.settle() > 0);
+        assert.ok(distance(f.last().offset, before) < 0.05);
+    });
+}
 
 test('closed eyes align with a stationary face on the first blink draw', () => {
     const f = fixture({ follow_type: 0, pos_y_max: 10, should_blink: true, open_eyes: true });

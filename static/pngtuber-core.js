@@ -630,12 +630,15 @@
             this.refreshLayeredWorkPose(true);
         }
 
+        layeredWorkPoseChanged(pose) {
+            return pose?.x !== this._layeredWorkPose?.x || pose?.y !== this._layeredWorkPose?.y;
+        }
+
         refreshLayeredWorkPose(pointerChanged = false) {
             if (this._renderingPaused || this._reviewedHidden || this._trackedPlayback
                 || (this.layeredPointer?.dirty && this._layeredAnimationTick)) return;
             const pose = window.AvatarRuntimeHost?.getWorkPose?.(this);
-            const changed = pose?.x !== this._layeredWorkPose?.x || pose?.y !== this._layeredWorkPose?.y;
-            if (!changed && (!pointerChanged || pose)) return;
+            if (!this.layeredWorkPoseChanged(pose) && (!pointerChanged || pose)) return;
             if (!this.isLayeredActive() || this.isLayeredPlusModel()) return;
             // An attached pointer listener already established this capability.
             if (!this._layeredPointerAttached && !this.hasLayeredPointerTracking()) return;
@@ -4118,7 +4121,7 @@
         drawLayeredState(stateName = this.state || 'idle', timestamp = performance.now(), renderTarget = null) {
             const standalone = !renderTarget && !this._renderingPaused && !this._reviewedHidden
                 && (!this._layeredAnimationTick || this.layeredAnimationFrame != null);
-            const align = standalone && !this.layeredPointer?.dirty && !this.layeredPointer?.settling
+            const settled = standalone && !this.layeredPointer?.dirty && !this.layeredPointer?.settling
                 && !this._dragState && !this._touchZoomState;
             // Consume a requested draw even when the canvas is unavailable.
             if (!renderTarget && this.layeredPointer) {
@@ -4171,7 +4174,11 @@
             if (this.isLayeredPlusModel()) {
                 return this.drawPlusLayerTree(ctx, layers, stateName, timestamp);
             }
-            if (!renderTarget) this._layeredWorkPose = window.AvatarRuntimeHost?.getWorkPose?.(this);
+            // An action slot can change the effective gaze without a pointer
+            // or life event. Snap a replacement layer only at the same target.
+            const pose = !renderTarget && window.AvatarRuntimeHost?.getWorkPose?.(this);
+            const align = settled && !this.layeredWorkPoseChanged(pose);
+            if (!renderTarget) this._layeredWorkPose = pose;
             const modelMotion = this.modelMotionTransform(stateName, timestamp);
             const layerMotionEnabled = this.layeredRuntimeFeatureEnabled('layer_motion');
             const canvasPadding = Number(this.layeredCanvasPadding) || 0;
