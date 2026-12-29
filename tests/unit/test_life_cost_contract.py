@@ -1,6 +1,7 @@
 """Compare actual provider requests with and without an active studio, offline."""
 
 import asyncio
+import json
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -8,8 +9,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from main_logic import core, public_knowledge
+from main_logic.hobby_ledger import HobbyLedger
 from main_logic.omni_offline_client import _genai_support
-from main_logic.role_runtime import expression, install_work, runtime
+from main_logic.role_runtime import expression, install_work, life_surface, resources, runtime
 from tests.unit.test_core_game_route_memory_contract import (
     _make_callback_media_manager, _make_offline_session_for_callback_media,
 )
@@ -17,6 +19,7 @@ from tests.unit.test_dedicated_judgment import dedicated as dedicated
 from tests.unit.test_life_text_ingress import _input
 from tests.unit.test_proactive_callback_delivery import _queue
 from tests.unit.test_proactive_sm_integration import _make_mgr, _make_voice_sess
+from tests.unit.test_role_supervisor import collect, say
 from tests.unit.test_turn_context_request_view import (
     _client, _context, _handler, _saved, _text_step, _view,
 )
@@ -29,6 +32,8 @@ def _install(manager, tmp_path, monkeypatch, enabled):
     monkeypatch.delenv("NEKO_HOBBIES", raising=False)
     monkeypatch.setattr(preferences, "aload_global_conversation_settings",
                         AsyncMock(return_value={"companionHobbies": enabled}))
+    snapshot = preferences.ConversationSettingsSnapshot({"companionHobbies": enabled}, 1, None)
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings_snapshot", AsyncMock(return_value=snapshot))
     manager.character_basic_config = {manager.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
     manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path / str(enabled))
     manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="controller")
@@ -130,3 +135,70 @@ async def test_reconnecting_native_chat_only_sends_the_requested_callback(tmp_pa
     assert await capture(False) == await capture(True)
     dedicated[0].assert_not_called()
     dedicated[1].ainvoke.assert_not_called()
+
+
+@pytest.mark.parametrize("configured", [False, True])
+async def test_only_a_requested_review_can_spend_one_call_on_the_same_plan(tmp_path, monkeypatch, dedicated, configured):
+    if not configured:
+        monkeypatch.delenv("NEKO_DELIBERATION")
+    manager = _make_mgr(_make_voice_sess())
+    manager.user_language = "zh-CN"
+    owner, life = _install(manager, tmp_path, monkeypatch, True)
+    factory, model = dedicated
+    revision = None
+
+    async def click(op):
+        nonlocal revision
+        socket = manager.websocket
+        await life_surface.handle(manager, socket, {"action": "life_surface", "op": op, "revision": revision})
+        frame = socket.send_json.await_args.args[0]
+        assert frame["op"] == op and frame["result"] == "ok"
+        revision = frame["revision"]
+        return frame["plan"]
+
+    def chat_context():
+        reader = say(owner, "刚才的建议呢？")
+        return expression.with_advice(_context(), reader).request_ephemeral().content
+
+    try:
+        book = HobbyLedger(*life.identity)
+        for kind in ("cover", "journal"):
+            book.visit(life.today(), choice=kind)
+        before = chat_context()
+        await click("sync")
+        await click("reserve")
+        local = await click("compare")
+        assert local["status"] == ("available" if configured else "local")
+        assert chat_context() == before
+        factory.assert_not_called()
+        model.ainvoke.assert_not_called()
+        initial = await click("review")
+        if configured:
+            assert initial["status"] == "pending"
+            reviews = owner.component("reviews")
+            await collect(reviews)
+            reads = Mock(wraps=reviews.read)
+            monkeypatch.setattr(reviews, "read", reads)
+            ready = await click("review")
+            assert ready["status"] == "ready"
+            reads.assert_called_once()
+            reads.reset_mock()
+            assert await click("compare") == ready
+            reads.assert_called_once()
+            model.ainvoke.assert_awaited_once()
+            _, data = model.ainvoke.await_args.args[0]
+            assert json.loads(data.content)["facts"] == {
+                "joint_cover_naming_in_days": "1", "cover_to_next_stage_s": "900", "story_to_next_stage_s": "900",
+            }
+        else:
+            assert initial == local
+        assert chat_context() == before
+        manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="reopened")
+        await click("sync")
+        await click("compare")
+        assert manager.session.inject_calls == 0
+        assert model.ainvoke.await_count == factory.await_count == int(configured)
+        counts = resources.inference_budget.snapshot()["deliberation"]
+        assert counts["attempts"] == counts["usage_reports"] == int(configured)
+    finally:
+        await owner.aclose()
