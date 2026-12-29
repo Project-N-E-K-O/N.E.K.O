@@ -54,6 +54,9 @@ class MMDCursorFollow {
         // 目标旋转（平滑插值目标）
         this._targetYaw = 0;
         this._targetPitch = 0;
+        this._deskGaze = false;
+        this._deskYaw = 0;
+        this._deskPitch = 0;
         this._currentYaw = 0;
         this._currentPitch = 0;
 
@@ -267,6 +270,11 @@ class MMDCursorFollow {
         }
         if (this._deskGaze && !workPose && (!this.enabled || !this._hasPointerInput)) this._restoreAndReset();
         this._deskGaze = !!workPose;
+        if (workPose) {
+            // A skipped frame (no camera or bones) has no pending motion.
+            this._deskYaw = this._currentYaw;
+            this._deskPitch = this._currentPitch;
+        }
         if ((!workPose && !this.enabled) || !THREE) return;
         if (!this._headBone && !this._neckBone) return;
         if (!workPose && !this._hasPointerInput) return;
@@ -307,10 +315,12 @@ class MMDCursorFollow {
         if (this._neckBone) this._neckBaseQuat.copy(this._neckBone.quaternion);
         if (this._headBone) this._headBaseQuat.copy(this._headBone.quaternion);
 
-        // Keep the actual pointer target intact, including local tracking.
+        // The governor needs the angles we actually ease toward. Preserve
+        // the pointer target for local tracking when the pose is released.
         if (workPose) {
-            this._easeRotation(delta, workPose.x * this.maxYawDeg * Math.PI / 180,
-                -workPose.y * this.maxPitchDownDeg * Math.PI / 180);
+            this._deskYaw = workPose.x * this.maxYawDeg * Math.PI / 180;
+            this._deskPitch = -workPose.y * this.maxPitchDownDeg * Math.PI / 180;
+            this._easeRotation(delta, this._deskYaw, this._deskPitch);
             return;
         }
 

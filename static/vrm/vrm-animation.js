@@ -164,9 +164,11 @@ class VRMAnimation {
             : delta;
 
         if (this.vrmaIsPlaying && this.vrmaMixer) {
-            // Only the motion clip changes speed. Speech follows the audio clock.
-            const speed = this.playbackSpeed * (this.isIdleAnimation ? idleSpeed : 1);
-            this.vrmaMixer.update(safeDelta * speed);
+            // Fades use mixer time and must finish before the outgoing action's cleanup timer.
+            if (this.currentAction) {
+                this.currentAction.timeScale = this.playbackSpeed * (this.isIdleAnimation ? idleSpeed : 1);
+            }
+            this.vrmaMixer.update(safeDelta);
             this._refreshPoseAfterMixerUpdate();
         }
         if (this.lipSyncActive && this.analyser) {
@@ -610,7 +612,7 @@ class VRMAnimation {
         newAction.setLoop(options.loop ? window.THREE.LoopRepeat : window.THREE.LoopOnce);
         newAction.clampWhenFinished = true;
         this.playbackSpeed = (options.timeScale !== undefined) ? options.timeScale : 1.0;
-        newAction.timeScale = 1.0;
+        newAction.timeScale = this.playbackSpeed;
 
         return newAction;
     }

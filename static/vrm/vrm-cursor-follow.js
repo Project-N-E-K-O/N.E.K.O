@@ -503,7 +503,13 @@ class CursorFollowController {
     // ════════════════════════════════════════════════════════════════
     updateTarget(delta, workPose) {
         if (!this._initialized || !this.eyesTarget || !this.manager) return;
-        if (this._deskGaze && !workPose && (!this._hasPointerInput || this._userDisabled)) this.reset();
+        if (this._deskGaze && !workPose && (!this._hasPointerInput || this._userDisabled || !this._enabled)) {
+            this.reset();
+            // Detaching a target leaves three-vrm's last yaw/pitch applied. Release only
+            // our desk gaze, once, before the next animation can supply its own gaze.
+            const lookAt = this.manager.currentModel?.vrm?.lookAt;
+            if (!this._enabled && lookAt?.target === this.eyesTarget) lookAt.reset?.();
+        }
         this._deskGaze = !!workPose;
         if (!workPose && !this._enabled && !this._disabling) return;
         // 首次 pointermove 前跳过，避免未知鼠标坐标导致首帧朝向异常
