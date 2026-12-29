@@ -204,7 +204,7 @@ class Studio:
             if self._outcome == "off":
                 self._outcome = "pending"
             if self._in_work():
-                self._ensure_work()
+                self.ensure_work()
             elif life_surface.visible(self):
                 # An open window can be in leisure or on a break. Restore its
                 # shelf and appointment from disk without beginning a visit.
@@ -301,15 +301,17 @@ class Studio:
             self._timer.cancel()
             self._timer = None
 
-    def _confirm_clock(self, change, work: Work | None):
+    def _confirm_clock(self, change, work: Work | None, *, reenabled=False):
         # Start at confirmation, even if displaying a card takes much longer.
         if change is self._visit:
             self._visit = None
-        if change.command == "refresh" and not self.session.active():
-            # Opening a window is never a request to begin or restart work.
-            return
-        if work is not None and self._in_work() and (not work.complete or self.session.active()):
-            if not self.session.start() or not self.session.record(work):
+        if work is not None and self._in_work():
+            # A read can update a seat it already owns, never claim a newly
+            # available one. Only a confirmed opt-in or a deliberate switch
+            # to a draft can start here. Automatic visits are admitted earlier.
+            if not work.complete and (reenabled or change.command in _CHOOSE):
+                self.session.start()
+            if self.session.active() and not self.session.record(work):
                 self._stop_clock()
                 self._leave()
                 return
@@ -339,16 +341,20 @@ class Studio:
             self._visit = None
             self._leave()
         else:
-            self._ensure_work(entering=not was_working)
+            self.ensure_work(entering=not was_working)
+            if not was_working and self._pending and self._target and self._visit is not None:
+                # A rapid explicit re-entry can continue a confirmed selection
+                # while payment for its previous slice is still queued.
+                self.session.start()
             self._resume_clock()
         life_surface.changed(self)
 
-    def _ensure_work(self, *, entering=False):
+    def ensure_work(self, *, entering=False):
         # A mode or focus request can outlive the previous creation setting.
         # Let the ordinary writer check it again without duplicating a pending choice.
         if not self._in_work():
             return
-        if (entering or self.work is None) and not any(
+        if (entering or self.work is None or not self.session.active()) and not any(
             item is self._visit or item.command in _CHOOSE and not item.disabled() for item in self._queue
         ):
             self._visit = self._change("visit", disposition=self.desk.disposition())
@@ -362,14 +368,11 @@ class Studio:
         if any(item is not resolved and item.command in _CHOOSE and not item.disabled() for item in self._queue):
             self._pause_clock()
             return
-        # Mode alone is not a draft. A quick re-entry can continue an already
-        # confirmed selection while its earlier credit is still in the queue.
-        if (not self._in_work() or self._target is None or self._target[2] >= WORK_SECONDS
+        # A readable snapshot and work mode alone cannot grant a seat.
+        if (not self._in_work() or not self.session.active() or self._target is None or self._target[2] >= WORK_SECONDS
                 or (self._visit is not None and not self._pending)):
             return
         if self._since is None:
-            if not self.session.start():
-                return
             self._since = self.desk.clock()
         self._arm()
 
@@ -448,10 +451,6 @@ class Studio:
         self._last, self._read_receipt = turn.revision, None
         # A comparison also ends the reference to a single displayed cover.
         self._shown = None
-        if command == "work":
-            # A repeated work command does not cause a new mode transition.
-            self._ensure_work()
-            return None
         if command in _SHOW:
             # Only the typed dispatcher has checked for mixed media. Ordinary
             # expression readers must never schedule a second, local reply.
@@ -745,6 +744,9 @@ class Studio:
             # Discard the open slice, never the progress already on disk.
             self._clear("off")
             return
+        # A legacy settings editor can change the feature without a live
+        # notification. Resume only on a confirmed off -> on transition.
+        reenabled = self.disabled
         if isinstance(change.edit, _PreferenceEdit):
             if (self._closed or not change.edit.ticket.current()
                     or (change.receipt is not None and change.receipt.done())
@@ -794,13 +796,13 @@ class Studio:
                 return
             if isinstance(state, _CommittedWithoutView):
                 self._clear("unavailable", keep_clock=True)
-                self._confirm_clock(change, state.work)
+                self._confirm_clock(change, state.work, reenabled=reenabled)
                 return
             if state is None:
                 self._write_failed(change)
             else:
                 self.work, self._skills, self._prefs, self.result, self._outcome, self._stage_changed = state
-                self._confirm_clock(change, self.work)
+                self._confirm_clock(change, self.work, reenabled=reenabled)
             if not local or self._closed or not change.card_current():
                 return
             if state is None and change.command != "show_book":

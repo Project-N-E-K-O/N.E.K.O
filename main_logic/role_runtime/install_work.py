@@ -311,6 +311,10 @@ class WorkDesk:
             raise ValueError("unknown mode")
         self._cancel_pending()
         if self.mode == mode and self.invited == invited:
+            # The timer can still be running after a studio slot was refused.
+            # A new explicit work request may retry without resetting the timer.
+            if mode == "work" and (life := self.owner.component("life")) is not None:
+                life.ensure_work()
             return
         if self.mode == "work":
             self.timer.clear_bookmark()

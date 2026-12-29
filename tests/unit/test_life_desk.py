@@ -2,20 +2,60 @@
 
 import asyncio
 from datetime import timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from main_logic.hobby_ledger import HobbyLedger
-from main_logic.role_runtime import install_life, life_settings, life_surface
+from main_logic.role_runtime import install_life, life_settings, life_surface, runtime
+from main_logic.role_runtime.install_game import _GAME
 from main_logic.role_runtime.life_agenda import NamingEdit
+from main_logic.role_runtime.sessions import SessionKernel
 from tests.support.loop_waits import wait_until
-from tests.unit.test_installed_life import _locked_book, _waiting_writer
+from tests.unit.test_installed_life import _locked_book, _show, _waiting_writer
 from tests.unit.test_installed_life import desk  # noqa: F401
 from tests.unit.test_installed_work import _say
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize("read", ["desk", "book", "card", "refresh", "preference", "appointment"])
+async def test_a_read_after_refused_admission_cannot_silently_start_the_clock(desk, monkeypatch, read):
+    open_role, _, now, day = desk
+    monkeypatch.setattr(runtime, "SessionKernel", partial(SessionKernel, max_active=2, clock=lambda: now[0]))
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    cover = ledger.visit(day[0], choice="cover")
+    try:
+        with _GAME.work(owner, preemptible=True):
+            _say(owner, "/neko work")
+            await studio.settle()
+            assert not studio.working
+        now[0] = 100
+        if read == "card":
+            await _show(owner, "/neko show cover")
+        elif read == "refresh":
+            assert await studio.refresh()
+        elif read == "appointment":
+            assert await studio.update_agenda(NamingEdit(cover.id, 0, day[0]), authorized=owner.current)
+        else:
+            _say(owner, "/neko " + ("prefer palette mint" if read == "preference" else read))
+            await studio.settle()
+        assert studio.work.id == cover.id and not studio.session.active()
+        now[0] += 100
+        assert studio.pending_seconds() == 0
+        if read == "refresh":
+            studio.desk.select("work")
+        else:
+            _say(owner, "/neko work")
+        await studio.settle()
+        assert studio.working and studio.work.seconds == 0
+        now[0] += 7
+    finally:
+        await owner.aclose()
+    assert ledger.read(cover.id).seconds == 7
 
 
 async def test_reenabling_restores_existing_agendas_to_live_desks_without_starting_work(desk, monkeypatch):
