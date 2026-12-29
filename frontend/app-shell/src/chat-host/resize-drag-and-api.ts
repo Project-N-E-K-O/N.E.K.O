@@ -466,6 +466,14 @@ export function initResizeDragAndApi(): void {
 
         document.addEventListener('mousemove', function (event) {
             if (!I.dragState) return;
+            if (I.dragState.minimizedYarn) {
+                if (I.dragState.touch) return;
+                // 屏幕边缘松手可能漏掉 mouseup。鼠标回来时先检查主键，避免悬停也挪动球或触发跨屏拖动。
+                if ((event.buttons & 1) === 0) {
+                    requireBinding(I, 'stopDrag')({ suppressClick: true });
+                    return;
+                }
+            }
             updateDrag(event.clientX, event.clientY, event.screenX, event.screenY);
         });
 
