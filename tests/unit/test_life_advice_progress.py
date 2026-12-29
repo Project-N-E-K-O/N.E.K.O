@@ -1,0 +1,200 @@
+"""A shelf review belongs to the decision at click time, not to a 90-second save."""
+
+import asyncio
+import json
+
+import pytest
+
+from main_logic.hobby_ledger import HobbyLedger
+from main_logic.role_runtime import issues, resources
+from tests.support.loop_waits import wait_until
+from tests.unit.test_dedicated_judgment import dedicated as dedicated
+from tests.unit.test_installed_stage import work_clock as work_clock
+from tests.unit.test_life_journey import _action, _frames, _reserve_pair, _send_text, window as window
+from tests.unit.test_role_supervisor import collect
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+async def _save(owner, studio, clock, *, remaining=90):
+    # Observe the unsolicited frame. A sync here could hide a stale panel.
+    count = len(_frames(owner))
+    clock.seconds += remaining
+    studio._timer._run()
+    await studio.settle()
+    await wait_until(lambda: len(_frames(owner)) > count)
+    return _frames(owner)[-1]["plan"]
+
+
+async def _ready(owner):
+    await collect(owner.component("reviews"))
+    await wait_until(lambda: _frames(owner)[-1]["plan"]["status"] == "ready")
+    return _frames(owner)[-1]["plan"]
+
+
+@pytest.mark.parametrize("state", ["pending", "ready", "unconfigured"])
+async def test_ordinary_save_updates_the_panel_without_restarting_or_extending_advice(
+    window, work_clock, dedicated, monkeypatch, state,
+):
+    factory, client = dedicated
+    if state == "unconfigured":
+        monkeypatch.delenv("NEKO_DELIBERATION_MODEL")
+    started, release = asyncio.Event(), asyncio.Event()
+    answer = client.ainvoke.side_effect
+
+    async def respond(messages):
+        started.set()
+        await release.wait()
+        return await answer(messages)
+
+    client.ainvoke.side_effect = respond
+    async with window() as (owner, studio):
+        _, story = await _reserve_pair(owner, studio, work_clock)
+        assert (await _action(owner, "work"))["working"]
+        initial = (await _action(owner, "compare"))["plan"]
+        assert initial["journal_needed_s"] == 600
+        factory.assert_not_called()
+        # Ask one second before the save in the pending case. The provider
+        # need not outlive its own timeout to overlap an ordinary checkpoint.
+        remaining = 1 if state == "pending" else 90
+        work_clock.seconds += 90 - remaining
+        requested = (await _action(owner, "review"))["plan"]
+        if state == "unconfigured":
+            assert initial["status"] == "local" and requested == initial
+            assert await _save(owner, studio, work_clock) == {**initial, "journal_needed_s": 510}
+            factory.assert_not_called()
+            client.ainvoke.assert_not_called()
+            assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 0
+            return
+
+        assert requested["status"] == "pending"
+        await wait_until(started.is_set)
+        review = owner.component("reviews").active("life_plan")
+        expiry = review.timer
+        try:
+            if state == "ready":
+                release.set()
+                await _ready(owner)
+            monkeypatch.setattr(issues, "monotonic", lambda: review.issue._start + remaining)
+            saved = await _save(owner, studio, work_clock, remaining=remaining)
+            assert HobbyLedger(*studio.identity, create=False).read(story.id).seconds == 390
+            assert saved["status"] == state and saved["journal_needed_s"] == 510
+            assert saved["next"] == initial["next"]
+            assert (await _action(owner, "review"))["plan"] == saved
+        finally:
+            release.set()
+        ready = await _ready(owner)
+        assert ready["journal_needed_s"] == 510 and ready["advice"]["suggestion"] == "Wait"
+        _, request = client.ainvoke.await_args.args[0]
+        assert json.loads(request.content)["facts"]["story_to_next_stage_s"] == "600"
+
+        # A second click just before expiry must not buy another two minutes.
+        monkeypatch.setattr(issues, "monotonic", lambda: review.issue._start + 119.99)
+        for op in ("sync", "review"):
+            frame = await _action(owner, op)
+            assert frame["result"] == "ok" and frame["plan"] == ready
+        assert not expiry.cancelled()
+        monkeypatch.setattr(issues, "monotonic", lambda: review.issue._start + 120)
+        expiry._run()
+        await wait_until(lambda: _frames(owner)[-1]["plan"]["status"] == "available")
+        assert _frames(owner)[-1]["plan"] == {**initial, "journal_needed_s": 510}
+        factory.assert_awaited_once()
+        client.ainvoke.assert_awaited_once()
+        counts = resources.inference_budget.snapshot()["deliberation"]
+        assert counts["attempts"] == counts["usage_reports"] == 1
+        owner.manager.session.stream_text.assert_not_awaited()
+
+
+@pytest.mark.parametrize("change", ["stage", "priority", "postpone", "choose_cover"])
+async def test_changed_decision_withdraws_visible_advice_without_a_second_call(window, work_clock, dedicated, change):
+    async with window() as (owner, studio):
+        await _reserve_pair(owner, studio, work_clock)
+        if change == "priority":
+            # Two days left. The story is closer until cover work overtakes it.
+            await _action(owner, "postpone")
+            await _action(owner, "choose_cover")
+        if change in ("stage", "priority"):
+            await _action(owner, "work")
+            work_clock.seconds += 510 if change == "stage" else 120
+            await _action(owner, "leisure")
+            await _action(owner, "work")
+        assert (await _action(owner, "compare"))["plan"]["status"] == "available"
+        assert (await _action(owner, "review"))["plan"]["status"] == "pending"
+        before = await _ready(owner)
+        if change in ("stage", "priority"):
+            after = await _save(owner, studio, work_clock)
+            if change == "stage":
+                assert (before["journal_needed_s"], after["journal_needed_s"]) == (90, 900)
+                assert studio.work.stage == 2 and after["next"] == before["next"]
+            else:
+                assert (before["next"], after["next"]) == ("journal", "cover_layout")
+                assert studio.work.stage == 1
+        else:
+            frame = await _action(owner, change)
+            assert frame["result"] == "ok"
+            after = frame["plan"]
+        assert after["status"] == "available" and "advice" not in after
+        assert (await _action(owner, "sync"))["plan"] == after
+        dedicated[1].ainvoke.assert_awaited_once()
+        owner.manager.session.stream_text.assert_not_awaited()
+
+
+async def test_entering_work_does_not_withdraw_the_same_draft_while_the_visit_commits(window, work_clock, dedicated):
+    async with window() as (owner, studio):
+        await _reserve_pair(owner, studio, work_clock)
+        await _action(owner, "compare")
+        await _action(owner, "review")
+        ready = await _ready(owner)
+        await _send_text(owner, "一起工作吧")
+        await wait_until(lambda: _frames(owner)[-1]["working"])
+        assert _frames(owner)[-1]["plan"] == ready
+        dedicated[1].ainvoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
+    window, work_clock, dedicated, monkeypatch, handoff,
+):
+    from main_logic.role_runtime import install_life
+
+    async with window() as (owner, studio):
+        await _reserve_pair(owner, studio, work_clock)
+        await _action(owner, "work")
+        await _action(owner, "compare")
+        await _action(owner, "review")
+        await _ready(owner)
+        review = owner.component("reviews").active("life_plan")
+
+        def busy(*args, **kwargs):
+            raise install_life.LedgerBusy()
+
+        with monkeypatch.context() as blocked:
+            # Exhaust retries without real sleeps. No save or further user
+            # action should be necessary to withdraw an expired suggestion.
+            blocked.setattr(HobbyLedger, "advance_interval", busy)
+            work_clock.seconds += 90
+            studio._timer._run()
+            await asyncio.shield(studio._worker)
+            for _ in install_life._BUSY_RETRIES:
+                studio._retry._run()
+                await asyncio.shield(studio._worker)
+            assert studio._retry is None and studio.writing and studio.pending_seconds() == 90
+            count = len(_frames(owner))
+            blocked.setattr(issues, "monotonic", lambda: review.issue._start + 120)
+            review.timer._run()
+            if handoff:
+                owner.manager.websocket._neko_action_scope = "replacement"
+            await owner.component("life_surface").page.worker
+            if handoff:
+                assert len(_frames(owner)) == count
+            else:
+                withdrawn, = _frames(owner)[count:]
+                assert withdrawn["plan"] is withdrawn["work"] is withdrawn["reserved_title"] is None
+                assert not withdrawn["discover"] and "op" not in withdrawn
+        await studio.settle()
+        assert studio.work.seconds == 390
+        if not handoff:
+            await wait_until(lambda: _frames(owner)[-1]["plan"] is not None)
+            assert _frames(owner)[-1]["plan"]["status"] == "available"
+            assert _frames(owner)[-1]["plan"]["journal_needed_s"] == 510
+        dedicated[1].ainvoke.assert_awaited_once()

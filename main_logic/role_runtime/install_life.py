@@ -526,11 +526,16 @@ class Studio:
             return None
         return self.work
 
-    def settled_agenda(self) -> life_agenda.Agenda | None:
-        """Both drafts and the naming commitment belong to the same ledger snapshot."""
+    def settled_agenda(self, *, allow_credit: bool = False) -> life_agenda.Agenda | None:
+        """Both drafts and the commitment belong to the same ledger snapshot.
+
+        Only an existing review can stay alive on the last settled snapshot
+        during a pure credit write. New reads and display wait for settlement.
+        """
         if (self._closed or not self.owner.current() or self.work is None
                 or self._stage_changed is None or self._stage_changed()
-                or any(job.command in _AGENDA_WRITES for job in self._queue)):
+                or any(job.command in _AGENDA_WRITES and not (allow_credit and job.command == "credit")
+                       for job in self._queue)):
             return None
         return self.work.agenda
 

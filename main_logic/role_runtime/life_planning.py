@@ -6,6 +6,8 @@ may ask for a second opinion, never a timer, a save, or a chat turn.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from . import settings, supervisor
 from .action_confirm import Controller
 from .issues import Issue
@@ -31,31 +33,68 @@ class _ShelfLifetime:
         self.host.active(_PURPOSE)
 
 
-def _issue(owner, studio, agenda, today, controller):
+def _next_step(agenda, today):
+    if (not agenda or not agenda.naming_day or not agenda.cover or not agenda.journal
+            or agenda.naming_cover != agenda.cover):
+        return None
+    layout_s = agenda.cover.next_stage_seconds
+    story_s = agenda.journal.next_stage_seconds
+    if layout_s is None or story_s is None:
+        return None
+    days = (agenda.naming_day - today).days
+    if days <= 0:
+        return "name_together"
+    # Leave the title open before the joint decision. The ledger still
+    # credits all earned time even if the user chooses to finish the cover.
+    if agenda.cover.stage < 3 and (days == 1 or layout_s <= story_s):
+        return "cover_layout"
+    return "journal"
+
+
+def _same_stage(previous, current):
+    return (current.seconds >= previous.seconds and current.stage == previous.stage
+            and replace(current, seconds=previous.seconds) == previous)
+
+
+def _issue(owner, studio, agenda, today, controller, step):
     from utils.language_utils import normalize_language_code
 
     language = getattr(owner.manager, "user_language", None)
     locale = normalize_language_code(language or "zh", format="full")
     session = FirstSessionScope(owner)
     generation = owner.reload_generation
+    selected = studio.work.id, studio.work.selection
+    last = agenda
 
     def current():
+        nonlocal last
         # A connected shelf can precede the first chat session. Let that
         # session open exactly once. Ordinary chat turns don't own this view.
-        return (
+        if not (
             session.current(owner, owner.input_revision, generation)
             and controller.current(owner.manager)
             and getattr(owner.manager, "user_language", None) == language
             and owner.component("life") is studio and studio.today() == today
-            and studio.settled_agenda() == agenda
-        )
+        ):
+            return False
+        now = studio.settled_agenda(allow_credit=True)
+        if (_next_step(now, today) != step or now.revision != agenda.revision
+                or now.naming_day != agenda.naming_day
+                or (studio.work.id, studio.work.selection) != selected
+                or not _same_stage(last.cover, now.cover)
+                or not _same_stage(last.journal, now.journal)):
+            return False
+        # Observe monotonic progress, never rewrite the request's cited facts.
+        last = now
+        return True
 
     cover, journal = agenda.cover, agenda.journal
     # IDs stay in the host's private comparison key. No titles, raw content,
     # precise calendar dates, chat history or role identifiers go to the model.
     return Issue(
         kind="hobby", purpose=_PURPOSE,
-        key=(agenda.revision, today, agenda.naming_day, cover.id, cover.seconds, journal.id, journal.seconds, locale),
+        key=(agenda.revision, today, agenda.naming_day, selected, cover.id, cover.seconds,
+             journal.id, journal.seconds, locale),
         question="Work on cover layout with the title left open, or continue the short story first? "
                  f"Suggest a checkpoint, when to reconsider and what needs the user's choice. Reply in {locale}.",
         facts=(
@@ -75,31 +114,20 @@ def plan(owner, *, request: bool = False) -> dict | None:
     host = owner.component("reviews")
     prior = host.active(_PURPOSE) if host else None
     agenda = studio.settled_agenda()
-    if (not agenda or not agenda.naming_day or not agenda.cover or not agenda.journal
-            or agenda.naming_cover != agenda.cover):
-        return None
-    cover, journal = agenda.cover, agenda.journal
-    layout_s, story_s = cover.next_stage_seconds, journal.next_stage_seconds
-    if layout_s is None or story_s is None:
-        return None
-
     today = studio.today()
-    days = (agenda.naming_day - today).days
-    # Don't recommend bringing a cover to its final stage before the joint
-    # decision. This is guidance only. The ledger retains all earned time.
-    options = days > 0 and cover.stage < 3
-    step = "name_together"
-    if days > 0:
-        step = "cover_layout" if options and (days == 1 or layout_s <= story_s) else "journal"
+    step = _next_step(agenda, today)
+    if step is None:
+        return None
+    options = agenda.naming_day > today and agenda.cover.stage < 3
     view = dict(next=step, naming_day=agenda.naming_day.isoformat(), status="local",
-                cover_needed_s=layout_s, journal_needed_s=story_s)
+                cover_needed_s=agenda.cover.next_stage_seconds, journal_needed_s=agenda.journal.next_stage_seconds)
     if not options or not host or _PURPOSE not in host.resolvers or not settings.deliberation_enabled():
         return view
     controller = Controller(owner.manager)
     if not controller.current(owner.manager):
         return view
-    if request is True:
-        prior = host.offer(_issue(owner, studio, agenda, today, controller), source="expression")
+    if request is True and prior is None:
+        prior = host.offer(_issue(owner, studio, agenda, today, controller, step), source="expression")
         if prior is None:
             return view
     if prior is None:
@@ -123,17 +151,23 @@ def refresh(owner, *, source: str) -> None:
     # load the same appointment and make the old evidence appear current.
     if studio.writing and not studio.disabled:
         return
-    if host.active(_PURPOSE):
-        agenda = studio.settled_agenda()
-        if agenda is not None:
-            host.offer(_issue(owner, studio, agenda, studio.today(), Controller(owner.manager)), source=source)
+    if prior := host.active(_PURPOSE):
+        # active() verified the current selection, stages and local order.
+        # Join the original facts and deadline even after a clock settlement.
+        host.offer(prior.issue, source=source)
+
+
+def has_active_review(owner) -> bool:
+    """Check the registered shelf decision without admitting a new request."""
+    host = owner.component("reviews")
+    return host is not None and host.active(_PURPOSE) is not None
 
 
 def _changed(owner):
     from . import life_surface
 
     if studio := owner.component("life"):
-        life_surface.changed(studio)
+        life_surface.changed(studio, review_changed=True)
 
 
 def install(host):

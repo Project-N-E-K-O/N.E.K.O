@@ -12,8 +12,8 @@ from weakref import ref
 
 import pytest
 
-from main_logic.hobby_ledger import HobbyLedger, WorkInfo
-from main_logic.role_runtime import expression, life_planning, resources, runtime
+from main_logic.hobby_ledger import Agenda, HobbyLedger, WorkInfo
+from main_logic.role_runtime import expression, issues, life_planning, resources, runtime
 from main_logic.role_runtime.life_planning import plan, refresh
 from tests.support.loop_waits import wait_until
 from tests.unit.test_role_supervisor import collect, create as create, reply, say
@@ -41,17 +41,18 @@ def shelf(create, tmp_path, monkeypatch):
 
         cover, story = draft("cover", 180), draft("journal", 810)
         studio = owner.attach("life", SimpleNamespace(owner=owner, writing=False, today=lambda: THURSDAY))
-        studio.agenda = SimpleNamespace(
+        studio.work = SimpleNamespace(id=story.id, selection=2)
+        studio.agenda = Agenda(
             cover=cover, journal=story, naming_day=FRIDAY, naming_cover=cover, revision=1,
         )
-        studio.settled_agenda = lambda: studio.agenda
+        studio.settled_agenda = lambda *, allow_credit=False: studio.agenda
         return owner, host, reason, studio, notify
 
     return make
 
 
 def change(studio, **fields):
-    studio.agenda = SimpleNamespace(**{**vars(studio.agenda), **fields})
+    studio.agenda = replace(studio.agenda, **fields)
     refresh(studio.owner, source="specialist")
 
 
@@ -313,9 +314,51 @@ async def test_shelf_review_never_replaces_an_ongoing_chat_subject(shelf):
     assert len(reason.await_args_list) == 2
 
 
-@pytest.mark.parametrize("case", ["move", "cancel_rebook", "day", "reload", "session", "socket", "progress", "disable"])
+@pytest.mark.parametrize("timing", ["pending", "ready"])
+async def test_progress_keeps_original_review_and_deadline_without_rebuying_it(shelf, timing, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(question, facts):
+        started.set()
+        await release.wait()
+        return reply(question, facts)
+
+    owner, host, reason, studio, _ = shelf(reasoner=slow)
+    initial = plan(owner, request=True)
+    assert initial["journal_needed_s"] == 90
+    await asyncio.wait_for(started.wait(), 1)
+    if timing == "ready":
+        release.set()
+        await collect(host)
+    item = host.active("life_plan")
+    original, timer = item.issue, item.timer
+    for seconds in (830, 860):
+        change(studio, journal=replace(studio.agenda.journal, seconds=seconds))
+        refresh(owner, source="brainstem")
+        current = plan(owner)
+        assert current["status"] == timing and current["journal_needed_s"] == 900 - seconds
+        assert plan(owner, request=True) == current
+        assert host.active("life_plan") is item and item.issue is original and item.timer is timer
+    release.set()
+    await collect(host)
+    assert plan(owner)["status"] == "ready"
+    assert reason.await_args.args[1]["story_to_next_stage_s"] == "90"
+    assert {key: value for key, _, value in original.facts}["story_to_next_stage_s"] == "90"
+    monkeypatch.setattr(issues, "monotonic", lambda: original._start + 120)
+    assert plan(owner)["status"] == "available"
+    assert host.active("life_plan") is None
+    reason.assert_awaited_once()
+
+
+@pytest.mark.parametrize("case", [
+    "move", "cancel_rebook", "day", "reload", "session", "socket", "stage", "selection",
+    "draft", "priority", "rollback", "disable",
+])
 async def test_old_review_cannot_follow_a_new_target_or_controller(shelf, monkeypatch, case):
     owner, host, reason, studio, _ = shelf()
+    if case == "priority":
+        cover = replace(studio.agenda.cover, seconds=840)
+        change(studio, cover=cover, naming_cover=cover, naming_day=FRIDAY + timedelta(days=1))
     plan(owner, request=True)
     await collect(host)
     assert plan(owner)["status"] == "ready"
@@ -333,8 +376,20 @@ async def test_old_review_cannot_follow_a_new_target_or_controller(shelf, monkey
         owner.manager.session = object()
     elif case == "socket":
         owner.manager.websocket = SimpleNamespace(_neko_action_scope="page")
-    elif case == "progress":
+    elif case == "stage":
+        change(studio, journal=replace(studio.agenda.journal, seconds=900))
+    elif case == "selection":
+        studio.work.selection += 2  # Switch away and back to the original draft.
+    elif case == "draft":
+        change(studio, journal=replace(studio.agenda.journal, id="another-draft"))
+    elif case == "priority":
+        assert plan(owner)["next"] == "cover_layout"
+        change(studio, journal=replace(studio.agenda.journal, seconds=870))
+        assert plan(owner)["next"] == "journal"
+    elif case == "rollback":
         change(studio, journal=replace(studio.agenda.journal, seconds=830))
+        assert host.active("life_plan") is item
+        change(studio, journal=replace(studio.agenda.journal, seconds=820))
     else:
         monkeypatch.setenv("NEKO_DELIBERATION", "0")
     refresh(owner, source="brainstem")
@@ -423,6 +478,75 @@ async def test_incomplete_or_unavailable_advice_preserves_the_local_answer(shelf
     assert [row.kind for row in owner.kernel.list_sessions()] == ["expression"]
     assert reason.await_count == int(case != "budget")
     notify.assert_called_once_with(owner)
+
+
+@pytest.mark.parametrize("finish", ["keep", "stage", "expire", "choose"])
+async def test_review_resolving_during_a_real_clock_save_is_only_shown_after_revalidation(
+    create, tmp_path, monkeypatch, finish,
+):
+    from main_logic.role_runtime import install_life, install_work
+    from main_logic.role_runtime.life_agenda import NamingEdit
+
+    started, release = asyncio.Event(), asyncio.Event()
+    writing, resume = asyncio.Event(), asyncio.Event()
+
+    async def delayed(question, facts):
+        started.set()
+        await release.wait()
+        return reply(question, facts)
+
+    async def hold_write(feature):
+        writing.set()
+        await resume.wait()
+        return True
+
+    monkeypatch.setattr(install_work, "selected", AsyncMock(return_value=True))
+    owner, host, reason = create(reasoner=delayed)
+    owner.manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
+    owner.manager.websocket = SimpleNamespace(_neko_action_scope="page", send_json=AsyncMock())
+    install_work.install(owner)
+    install_life.install(owner)
+    studio = owner.component("life")
+    studio.today = lambda: THURSDAY
+    studio.desk.clock = lambda: 0
+    book = HobbyLedger(*studio.identity)
+    cover = book.visit(THURSDAY, choice="cover")
+    story = book.visit(THURSDAY, choice="journal")
+    book.advance(story.id, seconds=810 if finish == "stage" else 400, event_id="earlier")
+    assert studio.desk.select("work")
+    await studio.settle()
+    assert await studio.update_agenda(NamingEdit(cover.id, 0, FRIDAY), authorized=lambda: True)
+    assert plan(owner, request=True)["status"] == "pending"
+    await asyncio.wait_for(started.wait(), 1)
+    item = host.active("life_plan")
+    monkeypatch.setattr(install_work, "selected", hold_write)
+    studio.desk.clock = lambda: 90
+    studio._timer._run()
+    await asyncio.wait_for(writing.wait(), 1)
+    try:
+        assert studio.settled_agenda() is None and plan(owner) is None
+        if finish == "choose":
+            choice = asyncio.create_task(studio.choose("cover", authorized=lambda: True))
+            await asyncio.sleep(0)
+            assert studio.settled_agenda(allow_credit=True) is None
+        release.set()
+        await collect(host)
+        assert plan(owner) is None
+        if finish == "expire":
+            monkeypatch.setattr(issues, "monotonic", lambda: item.issue._start + 120)
+            item.timer._run()
+    finally:
+        resume.set()
+        await studio.settle()
+    if finish == "choose":
+        assert await choice
+    current = plan(owner)
+    if finish == "keep":
+        assert current["status"] == "ready" and current["journal_needed_s"] == 410
+        assert reason.await_args.args[1]["story_to_next_stage_s"] == "500"
+    else:
+        assert current["status"] == "available" and host.read(item) is None
+    reason.assert_awaited_once()
 
 
 @pytest.mark.parametrize("finish", [

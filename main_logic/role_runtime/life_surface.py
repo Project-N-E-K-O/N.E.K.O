@@ -94,12 +94,13 @@ class _Surface:
         if self.page and self.page.controller.socket is websocket:
             self.revoke()
 
-    def changed(self):
-        if self.studio.writing:
+    def changed(self, *, review_changed=False):
+        if not self.studio.writing:
+            self.observe()
+        elif not review_changed:
             return
-        self.observe()
         if self.page and self.page.current():
-            self.page.changed()
+            self.page.changed(review_changed=review_changed)
 
 
 class _Page:
@@ -114,6 +115,7 @@ class _Page:
         self.revision = self.version = self.last = None
         self.work_id = self.work_key = self.worker = None
         self.dirty = False
+        self.withdrawn = False
         self.plan_requested = False
         self.discovery = self.card = None
 
@@ -122,7 +124,11 @@ class _Page:
                 and self.owner.reload_generation == self.generation
                 and self.controller.current(self.owner.manager) and self.available())
 
-    def changed(self):
+    def changed(self, *, review_changed=False):
+        if review_changed:
+            # An ordinary visit can temporarily hide the agenda. Only the
+            # review service's own notification can withdraw a busy view.
+            self.withdrawn = not life_planning.has_active_review(self.owner)
         self.dirty = True
         if self.worker is None:
             self.worker = asyncio.create_task(self._push(), name="neko-studio-view")
@@ -156,15 +162,18 @@ class _Page:
         if not self.current():
             return
         studio, surface = self.studio, self.surface
-        if studio.writing:
-            if not op:
-                return
+        if studio.writing and op:
             await studio.settle()
             if not self.current():
                 return
             if studio.writing:
                 result = "unavailable"
-        self.dirty = False
+        elif studio.writing:
+            # Exhausted retries may leave a save queued past the review's deadline.
+            shown = self.last and self.last.get("plan")
+            if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
+                return
+        self.dirty = self.withdrawn = False
         version = self._version()
         if version != self.version:
             self.revision, self.version = uuid4().hex, version
@@ -174,10 +183,12 @@ class _Page:
         work = studio.work if enabled else None
         agenda = studio.settled_agenda() if enabled else None
         can_compare = bool(agenda and agenda.journal and agenda.cover and agenda.naming_cover == agenda.cover)
-        if not can_compare:
+        # While a save is blocked, withdraw the view without replaying the
+        # last draft, naming choices or discovery. Restore it on settlement.
+        if not can_compare and not studio.writing:
             self.plan_requested = False
         plan = None
-        if self.plan_requested:
+        if self.plan_requested and can_compare:
             plan = life_planning.plan(self.owner, request=op == "review" and result == "ok")
         if op in ("compare", "review") and result == "ok" and not plan:
             result = "unavailable"
@@ -189,7 +200,7 @@ class _Page:
         if work and known_title(work.kind, work.title):
             view = dict(key=self.work_key, kind=work.kind, stage=work.stage, complete=work.complete, title=work.title)
         discover = False
-        if surface.pending and studio.desk.mode == "leisure":
+        if surface.pending and studio.desk.mode == "leisure" and not studio.writing:
             # Spend the single opportunity even when muted. A send is not a display receipt.
             discover = bool(view and work.complete and surface.pending == work.id and not studio.working
                             and studio.desk.read()["initiative"] != "quiet")
@@ -315,11 +326,11 @@ def visible(studio) -> bool:
     return bool(view and view.studio is studio and view.page and view.page.current())
 
 
-def changed(studio):
+def changed(studio, *, review_changed=False):
     """Called after a studio transition/commit or completion of a requested judgment."""
     surface = studio.owner.component("life_surface")
     if surface is not None and surface.studio is studio:
-        surface.changed()
+        surface.changed(review_changed=review_changed)
 
 
 async def handle(manager, websocket, message, *, available=lambda: True):
