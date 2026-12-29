@@ -697,29 +697,36 @@
         const app = window.live2dManager?.pixi_app;
         const model = window.live2dManager?.getCurrentModel?.();
         if (!app?.stage || !model || model.destroyed) return;
-        if (!wide.matches) {
+        const desktop = app.renderer.nekoDesktopPreview;
+        if (!wide.matches && !desktop) {
             app.stage.position.set(0);
             app.stage.scale.set(1);
             return;
         }
-        const { width, height } = app.renderer.screen;
+        // PIXI keeps a desktop-sized canvas. Frame only the part visible in the window.
+        const { screen } = app.renderer;
+        const width = desktop ? Math.min(screen.width, window.innerWidth) : screen.width;
+        const height = desktop ? Math.min(screen.height, window.innerHeight) : screen.height;
         if (!model.height || !height || !width) return;
+        const focusX = width * (wide.matches ? .35 : .65);
         const centerX = model.x + (0.5 - model.anchor.x) * model.width;
         const centerY = model.y + (0.5 - model.anchor.y) * model.height;
         // Scale before rasterization to keep the full figure sharp in the dressing room.
         if (panel.hasAttribute('data-closeup')) {
             const magnification = Math.min(2.1 * height / model.height, 1.08 * width / model.width);
             app.stage.scale.set(magnification);
-            app.stage.position.set(width * .35 - centerX * magnification,
+            app.stage.position.set(focusX - centerX * magnification,
                 height * .42 - (centerY - model.height * .32) * magnification);
             return;
         }
         const zoom = Math.min(0.87 * height / model.height, 0.54 * width / model.width);
         app.stage.scale.set(zoom);
-        app.stage.position.set(width * 0.35 - centerX * zoom, height * 0.55 - centerY * zoom);
+        app.stage.position.set(focusX - centerX * zoom, height * 0.55 - centerY * zoom);
     }
     window.addEventListener('wardrobe:model-ready', framePreview);
-    new ResizeObserver(framePreview).observe(canvas);
+    const previewResize = new ResizeObserver(framePreview);
+    previewResize.observe(canvas);
+    previewResize.observe(canvas.parentElement);
     const center = panel.querySelector('.holo-center');
 
     // Crop only the preview camera. Model position, scale and rotation belong to the desktop.

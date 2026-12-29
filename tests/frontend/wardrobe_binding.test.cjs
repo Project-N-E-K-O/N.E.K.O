@@ -15,6 +15,55 @@ function section(start, end) {
     return source.slice(from, to);
 }
 
+test('Live2D preview fits the visible window without moving the desktop model', t => {
+    const {window} = new (require('jsdom').JSDOM)(
+        '<div><canvas id="live2d-canvas" style="width:1920px;height:1080px"></canvas></div>' +
+        '<aside class="mode-live2d"><button class="holo-center"></button></aside>');
+    t.after(()=>window.close());
+    const {document} = window;
+    const panel = document.querySelector('aside');
+    const canvas = document.querySelector('canvas');
+    const model = {x:1744,y:700,width:500,height:600,anchor:{x:.65,y:.75},scale:{x:.1,y:.1}};
+    const original = structuredClone(model);
+    const stage = {
+        position:{set(x,y=x){this.x=x;this.y=y;}},
+        scale:{set(x){this.x=x;}}
+    };
+    const renderer = {screen:{width:1920,height:1080},nekoDesktopPreview:true};
+    window.live2dManager = {pixi_app:{stage,renderer,view:canvas},getCurrentModel:()=>model};
+    const wide = {get matches(){return window.innerWidth>=850 && window.innerHeight>=520;}};
+    const src = fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    vm.runInNewContext(src.slice(src.indexOf('// Frame the preview'),src.indexOf('function translateFace(')),{
+        window,document,panel,matchMedia:()=>wide,is3D:()=>false,isPNG:()=>false,
+        ResizeObserver:class {observe(){}},clearTimeout(){},setTimeout(fn){fn();}
+    });
+    function checkFrame() {
+        const zoom = stage.scale.x;
+        const left = stage.position.x + (model.x-model.anchor.x*model.width)*zoom;
+        const top = stage.position.y + (model.y-model.anchor.y*model.height)*zoom;
+        const width = window.innerWidth;
+        assert.ok(top>=0 && top+model.height*zoom<=window.innerHeight,'full height at '+width);
+        assert.ok(left>=(wide.matches?0:280) && left+model.width*zoom<=(wide.matches?width*.64:width),
+            'clear of the sidebar at '+width);
+        assert.deepEqual(model,original);
+        assert.equal(canvas.style.width,'1920px');
+        assert.equal(canvas.style.height,'1080px');
+    }
+    for (const [width,height] of [[1200,760],[1000,700],[800,700],[1200,760]]) {
+        window.innerWidth=width;
+        window.innerHeight=height;
+        window.dispatchEvent(new window.Event(width===1200?'wardrobe:model-ready':'resize'));
+        checkFrame();
+        stage.position.set(0);
+        panel.querySelector('.holo-center').click();
+        checkFrame();
+    }
+    renderer.nekoDesktopPreview=false;
+    window.innerWidth=720;
+    window.dispatchEvent(new window.Event('resize'));
+    assert.deepEqual([stage.scale.x,stage.position.x,stage.position.y],[1,0,0]);
+});
+
 test('cancel leaves the URL and pending reload intact, confirmation notifies A before loading B', async () => {
     const events = [];
     const window = { _modelManagerCharacterName: 'A', _modelManagerHasSaved: true, hasUnsavedChanges: true };
