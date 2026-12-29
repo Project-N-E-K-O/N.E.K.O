@@ -20,6 +20,7 @@ class _View:
         self.lock = asyncio.Lock()
         self.revision: int | None = None
         self.enabled: bool | None = None
+        self.applied = True
 
     def publish(self, snapshot) -> bool:
         from . import life_surface
@@ -27,9 +28,9 @@ class _View:
         previous = self.enabled
         self.revision = snapshot.revision if snapshot else None
         self.enabled = install_work.resolve_choice("hobbies", snapshot.settings) if snapshot else None
-        if previous is self.enabled:
+        if previous is self.enabled and self.applied:
             return True
-        applied = True
+        self.applied = True
         for studio, view in list(_studios.items()):
             # A temporarily reloading role must stop accruing time on opt-out too.
             if view is self and studio.owner._attached():
@@ -39,8 +40,8 @@ class _View:
                     life_surface.changed(studio)
                 except Exception:
                     # One failing desk must not stop the others from observing a committed opt-out.
-                    applied = False
-        return applied
+                    self.applied = False
+        return self.applied
 
     async def refresh(self):
         from utils import preferences
@@ -52,6 +53,27 @@ class _View:
         except Exception:
             snapshot = None
         self.publish(snapshot)
+
+    async def save(self, enabled: bool, current: Callable[[], bool]) -> bool:
+        from utils import chat_avatar_connections, preferences
+
+        if install_work.locked("hobbies") or current() is not True:
+            return False
+        try:
+            result = await preferences.asave_global_conversation_settings_versioned(
+                {_KEY: enabled}, expected_revision=self.revision,
+            )
+        except Exception:
+            return False
+        if not result.success or result.conflict or result.snapshot.settings.get(_KEY) is not enabled:
+            await self.refresh()
+            return False
+        applied = self.publish(result.snapshot)
+        try:
+            changed = await chat_avatar_connections.notify_conversation_settings_write_result(result)
+        except Exception:
+            return False
+        return applied and self.enabled is enabled and _KEY in (changed or ())
 
 
 _studios = WeakKeyDictionary()
@@ -87,29 +109,25 @@ def fields(owner) -> dict:
 
 async def change(owner, enabled: bool, *, current: Callable[[], bool]) -> bool:
     """Write one field at the displayed revision. Never replay a stale click."""
-    from utils import chat_avatar_connections, preferences
-
     view = _view(owner)
     if view is None or type(enabled) is not bool or view.revision is None or view.enabled is enabled:
         return False
+
+    def authorized():
+        return owner.current() and current() is True
+
+    if not authorized():
+        return False
     revision = view.revision
     async with view.lock:
-        if (view.revision != revision or install_work.locked("hobbies")
-                or not owner.current() or not current()):
+        if view.revision != revision:
             return False
+        # The worker thread may already have replaced the file when its requesting
+        # page disconnects. Finish projecting that commit before releasing the lock.
+        write = asyncio.create_task(view.save(enabled, authorized), name="studio-choice")
         try:
-            result = await preferences.asave_global_conversation_settings_versioned(
-                {_KEY: enabled}, expected_revision=revision,
-            )
-        except Exception:
-            return False
-        if not result.success or result.conflict or result.snapshot.settings.get(_KEY) is not enabled:
-            await view.refresh()
-            return False
-        # The write belongs to the profile even if its requesting page has gone away.
-        applied = view.publish(result.snapshot)
-        try:
-            await chat_avatar_connections.notify_conversation_settings_write_result(result)
-        except Exception:
-            return False
-        return applied and view.enabled is enabled and owner.current() and current()
+            saved = await asyncio.shield(write)
+        except asyncio.CancelledError:
+            await write
+            raise
+        return saved and authorized()
