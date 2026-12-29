@@ -154,9 +154,19 @@ class _Page:
                 (work.id, work.selection, work.stage, work.title) if work else None,
                 agenda and agenda.revision, life_settings.fields(self.owner))
 
+    def _same_view(self, version, agenda):
+        if version != self.version:
+            return False
+        # Once a comparison is visible, its order belongs to the button's
+        # revision. The first comparison and progress alone keep the revision.
+        shown = self.last and self.last["plan"]
+        return not shown or shown["next"] == life_planning.next_step(agenda, self.studio.today())
+
     def _fresh(self, revision):
-        return (self.current() and revision is not None and revision == self.revision
-                and not self.studio.writing and self.version == self._version(self.studio.settled_agenda()))
+        if not self.current() or not revision or revision != self.revision or self.studio.writing:
+            return False
+        agenda = self.studio.settled_agenda()
+        return self._same_view(self._version(agenda), agenda)
 
     async def publish(self, op=None, result=None, request_id=None, *, requested_at=None):
         if not self.current():
@@ -184,9 +194,10 @@ class _Page:
         credit = studio.credit_only
         agenda = studio.settled_agenda(allow_credit=credit)
         version = self._version(agenda)
-        confirmed = (credit and agenda is not None and self.version == version
+        unchanged = self._same_view(version, agenda)
+        confirmed = (credit and agenda is not None and unchanged
                      and self.last is not None and self.last["work"] is not None)
-        if version != self.version:
+        if not unchanged:
             self.revision, self.version = uuid4().hex, version
             self.card = None
         settings = version[-1]
@@ -305,18 +316,13 @@ class _Page:
         studio = self.studio
         if not revision or revision != self.revision:
             return "stale"
-        waiting = studio.writing
-        if waiting and not await self._wait_for_credit():
+        if studio.writing and not await self._wait_for_credit():
             return "unavailable"
         if not self._fresh(revision):
             return "stale"
-        if op == "review" and (waiting or prior != (self.last and self.last["plan"])):
-            # A click on the previous decision is not permission to buy
-            # another judgment after expiry or a change in local priority.
-            now = life_planning.plan(self.owner)
-            if (not prior or not now or prior["next"] != now["next"]
-                    or now["status"] == "available" and prior["status"] != "available"):
-                return "stale"
+        if (op == "review" and prior and prior["status"] in ("pending", "ready")
+                and not life_planning.has_active_review(self.owner)):
+            return "stale"
         return None
 
     async def act(self, op, message, *, requested_at=None, prior=None):
