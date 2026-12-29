@@ -5311,6 +5311,41 @@ for (const initialUid of ['uid-b',null]) {
     }
 }
 
+for (const retry of ['recovered','offline','replaced']) {
+    test('VRM switch drops the previous motion when lighting fails, retry='+retry, async () => {
+        const {ctx, select, reload, target} = vrmReloadFixture();
+        ctx.linkedTarget = ctx.linkedUid = null;
+        ctx.e.restoreOwner = {name:'B',uid:'uid-b'};
+        ctx.getCharacterName = async () => 'C';
+        const fetch = ctx.RequestHelper.fetchJson;
+        let reads = 0;
+        ctx.RequestHelper.fetchJson = async url => {
+            if (url !== '/api/characters') return fetch(url);
+            if (++reads === 1 || retry === 'offline') throw new Error('offline');
+            if (retry === 'replaced') target.character_uid = 'replacement';
+            return {猫娘:{B:target}};
+        };
+        assert.equal(select.value,'a.vrma');
+        assert.equal(await reload(),true);
+        const expected = retry === 'recovered' ? 'b.vrma' : '_no_motion_';
+        assert.equal(select.value,expected);
+        assert.equal(ctx.lastVrmAnimationSelection,expected);
+        assert.equal(ctx.persistedVrmAnimationValue,retry === 'recovered' ? 'b.vrma' : null);
+        assert.equal(reads,2);
+    });
+}
+
+test('opening the VRM picker shares a character restore even without lighting settings', async () => {
+    const fixture = vrmReloadFixture();
+    const {ctx,select} = fixture;
+    fixture.failed = false;
+    const restore = ctx.loadVRMAnimations(false,false,()=>true,{name:'B',uid:'uid-b'});
+    const picker = ctx.loadVRMAnimations();
+    assert.equal(await restore,true);
+    assert.equal(await picker,true);
+    assert.equal(select.value,'b.vrma');
+});
+
 test('ordinary VRM switch keeps the model usable without saving stale settings until recovery', async () => {
     const fixture = vrmReloadFixture();
     const {ctx, reload} = fixture;

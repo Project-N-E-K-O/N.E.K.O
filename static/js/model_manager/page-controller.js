@@ -4670,8 +4670,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 加载 VRM 动作列表：用户导入动作与结构化动作清单共用一个选择器。
     async function loadVRMAnimations(refreshCatalog = false, restoreSettings = null, isCurrent = () => true, restoreOwner) {
         // 打开选择器时复用正在恢复的角色动作。上传或切换语言则等恢复完成后再刷新目录。
+        // 即使打光配置读取失败，指定了角色的请求仍负责恢复该角色的动作。
+        const restoring = Boolean(restoreSettings || restoreOwner);
         const pending = loadVRMAnimations.latest;
-        if (!restoreSettings && pending?.restore?.isCurrent()) {
+        if (!restoring && pending?.restore?.isCurrent()) {
             if (!refreshCatalog) return pending.restore.result;
             if (!await pending.restore.result || loadVRMAnimations.latest !== pending) return false;
         }
@@ -4680,7 +4682,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         loadVRMAnimations.latest = request;
         const result = populateVrmAnimations(restoreSettings,
             () => loadVRMAnimations.latest === request && isCurrent(), restoreOwner);
-        if (!restoreSettings) return result;
+        if (!restoring) return result;
         request.restore = { result, isCurrent };
         try {
             return await result;
@@ -4707,7 +4709,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (vrmAnimationSelect) {
                 // A character reload owns its selection. A catalog refresh keeps local edits.
-                const previousValue = restoreSettings ? null : vrmAnimationSelect.value;
+                const previousValue = restoreSettings || restoreOwner ? null : vrmAnimationSelect.value;
                 vrmAnimationSelect.innerHTML = '';
                 const noMotionOption = document.createElement('option');
                 noMotionOption.value = '_no_motion_';
@@ -6168,8 +6170,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const characterName = restoreOwner?.name ?? await getCharacterName();
             if (!characterName) return null;
 
-            const data = await RequestHelper.fetchJson('/api/characters');
+            const data = await RequestHelper.fetchJson('/api/characters', { cache: 'no-store' });
             const charData = data['猫娘']?.[characterName];
+            const uid = charData?._reserved?.character_uid || charData?.character_uid || null;
+            if (restoreOwner && restoreOwner.uid !== uid) return null;
             const saved = charData?.vrm_animation;
             return typeof saved === 'string' ? saved : null;
         } catch (error) {
