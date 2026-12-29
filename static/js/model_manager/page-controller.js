@@ -2288,9 +2288,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if ('mmd_animation' in modelData) submittedMotion = motion;
                 if ('mmd_idle_animation' in modelData) submittedIdle = idle;
             }
-            // A later settings read must never authorize a model PUT to a successor.
+            // A later roster or settings read must never authorize the loaded
+            // model's controls for a successor, regardless of model type.
             const loadedOwner = window._modelManagerLoadedOwner;
-            if (!linking && savingModelType === 'live3d' && loadedOwner?.name === characterName) {
+            if (!linking && loadedOwner?.name === characterName) {
                 if (modelData.expected_character_uid !== undefined && modelData.expected_character_uid !== loadedOwner.uid) {
                     throw new Error(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
                 }
@@ -7360,7 +7361,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function modelSaveBlocked() {
         return savingInProgress || characterLoading || (currentModelType === 'live3d' && Boolean(vrmSelectionLoad))
-            || isVrmUploadPreview();
+            || window.wardrobeCardSelectionPending?.() || isVrmUploadPreview();
     }
 
     function recordModelManagerSave(characterName, positionPath) {
@@ -9856,7 +9857,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.confirmWardrobeDiscard = () => showConfirm(
         t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
         t('dialogs.confirmLeave', '确认离开'), { danger: true });
-    window.previewWardrobeCharacter = async function (name, keepPreview = false, uid = null) {
+    window.previewWardrobeCharacter = async function (name, keepPreview = false, uid = null, {deferLink = false} = {}) {
         if (savingInProgress || characterLoading) return false;
         const cleanup = linkedSaveReceipt?.cleanup;
         const recoveryPending = cleanup?.restoreSource && !await restoreWardrobeSource(cleanup);
@@ -9870,6 +9871,42 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (recoveryPending && !await showConfirm(
             t('wardrobe.sourceRollbackPending', '原分组未能恢复。请检查存储空间和分组冲突，在关闭窗口前重试保存。') + '\n' + t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
             t('dialogs.confirmLeave', '确认离开'), { danger:true })) return false;
+        if (keepPreview) {
+            // Recovery may have refreshed the roster. Let the wardrobe check
+            // the candidate before changing the URL, linked UID or receipt.
+            const applyLink = () => beginWardrobePreview(name, true, uid);
+            return deferLink ? applyLink : applyLink();
+        }
+        const dirty = window.hasUnsavedChanges && (!window._savedModelSnapshot ||
+            window._modelManagerParameterEditedSinceSave || !snapshotsEqual(window._savedModelSnapshot, captureSettingsSnapshot()));
+        if (dirty && !recoveryPending && !await window.confirmWardrobeDiscard()) return false;
+        const {previous, link} = beginWardrobePreview(name, false, uid);
+        characterLoading = true;
+        try {
+            const savedControls = {};
+            if (await loadCurrentCharacterModel(null, uid, savedControls) !== true) {
+                history.replaceState(history.state, '', previous.url);
+                window._modelManagerCharacterName = previous.name;
+                window._modelManagerLocalLink = previous.localLink;
+                linkedTarget = previous.linkedTarget;
+                linkedUid = previous.linkedUid;
+                linkedSaveReceipt = previous.linkedSaveReceipt;
+                rememberModelManagerCharacterNameFallback(previous.name);
+                if (link) link.href = '/live2d_parameter_editor?lanlan_name=' + encodeURIComponent(previous.name);
+                const restored = await loadCurrentCharacterModel();
+                if (!restored && savePositionBtn) savePositionBtn.disabled = true;
+                showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
+                return false;
+            }
+            window._modelManagerModelChangedSinceSave = false;
+            window._savedModelSnapshot = { ...captureSettingsSnapshot(), ...savedControls };
+        } finally {
+            characterLoading = false;
+        }
+        return true;
+    };
+
+    function beginWardrobePreview(name, keepPreview, uid) {
         const url = new URL(location.href);
         url.searchParams.set('lanlan_name', name);
         if (keepPreview && name === window._modelManagerCharacterName) {
@@ -9885,9 +9922,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             markModelChangedForCardFacePrompt();
             return true;
         }
-        const dirty = window.hasUnsavedChanges && (!window._savedModelSnapshot ||
-            window._modelManagerParameterEditedSinceSave || !snapshotsEqual(window._savedModelSnapshot, captureSettingsSnapshot()));
-        if (!keepPreview && dirty && !recoveryPending && !await window.confirmWardrobeDiscard()) return false;
         if (window._modelManagerHasSaved && window._modelManagerCharacterName) {
             sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName });
         }
@@ -9909,32 +9943,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             window._savedModelSnapshot = null;
             window.hasUnsavedChanges = true;
             markModelChangedForCardFacePrompt();
-        } else {
-            characterLoading = true;
-            try {
-                const savedControls = {};
-                if (await loadCurrentCharacterModel(null, uid, savedControls) !== true) {
-                    history.replaceState(history.state, '', previous.url);
-                    window._modelManagerCharacterName = previous.name;
-                    window._modelManagerLocalLink = previous.localLink;
-                    linkedTarget = previous.linkedTarget;
-                    linkedUid = previous.linkedUid;
-                    linkedSaveReceipt = previous.linkedSaveReceipt;
-                    rememberModelManagerCharacterNameFallback(previous.name);
-                    if (link) link.href = '/live2d_parameter_editor?lanlan_name=' + encodeURIComponent(previous.name);
-                    const restored = await loadCurrentCharacterModel();
-                    if (!restored && savePositionBtn) savePositionBtn.disabled = true;
-                    showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
-                    return false;
-                }
-                window._modelManagerModelChangedSinceSave = false;
-                window._savedModelSnapshot = { ...captureSettingsSnapshot(), ...savedControls };
-            } finally {
-                characterLoading = false;
-            }
+            return true;
         }
-        return true;
-    };
+        return {previous, link};
+    }
 
     // Match appearance assets, never placement. Runtime fills omitted states
     // from idle/talking, while the server may infer a sibling metadata file.

@@ -1560,7 +1560,7 @@ async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2
         groupKey:name=>name, cardUid:name=>name==='A'?'uid-a':uid,
         RequestHelper:{fetchJson:async()=>({'猫娘':{B:{character_uid:uid}}})},
         groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k) ?? null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)},
-        window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
+        window:{previewWardrobeCharacter:async()=>()=>true}, groupWriteFailed:e=>{throw e;},
         readGroups:key=>({key, raw:data.get(key), entries:JSON.parse(data.get(key) || '[]')}),
         forms:{replaceChildren(){}}, wide:{matches:true}, savedOptions:options=>options.slice(0,1),
         initGroups(){
@@ -1784,7 +1784,7 @@ for (const mode of ['empty roster','link after offline','preview replaced draft'
         assert.equal(data.get(a),'[]');
         assert.equal(data.get(b),published);
         ctx.roster.D=d;
-        if (mode==='preview replaced draft') ctx.window.previewWardrobeCharacter=async()=>true;
+        if (mode==='preview replaced draft') ctx.window.previewWardrobeCharacter=async()=>()=>true;
         await ctx.linkCard('D',choice());
         assert.equal(ctx.window.hasWardrobeEditorDrafts(),true);
         assert.equal(ctx.window.commitWardrobeTransfer('D','uid-d',{}),true);
@@ -3983,16 +3983,24 @@ for (const mode of ['live2d','pngtuber','vrm','mmd']) {
             assert.equal(writes[0].payload.expected_character_uid,uid);
             assert.deepEqual(next.A,{character_uid:'replacement',live2d:'untouched'});
 
-            if (type==='live3d') {
-                // A conflicting owner discovered later must block the PUT entirely.
-                ctx.window._modelManagerLoadedOwner={name:'A',uid:'replacement'};
-                const conflict=await save.saveModelToCharacter(path,null,{
-                    characterName:'A',checkedUid:uid,isCurrentPreview:()=>true
-                });
-                assert.equal(conflict.status,'fail');
-                assert.equal(conflict.details.error.message,'wardrobe.bindingChangedRetry');
-                assert.equal(writes.length,1);
-            }
+            // The card can also be recreated between model load and the
+            // roster refresh completing a switch. Both roster reads now
+            // agree on the successor, but the controls still belong to A.
+            ctx.window._modelManagerLoadedOwner={name:'A',uid};
+            ctx.switching=true;
+            await ctx.characters();
+            ctx.switching=false;
+            assert.equal(ctx.roster.A.character_uid,'replacement');
+            await click();
+            assert.equal(writes.length,1);
+            // The reverse mismatch must also fail, including a null checked UID.
+            ctx.window._modelManagerLoadedOwner={name:'A',uid:'replacement'};
+            const conflict=await save.saveModelToCharacter(path || 'old',null,{
+                characterName:'A',checkedUid:uid,isCurrentPreview:()=>true
+            });
+            assert.equal(conflict.status,'fail');
+            assert.equal(conflict.details.error.message,'wardrobe.bindingChangedRetry');
+            assert.equal(writes.length,1);
         });
     }
 }
@@ -4079,6 +4087,55 @@ test('a save detecting a namesake leaves the requested card switch pending',asyn
     assert.equal(vm.runInNewContext('replacementPortraits.get(roster)?.uid',ctx),'replacement');
 });
 
+test('card manager selection blocks a new save until the requested switch finishes',async()=>{
+    const {ctx,next,loads}=restoreRosterFixture();
+    Object.assign(ctx,{savingInProgress:false,characterLoading:false,currentModelType:'live2d',isVrmUploadPreview:()=>false});
+    vm.runInNewContext(section('function modelSaveBlocked()', 'function recordModelManagerSave('),ctx);
+    const roster=Promise.withResolvers(), switchStarted=Promise.withResolvers(), switched=Promise.withResolvers();
+    ctx.RequestHelper.fetchJson=()=>roster.promise;
+    ctx.selectCharacter=async(...args)=>{
+        if (ctx.savingInProgress) return;
+        loads.push(args);
+        switchStarted.resolve();
+        return switched.promise;
+    };
+    const closing=ctx.characters('B',new Set(['A','B']),true);
+    assert.equal(ctx.modelSaveBlocked(),true);
+    roster.resolve({猫娘:next});
+    await switchStarted.promise;
+    assert.equal(ctx.modelSaveBlocked(),true);
+    switched.resolve(true);
+    await closing;
+    assert.deepEqual(loads,[['B','uid-b']]);
+    assert.equal(ctx.modelSaveBlocked(),false);
+    ctx.RequestHelper.fetchJson=async()=>{throw Error('offline');};
+    await assert.rejects(ctx.characters('B',null,true),/offline/);
+    assert.equal(ctx.modelSaveBlocked(),false);
+});
+
+for (const saveFirst of [true,false]) {
+    test('a save read started before page_config cannot replace a newer selection list, saveFirst='+saveFirst,async()=>{
+        const {ctx,next,loads}=restoreRosterFixture();
+        ctx.location.search='';
+        const config=Promise.withResolvers(), saveRead=Promise.withResolvers(), selectionRead=Promise.withResolvers();
+        let reads=0;
+        ctx.RequestHelper.fetchJson=url=>url==='/api/config/page_config'?config.promise:
+            (++reads===1?saveRead.promise:selectionRead.promise);
+        const closing=ctx.characters('B',new Set(['A','B']),true);
+        const saving=ctx.window.wardrobeCheckSaveTarget('A');
+        const stale={猫娘:{A:{character_uid:'replacement'},B:{character_uid:'old-b'}}};
+        if (saveFirst) {saveRead.resolve(stale);await saving;}
+        config.resolve({lanlan_name:'A'});
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(reads,2);
+        saveRead.resolve(stale);
+        assert.equal(await saving,false);
+        selectionRead.resolve({猫娘:next});
+        await closing;
+        assert.deepEqual(loads,[['B','uid-b']]);
+    });
+}
+
 test('an ownerless draft can explicitly link a new namesake without adopting a stale picker choice',async t=>{
     const {ctx,data,group}=await stageCollectionLink([],false,'live2d','uid-b',true,null);
     const oldKey=ctx.groupKey('B'),result={};
@@ -4123,11 +4180,38 @@ test('an ownerless draft can explicitly link a new namesake without adopting a s
     assert.deepEqual(warnings,['bindingChangedRetry']);
     assert.deepEqual(previews,[]);
     assert.equal(ctx.cardUid('B'),'');
+    // Suspend the real controller while it checks source recovery. A new
+    // namesake arriving here must not commit the stale link on either side.
+    const recovery=Promise.withResolvers(), started=Promise.withResolvers();
+    const receipt={cleanup:{restoreSource:()=>{started.resolve();return recovery.promise;}}};
+    const changes=[];
+    Object.assign(ctx,{URL,savingInProgress:false,characterLoading:false,linkedSaveReceipt:receipt,
+        linkedTarget:'B',linkedUid:'uid-b',location:{href:'https://example.test/?lanlan_name=B',search:'?lanlan_name=B'},
+        history:{replaceState:()=>changes.push('url')},markModelChangedForCardFacePrompt:()=>changes.push('changed')});
+    ctx.window._modelManagerCharacterName='B';
+    vm.runInNewContext(section('async function restoreWardrobeSource(', 'function modelSaveBlocked(')
+        +section('window.previewWardrobeCharacter =', 'async function loadCurrentCharacterModel'),ctx);
+    const draft=vm.runInNewContext('pendingTransfer',ctx);
+    choose().click();
+    await started.promise;
+    const latest={character_uid:'latest'};
+    cards.B=latest;
+    assert.equal(await ctx.refreshBindings({afterSave:true}),true);
+    recovery.resolve(true);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(warnings,['bindingChangedRetry','bindingChangedRetry']);
+    assert.equal(vm.runInNewContext('pendingTransfer',ctx),draft);
+    assert.equal(ctx.groupSnapshot,draft.destination);
+    assert.equal(ctx.linkedUid,'uid-b');
+    assert.equal(ctx.linkedSaveReceipt,receipt);
+    assert.equal(ctx.cardUid('B'),'');
+    assert.deepEqual(changes,[]);
     choose().click();
     await new Promise(resolve=>setImmediate(resolve));
-    assert.deepEqual(previews,[['B',true,'newer']]);
-    assert.equal(ctx.cardUid('B'),'newer');
-    assert.equal(ctx.window.commitWardrobeTransfer('B','newer',{}),true);
+    assert.deepEqual(changes,['url','changed']);
+    assert.equal(ctx.linkedUid,'latest');
+    assert.equal(ctx.roster.B,latest);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','latest',{}),true);
     assert.deepEqual(JSON.parse(data.get(ctx.groupKey('B')))[0].keys,group.keys);
     assert.equal(data.get(oldKey),published);
 });

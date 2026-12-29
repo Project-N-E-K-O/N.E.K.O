@@ -1448,7 +1448,12 @@
             // Recovery during preview can replace the draft. Never publish keys
             // calculated from the previous selection over that recovered group.
             const staged = pendingTransfer;
-            if (!await window.previewWardrobeCharacter(name, true, uid || null) || staged !== pendingTransfer) return;
+            const applyLink = await window.previewWardrobeCharacter(name, true, uid || null, {deferLink:true});
+            if (!applyLink || staged !== pendingTransfer) return;
+            const current = replacement && recoveryCandidate();
+            const valid = replacement ? current && current.uid === uid : isListedCard(name) && cardUid(name) === uid;
+            if (!valid) return bindingChanged();
+            applyLink();
             pendingTransfer = {
                 name, uid: uid || null, type: choice.type, keys, destination, originalOwners, recovering,
                 linkedKeys: new Set(keys),
@@ -1460,7 +1465,7 @@
                 remaining: groups.filter(group => group !== choice.group)
             };
             if (target !== name) window.clearWardrobeManualOptions?.();
-            if (replacement) roster = {...roster, [name]:replacement.card};
+            if (current) roster = {...roster, [name]:current.card};
             target = name;
             loadGroups(destination);
             initGroups(catalog());
@@ -1869,6 +1874,7 @@
 
     let portraitGeneration = 0;
     let pendingCardSelection = null;
+    window.wardrobeCardSelectionPending = () => pendingCardSelection?.generation === portraitGeneration;
     // A namesake can be selected through the normal discard check, but must
     // never be offered as a binding to the still-loaded preview's UID.
     const replacementPortraits = new WeakMap();
@@ -1933,6 +1939,10 @@
         const before = roster[target];
         if (!name || name !== target || !before) return bindingChanged();
         const generation = portraitGeneration;
+        // Without a name in the URL, the selection may still be waiting for
+        // page_config. Only a save read started after its roster read can win.
+        const selection = pendingCardSelection?.generation === generation ? pendingCardSelection : null;
+        const newerRead = selection?.readingRoster;
         const next = (await RequestHelper.fetchJson('/api/characters', {cache:'no-store'}))['猫娘'];
         const latest = next?.[name];
         const stillCurrent = () => name === target && sameAppearance(before, roster[target]);
@@ -1942,7 +1952,8 @@
             if (next && generation === portraitGeneration && !switching) {
                 // Preserve a pending switch, but don't let its older list undo
                 // this update if the user cancels the switch.
-                if (pendingCardSelection?.generation === generation) pendingCardSelection.latest = next;
+                if (selection && !newerRead) return bindingChanged();
+                if (selection) selection.latest = next;
                 else ++portraitGeneration;
                 mergeRosterKeepingPreview(next);
             }
@@ -1974,11 +1985,12 @@
         const changed = () => owner !== target || search !== location.search;
         const current = new URLSearchParams(search).get('lanlan_name')
             || (await RequestHelper.fetchJson('/api/config/page_config')).lanlan_name;
+        const selection = pendingCardSelection?.generation === generation ? pendingCardSelection : null;
+        if (selection) selection.readingRoster = true;
         const data = await RequestHelper.fetchJson('/api/characters', {cache:'no-store'});
         if (generation !== portraitGeneration) return;
         if (changed()) return characters('', null, checkRestore);
         if (checkRestore && switching) return;
-        const selection = pendingCardSelection?.generation === generation ? pendingCardSelection : null;
         let next = selection?.latest || data['猫娘'] || {};
         const trySwitch = async name => {
             let loaded;
@@ -2018,7 +2030,9 @@
             }
             if (desired !== current) return trySwitch(desired);
         }
-        if (!switching && target === current && pendingTransfer?.detached && !before) return mergeRosterKeepingPreview(next);
+        // During recovery a refresh may replace the candidate, but only the
+        // confirmed link can attach it to the draft.
+        if (target === current && pendingTransfer?.detached && !before) return mergeRosterKeepingPreview(next);
         if (checkRestore && target === current && before && !latest) return mergeRosterKeepingPreview(next);
         // A successful switch refreshes the roster itself. Until then, a
         // cancelled or failed switch must leave the loaded baseline intact.
