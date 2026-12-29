@@ -2,14 +2,17 @@
 
 import asyncio
 import json
+from datetime import timedelta
 
 import pytest
 
-from main_logic.hobby_ledger import HobbyLedger
-from main_logic.role_runtime import install_work, issues, life_surface, resources
+from main_logic.hobby_ledger import WORK_SECONDS, HobbyLedger
+from main_logic.role_runtime import install_life, install_work, issues, life_surface, resources
 from tests.support.loop_waits import wait_until
 from tests.unit.test_dedicated_judgment import dedicated as dedicated
+from tests.unit.test_installed_life import _locked_book
 from tests.unit.test_installed_stage import work_clock as work_clock
+from tests.unit.test_installed_work import _say
 from tests.unit.test_life_journey import _action, _frames, _reserve_pair, _send_text, window as window
 from tests.unit.test_role_supervisor import collect
 
@@ -214,12 +217,382 @@ async def test_entering_work_does_not_withdraw_the_same_draft_while_the_visit_co
         dedicated[1].ainvoke.assert_awaited_once()
 
 
+@pytest.mark.parametrize("op", ["sync", "show_work", "work", "leisure", "disable"])
+async def test_controller_recovers_the_last_save_after_exhausting_retries(window, work_clock, monkeypatch, op):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        draft = studio.work.id
+        with _locked_book(ledger, monkeypatch):
+            work_clock.seconds += 60
+            await _action(owner, "leisure")
+            assert not studio.working and studio._timer is None
+            retry = studio._retry
+            assert retry is not None
+            assert (await _action(owner, "sync"))["result"] == "unavailable"
+            assert studio._retry is retry and not retry.cancelled()
+            for _ in install_life._BUSY_RETRIES:
+                studio._retry._run()
+                await studio.wait_active_save()
+            assert studio._retry is studio._worker is None and studio.pending_seconds() == 60
+            assert ledger.read(draft).seconds == 0
+
+        # Only a current controller request can restart the idle queue.
+        assert (await _action(owner, "work", revision="old"))["result"] == "stale"
+        assert studio.pending_seconds() == 60 and studio._worker is None
+        response = await _action(owner, op)
+        assert response["result"] == "ok"
+        assert not studio.writing and studio.pending_seconds() == 0
+        assert (await _action(owner, "sync"))["result"] == "ok"
+        assert ledger.read(draft).seconds == 60
+        assert len(_frames(owner, "chat_blocks")) == int(op == "show_work")
+        owner.manager.session.stream_text.assert_not_awaited()
+
+
+@pytest.mark.parametrize("seconds", [120, WORK_SECONDS])
+@pytest.mark.parametrize("op", ["leisure", "disable", "sync"])
+async def test_stop_precedes_a_stalled_visit(window, work_clock, monkeypatch, seconds, op):
+    async with window() as (owner, studio):
+        ledger = HobbyLedger(*studio.identity)
+        original = ledger.visit(work_clock.day - timedelta(days=1), choice="cover")
+        original = ledger.advance(original.id, seconds=seconds, event_id="yesterday")
+        assert (await _action(owner, "sync"))["work"]["title"] == original.title
+        with _locked_book(ledger, monkeypatch):
+            await _action(owner, "work")
+            for _ in install_life._BUSY_RETRIES:
+                studio._retry._run()
+                await studio.wait_active_save()
+            assert studio.writing and studio._retry is studio._worker is None
+
+        assert (await _action(owner, "leisure", revision="old"))["result"] == "stale"
+        assert studio.desk.mode == "work" and studio._worker is None
+        if op == "sync":
+            _say(owner, "/neko leisure")
+        reply = await _action(owner, op)
+        await studio.wait_active_save()
+        assert reply["result"] == "ok" and not studio.writing
+        assert not studio.working and studio._timer is None
+        if op == "disable":
+            assert not reply["creation_enabled"] and reply["work"] is None
+        else:
+            assert reply["mode"] == "leisure" and reply["work"]["title"] == original.title
+        work_clock.seconds += 60
+        owner.manager.session.stream_text.assert_not_awaited()
+    assert ledger.read() == original and len(ledger.shelf()) == 1
+
+
+@pytest.mark.parametrize("case", ["leisure", "sync", "depart", "disable"])
+async def test_withdrawn_visit_restores_the_original_after_the_reply_timeout(
+    window, work_clock, monkeypatch, case,
+):
+    async with window() as (owner, studio):
+        cover, journal = await _reserve_pair(owner, studio, work_clock)
+        ledger = HobbyLedger(*studio.identity, create=False)
+        original = _frames(owner)[-1]
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60,))
+        with _locked_book(ledger, monkeypatch):
+            assert (await _action(owner, "work"))["result"] == "unavailable"
+            assert studio._retry is not None and studio.work is None
+
+        entered, release = asyncio.Event(), asyncio.Event()
+        perform = studio._perform
+        calls = []
+
+        async def hold_visit(change):
+            calls.append(change.command)
+            if change.command == "visit":
+                entered.set()
+                await release.wait()
+            await perform(change)
+
+        monkeypatch.setattr(studio, "_perform", hold_visit)
+        studio._retry._run()
+        writer = studio._worker
+        try:
+            await wait_until(entered.is_set)
+            if case == "sync":
+                _say(owner, "/neko leisure")
+            reply = await asyncio.wait_for(_action(owner, "sync" if case == "sync" else "leisure"), 2)
+            assert reply["result"] == "unavailable" and reply["mode"] == "leisure"
+            assert not writer.done() and not studio.working
+            count = len(_frames(owner))
+            if case == "depart":
+                owner.component("life_surface").depart(owner.manager.websocket)
+            elif case == "disable":
+                studio.creation_changed(False)
+        finally:
+            release.set()
+            await writer
+
+        # No new click or sync. The page must recover from the save notification alone.
+        if case in ("leisure", "sync"):
+            await wait_until(lambda: _frames(owner)[-1]["work"] is not None)
+            frame, = _frames(owner)[count:]
+            assert "op" not in frame and frame["work"]["title"] == journal.title
+            assert frame["reserved_title"] == cover.title and frame["reserved_for"] == original["reserved_for"]
+            assert calls == ["visit", "refresh"]
+        else:
+            assert calls == ["visit"] and studio.work is None
+        assert not studio.working and studio._timer is None and studio.pending_seconds() == 0
+        assert ledger.read(cover.id).seconds == 120 and ledger.read(journal.id).seconds == 300
+        assert ledger.read_agenda().naming_cover.id == cover.id
+        owner.manager.session.stream_text.assert_not_awaited()
+
+
+async def test_only_an_explicit_work_click_renews_a_stalled_opening(window, monkeypatch):
+    async with window() as (owner, studio):
+        ledger = HobbyLedger(*studio.identity)
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", ())
+        with _locked_book(ledger, monkeypatch):
+            await _action(owner, "work")
+        assert (await _action(owner, "show_work"))["result"] == "unavailable"
+        assert studio._worker is None and not studio.working and ledger.read() is None
+        assert (await _action(owner, "work"))["result"] == "ok"
+        assert studio.working and len(ledger.shelf()) == 1
+
+
+@pytest.mark.parametrize("op", ["leisure", "disable", "disable_after_lock"])
+async def test_stop_with_a_visit_behind_earned_time(window, work_clock, monkeypatch, op):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        draft = studio.work.id
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", ())
+        with _locked_book(ledger, monkeypatch):
+            work_clock.seconds += 60
+            _say(owner, "/neko leisure")
+            _say(owner, "/neko work")
+            await studio.wait_active_save()
+            assert studio.pending_seconds() == 60 and ledger.read(draft).seconds == 0
+            if op == "disable_after_lock":
+                op = "disable"
+                assert (await _action(owner, op))["result"] == "unavailable"
+                assert studio.pending_seconds() == 60
+        assert (await _action(owner, op))["result"] == "ok"
+        assert not studio.working and not studio.writing
+        assert ledger.read(draft).seconds == 60 and len(ledger.shelf()) == 1
+
+
+@pytest.mark.parametrize("request_kind", ["choice", "preference", "again", "cancel", "idle"])
+async def test_chat_during_recovery_only_retries_live_writes(window, work_clock, monkeypatch, request_kind):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        draft = studio.work.id
+        opening = request_kind in ("again", "cancel", "idle")
+        if opening:
+            await _action(owner, "leisure")
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60,))
+        with _locked_book(ledger, monkeypatch):
+            work_clock.seconds += 60
+            await _action(owner, "work" if opening else "leisure")
+            studio._retry._run()
+            await studio.wait_active_save()
+            assert studio.writing and studio._retry is studio._worker is None
+            studio.resume_stalled_save()
+            if request_kind == "choice":
+                _say(owner, "/neko journal")
+            elif request_kind == "preference":
+                _say(owner, "/neko prefer palette orange")
+            elif request_kind != "idle":
+                _say(owner, "/neko work")
+                if request_kind == "cancel":
+                    _say(owner, "/neko leisure")
+            await studio.wait_active_save()
+            if request_kind in ("idle", "cancel"):
+                assert studio._retry is None and not studio.working
+                return
+            assert studio._retry is not None
+
+        studio._retry._run()
+        await studio.wait_active_save()
+        assert not studio.writing and studio.working == opening
+        assert ledger.read(draft).seconds == (0 if opening else 60)
+        assert ledger.read().kind == ("journal" if request_kind == "choice" else "cover")
+        if request_kind == "preference":
+            assert ledger.preferences()["palette"] == "orange"
+
+
+@pytest.mark.parametrize("case", ["resume", "last_retry", "new_save"])
+async def test_recovery_applies_only_to_the_saves_already_queued(window, work_clock, monkeypatch, case):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        draft = studio.work.id
+        # Manually advance the one scheduled retry so the last ordinary
+        # attempt and a controller recovery can be tested independently.
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60,))
+        with _locked_book(ledger, monkeypatch):
+            work_clock.seconds += 30
+            studio._checkpoint()
+            if case != "new_save":
+                work_clock.seconds += 15
+                studio.desk.select("leisure")
+            await studio.wait_active_save()
+            assert studio._retry is not None
+            if case != "last_retry":
+                studio._retry._run()
+                await studio.wait_active_save()
+                assert studio._retry is None
+
+        # The first slice commits. Only the second one is still busy.
+        advance = HobbyLedger.advance_interval
+        attempts = []
+
+        def busy_second(book, work_id, **kwargs):
+            attempts.append(kwargs["previous_seconds"])
+            if kwargs["previous_seconds"] == 30:
+                raise install_life.LedgerBusy()
+            return advance(book, work_id, **kwargs)
+
+        with monkeypatch.context() as blocked:
+            blocked.setattr(HobbyLedger, "advance_interval", busy_second)
+            if case == "resume":
+                assert (await _action(owner, "sync"))["result"] == "unavailable"
+            elif case == "last_retry":
+                studio._retry._run()
+            else:
+                studio.resume_stalled_save()
+                work_clock.seconds += 15
+                studio.desk.select("leisure")
+            await studio.wait_active_save()
+            assert attempts == [0, 30]
+            assert ledger.read(draft).seconds == 30 and studio.pending_seconds() == 15
+
+        if case == "resume":
+            assert studio._retry is None
+            assert (await _action(owner, "sync"))["result"] == "ok"
+        else:
+            assert studio._retry is not None
+            studio._retry._run()
+            await studio.wait_active_save()
+        assert ledger.read(draft).seconds == 45 and not studio.writing
+
+
+@pytest.mark.parametrize("arrival", ["leave_work", "still_busy", "busy_again", "refresh"])
+async def test_new_credit_behind_a_blocked_recovery(window, work_clock, monkeypatch, arrival):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        draft = studio.work.id
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60, 60))
+        with _locked_book(ledger, monkeypatch):
+            for seconds in (30, 15):
+                work_clock.seconds += seconds
+                studio._checkpoint()
+            await studio.wait_active_save()
+            for _ in install_life._BUSY_RETRIES:
+                studio._retry._run()
+                await studio.wait_active_save()
+        assert studio._retry is None and studio.pending_seconds() == 45
+
+        # Pause the second old slice before it encounters the lock again.
+        entered, release = asyncio.Event(), asyncio.Event()
+        perform = studio._perform
+
+        async def hold_second(change) -> None:
+            if change.credit_for and change.credit_for[2] == 30:
+                entered.set()
+                await release.wait()
+            if arrival == "busy_again" and change.credit_for and change.credit_for[2] == 45:
+                with _locked_book(ledger, monkeypatch):
+                    await perform(change)
+            else:
+                await perform(change)
+
+        monkeypatch.setattr(studio, "_perform", hold_second)
+        sync = asyncio.create_task(_action(owner, "sync"))
+        try:
+            await wait_until(entered.is_set)
+            assert ledger.read(draft).seconds == 30
+            with _locked_book(ledger, monkeypatch):
+                if arrival == "refresh":
+                    studio.request_refresh()
+                else:
+                    work_clock.seconds += 10
+                    studio.desk.select("leisure")
+                release.set()
+                assert (await sync)["result"] == "unavailable"
+                await studio.wait_active_save()
+                assert ledger.read(draft).seconds == 30
+                if arrival == "refresh":
+                    assert studio.pending_seconds() == 15
+                    assert studio._retry is None
+                else:
+                    assert studio._retry is not None and studio.pending_seconds() == 25
+                if arrival == "still_busy":
+                    for _ in install_life._BUSY_RETRIES:
+                        studio._retry._run()
+                        await studio.wait_active_save()
+                    assert studio._retry is None and ledger.read(draft).seconds == 30
+        finally:
+            release.set()
+            await sync
+
+        if arrival == "leave_work":
+            # The last ten seconds must reach disk without another user action.
+            studio._retry._run()
+            await studio.wait_active_save()
+        else:
+            if arrival == "busy_again":
+                # The old slice succeeds before the new slice hits a second
+                # lock. Do not grant a second retry sequence at that boundary.
+                for _ in install_life._BUSY_RETRIES:
+                    studio._retry._run()
+                    await studio.wait_active_save()
+                assert studio._retry is None and ledger.read(draft).seconds == 45
+                monkeypatch.setattr(studio, "_perform", perform)
+            assert (await _action(owner, "sync"))["result"] == "ok"
+        assert not studio.writing and studio.pending_seconds() == 0
+        assert ledger.read(draft).seconds == (45 if arrival == "refresh" else 55)
+
+
+async def test_expiry_reaches_the_page_even_when_it_starts_a_slow_reread(
+    window, work_clock, dedicated, monkeypatch,
+):
+    async with window() as (owner, studio):
+        await _reserve_pair(owner, studio, work_clock)
+        await _action(owner, "compare")
+        await _action(owner, "review")
+        await _ready(owner)
+        page = owner.component("life_surface").page
+        await wait_until(lambda: page.worker is None)
+        review = owner.component("reviews").active("life_plan")
+        count = len(_frames(owner))
+        entered, release = asyncio.Event(), asyncio.Event()
+        perform = studio._perform
+
+        async def hold_read(change):
+            assert change.command == "refresh"
+            entered.set()
+            await release.wait()
+            await perform(change)
+
+        # Model a missed snapshot update. The page still shows its last
+        # delivered advice when expiry is the first event able to start a read.
+        studio._clear("pending")
+        page.restore_pending = True
+        monkeypatch.setattr(studio, "_perform", hold_read)
+        monkeypatch.setattr(issues, "monotonic", lambda: review.issue._start + 120)
+        try:
+            review.timer._run()
+            await wait_until(entered.is_set)
+            await wait_until(lambda: len(_frames(owner)) > count, timeout=1)
+            frame, = _frames(owner)[count:]
+            assert studio.writing and frame["plan"] is None and "op" not in frame
+        finally:
+            release.set()
+            await studio.wait_active_save()
+
+        await wait_until(lambda: _frames(owner)[-1]["work"] is not None)
+        assert _frames(owner)[-1]["plan"]["status"] == "available"
+        dedicated[1].ainvoke.assert_awaited_once()
+
+
 @pytest.mark.parametrize("boundary", ["current", "disabled", "handoff"])
 async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
     window, work_clock, dedicated, monkeypatch, boundary,
 ):
-    from main_logic.role_runtime import install_life
-
     async with window() as (owner, studio):
         await _reserve_pair(owner, studio, work_clock)
         await _action(owner, "work")
@@ -250,8 +623,11 @@ async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
                     blocked_click = await _action(owner, op)
                     assert blocked_click["result"] == "unavailable"
                     assert blocked_click["plan"] == shown["plan"] and blocked_click["work"] == shown["work"]
-                assert len(attempts) == 1 + len(install_life._BUSY_RETRIES)
+                # One try per explicit request, without a fresh retry sequence.
+                assert len(attempts) == 1 + len(install_life._BUSY_RETRIES) + 2
                 assert studio._retry is None and not _frames(owner, "chat_blocks")
+            assert len(set(attempts)) == 1
+            writes = len(attempts)
             count = len(_frames(owner))
             blocked.setattr(issues, "monotonic", lambda: review.issue._start + 120)
             review.timer._run()
@@ -260,6 +636,7 @@ async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
             elif boundary == "disabled":
                 blocked.setenv("NEKO_HOBBIES", "0")
             await owner.component("life_surface").page.worker
+            assert len(attempts) == writes
             if boundary == "handoff":
                 assert len(_frames(owner)) == count
             elif boundary == "disabled":
@@ -317,7 +694,7 @@ async def test_controller_click_during_a_save(window, work_clock, dedicated, mon
         await wait_until(entered.is_set)
         writer = studio._worker
         if case == "mixed":
-            studio._request_refresh()
+            studio.request_refresh()
         manager = owner.manager
         op = "review" if case in ("expired", "reordered", "timeout", "first_review") else "show_work"
         if case == "first_review":

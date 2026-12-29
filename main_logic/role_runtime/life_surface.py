@@ -180,6 +180,7 @@ class _Page:
         self.work_id = self.work_key = self.worker = None
         self.dirty = False
         self.withdrawn = False
+        self.restore_pending = False
         self.plan_requested = False
         self.discovery = self.card = None
         self.archive: _ArchiveCursor | None = None
@@ -194,6 +195,9 @@ class _Page:
             # An ordinary visit can temporarily hide the agenda. Only the
             # review service's own notification can withdraw a busy view.
             self.withdrawn = not life_planning.has_active_review(self.owner)
+        if self.restore_pending:
+            # A slow reread must not hold up withdrawal of expired advice.
+            self._restore_original()
         self.dirty = True
         if self.worker is None:
             self.worker = asyncio.create_task(self._push(), name="neko-studio-view")
@@ -250,17 +254,13 @@ class _Page:
         if not self.current():
             return
         studio, surface = self.studio, self.surface
-        if studio.writing and op == "sync":
-            if not await self._wait_for_credit():
+        if op and result == "ok":
+            if not await self._wait_for_save(op=op):
                 result = "unavailable"
             if not self.current():
                 return
-        elif studio.writing and op and result == "ok":
-            await studio.settle()
-            if not self.current():
-                return
-            if studio.writing:
-                result = "unavailable"
+            if op == "sync" and not studio.writing:
+                surface.observe()
         elif studio.writing and not op:
             # Exhausted retries may leave a save queued past the review's deadline.
             shown = self.last and self.last.get("plan")
@@ -420,23 +420,59 @@ class _Page:
                 if source == "show_work":
                     self.surface.pending = None
 
-    async def _wait_for_credit(self):
-        if not self.studio.credit_only:
+    def _restore_original(self) -> bool:
+        """Request one reread for this page once a withdrawn visit has drained."""
+        studio = self.studio
+        self.restore_pending = False
+        if (not self.current() or studio.disabled or studio.work is not None
+                or life_settings.fields(self.owner)["creation_enabled"] is not True):
             return False
+        if studio.writing:
+            self.restore_pending = studio.has_queued_visit
+            return False
+        return studio.request_refresh()
+
+    async def _wait_for_save(self, *, op=None):
+        """Bound the page's wait, including any reread. The writer is shielded."""
+        studio = self.studio
+        restore = op in ("sync", "leisure")
         try:
             async with asyncio.timeout(_SAVE_WAIT):
-                await self.studio.wait_active_save()
+                if studio.writing:
+                    if op is None or op == "sync":
+                        # A precondition or sync must not reset scheduled retries.
+                        studio.resume_stalled_save()
+                        await studio.wait_active_save()
+                    else:
+                        # The action already ran, including any visit withdrawal.
+                        await studio.settle()
+                if restore:
+                    restore = False  # A slow reread is already shielded. Never queue it twice.
+                    if self._restore_original():
+                        await studio.wait_active_save()
         except TimeoutError:
+            if restore:
+                self._restore_original()
             return False
-        return not self.studio.writing
+        return not studio.writing
 
     async def _check_action(self, op, revision, prior):
-        """Wait only for a running write to the displayed draft, then recheck the user's choice."""
+        """Recheck the user's choice after saving time on the displayed draft."""
         studio = self.studio
         if not revision or revision != self.revision:
             return "stale"
-        if studio.writing and not await self._wait_for_credit():
-            return "unavailable"
+        if studio.writing:
+            # Let the desk renew or cancel its own visit synchronously.
+            # A settings write can yield, so withdraw before waiting on it.
+            if op in ("work", "leisure", "disable") and studio.has_queued_visit:
+                if op == "disable":
+                    studio.withdraw_opening()
+                    if studio.pending_seconds() and not await self._wait_for_save():
+                        return "unavailable"
+                return None if self.current() else "stale"
+            # A draft action may only follow elapsed time on that selection.
+            if not studio.credit_only or not await self._wait_for_save():
+                return "unavailable"
         if not self._fresh(revision):
             return "stale"
         if (op == "review" and prior and prior["status"] in ("pending", "ready")
@@ -482,11 +518,6 @@ class _Page:
         request_id = None
         if op == "sync":
             await life_settings.load(self.owner)
-            if (self.current() and not studio.writing and studio.work is None
-                    and life_settings.fields(self.owner)["creation_enabled"] is True):
-                await studio.refresh()
-            if self.current() and not studio.writing:
-                self.surface.observe()
             ok = True
         elif op in ("enable", "disable"):
             ok = await life_settings.change(

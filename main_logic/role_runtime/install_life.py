@@ -104,6 +104,9 @@ class _PreferenceEdit:
     status: str | None = None
     controller: action_confirm.Controller | None = field(default=None, repr=False)
 
+    def current(self, manager) -> bool:
+        return self.ticket.current() and (self.controller is None or self.controller.current(manager))
+
     def needs_confirmation(self) -> bool:
         if self.field != "next_palette" or self.value is None:
             return True
@@ -189,6 +192,7 @@ class Studio:
         self._worker = self._timer = self._retry = None
         self._working = False
         self._visit = None
+        self._visit_renewed = False
         self._since = self._deadline = None
         # Draft ID, selection and expected seconds including already queued work.
         # Keep this identity independent of whether we can display a snapshot.
@@ -221,11 +225,15 @@ class Studio:
     def disabled(self) -> bool:
         return self._off.is_set() or self._outcome == "off"
 
-    def creation_changed(self, enabled: bool) -> None:
-        """Invalidate queued actions on opt-out, without changing mode or the focus timer."""
+    def creation_changed(self, enabled: bool) -> bool:
+        """Reconcile this desk with the saved choice and report a local change."""
         if self._closed or (enabled and not self.disabled) or (not enabled and self._off.is_set()):
-            return
+            return False
         if enabled:
+            # During reload the saved choice is already on, but this desk
+            # cannot start a visit yet. Leave it paused until reattachment.
+            if not self.owner.current():
+                return False
             if self._off.is_set():
                 self._off = Event()
             if self._outcome == "off":
@@ -235,13 +243,14 @@ class Studio:
             elif life_surface.visible(self):
                 # An open window can be in leisure or on a break. Restore its
                 # shelf and appointment from disk without beginning a visit.
-                self._request_refresh()
+                self.request_refresh()
         else:
             self._off.set()
             self._visit = None
             self._clear("off")
             self._start_writer()  # Release pending receipts even after a stalled retry.
         life_planning.refresh(self.owner, source="specialist")
+        return True
 
     @property
     def working(self) -> bool:
@@ -280,14 +289,35 @@ class Studio:
         self._pending += change.seconds
         self._start_writer()
 
-    def _retry_writer(self, attempt: int):
-        # Unlike a work heartbeat, this never captures time or resumes work.
-        if not self._closed and attempt < len(_BUSY_RETRIES):
-            self._retry = asyncio.get_running_loop().call_later(
-                _BUSY_RETRIES[attempt], self._start_writer, attempt + 1,
-            )
+    def _new_write_waiting(self, boundary: _Change) -> bool:
+        # Asking to work again reuses the pending visit instead of appending
+        # a duplicate. A subsequent stop must also withdraw that request.
+        if self._visit_renewed and self._visit is not None and self._can_open(self._visit):
+            return True
+        for job in reversed(self._queue):
+            if job is boundary:
+                break
+            if job.disabled() or (job.receipt is not None and job.receipt.done()):
+                continue
+            if job.credit_for is not None or self._can_open(job) or job.command in _CHOOSE:
+                return True
+            edit = job.edit
+            if (isinstance(edit, _PreferenceEdit) and (edit.explicit or job.receipt is not None)
+                    and edit.current(self.owner.manager)):
+                return True
+        return False
 
-    def _start_writer(self, attempt: int = 0):
+    def _retry_writer(self, attempt: int, recover_through: _Change | None):
+        # Unlike a work heartbeat, this never captures time or resumes work.
+        if self._closed or attempt >= len(_BUSY_RETRIES):
+            return
+        if recover_through is not None and not self._new_write_waiting(recover_through):
+            return
+        self._retry = asyncio.get_running_loop().call_later(
+            _BUSY_RETRIES[attempt], self._start_writer, attempt + 1, recover_through,
+        )
+
+    def _start_writer(self, attempt: int = 0, recover_through: _Change | None = None):
         if self._retry is not None:
             self._retry.cancel()
             self._retry = None
@@ -295,7 +325,7 @@ class Studio:
             return
         if attempt and not self.owner.current():
             if self.owner._attached():
-                self._retry_writer(attempt)
+                self._retry_writer(attempt, recover_through)
             return
         try:
             loop = asyncio.get_running_loop()
@@ -303,7 +333,9 @@ class Studio:
             # An owner can be retired synchronously before aclose drains it.
             return
         writer = _WRITERS.setdefault(self.identity, _Writer())
-        self._worker = writer.tail = loop.create_task(self._run(writer, writer.tail, attempt), name="role-artwork")
+        self._worker = writer.tail = loop.create_task(
+            self._run(writer, writer.tail, attempt, recover_through), name="role-artwork",
+        )
 
     def _accrue(self, until: float):
         if self.session.ended():
@@ -394,7 +426,20 @@ class Studio:
             self._visit = self._change("visit", disposition=self.desk.disposition())
             self._submit(self._visit)
         elif self._queue:
+            self._visit_renewed = self._visit is not None
             self._start_writer()
+
+    @property
+    def has_queued_visit(self) -> bool:
+        # An already cancelled visit may still sit behind an earned interval.
+        return any(job.command == "visit" and not job.disabled() for job in self._queue)
+
+    def withdraw_opening(self) -> None:
+        """Invalidate a queued visit without discarding previously earned time."""
+        if self._visit is not None:
+            self._visit = None
+            if self._since is None:
+                self._leave()
 
     def _resume_clock(self, *, resolved: _Change | None = None):
         # Pause while a selection is unresolved. Preserve the last confirmed
@@ -586,9 +631,13 @@ class Studio:
             and (self._retry is not None or self._worker is not None)
         )
 
-    def _request_refresh(self):
+    def request_refresh(self) -> bool:
+        """Queue one read of existing work. Completion publishes the new snapshot."""
+        if self._closed or not self.owner.current():
+            return False
         if not any(item.command == "refresh" and not item.disabled() for item in self._queue):
             self._submit(self._change("refresh"))
+        return True
 
     def settled_motivation(self) -> dict | None:
         """Only the last committed local view. A UI read cannot change the day's decision."""
@@ -619,9 +668,8 @@ class Studio:
 
     async def refresh(self) -> bool:
         """Read an existing ledger behind earlier writes. Never create a draft on connect."""
-        if self._closed or not self.owner.current():
+        if not self.request_refresh():
             return False
-        self._request_refresh()
         await self.settle()
         return self.owner.current() and self.settled_draft() is not None
 
@@ -742,10 +790,7 @@ class Studio:
         elif preference is not None:
             preference.committed = ledger.prefer(
                 preference.field, preference.value, cover_target=preference.target, expected=preference.expected,
-                authorized=lambda: (
-                    not change.disabled() and not self._closed and preference.ticket.current()
-                    and (preference.controller is None or preference.controller.current(self.owner.manager))
-                ),
+                authorized=lambda: not change.disabled() and not self._closed and preference.current(self.owner.manager),
             ) is True
             if not preference.committed:
                 outcome = "not_applied"
@@ -971,7 +1016,7 @@ class Studio:
         self._queue.clear()
         self._pending = 0.0
 
-    async def _run(self, writer, prior, attempt):
+    async def _run(self, writer, prior, attempt, recover_through: _Change | None):
         refresh = False
         agenda_changed = False
         try:
@@ -996,7 +1041,7 @@ class Studio:
                         if change.command == "visit":
                             self._clear("pending", keep_clock=True)
                         self._defer_write(writer)
-                        self._retry_writer(attempt)
+                        self._retry_writer(attempt, recover_through)
                         if change.command == "visit" and self._retry is None and self._since is None:
                             self.session.pause()
                         break
@@ -1006,6 +1051,11 @@ class Studio:
                     self._write_failed(change)
                     _log.warning("Local artwork unavailable")
                 self._queue.popleft()
+                # An old save completing does not replenish the new work's budget.
+                if recover_through is None:
+                    attempt = 0
+                elif change is recover_through:
+                    recover_through = None
                 # Cancellation can also precede _perform. The selection was
                 # already paused when enqueued. Only the confirmed draft may
                 # restart, and only from the instant this choice is resolved.
@@ -1015,7 +1065,6 @@ class Studio:
                     self._visit = None
                     if self._since is None:
                         self._leave()
-                attempt = 0
                 self._pending = max(0, self._pending - change.seconds)
                 if change.receipt is not None and not change.receipt.done():
                     change.receipt.set_result(change.edit is not None and change.edit.committed)
@@ -1031,6 +1080,12 @@ class Studio:
                 life_planning.refresh(self.owner, source="specialist")
         if refresh and self.work and self.work.goal and self.owner.current():
             install_work.observe_stage(self.owner, "specialist")
+
+    def resume_stalled_save(self):
+        """Give an exhausted queue one attempt on a fresh controller request."""
+        if self._queue and self._worker is None and self._retry is None and not self._closed and self.owner.current():
+            self._visit_renewed = False
+            self._start_writer(recover_through=self._queue[-1])
 
     async def wait_active_save(self):
         """Join only the current writer. Never start a stalled or exhausted retry."""

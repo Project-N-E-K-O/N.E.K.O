@@ -33,6 +33,7 @@ def window(tmp_path, monkeypatch, work_clock):
     path = tmp_path / "user_preferences.json"
     monkeypatch.setattr(preferences, "PREFERENCES_FILE", path)
     monkeypatch.setattr(preferences, "_get_active_preferences_path", lambda: path)
+    monkeypatch.setattr(preferences, "_get_preferences_write_path", lambda: str(path))
     (tmp_path / preferences.FIRST_WORK_MARKER).touch()
     work_clock.day = date(2026, 12, 17)
 

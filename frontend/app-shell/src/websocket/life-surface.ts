@@ -28,9 +28,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
             && !window.nekoWindowRole?.leaving && !window.nekoTerminalControl?.isReadonly();
     }
 
-    function sync(socket: ChatSocket | null) {
-        if (socket && socket !== S.socket) return;
-        reset();
+    function requestSnapshot(socket: ChatSocket | null) {
         if (!active(socket)) return;
         try {
             socket.send(JSON.stringify({ action: 'life_surface', op: 'sync' }));
@@ -43,22 +41,28 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
         } catch { /* A closing socket must not delay the chat handshake. */ }
     }
 
-    function restoreMissingStudio() {
+    function sync(socket: ChatSocket | null) {
+        if (socket && socket !== S.socket) return;
+        reset();
+        requestSnapshot(socket);
+    }
+
+    function refreshAfterVisit() {
         const socket = S.socket;
-        // A live snapshot needs no refresh. Keep the ID available for a
-        // promotion between ending and ended, even if that snapshot is lost.
-        if (current || S.isSwitchingCatgirl || !socket || !pendingHandback.has(socket)) return;
-        if (active(socket)) sync(socket);
+        if (S.isSwitchingCatgirl || !socket || !pendingHandback.has(socket)) return;
+        // Updates can be missed during a visit. Keep the panel mounted and
+        // let receive() decide whether an unseen discovery still applies.
+        requestSnapshot(socket);
     }
 
     function handback(socket: ChatSocket, id: unknown) {
         if (socket !== S.socket || typeof id !== 'string' || !id || lastHandback.get(socket) === id) return;
         pendingHandback.set(socket, id);
-        restoreMissingStudio();
+        refreshAfterVisit();
     }
 
     // A failed preflight keeps the original socket, so it has no new onopen.
-    window.addEventListener('neko-character-switch-settled', restoreMissingStudio);
+    window.addEventListener('neko-character-switch-settled', refreshAfterVisit);
 
     function receive(frame: WsFrame<'life_surface'>, socket: ChatSocket) {
         if (!active(socket) || character() !== frame.lanlan_name) return;

@@ -98,6 +98,63 @@ async def test_old_profile_one_opt_in_reaches_both_roles_even_during_reload(desk
     assert preferences.load_global_conversation_settings_snapshot().revision == 2
 
 
+@pytest.mark.parametrize("boundary", ["work", "focus", "expired", "disabled", "retired", "sync"])
+async def test_enabling_during_reload_starts_only_on_the_live_desk(desks, monkeypatch, boundary):
+    a, b, path, _ = desks
+    path.with_name(FIRST_WORK_MARKER).touch()
+    await life_settings.load(a)
+    studio = b.component("life")
+    now = 0
+    monkeypatch.setattr(studio.desk, "clock", lambda: now)
+    monkeypatch.setattr(studio.desk.timer, "_clock", studio.desk.clock)
+    if boundary in ("focus", "expired"):
+        _say(b, "/neko focus")
+        await studio.desk._pending
+    else:
+        _say(b, "/neko work")
+    await studio.wait_active_save()
+    draft = studio.work.id
+    now += 90
+    studio._timer._run()
+    await studio.wait_active_save()
+    assert studio.work.seconds == 90
+    assert await life_settings.change(a, False, current=a.current)
+
+    b.manager._reload_pending = True
+    now += 120
+    assert await life_settings.change(a, True, current=a.current)
+    assert not studio.writing and studio._timer is None
+    if boundary == "disabled":
+        assert await life_settings.change(a, False, current=a.current)
+    elif boundary == "expired":
+        now = studio.desk.timer.read().deadline
+    elif boundary == "retired":
+        b.revoke()
+
+    now += 180
+    b.manager._reload_pending = False
+    socket = b.manager.websocket = AsyncMock()
+    await install_work.send_action_state(b.manager, AsyncMock())  # Reader only.
+    assert not studio.writing and not studio.working
+    if boundary == "sync":
+        await life_settings.load(b)
+    else:
+        await install_work.send_action_state(b.manager, socket)
+    await studio.wait_active_save()
+    if boundary in ("expired", "disabled", "retired"):
+        assert not studio.working and studio._timer is None and studio.work is None
+        return
+
+    assert studio.working and studio.work.id == draft and studio.work.seconds == 90
+    timer = studio._timer
+    await install_work.send_action_state(b.manager, socket)
+    assert not studio.writing and studio._timer is timer
+    now += 90
+    timer._run()
+    await studio.wait_active_save()
+    assert studio.work.seconds == 180
+
+
 async def test_settings_endpoint_resumes_and_stops_an_installed_desk_without_reconnect(desks, monkeypatch):
     from main_routers.config_router import preferences as router
     from tests.unit.test_preferences_concurrency import _Request
@@ -129,6 +186,113 @@ async def test_settings_endpoint_resumes_and_stops_an_installed_desk_without_rec
     assert life_settings.fields(a)["creation_enabled"] is False
     assert right.disabled and not right.working and b.component("work").mode == "work"
     assert broadcast.await_count == 3
+
+
+@pytest.mark.parametrize("reopen", [True, False])
+async def test_delayed_disable_after_the_studio_already_read_the_setting(desks, monkeypatch, reopen):
+    from utils import config_manager
+
+    a, b, path, _ = desks
+    monkeypatch.setattr(config_manager, "peek_app_docs_dir", lambda: a.manager._config_manager.app_docs_dir)
+    path.with_name(FIRST_WORK_MARKER).touch()
+    await life_settings.load(a)
+    studio = b.component("life")
+    now = 0
+    monkeypatch.setattr(studio.desk, "clock", lambda: now)
+    _say(b, "/neko work")
+    await studio.settle()
+    original = studio.work
+    assert original and studio.working
+
+    # The work heartbeat sees the write before its notification arrives.
+    off = await preferences.asave_global_conversation_settings_versioned({"companionHobbies": False})
+    assert off.success
+    now += 90
+    studio._timer._run()
+    await studio.wait_active_save()
+    assert studio.disabled and not studio.working and studio.work is None
+    assert life_settings.fields(b)["creation_enabled"] is True
+
+    if reopen:
+        on = await preferences.asave_global_conversation_settings_versioned({"companionHobbies": True})
+        assert on.success and on.snapshot.revision > off.snapshot.revision
+        await life_settings.apply_saved(on.snapshot)
+    await life_settings.apply_saved(off.snapshot)
+    await studio.wait_active_save()
+    assert studio.working is reopen and studio.disabled is not reopen
+    assert studio.work == (original if reopen else None)
+    assert life_settings.fields(b)["creation_enabled"] is reopen
+
+    # The next ordinary sync must not restart an already reconciled desk.
+    changed = Mock()
+    monkeypatch.setattr(life_surface, "changed", changed)
+    await life_settings.load(b)
+    changed.assert_not_called()
+    assert not studio.writing and not a.component("life").writing
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_failed_read_keeps_older_notices_out_without_permitting_edits(desks, monkeypatch, enabled):
+    from utils import config_manager
+
+    a, b, path, broadcast = desks
+    monkeypatch.setattr(config_manager, "peek_app_docs_dir", lambda: a.manager._config_manager.app_docs_dir)
+    path.with_name(FIRST_WORK_MARKER).touch()
+    await life_settings.load(a)
+    studio = b.component("life")
+    _say(b, "/neko work")
+    await studio.settle()
+    older = await preferences.asave_global_conversation_settings_versioned({"companionHobbies": not enabled})
+    latest = await preferences.asave_global_conversation_settings_versioned({"companionHobbies": enabled})
+    assert older.success and latest.success and older.snapshot.revision < latest.snapshot.revision
+    await life_settings.apply_saved(latest.snapshot)
+    timer = studio._timer
+    assert studio.working is enabled
+
+    with monkeypatch.context() as failed:
+        failed.setattr(preferences, "aload_global_conversation_settings_snapshot", AsyncMock(side_effect=OSError))
+        save = AsyncMock(wraps=preferences.asave_global_conversation_settings_versioned)
+        failed.setattr(preferences, "asave_global_conversation_settings_versioned", save)
+        await life_settings.load(b)
+        assert not await life_settings.change(a, not enabled, current=a.current)
+        await life_settings.apply_saved(older.snapshot)
+        assert life_settings.fields(a)["creation_enabled"] is None
+        assert not await life_settings.change(b, enabled, current=b.current)
+        save.assert_not_awaited()
+        broadcast.assert_not_awaited()
+        assert not studio.writing and studio.working is enabled and studio._timer is timer
+
+    await life_settings.load(a)
+    assert life_settings.fields(b)["creation_enabled"] is enabled and studio._timer is timer
+    assert await life_settings.change(b, not enabled, current=b.current)
+    await studio.wait_active_save()
+    assert studio.working is not enabled
+
+
+async def test_failed_read_invalidates_an_edit_waiting_for_the_same_revision(desks, monkeypatch):
+    a, b, _, _ = desks
+    await life_settings.load(a)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def fail_read(**kwargs):
+        entered.set()
+        await release.wait()
+        raise OSError
+
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings_snapshot", fail_read)
+    save = AsyncMock(wraps=preferences.asave_global_conversation_settings_versioned)
+    monkeypatch.setattr(preferences, "asave_global_conversation_settings_versioned", save)
+    loading = asyncio.create_task(life_settings.load(b))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        click = asyncio.create_task(life_settings.change(a, True, current=a.current))
+        await asyncio.sleep(0)  # The click has observed the previous, still readable view.
+        assert not click.done()
+    finally:
+        release.set()
+        await loading
+    assert not await click
+    save.assert_not_awaited()
 
 
 async def test_no_silent_retry_after_a_version_conflict_or_a_stale_page(desks):
