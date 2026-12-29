@@ -797,9 +797,11 @@ async def aload_global_conversation_settings(*, strict: bool = False, work_defau
 
 
 async def aload_global_conversation_settings_snapshot(
-    *, strict: bool = False
+    *, strict: bool = False, work_default: bool = False
 ) -> ConversationSettingsSnapshot:
     """Async wrapper for the versioned conversation-settings read."""
+    if work_default:
+        return await asyncio.to_thread(_read_conversation_snapshot, strict=strict, work_default=True)
     return await asyncio.to_thread(
         load_global_conversation_settings_snapshot,
         strict=strict,

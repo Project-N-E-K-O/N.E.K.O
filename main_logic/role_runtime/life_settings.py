@@ -1,0 +1,115 @@
+"""Project the global creation preference onto installed studios, without polling."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from weakref import WeakKeyDictionary
+
+from utils.conversation_settings_constants import WORK_COMPANION_KEYS
+
+from . import install_work
+
+_KEY = WORK_COMPANION_KEYS["hobbies"]
+
+
+class _View:
+    """A single revision for all desks using the same preferences file."""
+
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.revision: int | None = None
+        self.enabled: bool | None = None
+
+    def publish(self, snapshot) -> bool:
+        from . import life_surface
+
+        previous = self.enabled
+        self.revision = snapshot.revision if snapshot else None
+        self.enabled = install_work.resolve_choice("hobbies", snapshot.settings) if snapshot else None
+        if previous is self.enabled:
+            return True
+        applied = True
+        for studio, view in list(_studios.items()):
+            # A temporarily reloading role must stop accruing time on opt-out too.
+            if view is self and studio.owner._attached():
+                try:
+                    if self.enabled is not None:
+                        studio.creation_changed(self.enabled)
+                    life_surface.changed(studio)
+                except Exception:
+                    # One failing desk must not stop the others from observing a committed opt-out.
+                    applied = False
+        return applied
+
+    async def refresh(self):
+        from utils import preferences
+
+        try:
+            snapshot = await preferences.aload_global_conversation_settings_snapshot(
+                strict=True, work_default=True,
+            )
+        except Exception:
+            snapshot = None
+        self.publish(snapshot)
+
+
+_studios = WeakKeyDictionary()
+
+
+def register(studio) -> None:
+    """Subscribe even desks with no open window. Do not retain a retired role."""
+    _studios[studio] = next(
+        (view for other, view in _studios.items() if other.identity[0] == studio.identity[0]),
+        None,
+    ) or _View()
+
+
+def _view(owner):
+    studio = owner.component("life")
+    return _studios.get(studio) if studio is not None else None
+
+
+async def load(owner) -> None:
+    view = _view(owner)
+    if view is not None:
+        async with view.lock:
+            if owner.current():
+                await view.refresh()
+
+
+def fields(owner) -> dict:
+    view = _view(owner)
+    locked = install_work.locked("hobbies")
+    enabled = view.enabled if view else None
+    return dict(creation_enabled=False if locked else enabled, creation_locked=locked)
+
+
+async def change(owner, enabled: bool, *, current: Callable[[], bool]) -> bool:
+    """Write one field at the displayed revision. Never replay a stale click."""
+    from utils import chat_avatar_connections, preferences
+
+    view = _view(owner)
+    if view is None or type(enabled) is not bool or view.revision is None or view.enabled is enabled:
+        return False
+    revision = view.revision
+    async with view.lock:
+        if (view.revision != revision or install_work.locked("hobbies")
+                or not owner.current() or not current()):
+            return False
+        try:
+            result = await preferences.asave_global_conversation_settings_versioned(
+                {_KEY: enabled}, expected_revision=revision,
+            )
+        except Exception:
+            return False
+        if not result.success or result.conflict or result.snapshot.settings.get(_KEY) is not enabled:
+            await view.refresh()
+            return False
+        # The write belongs to the profile even if its requesting page has gone away.
+        applied = view.publish(result.snapshot)
+        try:
+            await chat_avatar_connections.notify_conversation_settings_write_result(result)
+        except Exception:
+            return False
+        return applied and view.enabled is enabled and owner.current() and current()
