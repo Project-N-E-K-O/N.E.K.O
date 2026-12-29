@@ -22,6 +22,7 @@ test('Live2D preview fits the visible window without moving the desktop model', 
     t.after(()=>window.close());
     const {document} = window;
     const panel = document.querySelector('aside');
+    panel.getBoundingClientRect = () => ({right: window.innerWidth <= 700 ? 282 : 266});
     const canvas = document.querySelector('canvas');
     const model = {x:1744,y:700,width:500,height:600,anchor:{x:.65,y:.75},scale:{x:.1,y:.1}};
     const original = structuredClone(model);
@@ -43,13 +44,14 @@ test('Live2D preview fits the visible window without moving the desktop model', 
         const top = stage.position.y + (model.y-model.anchor.y*model.height)*zoom;
         const width = window.innerWidth;
         assert.ok(top>=0 && top+model.height*zoom<=window.innerHeight,'full height at '+width);
-        assert.ok(left>=(wide.matches?0:280) && left+model.width*zoom<=(wide.matches?width*.64:width),
+        const sidebarEdge = wide.matches ? 0 : panel.getBoundingClientRect().right;
+        assert.ok(left>=sidebarEdge && left+model.width*zoom<=(wide.matches?width*.64:width),
             'clear of the sidebar at '+width);
         assert.deepEqual(model,original);
         assert.equal(canvas.style.width,'1920px');
         assert.equal(canvas.style.height,'1080px');
     }
-    for (const [width,height] of [[1200,760],[1000,700],[800,700],[1200,760]]) {
+    for (const [width,height] of [[1200,760],[1000,700],[800,700],[600,700],[1200,760]]) {
         window.innerWidth=width;
         window.innerHeight=height;
         window.dispatchEvent(new window.Event(width===1200?'wardrobe:model-ready':'resize'));

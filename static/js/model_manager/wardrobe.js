@@ -708,7 +708,11 @@
         const width = desktop ? Math.min(screen.width, window.innerWidth) : screen.width;
         const height = desktop ? Math.min(screen.height, window.innerHeight) : screen.height;
         if (!model.height || !height || !width) return;
-        const focusX = width * (wide.matches ? .35 : .65);
+        // In the compact layout the sidebar is on the left and has a fixed pixel width.
+        const left = wide.matches ? 0 : Math.max(0, panel.getBoundingClientRect().right);
+        const availableWidth = width - left;
+        if (availableWidth <= 0) return;
+        const focusX = wide.matches ? width * .35 : left + availableWidth / 2;
         const centerX = model.x + (0.5 - model.anchor.x) * model.width;
         const centerY = model.y + (0.5 - model.anchor.y) * model.height;
         // Scale before rasterization to keep the full figure sharp in the dressing room.
@@ -719,7 +723,8 @@
                 height * .42 - (centerY - model.height * .32) * magnification);
             return;
         }
-        const zoom = Math.min(0.87 * height / model.height, 0.54 * width / model.width);
+        const fitWidth = Math.min(0.54 * width, 0.94 * availableWidth);
+        const zoom = Math.min(0.87 * height / model.height, fitWidth / model.width);
         app.stage.scale.set(zoom);
         app.stage.position.set(focusX - centerX * zoom, height * 0.55 - centerY * zoom);
     }
