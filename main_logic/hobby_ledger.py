@@ -95,6 +95,19 @@ class WorkInfo:
         return ".svg" if self.kind == "cover" else ".md"
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class Agenda:
+    """The two open drafts and one promise, which can outlive its draft."""
+
+    cover: WorkInfo | None
+    journal: WorkInfo | None
+    revision: int = 0
+    naming_day: date | None = None
+    naming_cover: WorkInfo | None = None
+    latest_named: WorkInfo | None = None
+    latest_alias: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class PreferenceTarget:
     """The exact field and affected unfinished works shown for confirmation."""
@@ -525,6 +538,7 @@ def _drop_budget(db, work_id: str) -> None:
 class Work(WorkInfo):
     content: str
     selection: int
+    agenda: Agenda | None = field(default=None, compare=False, repr=False, kw_only=True)
     goal: StageGoal | None = field(default=None, compare=False, repr=False, kw_only=True)
     budget: StageBudget | None = field(default=None, compare=False, repr=False, kw_only=True)
     other_stage: tuple[str, StageGoal | StageBudget] | None = field(
@@ -562,6 +576,102 @@ def _info(row: sqlite3.Row) -> WorkInfo:
         row["seconds"],
         date.fromisoformat(row["created"]),
     )
+
+
+# A cancellation retains only the revision. A v1 reader can keep working
+# on either draft without knowing about this optional slot.
+_NAMING_SQL = """CREATE TABLE cover_naming (
+    slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL,
+    work_id TEXT, day TEXT, CHECK((work_id IS NULL) = (day IS NULL))
+)"""
+_ALIASES_SQL = """CREATE TABLE cover_aliases (
+    work_id TEXT PRIMARY KEY, revision INTEGER NOT NULL UNIQUE,
+    choice INTEGER NOT NULL CHECK(choice IN (0,1))
+) WITHOUT ROWID"""
+
+
+def cover_title_pair(title: str) -> tuple[str, str] | None:
+    """The two local titles for this design. No free text is saved."""
+    if type(title) is str:
+        return next((pair for pair, _ in _ALBUMS + hobby_chapters.ALBUMS if title in pair), None)
+    return None
+
+
+def _alias_table(db: sqlite3.Connection) -> bool | None:
+    schema = db.execute("SELECT sql FROM sqlite_master WHERE name='cover_aliases' COLLATE NOCASE").fetchone()
+    if schema is None:
+        return False
+    return True if schema[0] == _ALIASES_SQL else None
+
+
+def alias(db: sqlite3.Connection, work_id: str, title: str) -> str | None:
+    """Resolve a local display name, without changing the stored original."""
+    try:
+        titles = cover_title_pair(title)
+        if titles and _alias_table(db):
+            row = db.execute("SELECT choice FROM cover_aliases WHERE work_id=?", (work_id,)).fetchone()
+            if row and type(row[0]) is int and row[0] in (0, 1):
+                return titles[row[0]]
+    except sqlite3.Error:
+        pass
+    return None
+
+
+def _agenda_cover(db, draft: WorkInfo | None, work_id: str) -> WorkInfo | None:
+    if not _revision(work_id):
+        return None
+    if draft and draft.id == work_id:
+        return draft
+    # An appointment can survive completion and a switch to a new draft.
+    row = db.execute(
+        "SELECT id,kind,title,seconds,created FROM works WHERE id=? AND kind='cover' AND seconds=?",
+        (work_id, _FINISH),
+    ).fetchone()
+    return _info(row) if row and known_title("cover", row["title"]) else None
+
+
+def _agenda(db: sqlite3.Connection) -> Agenda | None:
+    """Read references and posted effort together, never the artwork bodies."""
+    try:
+        drafts = {}
+        for row in db.execute(
+            f"SELECT id,kind,title,seconds,created FROM works INDEXED BY draft WHERE seconds < {_FINISH} LIMIT 3"
+        ):
+            item = _info(row)
+            if (item.kind in drafts or not _revision(item.id) or not known_title(item.kind, item.title)
+                    or item.next_stage_seconds is None):
+                return None
+            drafts[item.kind] = item
+        agenda = Agenda(drafts.get("cover"), drafts.get("journal"))
+        schema = db.execute("SELECT sql FROM sqlite_master WHERE name='cover_naming' COLLATE NOCASE").fetchone()
+        if schema is None:
+            return agenda
+        if schema[0] != _NAMING_SQL:
+            return None
+        record = db.execute("SELECT revision,work_id,day FROM cover_naming WHERE slot=1").fetchone()
+        if record is None:
+            return None
+        revision, work_id, day = record
+        if type(revision) is not int or not 0 < revision < 2**63 - 1:
+            return None
+        agenda = replace(agenda, revision=revision)
+        if work_id is not None or day is not None:
+            cover = _agenda_cover(db, agenda.cover, work_id)
+            when = date.fromisoformat(day)
+            if cover is None or when.isoformat() != day:
+                return None
+            agenda = replace(agenda, naming_day=when, naming_cover=cover)
+        if _alias_table(db):
+            row = db.execute("SELECT work_id FROM cover_aliases ORDER BY revision DESC LIMIT 1").fetchone()
+            if row:
+                latest = _agenda_cover(db, agenda.cover, row[0])
+                name = latest and alias(db, latest.id, latest.title)
+                if name:
+                    agenda = replace(agenda, latest_named=latest, latest_alias=name)
+        return agenda
+    except (sqlite3.Error, TypeError, ValueError):
+        # Optional planning data must not prevent an ordinary settlement.
+        return None
 
 
 def _work(db: sqlite3.Connection, row: sqlite3.Row, *, selection: int | None = None) -> Work:
@@ -848,6 +958,8 @@ class HobbyLedger:
         with self._db() as db:
             row = _active(db)
             work = _work(db, row) if row else None
+            if include_draft and work:
+                work = replace(work, agenda=_agenda(db))
             if include_draft and work and work.goal and work.kind in _KINDS:
                 kind = "journal" if work.kind == "cover" else "cover"
                 stage = self._draft_stage(db, kind, work.selection)
@@ -858,6 +970,58 @@ class HobbyLedger:
                 if prior is not None:
                     work = replace(work, prior_stage=prior)
             return work, _skills(db), _preferences(db), _cover_draft(db)
+
+    def read_agenda(self) -> Agenda | None:
+        """Read the same view without opening a draft or creating a book."""
+        with self._db(timeout=0.25) as db:
+            return _agenda(db)
+
+    def change_naming(
+        self, work_id: str, revision: int, day: date | None, *, choice: int | None, restore: bool,
+        today: date, authorized: Callable[[], bool],
+    ) -> bool:
+        """Choosing a name and closing its appointment commit together."""
+        if (not _revision(work_id) or type(revision) is not int or not 0 <= revision < 2**63 - 2
+                or type(today) is not date or type(restore) is not bool
+                or day is not None and (type(day) is not date or day < today)
+                or choice is not None and (type(choice) is not int or choice not in (0, 1))
+                or sum((day is not None, choice is not None, restore)) > 1):
+            return False
+        with self._db(write=True) as db:
+            current = _agenda(db)
+            if current is None or current.revision != revision:
+                return False
+            target = current.naming_cover or current.cover
+            if restore:
+                cover = _agenda_cover(db, current.cover, work_id)
+                if not cover or not alias(db, work_id, cover.title):
+                    return False
+                # Undoing a name must not cancel a later appointment.
+                day = current.naming_day
+            elif target is None or target.id != work_id or current.naming_day == day:
+                return False
+            if choice is not None and (current.naming_day is None or current.naming_day > today
+                                       or _alias_table(db) is None):
+                return False
+            if authorized() is not True:
+                return False
+            if revision == 0:
+                db.execute(_NAMING_SQL)
+            if restore:
+                db.execute("DELETE FROM cover_aliases WHERE work_id=?", (work_id,))
+            elif choice is not None:
+                if not _alias_table(db):
+                    db.execute(_ALIASES_SQL)
+                db.execute(
+                    "INSERT OR REPLACE INTO cover_aliases(work_id,revision,choice) VALUES(?,?,?)",
+                    (work_id, revision + 1, choice),
+                )
+            db.execute(
+                "INSERT OR REPLACE INTO cover_naming(slot,revision,work_id,day) VALUES(1,?,?,?)",
+                (revision + 1, target.id if day else None, day.isoformat() if day else None),
+            )
+        self._stage_changed()
+        return True
 
     def latest_stage_result(self) -> StageResult | None:
         """Read the last budgeted achievement without opening a body or changing selection."""
@@ -998,14 +1162,14 @@ class HobbyLedger:
         return True
 
     def _stage_changed(self) -> None:
-        # The goal owns the allocation. Notify only after either edit commits.
+        # Invalidate the settled view only after the edit commits.
         with _stage_lock:
             changed = _stage_changes.pop(self.path, None)
             if changed is not None:
                 changed.set()
 
     def watch_stage_budget(self) -> Callable[[], bool]:
-        """Observe the next goal or allocation edit, including a withdrawal or clear."""
+        """Observe the next goal, allocation or naming edit, including a withdrawal."""
         with _stage_lock:
             return _stage_changes.setdefault(self.path, Event()).is_set
 
