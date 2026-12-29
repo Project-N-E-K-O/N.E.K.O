@@ -13,6 +13,7 @@ from .action_confirm import Controller
 from .issues import Issue
 from .reasoning_schema import INSTRUCTION_TEMPLATE
 from .runtime import FirstSessionScope
+from .sessions import SessionBusy
 
 _PURPOSE = "life_plan"
 _RULES = INSTRUCTION_TEMPLATE.format(
@@ -77,7 +78,11 @@ def _issue(owner, studio, agenda, today, controller, step):
             and owner.component("life") is studio and studio.today() == today
         ):
             return False
-        now = studio.settled_agenda(allow_credit=True)
+        now = studio.settled_agenda(allow_credit=True, allow_visit=True)
+        if now is None:
+            # Keep only the original ticket while an automatic visit retries.
+            # plan() requires a settled agenda before it can display an answer.
+            return studio.writing and studio.retrying_visit(selected)
         if (_next_step(now, today) != step or now.revision != agenda.revision
                 or now.naming_day != agenda.naming_day
                 or (studio.work.id, studio.work.selection) != selected
@@ -106,7 +111,7 @@ def _issue(owner, studio, agenda, today, controller, step):
     )
 
 
-def plan(owner, *, request: bool = False) -> dict | None:
+def plan(owner, *, request: bool = False, requested_at: float | None = None) -> dict | None:
     """Project a shelf read immediately, even when the optional service is slow."""
     studio = owner.component("life")
     if studio is None:
@@ -121,7 +126,8 @@ def plan(owner, *, request: bool = False) -> dict | None:
     options = agenda.naming_day > today and agenda.cover.stage < 3
     view = dict(next=step, naming_day=agenda.naming_day.isoformat(), status="local",
                 cover_needed_s=agenda.cover.next_stage_seconds, journal_needed_s=agenda.journal.next_stage_seconds)
-    if not options or not host or _PURPOSE not in host.resolvers or not settings.deliberation_enabled():
+    if (not options or not host or _PURPOSE not in host.resolvers or not settings.deliberation_enabled()
+            or not owner.kernel.supports_children(2)):
         return view
     controller = Controller(owner.manager)
     if not controller.current(owner.manager):
@@ -131,7 +137,15 @@ def plan(owner, *, request: bool = False) -> dict | None:
     if prior is not None and prior.status == "busy":
         prior = None
     if request is True and prior is None:
-        prior = host.offer(_issue(owner, studio, agenda, today, controller, step), source="expression")
+        issue = _issue(owner, studio, agenda, today, controller, step)
+        if requested_at is not None:
+            # Waiting for an active credit write spends the original window.
+            issue = replace(issue, _start=min(issue._start, requested_at))
+        try:
+            prior = host.offer(issue, source="expression", raise_on_busy=True)
+        except SessionBusy:
+            view["status"] = "available"
+            return view
         if prior is None:
             return view
     if prior is None:

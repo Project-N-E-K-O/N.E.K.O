@@ -13,7 +13,7 @@ from . import expression, resources, settings
 from .deliberation import DeliberationRequest, DeliberationService, Evidence
 from .issues import Issue
 from .reasoning_schema import INSTRUCTION
-from .sessions import Leaf, SessionError, SessionHandle
+from .sessions import Leaf, SessionBusy, SessionError, SessionHandle
 
 _SHARE = frozenset({"publish", "share"})
 _SOURCES = ("expression", "specialist", "brainstem")
@@ -275,7 +275,9 @@ class Reviews:
             return None
         return item
 
-    def offer(self, issue: Issue, *, source: str, proposed: bool = False) -> Review | None:
+    def offer(
+        self, issue: Issue, *, source: str, proposed: bool = False, raise_on_busy: bool = False,
+    ) -> Review | None:
         if (self._closed or not self.owner.current() or not settings.deliberation_enabled()
                 or source not in _SOURCES or not isinstance(issue, Issue) or not issue.well_formed()
                 or not _current(issue) or (proposed and (
@@ -320,6 +322,11 @@ class Reviews:
                 ),
                 permissions=_SHARE, ttl=issue.remaining(), preemptible=preemptible,
             )
+        except SessionBusy:
+            # Only a refusal before registration proves there was no dispatch.
+            if explicit and raise_on_busy:
+                raise
+            return None
         except SessionError:
             return None
         item = Review(

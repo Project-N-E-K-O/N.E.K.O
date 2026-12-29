@@ -6,7 +6,7 @@ import json
 import pytest
 
 from main_logic.hobby_ledger import HobbyLedger
-from main_logic.role_runtime import issues, resources
+from main_logic.role_runtime import install_work, issues, life_surface, resources
 from tests.support.loop_waits import wait_until
 from tests.unit.test_dedicated_judgment import dedicated as dedicated
 from tests.unit.test_installed_stage import work_clock as work_clock
@@ -214,9 +214,9 @@ async def test_entering_work_does_not_withdraw_the_same_draft_while_the_visit_co
         dedicated[1].ainvoke.assert_awaited_once()
 
 
-@pytest.mark.parametrize("handoff", [False, True])
+@pytest.mark.parametrize("boundary", ["current", "disabled", "handoff"])
 async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
-    window, work_clock, dedicated, monkeypatch, handoff,
+    window, work_clock, dedicated, monkeypatch, boundary,
 ):
     from main_logic.role_runtime import install_life
 
@@ -227,8 +227,11 @@ async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
         await _action(owner, "review")
         await _ready(owner)
         review = owner.component("reviews").active("life_plan")
+        shown = _frames(owner)[-1]
+        attempts = []
 
         def busy(*args, **kwargs):
+            attempts.append(kwargs["event_id"])
             raise install_life.LedgerBusy()
 
         with monkeypatch.context() as blocked:
@@ -242,22 +245,121 @@ async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
                 studio._retry._run()
                 await asyncio.shield(studio._worker)
             assert studio._retry is None and studio.writing and studio.pending_seconds() == 90
+            if boundary == "current":
+                for op in ("sync", "show_work"):
+                    blocked_click = await _action(owner, op)
+                    assert blocked_click["result"] == "unavailable"
+                    assert blocked_click["plan"] == shown["plan"] and blocked_click["work"] == shown["work"]
+                assert len(attempts) == 1 + len(install_life._BUSY_RETRIES)
+                assert studio._retry is None and not _frames(owner, "chat_blocks")
             count = len(_frames(owner))
             blocked.setattr(issues, "monotonic", lambda: review.issue._start + 120)
             review.timer._run()
-            if handoff:
+            if boundary == "handoff":
                 owner.manager.websocket._neko_action_scope = "replacement"
+            elif boundary == "disabled":
+                blocked.setenv("NEKO_HOBBIES", "0")
             await owner.component("life_surface").page.worker
-            if handoff:
+            if boundary == "handoff":
                 assert len(_frames(owner)) == count
+            elif boundary == "disabled":
+                hidden, = _frames(owner)[count:]
+                assert not hidden["creation_enabled"]
+                assert hidden["plan"] is hidden["work"] is hidden["reserved_for"] is None
             else:
                 withdrawn, = _frames(owner)[count:]
-                assert withdrawn["plan"] is withdrawn["work"] is withdrawn["reserved_title"] is None
+                assert withdrawn["plan"] is None
+                assert withdrawn["work"] == shown["work"] and withdrawn["working"]
+                assert withdrawn["reserved_title"] == shown["reserved_title"]
+                assert withdrawn["reserved_for"] == shown["reserved_for"]
+                assert withdrawn["revision"] == shown["revision"] and withdrawn["can_compare"]
                 assert not withdrawn["discover"] and "op" not in withdrawn
         await studio.settle()
         assert studio.work.seconds == 390
-        if not handoff:
+        if boundary == "current":
             await wait_until(lambda: _frames(owner)[-1]["plan"] is not None)
             assert _frames(owner)[-1]["plan"]["status"] == "available"
             assert _frames(owner)[-1]["plan"]["journal_needed_s"] == 510
         dedicated[1].ainvoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize("case", [
+    "progress", "stage", "timeout", "mixed", "handoff", "expired", "reordered", "first_review",
+])
+async def test_controller_click_during_a_save(window, work_clock, dedicated, monkeypatch, case):
+    async with window() as (owner, studio):
+        await _reserve_pair(owner, studio, work_clock)
+        if case == "reordered":
+            await _action(owner, "postpone")
+            await _action(owner, "choose_cover")
+        await _action(owner, "work")
+        if case in ("stage", "reordered"):
+            work_clock.seconds += 510 if case == "stage" else 120
+            await _action(owner, "leisure")
+            await _action(owner, "work")
+        await _action(owner, "compare")
+        if case == "expired":
+            await _action(owner, "review")
+            await _ready(owner)
+            review = owner.component("reviews").active("life_plan")
+        seen = _frames(owner)[-1]
+        entered, release = asyncio.Event(), asyncio.Event()
+        selected = install_work.selected
+
+        async def delayed(feature):
+            entered.set()
+            await release.wait()
+            return await selected(feature)
+
+        monkeypatch.setattr(install_work, "selected", delayed)
+        work_clock.seconds += 90
+        studio._timer._run()
+        await wait_until(entered.is_set)
+        writer = studio._worker
+        if case == "mixed":
+            studio._request_refresh()
+        manager = owner.manager
+        op = "review" if case in ("expired", "reordered", "timeout", "first_review") else "show_work"
+        if case == "first_review":
+            start = issues.monotonic() - 0.1
+            monkeypatch.setattr(issues, "monotonic", lambda: start)
+        before = len(_frames(owner))
+        click = asyncio.create_task(life_surface.handle(manager, manager.websocket, {
+            "action": "life_surface", "op": op, "revision": seen["revision"],
+        }))
+        try:
+            await asyncio.sleep(0)  # The request is now waiting for the current save.
+            if case in ("timeout", "mixed"):
+                await wait_until(click.done, timeout=1)
+                assert not writer.done()
+            elif case == "handoff":
+                manager.websocket._neko_action_scope = "replacement"
+            elif case == "expired":
+                monkeypatch.setattr(issues, "monotonic", lambda: review.issue._start + 120)
+                review.timer._run()
+            elif case == "first_review":
+                monkeypatch.setattr(issues, "monotonic", lambda: start + 0.1)
+        finally:
+            release.set()
+            await asyncio.gather(click, writer)
+
+        responses = [f for f in _frames(owner)[before:] if f.get("op") == op]
+        if case == "handoff":
+            assert not responses
+        else:
+            response, = responses
+            if case == "progress":
+                assert response["result"] == "ok" and response["plan"]["journal_needed_s"] == 510
+            elif case == "first_review":
+                assert response["result"] == "ok" and response["plan"]["status"] == "pending"
+                assert (await _ready(owner))["journal_needed_s"] == 510
+                assert owner.component("reviews").active("life_plan").issue._start == start
+            elif case in ("timeout", "mixed"):
+                assert response["result"] == "unavailable"
+                assert (response["work"] == seen["work"]) == (case == "timeout")
+            else:
+                assert response["result"] == "stale"
+        assert len(_frames(owner, "chat_blocks")) == int(case == "progress")
+        await collect(owner.component("reviews"))
+        assert dedicated[1].ainvoke.await_count == int(case in ("expired", "first_review"))
+        assert not studio.writing and studio.pending_seconds() == 0

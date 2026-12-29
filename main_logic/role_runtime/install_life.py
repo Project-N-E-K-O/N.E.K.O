@@ -192,6 +192,15 @@ class Studio:
         return self._worker is not None or bool(self._queue)
 
     @property
+    def credit_only(self) -> bool:
+        """The queue, including any deferred retry, only credits this selection."""
+        if not self._queue or self.work is None or self._closed or self.disabled or not self.owner.current():
+            return False
+        target = self.work.id, self.work.selection
+        return all(job.command == "credit" and job.credit_for is not None
+                   and job.credit_for[:2] == target and not job.disabled() for job in self._queue)
+
+    @property
     def disabled(self) -> bool:
         return self._off.is_set() or self._outcome == "off"
 
@@ -526,18 +535,32 @@ class Studio:
             return None
         return self.work
 
-    def settled_agenda(self, *, allow_credit: bool = False) -> life_agenda.Agenda | None:
+    def settled_agenda(self, *, allow_credit: bool = False, allow_visit: bool = False) -> life_agenda.Agenda | None:
         """Both drafts and the commitment belong to the same ledger snapshot.
 
-        Only an existing review can stay alive on the last settled snapshot
-        during a pure credit write. New reads and display wait for settlement.
+        An existing review can survive credit or an automatic visit until the
+        ledger publishes its selection. New reads and display wait for that
+        commit, then revalidate the actual drafts and appointment.
         """
         if (self._closed or not self.owner.current() or self.work is None
                 or self._stage_changed is None or self._stage_changed()
-                or any(job.command in _AGENDA_WRITES and not (allow_credit and job.command == "credit")
+                or any(job.command in _AGENDA_WRITES
+                       and not (allow_credit and job.command == "credit")
+                       and not (allow_visit and job.command == "visit" and job is self._visit and not job.disabled())
                        for job in self._queue)):
             return None
         return self.work.agenda
+
+    def retrying_visit(self, selection: tuple[str, int]) -> bool:
+        """A busy visit can hide the draft without having committed a switch."""
+        visit = self._visit
+        return bool(
+            self.work is None and self._outcome == "pending" and self._target
+            and self._target[:2] == selection and self._stage_changed and not self._stage_changed()
+            and visit is not None and not visit.disabled() and self._can_open(visit)
+            and len(self._queue) == 1 and self._queue[0] is visit
+            and (self._retry is not None or self._worker is not None)
+        )
 
     def _request_refresh(self):
         if not any(item.command == "refresh" and not item.disabled() for item in self._queue):
@@ -950,6 +973,11 @@ class Studio:
                 life_planning.refresh(self.owner, source="specialist")
         if refresh and self.work and self.work.goal and self.owner.current():
             install_work.observe_stage(self.owner, "specialist")
+
+    async def wait_active_save(self):
+        """Join only the current writer. Never start a stalled or exhausted retry."""
+        if self._worker is not None:
+            await asyncio.shield(self._worker)
 
     async def settle(self):
         self._start_writer()

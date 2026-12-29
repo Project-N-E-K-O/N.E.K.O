@@ -12,7 +12,7 @@ from config.ws_events import WsEventType
 from main_logic import hobby_preview
 from main_logic.hobby_ledger import known_title
 
-from . import expression, install_life, life_planning, life_settings
+from . import expression, install_life, issues, life_planning, life_settings
 from .action_confirm import Controller
 from .life_agenda import NamingEdit, cover_title_pair
 from .runtime import get_runtime
@@ -20,6 +20,7 @@ from .runtime import get_runtime
 _log = logging.getLogger(__name__)
 _READS = ("show_book", "show_work", "show_reserved", "show_named")
 _SEND_TIMEOUT = 10
+_SAVE_WAIT = 0.25
 _EDITS = ("reserve", "reschedule", "postpone", "cancel", "choose", "restore")
 _EXPLICIT = (*_READS, *_EDITS, "enable", "disable", "work", "leisure",
              "choose_cover", "choose_journal", "compare", "review")
@@ -146,50 +147,66 @@ class _Page:
         finally:
             self.worker = None
 
-    def _version(self):
+    def _version(self, agenda):
         studio = self.studio
         work = studio.work
-        agenda = studio.settled_agenda()
         return (studio.today() if agenda and agenda.naming_day else None, studio.desk.mode, studio.working,
                 (work.id, work.selection, work.stage, work.title) if work else None,
                 agenda and agenda.revision, life_settings.fields(self.owner))
 
     def _fresh(self, revision):
         return (self.current() and revision is not None and revision == self.revision
-                and not self.studio.writing and self.version == self._version())
+                and not self.studio.writing and self.version == self._version(self.studio.settled_agenda()))
 
-    async def publish(self, op=None, result=None, request_id=None):
+    async def publish(self, op=None, result=None, request_id=None, *, requested_at=None):
         if not self.current():
             return
         studio, surface = self.studio, self.surface
-        if studio.writing and op:
+        if studio.writing and op == "sync":
+            if not await self._wait_for_credit():
+                result = "unavailable"
+            if not self.current():
+                return
+        elif studio.writing and op and result == "ok":
             await studio.settle()
             if not self.current():
                 return
             if studio.writing:
                 result = "unavailable"
-        elif studio.writing:
+        elif studio.writing and not op:
             # Exhausted retries may leave a save queued past the review's deadline.
             shown = self.last and self.last.get("plan")
             if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
                 return
         self.dirty = self.withdrawn = False
-        version = self._version()
+        # Same-draft credit cannot change the last confirmed work or naming
+        # agreement. Keep them visible, but never authorize an action on them.
+        credit = studio.credit_only
+        agenda = studio.settled_agenda(allow_credit=credit)
+        version = self._version(agenda)
+        confirmed = (credit and agenda is not None and self.version == version
+                     and self.last is not None and self.last["work"] is not None)
         if version != self.version:
             self.revision, self.version = uuid4().hex, version
             self.card = None
         settings = version[-1]
-        enabled = settings["creation_enabled"] is True and not studio.disabled and not studio.writing
+        enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
         work = studio.work if enabled else None
-        agenda = studio.settled_agenda() if enabled else None
+        agenda = agenda if enabled else None
         can_compare = bool(agenda and agenda.journal and agenda.cover and agenda.naming_cover == agenda.cover)
-        # While a save is blocked, withdraw the view without replaying the
-        # last draft, naming choices or discovery. Restore it on settlement.
+        # Restore the local comparison after settlement. A withdrawal never
+        # sends stale advice, schedules a review or repeats a discovery.
         if not can_compare and not studio.writing:
             self.plan_requested = False
         plan = None
         if self.plan_requested and can_compare:
-            plan = life_planning.plan(self.owner, request=op == "review" and result == "ok")
+            if confirmed:
+                shown = self.last["plan"]
+                if shown and shown["status"] in ("pending", "ready") and life_planning.has_active_review(self.owner):
+                    plan = shown
+            else:
+                request = op == "review" and result == "ok" and requested_at is not None
+                plan = life_planning.plan(self.owner, request=request, requested_at=requested_at)
         if op in ("compare", "review") and result == "ok" and not plan:
             result = "unavailable"
         view = None
@@ -273,15 +290,45 @@ class _Page:
                 if source == "show_work":
                     self.surface.pending = None
 
-    async def act(self, op, message):
+    async def _wait_for_credit(self):
+        if not self.studio.credit_only:
+            return False
+        try:
+            async with asyncio.timeout(_SAVE_WAIT):
+                await self.studio.wait_active_save()
+        except TimeoutError:
+            return False
+        return not self.studio.writing
+
+    async def _check_action(self, op, revision, prior):
+        """Wait only for a running write to the displayed draft, then recheck the user's choice."""
+        studio = self.studio
+        if not revision or revision != self.revision:
+            return "stale"
+        waiting = studio.writing
+        if waiting and not await self._wait_for_credit():
+            return "unavailable"
+        if not self._fresh(revision):
+            return "stale"
+        if op == "review" and (waiting or prior != (self.last and self.last["plan"])):
+            # A click on the previous decision is not permission to buy
+            # another judgment after expiry or a change in local priority.
+            now = life_planning.plan(self.owner)
+            if (not prior or not now or prior["next"] != now["next"]
+                    or now["status"] == "available" and prior["status"] != "available"):
+                return "stale"
+        return None
+
+    async def act(self, op, message, *, requested_at=None, prior=None):
         studio = self.studio
         revision = message.get("revision")
         if op in ("opened", "displayed"):
             self._receipt(op, message)
             return
         if op in _EXPLICIT:
-            if not self._fresh(revision):
-                await self.publish(op, "stale")
+            failure = await self._check_action(op, revision, prior)
+            if failure:
+                await self.publish(op, failure)
                 return
             # A fresh explicit action replaces the subject of the next follow-up.
             # End both an opened cover and a card still waiting for its receipt.
@@ -317,7 +364,7 @@ class _Page:
             ok = True
         else:
             return
-        await self.publish(op, "ok" if ok else "unavailable", request_id)
+        await self.publish(op, "ok" if ok else "unavailable", request_id, requested_at=requested_at)
 
 
 def visible(studio) -> bool:
@@ -356,11 +403,18 @@ async def handle(manager, websocket, message, *, available=lambda: True):
             return
         surface.revoke()
         surface.page = page = _Page(surface, controller, available)
+    # Capture what the button offered before waiting on the page or the
+    # writer. A duplicate can read a pending/ready review, never repurchase it.
+    requested_at = prior = None
+    if op == "review":
+        prior = page.last and page.last["plan"]
+        if not prior or prior["status"] == "available":
+            requested_at = issues.monotonic()
     async with page.lock:
         if not page.current():
             return
         try:
-            await page.act(op, message)
+            await page.act(op, message, requested_at=requested_at, prior=prior)
         except TimeoutError:
             pass  # Wait for the next explicit sync. Never resend a card or a discovery.
         except Exception:
