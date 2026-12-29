@@ -87,6 +87,9 @@ class _PreferenceEdit:
     status: str | None = None
     controller: action_confirm.Controller | None = field(default=None, repr=False)
 
+    def current(self, manager) -> bool:
+        return self.ticket.current() and (self.controller is None or self.controller.current(manager))
+
     def needs_confirmation(self) -> bool:
         if self.field != "next_palette" or self.value is None:
             return True
@@ -172,6 +175,7 @@ class Studio:
         self._worker = self._timer = self._retry = None
         self._working = False
         self._visit = None
+        self._visit_renewed = False
         self._since = self._deadline = None
         # Draft ID, selection and expected seconds including already queued work.
         # Keep this identity independent of whether we can display a snapshot.
@@ -263,20 +267,30 @@ class Studio:
         self._pending += change.seconds
         self._start_writer()
 
+    def _new_write_waiting(self, boundary: _Change) -> bool:
+        # Asking to work again reuses the pending visit instead of appending
+        # a duplicate. A subsequent stop must also withdraw that request.
+        if self._visit_renewed and self._visit is not None and self._can_open(self._visit):
+            return True
+        for job in reversed(self._queue):
+            if job is boundary:
+                break
+            if job.disabled() or (job.receipt is not None and job.receipt.done()):
+                continue
+            if job.credit_for is not None or self._can_open(job) or job.command in _CHOOSE:
+                return True
+            edit = job.edit
+            if (isinstance(edit, _PreferenceEdit) and (edit.explicit or job.receipt is not None)
+                    and edit.current(self.owner.manager)):
+                return True
+        return False
+
     def _retry_writer(self, attempt: int, recover_through: _Change | None):
         # Unlike a work heartbeat, this never captures time or resumes work.
         if self._closed or attempt >= len(_BUSY_RETRIES):
             return
-        if recover_through is not None:
-            # Only work queued after the recovery can trigger a retry. New
-            # intervals depend on previous_seconds, so keep the original order.
-            for job in reversed(self._queue):
-                if job is recover_through:
-                    return
-                if not job.disabled() and (job.credit_for is not None or self._can_open(job)):
-                    break
-            else:
-                return
+        if recover_through is not None and not self._new_write_waiting(recover_through):
+            return
         self._retry = asyncio.get_running_loop().call_later(
             _BUSY_RETRIES[attempt], self._start_writer, attempt + 1, recover_through,
         )
@@ -383,7 +397,20 @@ class Studio:
             self._visit = self._change("visit", disposition=self.desk.disposition())
             self._submit(self._visit)
         elif self._queue:
+            self._visit_renewed = self._visit is not None
             self._start_writer()
+
+    @property
+    def has_queued_visit(self) -> bool:
+        # An already cancelled visit may still sit behind an earned interval.
+        return any(job.command == "visit" and not job.disabled() for job in self._queue)
+
+    def withdraw_opening(self) -> None:
+        """Invalidate a queued visit without discarding previously earned time."""
+        if self._visit is not None:
+            self._visit = None
+            if self._since is None:
+                self._leave()
 
     def _resume_clock(self, *, resolved: _Change | None = None):
         # Pause while a selection is unresolved. Preserve the last confirmed
@@ -700,10 +727,7 @@ class Studio:
         elif preference is not None:
             preference.committed = ledger.prefer(
                 preference.field, preference.value, cover_target=preference.target, expected=preference.expected,
-                authorized=lambda: (
-                    not change.disabled() and not self._closed and preference.ticket.current()
-                    and (preference.controller is None or preference.controller.current(self.owner.manager))
-                ),
+                authorized=lambda: not change.disabled() and not self._closed and preference.current(self.owner.manager),
             ) is True
             if not preference.committed:
                 outcome = "not_applied"
@@ -994,6 +1018,7 @@ class Studio:
     def resume_stalled_save(self):
         """Give an exhausted queue one attempt on a fresh controller request."""
         if self._queue and self._worker is None and self._retry is None and not self._closed and self.owner.current():
+            self._visit_renewed = False
             self._start_writer(recover_through=self._queue[-1])
 
     async def wait_active_save(self):

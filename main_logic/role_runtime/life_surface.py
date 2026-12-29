@@ -173,7 +173,7 @@ class _Page:
             return
         studio, surface = self.studio, self.surface
         if studio.writing and op == "sync":
-            if not await self._wait_for_save(sync=True):
+            if not await self._wait_for_save():
                 result = "unavailable"
             if not self.current():
                 return
@@ -188,6 +188,15 @@ class _Page:
             shown = self.last and self.last.get("plan")
             if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
                 return
+        # A withdrawn visit can leave the snapshot empty. Read only after
+        # draining it, so the first response already shows the original.
+        if op in ("sync", "leisure") and result == "ok":
+            if studio.work is None and life_settings.fields(self.owner)["creation_enabled"] is True:
+                await studio.refresh()
+                if not self.current():
+                    return
+            if op == "sync" and not studio.writing:
+                surface.observe()
         self.dirty = self.withdrawn = False
         # Same-draft credit cannot change the last confirmed work or naming
         # agreement. Keep them visible, but never authorize an action on them.
@@ -301,12 +310,8 @@ class _Page:
                 if source == "show_work":
                     self.surface.pending = None
 
-    async def _wait_for_save(self, *, sync=False):
+    async def _wait_for_save(self):
         self.studio.resume_stalled_save()
-        # Sync asks for the latest view. A click targets the displayed draft
-        # and may only follow a save of elapsed time on that same selection.
-        if not sync and not self.studio.credit_only:
-            return False
         try:
             async with asyncio.timeout(_SAVE_WAIT):
                 await self.studio.wait_active_save()
@@ -319,8 +324,18 @@ class _Page:
         studio = self.studio
         if not revision or revision != self.revision:
             return "stale"
-        if studio.writing and not await self._wait_for_save():
-            return "unavailable"
+        if studio.writing:
+            # Let the desk renew or cancel its own visit synchronously.
+            # A settings write can yield, so withdraw before waiting on it.
+            if op in ("work", "leisure", "disable") and studio.has_queued_visit:
+                if op == "disable":
+                    studio.withdraw_opening()
+                    if studio.pending_seconds() and not await self._wait_for_save():
+                        return "unavailable"
+                return None if self.current() else "stale"
+            # A draft action may only follow elapsed time on that selection.
+            if not studio.credit_only or not await self._wait_for_save():
+                return "unavailable"
         if not self._fresh(revision):
             return "stale"
         if (op == "review" and prior and prior["status"] in ("pending", "ready")
@@ -346,11 +361,6 @@ class _Page:
         request_id = None
         if op == "sync":
             await life_settings.load(self.owner)
-            if (self.current() and not studio.writing and studio.work is None
-                    and life_settings.fields(self.owner)["creation_enabled"] is True):
-                await studio.refresh()
-            if self.current() and not studio.writing:
-                self.surface.observe()
             ok = True
         elif op in ("enable", "disable"):
             ok = await life_settings.change(

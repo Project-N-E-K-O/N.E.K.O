@@ -2,15 +2,17 @@
 
 import asyncio
 import json
+from datetime import timedelta
 
 import pytest
 
-from main_logic.hobby_ledger import HobbyLedger
+from main_logic.hobby_ledger import WORK_SECONDS, HobbyLedger
 from main_logic.role_runtime import install_life, install_work, issues, life_surface, resources
 from tests.support.loop_waits import wait_until
 from tests.unit.test_dedicated_judgment import dedicated as dedicated
 from tests.unit.test_installed_life import _locked_book
 from tests.unit.test_installed_stage import work_clock as work_clock
+from tests.unit.test_installed_work import _say
 from tests.unit.test_life_journey import _action, _frames, _reserve_pair, _send_text, window as window
 from tests.unit.test_role_supervisor import collect
 
@@ -245,6 +247,112 @@ async def test_controller_recovers_the_last_save_after_exhausting_retries(window
         assert ledger.read(draft).seconds == 60
         assert len(_frames(owner, "chat_blocks")) == int(op == "show_work")
         owner.manager.session.stream_text.assert_not_awaited()
+
+
+@pytest.mark.parametrize("seconds", [120, WORK_SECONDS])
+@pytest.mark.parametrize("op", ["leisure", "disable", "sync"])
+async def test_stop_precedes_a_stalled_visit(window, work_clock, monkeypatch, seconds, op):
+    async with window() as (owner, studio):
+        ledger = HobbyLedger(*studio.identity)
+        original = ledger.visit(work_clock.day - timedelta(days=1), choice="cover")
+        original = ledger.advance(original.id, seconds=seconds, event_id="yesterday")
+        assert (await _action(owner, "sync"))["work"]["title"] == original.title
+        with _locked_book(ledger, monkeypatch):
+            await _action(owner, "work")
+            for _ in install_life._BUSY_RETRIES:
+                studio._retry._run()
+                await studio.wait_active_save()
+            assert studio.writing and studio._retry is studio._worker is None
+
+        assert (await _action(owner, "leisure", revision="old"))["result"] == "stale"
+        assert studio.desk.mode == "work" and studio._worker is None
+        if op == "sync":
+            _say(owner, "/neko leisure")
+        reply = await _action(owner, op)
+        await studio.wait_active_save()
+        assert reply["result"] == "ok" and not studio.writing
+        assert not studio.working and studio._timer is None
+        if op == "disable":
+            assert not reply["creation_enabled"] and reply["work"] is None
+        else:
+            assert reply["mode"] == "leisure" and reply["work"]["title"] == original.title
+        work_clock.seconds += 60
+        owner.manager.session.stream_text.assert_not_awaited()
+    assert ledger.read() == original and len(ledger.shelf()) == 1
+
+
+async def test_only_an_explicit_work_click_renews_a_stalled_opening(window, monkeypatch):
+    async with window() as (owner, studio):
+        ledger = HobbyLedger(*studio.identity)
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", ())
+        with _locked_book(ledger, monkeypatch):
+            await _action(owner, "work")
+        assert (await _action(owner, "show_work"))["result"] == "unavailable"
+        assert studio._worker is None and not studio.working and ledger.read() is None
+        assert (await _action(owner, "work"))["result"] == "ok"
+        assert studio.working and len(ledger.shelf()) == 1
+
+
+@pytest.mark.parametrize("op", ["leisure", "disable", "disable_after_lock"])
+async def test_stop_with_a_visit_behind_earned_time(window, work_clock, monkeypatch, op):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        draft = studio.work.id
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", ())
+        with _locked_book(ledger, monkeypatch):
+            work_clock.seconds += 60
+            _say(owner, "/neko leisure")
+            _say(owner, "/neko work")
+            await studio.wait_active_save()
+            assert studio.pending_seconds() == 60 and ledger.read(draft).seconds == 0
+            if op == "disable_after_lock":
+                op = "disable"
+                assert (await _action(owner, op))["result"] == "unavailable"
+                assert studio.pending_seconds() == 60
+        assert (await _action(owner, op))["result"] == "ok"
+        assert not studio.working and not studio.writing
+        assert ledger.read(draft).seconds == 60 and len(ledger.shelf()) == 1
+
+
+@pytest.mark.parametrize("request_kind", ["choice", "preference", "again", "cancel", "idle"])
+async def test_chat_during_recovery_only_retries_live_writes(window, work_clock, monkeypatch, request_kind):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        draft = studio.work.id
+        opening = request_kind in ("again", "cancel", "idle")
+        if opening:
+            await _action(owner, "leisure")
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60,))
+        with _locked_book(ledger, monkeypatch):
+            work_clock.seconds += 60
+            await _action(owner, "work" if opening else "leisure")
+            studio._retry._run()
+            await studio.wait_active_save()
+            assert studio.writing and studio._retry is studio._worker is None
+            studio.resume_stalled_save()
+            if request_kind == "choice":
+                _say(owner, "/neko journal")
+            elif request_kind == "preference":
+                _say(owner, "/neko prefer palette orange")
+            elif request_kind != "idle":
+                _say(owner, "/neko work")
+                if request_kind == "cancel":
+                    _say(owner, "/neko leisure")
+            await studio.wait_active_save()
+            if request_kind in ("idle", "cancel"):
+                assert studio._retry is None and not studio.working
+                return
+            assert studio._retry is not None
+
+        studio._retry._run()
+        await studio.wait_active_save()
+        assert not studio.writing and studio.working == opening
+        assert ledger.read(draft).seconds == (0 if opening else 60)
+        assert ledger.read().kind == ("journal" if request_kind == "choice" else "cover")
+        if request_kind == "preference":
+            assert ledger.preferences()["palette"] == "orange"
 
 
 @pytest.mark.parametrize("case", ["resume", "last_retry", "new_save"])
