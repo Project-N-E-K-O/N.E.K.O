@@ -904,6 +904,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             if receipt is not None:
                 mgr.discard_text_attachments(key, receipt=receipt)
 
+    def _depart_studio() -> None:
+        owner = getattr(session_manager.get(lanlan_name), "_role_runtime", None)
+        studio = owner and owner.component("life_surface")
+        if studio:
+            studio.depart(websocket)
+
     def _depart_viewing() -> None:
         # A natural invitation can exist before the optional viewer is loaded.
         # Withdraw only this window's invitation, never its successor's.
@@ -1114,6 +1120,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # session. Later frames and attached screenshots are kept. Done before
         # the first await below: the next controller is told its role once
         # this callback yields, and its own frames must come after this point.
+        _depart_studio()
         _depart_viewing()
         stop_share = getattr(demoted_manager, "handle_screen_share_stopped", None)
         if callable(stop_share):
@@ -2746,6 +2753,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             if callable(discard):
                 for key in awaiting_caption:
                     discard(key)
+        _depart_studio()
         _depart_viewing()
         unregister_chat_avatar_connection(websocket)
         control_cancellation = None

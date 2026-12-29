@@ -17,7 +17,8 @@ from .life_agenda import NamingEdit, cover_title_pair
 from .runtime import get_runtime
 
 _log = logging.getLogger(__name__)
-_READS = ("show_book", "show_work", "show_reserved")
+_READS = ("show_book", "show_work", "show_reserved", "show_named")
+_SEND_TIMEOUT = 10
 _EDITS = ("reserve", "reschedule", "postpone", "cancel", "choose", "restore")
 
 
@@ -71,7 +72,6 @@ class _Surface:
         self.studio = studio
         self.page = self.draft = self.pending = None
         self.sent = self.displayed = self.opened = None
-        self.worker = None
 
     def observe(self):
         work = self.studio.work
@@ -83,29 +83,20 @@ class _Surface:
             self.pending = work.id
 
     def revoke(self):
-        self.page = None
-        if self.worker:
-            self.worker.cancel()
+        page, self.page = self.page, None
+        if page and page.worker:
+            page.worker.cancel()
+
+    def depart(self, websocket):
+        if self.page and self.page.controller.socket is websocket:
+            self.revoke()
 
     def changed(self):
         if self.studio.writing:
             return
         self.observe()
-        if self.page and self.page.current() and self.worker is None:
-            self.worker = asyncio.create_task(self._push(), name="neko-studio-view")
-
-    async def _push(self):
-        page = self.page
-        try:
-            async with page.lock:
-                self.worker = None
-                await page.publish()
-        except Exception:
-            # No retries or user-facing status from a background observation.
-            _log.warning("Studio snapshot unavailable")
-        finally:
-            if self.worker is asyncio.current_task():
-                self.worker = None
+        if self.page and self.page.current():
+            self.page.changed()
 
 
 class _Page:
@@ -117,6 +108,8 @@ class _Page:
         self.generation = self.owner.reload_generation
         self.lock = asyncio.Lock()
         self.revision = self.version = self.last = None
+        self.work_id = self.work_key = self.worker = None
+        self.dirty = False
         self.plan_requested = False
         self.discovery = self.card = None
 
@@ -125,11 +118,29 @@ class _Page:
                 and self.owner.reload_generation == self.generation
                 and self.controller.current(self.owner.manager))
 
+    def changed(self):
+        self.dirty = True
+        if self.worker is None:
+            self.worker = asyncio.create_task(self._push(), name="neko-studio-view")
+
+    async def _push(self):
+        # Coalesce changes during a slow send. A replacement never waits on this page's lock.
+        try:
+            while self.dirty and self.current():
+                async with self.lock:
+                    if self.dirty:
+                        self.dirty = False
+                        await self.publish()
+        except Exception:
+            _log.warning("Studio snapshot unavailable")
+        finally:
+            self.worker = None
+
     def _version(self):
         studio = self.studio
         work = studio.work
         agenda = studio.settled_agenda()
-        return (studio.today(), studio.desk.mode, studio.working,
+        return (studio.today() if agenda and agenda.naming_day else None, studio.desk.mode, studio.working,
                 (work.id, work.selection, work.stage, work.title) if work else None,
                 agenda and agenda.revision, life_settings.fields(self.owner))
 
@@ -149,10 +160,11 @@ class _Page:
                 return
             if studio.writing:
                 result = "unavailable"
+        self.dirty = False
         version = self._version()
         if version != self.version:
             self.revision, self.version = uuid4().hex, version
-            self.card = self.discovery = None
+            self.card = None
         settings = version[-1]
         enabled = settings["creation_enabled"] is True and not studio.disabled and not studio.writing
         work = studio.work if enabled else None
@@ -166,8 +178,12 @@ class _Page:
         if op in ("compare", "review") and result == "ok" and not plan:
             result = "unavailable"
         view = None
+        if self.work_id != (work and work.id):
+            self.work_id = work and work.id
+            self.work_key = uuid4().hex if work else None
+            self.discovery = None
         if work and known_title(work.kind, work.title):
-            view = dict(kind=work.kind, stage=work.stage, complete=work.complete, title=work.title)
+            view = dict(key=self.work_key, kind=work.kind, stage=work.stage, complete=work.complete, title=work.title)
         discover = False
         if surface.pending and studio.desk.mode == "leisure":
             # Spend the single opportunity even when muted. A send is not a display receipt.
@@ -182,13 +198,14 @@ class _Page:
         )
         if not op and not discover and frame == self.last:
             return
-        self.last = frame
         payload = {**frame, "discover": discover}
         if op:
             payload.update(op=op, result=result)
         if request_id:
             payload["request_id"] = request_id
-        await self.controller.socket.send_json(payload)
+        async with asyncio.timeout(_SEND_TIMEOUT):
+            await self.controller.socket.send_json(payload)
+        self.last = frame
         if discover and self.current():
             self.discovery = self.revision
             surface.sent = work.id
@@ -198,11 +215,12 @@ class _Page:
         turn = expression.Turn(self.owner, "", "text", self.owner.input_revision)
         revision = self.revision
         studio = self.studio
-        if op == "show_reserved":
+        if op in ("show_reserved", "show_named"):
             agenda = studio.settled_agenda()
-            if not agenda or not agenda.naming_cover:
+            target = agenda and (agenda.naming_cover if op == "show_reserved" else agenda.latest_named)
+            if not target:
                 return None
-            cover = await asyncio.to_thread(hobby_preview.read_reserved_cover, studio.identity, agenda.naming_cover.id)
+            cover = await asyncio.to_thread(hobby_preview.read_reserved_cover, studio.identity, target.id)
             parts, sample = install_life.blocks(cover.kind, cover.title, cover.content), None
         else:
             if op == "show_work" and not studio.work:
@@ -211,21 +229,21 @@ class _Page:
         if not parts or not turn.current() or not self._fresh(revision):
             return None
         request = "hobby:life:" + uuid4().hex
-        sent = await self.owner.manager.render_chat_blocks(
-            parts, request_id=request, source="system", source_name="N.E.K.O.",
-        )
+        async with asyncio.timeout(_SEND_TIMEOUT):
+            sent = await self.owner.manager.render_chat_blocks(
+                parts, request_id=request, source="system", source_name="N.E.K.O.",
+            )
         if not sent or not turn.current() or not self._fresh(revision):
             return None
         self.card = request, turn, sample, op
         return request
 
     def _receipt(self, op, message):
-        if not self._fresh(message.get("revision")):
-            return
-        if op == "displayed" and self.discovery == self.revision:
+        revision = message.get("revision")
+        if op == "displayed" and self.discovery and revision in (self.discovery, self.revision):
             self.discovery = None
             self.surface.displayed = self.surface.sent
-        elif op == "opened" and self.card and self.card[0] == message.get("request_id"):
+        elif op == "opened" and self.card and self.card[0] == message.get("request_id") and self._fresh(revision):
             request, turn, sample, source = self.card
             self.card = None
             if turn.current():
@@ -243,7 +261,8 @@ class _Page:
         request_id = None
         if op == "sync":
             await life_settings.load(self.owner)
-            if self.current() and not studio.writing and studio.work is None:
+            if (self.current() and not studio.writing and studio.work is None
+                    and life_settings.fields(self.owner)["creation_enabled"] is True):
                 await studio.refresh()
             if self.current() and not studio.writing:
                 self.surface.observe()
@@ -309,12 +328,15 @@ async def handle(manager, websocket, message):
     if not page or not page.current():
         if op != "sync":
             return
+        surface.revoke()
         surface.page = page = _Page(surface, controller)
     async with page.lock:
         if not page.current():
             return
         try:
             await page.act(op, message)
+        except TimeoutError:
+            pass  # Wait for the next explicit sync. Never resend a card or a discovery.
         except Exception:
             _log.warning("Local studio action unavailable")
             try:
