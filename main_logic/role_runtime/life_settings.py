@@ -100,6 +100,23 @@ async def load(owner) -> None:
                 await view.refresh()
 
 
+async def apply_saved(snapshot) -> None:
+    """Apply a committed conversation-settings edit even when no studio page is open."""
+    from utils.config_manager import peek_app_docs_dir
+
+    root = peek_app_docs_dir()
+    if root is None or _KEY not in snapshot.settings:
+        return
+    for studio, view in list(_studios.items()):
+        if studio.identity[0] == root / "companion":
+            # Same profile, same view. A later write or a reload may have
+            # finished while the endpoint was waiting for its disk worker.
+            async with view.lock:
+                if view.revision is None or snapshot.revision >= view.revision:
+                    view.publish(snapshot)
+            return
+
+
 def fields(owner) -> dict:
     view = _view(owner)
     locked = install_work.locked("hobbies")

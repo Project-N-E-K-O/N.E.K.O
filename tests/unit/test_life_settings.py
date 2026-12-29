@@ -98,6 +98,39 @@ async def test_old_profile_one_opt_in_reaches_both_roles_even_during_reload(desk
     assert preferences.load_global_conversation_settings_snapshot().revision == 2
 
 
+async def test_settings_endpoint_resumes_and_stops_an_installed_desk_without_reconnect(desks, monkeypatch):
+    from main_routers.config_router import preferences as router
+    from tests.unit.test_preferences_concurrency import _Request
+    from utils import config_manager
+
+    a, b, path, broadcast = desks
+    monkeypatch.setattr(config_manager, "peek_app_docs_dir", lambda: a.manager._config_manager.app_docs_dir)
+    path.with_name(FIRST_WORK_MARKER).touch()
+    await life_settings.load(a)
+    right = b.component("life")
+    _say(b, "/neko work")
+    await right.settle()
+    assert right.working
+    assert await life_settings.change(a, False, current=a.current)
+    assert right.disabled and not right.working
+
+    async def save(enabled):
+        response = await router.save_conversation_settings(_Request({"companionHobbies": enabled}))
+        assert response.status_code == 200
+        assert life_settings.fields(a)["creation_enabled"] is enabled
+        assert life_settings.fields(b)["creation_enabled"] is enabled
+
+    await save(True)
+    await right.settle()
+    assert right.work and right.working
+    earlier = preferences.load_global_conversation_settings_snapshot()
+    await save(False)
+    await life_settings.apply_saved(earlier)
+    assert life_settings.fields(a)["creation_enabled"] is False
+    assert right.disabled and not right.working and b.component("work").mode == "work"
+    assert broadcast.await_count == 3
+
+
 async def test_no_silent_retry_after_a_version_conflict_or_a_stale_page(desks):
     a, _, path, broadcast = desks
     assert not await life_settings.change(a, True, current=lambda: True)

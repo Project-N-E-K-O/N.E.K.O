@@ -40,6 +40,7 @@ from utils.preferences import (
 )
 from utils import chat_avatar_connections
 from utils.cloudsave_runtime import MaintenanceModeError
+from utils.conversation_settings_constants import WORK_COMPANION_KEYS
 
 
 _CONVERSATION_SETTINGS_ASR_DECISION_HEADER = "x-conversation-settings-asr-decision"
@@ -509,6 +510,11 @@ async def save_conversation_settings(request: Request):
                     **response_payload,
                 },
             )
+
+        if isinstance(data.get(WORK_COMPANION_KEYS["hobbies"]), bool):
+            from main_logic.role_runtime import life_settings
+
+            await life_settings.apply_saved(result.snapshot)
 
         # Visit switch: end active visits only when this save changes on to off (section 3.7.6). Off is the default,
         # so saving unrelated settings must not terminate visits. Read old/new values from the same locked write
