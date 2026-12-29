@@ -347,10 +347,12 @@ async def test_new_credit_behind_a_blocked_recovery(window, work_clock, monkeypa
                 release.set()
                 assert (await sync)["result"] == "unavailable"
                 await studio.wait_active_save()
+                assert ledger.read(draft).seconds == 30
                 if arrival == "refresh":
+                    assert studio.pending_seconds() == 15
                     assert studio._retry is None
-                    return
-                assert studio._retry is not None and studio.pending_seconds() == 25
+                else:
+                    assert studio._retry is not None and studio.pending_seconds() == 25
                 if arrival == "still_busy":
                     for _ in install_life._BUSY_RETRIES:
                         studio._retry._run()
@@ -375,7 +377,7 @@ async def test_new_credit_behind_a_blocked_recovery(window, work_clock, monkeypa
                 monkeypatch.setattr(studio, "_perform", perform)
             assert (await _action(owner, "sync"))["result"] == "ok"
         assert not studio.writing and studio.pending_seconds() == 0
-        assert ledger.read(draft).seconds == 55
+        assert ledger.read(draft).seconds == (45 if arrival == "refresh" else 55)
 
 
 @pytest.mark.parametrize("boundary", ["current", "disabled", "handoff"])
