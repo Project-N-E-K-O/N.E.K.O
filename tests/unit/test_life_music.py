@@ -6,10 +6,13 @@ from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
+from starlette.websockets import WebSocketState
 
-from main_logic import hobby_ledger
+from config.music_settings import MUSIC_CONTEXT_RECENT_SECONDS, MUSIC_MOOD_CACHE_TTL_SECONDS
+from main_logic import hobby_ledger, music_context
 from main_logic.hobby_ledger import HobbyLedger
 from main_logic.music_playback import handle_music_playback_state
+from main_logic.role_runtime import work_music
 from tests.unit.test_installed_life import _handoff_controller, _show, _waiting_writer
 from tests.unit.test_installed_life import desk  # noqa: F401
 from tests.unit.test_installed_work import _say
@@ -26,7 +29,7 @@ def cache(monkeypatch):
     local.classify.assert_not_called()
 
 
-def _play(owner, cache, category="joyful", *, number=1, state="playing", confidence=0.75):
+def _play(owner, cache, category="joyful", *, number=1, state="playing", confidence=0.75, ttl=600, started=None):
     manager = owner.manager
     manager._toolkit_is_builtin = lambda: True
     track = dict(name="Private track", artist="Private artist", netease_id=number)
@@ -34,15 +37,49 @@ def _play(owner, cache, category="joyful", *, number=1, state="playing", confide
     if category:
         data = dict(category=category, valence=0, arousal=0.5, confidence=confidence)
         result = music_mood.normalize(key, data, "lyrics_text_model")
-        cache.cache[key] = (cache.clock() + 600, "", result)
+        cache.cache[key] = (cache.clock() + ttl, "", result)
     assert handle_music_playback_state(manager, dict(
         state=state, track=track, playback_window_id="Private window",
-        playback_id=f"Private playback {number}", playback_started_at=number,
+        playback_id=f"Private playback {number}", playback_started_at=number if started is None else started,
     ), websocket=manager.websocket)
 
 
 def _motifs(work):
     return {name for name, path in hobby_ledger._ORNAMENTS.items() if path in work.content}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opening", [True, False])
+@pytest.mark.parametrize("ttl", [MUSIC_CONTEXT_RECENT_SECONDS, MUSIC_MOOD_CACHE_TTL_SECONDS])
+async def test_long_playback_outlives_recent_history_but_still_needs_fresh_classification(
+    desk, cache, monkeypatch, opening, ttl,
+):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    try:
+        assert HobbyLedger(*studio.identity).prefer("favorite", "cover")
+        if not opening:
+            _say(owner, "/neko work")
+            await studio.settle()
+            assert not _motifs(studio.work)
+
+        cache.clock = lambda: now[0]
+        # The client clock need not agree with the server clock.
+        _play(owner, cache, "calm", ttl=ttl, started=4_000_000_000_000)
+        receipt = owner.manager._music_confirmed_state
+        monkeypatch.setattr(work_music, "time", lambda: receipt["confirmed_at"] + now[0])
+        # A single playing receipt, no refresh while the song continues.
+        now[0] += 900
+        assert music_context.music_context_state(owner.manager, now=work_music.time()) is receipt
+        if opening:
+            _say(owner, "/neko work")
+        else:
+            studio._checkpoint()
+        await studio.settle()
+        assert studio.work.stage == (1 if opening else 2)
+        assert _motifs(studio.work) == ({"waves"} if ttl > now[0] else set())
+    finally:
+        await owner.aclose()
 
 
 @pytest.mark.asyncio
@@ -168,7 +205,8 @@ async def test_recheck_playback_after_waiting_for_the_write_lock(desk, cache, mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", [
-    "no_cache", "disabled", "weak", "paused", "buffering", "stale", "wrong_track", "error", "old_window",
+    "no_cache", "disabled", "weak", "paused", "buffering", "ended", "wrong_track", "error", "old_window",
+    "disconnected", "client_state", "application_state", "future", "nonfinite", "bad_start",
 ])
 async def test_unusable_music_does_not_block_work_or_colour_it(desk, cache, monkeypatch, boundary):
     open_role, _, now, _ = desk
@@ -176,12 +214,20 @@ async def test_unusable_music_does_not_block_work_or_colour_it(desk, cache, monk
     try:
         assert HobbyLedger(*studio.identity).prefer("favorite", "cover")
         _play(owner, cache, None if boundary == "no_cache" else "joyful",
-              state=boundary if boundary in ("paused", "buffering") else "playing",
+              state=boundary if boundary in ("paused", "buffering", "ended") else "playing",
               confidence=0.1 if boundary == "weak" else 0.75)
         if boundary == "disabled":
             monkeypatch.setenv("NEKO_MUSIC_MOOD_ENABLED", "0")
-        elif boundary == "stale":
-            owner.manager._music_confirmed_state["confirmed_at"] -= 3600
+        elif boundary == "disconnected":
+            music_context.clear_music_playback_connection(owner.manager, owner.manager.websocket)
+        elif boundary in ("client_state", "application_state"):
+            setattr(owner.manager.websocket, boundary, WebSocketState.DISCONNECTED)
+        elif boundary == "future":
+            owner.manager._music_confirmed_state["confirmed_at"] += 3600
+        elif boundary == "nonfinite":
+            owner.manager._music_confirmed_state["confirmed_at"] = float("-inf")
+        elif boundary == "bad_start":
+            owner.manager._music_confirmed_state["playback_started_at"] = float("inf")
         elif boundary == "wrong_track":
             cache.cache["netease:1"][2]["track_id"] = "netease:2"
         elif boundary == "error":

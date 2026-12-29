@@ -363,3 +363,63 @@ async def test_controller_click_during_a_save(window, work_clock, dedicated, mon
         await collect(owner.component("reviews"))
         assert dedicated[1].ainvoke.await_count == int(case in ("expired", "first_review"))
         assert not studio.writing and studio.pending_seconds() == 0
+
+
+@pytest.mark.parametrize("push_first", [False, True], ids=["before-push", "after-push"])
+@pytest.mark.parametrize("story_seconds", [210, 300], ids=["priority-changes", "same-priority"])
+async def test_review_button_tracks_the_displayed_priority_across_a_committed_save(
+    window, work_clock, dedicated, monkeypatch, push_first, story_seconds,
+):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        work_clock.seconds += 180
+        await _action(owner, "choose_journal")
+        work_clock.seconds += story_seconds
+        await _action(owner, "choose_cover")
+        await _action(owner, "reserve")
+        booked = await _action(owner, "postpone")
+        shown = await _action(owner, "compare")
+        assert shown["revision"] == booked["revision"]
+        assert shown["plan"]["next"] == "journal" and shown["plan"]["status"] == "available"
+        assert shown["plan"]["cover_needed_s"] == 720
+        assert shown["plan"]["journal_needed_s"] == 900 - story_seconds
+
+        # The ledger has committed but the previous button may still be on
+        # screen, or its click in transit after the new frame was sent.
+        page = owner.component("life_surface").page
+        await wait_until(lambda: page.worker is None)
+        release = asyncio.Event()
+        push = page._push
+
+        async def delayed_push():
+            await release.wait()
+            await push()
+
+        monkeypatch.setattr(page, "_push", delayed_push)
+        try:
+            work_clock.seconds += 90
+            studio._timer._run()
+            await studio.settle()
+            assert not studio.writing and studio.work.stage == 1 and studio.work.seconds == 270
+            if push_first:
+                release.set()
+                await page.worker
+                assert _frames(owner)[-1]["plan"]["cover_needed_s"] == 630
+            else:
+                assert _frames(owner)[-1] == shown
+            response = await _action(owner, "review", revision=shown["revision"])
+        finally:
+            release.set()
+
+        await collect(owner.component("reviews"))
+        if story_seconds == 210:
+            dedicated[0].assert_not_called()
+            dedicated[1].ainvoke.assert_not_called()
+            assert response["result"] == "stale" and response["revision"] != shown["revision"]
+            assert response["plan"]["next"] == "cover_layout" and response["plan"]["status"] == "available"
+            response = await _action(owner, "review", revision=response["revision"])
+        else:
+            assert response["revision"] == shown["revision"] and response["plan"]["next"] == "journal"
+        assert response["result"] == "ok" and response["plan"]["status"] == "pending"
+        assert (await _ready(owner))["cover_needed_s"] == 630
+        dedicated[1].ainvoke.assert_awaited_once()

@@ -224,7 +224,7 @@ class _Page:
         # Keep its last direction and feedback together. Actions still wait for settlement.
         if (credit and agenda is not None and self.version and self.version[0] == subject
                 and self.version[-1] == settings and self.last and self.last["revision"] == self.revision
-                and self.last["work"] is not None):
+                and self.last["work"] is not None and self._same_priority(agenda)):
             return self.version, self.last["activity"], agenda, True
         enabled = settings["creation_enabled"] is True and not studio.disabled and not studio.writing
         activity, feedback = _direction(studio, work) if enabled else (None, None)
@@ -233,9 +233,17 @@ class _Page:
         direction = activity and {key: value for key, value in activity.items() if key != "mood"}
         return (subject, direction, feedback, settings), activity, agenda, False
 
+    def _same_priority(self, agenda):
+        # Once a comparison is visible, its order belongs to the button's
+        # revision. The first comparison and progress alone keep the revision.
+        shown = self.last and self.last["plan"]
+        return not shown or shown["next"] == life_planning.next_step(agenda, self.studio.today())
+
     def _fresh(self, revision):
-        return (self.current() and revision is not None and revision == self.revision
-                and not self.studio.writing and self.version == self._snapshot()[0])
+        if not self.current() or not revision or revision != self.revision or self.studio.writing:
+            return False
+        version, _, agenda, _ = self._snapshot()
+        return version == self.version and self._same_priority(agenda)
 
     async def publish(self, op=None, result=None, request_id=None, *, archive_request=None, archive=None,
                       requested_at=None):
@@ -260,7 +268,7 @@ class _Page:
                 return
         self.dirty = self.withdrawn = False
         version, activity, agenda, confirmed = self._snapshot()
-        if version != self.version:
+        if version != self.version or not self._same_priority(agenda):
             self.revision, self.version = uuid4().hex, version
             self.card = self.archive = None
         feedback, settings = version[-2:]
@@ -427,18 +435,13 @@ class _Page:
         studio = self.studio
         if not revision or revision != self.revision:
             return "stale"
-        waiting = studio.writing
-        if waiting and not await self._wait_for_credit():
+        if studio.writing and not await self._wait_for_credit():
             return "unavailable"
         if not self._fresh(revision):
             return "stale"
-        if op == "review" and (waiting or prior != (self.last and self.last["plan"])):
-            # A click on the previous decision is not permission to buy
-            # another judgment after expiry or a change in local priority.
-            now = life_planning.plan(self.owner)
-            if (not prior or not now or prior["next"] != now["next"]
-                    or now["status"] == "available" and prior["status"] != "available"):
-                return "stale"
+        if (op == "review" and prior and prior["status"] in ("pending", "ready")
+                and not life_planning.has_active_review(self.owner)):
+            return "stale"
         return None
 
     async def act(self, op, message, *, requested_at=None, prior=None):

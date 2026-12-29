@@ -34,7 +34,8 @@ class _ShelfLifetime:
         self.host.active(_PURPOSE)
 
 
-def _next_step(agenda, today):
+def next_step(agenda, today):
+    """The local decision shared by the displayed plan and its action version."""
     if (not agenda or not agenda.naming_day or not agenda.cover or not agenda.journal
             or agenda.naming_cover != agenda.cover):
         return None
@@ -83,7 +84,7 @@ def _issue(owner, studio, agenda, today, controller, step):
             # Keep only the original ticket while an automatic visit retries.
             # plan() requires a settled agenda before it can display an answer.
             return studio.writing and studio.retrying_visit(selected)
-        if (_next_step(now, today) != step or now.revision != agenda.revision
+        if (next_step(now, today) != step or now.revision != agenda.revision
                 or now.naming_day != agenda.naming_day
                 or (studio.work.id, studio.work.selection) != selected
                 or not _same_stage(last.cover, now.cover)
@@ -120,7 +121,7 @@ def plan(owner, *, request: bool = False, requested_at: float | None = None) -> 
     prior = host.active(_PURPOSE) if host else None
     agenda = studio.settled_agenda()
     today = studio.today()
-    step = _next_step(agenda, today)
+    step = next_step(agenda, today)
     if step is None:
         return None
     options = agenda.naming_day > today and agenda.cover.stage < 3
