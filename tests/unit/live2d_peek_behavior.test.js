@@ -4832,14 +4832,16 @@ test('core edge peek screen bounds use renderer screen instead of wider window',
     });
 });
 
-async function createPeekResizeHarness() {
+async function createPeekResizeHarness({ preview = false, fetch } = {}) {
     const { window, Live2DManager } = createCoreHarness({
-        innerWidth: 1706,
-        innerHeight: 1066,
+        innerWidth: preview ? 1200 : 1706,
+        innerHeight: preview ? 760 : 1066,
+        bodyClasses: new Set(preview ? ['model-manager-page'] : []),
+        fetch,
         elementsById: { canvas: { style: {} }, host: { style: {} } }
     });
-    window.__NEKO_IS_ELECTRON_PET__ = true;
-    window.screen = { width: 1707, height: 1067 };
+    window.__NEKO_IS_ELECTRON_PET__ = !preview;
+    window.screen = preview ? { width: 1920, height: 1080 } : { width: 1707, height: 1067 };
     window.devicePixelRatio = 1.5;
     window.PIXI.Application = class {
         constructor({ width, height, resolution }) {
@@ -4867,6 +4869,42 @@ async function createPeekResizeHarness() {
     manager.clearLive2DPeek = reason => clears.push(reason);
     return { window, manager, clears };
 }
+
+test('windowed model manager preserves desktop placement on load, resize and save', async () => {
+    let saved;
+    const { window, manager } = await createPeekResizeHarness({
+        preview: true,
+        fetch: async (_, request) => {
+            saved = JSON.parse(request.body);
+            return { ok: true, json: async () => ({ success: true }) };
+        }
+    });
+    const { Live2DManager } = createHarness({ innerWidth: 1200, innerHeight: 760 });
+    const modelSource = fs.readFileSync(path.join(projectRoot, 'static/live2d/live2d-model.js'), 'utf8');
+    const start = modelSource.indexOf('Live2DManager.prototype.applyModelSettings =');
+    vm.runInNewContext(modelSource.slice(start, modelSource.indexOf('\n};', start) + 3),
+        { Live2DManager, window, MODEL_PREFERENCES: { SCALE_MIN: 0.01 } });
+    const model = manager.currentModel;
+    model.width = 500;
+    model.height = 600;
+    model.anchor = { set() {} };
+    model.scale.set = function (x, y = x) { this.x = x; this.y = y; };
+    const apply = preferences => Live2DManager.prototype.applyModelSettings.call(manager, model, { preferences });
+    apply(null);
+    assert.equal(model.scale.x, 1080 * 0.75 / 7000);
+    assert.equal(model.x, 1920 - 0.35 * model.width);
+    const position = { x: 1744, y: 700 };
+    const scale = { x: 0.1, y: 0.1 };
+    apply({ position, scale, viewport: window.screen });
+    assert.equal(await Live2DManager.prototype._checkSnapRequired.call(manager, model), null);
+    window.innerWidth = 1000;
+    window.innerHeight = 700;
+    manager._screenChangeHandler();
+    assert.equal(manager.pixi_app.renderer.screen.width, 1920);
+    await manager.saveUserPreferences('cat.model3.json', { x: model.x, y: model.y }, model.scale);
+    assert.deepEqual(saved.position, position);
+    assert.deepEqual(saved.scale, scale);
+});
 
 async function createResizeSaveHarness() {
     const { window, manager } = await createPeekResizeHarness();

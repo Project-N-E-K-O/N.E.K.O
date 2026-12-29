@@ -1843,7 +1843,7 @@ if (typeof window !== 'undefined') {
  * @returns {Object|null} 返回吸附信息，如果不需要吸附则返回 null
  */
 Live2DManager.prototype._checkSnapRequired = async function (model, options = {}) {
-    if (!model) return null;
+    if (!model || this.pixi_app?.renderer?.nekoDesktopPreview) return null;
 
     const { afterDisplaySwitch = false, threshold: customThreshold } = options;
 
@@ -3699,7 +3699,8 @@ Live2DManager.prototype._playTemporaryClickEffect = async function(emotion, dura
         // 1. 动作槽空闲时优先播放动作
         let motions = null;
         let motionGroup = emotion;
-        if (this.fileReferences && this.fileReferences.Motions && this.fileReferences.Motions[emotion]) {
+        const edited = this._editedMotionGroups?.get(this.currentModel)?.has(emotion);
+        if (!edited && this.fileReferences?.Motions?.[emotion]) {
             motions = this.fileReferences.Motions[emotion];
         } else if (this.emotionMapping && this.emotionMapping.motions && this.emotionMapping.motions[emotion]) {
             const emotionMotions = this.emotionMapping.motions[emotion];
@@ -3714,7 +3715,7 @@ Live2DManager.prototype._playTemporaryClickEffect = async function(emotion, dura
 
         // 兜底：emotion 对不上任何 motion group 时，从所有可用 group 随机选一个
         // 优先非 PreviewAll 分组；若仅 PreviewAll 有 motion（服务端注入的常见情况）则退而用它
-        if ((!motions || motions.length === 0) && this.fileReferences && this.fileReferences.Motions) {
+        if (!edited && (!motions || motions.length === 0) && this.fileReferences?.Motions) {
             const hasUsableMotions = (g) => Array.isArray(this.fileReferences.Motions[g]) && this.fileReferences.Motions[g].length > 0;
             const allGroups = Object.keys(this.fileReferences.Motions);
             const nonPreviewGroups = allGroups.filter(g => g !== 'PreviewAll' && hasUsableMotions(g));
@@ -3730,8 +3731,14 @@ Live2DManager.prototype._playTemporaryClickEffect = async function(emotion, dura
 
         if (motions && motions.length > 0) {
             try {
-                const motionIndex = Math.floor(Math.random() * motions.length);
+                let motionIndex = Math.floor(Math.random() * motions.length);
                 const selectedMotion = motions[motionIndex];
+                if (edited) {
+                    const choice = this._findMotionInRuntimeDefinitions(emotion, selectedMotion?.File || selectedMotion?.file);
+                    if (!choice) throw new Error('Edited motion is not registered');
+                    motionGroup = choice.group;
+                    motionIndex = choice.index;
+                }
                 const motionModel = this.currentModel;
                 const motion = await this.playActionMotion(motionGroup, motionIndex);
                 if (!isCurrentPlayAttempt()) {

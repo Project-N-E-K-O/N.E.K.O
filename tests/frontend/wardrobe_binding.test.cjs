@@ -5543,7 +5543,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
     });
 
     for (const scenario of ['committed','lost-reply','orphaned','rebind-during-cleanup','switch-during-cleanup','edit-during-cleanup',
-        ...(mode==='vrm'?['clear-during-reload','edit-during-reload','revert-during-reload']:[])]) test(mode+' linked save retry: '+scenario, async t => {
+        ...(mode==='vrm'?['clear-during-reload','edit-during-reload','revert-during-reload','motion-during-reload']:[])]) test(mode+' linked save retry: '+scenario, async t => {
         const staged=await stageCollectionLink([],false,type);
         const checks=[];
         let destination, save, server, available=false, fallback=false;
@@ -5619,8 +5619,22 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
             const selected=useVrmIdlePicker(t,reload,catalog);
             await reload.loadIdleAnimationOptions();
             reload.vrmAdmittedSelectionLoad=reload.selectionJob;
+            const motionEdit=scenario==='motion-during-reload';
+            if (motionEdit) {
+                const picker=reload.document.createElement('select');
+                reload.vrmAnimationSelect=picker;
+                picker.innerHTML='<option>b.vrma</option><option>a.vrma</option>';
+                vm.runInContext(section('// VRM 动作选择事件 - 首次点击时加载动作列表',
+                    '// 更新VRM动作播放按钮图标'),reload);
+                reload.loadVrmMotionCatalog=async()=>{
+                    picker.value='a.vrma';
+                    picker.dispatchEvent(new reload.document.defaultView.Event('change'));
+                    return [];
+                };
+            }
             const loadOptions=reload.loadIdleAnimationOptions;
             reload.loadIdleAnimationOptions=async()=>{
+                if (motionEdit) return loadOptions();
                 const input=reload.document.querySelector('input');
                 input.click();
                 if (scenario==='clear-during-reload') input.click();
@@ -5628,7 +5642,9 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
                 return loadOptions();
             };
             const edited=scenario==='clear-during-reload' ? [] : ['other.vrma'];
-            ctx.captureSettingsSnapshot=()=>({idleAnimation:JSON.stringify(selected())});
+            ctx.captureSettingsSnapshot=()=>({
+                idleAnimation:JSON.stringify(selected()),vrmAnimation:reload.vrmAnimationSelect.value
+            });
             ctx.loadCurrentCharacterModel=async (binding,uid,savedControls)=>{
                 reload.e.restoreOwner={name:'B',uid,savedControls};
                 return fixture.reload();
@@ -5640,8 +5656,10 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
             await save();
             const dirty=scenario!=='revert-during-reload';
             assert.equal(ctx.linkedTarget,null);
-            assert.deepEqual(selected(),dirty ? edited : saved);
+            assert.deepEqual(selected(),dirty && !motionEdit ? edited : saved);
             assert.equal(window._savedModelSnapshot.idleAnimation,JSON.stringify(saved));
+            assert.equal(reload.vrmAnimationSelect.value,motionEdit?'a.vrma':'b.vrma');
+            assert.equal(window._savedModelSnapshot.vrmAnimation,'b.vrma');
             assert.equal(window.hasUnsavedChanges,dirty);
             assert.equal(notices.at(-1),dirty?'wardrobe.unsaved':'wardrobe.saved');
             return;

@@ -4790,6 +4790,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         resolvedValue = matched.value;
                     }
                 }
+                if (restoreOwner?.savedControls) restoreOwner.savedControls.vrmAnimation = resolvedValue;
                 // 手选可能发生在目录请求或已保存动作读取期间，连选相同动作也算新选择。
                 if (vrmMotionEdit !== editBeforeLookup && vrmMotionEdit?.revision === characterRevision) {
                     resolvedValue = vrmMotionEdit.value;

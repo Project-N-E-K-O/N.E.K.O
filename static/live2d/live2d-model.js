@@ -3898,6 +3898,12 @@ Live2DManager.prototype.applyModelSettings = function(model, options) {
         model.y = viewportHeight * 0.28;
     } else {
         model.anchor.set(0.65, 0.75);
+        const renderer = this.pixi_app.renderer;
+        const defaultScale = Math.min(
+            0.5,
+            ((renderer.nekoDesktopPreview ? renderer.screen.height : window.innerHeight) * 0.75) / 7000,
+            ((renderer.nekoDesktopPreview ? renderer.screen.width : window.innerWidth) * 0.6) / 7000
+        );
         if (preferences && preferences.scale && preferences.position) {
             const scaleX = Number(preferences.scale.x);
             const scaleY = Number(preferences.scale.y);
@@ -3943,11 +3949,6 @@ Live2DManager.prototype.applyModelSettings = function(model, options) {
                 }
             } else {
                 console.warn('保存的缩放设置无效，使用默认值');
-                const defaultScale = Math.min(
-                    0.5,
-                    (window.innerHeight * 0.75) / 7000,
-                    (window.innerWidth * 0.6) / 7000
-                );
                 model.scale.set(defaultScale);
             }
 
@@ -3970,12 +3971,7 @@ Live2DManager.prototype.applyModelSettings = function(model, options) {
                 model.y = invalidPosition.y;
             }
         } else {
-            const scale = Math.min(
-                0.5,
-                (window.innerHeight * 0.75) / 7000,
-                (window.innerWidth * 0.6) / 7000
-            );
-            model.scale.set(scale);
+            model.scale.set(defaultScale);
             const defaultPosition = window.nekoDesktopLive2dDefaultPosition(model, this.pixi_app.renderer);
             model.x = defaultPosition.x;
             model.y = defaultPosition.y;
