@@ -395,6 +395,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
 
         console.log(window.t('console.websocketConnecting'), currentCharacterName, window.t('console.websocketUrl'), wsUrl);
         window.nekoBrowserPairing?.reset();
+        services.life.reset();
         S.socket = new WebSocket(wsUrl);
         if (window.nekoVoiceCaptureReadiness) window.nekoVoiceCaptureReadiness.reset();
         attachStartSessionHandshake(S.socket);
@@ -403,6 +404,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
         // ---- onopen ----
         S.socket.onopen = function () {
             if (S.socket !== _thisSocket) return;
+            services.life.sync(_thisSocket);
             // Discard cached builtin activity from any previous connection so a task whose
             // `ended` event was missed while disconnected cannot be resurrected after reconnect,
             // then restore any currently active occupations from the backend snapshot without
@@ -674,6 +676,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
             window._agentBuiltinActivitySeen = Object.create(null);
             window._agentBuiltinActivityEpoch = (window._agentBuiltinActivityEpoch || 0) + 1;
             window.nekoBrowserPairing?.reset();
+            services.life.reset();
             console.log(window.t('console.websocketClosed'));
             if (window.nekoVoiceCaptureReadiness) window.nekoVoiceCaptureReadiness.disconnected();
             removeExternalAsrPreview();
@@ -890,6 +893,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
             _syncRenderLanguageToBackend(getConversationLanguageForCurrentCharacter());
         }
         void _sendVisitBind(socket);
+        services.life.sync(socket);
         _syncVmcStateOnConnect();
         // A game may have started or ended while this page was read-only.
         syncGameWindowStateOnWsConnect();

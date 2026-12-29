@@ -10,6 +10,7 @@ import { createVoiceRoute } from './voice-route';
 import { createConversationSettings } from './conversation-settings';
 import { createVisitBridge } from './visit-bridge';
 import { createStartupGreeting } from './startup-greeting';
+import { createLifeSurface } from './life-surface';
 
 // All mutable state belongs to this renderer, surviving reconnects but never
 // shared between unrelated pet and chat windows. The language hydration
@@ -25,10 +26,11 @@ export function createWebSocketServices(env: WebSocketEnvironment) {
     const voice = createVoiceRoute(env);
     const settings = createConversationSettings(env, (): void => greeting._sendGreetingCheckIfReady());
     const visit = createVisitBridge(env, settings);
+    const life = createLifeSurface(env, settings.getWebSocketCharacterName);
     const greeting = createStartupGreeting(env, settings);
     return {
         ...env, agentTasks, captureCodec, computerUse, gameRoutes, controls, music, assistant, voice,
-        settings, visit, greeting,
+        settings, visit, greeting, life,
     };
 }
 

@@ -1,0 +1,158 @@
+.life-studio {
+  --life-paper: var(--nk-surface, #f9fdff);
+  --life-ink: var(--nk-ink, #214360);
+  --life-accent: var(--nk-primary, #1686b8);
+  --life-line: color-mix(in srgb, var(--life-accent) 20%, transparent);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  pointer-events: auto;
+  color: var(--life-ink);
+  font: 500 13px/1.45 var(--nk-font, sans-serif);
+  -webkit-app-region: no-drag;
+}
+
+[data-theme="dark"] .life-studio {
+  --life-paper: #192c3d;
+  --life-ink: #e0f5ff;
+  --life-accent: #78d4ed;
+}
+
+/* Keep the folded tab tied to the capsule even when history is closed. */
+.life-studio.is-compact {
+  --life-left: var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw));
+  --life-top: var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh));
+  position: fixed;
+  left: clamp(8px, calc(var(--life-left) + 20px), 100vw - 124px);
+  bottom: clamp(8px, calc(100vh - var(--life-top) + 3px), 100vh - 44px);
+  z-index: 100003;
+}
+
+.life-studio button {
+  color: inherit;
+  background: color-mix(in srgb, var(--life-accent) 8%, var(--life-paper));
+  border: 1px solid var(--life-line);
+  border-radius: 11px;
+  font: inherit;
+  padding: 5px 10px;
+  min-height: 30px;
+  max-width: 100%;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-app-region: no-drag;
+}
+
+.life-studio button:disabled { opacity: .55; cursor: wait; }
+.life-studio button:enabled:hover, .life-studio button[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--life-accent) 18%, var(--life-paper));
+}
+.life-studio button:focus-visible { outline: 2px solid var(--life-accent); outline-offset: 2px; }
+.life-studio button[data-life-action="toggle"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  max-width: 118px;
+  border-radius: 18px;
+  background: var(--life-paper);
+  box-shadow: 0 2px 8px #174c7914;
+  font-size: 12px;
+}
+
+.life-studio [data-life-action="toggle"] span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.life-studio .nk-icon { width: 18px; height: 18px; color: var(--life-accent); flex: none; }
+.life-studio[data-life-discover="true"] [data-life-action="toggle"]::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f49c58;
+  box-shadow: 0 0 0 2px var(--life-paper);
+}
+
+.life-studio [data-life-panel] {
+  box-sizing: border-box;
+  position: absolute;
+  top: calc(100% + 7px);
+  right: -28px;
+  width: min(300px, calc(100vw - 30px));
+  max-height: min(440px, 55vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--life-line);
+  border-radius: 18px;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+  background: var(--life-paper);
+  box-shadow: 0 10px 32px #163c6421;
+  overflow-wrap: anywhere;
+  text-align: start;
+  pointer-events: auto;
+}
+
+.life-studio.is-compact [data-life-panel] {
+  --panel-width: min(300px, calc(100vw - 20px));
+  position: fixed;
+  top: auto;
+  bottom: clamp(8px, calc(100vh - var(--life-top) + 40px), 100vh - 245px);
+  left: clamp(10px, calc(var(--life-left) + 12px), 100vw - var(--panel-width) - 10px);
+  width: var(--panel-width);
+  max-height: min(440px, max(224px, calc(var(--life-top) - 52px)), calc(100vh - 22px));
+}
+
+.life-studio .life-row, .life-studio .life-draft {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.life-studio .life-heading strong { flex: 1; font-size: 15px; }
+.life-studio .life-heading [data-life-action="close"] {
+  display: grid;
+  place-items: center;
+  background: none;
+  border-color: transparent;
+  padding: 4px;
+}
+.life-studio .life-draft {
+  padding: 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--life-accent) 7%, var(--life-paper));
+  gap: 10px;
+}
+.life-studio .life-draft .nk-icon { width: 27px; height: 27px; }
+.life-studio .life-draft div { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.life-studio .life-draft span, .life-studio small { font-size: 12px; }
+.life-studio .life-section, .life-studio .life-setting {
+  border-top: 1px solid var(--life-line);
+  padding-top: 9px;
+}
+.life-studio .life-section { display: grid; gap: 6px; }
+.life-studio .life-setting span { flex: 1; }
+.life-studio [role="switch"] {
+  flex: none;
+  border-radius: 13px;
+  width: 38px;
+  min-height: 22px;
+  padding: 3px;
+  background: var(--life-line);
+}
+.life-studio [role="switch"]::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  background: var(--life-paper);
+  border-radius: 50%;
+  box-shadow: 0 1px 2px #1c587344;
+}
+.life-studio button[role="switch"][aria-checked="true"] { background: var(--life-accent); }
+.life-studio [role="switch"][aria-checked="true"]::before { margin-inline-start: auto; }

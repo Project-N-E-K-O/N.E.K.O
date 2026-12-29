@@ -35,6 +35,7 @@ import { useLocalAvatarToolCatalog } from './avatar-tools/useLocalAvatarToolCata
 import { readCompactMotionMs } from './compact/compactMotion';
 import { COMPACT_TOOLBAR_MAX_ITEMS } from './compact/toolbar/compactToolbarItems';
 import { NekoIcon } from './ui/NekoIcon';
+import { LifeSurface } from './life/LifeSurface';
 import { createCompactPointerGuard, type CompactPointerGuard } from './compact/compactPointerGuard';
 import {
   COMPACT_SURFACE_LINE_HEIGHT,
@@ -2282,6 +2283,8 @@ function CompactChatApp(props: CompactChatAppProps) {
         </CompactInlineExportHistory>
       ) : null}
       {compactMusicPlayerMountNode}
+      {isCompactSurface && !catLocalTextOnly && !theaterActive && !compactCollapsing &&
+        <LifeSurface messages={messages} openHistory={history.openCompactExportHistory} />}
       {compactChoiceLayerNode}
       {compactVisitLayerNode}
       <AvatarToolItemManager

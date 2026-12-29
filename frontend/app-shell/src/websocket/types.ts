@@ -1,5 +1,6 @@
 import type { WS_EVENTS, WsFrame as WireFrame, WsEventType as RegisteredEvent } from '@neko/shared-contracts/ws-events';
 import type { AvatarRecord } from '../chat/avatar-contracts';
+import type { LifeAction, LifeSnapshot } from '@neko/shared-contracts';
 
 /**
  * The renderer progressively installs its classic-script APIs on window. Keep the
@@ -28,6 +29,7 @@ export interface WebSocketCommands {
     ensureAssistantTurnStarted(source: string, serverTurnId: unknown, meta: Payload | undefined, requestId: unknown): unknown;
     clearPendingAssistantTurnStart(): void;
     sendBrowserPairing(op: string, requestId: string, pairingId?: string): boolean;
+    sendLifeAction(snapshot: LifeSnapshot, action: LifeAction): boolean;
     send(payload: unknown): void;
     stopHeartbeat(): void;
     cancelAutoReconnect(): void;

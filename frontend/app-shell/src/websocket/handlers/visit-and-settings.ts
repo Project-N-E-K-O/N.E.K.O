@@ -37,7 +37,12 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
             if (window.nekoTerminalControl) window.nekoTerminalControl.receive(response);
             if (window.nekoTerminalControl?.isReadonly() || response.event === 'handover_pending') {
                 window.nekoBrowserPairing?.reset();
+                if (window.nekoTerminalControl?.isReadonly()) services.life.reset();
             }
+        },
+
+        life_surface(response, socket) {
+            services.life.receive(response, socket);
         },
 
         // Read-only terminals skip their own emotion analysis and get the

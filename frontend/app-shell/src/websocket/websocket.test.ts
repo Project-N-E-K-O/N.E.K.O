@@ -539,6 +539,44 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(errors).not.toHaveBeenCalled();
     });
 
+    it('binds the studio to the live role, revision and controller without touching chat', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate, errors } = renderer(pathname, '', doc);
+        let readonly = false;
+        Object.assign(host, {
+            nekoTerminalControl: { urlQuery: () => 'tid=local', isReadonly: () => readonly, receive: vi.fn() },
+        });
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const requests = () => socket.sent.map(frame => JSON.parse(frame)).filter(frame => frame.action === 'life_surface');
+        expect(requests()).toEqual([{ action: 'life_surface', op: 'sync' }]);
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const frame = { type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'work', work: null, working: false, discover: false };
+        socket.deliver(frame);
+        const first = snapshot();
+        expect(first).toEqual(frame);
+        socket.deliver({ ...frame, lanlan_name: '乙' });
+        expect(snapshot()).toBe(first);
+        expect(host.appWebSocket.sendLifeAction(first, { op: 'compare' })).toBe(true);
+        socket.deliver({ ...frame, revision: 'b' });
+        expect(host.appWebSocket.sendLifeAction(first, { op: 'review' })).toBe(false);
+        const second = snapshot();
+        readonly = true;
+        socket.deliver({ type: 'terminal_control', event: 'readonly' });
+        expect(snapshot()).toBeNull();
+        expect(host.appWebSocket.sendLifeAction(second, { op: 'reserve' })).toBe(false);
+        expect(requests().slice(1)).toEqual([{ action: 'life_surface', op: 'compare', revision: 'a' }]);
+        readonly = false;
+        socket.deliver(frame);
+        socket.onclose();
+        expect(snapshot()).toBeNull();
+        expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
+        expect(errors).not.toHaveBeenCalled();
+    });
+
     it('keeps browser pairing on the live controlling window and clears it on handover', () => {
         const { host, state, activate, errors } = renderer(pathname);
         const pairing = { reset: vi.fn(), receive: vi.fn() };
