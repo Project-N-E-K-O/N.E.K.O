@@ -132,6 +132,27 @@ async def test_uploaded_model_emotion_mapping_roundtrip(vrm_async_api, model_nam
     assert (config.vrm_dir / filename).read_bytes() == content
 
 
+def test_only_explicit_empty_mapping_restores_defaults(vrm_api):
+    client, config = vrm_api
+    (config.vrm_dir / "cat.vrm").write_bytes(b"glTF")
+    url = f"{API}/emotion_mapping/cat"
+    mapping = {"happy": ["smile"]}
+    assert client.post(url, json=mapping).status_code == 200
+    for invalid in ([], {"happy": [" ", None]}, {"": ["smile"]}):
+        assert client.post(url, json=invalid).status_code == 400
+        assert client.get(url).json()["config"] == mapping
+
+    path = vrm_router._get_emotion_config_path("cat")
+    assert path.is_file()
+    for _ in range(2):
+        response = client.post(url, json={})
+        assert response.status_code == 200 and response.json()["success"]
+        assert not path.exists()
+        loaded = client.get(url).json()
+        assert loaded["is_default"] is True
+        assert loaded["config"] == vrm_router.DEFAULT_MOOD_MAP
+
+
 def test_bundled_model_with_punctuation_can_save_mapping(vrm_api):
     client, config = vrm_api
     model_name = "Built-in Avatar(1)"

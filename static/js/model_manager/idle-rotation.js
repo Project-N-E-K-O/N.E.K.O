@@ -9,6 +9,7 @@
     }) {
         // stop() resolves a pending VRM fade. Invalidate its owner first so that
         // neither a resumed fade nor a late model load can restart a retired run.
+        const failedVrmClips = new Set();
         const generations = { vrm: 0, mmd: 0 };
         const _idleRotationTimers = { vrm: null, mmd: null };
         const _idleRotationLast = { vrm: null, mmd: null };
@@ -104,6 +105,7 @@
         /** 停止待机动作轮换 */
         function stopIdleRotation(type) {
             generations[type] += 1;
+            if (type === 'vrm') failedVrmClips.clear();
             if (_idleRotationTimers[type]) {
                 window.clearTimeout(_idleRotationTimers[type]);
                 _idleRotationTimers[type] = null;
@@ -177,7 +179,7 @@
 
             // 重新获取当前已选列表（用户可能在期间改了勾选）
             const containerId = type === 'vrm' ? 'vrm-idle-animation-multiselect' : 'mmd-idle-animation-multiselect';
-            const currentUrls = getSelectedIdleAnimations(containerId);
+            const currentUrls = type === 'vrm' ? availableVrmClips() : getSelectedIdleAnimations(containerId);
             if (currentUrls.length < 2) return;
 
             const nextUrl = _pickRandomDifferent(currentUrls, _idleRotationLast[type]);
@@ -209,6 +211,10 @@
             if (type === 'vrm') return !currentLive3dSubType || currentLive3dSubType === 'vrm';
             if (type === 'mmd') return currentLive3dSubType === 'mmd';
             return false;
+        }
+
+        function availableVrmClips() {
+            return getSelectedIdleAnimations('vrm-idle-animation-multiselect').filter(url => !failedVrmClips.has(url));
         }
 
         async function _playIdleAnimation(type, url) {
@@ -263,6 +269,7 @@
                 await materialFade.fadeAlpha('vrm', 0, IDLE_VRM_VISUAL_FADE_OUT_MS);
             }
 
+            let attemptedVrm = false;
             let played = false;
             try {
                 if (!canContinue()) {
@@ -274,11 +281,13 @@
                         // 改由 _playAction 的 crossfade 分支直接 fadeOut(old) + fadeIn(new)。
                         // previousAction 的延迟 stop 在 vrm-animation.js `_playAction` 内部按本次
                         // fadeDuration schedule，不再依赖 idle 轮换路径来 drain。
+                        attemptedVrm = true;
                         const idlePlaybackStarted = await vrmManager.playVRMAAnimation(url, {
                             loop: true,
                             immediate: false,
                             fadeDuration: IDLE_VRM_FADE_SEC,
                             isIdle: true,
+                            shouldStart: canContinue,
                         });
                         if (idlePlaybackStarted !== true) return;
                         if (!canContinue()) return;
@@ -301,7 +310,7 @@
                         }
 
                         // 动画加载成功后再启动回退定时器（从实际播放开始计时）
-                        const vrmUrls = getSelectedIdleAnimations('vrm-idle-animation-multiselect');
+                        const vrmUrls = availableVrmClips();
                         if (vrmUrls.length > 1) _scheduleNextIdle('vrm');
                     }
                 } else {
@@ -345,6 +354,16 @@
                 if (type === 'vrm' && ownsRun()) {
                     if (ownsModel()) materialFade.fadeAlpha('vrm', 1, IDLE_VRM_VISUAL_FADE_IN_MS);
                     else materialFade.restore('vrm');
+                    // Missing saved files stay checked. Try each at most once
+                    // per rotation and never resume over a new model or manual clip.
+                    if (attemptedVrm && !played && canContinue()) {
+                        failedVrmClips.add(url);
+                        const next = availableVrmClips()[0];
+                        if (next) {
+                            _idleRotationLast.vrm = next;
+                            _playIdleAnimation('vrm', next);
+                        }
+                    }
                 }
             }
         }

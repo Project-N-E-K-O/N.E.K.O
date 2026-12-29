@@ -1545,13 +1545,20 @@ function installModelSaveHandler(context) {
     const resolveRole = bridge.indexOf('async function resolveModelManagerCharacterName(');
     const snapshot = bridge.indexOf('function _getSelectedIdleAnimationsGlobal(');
     const check = bridge.indexOf('function isModelManagerSaveContextCurrent(');
-    const getRole = source.indexOf('async function getCharacterName(');
+    const roleState = source.indexOf('let characterRevision = 0;');
+    const getRole = source.indexOf('async function getCharacterName()');
     const binding = source.indexOf('async function saveModelToCharacter(');
     const handler = source.indexOf('let savingInProgress = false;');
     const exit = source.indexOf('async function prepareModelManagerExit(');
     context.userModelSelectionGeneration = context.modelDisplaySwitchGeneration = 0;
+    context.vrmSelectionLoad = null;
+    context.mmdMotionSelection ??= null;
+    context.isVrmUploadPreview = () => false;
+    context.characterLoading = false;
+    context.linkedTarget = null;
     vm.runInNewContext(bridge.slice(resolveRole, bridge.indexOf('\n}', resolveRole) + 2)
         + '\n' + bridge.slice(snapshot, bridge.indexOf('\n}', check) + 2)
+        + '\n' + source.slice(roleState, source.indexOf('let live2dModelLoadGeneration', roleState))
         + '\n' + source.slice(getRole, source.indexOf('\n    }', getRole) + 6)
         + '\n' + source.slice(binding, source.indexOf('\n    }', binding) + 6)
         + '\n' + source.slice(handler, source.indexOf('\n    });', handler) + 8)
@@ -1565,9 +1572,13 @@ function captureModelReloads(context) {
         notifyCardMakerFallbackOwnerClosing() {}, isModelManagerSettingsWaiting: () => false,
         sendMessageToMainPage(type, data) { reloads.push([type, data.lanlan_name]); }
     });
-    let unload;
+    const events = new EventTarget();
     context.window.opener = {};
-    context.window.addEventListener = (_, listener) => { unload = listener; };
+    context.window.addEventListener = events.addEventListener.bind(events);
+    const unload = () => {
+        events.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+        events.dispatchEvent(new Event('pagehide'));
+    };
     vm.runInNewContext(fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/window-lifecycle.js'), 'utf8'), context);
     return { reloads, unload };
 }
@@ -1810,7 +1821,7 @@ for (const kind of ['vrm', 'mmd']) {
             const messages = [];
             const slider = { value: '1' };
             const sliderId = kind === 'vrm' ? 'ambient-light-slider' : 'mmd-ambient-intensity-slider';
-            let save, result, submitted, cleared = false;
+            let save, result, submitted, promptedFor, cleared = false;
             const change = () => {
                 if (stage !== 'programmatic') context.userModelSelectionGeneration++;
                 if (stage !== 'reselect') context.currentLive3dSubType = kind === 'vrm' ? 'mmd' : 'vrm';
@@ -1819,12 +1830,19 @@ for (const kind of ['vrm', 'mmd']) {
             const context = {
                 console: testConsole, URLSearchParams,
                 document: { getElementById: id => id === sliderId ? slider : id.endsWith('-light-slider') ? { value: '1' } : null },
-                window: { location: { search: '' }, _modelManagerParameterEditedSinceSave: true },
+                window: { location: { search: '' }, _modelManagerParameterEditedSinceSave: true,
+                    _modelManagerCharacterName: stage === 'never' ? 'previous' : '',
+                    _modelManagerModelChangedSinceSave: stage === 'never' },
+                restorePendingParameterEditorSaveState: async () => false,
                 savePositionBtn: { addEventListener(_, fn) { save = fn; } },
                 currentModelType: 'live3d', currentLive3dSubType: kind, live2dModelLoadGeneration: 0,
                 currentModelInfo: { path: model, type: kind },
+                vrmLightingOwner: { name: 'original', uid: null },
+                mmdIdleOwner: null, mmdMotionSelection: null,
                 vrmModelSelect: { value: model, options: [] }, vrmAnimationSelect: null, mmdAnimationSelect: null,
                 getSelectedIdleAnimations: () => [], localStorage: { getItem: () => null },
+                getMmdSettingsUid: () => null,
+                retryMmdSettingsForSave: async () => {},
                 collectMmdSettings: () => ({ lighting: { ambientIntensity: Number(slider.value) } }),
                 _mmdSettingsLoadPromise: stage === 'settings load' ? { then(resolve) { change(); resolve(); } } : null,
                 RequestHelper: { async fetchJson(url, init) {
@@ -1872,7 +1890,8 @@ for (const kind of ['vrm', 'mmd']) {
                 },
                 t: key => key, showStatus() {}, notifyModelManagerCardSaved() { cardNotifications++; },
                 showModelManagerToast(key, _, level) { messages.push([key, level]); },
-                clearPendingParameterEditorSaveState() { cleared = true; }, async offerCardFaceAfterModelSave() {}
+                clearPendingParameterEditorSaveState() { cleared = true; },
+                async offerCardFaceAfterModelSave({saveContext}) { promptedFor = saveContext.characterName; }
             };
             installModelSaveHandler(context);
             const { reloads, unload } = captureModelReloads(context);
@@ -1901,6 +1920,7 @@ for (const kind of ['vrm', 'mmd']) {
                 assert.deepEqual(writes, expected);
             }
             if (success) {
+                if (stage === 'never') assert.equal(promptedFor, 'original');
                 assert.equal(result.details.settingsSkipped, false);
                 assert.equal(messages.at(-1)[1], 'success');
                 assert.equal(submitted, ['edit before send', 'edit back'].includes(stage) ? 2 : 1);
@@ -4812,14 +4832,16 @@ test('core edge peek screen bounds use renderer screen instead of wider window',
     });
 });
 
-async function createPeekResizeHarness() {
+async function createPeekResizeHarness({ preview = false, fetch } = {}) {
     const { window, Live2DManager } = createCoreHarness({
-        innerWidth: 1706,
-        innerHeight: 1066,
+        innerWidth: preview ? 1200 : 1706,
+        innerHeight: preview ? 760 : 1066,
+        bodyClasses: new Set(preview ? ['model-manager-page'] : []),
+        fetch,
         elementsById: { canvas: { style: {} }, host: { style: {} } }
     });
-    window.__NEKO_IS_ELECTRON_PET__ = true;
-    window.screen = { width: 1707, height: 1067 };
+    window.__NEKO_IS_ELECTRON_PET__ = !preview;
+    window.screen = preview ? { width: 1920, height: 1080 } : { width: 1707, height: 1067 };
     window.devicePixelRatio = 1.5;
     window.PIXI.Application = class {
         constructor({ width, height, resolution }) {
@@ -4847,6 +4869,42 @@ async function createPeekResizeHarness() {
     manager.clearLive2DPeek = reason => clears.push(reason);
     return { window, manager, clears };
 }
+
+test('windowed model manager preserves desktop placement on load, resize and save', async () => {
+    let saved;
+    const { window, manager } = await createPeekResizeHarness({
+        preview: true,
+        fetch: async (_, request) => {
+            saved = JSON.parse(request.body);
+            return { ok: true, json: async () => ({ success: true }) };
+        }
+    });
+    const { Live2DManager } = createHarness({ innerWidth: 1200, innerHeight: 760 });
+    const modelSource = fs.readFileSync(path.join(projectRoot, 'static/live2d/live2d-model.js'), 'utf8');
+    const start = modelSource.indexOf('Live2DManager.prototype.applyModelSettings =');
+    vm.runInNewContext(modelSource.slice(start, modelSource.indexOf('\n};', start) + 3),
+        { Live2DManager, window, MODEL_PREFERENCES: { SCALE_MIN: 0.01 } });
+    const model = manager.currentModel;
+    model.width = 500;
+    model.height = 600;
+    model.anchor = { set() {} };
+    model.scale.set = function (x, y = x) { this.x = x; this.y = y; };
+    const apply = preferences => Live2DManager.prototype.applyModelSettings.call(manager, model, { preferences });
+    apply(null);
+    assert.equal(model.scale.x, 1080 * 0.75 / 7000);
+    assert.equal(model.x, 1920 - 0.35 * model.width);
+    const position = { x: 1744, y: 700 };
+    const scale = { x: 0.1, y: 0.1 };
+    apply({ position, scale, viewport: window.screen });
+    assert.equal(await Live2DManager.prototype._checkSnapRequired.call(manager, model), null);
+    window.innerWidth = 1000;
+    window.innerHeight = 700;
+    manager._screenChangeHandler();
+    assert.equal(manager.pixi_app.renderer.screen.width, 1920);
+    await manager.saveUserPreferences('cat.model3.json', { x: model.x, y: model.y }, model.scale);
+    assert.deepEqual(saved.position, position);
+    assert.deepEqual(saved.scale, scale);
+});
 
 async function createResizeSaveHarness() {
     const { window, manager } = await createPeekResizeHarness();
