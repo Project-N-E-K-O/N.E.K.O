@@ -66,8 +66,9 @@ async def test_current_work_has_one_reversible_choice_and_no_chat_side_effects(p
         await owner.aclose()
 
 
-@pytest.mark.parametrize("seconds, result, recorded", [(90, "ok", "redirect"), (900, "stale", None)])
-async def test_feedback_during_a_save_rechecks_the_displayed_stage(pages, seconds, result, recorded):
+@pytest.mark.parametrize("timer_first", [True, False], ids=["timer-save", "click-save"])
+@pytest.mark.parametrize("seconds, result, recorded", [(90, "ok", "redirect"), (899, "ok", "redirect"), (900, "stale", None)])
+async def test_feedback_during_a_save_rechecks_the_displayed_stage(pages, timer_first, seconds, result, recorded):
     open_role, _, now, _ = pages
     owner, studio = open_role()
     try:
@@ -75,9 +76,10 @@ async def test_feedback_during_a_save_rechecks_the_displayed_stage(pages, second
         shown = await _act(owner, "work")
         work_id = studio.work.id
         now[0] += seconds
-        # Fire the clock and deliver the original button before the writer gets a turn.
-        studio._timer._run()
-        assert studio.credit_only
+        # Either the clock or the click itself queues the elapsed work first.
+        if timer_first:
+            studio._timer._run()
+            assert studio.credit_only
         response = await _react(owner, shown, "redirect")
         assert response["result"] == result
         assert response["work"]["key"] == shown["work"]["key"]
@@ -86,6 +88,10 @@ async def test_feedback_during_a_save_rechecks_the_displayed_stage(pages, second
         assert book.read().seconds == seconds
         _, entry, _ = book.read_life()
         assert (entry.work_id, entry.feedback) == (work_id, recorded)
+        if result == "stale":
+            assert response["revision"] != shown["revision"]
+            assert (await _react(owner, response, "encourage"))["result"] == "ok"
+            assert book.read_life()[1].feedback == "encourage"
     finally:
         await owner.aclose()
 

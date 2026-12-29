@@ -79,15 +79,14 @@ class _StageEdit:
 class _Reaction:
     """One controller's explicit response to the selection it actually saw."""
 
-    work_id: str
-    selection: int
+    work: Work = field(repr=False)
     revision: int
     feedback: str | None
     committed: bool = False
 
     def apply(self, ledger: HobbyLedger, *, today: date, authorized: Callable[[], bool]) -> bool:
         self.committed = hobby_life.react(
-            ledger, self.work_id, self.selection, self.revision, self.feedback,
+            ledger, self.work, self.revision, self.feedback,
             day=today, authorized=authorized,
         )
         return self.committed
@@ -610,7 +609,7 @@ class Studio:
         if (not view or self.work is None or view["revision"] is None or not authorized()
                 or feedback not in ("encourage", "redirect", None) or feedback == view["feedback"]):
             return False
-        edit = _Reaction(self.work.id, self.work.selection, view["revision"], feedback)
+        edit = _Reaction(self.work, view["revision"], feedback)
         self._checkpoint()
         receipt = asyncio.get_running_loop().create_future()
         self._submit(self._change("feedback", edit=edit, authorized=authorized, receipt=receipt))

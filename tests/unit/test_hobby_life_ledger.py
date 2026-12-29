@@ -54,13 +54,13 @@ def _shelved(tmp_path, kind="cover"):
     other = "journal" if kind == "cover" else "cover"
     first = book.visit(DAY, choice=kind, life=True)
     first, _ = _credit(book, first, WORK_SECONDS, "finished")
-    assert hobby_life.react(book, first.id, first.selection, book.read_life()[1].revision,
+    assert hobby_life.react(book, first, book.read_life()[1].revision,
                             "redirect", day=DAY, authorized=lambda: True)
     draft = book.visit(TOMORROW, life=True, interest=kind,
                        disposition="playful" if kind == "cover" else "restful")
     assert draft.kind == kind and draft.id != first.id and book.read_life()[1].autonomous
     draft, _ = _credit(book, draft, 300, "early", day=TOMORROW)
-    assert hobby_life.react(book, draft.id, draft.selection, book.read_life()[1].revision,
+    assert hobby_life.react(book, draft, book.read_life()[1].revision,
                             "redirect", day=TOMORROW, authorized=lambda: True)
     later = TOMORROW + timedelta(days=1)
     replacement = book.visit(later, life=True, interest=other)
@@ -161,7 +161,7 @@ def test_a_free_draft_can_change_direction_without_a_supplied_interest_or_mood(t
     draft, _ = _credit(book, book.visit(DAY, life=True), 900, "one")
     same, _ = _credit(control, control.visit(DAY, life=True), 900, "one")
     assert same.kind == draft.kind
-    assert hobby_life.react(book, draft.id, draft.selection, book.read_life()[1].revision,
+    assert hobby_life.react(book, draft, book.read_life()[1].revision,
                             "redirect", day=DAY, authorized=lambda: True)
     for offset in range(1, 15):
         day = DAY + timedelta(days=offset)

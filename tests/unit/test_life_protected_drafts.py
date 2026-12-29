@@ -18,7 +18,7 @@ def _redirect(book, day):
     work = book.read()
     _, entry, _ = book.read_life()
     assert hobby_life.react(
-        book, work.id, work.selection, entry.revision, "redirect", day=day, authorized=lambda: True,
+        book, work, entry.revision, "redirect", day=day, authorized=lambda: True,
     )
 
 
@@ -141,7 +141,7 @@ def test_same_draft_selected_elsewhere_invalidates_the_original_feedback_button(
     _claim(HobbyLedger(tmp_path, ROLE), draft, "reselected")
     # The visible work ID and selection have not changed. Its ownership has.
     assert not hobby_life.react(
-        first, draft.id, draft.selection, prior.revision, "redirect", day=DAY, authorized=lambda: True,
+        first, draft, prior.revision, "redirect", day=DAY, authorized=lambda: True,
     )
     assert first.read_life()[1].feedback is None
     assert _next_day(first) == draft

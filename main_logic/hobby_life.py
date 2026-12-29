@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from . import hobby_motivation as motivation
 
 if TYPE_CHECKING:
-    from .hobby_ledger import HobbyLedger
+    from .hobby_ledger import HobbyLedger, Work
 
 
 _STATE = """CREATE TABLE hobby_life (
@@ -161,23 +161,22 @@ class Store:
 
 
 def react(
-    ledger: HobbyLedger, work_id: str, selection: int, revision: int, feedback: str | None, *,
+    ledger: HobbyLedger, work: Work, revision: int, feedback: str | None, *,
     day: date, authorized: Callable[[], bool],
 ) -> bool:
     """Replace one current vote and its effect together. A clear keeps the revision fence."""
-    if (type(work_id) is not str or type(selection) is not int or type(day) is not date
+    if (type(work.id) is not str or type(work.selection) is not int or type(day) is not date
             or type(revision) is not int or not 0 <= revision < 2**63 - 1
             or feedback not in ("encourage", "redirect", None)):
         return False
     with ledger._db(write=True) as db:
-        row = db.execute(
-            "SELECT w.kind,b.selection FROM works w JOIN book b ON w.id=b.active WHERE w.id=?",
-            (work_id,),
-        ).fetchone()
-        if not row or row[1] != selection or row[0] not in ("cover", "journal"):
+        # The click itself may have queued a credit that advanced the draft.
+        # Compare the displayed stage under the same write lock as the vote.
+        row = ledger._selected_stage_row(db, expected=work)
+        if row is None:
             return False
         store = Store(db)
-        item = store.entry(work_id)
+        item = store.entry(work.id)
         if (item.revision != revision or item.feedback == feedback or item.rested
                 or store._schemas.get("hobby_choices", _ENTRIES) != _ENTRIES
                 or store._schemas.get("hobby_life", _STATE) != _STATE or authorized() is not True):
@@ -188,10 +187,10 @@ def react(
         recent = db.execute(
             "SELECT feedback FROM hobby_choices "
             "WHERE kind=? AND feedback IS NOT NULL ORDER BY position DESC LIMIT ?",
-            (row[0], motivation.FEEDBACK_WINDOW),
+            (row["kind"], motivation.FEEDBACK_WINDOW),
         )
         state = motivation.feedback(
-            store.read(), kind=row[0], recent=tuple(r[0] for r in recent), day=day, reaction=feedback,
+            store.read(), kind=row["kind"], recent=tuple(r[0] for r in recent), day=day, reaction=feedback,
         )
         store.update(state)
     return True

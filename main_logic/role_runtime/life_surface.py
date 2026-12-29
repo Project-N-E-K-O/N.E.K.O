@@ -502,6 +502,9 @@ class _Page:
             return
         elif op == "feedback":
             ok = await studio.reconsider(feedback, authorized=self.current)
+            if not ok and studio.settled_draft() is not None and not self._fresh(revision):
+                await self.publish(op, "stale")
+                return
         elif op in _EDITS:
             edit = _edit(studio, op, message)
             ok = edit is not None and await studio.update_agenda(edit, authorized=self.current)

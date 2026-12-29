@@ -1108,7 +1108,7 @@ class HobbyLedger:
             return None
 
     @staticmethod
-    def _selected_stage_row(db):
+    def _selected_stage_row(db, *, expected: Work | None = None):
         row = db.execute(
             "SELECT w.id,w.kind,w.title,w.seconds,b.selection FROM book b JOIN works w ON w.id=b.active "
             "WHERE length(w.title)<=128"
@@ -1116,6 +1116,11 @@ class HobbyLedger:
         if (row is None or not _revision(row["id"]) or not known_title(row["kind"], row["title"])
                 or type(row["seconds"]) not in (int, float) or not 0 <= row["seconds"] <= _FINISH
                 or type(row["selection"]) is not int or row["selection"] < 0):
+            return None
+        if expected is not None and (
+            row["id"] != expected.id or row["selection"] != expected.selection
+            or _stage_at(row["seconds"]) != expected.stage
+        ):
             return None
         return row
 

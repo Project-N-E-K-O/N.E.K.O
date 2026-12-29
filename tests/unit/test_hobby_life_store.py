@@ -17,7 +17,7 @@ DAY = date(2026, 12, 29)
 
 
 def vote(ledger, work, revision, reaction, *, allowed=True, day=DAY):
-    return life.react(ledger, work.id, work.selection, revision, reaction, day=day, authorized=lambda: allowed)
+    return life.react(ledger, work, revision, reaction, day=day, authorized=lambda: allowed)
 
 
 def test_each_live_transaction_checks_both_tables_once(tmp_path, monkeypatch):
@@ -162,6 +162,23 @@ def test_recent_redirection_can_outweigh_a_long_history_and_clear_restores_the_p
         assert earned == WORK_SECONDS
     state = HobbyLedger(tmp_path, "a", create=False).read_life()[0]
     assert state.cover_feedback == -6 and state.journal_feedback == 1
+
+
+def test_old_feedback_cannot_be_removed_from_a_later_stage_by_another_writer(tmp_path):
+    ledger = HobbyLedger(tmp_path, "a")
+    shown = ledger.visit(DAY, choice="cover", life=True)
+    assert vote(ledger, shown, ledger.read_life()[1].revision, "encourage")
+    revision = ledger.read_life()[1].revision
+    other = HobbyLedger(tmp_path, "a", create=False)
+    latest, _ = other.advance_interval(
+        shown.id, seconds=WORK_SECONDS, event_id="finish", credit_day=DAY, life=True,
+    )
+    before = other.read_life()
+    assert latest.complete and latest.selection == shown.selection
+    assert before[1].revision == revision
+    assert not vote(ledger, shown, revision, None)
+    assert ledger.read_life() == before
+    assert vote(ledger, latest, revision, None)
 
 
 def test_feedback_cannot_follow_another_role_or_a_reselection(tmp_path):
