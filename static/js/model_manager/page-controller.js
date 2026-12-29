@@ -9893,9 +9893,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 linkedSaveReceipt = previous.linkedSaveReceipt;
                 rememberModelManagerCharacterNameFallback(previous.name);
                 if (link) link.href = '/live2d_parameter_editor?lanlan_name=' + encodeURIComponent(previous.name);
-                const restored = await loadCurrentCharacterModel();
+                const restored = previous.name && await loadCurrentCharacterModel(null, previous.uid, null, previous);
                 if (!restored && savePositionBtn) savePositionBtn.disabled = true;
-                showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
+                showStatus(previous.identityChanged
+                    ? t('wardrobe.bindingChangedRetry', '角色已变更，请重新选择角色后再保存。')
+                    : t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
                 return false;
             }
             window._modelManagerModelChangedSinceSave = false;
@@ -9925,8 +9927,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (window._modelManagerHasSaved && window._modelManagerCharacterName) {
             sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName });
         }
-        const previous = { url: location.href, name: window._modelManagerCharacterName, linkedTarget, linkedUid, linkedSaveReceipt,
-            localLink: window._modelManagerLocalLink };
+        // An explicit link can still show the source controls. Otherwise the
+        // loaded owner takes precedence over a roster refreshed after loading.
+        const previousName = window._modelManagerCharacterName;
+        const owner = window._modelManagerLoadedOwner;
+        const previousUid = linkedTarget === previousName ? linkedUid
+            : owner && owner.name === previousName ? owner.uid : window.wardrobeCardUid?.(previousName);
+        const previous = { url: location.href, name: previousName, uid: previousUid || null,
+            linkedTarget, linkedUid, linkedSaveReceipt, localLink: window._modelManagerLocalLink };
         window._modelManagerLocalLink = false;
         characterRevision++;
         linkedTarget = keepPreview ? name : null;
@@ -10080,15 +10088,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    async function loadCurrentCharacterModel(expectedBinding = null, expectedUid = expectedBinding ? linkedUid : undefined, savedControls = null) {
+    async function loadCurrentCharacterModel(expectedBinding = null, expectedUid = expectedBinding ? linkedUid : undefined,
+        savedControls = null, rollback = null) {
         try {
             window._modelManagerLoadedFallbackModel = false;
             // 自动加载链携带的手动选择世代号：本链的任何 await（取角色名、
             // /api/characters、切换链）期间用户手动选了模型，整条链都应让位——
             // 同模式选择不会触发 switchModelDisplay，切换链世代号拦不住它
             const selectionGenerationAtStart = userModelSelectionGeneration;
-            // 获取角色名称
-            const characterName = await getCharacterName();
+            // An unnamed window's active card can change during a failed switch.
+            const characterName = rollback?.name ?? await getCharacterName();
             if (!characterName) {
                 return;
             }
@@ -10099,11 +10108,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             const catgirlConfig = charactersData['猫娘']?.[characterName];
 
             if (!catgirlConfig) {
+                if (rollback && charactersData['猫娘']) rollback.identityChanged = true;
                 return;
             }
             const ownerUid = catgirlConfig._reserved?.character_uid || catgirlConfig.character_uid || null;
-            if (linkedTarget === characterName && linkedUid && ownerUid !== linkedUid) return false;
-            if (expectedUid !== undefined && ownerUid !== expectedUid) return false;
+            if ((linkedTarget === characterName && linkedUid && ownerUid !== linkedUid) ||
+                (expectedUid !== undefined && ownerUid !== expectedUid)) {
+                if (rollback) rollback.identityChanged = true;
+                return false;
+            }
             // Bind the async 3D change events to this read, including a legacy null UID.
             // A missing settings service is recoverable, a different card is not.
             const restoreOwner = { name: characterName, uid: ownerUid, savedControls };

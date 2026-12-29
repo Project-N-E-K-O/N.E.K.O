@@ -554,6 +554,61 @@ test('cross-card binding writes identity only, preserving destination PNG placem
     }
 });
 
+for (const uid of ['uid-a',null]) {
+    for (const source of ['loaded','linked','roster','unchanged','unnamed','offline']) {
+        test('failed switch pins the original card during rollback: '+source+', uid='+uid,async()=>{
+            const linked=source==='linked';
+            const restore=source==='unchanged'||source==='unnamed';
+            const location={href:'https://example.test/model_manager'+(source==='unnamed'?'':'?lanlan_name=A')};
+            const originalUrl=location.href;
+            const model={model_type:'pngtuber',pngtuber:{idle_image:'cat.png'}};
+            const owner=source==='roster'?undefined:{name:'A',uid:linked?'source-uid':uid};
+            const window={_modelManagerCharacterName:'A',_modelManagerLoadedOwner:owner,
+                wardrobeCardUid:()=>source==='roster'?uid:'successor'};
+            const statuses=[],previews=[];
+            const offline=Error('offline');
+            const ctx={window,URL,location,history:{replaceState(_,title,url){location.href=String(url);}},
+                linkedTarget:linked?'A':null,linkedUid:linked?uid:null,linkedSaveReceipt:null,
+                savingInProgress:false,characterLoading:false,characterRevision:0,userModelSelectionGeneration:0,
+                document:{getElementById:()=>null},savePositionBtn:{disabled:false},
+                rememberModelManagerCharacterNameFallback(){},rememberDormantLive2DModelFromCharacterConfig(){},
+                getCharacterName:async()=>new URL(location.href).searchParams.get('lanlan_name')||'C',
+                RequestHelper:{fetchJson:async()=>{
+                    if (source==='offline' && window._modelManagerCharacterName==='A') throw offline;
+                    // B vanished after the portrait click.
+                    return {猫娘:{
+                        A:restore?{...model,character_uid:uid}:{model_type:'live3d',vrm:'successor.vrm',character_uid:'successor'},
+                        C:{...model,character_uid:uid}
+                    }};
+                }},
+                currentModelType:'pngtuber',findPNGTuberOptionByConfig:()=>null,
+                switchModelDisplay:async(type,subtype,options)=>{
+                    previews.push(type);
+                    if (type==='live3d') options.restoreOwner.changed=true;
+                    return true;
+                },previewPNGTuberConfig:async()=>true,
+                showStatus:key=>statuses.push(key),t:key=>key,console:{log(){},warn(){},error:(_,e)=>{if(e!==offline)throw e;}}
+            };
+            vm.runInNewContext(section('window.previewWardrobeCharacter =','// 所有事件监听器已注册'),ctx);
+            assert.equal(await window.previewWardrobeCharacter('B',false,'uid-b'),false);
+            assert.equal(location.href,originalUrl);
+            assert.equal(window._modelManagerCharacterName,'A');
+            assert.equal(ctx.characterLoading,false);
+            assert.equal(ctx.savePositionBtn.disabled,!restore);
+            if (restore) {
+                assert.deepEqual(previews,['pngtuber']);
+                assert.equal(window._modelManagerLoadedOwner.name,'A');
+                assert.equal(window._modelManagerLoadedOwner.uid,uid);
+                assert.equal(statuses.at(-1),'live2d.loadCurrentModelFailed');
+            } else {
+                assert.deepEqual(previews,[]);
+                assert.equal(window._modelManagerLoadedOwner,owner);
+                assert.equal(statuses.at(-1),source==='offline'?'live2d.loadCurrentModelFailed':'wardrobe.bindingChangedRetry');
+            }
+        });
+    }
+}
+
 test('same-card links save edited lighting, idle and position with the current UID', async () => {
     const window = { _modelManagerCharacterName: 'A', _modelManagerLoadedOwner:{name:'A',uid:'uid-a'} };
     const location = {href:'https://example.test/model_manager?mode=mmd#preview'};
