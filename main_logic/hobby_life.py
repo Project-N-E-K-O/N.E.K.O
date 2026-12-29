@@ -51,7 +51,7 @@ class Store:
         # Absent is a v1 book. Never overwrite a table with an unknown layout.
         self._schemas = dict(db.execute(
             "SELECT lower(name),sql FROM sqlite_master "
-            "WHERE name COLLATE NOCASE IN ('hobby_life','hobby_choices')"
+            "WHERE name COLLATE NOCASE IN ('hobby_life','hobby_choices','hobby_memories')"
         ))
 
     def read(self) -> motivation.Motivation:
