@@ -82,8 +82,9 @@ export function useCompactToolPlacement({
     compactToolbarHungCount,
     compactToolbarLayoutInsets,
   ]);
+  // 选项层已监听聊天条宽度。工具栏只需在方向或上下边界变化时触发重新定位。
   const compactToolbarNextFootprint = compactDrawerShown
-    ? `${compactGrowDirection}:${compactToolbarLayout.box.top}:${compactToolbarLayout.box.height}:${compactToolbarLayout.width}`
+    ? `${compactGrowDirection}:${compactToolbarLayout.box.top}:${compactToolbarLayout.box.height}`
     : '';
   if (compactToolbarNextFootprint !== compactToolbarFootprint) setCompactToolbarFootprint(compactToolbarNextFootprint);
   // 展开期间始终按往下挂的排布量空间。往上挂时会避开侧边按钮，排数可能不同。

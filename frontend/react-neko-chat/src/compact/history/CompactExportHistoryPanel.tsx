@@ -567,28 +567,28 @@ export default function CompactExportHistoryPanel({
     if (!scrollNode || !contentNode) return undefined;
 
     let frameId: number | null = null;
-    const scheduleContentGeometryRefresh = () => {
-      if (frameId !== null) {
-        window.cancelAnimationFrame(frameId);
+    const handleContentResize = () => {
+      // 拉窄聊天条会让多条消息同时换行。绘制前就要跟到新底边，只有宿主的点击区域可以等下一帧。
+      if (autoScrollToBottomRef.current) {
+        const bottom = scrollNode.scrollHeight - scrollNode.clientHeight;
+        if (bottom - scrollNode.scrollTop > 1) scrollNode.scrollTop = bottom;
       }
+      if (frameId !== null) return;
       frameId = window.requestAnimationFrame(() => {
         frameId = null;
-        if (autoScrollToBottomRef.current) {
-          scrollNode.scrollTop = scrollNode.scrollHeight;
-        }
         window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
       });
     };
     const handleCapturedAssetLoad = (event: Event) => {
       if (event.target instanceof HTMLImageElement) {
-        scheduleContentGeometryRefresh();
+        handleContentResize();
       }
     };
 
     scrollNode.addEventListener('load', handleCapturedAssetLoad, true);
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(scheduleContentGeometryRefresh);
+      observer = new ResizeObserver(handleContentResize);
       observer.observe(contentNode);
     }
 

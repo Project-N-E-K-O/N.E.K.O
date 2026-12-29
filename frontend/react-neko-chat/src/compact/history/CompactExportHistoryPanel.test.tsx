@@ -308,6 +308,33 @@ describe('CompactExportHistoryPanel', () => {
     }
   });
 
+  it.each([true, false])('handles message wrapping before paint with auto-follow set to %s', autoScrollToBottom => {
+    let resizeContent: () => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (target.classList.contains('compact-export-history-scroll-content')) {
+          resizeContent = () => this.callback(
+            [{ target, contentRect: { width: 280 } } as ResizeObserverEntry],
+            this as unknown as ResizeObserver,
+          );
+        }
+      }
+      disconnect() {}
+    });
+    try {
+      const { container } = renderPanel({ previewOpen: false, visibilityState: 'open', autoScrollToBottom });
+      const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+      scroll.scrollTop = 120;
+      Object.defineProperties(scroll, { scrollHeight: { value: 640 }, clientHeight: { value: 200 } });
+      // 换行后内容变高，等到下一帧才跟随会先画出旧消息。
+      act(() => resizeContent());
+      expect(scroll.scrollTop).toBe(autoScrollToBottom ? 440 : 120);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('re-pins the history list to the bottom on geometry refresh only while shrinking and auto-following', () => {
     // 方向化钉底：只有「缩小」（可视窗口高度变小）才强制把可视窗口锚回下端；「增高」方向交给浏览器
     // 自然 clamp（每帧强写 scrollTop 会与正被揭出的上方新气泡重排打架→展开抖动）；非 auto-following 一律不动。
