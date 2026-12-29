@@ -1614,11 +1614,11 @@ async def test_stage_edits_follow_the_same_writer_and_recheck_the_target(desk):
     await studio.settle()
     draft = studio.work
 
-    def adopt(book, current):
-        return book.change_stage_goal(current.goal, cancel=False)
+    def adopt(book, current, authorized):
+        return book.change_stage_goal(current.goal, cancel=False, authorized=authorized)
 
-    def allocate(book, current):
-        return book.change_stage_budget(current.budget, minutes=10)
+    def allocate(book, current, authorized):
+        return book.change_stage_budget(current.budget, minutes=10, authorized=authorized)
 
     assert await studio.update_stage(draft, adopt)
     adopted = studio.work

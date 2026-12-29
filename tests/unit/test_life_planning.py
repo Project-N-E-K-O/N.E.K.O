@@ -143,6 +143,63 @@ async def test_manual_only_one_shared_request_and_no_chat_or_voice_handoff(shelf
     assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 1
 
 
+@pytest.mark.parametrize("timing", ["pending", "ready"])
+async def test_unobserved_first_session_cannot_give_its_shelf_review_to_the_second(shelf, timing):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(question, facts):
+        started.set()
+        await release.wait()
+        return reply(question, facts)
+
+    owner, host, reason, _, _ = shelf(reasoner=slow)
+    manager = owner.manager
+    manager.session = None
+    manager._session_generation = 0
+    assert plan(owner, request=True)["status"] == "pending"
+    await asyncio.wait_for(started.wait(), 1)
+    if timing == "ready":
+        release.set()
+        await collect(host)
+        assert plan(owner)["status"] == "ready"
+
+    # The first session can open and close between two shelf observations.
+    # Shutdown detaches the client before notifying the role components.
+    manager._session_generation += 1
+    first = manager.session = object()
+    manager.session = None
+    runtime.session_ended(manager, first)
+    manager._session_generation += 1
+    manager.session = object()
+    release.set()
+    await collect(host)
+    assert plan(owner)["status"] == "available"
+    assert host.active("life_plan") is None
+    reason.assert_awaited_once()
+
+    # A delayed retirement from the old session must not cancel the new one.
+    assert plan(owner, request=True)["status"] == "pending"
+    runtime.session_ended(manager, first)
+    await collect(host)
+    assert plan(owner)["status"] == "ready"
+    assert reason.await_count == 2
+
+
+async def test_repeated_end_for_the_previous_generation_preserves_a_new_idle_request(shelf):
+    owner, host, reason, _, _ = shelf()
+    manager = owner.manager
+    manager._session_generation = 3
+    previous, manager.session = manager.session, None
+    runtime.session_ended(manager, previous)
+    assert plan(owner, request=True)["status"] == "pending"
+    runtime.session_ended(manager, previous)
+    manager._session_generation += 1
+    manager.session = object()
+    await collect(host)
+    assert plan(owner)["status"] == "ready"
+    reason.assert_awaited_once()
+
+
 @pytest.mark.parametrize("source", ["brainstem", "specialist"])
 async def test_expiring_between_observation_and_merge_never_starts_another_request(shelf, monkeypatch, source):
     owner, host, reason, _, _ = shelf()

@@ -21,6 +21,25 @@ _RULES = INSTRUCTION_TEMPLATE.format(
 )
 
 
+class _ShelfLifetime:
+    """A session may start and end between two reads of an idle shelf."""
+
+    def __init__(self, host):
+        self.host = host
+        self.last_end = None
+
+    def session_ended(self, session):
+        manager = self.host.owner.manager
+        active = getattr(manager, "session", None)
+        # Shutdown usually detaches the client before notifying components.
+        # A late notification for a previous client cannot retire its successor.
+        if session is None or (active is not None and active is not session):
+            return
+        # Retrying shutdown of the same generation must not revoke a new idle request.
+        self.last_end = getattr(manager, "_session_generation", None) or object()
+        self.host.active(_PURPOSE)  # Retire the old request without waiting for a page read.
+
+
 def _issue(owner, studio, agenda, today, controller):
     from utils.language_utils import normalize_language_code
 
@@ -28,12 +47,15 @@ def _issue(owner, studio, agenda, today, controller):
     locale = normalize_language_code(language or "zh", format="full")
     session = SessionScope(owner)
     generation = owner.reload_generation
+    lifetime = owner.component(_PURPOSE)
+    last_end = lifetime.last_end
 
     def current():
         # A connected shelf can precede the first chat session. Let that
         # session open exactly once. Ordinary chat turns don't own this view.
         return (
-            session.current(owner, owner.input_revision, generation, allow_start=True)
+            lifetime.last_end == last_end
+            and session.current(owner, owner.input_revision, generation, allow_start=True)
             and controller.current(owner.manager)
             and getattr(owner.manager, "user_language", None) == language
             and owner.component("life") is studio and studio.today() == today
@@ -127,6 +149,7 @@ def _changed(owner):
 
 
 def install(host):
+    host.owner.attach(_PURPOSE, _ShelfLifetime(host))
     supervisor.register(host.owner, _PURPOSE, lambda turn: None, policy=supervisor.Policy(
         instruction=lambda facts: _RULES, require_all=True, view_changed=lambda: _changed(host.owner),
     ))

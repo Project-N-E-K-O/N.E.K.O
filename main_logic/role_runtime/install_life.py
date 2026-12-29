@@ -53,22 +53,25 @@ def _detect_busy(enabled=True):
         raise
 
 
+_StageUpdate = Callable[[HobbyLedger, Work, Callable[[], bool]], bool]
+
+
 @dataclass(slots=True)
 class _StageEdit:
     """The writer records the transaction result before refreshing its read view."""
 
     expected: Work
-    update: Callable[[HobbyLedger, Work], bool]
+    update: _StageUpdate
     committed: bool = False
 
-    def apply(self, ledger: HobbyLedger) -> bool:
+    def apply(self, ledger: HobbyLedger, *, authorized: Callable[[], bool]) -> bool:
         current = ledger.read()
         # Settlement can change seconds, but a different selection, adoption
         # or budget revision invalidates this request.
         if (current is None or current.complete or current.goal != self.expected.goal
                 or getattr(current.budget, "revision", None) != getattr(self.expected.budget, "revision", None)):
             return False
-        self.committed = self.update(ledger, current) is True
+        self.committed = self.update(ledger, current, authorized) is True
         return self.committed
 
 
@@ -572,7 +575,7 @@ class Studio:
         """Let the role's local dispatcher consume explicit reads without a timer."""
         return await try_local_read(self.owner, text)
 
-    async def update_stage(self, expected: Work, update: Callable[[HobbyLedger, Work], bool]) -> bool:
+    async def update_stage(self, expected: Work, update: _StageUpdate) -> bool:
         """Run a confirmed change behind accrued work, then publish the committed snapshot."""
         if self._closed or not self.owner.current() or expected is None or not expected.goal:
             return False
@@ -623,7 +626,7 @@ class Studio:
             return None
 
         if command == "stage":
-            if not isinstance(change.edit, _StageEdit) or not change.edit.apply(ledger):
+            if not isinstance(change.edit, _StageEdit) or not change.edit.apply(ledger, authorized=authorized):
                 outcome = "not_applied"
         elif command == "agenda":
             if not change.edit.apply(ledger, today=self.today(), authorized=authorized):
