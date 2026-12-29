@@ -281,6 +281,64 @@ async def test_stop_precedes_a_stalled_visit(window, work_clock, monkeypatch, se
     assert ledger.read() == original and len(ledger.shelf()) == 1
 
 
+@pytest.mark.parametrize("case", ["leisure", "sync", "depart", "disable"])
+async def test_withdrawn_visit_restores_the_original_after_the_reply_timeout(
+    window, work_clock, monkeypatch, case,
+):
+    async with window() as (owner, studio):
+        cover, journal = await _reserve_pair(owner, studio, work_clock)
+        ledger = HobbyLedger(*studio.identity, create=False)
+        original = _frames(owner)[-1]
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60,))
+        with _locked_book(ledger, monkeypatch):
+            assert (await _action(owner, "work"))["result"] == "unavailable"
+            assert studio._retry is not None and studio.work is None
+
+        entered, release = asyncio.Event(), asyncio.Event()
+        perform = studio._perform
+        calls = []
+
+        async def hold_visit(change):
+            calls.append(change.command)
+            if change.command == "visit":
+                entered.set()
+                await release.wait()
+            await perform(change)
+
+        monkeypatch.setattr(studio, "_perform", hold_visit)
+        studio._retry._run()
+        writer = studio._worker
+        try:
+            await wait_until(entered.is_set)
+            if case == "sync":
+                _say(owner, "/neko leisure")
+            reply = await asyncio.wait_for(_action(owner, "sync" if case == "sync" else "leisure"), 2)
+            assert reply["result"] == "unavailable" and reply["mode"] == "leisure"
+            assert not writer.done() and not studio.working
+            count = len(_frames(owner))
+            if case == "depart":
+                owner.component("life_surface").depart(owner.manager.websocket)
+            elif case == "disable":
+                studio.creation_changed(False)
+        finally:
+            release.set()
+            await writer
+
+        # No new click or sync. The page must recover from the save notification alone.
+        if case in ("leisure", "sync"):
+            await wait_until(lambda: _frames(owner)[-1]["work"] is not None)
+            frame, = _frames(owner)[count:]
+            assert "op" not in frame and frame["work"]["title"] == journal.title
+            assert frame["reserved_title"] == cover.title and frame["reserved_for"] == original["reserved_for"]
+            assert calls == ["visit", "refresh"]
+        else:
+            assert calls == ["visit"] and studio.work is None
+        assert not studio.working and studio._timer is None and studio.pending_seconds() == 0
+        assert ledger.read(cover.id).seconds == 120 and ledger.read(journal.id).seconds == 300
+        assert ledger.read_agenda().naming_cover.id == cover.id
+        owner.manager.session.stream_text.assert_not_awaited()
+
+
 async def test_only_an_explicit_work_click_renews_a_stalled_opening(window, monkeypatch):
     async with window() as (owner, studio):
         ledger = HobbyLedger(*studio.identity)
@@ -449,7 +507,7 @@ async def test_new_credit_behind_a_blocked_recovery(window, work_clock, monkeypa
             assert ledger.read(draft).seconds == 30
             with _locked_book(ledger, monkeypatch):
                 if arrival == "refresh":
-                    studio._request_refresh()
+                    studio.request_refresh()
                 else:
                     work_clock.seconds += 10
                     studio.desk.select("leisure")
@@ -594,7 +652,7 @@ async def test_controller_click_during_a_save(window, work_clock, dedicated, mon
         await wait_until(entered.is_set)
         writer = studio._worker
         if case == "mixed":
-            studio._request_refresh()
+            studio.request_refresh()
         manager = owner.manager
         op = "review" if case in ("expired", "reordered", "timeout", "first_review") else "show_work"
         if case == "first_review":

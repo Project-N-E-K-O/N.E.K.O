@@ -117,6 +117,7 @@ class _Page:
         self.work_id = self.work_key = self.worker = None
         self.dirty = False
         self.withdrawn = False
+        self.restore_pending = False
         self.plan_requested = False
         self.discovery = self.card = None
 
@@ -126,6 +127,8 @@ class _Page:
                 and self.controller.current(self.owner.manager) and self.available())
 
     def changed(self, *, review_changed=False):
+        if self.restore_pending and self._restore_original():
+            return  # The read will publish its own snapshot.
         if review_changed:
             # An ordinary visit can temporarily hide the agenda. Only the
             # review service's own notification can withdraw a busy view.
@@ -297,9 +300,22 @@ class _Page:
                 if source == "show_work":
                     self.surface.pending = None
 
+    def _restore_original(self) -> bool:
+        """Request one reread for this page once a withdrawn visit has drained."""
+        studio = self.studio
+        self.restore_pending = False
+        if (not self.current() or studio.disabled or studio.work is not None
+                or life_settings.fields(self.owner)["creation_enabled"] is not True):
+            return False
+        if studio.writing:
+            self.restore_pending = studio.has_queued_visit
+            return False
+        return studio.request_refresh()
+
     async def _wait_for_save(self, *, op=None):
         """Bound the page's wait, including any reread. The writer is shielded."""
         studio = self.studio
+        restore = op in ("sync", "leisure")
         try:
             async with asyncio.timeout(_SAVE_WAIT):
                 if studio.writing:
@@ -310,12 +326,13 @@ class _Page:
                     else:
                         # The action already ran, including any visit withdrawal.
                         await studio.settle()
-                # A withdrawn visit can leave the snapshot empty. Read only
-                # after draining it, within the same wait as the original save.
-                if (op in ("sync", "leisure") and self.current() and not studio.writing
-                        and studio.work is None and life_settings.fields(self.owner)["creation_enabled"] is True):
-                    await studio.refresh()
+                if restore:
+                    restore = False  # A slow reread is already shielded. Never queue it twice.
+                    if self._restore_original():
+                        await studio.wait_active_save()
         except TimeoutError:
+            if restore:
+                self._restore_original()
             return False
         return not studio.writing
 

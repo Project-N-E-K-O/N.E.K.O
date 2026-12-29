@@ -222,7 +222,7 @@ class Studio:
             elif life_surface.visible(self):
                 # An open window can be in leisure or on a break. Restore its
                 # shelf and appointment from disk without beginning a visit.
-                self._request_refresh()
+                self.request_refresh()
         else:
             self._off.set()
             self._visit = None
@@ -602,15 +602,18 @@ class Studio:
             and (self._retry is not None or self._worker is not None)
         )
 
-    def _request_refresh(self):
+    def request_refresh(self) -> bool:
+        """Queue one read of existing work. Completion publishes the new snapshot."""
+        if self._closed or not self.owner.current():
+            return False
         if not any(item.command == "refresh" and not item.disabled() for item in self._queue):
             self._submit(self._change("refresh"))
+        return True
 
     async def refresh(self) -> bool:
         """Read an existing ledger behind earlier writes. Never create a draft on connect."""
-        if self._closed or not self.owner.current():
+        if not self.request_refresh():
             return False
-        self._request_refresh()
         await self.settle()
         return self.owner.current() and self.settled_draft() is not None
 
