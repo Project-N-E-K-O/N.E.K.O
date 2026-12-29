@@ -590,6 +590,47 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(errors).not.toHaveBeenCalled();
     });
 
+    it('refreshes an existing studio once on handback without losing a pending discovery', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate, errors } = renderer(pathname, '', doc);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const syncs = () => socket.sent.map(frame => JSON.parse(frame))
+            .filter(frame => frame.action === 'life_surface' && frame.op === 'sync');
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const visit = (action: string, visit_id = 'first') =>
+            socket.deliver({ type: 'visit_state_change', action, visit_id, side: 'host' });
+        const live = { type: 'life_surface', revision: 'before', lanlan_name: '猫', mode: 'leisure',
+            creation_enabled: true, plan: { status: 'ready' } };
+        socket.deliver(live);
+        const before = snapshot();
+        for (const action of ['started', 'ending_soon', 'wrap_up']) visit(action);
+        expect(syncs()).toHaveLength(1);
+        visit('ending');
+        expect(syncs()).toHaveLength(2);
+        expect(snapshot()).toBe(before);
+        socket.deliver({ ...live, revision: 'after', creation_enabled: false, plan: null });
+        visit('ending');
+        visit('ended');
+        expect(syncs()).toHaveLength(2);
+        expect(snapshot()).toMatchObject({ revision: 'after', creation_enabled: false, plan: null });
+        expect(host.appWebSocket.sendLifeAction(before, { op: 'review' })).toBe(false);
+
+        const finished = { ...live, plan: null, work: { key: 'same', complete: true, kind: 'cover' } };
+        socket.deliver({ ...finished, discover: true });
+        visit('ended', 'early-exit');
+        expect(syncs()).toHaveLength(3);
+        socket.deliver({ ...finished, revision: 'same-work', discover: false });
+        expect(snapshot().discover).toBe(true);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'displayed' })).toBe(true);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'displayed' })).toBe(false);
+        expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
+        expect(errors).not.toHaveBeenCalled();
+    });
+
     it('restores a missing studio once when a visit hands input back on the same socket', () => {
         const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
         doc.documentElement.setAttribute('data-neko-role-runtime', '1');
@@ -629,13 +670,6 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(syncs(next)).toHaveLength(1);
         visit(next, 'ended', 'b');
         expect(syncs(next)).toHaveLength(2);
-        next.deliver({ type: 'life_surface', revision: 'live', lanlan_name: '猫', mode: 'work' });
-        const current = Reflect.get(host, '__nekoLifeSurface');
-        expect(current.revision).toBe('live');
-        visit(next, 'ending', 'c');
-        visit(next, 'ended', 'c');
-        expect(syncs(next)).toHaveLength(2);
-        expect(Reflect.get(host, '__nekoLifeSurface')).toBe(current);
         // Promotion has its own sync. A delayed ended must not double it.
         let readonly = false;
         Object.assign(host, { nekoTerminalControl: {
@@ -648,14 +682,15 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         next.deliver({ type: 'terminal_control', event: 'role', role: 'controller' });
         visit(next, 'ended', 'd');
         expect(syncs(next)).toHaveLength(3);
-        // If the shelf existed at ending, a subsequent promotion still covers
-        // this visit before its new snapshot arrives.
+        // A live shelf refreshes at ending. Promotion then needs its own
+        // snapshot, but a delayed ended must not trigger a third request.
         next.deliver({ type: 'life_surface', revision: 'again', lanlan_name: '猫', mode: 'work' });
         visit(next, 'ending', 'e');
+        expect(syncs(next)).toHaveLength(4);
         next.deliver({ type: 'terminal_control', event: 'role', role: 'readonly' });
         next.deliver({ type: 'terminal_control', event: 'role', role: 'controller' });
         visit(next, 'ended', 'e');
-        expect(syncs(next)).toHaveLength(4);
+        expect(syncs(next)).toHaveLength(5);
         expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
         expect(errors).not.toHaveBeenCalled();
     });
@@ -687,6 +722,17 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         visit('ended', 'first');
         expect(syncs(socket)).toHaveLength(2);
 
+        // A failed switch can also leave the live studio and socket intact.
+        socket.deliver({ type: 'life_surface', revision: 'live', lanlan_name: '猫', mode: 'work' });
+        Object.assign(state, { isSwitchingCatgirl: true });
+        visit('ending', 'deferred');
+        visit('ended', 'deferred');
+        expect(syncs(socket)).toHaveLength(2);
+        settle();
+        expect(syncs(socket)).toHaveLength(3);
+        visit('ended', 'deferred');
+        expect(syncs(socket)).toHaveLength(3);
+
         Object.assign(state, { isSwitchingCatgirl: true });
         visit('ending', 'second');
         socket.readyState = 3;
@@ -696,7 +742,7 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         next.open();
         settle();
         visit('ended', 'second');
-        expect(syncs(socket)).toHaveLength(2);
+        expect(syncs(socket)).toHaveLength(3);
         expect(syncs(next)).toHaveLength(1);
     });
 

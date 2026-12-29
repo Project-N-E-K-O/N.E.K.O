@@ -16,7 +16,7 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
                     && typeof window.nekoVisitParentBridge.onStateChange === 'function') {
                 try { window.nekoVisitParentBridge.onStateChange(response); } catch (_) { /* noop */ }
             }
-            // A page opened during a visit could not subscribe to the studio.
+            // Both the initial studio subscription and later updates can be missed.
             // Input returns at ending, or directly at ended on an early exit.
             if (response.action === 'ending' || response.action === 'ended') {
                 services.life.handback(socket, response.visit_id);
