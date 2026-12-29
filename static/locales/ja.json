@@ -121,7 +121,7 @@
         "coverLayout": "先に表紙を整えて、題名の場所を空けておく",
         "journalFirst": "先に短編の続きを書く",
         "nameTogether": "一緒に題名を決める",
-        "remaining": "あと{{minutes}}分",
+        "remaining": "次の段階まであと{{minutes}}分",
         "tradeoff": "利点と注意点",
         "conditions": "この案が合うとき",
         "uncertainty": "まだわからないこと",
@@ -133,7 +133,13 @@
         "originalName": "元の題名",
         "choose": "題名を選ぶ",
         "creation": "全キャラクターの自主制作",
-        "locked": "システムにより無効"
+        "locked": "システムにより無効",
+        "work": "一緒に作業する",
+        "leisure": "くつろぎに戻る",
+        "chooseCover": "表紙を描く",
+        "chooseJournal": "短編を書く",
+        "postpone": "1日延ばす",
+        "coverShort": "表紙"
     },
     "ambientContext": {
         "ballad": "約 {bpm} BPM。穏やかなテンポで、バラードのようです。",

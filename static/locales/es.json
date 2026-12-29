@@ -121,7 +121,7 @@
         "coverLayout": "Diseñar la portada primero y dejar espacio para el título.",
         "journalFirst": "Seguir con el relato primero",
         "nameTogether": "Elegir un título juntos",
-        "remaining": "Tiempo restante · {{minutes}} min",
+        "remaining": "{{minutes}} min para la próxima etapa",
         "tradeoff": "Pros y contras",
         "conditions": "Cuándo funciona",
         "uncertainty": "Queda por aclarar",
@@ -133,7 +133,13 @@
         "originalName": "Título original",
         "choose": "Elige un título",
         "creation": "Creación autónoma para todos los personajes",
-        "locked": "Desactivado por el sistema"
+        "locked": "Desactivado por el sistema",
+        "work": "Trabajar juntos",
+        "leisure": "Volver al ocio",
+        "chooseCover": "Dibujar una portada",
+        "chooseJournal": "Escribir un relato",
+        "postpone": "Aplazar un día",
+        "coverShort": "Portada"
     },
     "ambientContext": {
         "ballad": "Unos {bpm} BPM, con ritmo suave de balada lenta.",

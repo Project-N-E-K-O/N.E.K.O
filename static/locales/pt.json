@@ -121,7 +121,7 @@
         "coverLayout": "Começar pela capa e deixar espaço para o título.",
         "journalFirst": "Continuar o conto primeiro",
         "nameTogether": "Escolher um título juntos",
-        "remaining": "Tempo restante · {{minutes}} min",
+        "remaining": "{{minutes}} min até a próxima etapa",
         "tradeoff": "Prós e contras",
         "conditions": "Quando funciona",
         "uncertainty": "Ainda em aberto",
@@ -133,7 +133,13 @@
         "originalName": "Título original",
         "choose": "Escolha um título",
         "creation": "Criação autônoma para todos os personagens",
-        "locked": "Desativado pelo sistema"
+        "locked": "Desativado pelo sistema",
+        "work": "Trabalhar juntos",
+        "leisure": "Voltar ao lazer",
+        "chooseCover": "Desenhar uma capa",
+        "chooseJournal": "Escrever um conto",
+        "postpone": "Adiar um dia",
+        "coverShort": "Capa"
     },
     "ambientContext": {
         "ballad": "Cerca de {bpm} BPM, com ritmo suave de balada lenta.",

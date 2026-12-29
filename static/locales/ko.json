@@ -121,7 +121,7 @@
         "coverLayout": "제목 자리를 남기고 표지부터 구성하기",
         "journalFirst": "단편부터 이어 쓰기",
         "nameTogether": "같이 제목 정하기",
-        "remaining": "{{minutes}}분 남음",
+        "remaining": "다음 단계까지 {{minutes}}분",
         "tradeoff": "고려할 점",
         "conditions": "이 제안이 맞는 경우",
         "uncertainty": "아직 불확실한 점",
@@ -133,7 +133,13 @@
         "originalName": "원래 제목",
         "choose": "제목 고르기",
         "creation": "모든 캐릭터의 자율 창작",
-        "locked": "시스템에서 비활성화됨"
+        "locked": "시스템에서 비활성화됨",
+        "work": "같이 작업하기",
+        "leisure": "휴식으로 돌아가기",
+        "chooseCover": "표지 그리기",
+        "chooseJournal": "단편 쓰기",
+        "postpone": "하루 미루기",
+        "coverShort": "표지"
     },
     "ambientContext": {
         "ballad": "약 {bpm} BPM으로 잔잔한 발라드 같아요.",

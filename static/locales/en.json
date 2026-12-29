@@ -121,7 +121,7 @@
         "coverLayout": "Lay out the cover first and leave room for the title.",
         "journalFirst": "Work on the story first",
         "nameTogether": "Pick a title together",
-        "remaining": "{{minutes}} min left",
+        "remaining": "{{minutes}} min to next stage",
         "tradeoff": "Trade-off",
         "conditions": "When this works",
         "uncertainty": "Still uncertain",
@@ -133,7 +133,13 @@
         "originalName": "Original title",
         "choose": "Pick a title",
         "creation": "Let all characters create on their own",
-        "locked": "Disabled by the system"
+        "locked": "Disabled by the system",
+        "work": "Work together",
+        "leisure": "Back to leisure",
+        "chooseCover": "Draw a cover",
+        "chooseJournal": "Write a story",
+        "postpone": "Postpone by one day",
+        "coverShort": "Cover"
     },
     "ambientContext": {
         "ballad": "Around {bpm} BPM, with the gentle pulse of a slow ballad.",

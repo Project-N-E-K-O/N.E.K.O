@@ -121,7 +121,7 @@
         "coverLayout": "先排封面，留出标题位置",
         "journalFirst": "先写短篇",
         "nameTogether": "一起取名",
-        "remaining": "还需 {{minutes}} 分钟",
+        "remaining": "距下一阶段还需 {{minutes}} 分钟",
         "tradeoff": "取舍",
         "conditions": "适用条件",
         "uncertainty": "还不确定",
@@ -133,7 +133,13 @@
         "originalName": "原标题",
         "choose": "选个名字",
         "creation": "所有角色自主创作",
-        "locked": "系统已停用"
+        "locked": "系统已停用",
+        "work": "一起工作",
+        "leisure": "回到休闲",
+        "chooseCover": "画封面",
+        "chooseJournal": "写短篇",
+        "postpone": "顺延一天",
+        "coverShort": "封面"
     },
     "ambientContext": {
         "ballad": "约 {bpm} BPM，节奏舒缓，像慢板抒情曲。",
