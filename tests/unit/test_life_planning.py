@@ -16,6 +16,10 @@ from main_logic.hobby_ledger import Agenda, HobbyLedger, WorkInfo
 from main_logic.role_runtime import expression, issues, life_planning, resources, runtime
 from main_logic.role_runtime.life_planning import plan, refresh
 from tests.support.loop_waits import wait_until
+from tests.unit.test_dedicated_judgment import dedicated as dedicated
+from tests.unit.test_installed_stage import work_clock as work_clock
+from tests.unit.test_life_advice_progress import _hold_response
+from tests.unit.test_life_journey import _action, _frames, _reserve_pair, window as window
 from tests.unit.test_role_supervisor import collect, create as create, reply, say
 
 pytestmark = pytest.mark.asyncio
@@ -45,7 +49,7 @@ def shelf(create, tmp_path, monkeypatch):
         studio.agenda = Agenda(
             cover=cover, journal=story, naming_day=FRIDAY, naming_cover=cover, revision=1,
         )
-        studio.settled_agenda = lambda *, allow_credit=False: studio.agenda
+        studio.settled_agenda = lambda *, allow_credit=False, allow_visit=False: studio.agenda
         return owner, host, reason, studio, notify
 
     return make
@@ -457,6 +461,68 @@ async def test_last_two_shelf_slots_never_block_a_foreground_query(shelf, monkey
     assert reason.await_count == int(state != "budget")
 
 
+@pytest.mark.parametrize("limits", [{"max_active": 3}, {"max_sessions": 3}])
+async def test_temporary_fork_pressure_does_not_hide_the_manual_retry(shelf, monkeypatch, limits):
+    from tests.unit.test_role_supervisor import game
+
+    monkeypatch.setattr(runtime, "SessionKernel", partial(runtime.SessionKernel, **limits))
+    owner, host, reason, _, _ = shelf()
+    kernel = owner.kernel
+    with kernel.scoped_fork(owner.root, "other", permissions={"publish"}, priority=80):
+        # Existing consumers never need to catch a capacity exception.
+        assert host.offer(game(), source="expression") is None
+        assert host.offer(game(), source="specialist", raise_on_busy=True) is None
+        assert plan(owner, request=True)["status"] == "available"
+        assert host.active("life_plan") is None and len(kernel.list_sessions()) == 2
+    for source in ("brainstem", "specialist"):
+        refresh(owner, source=source)
+    assert plan(owner)["status"] == "available"
+    assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 0
+    reason.assert_not_called()
+    assert plan(owner, request=True)["status"] == "pending"
+    await collect(host)
+    assert plan(owner, request=True)["status"] == "ready"
+    reason.assert_awaited_once()
+
+
+@pytest.mark.parametrize("limits", [{"max_active": 2}, {"max_sessions": 2}])
+async def test_unsatisfiable_shelf_capacity_stays_local(shelf, monkeypatch, limits):
+    monkeypatch.setattr(runtime, "SessionKernel", partial(runtime.SessionKernel, **limits))
+    owner, host, reason, _, _ = shelf()
+    assert plan(owner)["status"] == plan(owner, request=True)["status"] == "local"
+    assert host.active("life_plan") is None
+    reason.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["invalid_fork", "submit"])
+async def test_only_a_temporary_fork_refusal_returns_a_retryable_frame(shelf, monkeypatch, failure):
+    from main_logic.role_runtime.sessions import SessionBusy, SessionError
+
+    owner, host, reason, _, _ = shelf()
+    if failure == "invalid_fork":
+        monkeypatch.setattr(owner.kernel, "fork_group", Mock(side_effect=SessionError("invalid session")))
+    else:
+        monkeypatch.setattr(host._service, "submit", Mock(side_effect=SessionBusy("after fork")))
+    assert plan(owner, request=True)["status"] == "local"
+    assert len(owner.kernel.list_sessions()) == 1
+    reason.assert_not_called()
+
+
+async def test_delayed_shelf_request_uses_the_original_click_deadline(shelf, monkeypatch):
+    owner, host, reason, _, _ = shelf()
+    first_click = issues.monotonic() - 1
+    assert plan(owner, request=True, requested_at=first_click)["status"] == "pending"
+    await collect(host)
+    review = host.active("life_plan")
+    assert review.issue._start == first_click
+    assert plan(owner, request=True, requested_at=first_click + 1)["status"] == "ready"
+    monkeypatch.setattr(issues, "monotonic", lambda: first_click + 120)
+    assert plan(owner)["status"] == "available"
+    assert plan(owner, request=True, requested_at=first_click)["status"] == "local"
+    assert host.active("life_plan") is None
+    reason.assert_awaited_once()
+
+
 async def test_unstarted_busy_review_is_available_only_for_a_new_manual_request(shelf):
     owner, host, reason, _, _ = shelf()
     pool = resources.inference_budget
@@ -582,8 +648,65 @@ async def test_review_resolving_during_a_real_clock_save_is_only_shown_after_rev
     reason.assert_awaited_once()
 
 
+@pytest.mark.parametrize("outcome", ["same", "switch", "postpone", "controller", "expiry"])
+async def test_result_during_automatic_visit_retry_waits_for_the_real_selection(
+    window, work_clock, dedicated, monkeypatch, outcome,
+):
+    from main_logic.role_runtime import install_life
+    from main_logic.role_runtime.life_agenda import NamingEdit
+
+    factory, client = dedicated
+    started, release = _hold_response(client)
+    async with window() as (owner, studio):
+        cover, _ = await _reserve_pair(owner, studio, work_clock)
+        host = owner.component("reviews")
+        assert (await _action(owner, "review"))["plan"]["status"] == "pending"
+        await wait_until(started.is_set)
+        item = host.active("life_plan")
+        timer = item.timer
+        with monkeypatch.context() as blocked:
+            blocked.setattr(install_life, "_BUSY_RETRIES", (60,))
+            blocked.setattr(HobbyLedger, "visit", Mock(side_effect=install_life.LedgerBusy()))
+            assert studio.desk.select("work")
+            await studio.wait_active_save()
+            assert studio._retry and studio.work is None and not studio.credit_only
+            release.set()
+            await collect(host)
+            assert plan(owner) is None and studio.settled_agenda() is None
+            assert not any((f["plan"] or {}).get("advice") for f in _frames(owner))
+        # No stale result can cross a change committed before the retry.
+        book = HobbyLedger(*studio.identity, create=False)
+        if outcome == "switch":
+            book.visit(work_clock.day, choice="cover")
+        elif outcome == "postpone":
+            edit = NamingEdit(cover.id, book.read_agenda().revision, work_clock.day + timedelta(days=2))
+            assert edit.apply(book, today=work_clock.day, authorized=lambda: True)
+        elif outcome == "controller":
+            owner.manager.websocket._neko_action_scope = "replacement"
+        elif outcome == "expiry":
+            monkeypatch.setattr(issues, "monotonic", lambda: item.issue._start + 120)
+            timer._run()
+        studio._retry._run()
+        await studio.wait_active_save()
+        current = (await _action(owner, "sync"))["plan"]
+        if outcome == "controller":
+            assert current is None  # The replacement page did not ask for a comparison yet.
+            current = (await _action(owner, "compare"))["plan"]
+        if outcome == "same":
+            assert current["status"] == "ready" and current["advice"]["suggestion"] == "Wait"
+            assert host.active("life_plan") is item and item.timer is timer and not timer.cancelled()
+            assert (await _action(owner, "review"))["plan"] == current
+        else:
+            assert current["status"] == "available" and host.read(item) is None
+            assert not any((f["plan"] or {}).get("advice") for f in _frames(owner))
+        factory.assert_awaited_once()
+        client.ainvoke.assert_awaited_once()
+        owner.manager.session.stream_text.assert_not_awaited()
+
+
 @pytest.mark.parametrize("finish", [
     "ready", "during_sync", "cancel", "postpone", "opt_out", "opt_out_while_reading", "disabled",
+    "during_visit", "visit_switch",
 ])
 async def test_real_shelf_clock_and_studio_share_one_manual_decision(create, tmp_path, monkeypatch, finish):
     from main_logic.role_runtime import install_life, install_work, life_settings, life_surface
@@ -648,6 +771,38 @@ async def test_real_shelf_clock_and_studio_share_one_manual_decision(create, tmp
     await asyncio.wait_for(started.wait(), 1)
     item = host.active("life_plan")
     assert item.sources == {"expression"}
+    if finish in ("during_visit", "visit_switch"):
+        entering, resume = asyncio.Event(), asyncio.Event()
+
+        async def hold_visit(feature):
+            entering.set()
+            await resume.wait()
+            return True
+
+        timer = item.timer
+        monkeypatch.setattr(install_work, "selected", hold_visit)
+        visit = asyncio.create_task(action("work"))
+        await asyncio.wait_for(entering.wait(), 1)
+        try:
+            assert studio.writing and studio.settled_agenda(allow_credit=True) is None
+            release.set()
+            await collect(host)
+            assert plan(owner) is None
+            assert not any((frame["plan"] or {}).get("advice") for frame in frames())
+            if finish == "visit_switch":
+                book.visit(THURSDAY, choice="cover")  # Another writer changed the active selection.
+        finally:
+            resume.set()
+        result = await visit
+        if finish == "during_visit":
+            assert result["status"] == "ready" and result["advice"]["suggestion"] == "Wait"
+            assert (await action("review")) == result
+            assert host.active("life_plan") is item and item.timer is timer
+        else:
+            assert result["status"] == "available" and host.read(item) is None
+            assert not any((frame["plan"] or {}).get("advice") for frame in frames())
+        reason.assert_awaited_once()
+        return
     # Entering work visits the actual ledger. Leaving at the same instant
     # observes the clock without crediting unearned time or changing either draft.
     await action("work")

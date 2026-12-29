@@ -1011,6 +1011,42 @@ def test_the_history_makes_room_for_the_buttons_hanging_from_the_bar(page: Page,
 
 
 @pytest.mark.skipif(not BUNDLE_JS.exists(), reason="Built react-neko-chat bundle not present")
+def test_compact_studio_over_reply_choices_releases_the_bar_on_close(page: Page):
+    page.set_viewport_size({"width": 430, "height": 820})
+    _route_local_assets(page)
+    page.route(f"{ORIGIN}/studio", lambda route: route.fulfill(
+        body=_build_host_html(surface_mode="compact", compact_shell=True), content_type="text/html; charset=utf-8",
+    ))
+    page.goto(f"{ORIGIN}/studio")
+    page.evaluate(PARK_BAR, 748)
+    page.evaluate("""() => {
+        window.actions = [];
+        window.appWebSocket = {sendLifeAction: (_, action) => { window.actions.push(action.op); return true; }};
+        window.__nekoLifeSurface = {
+            type: 'life_surface', lanlan_name: 'A', revision: 'one', mode: 'work', working: true,
+            creation_enabled: true, creation_locked: false, can_reserve: true,
+            work: { key: 'one', kind: 'cover', title: 'Moon', complete: false, stage: 2 },
+        };
+        window.NekoChatWindow.mountChatWindow(document.getElementById('react-chat-window-root'), {
+            chatSurfaceMode: 'compact', galgameModeEnabled: true,
+            galgameOptions: ['First', 'Second', 'Third'].map((text, i) => ({text, label: String(i + 1)})),
+            onGalgameOptionSelect: option => window.actions.push(option.text),
+        });
+    }""")
+    options = page.locator('.composer-galgame-option')
+    expect(options).to_have_count(3)
+    page.locator('[data-life-action="toggle"]').click(timeout=2000)
+    page.locator('[data-life-action="reserve"]').click(trial=True, timeout=2000)
+    page.locator('[data-life-action="show_work"]').click(timeout=2000)
+    assert page.evaluate("window.actions") == ["show_work"]
+    page.locator('[data-life-action="close"]').click()
+    for option in options.all():
+        option.click(trial=True, timeout=2000)
+    page.locator(".compact-input-tool-toggle").click()
+    page.locator('[data-compact-tool-id="screenshot"]').click(trial=True, timeout=2000)
+
+
+@pytest.mark.skipif(not BUNDLE_JS.exists(), reason="Built react-neko-chat bundle not present")
 def test_full_chat_surface_mobile_narrow_viewport(page: Page):
     """Verify full chat surface has zero horizontal overflow in narrow mobile mode (390x844)."""
     capture_dir = os.environ.get("STELLAR_CAPTURE_DIR")

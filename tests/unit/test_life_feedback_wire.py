@@ -66,6 +66,30 @@ async def test_current_work_has_one_reversible_choice_and_no_chat_side_effects(p
         await owner.aclose()
 
 
+@pytest.mark.parametrize("seconds, result, recorded", [(90, "ok", "redirect"), (900, "stale", None)])
+async def test_feedback_during_a_save_rechecks_the_displayed_stage(pages, seconds, result, recorded):
+    open_role, _, now, _ = pages
+    owner, studio = open_role()
+    try:
+        await _act(owner, "sync")
+        shown = await _act(owner, "work")
+        work_id = studio.work.id
+        now[0] += seconds
+        # Fire the clock and deliver the original button before the writer gets a turn.
+        studio._timer._run()
+        assert studio.credit_only
+        response = await _react(owner, shown, "redirect")
+        assert response["result"] == result
+        assert response["work"]["key"] == shown["work"]["key"]
+        assert response["work"]["feedback"] == recorded
+        book = HobbyLedger(*studio.identity, create=False)
+        assert book.read().seconds == seconds
+        _, entry, _ = book.read_life()
+        assert (entry.work_id, entry.feedback) == (work_id, recorded)
+    finally:
+        await owner.aclose()
+
+
 async def test_feedback_cannot_cross_a_draft_role_or_controller(pages):
     open_role, _, _, _ = pages
     a, left = open_role()
