@@ -547,6 +547,48 @@ async def test_new_credit_behind_a_blocked_recovery(window, work_clock, monkeypa
         assert ledger.read(draft).seconds == (45 if arrival == "refresh" else 55)
 
 
+async def test_expiry_reaches_the_page_even_when_it_starts_a_slow_reread(
+    window, work_clock, dedicated, monkeypatch,
+):
+    async with window() as (owner, studio):
+        await _reserve_pair(owner, studio, work_clock)
+        await _action(owner, "compare")
+        await _action(owner, "review")
+        await _ready(owner)
+        page = owner.component("life_surface").page
+        await wait_until(lambda: page.worker is None)
+        review = owner.component("reviews").active("life_plan")
+        count = len(_frames(owner))
+        entered, release = asyncio.Event(), asyncio.Event()
+        perform = studio._perform
+
+        async def hold_read(change):
+            assert change.command == "refresh"
+            entered.set()
+            await release.wait()
+            await perform(change)
+
+        # Model a missed snapshot update. The page still shows its last
+        # delivered advice when expiry is the first event able to start a read.
+        studio._clear("pending")
+        page.restore_pending = True
+        monkeypatch.setattr(studio, "_perform", hold_read)
+        monkeypatch.setattr(issues, "monotonic", lambda: review.issue._start + 120)
+        try:
+            review.timer._run()
+            await wait_until(entered.is_set)
+            await wait_until(lambda: len(_frames(owner)) > count, timeout=1)
+            frame, = _frames(owner)[count:]
+            assert studio.writing and frame["plan"] is None and "op" not in frame
+        finally:
+            release.set()
+            await studio.wait_active_save()
+
+        await wait_until(lambda: _frames(owner)[-1]["work"] is not None)
+        assert _frames(owner)[-1]["plan"]["status"] == "available"
+        dedicated[1].ainvoke.assert_awaited_once()
+
+
 @pytest.mark.parametrize("boundary", ["current", "disabled", "handoff"])
 async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
     window, work_clock, dedicated, monkeypatch, boundary,

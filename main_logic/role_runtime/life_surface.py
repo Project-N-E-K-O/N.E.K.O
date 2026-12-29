@@ -127,12 +127,13 @@ class _Page:
                 and self.controller.current(self.owner.manager) and self.available())
 
     def changed(self, *, review_changed=False):
-        if self.restore_pending and self._restore_original():
-            return  # The read will publish its own snapshot.
         if review_changed:
             # An ordinary visit can temporarily hide the agenda. Only the
             # review service's own notification can withdraw a busy view.
             self.withdrawn = not life_planning.has_active_review(self.owner)
+        if self.restore_pending:
+            # A slow reread must not hold up withdrawal of expired advice.
+            self._restore_original()
         self.dirty = True
         if self.worker is None:
             self.worker = asyncio.create_task(self._push(), name="neko-studio-view")

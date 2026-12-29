@@ -131,6 +131,49 @@ async def test_settings_endpoint_resumes_and_stops_an_installed_desk_without_rec
     assert broadcast.await_count == 3
 
 
+@pytest.mark.parametrize("reopen", [True, False])
+async def test_delayed_disable_after_the_studio_already_read_the_setting(desks, monkeypatch, reopen):
+    from utils import config_manager
+
+    a, b, path, _ = desks
+    monkeypatch.setattr(config_manager, "peek_app_docs_dir", lambda: a.manager._config_manager.app_docs_dir)
+    path.with_name(FIRST_WORK_MARKER).touch()
+    await life_settings.load(a)
+    studio = b.component("life")
+    now = 0
+    monkeypatch.setattr(studio.desk, "clock", lambda: now)
+    _say(b, "/neko work")
+    await studio.settle()
+    original = studio.work
+    assert original and studio.working
+
+    # The work heartbeat sees the write before its notification arrives.
+    off = await preferences.asave_global_conversation_settings_versioned({"companionHobbies": False})
+    assert off.success
+    now += 90
+    studio._timer._run()
+    await studio.wait_active_save()
+    assert studio.disabled and not studio.working and studio.work is None
+    assert life_settings.fields(b)["creation_enabled"] is True
+
+    if reopen:
+        on = await preferences.asave_global_conversation_settings_versioned({"companionHobbies": True})
+        assert on.success and on.snapshot.revision > off.snapshot.revision
+        await life_settings.apply_saved(on.snapshot)
+    await life_settings.apply_saved(off.snapshot)
+    await studio.wait_active_save()
+    assert studio.working is reopen and studio.disabled is not reopen
+    assert studio.work == (original if reopen else None)
+    assert life_settings.fields(b)["creation_enabled"] is reopen
+
+    # The next ordinary sync must not restart an already reconciled desk.
+    changed = Mock()
+    monkeypatch.setattr(life_surface, "changed", changed)
+    await life_settings.load(b)
+    changed.assert_not_called()
+    assert not studio.writing and not a.component("life").writing
+
+
 async def test_no_silent_retry_after_a_version_conflict_or_a_stale_page(desks):
     a, _, path, broadcast = desks
     assert not await life_settings.change(a, True, current=lambda: True)

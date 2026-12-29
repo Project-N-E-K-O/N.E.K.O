@@ -28,16 +28,17 @@ class _View:
         previous = self.enabled
         self.revision = snapshot.revision if snapshot else None
         self.enabled = install_work.resolve_choice("hobbies", snapshot.settings) if snapshot else None
-        if previous is self.enabled and self.applied:
-            return True
+        notify_all = previous is not self.enabled or not self.applied
         self.applied = True
         for studio, view in list(_studios.items()):
             # A temporarily reloading role must stop accruing time on opt-out too.
             if view is self and studio.owner._attached():
                 try:
-                    if self.enabled is not None:
-                        studio.creation_changed(self.enabled)
-                    life_surface.changed(studio)
+                    # A heartbeat can read an intervening opt-out before its
+                    # notification. Only the desk knows if it needs to resume.
+                    reconciled = self.enabled is not None and studio.creation_changed(self.enabled)
+                    if notify_all or reconciled:
+                        life_surface.changed(studio)
                 except Exception:
                     # One failing desk must not stop the others from observing a committed opt-out.
                     self.applied = False

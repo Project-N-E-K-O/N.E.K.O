@@ -208,10 +208,10 @@ class Studio:
     def disabled(self) -> bool:
         return self._off.is_set() or self._outcome == "off"
 
-    def creation_changed(self, enabled: bool) -> None:
-        """Invalidate queued actions on opt-out, without changing mode or the focus timer."""
+    def creation_changed(self, enabled: bool) -> bool:
+        """Reconcile this desk with the saved choice and report a local change."""
         if self._closed or (enabled and not self.disabled) or (not enabled and self._off.is_set()):
-            return
+            return False
         if enabled:
             if self._off.is_set():
                 self._off = Event()
@@ -229,6 +229,7 @@ class Studio:
             self._clear("off")
             self._start_writer()  # Release pending receipts even after a stalled retry.
         life_planning.refresh(self.owner, source="specialist")
+        return True
 
     @property
     def working(self) -> bool:
