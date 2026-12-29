@@ -173,7 +173,7 @@ class _Page:
             return
         studio, surface = self.studio, self.surface
         if studio.writing and op == "sync":
-            if not await self._wait_for_credit():
+            if not await self._wait_for_save(sync=True):
                 result = "unavailable"
             if not self.current():
                 return
@@ -301,8 +301,11 @@ class _Page:
                 if source == "show_work":
                     self.surface.pending = None
 
-    async def _wait_for_credit(self):
-        if not self.studio.credit_only:
+    async def _wait_for_save(self, *, sync=False):
+        self.studio.resume_stalled_save()
+        # Sync asks for the latest view. A click targets the displayed draft
+        # and may only follow a save of elapsed time on that same selection.
+        if not sync and not self.studio.credit_only:
             return False
         try:
             async with asyncio.timeout(_SAVE_WAIT):
@@ -312,11 +315,11 @@ class _Page:
         return not self.studio.writing
 
     async def _check_action(self, op, revision, prior):
-        """Wait only for a running write to the displayed draft, then recheck the user's choice."""
+        """Recheck the user's choice after saving time on the displayed draft."""
         studio = self.studio
         if not revision or revision != self.revision:
             return "stale"
-        if studio.writing and not await self._wait_for_credit():
+        if studio.writing and not await self._wait_for_save():
             return "unavailable"
         if not self._fresh(revision):
             return "stale"

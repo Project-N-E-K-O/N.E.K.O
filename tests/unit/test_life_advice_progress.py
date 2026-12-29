@@ -6,9 +6,10 @@ import json
 import pytest
 
 from main_logic.hobby_ledger import HobbyLedger
-from main_logic.role_runtime import install_work, issues, life_surface, resources
+from main_logic.role_runtime import install_life, install_work, issues, life_surface, resources
 from tests.support.loop_waits import wait_until
 from tests.unit.test_dedicated_judgment import dedicated as dedicated
+from tests.unit.test_installed_life import _locked_book
 from tests.unit.test_installed_stage import work_clock as work_clock
 from tests.unit.test_life_journey import _action, _frames, _reserve_pair, _send_text, window as window
 from tests.unit.test_role_supervisor import collect
@@ -214,12 +215,42 @@ async def test_entering_work_does_not_withdraw_the_same_draft_while_the_visit_co
         dedicated[1].ainvoke.assert_awaited_once()
 
 
+@pytest.mark.parametrize("op", ["sync", "show_work", "work", "leisure", "disable"])
+async def test_controller_recovers_the_last_save_after_exhausting_retries(window, work_clock, monkeypatch, op):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        draft = studio.work.id
+        with _locked_book(ledger, monkeypatch):
+            work_clock.seconds += 60
+            await _action(owner, "leisure")
+            assert not studio.working and studio._timer is None
+            retry = studio._retry
+            assert retry is not None
+            assert (await _action(owner, "sync"))["result"] == "unavailable"
+            assert studio._retry is retry and not retry.cancelled()
+            for _ in install_life._BUSY_RETRIES:
+                studio._retry._run()
+                await studio.wait_active_save()
+            assert studio._retry is studio._worker is None and studio.pending_seconds() == 60
+            assert ledger.read(draft).seconds == 0
+
+        # Only a current controller request can restart the idle queue.
+        assert (await _action(owner, "work", revision="old"))["result"] == "stale"
+        assert studio.pending_seconds() == 60 and studio._worker is None
+        response = await _action(owner, op)
+        assert response["result"] == "ok"
+        assert not studio.writing and studio.pending_seconds() == 0
+        assert (await _action(owner, "sync"))["result"] == "ok"
+        assert ledger.read(draft).seconds == 60
+        assert len(_frames(owner, "chat_blocks")) == int(op == "show_work")
+        owner.manager.session.stream_text.assert_not_awaited()
+
+
 @pytest.mark.parametrize("boundary", ["current", "disabled", "handoff"])
 async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
     window, work_clock, dedicated, monkeypatch, boundary,
 ):
-    from main_logic.role_runtime import install_life
-
     async with window() as (owner, studio):
         await _reserve_pair(owner, studio, work_clock)
         await _action(owner, "work")
@@ -250,8 +281,11 @@ async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
                     blocked_click = await _action(owner, op)
                     assert blocked_click["result"] == "unavailable"
                     assert blocked_click["plan"] == shown["plan"] and blocked_click["work"] == shown["work"]
-                assert len(attempts) == 1 + len(install_life._BUSY_RETRIES)
+                # One try per explicit request, without a fresh retry sequence.
+                assert len(attempts) == 1 + len(install_life._BUSY_RETRIES) + 2
                 assert studio._retry is None and not _frames(owner, "chat_blocks")
+            assert len(set(attempts)) == 1
+            writes = len(attempts)
             count = len(_frames(owner))
             blocked.setattr(issues, "monotonic", lambda: review.issue._start + 120)
             review.timer._run()
@@ -260,6 +294,7 @@ async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
             elif boundary == "disabled":
                 blocked.setenv("NEKO_HOBBIES", "0")
             await owner.component("life_surface").page.worker
+            assert len(attempts) == writes
             if boundary == "handoff":
                 assert len(_frames(owner)) == count
             elif boundary == "disabled":

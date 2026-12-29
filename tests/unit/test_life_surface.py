@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from main_logic.role_runtime import life_surface
+from main_logic.role_runtime import install_work, life_surface
 from tests.support.loop_waits import wait_until
 from tests.unit.test_installed_life import desk  # noqa: F401
+from tests.unit.test_installed_work import _say
 from utils import preferences
 
 
@@ -80,6 +81,41 @@ async def test_work_to_leisure_distinguishes_sent_displayed_opened_and_feedback(
         assert studio._shown is None
         assert sum(f["discover"] for f in _frames(mgr.websocket)) == 1
     finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("slow", [False, True])
+async def test_sync_briefly_joins_a_visit_started_in_chat_without_cancelling_it(pages, monkeypatch, slow):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    entered, release = asyncio.Event(), asyncio.Event()
+    selected = install_work.selected
+
+    async def hold_visit(feature):
+        if feature == "hobbies":
+            entered.set()
+            await release.wait()
+        return await selected(feature)
+
+    try:
+        await _act(owner, "sync")
+        monkeypatch.setattr(install_work, "selected", hold_visit)
+        _say(owner, "/neko work")
+        await wait_until(entered.is_set)
+        writer = studio._worker
+        if not slow:
+            asyncio.get_running_loop().call_soon(release.set)
+        frame = await asyncio.wait_for(_act(owner, "sync"), 2)
+        if slow:
+            assert frame["result"] == "unavailable" and not writer.done()
+            release.set()
+            await writer
+            await wait_until(lambda: _frames(owner.manager.websocket)[-1]["working"])
+        else:
+            assert frame["result"] == "ok" and frame["working"] and frame["work"]
+        assert studio.working and not studio.writing
+    finally:
+        release.set()
         await owner.aclose()
 
 

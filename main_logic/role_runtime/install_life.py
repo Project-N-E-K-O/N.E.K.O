@@ -974,6 +974,13 @@ class Studio:
         if refresh and self.work and self.work.goal and self.owner.current():
             install_work.observe_stage(self.owner, "specialist")
 
+    def resume_stalled_save(self):
+        """Give an exhausted queue one attempt on a fresh controller request."""
+        if self._worker is None and self._retry is None and not self._closed and self.owner.current():
+            # Keep the original events. A still-busy ledger must not start
+            # another backoff cycle for every click or reconnect.
+            self._start_writer(attempt=len(_BUSY_RETRIES))
+
     async def wait_active_save(self):
         """Join only the current writer. Never start a stalled or exhausted retry."""
         if self._worker is not None:
