@@ -5183,6 +5183,37 @@ for (const choices of [['_no_motion_'], ['a.vrma'], ['a.vrma','_no_motion_','a.v
     });
 }
 
+for (const choice of ['a.vrma','_no_motion_','local.vrma',null]) {
+    test('VRM restore honors only edits made during the catalog request: '+choice, async t => {
+        const {window} = new (require('jsdom').JSDOM)(
+            '<select><option>_no_motion_</option><option>a.vrma</option><option>b.vrma</option><option>local.vrma</option></select>');
+        t.after(()=>window.close());
+        const {ctx} = vrmReloadFixture();
+        const select = window.document.querySelector('select');
+        ctx.document = window.document;
+        ctx.vrmAnimationSelect = select;
+        vm.runInContext(section('// VRM 动作选择事件 - 首次点击时加载动作列表',
+            '// 更新VRM动作播放按钮图标'),ctx);
+        const choose = value => {
+            select.value = value;
+            select.dispatchEvent(new window.Event('change'));
+        };
+        choose('a.vrma'); // Previous character's choice, even if still available.
+        const started = Promise.withResolvers();
+        const pending = Promise.withResolvers();
+        ctx.loadVrmMotionCatalog = () => { started.resolve(); return pending.promise; };
+        ctx.getSavedVrmAnimationUrl = async () => 'b.vrma';
+        const restore = ctx.loadVRMAnimations(false,null,()=>true,{name:'B',uid:'uid-b'});
+        await started.promise;
+        if (choice) choose(choice);
+        pending.resolve([]);
+        assert.equal(await restore,true);
+        assert.equal(select.value,choice ?? 'b.vrma');
+        assert.equal(ctx.lastVrmAnimationSelection,select.value);
+        assert.equal(ctx.persistedVrmAnimationValue,'b.vrma');
+    });
+}
+
 test('opening the VRM motion picker shares a linked reload without interrupting it', async () => {
     const fixture = vrmReloadFixture();
     const {ctx, select, reload} = fixture;

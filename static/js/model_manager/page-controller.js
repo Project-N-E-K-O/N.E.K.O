@@ -4692,6 +4692,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     async function populateVrmAnimations(restoreSettings, isCurrentRequest, restoreOwner) {
+        const editBeforeLookup = vrmMotionEdit;
         try {
             showStatus(t('live2d.vrmAnimation.loading', '正在加载动作列表...'));
             const data = await RequestHelper.fetchJson('/api/model/vrm/animations');
@@ -4710,16 +4711,17 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (vrmAnimationSelect) {
                 // A character reload owns its selection. A catalog refresh keeps local edits.
                 const previousValue = restoreSettings || restoreOwner ? null : vrmAnimationSelect.value;
-                vrmAnimationSelect.innerHTML = '';
+                // Keep the open picker usable until both the catalog and saved motion are ready.
+                const options = [];
                 const noMotionOption = document.createElement('option');
                 noMotionOption.value = '_no_motion_';
                 noMotionOption.textContent = t('live2d.noMotion', '无动作');
-                vrmAnimationSelect.appendChild(noMotionOption);
+                options.push(noMotionOption);
 
                 const addAnimationOption = document.createElement('option');
                 addAnimationOption.value = '';
                 addAnimationOption.textContent = t('live2d.vrmAnimation.addAnimation', '添加动作');
-                vrmAnimationSelect.appendChild(addAnimationOption);
+                options.push(addAnimationOption);
 
                 if (vrmAnimations.length > 0) {
                     vrmAnimations.forEach(anim => {
@@ -4746,15 +4748,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                         if (anim.compression) option.setAttribute('data-compression', anim.compression);
                         if (anim.playback) option.setAttribute('data-playback', anim.playback);
                         option.textContent = option.getAttribute('data-filename');
-                        vrmAnimationSelect.appendChild(option);
+                        options.push(option);
                     });
                 }
                 // 模板初始值也是“无动作”。只有当前角色手动清空过，刷新目录才保留它。
-                const editBeforeLookup = vrmMotionEdit;
                 const keepClear = !restoreSettings && !restoreOwner
                     && editBeforeLookup?.revision === characterRevision && editBeforeLookup.value === '_no_motion_';
                 let resolvedValue = '_no_motion_';
-                if (previousValue && previousValue !== '_no_motion_' && Array.from(vrmAnimationSelect.options)
+                if (previousValue && previousValue !== '_no_motion_' && options
                         .some(option => option.value === previousValue)) {
                     resolvedValue = previousValue;
                 } else if (!keepClear) {
@@ -4764,13 +4765,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (!isCurrentRequest()) return false;
                     persistedVrmAnimationValue = (typeof savedAnimation === 'string' && savedAnimation) || null;
                     if (persistedVrmAnimationValue) {
-                        const availableValues = new Set(Array.from(vrmAnimationSelect.options)
+                        const availableValues = new Set(options
                             .map(option => option.value));
                         const normalizedSavedAnimation = normalizeBundledVrmAnimationUrl(
                             savedAnimation,
                             availableValues
                         );
-                        let matched = Array.from(vrmAnimationSelect.options).find(option =>
+                        let matched = options.find(option =>
                             option.value === normalizedSavedAnimation
                             || option.getAttribute('data-path') === normalizedSavedAnimation);
                         if (!matched) {
@@ -4784,16 +4785,24 @@ document.addEventListener('DOMContentLoaded', async () => {
                             matched.setAttribute('data-path', normalizedSavedAnimation);
                             matched.setAttribute('data-filename', label);
                             matched.textContent = label;
-                            vrmAnimationSelect.appendChild(matched);
+                            options.push(matched);
                         }
                         resolvedValue = matched.value;
                     }
                 }
-                // 每次手选都会生成新记录。读取期间若有手选，保留下拉框中的最新值。
-                if (vrmMotionEdit === editBeforeLookup) {
-                    if (restoreSettings || restoreOwner) vrmMotionEdit = null;
-                    vrmAnimationSelect.value = keepClear ? '_no_motion_' : resolvedValue;
+                // 手选可能发生在目录请求或已保存动作读取期间，连选相同动作也算新选择。
+                if (vrmMotionEdit !== editBeforeLookup && vrmMotionEdit?.revision === characterRevision) {
+                    resolvedValue = vrmMotionEdit.value;
+                    const selected = vrmAnimationSelect.selectedOptions?.[0];
+                    if (selected?.value === resolvedValue && !options.some(option => option.value === resolvedValue)) {
+                        options.push(selected);
+                    }
+                } else if (restoreSettings || restoreOwner) {
+                    vrmMotionEdit = null;
                 }
+                vrmAnimationSelect.innerHTML = '';
+                for (const option of options) vrmAnimationSelect.appendChild(option);
+                vrmAnimationSelect.value = resolvedValue;
                 lastVrmAnimationSelection = vrmAnimationSelect.value || '_no_motion_';
                 vrmAnimationSelect.disabled = false;
                 if (vrmAnimationSelectBtn) {
