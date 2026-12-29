@@ -648,6 +648,21 @@ def _matches_interval(
     )
 
 
+_Music = str | Callable[[], str | None] | None
+
+
+def _motif(music: _Music) -> str | None:
+    # The writer may wait for SQLite. Read a live source only after acquiring
+    # the lock and only when this cover can still take its first ornament.
+    if callable(music):
+        try:
+            music = music()
+        except Exception:
+            # An optional local cache cannot cancel an earned work interval.
+            return None
+    return _MOTIFS.get(music) if type(music) is str else None
+
+
 def _add_motif(db: sqlite3.Connection, work_id: str, motif: str) -> None:
     # Keep the v1 tables and positional INSERTs compatible on rollback.
     db.execute("""CREATE TABLE IF NOT EXISTS cover_motifs (
@@ -1146,7 +1161,7 @@ class HobbyLedger:
         *,
         choice: str | None = None,
         disposition: str | None = None,
-        music: str | None = None,
+        music: _Music = None,
         seat: object | None = None,
         shown: tuple[str, str] | None = None,
         authorized: Callable[[], bool] | None = None,
@@ -1158,7 +1173,7 @@ class HobbyLedger:
             type(disposition) is not str or disposition not in _INCLINATIONS
         ):
             raise ValueError("invalid hobby disposition")
-        if music is not None and (type(music) is not str or music not in _MOTIFS):
+        if music is not None and not callable(music) and (type(music) is not str or music not in _MOTIFS):
             raise ValueError("invalid music category")
         with self._db(write=True) as db:
             # A queued work request may expire while waiting for the writer.
@@ -1200,7 +1215,7 @@ class HobbyLedger:
                     "INSERT INTO works VALUES (?, ?, ?, 0, ?, '', '')",
                     (work_id, kind, today, edition),
                 )
-                motif = _MOTIFS.get(music) if kind == "cover" else None
+                motif = _motif(music) if kind == "cover" else None
                 if motif:
                     _add_motif(db, work_id, motif)
                 elif kind == "cover":
@@ -1297,7 +1312,7 @@ class HobbyLedger:
         selection: int | None = None,
         previous_seconds: float | None = None,
         seat: object | None = None,
-        music: str | None = None,
+        music: _Music = None,
         credit_day: date | None = None,
         shown: tuple[str, str] | None = None,
     ) -> tuple[Work | None, float]:
@@ -1342,7 +1357,7 @@ class HobbyLedger:
                     and self._blank_cover[:2] == (work_id, selection)
                     and self._blank_cover[2] is seat
                 ):
-                    motif = _MOTIFS.get(music) if type(music) is str else None
+                    motif = _motif(music)
                     if motif:
                         _add_motif(db, work_id, motif)
                 prior = _draft_template(row, previous.stage)
