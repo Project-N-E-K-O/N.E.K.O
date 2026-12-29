@@ -292,6 +292,27 @@ test('unsupported existing bindings remain reference data and survive ordinary s
     await s.w.VRMEmotionManager.saveEmotionMapping();
     assert.deepEqual(JSON.parse(s.posts()[0].body), { happy: ['happy', 'customMissing'] });
 });
+test('saving an empty VRM mapping restores the available defaults in the standalone editor', async t => {
+    const s = surface(t, { state: 'ready' });
+    await s.select('A');
+    const check = name => s.w.document.querySelector(`[data-emotion="${name}"] input[value="${name}"]`);
+    check('happy').click();
+    await s.w.VRMEmotionManager.saveEmotionMapping();
+    assert.deepEqual(JSON.parse(s.posts()[0].body), {});
+    assert.equal(check('happy').checked, true);
+    assert.equal(check('sad').checked, true);
+    assert.match(s.w.document.getElementById('status-message').textContent, /已重置为默认配置/);
+});
+test('reopened defaults do not retain candidates this model cannot display', async t => {
+    const s = surface(t, { state: 'ready', mappingDeferred: async () => ({
+        ok: true, json: async () => ({ success: true, is_default: true, config: { happy: ['happy', 'joy'] } })
+    }) });
+    await s.select('A');
+    assert.equal(s.w.document.getElementById('unavailable-bindings').hidden, true);
+    for (const input of s.w.document.querySelectorAll('.emotion-expression-select input:checked')) input.click();
+    await s.w.VRMEmotionManager.saveEmotionMapping();
+    assert.deepEqual(JSON.parse(s.posts()[0].body), {});
+});
 test('explicit default reset removes unavailable bindings and their notice before saving', async t => {
     const s = surface(t, { state: 'ready', config: { happy: ['happy', 'customMissing'] } }); await s.select('A');
     s.w.document.getElementById('reset-btn').click();

@@ -335,7 +335,7 @@ for (const type of ['mmd', 'vrm']) {
                     assert.equal(init.headers['X-CSRF-Token'],'test');
                     const body = JSON.parse(init.body);
                     if (type === 'mmd') mappings.set(body.model,body.mapping);
-                    else mappings.set(model,body);
+                    else mappings.set(model,Object.keys(body).length ? body : {happy:['happy'],sad:['sad']});
                     return {ok:true,json:async()=>({success:true})};
                 }
                 const mapping = mappings.get(model) ?? {happy:['happy']};
@@ -525,23 +525,37 @@ for (const type of ['mmd', 'vrm']) {
         assert.equal(empty.check('happy').checked,false);
         assert.equal(empty.check('sad').checked,false);
         if (type === 'vrm') {
-            // The VRM route rejects an empty object. A failed save must keep the draft.
+            const transport = empty.w.fetch;
             const bodies = [];
             empty.w.fetch = async (_url, init) => {
-                const body = JSON.parse(init.body);
-                bodies.push(body);
-                return Object.keys(body).length
-                    ? {ok:true,json:async()=>({success:true})}
-                    : {ok:false,status:400,text:async()=>'empty mapping'};
+                bodies.push(JSON.parse(init.body));
+                return {ok:false,status:500,text:async()=>'storage failure'};
             };
             await empty.save();
             assert.deepEqual(bodies,[{}]);
             assert.equal(window.hasWardrobeEditorDrafts(),true);
-            empty.check('happy').click();
+            assert.equal(empty.check('happy').checked,false);
+            empty.w.fetch = transport;
         }
         await empty.save();
         assert.equal(window.hasWardrobeEditorDrafts(),false);
+        if (type === 'vrm') {
+            assert.equal(empty.check('happy').checked,true);
+            assert.match(empty.w.document.getElementById('status-message').textContent,/已重置为默认配置/);
+        }
         empty.w.document.getElementById('reset-btn').click();
+        assert.equal(window.hasWardrobeEditorDrafts(),true);
+    });
+
+    if (type === 'vrm') test('VRM empty save keeps edits made while the reset was in flight',async t=>{
+        const {window, open} = inlineFixture(t);
+        const frame = await open('/a/cat');
+        frame.check('happy').click();
+        const saving = frame.save();
+        frame.check('sad').click();
+        await saving;
+        assert.equal(frame.check('happy').checked,false);
+        assert.equal(frame.check('sad').checked,true);
         assert.equal(window.hasWardrobeEditorDrafts(),true);
     });
 

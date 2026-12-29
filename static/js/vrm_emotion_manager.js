@@ -806,6 +806,7 @@
                             else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                         }
                         updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
+                        mappingRevision++;
                         draft?.write(collectMapping());
                     };
 
@@ -860,7 +861,8 @@
         }
         retainedBindings = {};
         const config = currentDraft ?? data.config;
-        if (!config) {
+        // Default candidates absent from this model are not custom bindings to retain.
+        if (!config || (!currentDraft && data.is_default)) {
             applyDefaultConfig();
             return;
         }
@@ -922,17 +924,27 @@
     }
 
     // 保存情感映射配置
-    async function saveInlineMapping() {
+    function showSaveSuccess(config, revision) {
+        if (Object.keys(config).length === 0) {
+            // A late reset response must not overwrite edits made during the request.
+            if (revision === mappingRevision) applyDefaultConfig();
+            showStatus(() => t('vrmEmotionManager.configReset', '已重置为默认配置'), 'success');
+        } else {
+            showStatus(() => t('vrmEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+        }
+    }
+
+    async function saveInlineMapping(config, revision) {
         const submitted = draft;
         const selectionId = currentSelectionId;
         submittingDrafts.add(submitted);
         try {
-            const task = submitted.saveVrm(JSON.stringify(collectMapping()), submitted.read(), LOAD_TIMEOUT_MS);
+            const task = submitted.saveVrm(JSON.stringify(config), submitted.read(), LOAD_TIMEOUT_MS);
             syncMappingButtons();
             const data = await task;
             if (disposed || selectionId !== currentSelectionId) return;
             if (data?.success) {
-                showStatus(() => t('vrmEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+                showSaveSuccess(config, revision);
             } else {
                 throw new Error(data?.error || t('common.unknownError', '未知错误'));
             }
@@ -953,7 +965,9 @@
         }
 
         if (!canOperate() || saveController || draft?.saving) return;
-        if (draft?.saveVrm) return saveInlineMapping();
+        const config = collectMapping();
+        const revision = mappingRevision;
+        if (draft?.saveVrm) return saveInlineMapping(config, revision);
         const selectionId = currentSelectionId;
         const modelName = currentModelInfo.name;
         const controller = new AbortController();
@@ -967,7 +981,6 @@
         }, LOAD_TIMEOUT_MS);
         saveDeadline = deadline;
 
-        const config = collectMapping();
         const submittedDraft = draft;
         const submitted = submittedDraft?.read();
 
@@ -1000,7 +1013,7 @@
             if (selectionId !== currentSelectionId) return;
 
             if (data.success) {
-                showStatus(() => t('vrmEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+                showSaveSuccess(config, revision);
             } else {
                 const detail = data.error;
                 showStatus(() => t('vrmEmotionManager.saveFailed', '保存失败') + ': ' + (detail || t('common.unknownError', '未知错误')), 'error');
@@ -1032,6 +1045,7 @@
             refreshMultiselectLabels(labelMap);
         }
         applyDefaultConfig();
+        mappingRevision++;
         draft?.write(collectMapping());
         showStatus(() => t('vrmEmotionManager.configReset', '已重置为默认配置'), 'info');
     }
