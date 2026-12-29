@@ -535,9 +535,16 @@ export default function CompactExportHistoryPanel({
 
   useLayoutEffect(() => {
     autoScrollToBottomRef.current = autoScrollToBottom;
-  }, [autoScrollToBottom]);
+    // 预览切换会替换滚动容器，旧容器的滚动位置不能沿用。
+    pinnedScrollTopRef.current = null;
+  }, [autoScrollToBottom, previewOpen]);
 
   function pinHistoryBottom(node: HTMLDivElement, bottom = node.scrollHeight) {
+    // 上翻已经移动了视口，但 scroll 事件可能晚于图片加载。内容缩短时浏览器也会
+    // 减小 scrollTop，此时仍在新底边，继续跟随。
+    const previous = pinnedScrollTopRef.current;
+    if (previous !== null && previous - node.scrollTop > COMPACT_EXPORT_BOTTOM_THRESHOLD
+      && node.scrollHeight - node.clientHeight - node.scrollTop > COMPACT_EXPORT_BOTTOM_THRESHOLD) return;
     node.scrollTop = bottom;
     pinnedScrollTopRef.current = node.scrollTop;
   }
@@ -712,10 +719,10 @@ export default function CompactExportHistoryPanel({
     if (!scrollNode) return;
     // 钉底触发的 scroll 可能在下一次换行后才送达，此时离新底边变远不代表用户上翻。
     const pinned = pinnedScrollTopRef.current === scrollNode.scrollTop;
-    pinnedScrollTopRef.current = null;
     const distanceToBottom = scrollNode.scrollHeight - scrollNode.scrollTop - scrollNode.clientHeight;
     // 同帧的尺寸监听和已排队的钉底可能早于父组件提交，先让它们看到本次滚动的结果。
     const follow = distanceToBottom <= COMPACT_EXPORT_BOTTOM_THRESHOLD || (pinned && autoScrollToBottomRef.current);
+    pinnedScrollTopRef.current = follow ? scrollNode.scrollTop : null;
     autoScrollToBottomRef.current = follow;
     onAutoScrollToBottomChange(follow);
     updateScrollbarThumbState();
