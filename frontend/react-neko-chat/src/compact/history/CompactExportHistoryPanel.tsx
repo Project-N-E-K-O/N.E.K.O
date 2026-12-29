@@ -312,7 +312,7 @@ export default function CompactExportHistoryPanel({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollContentRef = useRef<HTMLDivElement | null>(null);
   const autoScrollToBottomRef = useRef(autoScrollToBottom);
-  autoScrollToBottomRef.current = autoScrollToBottom;
+  const pinnedScrollTopRef = useRef<number | null>(null);
   const scrollbarDragRef = useRef<ScrollbarDragState | null>(null);
   const desktopHistoryHoverActiveRef = useRef(false);
   const scrollbarVisibleTimerRef = useRef<number | null>(null);
@@ -534,13 +534,23 @@ export default function CompactExportHistoryPanel({
   }
 
   useLayoutEffect(() => {
+    autoScrollToBottomRef.current = autoScrollToBottom;
+  }, [autoScrollToBottom]);
+
+  function pinHistoryBottom(node: HTMLDivElement, bottom = node.scrollHeight) {
+    node.scrollTop = bottom;
+    pinnedScrollTopRef.current = node.scrollTop;
+  }
+
+  useLayoutEffect(() => {
     if (!autoScrollToBottom) return;
     const scrollNode = scrollRef.current;
     if (!scrollNode) return;
     let frameId: number | null = null;
     let remainingFrames = COMPACT_HISTORY_SCROLL_SETTLE_FRAMES;
     const pinScrollToBottom = () => {
-      scrollNode.scrollTop = scrollNode.scrollHeight;
+      if (!autoScrollToBottomRef.current) return;
+      pinHistoryBottom(scrollNode);
       remainingFrames -= 1;
       if (remainingFrames <= 0) {
         frameId = null;
@@ -571,7 +581,7 @@ export default function CompactExportHistoryPanel({
       // 拉窄聊天条会让多条消息同时换行。绘制前就要跟到新底边，只有宿主的点击区域可以等下一帧。
       if (autoScrollToBottomRef.current) {
         const bottom = scrollNode.scrollHeight - scrollNode.clientHeight;
-        if (bottom - scrollNode.scrollTop > 1) scrollNode.scrollTop = bottom;
+        if (bottom - scrollNode.scrollTop > 1) pinHistoryBottom(scrollNode, bottom);
       }
       if (frameId !== null) return;
       frameId = window.requestAnimationFrame(() => {
@@ -611,7 +621,7 @@ export default function CompactExportHistoryPanel({
     lastGeometryClientHeightRef.current = scrollNode.clientHeight;
     if (!historyResizeContentLocked) return;
     if (!autoScrollToBottomRef.current) return;
-    scrollNode.scrollTop = scrollNode.scrollHeight - scrollNode.clientHeight;
+    pinHistoryBottom(scrollNode, scrollNode.scrollHeight - scrollNode.clientHeight);
   }, [historyResizeContentLocked]);
 
   // slot / max 高度变化（拖 resize bar、视口/工作区/宽度变化触发的 reapply）只裁剪 scroll 盒可视窗口，
@@ -634,7 +644,7 @@ export default function CompactExportHistoryPanel({
       // 增高 / 首帧基线缺失 / 不变：不强制写 scrollTop，浏览器自然 clamp 维持底部锚定，避免展开抖动。
       if (previousClientHeight === null || nextClientHeight >= previousClientHeight) return;
       // 缩小：同步钉底，把下端重新锚回可视窗口底部。
-      scrollNode.scrollTop = scrollNode.scrollHeight - nextClientHeight;
+      pinHistoryBottom(scrollNode, scrollNode.scrollHeight - nextClientHeight);
     }
     window.addEventListener('neko:compact-interaction-geometry-refresh', handleGeometryRefresh);
     return () => {
@@ -700,8 +710,14 @@ export default function CompactExportHistoryPanel({
   function handleScroll() {
     const scrollNode = scrollRef.current;
     if (!scrollNode) return;
+    // 钉底触发的 scroll 可能在下一次换行后才送达，此时离新底边变远不代表用户上翻。
+    const pinned = pinnedScrollTopRef.current === scrollNode.scrollTop;
+    pinnedScrollTopRef.current = null;
     const distanceToBottom = scrollNode.scrollHeight - scrollNode.scrollTop - scrollNode.clientHeight;
-    onAutoScrollToBottomChange(distanceToBottom <= COMPACT_EXPORT_BOTTOM_THRESHOLD);
+    // 同帧的尺寸监听和已排队的钉底可能早于父组件提交，先让它们看到本次滚动的结果。
+    const follow = distanceToBottom <= COMPACT_EXPORT_BOTTOM_THRESHOLD || (pinned && autoScrollToBottomRef.current);
+    autoScrollToBottomRef.current = follow;
+    onAutoScrollToBottomChange(follow);
     updateScrollbarThumbState();
   }
 

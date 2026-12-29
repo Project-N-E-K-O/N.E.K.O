@@ -335,6 +335,39 @@ describe('CompactExportHistoryPanel', () => {
     }
   });
 
+  it.each(['manual', 'auto'])('handles a delayed %s scroll event while content is growing', async source => {
+    const props = createPanelProps({ previewOpen: false, visibilityState: 'open', autoScrollToBottom: true });
+    const { container } = render(<CompactExportHistoryPanel {...props} />);
+    const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+    const image = document.createElement('img');
+    scroll.appendChild(image);
+    let height = 640;
+    let top = 0;
+    Object.defineProperties(scroll, {
+      scrollHeight: { get: () => height },
+      clientHeight: { value: 200 },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 200); } },
+    });
+
+    fireEvent.load(image);
+    expect(scroll.scrollTop).toBe(440);
+    // 先上翻，再在父组件回传前撑高内容。对照组是前一次钉底产生的 scroll 事件晚于下一次增高。
+    if (source === 'manual') {
+      scroll.scrollTop = 310;
+      fireEvent.scroll(scroll);
+      expect(props.onAutoScrollToBottomChange).toHaveBeenCalledWith(false);
+    }
+    height += 90;
+    if (source === 'auto') fireEvent.scroll(scroll);
+    fireEvent.load(image);
+    const expected = source === 'manual' ? 310 : 530;
+    expect(scroll.scrollTop).toBe(expected);
+    await act(async () => {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(scroll.scrollTop).toBe(expected);
+  });
+
   it('re-pins the history list to the bottom on geometry refresh only while shrinking and auto-following', () => {
     // 方向化钉底：只有「缩小」（可视窗口高度变小）才强制把可视窗口锚回下端；「增高」方向交给浏览器
     // 自然 clamp（每帧强写 scrollTop 会与正被揭出的上方新气泡重排打架→展开抖动）；非 auto-following 一律不动。
