@@ -305,7 +305,7 @@ def register_user_input(mgr: Any, rotation=None) -> None:
         turn.voice_scope = rotation.scope
         rotation.registration = turn
         for entry in getattr(mgr, "_turn_toolkit_outcomes", None) or ():
-            if call_serial(entry) is rotation.tool_key:
+            if call_serial(entry) is rotation.tool_key.provisional_serial:
                 entry.user_turn_serial = turn.serial
 
 

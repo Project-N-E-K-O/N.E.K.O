@@ -989,9 +989,11 @@ class _GeminiMixin:
             # belong to the interrupted output. Keep the same input open.
             if not interrupted and pending.tool_received:
                 pending.completed = True
-        elif self._live_reply_expects_terminal() and (
+        elif self._is_responding and (
             interrupted or onset == (self._connection_generation, self._current_turn_epoch)
         ):
+            # An explicit interruption also ends resumed tail playback,
+            # even though that fragment never owed us another completion.
             # The next tool can precede transcription. This provisional key
             # is not a transcript admission and cannot enable anything.
             self._pending_voice_rotation = TranscriptRotation(self, after_reply=True)
@@ -1202,7 +1204,7 @@ class _GeminiMixin:
             input_text = getattr(getattr(server_content, "input_transcription", None), "text", None)
             if input_text:
                 self._gemini_user_transcript += input_text
-                if self._interrupted and input_text.strip():
+                if self._interrupted:
                     self._gemini_user_transcript_after_interrupt = True
 
             # Classify this frame once, before any callback can release a result.
@@ -1454,9 +1456,11 @@ class _GeminiMixin:
                     self._interrupted = True
                     self._is_responding = False
                     self._gemini_turn_emitted_output = False
-                    # Send accumulated user input on interruption too.
-                    if self._gemini_user_transcript.strip():
+                    # Even a whitespace chunk is a playback signal. Only
+                    # actual words can be admitted as user input.
+                    if self._gemini_user_transcript:
                         self._gemini_user_transcript_after_interrupt = True
+                    if self._gemini_user_transcript.strip():
                         # Keep an accepted registration until its reply opens.
                         await self._admit_gemini_input()
                         if not event_owner_is_current():

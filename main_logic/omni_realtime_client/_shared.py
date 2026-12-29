@@ -152,6 +152,11 @@ class TranscriptRotation:
             # A tool-only reply never opened a new host ID. Keep proof of
             # its admission for the next rotation, never its refusal.
             successor.previous_admission = self.registration or self.previous_admission
+            if self.registration is None:
+                # One bounded marker until the combined transcript is admitted.
+                successor.tool_key = ToolInputKey(
+                    owner=self.tool_key.owner, provisional_serial=self.tool_key.provisional_serial,
+                )
         else:
             successor.previous_admission = self.previous_admission
             successor.tool_key = self.tool_key

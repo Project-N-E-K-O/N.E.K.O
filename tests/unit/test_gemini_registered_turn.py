@@ -66,7 +66,7 @@ async def native(monkeypatch):
         if music:
             event.tool_call.function_calls[0].args = {"component": "music", "action": "status"}
         if content:
-            event.server_content = SimpleNamespace(model_turn=None, **content)
+            event.server_content = SimpleNamespace(**{"model_turn": None, **content})
         await client._process_gemini_response(
             event, provider_session=client._gemini_session, connection_generation=client._connection_generation,
         )
@@ -979,6 +979,147 @@ async def test_blank_transcript_does_not_erase_barge_in(native, separate):
         await receive(interrupted=True, input_transcription=SimpleNamespace(text="  "))
     assert manager._user_turn_serial == 1
     await receive(call="next")
+    assert cards.waiting_card(manager.lanlan_name)
+
+
+@pytest.mark.parametrize("blank", ["before", "during", "after"])
+async def test_barge_in_blank_transcript_does_not_silence_reply(native, monkeypatch, blank):
+    from main_logic.omni_realtime_client import _audio
+
+    manager, _, receive = native
+    client = manager.session
+    now = 100.0
+    clock = Mock(wraps=_gemini_support.time)
+    clock.time = lambda: now
+    monkeypatch.setattr(_gemini_support, "time", clock)
+    monkeypatch.setattr(_audio, "time", clock)
+    client.on_text_delta = AsyncMock()
+    client.on_audio_delta = AsyncMock()
+    await receive(input_transcription=SimpleNamespace(text="First"))
+    await receive(output_transcription=SimpleNamespace(text="First reply"))
+    now += 0.5
+    loud = client.note_pcm16_ingress_activity((12000).to_bytes(2, "little") * 320)
+    assert loud
+    space = SimpleNamespace(text=" ")
+    if blank == "before":
+        await receive(input_transcription=space)
+    await receive(interrupted=True, input_transcription=space if blank == "during" else None)
+    if blank == "after":
+        await receive(input_transcription=space)
+    now += 0.5
+    part = SimpleNamespace(inline_data=SimpleNamespace(data=b"synthetic"))
+    await receive(output_transcription=SimpleNamespace(text="New reply"), model_turn=SimpleNamespace(parts=[part]))
+    client.on_text_delta.assert_awaited_with("New reply", True)
+    client.on_audio_delta.assert_awaited_once_with(b"synthetic")
+    assert manager._user_turn_serial == 1
+
+
+async def test_interrupting_late_tail_can_ask_before_words(native, monkeypatch):
+    manager, _, receive = native
+    client = manager.session
+    clock = Mock(wraps=_gemini_support.time)
+    clock.time = lambda: 100.0
+    monkeypatch.setattr(_gemini_support, "time", clock)
+    client.on_text_delta = AsyncMock()
+    await receive(input_transcription=SimpleNamespace(text="First"))
+    await receive(output_transcription=SimpleNamespace(text="First reply"))
+    await receive(call="ask")
+    await _decline(manager)
+    await receive(turn_complete=True)
+    await receive(output_transcription=SimpleNamespace(text="Late tail"))
+    client.on_text_delta.assert_awaited_with("Late tail", False)
+    await receive(call="retry")
+    assert cards.waiting_card(manager.lanlan_name) is None
+    await receive(interrupted=True)
+    await receive(call="new")
+    assert cards.waiting_card(manager.lanlan_name)
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("spoken_parts", [1, 2, 3])
+async def test_tool_receipts_survive_until_merged_transcript_admission(native, interrupted, spoken_parts):
+    manager, _, receive = native
+    installed = manager._register_toolkit_tool()
+    assert installed
+    if interrupted:
+        await receive(input_transcription=SimpleNamespace(text="First"))
+        await receive(output_transcription=SimpleNamespace(text="First reply"))
+        await receive(interrupted=True)
+
+    before = getattr(manager, "_user_turn_serial", 0)
+    for number in range(spoken_parts):
+        await receive(input_transcription=SimpleNamespace(text="Request"))
+        await receive(call=f"lookup-{number}", music=True)
+        # Two lookups and two enable calls use the normal four-tool budget.
+        if number == 0 and spoken_parts == 2:
+            await receive(call="ask")
+            await _decline(manager)
+        await receive(turn_complete=True)
+    assert getattr(manager, "_user_turn_serial", 0) == before
+
+    await receive(input_transcription=SimpleNamespace(text="More detail"))
+    if spoken_parts == 2:
+        await receive(call="new")
+        assert cards.waiting_card(manager.lanlan_name)
+    await receive(output_transcription=SimpleNamespace(text="Reply"))
+    current = registered_user_turn(manager)
+    assert current is not None and not current.enable_declined
+    message = {}
+    manager._note_turn_toolkit_state(message, speech_id=manager.current_speech_id)
+    assert message == {"user_turn_serial": before + 1, "toolkit_called": True}
+    assert [entry.user_turn_serial for entry in manager._turn_toolkit_outcomes] == [before + 1] * spoken_parts
+
+
+@pytest.mark.parametrize("boundary", ["admitted", "role", "reconnect"])
+async def test_provisional_tool_accounting_stops_at_its_owner(native, boundary):
+    manager, _, receive = native
+    installed = manager._register_toolkit_tool()
+    assert installed
+    if boundary == "admitted":
+        await receive(input_transcription=SimpleNamespace(text="First"))
+        await receive(output_transcription=SimpleNamespace(text="First reply"))
+        await receive(input_transcription=SimpleNamespace(text="Request"), interrupted=True)
+    else:
+        await receive(input_transcription=SimpleNamespace(text="Request"))
+    await receive(call="lookup", music=True)
+    (entry,) = manager._turn_toolkit_outcomes
+    owner = entry.user_turn_serial
+    await receive(turn_complete=True)
+    if boundary == "role":
+        manager.character_basic_config["Lan"]["_reserved"]["character_uid"] = "b" * 32
+    elif boundary == "reconnect":
+        manager.session._on_connection_attached()
+    await receive(input_transcription=SimpleNamespace(text="Another request"))
+    await receive(output_transcription=SimpleNamespace(text="Next reply"))
+    current = registered_user_turn(manager)
+    assert current is not None
+    assert entry.user_turn_serial is owner
+    message = {}
+    manager._note_turn_toolkit_state(message, speech_id=manager.current_speech_id)
+    assert message == {"user_turn_serial": current.serial}
+
+
+@pytest.mark.parametrize("signal", ["start", "activity", "words", "start_words", "activity_words"])
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_tool_only_refusal_waits_for_completion(native, interrupt, signal):
+    manager, session, receive = native
+    await receive(input_transcription=SimpleNamespace(text="Request"))
+    await receive(call="ask")
+    await _decline(manager)
+    if interrupt:
+        await receive(interrupted=True)
+    if signal.startswith("start"):
+        await receive(start=True)
+    elif signal.startswith("activity"):
+        await receive(activity=True)
+    if signal.endswith("words"):
+        await receive(input_transcription=SimpleNamespace(text="Follow-up"))
+    await receive(call="before-end")
+    assert cards.waiting_card(manager.lanlan_name) is None
+    await receive(turn_complete=True)
+    await receive(input_transcription=SimpleNamespace(text="New request"))
+    await receive(call="after-end")
+    assert [row[0].id for row in session.tool_responses] == ["ask", "before-end", "after-end"]
     assert cards.waiting_card(manager.lanlan_name)
 
 

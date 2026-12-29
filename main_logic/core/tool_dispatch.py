@@ -49,7 +49,7 @@ def _toolkit_call_serial(host, session, call: ToolCall, arrival_turn: str, *, us
             # A newer utterance may already own the host ID or pending transcript.
             # An evicted ID must not be pinned to the latest serial either.
             if submitted != arrival_turn and not user_turn_serial_is_noted(host, submitted):
-                return tool_input_key(host, None)
+                return tool_input_key(host, None).provisional_serial
             arrival_turn = submitted
         elif user_owned and session is getattr(host, "session", None):
             from main_logic.omni_realtime_client import TranscriptRotation
@@ -57,7 +57,9 @@ def _toolkit_call_serial(host, session, call: ToolCall, arrival_turn: str, *, us
             # Native tools can precede both admission and speech-ID rotation.
             pending = TranscriptRotation.pending(session)
             if pending is not None:
-                return pending.registration.serial if pending.registration else tool_input_key(host, pending)
+                if pending.registration is not None:
+                    return pending.registration.serial
+                return tool_input_key(host, pending).provisional_serial
     return user_turn_serial_of(host, arrival_turn, pin=user_owned)
 
 
