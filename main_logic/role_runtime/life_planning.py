@@ -106,7 +106,12 @@ def refresh(owner, *, source: str) -> None:
     """A matching desk or clock observation only joins a manual request."""
     host = owner.component("reviews")
     studio = owner.component("life")
-    if not host or not studio or source not in ("specialist", "brainstem") or studio.writing:
+    if not host or not studio or source not in ("specialist", "brainstem"):
+        return
+    # Disabling creation clears the committed view synchronously. Retire its
+    # request even if an unrelated reader is draining, before a re-enable can
+    # load the same appointment and make the old evidence appear current.
+    if studio.writing and not studio.disabled:
         return
     if host.active(_PURPOSE):
         agenda = studio.settled_agenda()

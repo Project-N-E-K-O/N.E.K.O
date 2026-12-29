@@ -257,9 +257,11 @@ async def test_incomplete_or_unavailable_advice_preserves_the_local_answer(shelf
     notify.assert_called_once_with(owner)
 
 
-@pytest.mark.parametrize("finish", ["ready", "during_sync", "cancel", "postpone", "opt_out", "disabled"])
+@pytest.mark.parametrize("finish", [
+    "ready", "during_sync", "cancel", "postpone", "opt_out", "opt_out_while_reading", "disabled",
+])
 async def test_real_shelf_clock_and_studio_share_one_manual_decision(create, tmp_path, monkeypatch, finish):
-    from main_logic.role_runtime import install_life, install_work, life_surface
+    from main_logic.role_runtime import install_life, install_work, life_settings, life_surface
     from utils import preferences
 
     started, release = asyncio.Event(), asyncio.Event()
@@ -341,6 +343,26 @@ async def test_real_shelf_clock_and_studio_share_one_manual_decision(create, tmp
     elif finish == "opt_out":
         choices["companionHobbies"] = False
         assert await action("sync") is None
+    elif finish == "opt_out_while_reading":
+        # Settings can change in another window while the studio is loading.
+        reading, resume = asyncio.Event(), asyncio.Event()
+
+        async def selected(feature):
+            reading.set()
+            await resume.wait()
+            return True
+
+        monkeypatch.setattr(install_work, "selected", selected)
+        reader = asyncio.create_task(studio.refresh())
+        await asyncio.wait_for(reading.wait(), timeout=1)
+        choices["companionHobbies"] = False
+        await life_settings.load(owner)
+        choices["companionHobbies"] = True
+        await life_settings.load(owner)
+        resume.set()
+        await reader
+        await action("sync")
+        assert (await action("compare"))["status"] == "available"
     elif finish == "during_sync":
         refreshing, resume = asyncio.Event(), asyncio.Event()
 
@@ -354,9 +376,9 @@ async def test_real_shelf_clock_and_studio_share_one_manual_decision(create, tmp
         await asyncio.wait_for(refreshing.wait(), timeout=1)
     release.set()
     await collect(host)
-    if finish in ("cancel", "postpone", "opt_out"):
+    if finish in ("cancel", "postpone", "opt_out", "opt_out_while_reading"):
         assert host.read(item) is None
-        if finish != "opt_out":
+        if finish in ("cancel", "postpone"):
             assert book.read_agenda().revision > original.revision
         assert not any((f["plan"] or {}).get("advice") for f in frames())
     else:
