@@ -135,30 +135,43 @@ it('refreshes a promise when the shelf is opened the next day and keeps the name
   expect(ops()).toEqual(['sync', 'choose', 'show_named']);
 });
 
-it('offers a local comparison first, with no review while unavailable or in flight', () => {
+it.each(['compact', 'full'] as const)('separates live %s progress from advice based on the request', mode => {
   const plan: LifePlan = { next: 'cover_layout', naming_day: '2026-12-31', status: 'local',
     cover_needed_s: 61, journal_needed_s: 30 };
+  const timing = /when you asked.*up to 120 seconds/i;
   push({ can_compare: true });
-  render(<LifeSurface messages={[]} />);
+  render(<App chatSurfaceMode={mode} messages={[]} />);
   click('toggle');
   click('compare');
   push({ can_compare: true, plan, op: 'compare', result: 'ok' });
   expect(button('review')).toBeNull();
   expect(screen.getByText(/2 min to next stage/)).toBeVisible();
+  expect(screen.queryByText(timing)).toBeNull();
   push({ can_compare: true, plan: { ...plan, status: 'available' } });
   expect(button('review')).toHaveTextContent('fees may apply');
+  expect(screen.queryByText(timing)).toBeNull();
   click('review');
   expect(button('review')).toBeDisabled();
   push({ can_compare: true, plan: { ...plan, status: 'pending' }, op: 'review', result: 'ok' });
   expect(button('review')).toBeNull();
+  expect(screen.queryByText(timing)).toBeNull();
   fireEvent.pointerDown(document.body);
-  push({ can_compare: true, plan: { ...plan, status: 'ready', advice: {
+  const ready: LifePlan = { ...plan, status: 'ready', advice: {
     judgment: 'Cover', suggestion: 'Keep title open', conditions: 'If time permits',
     tradeoff: 'Delay story', uncertainty: 'Availability', ask_user: 'Is that OK?',
-  } } });
+  } };
+  push({ can_compare: true, plan: ready });
   expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
   click('toggle');
   expect(screen.getByText('Keep title open')).toBeVisible();
+  expect(screen.getByText(timing)).toBeVisible();
+  push({ can_compare: true, plan: { ...ready, cover_needed_s: 59 } });
+  expect(screen.getByText(/Playlist cover · 1 min to next stage/)).toBeVisible();
+  expect(screen.getByText('Keep title open')).toBeVisible();
+  expect(screen.getByText(timing)).toBeVisible();
+  push({ can_compare: true, plan: { ...plan, next: 'name_together' } });
+  expect(screen.queryByText('Keep title open')).toBeNull();
+  expect(screen.queryByText(timing)).toBeNull();
   expect(ops()).toEqual(['compare', 'review']);
 });
 

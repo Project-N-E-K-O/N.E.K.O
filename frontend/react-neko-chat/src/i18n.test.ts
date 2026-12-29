@@ -67,7 +67,9 @@ describe('react-neko-chat i18n locale keys (C12-001)', () => {
     expect(labels.originalName).not.toBe(labels.sharedName);
     expect(labels.postpone).not.toBe(labels.tomorrow);
 
-    for (const [key, field, value] of [['stage', 'stage', '2'], ['remaining', 'minutes', '15']] as const) {
+    for (const [key, field, value] of [
+      ['stage', 'stage', '2'], ['remaining', 'minutes', '15'], ['adviceTiming', 'seconds', '120'],
+    ] as const) {
       expect(labels[key]).toContain(`{{${field}}}`);
       const text = i18n(`lifeSurface.${key}`, '', { [field]: value });
       expect(text).toContain(value);

@@ -112,6 +112,7 @@
         "review": "Pedir uma sugestão",
         "fee": "O uso do modelo nesta consulta única pode ser cobrado.",
         "waiting": "Pensando…",
+        "adviceTiming": "Os tempos acima estão atualizados. A sugestão considera seu progresso no momento do pedido e fica disponível por até {{seconds}} segundos a partir daí.",
         "unavailable": "Não foi possível concluir. Tente de novo mais tarde.",
         "stale": "A obra mudou. Selecione de novo.",
         "stage": "Etapa {{stage}}",

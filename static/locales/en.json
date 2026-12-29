@@ -112,6 +112,7 @@
         "review": "Ask for advice",
         "fee": "One request. Model fees may apply.",
         "waiting": "Thinking it over…",
+        "adviceTiming": "The times above are current. This advice reflects your progress when you asked and is kept for up to {{seconds}} seconds from then.",
         "unavailable": "Couldn’t do that. Try again later.",
         "stale": "The work has changed. Please select it again.",
         "stage": "Stage {{stage}}",

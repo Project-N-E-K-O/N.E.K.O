@@ -276,13 +276,16 @@ function Plan({ plan, review }: { plan: LifePlan; review: React.ReactNode }) {
     <span>{tr('story', 'Short story')} · {minutes(plan.journal_needed_s)}</span>
     {plan.status === 'available' && review}
     {plan.status === 'pending' && <span role="status">{tr('waiting', 'Thinking…')}</span>}
-    {plan.status === 'ready' && advice && <>
+    {plan.status === 'ready' && advice && <div className="life-section">
+      <small>{tr('adviceTiming',
+        'The times above are current. This advice reflects your progress when you asked and is kept for up to {{seconds}} seconds from then.',
+        { seconds: '120' })}</small>
       <b>{advice.judgment}</b>
       <span>{advice.suggestion}</span>
       {advice.tradeoff && <span>{tr('tradeoff', 'Trade-off')} · {advice.tradeoff}</span>}
       {advice.conditions && <span>{tr('conditions', 'When it applies')} · {advice.conditions}</span>}
       {advice.uncertainty && <span>{tr('uncertainty', 'Uncertain')} · {advice.uncertainty}</span>}
       {advice.ask_user && <span>{tr('askUser', 'Your choice')} · {advice.ask_user}</span>}
-    </>}
+    </div>}
   </>;
 }

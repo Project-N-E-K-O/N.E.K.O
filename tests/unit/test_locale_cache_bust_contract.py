@@ -1041,6 +1041,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-28-expression-match-image-hint",
         "2026-12-29-life-studio",
         "2026-12-29-life-studio-actions",
+        "2026-12-29-life-studio-title",
     }
 )
 
@@ -1053,7 +1054,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "6ca94464e3fd29883684ef4b29079beb656c7782dfa9324b3b292bcd9c529126"
+LOCALE_KEY_SIGNATURE = "58c7935bd96758dd5deecd321cd63d495b45e9f9dd68c9852fe652bc8c2d15de"
 
 
 _BUMP_INSTRUCTIONS = (

@@ -112,6 +112,7 @@
         "review": "Pedir consejo",
         "fee": "Usar el modelo para esta consulta puntual puede tener un coste.",
         "waiting": "Pensándolo…",
+        "adviceTiming": "Los tiempos de arriba están actualizados. El consejo se basa en tu avance al pedirlo y se conserva un máximo de {{seconds}} segundos desde entonces.",
         "unavailable": "No se pudo completar. Inténtalo más tarde.",
         "stale": "La obra cambió. Vuelve a seleccionarla.",
         "stage": "Etapa {{stage}}",
