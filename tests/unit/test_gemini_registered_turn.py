@@ -910,6 +910,78 @@ async def test_gemini_barge_in_does_not_inherit_previous_refusal(native, onset, 
     assert current is not None and current is not previous and current.enable_declined
 
 
+@pytest.mark.parametrize("with_words", [False, True])
+@pytest.mark.parametrize("signal", ["words", "start", "activity"])
+async def test_tool_only_barge_in_finishes_before_next_request(native, signal, with_words):
+    manager, _, receive = native
+    await receive(input_transcription=SimpleNamespace(text="First"))
+    await receive(output_transcription=SimpleNamespace(text="First reply"))
+    words = SimpleNamespace(text="Interrupting") if with_words else None
+    await receive(interrupted=True, input_transcription=words)
+    await receive(call="ask")
+    await _decline(manager)
+    await receive(turn_complete=True)
+    await receive(call="retry")
+    assert cards.waiting_card(manager.lanlan_name) is None
+
+    if signal != "words":
+        await receive(**{signal: True})
+    await receive(input_transcription=SimpleNamespace(text="New request"))
+    await receive(call="new")
+    question = cards.waiting_card(manager.lanlan_name)
+    assert question
+    ticket = cards.confirmation_ticket(manager.lanlan_name, question)
+    await receive(output_transcription=SimpleNamespace(text="New reply"))
+    current = registered_user_turn(manager)
+    assert current is not None and current.tool_key is ticket.tool_key
+    assert not current.enable_declined
+
+
+@pytest.mark.parametrize("signal", ["start", "activity"])
+@pytest.mark.parametrize("timing", ["before_words", "after_words", "after_refusal"])
+async def test_barge_in_survives_late_output(native, monkeypatch, signal, timing):
+    manager, _, receive = native
+    client = manager.session
+    clock = Mock(wraps=_gemini_support.time)
+    clock.time = lambda: 100.0
+    monkeypatch.setattr(_gemini_support, "time", clock)
+    client.on_text_delta = AsyncMock()
+    await receive(input_transcription=SimpleNamespace(text="First"))
+    await receive(output_transcription=SimpleNamespace(text="First reply"))
+    if timing != "after_refusal":
+        await receive(call="ask")
+        await _decline(manager)
+    await receive(interrupted=True)
+    if timing == "after_refusal":
+        await receive(call="interrupting")
+        await _decline(manager)
+    epoch = client._current_turn_epoch
+    await receive(output_transcription=SimpleNamespace(text="Late output"))
+    assert client._current_turn_epoch != epoch and not client._live_reply_expects_terminal()
+    if timing == "after_words":
+        await receive(input_transcription=SimpleNamespace(text="New request"))
+    await receive(**{signal: True})
+    await receive(call="early")
+    assert bool(cards.waiting_card(manager.lanlan_name)) == (timing != "after_refusal")
+
+
+@pytest.mark.parametrize("separate", [False, True])
+async def test_blank_transcript_does_not_erase_barge_in(native, separate):
+    manager, _, receive = native
+    await receive(input_transcription=SimpleNamespace(text="First"))
+    await receive(output_transcription=SimpleNamespace(text="First reply"))
+    await receive(call="ask")
+    await _decline(manager)
+    if separate:
+        await receive(input_transcription=SimpleNamespace(text="  "))
+        await receive(interrupted=True)
+    else:
+        await receive(interrupted=True, input_transcription=SimpleNamespace(text="  "))
+    assert manager._user_turn_serial == 1
+    await receive(call="next")
+    assert cards.waiting_card(manager.lanlan_name)
+
+
 @pytest.mark.parametrize("case", ["late_tail", "at_limit", "new_voice", "after_limit"])
 async def test_gemini_decline_distinguishes_late_output_from_new_speech(native, monkeypatch, case):
     from main_logic.omni_realtime_client import _audio
@@ -942,6 +1014,14 @@ async def test_gemini_decline_distinguishes_late_output_from_new_speech(native, 
         assert manager.current_speech_id == first_id and registered_user_turn(manager) is first
         await receive(call="retry")
         assert cards.waiting_card(manager.lanlan_name) is None
+        # The late fragment does not need another turn_complete before
+        # fresh speech can own its tool call.
+        if case == "late_tail":
+            await receive(start=True)
+        else:
+            await receive(input_transcription=SimpleNamespace(text="Second request"))
+        await receive(call="new")
+        assert cards.waiting_card(manager.lanlan_name)
         return
 
     # An immediate answer needs fresh speech activity. Outside the window

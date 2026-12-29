@@ -267,6 +267,12 @@ def register_user_input(mgr: Any, rotation=None) -> None:
         rotation.registration = None
 
     previous = registered_user_turn(mgr) if rotation is not None else None
+    if rotation is not None and rotation.previous_admission is not None:
+        # A completed tool-only input can be admitted without ever owning
+        # the previous reply's speech ID. Validate it before advancing the serial.
+        prior, rotation.previous_admission = rotation.previous_admission, None
+        if previous is None and prior._current(mgr, sid):
+            previous = prior
     mgr._user_turn_serial = getattr(mgr, "_user_turn_serial", 0) + 1
     mgr._registered_user_turn = None
     if not sid:

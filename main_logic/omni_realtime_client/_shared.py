@@ -134,7 +134,9 @@ class TranscriptRotation:
         self.opened_sid = None
         self.scope = getattr(client, "_tool_scope_generation", 0)
         self.after_reply = after_reply
+        self.tool_received = False
         self.completed = False
+        self.previous_admission = None
         self.first_on_connection = getattr(client, "_voice_connection_epoch", None) == (
             getattr(client, "_connection_generation", None), getattr(client, "_current_turn_epoch", None)
         )
@@ -142,6 +144,21 @@ class TranscriptRotation:
         self.registration = None
         # A recorded tool call must not retain the live client.
         self.tool_key = ToolInputKey()
+
+    def successor(self, *, new_input: bool, interrupted: bool = False):
+        """A new utterance gets a fresh receipt. A late onset keeps the existing one."""
+        successor = TranscriptRotation(self.client, after_reply=new_input or self.after_reply or interrupted)
+        if new_input:
+            # A tool-only reply never opened a new host ID. Keep proof of
+            # its admission for the next rotation, never its refusal.
+            successor.previous_admission = self.registration or self.previous_admission
+        else:
+            successor.previous_admission = self.previous_admission
+            successor.tool_key = self.tool_key
+            successor.registration = self.registration
+            successor.tool_received = self.tool_received
+            successor.completed = self.completed
+        return successor
 
     def opened(self, sid):
         """Server VAD opens a reply before its transcript. Gemini does the reverse."""
