@@ -1,12 +1,14 @@
 """The studio owns the clock and SQLite owns each draft. The root holds a reference."""
 
+import asyncio
 from dataclasses import replace
 from datetime import date, timedelta
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
-from main_logic.hobby_ledger import HobbyLedger
+from main_logic.hobby_ledger import HobbyLedger, VisitWithdrawn
 from main_logic.role_runtime.life_session import LifeSession
 from main_logic.role_runtime.sessions import SessionError, SessionKernel
 
@@ -153,3 +155,38 @@ def test_no_preemption_on_create_or_resume_under_pressure():
     assert len(kernel.list_sessions()) == 2
     assert not LifeSession(_role(max_sessions=1)).start()
     assert not LifeSession(_role(max_active=1)).start()
+
+
+@pytest.mark.asyncio
+async def test_automatic_visit_checks_the_same_session_inside_the_ledger_transaction(tmp_path):
+    owner = _role()
+    life = LifeSession(owner)
+    ledger = HobbyLedger(tmp_path, "a")
+    draft = ledger.visit(DAY, choice="cover")
+    original = ledger.advance(draft.id, seconds=2700, event_id="complete")
+    loop = asyncio.get_running_loop()
+    checking = asyncio.Event()
+    release = Event()
+    assert life.start()
+    with life.watch_visit() as current:
+        assert current()
+    assert not current() and life.active()
+
+    with life.watch_visit() as valid:
+        def authorized():
+            loop.call_soon_threadsafe(checking.set)
+            assert release.wait(5)
+            return valid()
+
+        visit = asyncio.create_task(asyncio.to_thread(ledger.visit, DAY + timedelta(days=1), authorized=authorized))
+        try:
+            await asyncio.wait_for(checking.wait(), 5)
+            owner.kernel.cancel(life._handle)
+            assert not valid()
+        finally:
+            release.set()
+        with pytest.raises(VisitWithdrawn):
+            await visit
+    with life.watch_visit() as inactive:
+        assert not inactive()
+    assert ledger.read() == original

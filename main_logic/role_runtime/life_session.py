@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+
 from ..hobby_ledger import WORK_SECONDS, Work
 from .sessions import SessionBusy, SessionError, SessionHandle, SessionInfo
 
@@ -49,6 +52,20 @@ class LifeSession:
             return False
         self._state = self._kernel.query(self._handle)
         return True
+
+    @contextmanager
+    def watch_visit(self) -> Iterator[Callable[[], bool]]:
+        """Bind one automatic ledger visit to the active revision before it waits for a lock."""
+        if not self.active():
+            yield lambda: False
+            return
+        changed = self._kernel.watch_revision(self._handle, self._state.revision)
+        try:
+            # The worker can observe invalidation immediately. Subscription,
+            # kernel access and cancellation stay on the owner event loop.
+            yield lambda: not changed.done()
+        finally:
+            changed.cancel()
 
     def record(self, work: Work) -> bool:
         """Mirror a settled selection. Never use this reference to credit time."""
