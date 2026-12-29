@@ -26,24 +26,36 @@ _DESK_REQUESTS = frozenset({
 })
 
 
+_SWITCHES = {"focus": "NEKO_FOCUS_TIMER", "hobbies": "NEKO_HOBBIES"}
+
+
+def locked(feature: str) -> bool:
+    """A non-default override other than '1' explicitly disables this feature."""
+    return os.getenv(_SWITCHES[feature]) not in (None, "1")
+
+
+def resolve_choice(feature: str, choices) -> bool:
+    """Apply the environment override to an already loaded settings snapshot."""
+    from utils.conversation_settings_constants import WORK_COMPANION_KEYS
+
+    default = feature == "focus" or os.getenv(_SWITCHES[feature]) == "1"
+    return not locked(feature) and choices.get(WORK_COMPANION_KEYS[feature], default) is True
+
+
 async def selected(feature: str) -> bool | None:
     """Return the effective choice, or None if committed settings could not be read."""
-    from utils.conversation_settings_constants import WORK_COMPANION_KEYS
-    switch = {"focus": "NEKO_FOCUS_TIMER", "hobbies": "NEKO_HOBBIES"}[feature]
-    choice = os.getenv(switch)
-    if choice not in (None, "1"):
+    if locked(feature):
         return False
     try:
         from utils.preferences import aload_global_conversation_settings
 
-        if feature == "hobbies" and choice is None:
+        if feature == "hobbies" and os.getenv(_SWITCHES[feature]) is None:
             choices = await aload_global_conversation_settings(strict=True, work_default=True)
         else:
             choices = await aload_global_conversation_settings(strict=True)
     except Exception:
         return None
-    default = feature == "focus" or choice == "1"
-    return choices.get(WORK_COMPANION_KEYS[feature], default) is True
+    return resolve_choice(feature, choices)
 
 
 def _notice(manager, phase):

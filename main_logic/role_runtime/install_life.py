@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
 from main_logic import desk_intent, hobby_preview
@@ -33,6 +34,7 @@ _BUSY_CARD = object()
 _CHOOSE = {"choose_cover": "cover", "choose_journal": "journal"}
 _SHOW = {"show_work", "show_book", *desk_intent.LATEST_WORK, *desk_intent.PAIR_WORK}
 _CLOCK_WRITES = {*_CHOOSE, "credit", "visit"}
+_AGENDA_WRITES = {*_CLOCK_WRITES, "agenda", "stage"}
 
 
 class _WriteBusy(Exception):
@@ -132,10 +134,11 @@ class _Change:
     authorized: Callable[[], bool] | None = field(default=None, repr=False)
     seat: object | None = field(default=None, repr=False)
     music: work_music.Inspiration | None = field(default=None, repr=False)
+    disabled: Callable[[], bool] = field(default=lambda: False, repr=False)
 
     def card_current(self) -> bool:
         # A new chat session can reuse this role and its last input revision.
-        return (self.turn is not None and self.turn.current()
+        return (not self.disabled() and self.turn is not None and self.turn.current()
                 and getattr(self.turn.owner.manager, "session", None) is self.session)
 
 
@@ -160,6 +163,7 @@ class Studio:
         self.desk = desk
         self.session = LifeSession(owner)
         self._seat = None
+        self._off = Event()
         self.identity = root, owner.kernel.role_id
         self._config_manager = getattr(owner.manager, "_config_manager", None)
         self.today = today
@@ -188,7 +192,24 @@ class Studio:
 
     @property
     def disabled(self) -> bool:
-        return self._outcome == "off"
+        return self._off.is_set() or self._outcome == "off"
+
+    def creation_changed(self, enabled: bool) -> None:
+        """Invalidate queued actions on opt-out, without changing mode or the focus timer."""
+        if self._closed or (enabled and not self.disabled) or (not enabled and self._off.is_set()):
+            return
+        if enabled:
+            if self._off.is_set():
+                self._off = Event()
+            if self._outcome == "off":
+                self._outcome = "pending"
+            self._ensure_work()
+        else:
+            self._off.set()
+            self._visit = None
+            self._clear("off")
+            self._start_writer()  # Release pending receipts even after a stalled retry.
+        life_planning.refresh(self.owner, source="specialist")
 
     @property
     def working(self) -> bool:
@@ -196,7 +217,7 @@ class Studio:
         return self._since is not None and self.session.active() and self._in_work()
 
     def _in_work(self) -> bool:
-        return (self._working and not self._closed and self.owner.current()
+        return (self._working and not self._closed and not self._off.is_set() and self.owner.current()
                 and (self._deadline is None or self.desk.clock() < self._deadline))
 
     def _leave(self):
@@ -206,9 +227,11 @@ class Studio:
     def _change(self, command, **kwargs):
         # Capture only the desk's own live playback. A queued write must not
         # pick up a different song by the time it acquires the ledger lock.
-        seat = self._seat if command in _CLOCK_WRITES and self._in_work() else None
+        seat = None
+        if command in _CLOCK_WRITES and self._in_work():
+            self._seat = seat = work_music.seat(self.owner.manager, self._seat)
         music = work_music.capture(self.owner.manager) if seat is not None else None
-        return _Change(command, self.today(), seat=seat, music=music, **kwargs)
+        return _Change(command, self.today(), seat=seat, music=music, disabled=self._off.is_set, **kwargs)
 
     def _elapsed(self, now: float) -> float:
         if self._since is None:
@@ -285,8 +308,6 @@ class Studio:
                 self._stop_clock()
                 self._leave()
                 return
-            if self._seat is None:
-                self._seat = object()
         if work is None or work.complete:
             self._stop_clock()
             self._leave()
@@ -322,10 +343,8 @@ class Studio:
         # Let the ordinary writer check it again without duplicating a pending choice.
         if not self._in_work():
             return
-        if self._seat is None:
-            self._seat = object()
         if (entering or self.work is None) and not any(
-            item is self._visit or item.command in _CHOOSE for item in self._queue
+            item is self._visit or item.command in _CHOOSE and not item.disabled() for item in self._queue
         ):
             self._visit = self._change("visit", disposition=self.desk.disposition())
             self._submit(self._visit)
@@ -335,7 +354,7 @@ class Studio:
     def _resume_clock(self, *, resolved: _Change | None = None):
         # Pause while a selection is unresolved. Preserve the last confirmed
         # target in case the write is refused before changing the draft.
-        if any(item is not resolved and item.command in _CHOOSE for item in self._queue):
+        if any(item is not resolved and item.command in _CHOOSE and not item.disabled() for item in self._queue):
             self._pause_clock()
             return
         # Mode alone is not a draft. A quick re-entry can continue an already
@@ -383,7 +402,7 @@ class Studio:
         edit = change.edit
 
         def current():
-            return (not self._closed and self.desk.mode != "game" and change.turn.current()
+            return (not self._closed and not change.disabled() and self.desk.mode != "game" and change.turn.current()
                     and edit.ticket.current())
 
         async def apply():
@@ -437,9 +456,7 @@ class Studio:
         elif command not in desk_intent.STUDIO_INTENTS and command != "read":
             return None
         if command in _CHOOSE:
-            self._visit = None
-            self._accrue(self.desk.clock())
-            self._pause_clock()
+            self._changing_draft()
         self._recent = None
         session = getattr(self.owner.manager, "session", None) if command in _SHOW or scope else None
         # Classify the exact write once. Never reinterpret user text after approval.
@@ -510,17 +527,35 @@ class Studio:
 
     def settled_agenda(self) -> life_agenda.Agenda | None:
         """Both drafts and the naming commitment belong to the same ledger snapshot."""
-        work = self.settled_draft() if self.owner.current() else None
-        return work.agenda if work is not None else None
+        if (self._closed or not self.owner.current() or self.work is None
+                or self._stage_changed is None or self._stage_changed()
+                or any(job.command in _AGENDA_WRITES for job in self._queue)):
+            return None
+        return self.work.agenda
 
     async def refresh(self) -> bool:
         """Read an existing ledger behind earlier writes. Never create a draft on connect."""
         if self._closed or not self.owner.current():
             return False
-        if not any(item.command == "refresh" for item in self._queue):
-            self._submit(_Change("refresh", self.today()))
+        if not any(item.command == "refresh" and not item.disabled() for item in self._queue):
+            self._submit(self._change("refresh"))
         await self.settle()
         return self.owner.current() and self.settled_draft() is not None
+
+    def _changing_draft(self):
+        self._visit = None
+        self._accrue(self.desk.clock())
+        self._pause_clock()
+
+    async def choose(self, kind: str, *, authorized: Callable[[], bool]) -> bool:
+        """Use the typed selection transaction for a controller's explicit button click."""
+        if (self._closed or not self.owner.current() or kind not in _CHOOSE.values()
+                or self._off.is_set() or not authorized()):
+            return False
+        self._changing_draft()
+        receipt = asyncio.get_running_loop().create_future()
+        self._submit(self._change("choose_" + kind, authorized=authorized, receipt=receipt))
+        return await receipt
 
     async def update_agenda(self, edit: life_agenda.NamingEdit, *, authorized: Callable[[], bool]) -> bool:
         """Order the naming decision after work already earned by the current draft."""
@@ -529,7 +564,7 @@ class Studio:
             return False
         self._checkpoint()
         receipt = asyncio.get_running_loop().create_future()
-        self._submit(_Change("agenda", self.today(), edit=edit, authorized=authorized, receipt=receipt))
+        self._submit(self._change("agenda", edit=edit, authorized=authorized, receipt=receipt))
         return await receipt
 
     async def try_local_read(self, text: str) -> bool:
@@ -544,7 +579,7 @@ class Studio:
         # writer belongs to the next slice, never to the previous allocation.
         self._checkpoint()
         receipt = asyncio.get_running_loop().create_future()
-        self._submit(_Change("stage", self.today(), edit=_StageEdit(expected, update), receipt=receipt))
+        self._submit(self._change("stage", edit=_StageEdit(expected, update), receipt=receipt))
         return await receipt
 
     def _apply(self, change, *, still_active=None):
@@ -574,6 +609,11 @@ class Studio:
         committed = None
         outcome = "ready"
 
+        def authorized():
+            return (not self._closed and self.owner.current() and not change.disabled()
+                    and (change.receipt is None or not change.receipt.done())
+                    and (change.authorized is None or change.authorized()))
+
         def music():
             # The ledger calls this only at a new, still undecorated stage,
             # after obtaining the write lock. Never reuse a prior seat.
@@ -585,18 +625,14 @@ class Studio:
             if not isinstance(change.edit, _StageEdit) or not change.edit.apply(ledger):
                 outcome = "not_applied"
         elif command == "agenda":
-            if not change.edit.apply(
-                ledger, today=self.today(), authorized=lambda: (
-                    not self._closed and self.owner.current() and not change.receipt.done() and change.authorized()
-                ),
-            ):
+            if not change.edit.apply(ledger, today=self.today(), authorized=authorized):
                 outcome = "not_applied"
         elif command in _CHOOSE or command == "visit":
             with _detect_busy():
                 committed = ledger.visit(
                     change.day, choice=_CHOOSE.get(command), disposition=change.disposition,
                     seat=change.seat, music=music,
-                    authorized=(lambda: self._can_open(change) and still_active()) if command == "visit" else None,
+                    authorized=(lambda: self._can_open(change) and still_active()) if command == "visit" else authorized,
                 )
         elif command == "credit":
             if change.credit_for is not None:
@@ -613,7 +649,7 @@ class Studio:
             preference.committed = ledger.prefer(
                 preference.field, preference.value, cover_target=preference.target, expected=preference.expected,
                 authorized=lambda: (
-                    not self._closed and preference.ticket.current()
+                    not change.disabled() and not self._closed and preference.ticket.current()
                     and (preference.controller is None or preference.controller.current(self.owner.manager))
                 ),
             ) is True
@@ -684,6 +720,8 @@ class Studio:
             # cannot pay that selection or clear its active clock.
             return
         enabled = await install_work.selected("hobbies")
+        if change.disabled():
+            return
         local = change.command in _SHOW
         if enabled is None:
             # No write has started. Keep an earned interval bound to its
@@ -737,6 +775,12 @@ class Studio:
             finally:
                 if isinstance(change.edit, _PreferenceEdit) and change.edit.explicit:
                     change.edit.ticket.finish("done" if change.edit.committed else "failed")
+            if change.disabled():
+                return
+            if (change.command in _CHOOSE and state is not None and change.receipt is not None
+                    and not change.receipt.done()):
+                # The ledger selection committed even if its subsequent snapshot failed.
+                change.receipt.set_result(True)
             if isinstance(state, _PreferenceEdit):
                 self._offer_preference(change)
                 return
@@ -755,7 +799,7 @@ class Studio:
                 parts, sample = [], None
             else:
                 parts, sample = await asyncio.to_thread(self.card, change.command)
-            if not parts:
+            if not parts and not change.disabled():
                 self._outcome = "no_matching_original"
                 parts = await asyncio.to_thread(self._unavailable, change.command)
         except _WriteBusy:
@@ -786,6 +830,8 @@ class Studio:
                 self.opened(change.turn, sample)
 
     def _write_failed(self, change, *, refused=False):
+        if change.disabled():
+            return
         # Preferences, stage edits and views cannot replace the running draft.
         # A selection known not to have committed can resume the previous one
         # from this instant, never including the unconfirmed wait.
@@ -820,6 +866,7 @@ class Studio:
 
     async def _run(self, writer, prior, attempt):
         refresh = False
+        agenda_changed = False
         try:
             if prior is not None:
                 await asyncio.shield(prior)
@@ -830,23 +877,23 @@ class Studio:
             while self._queue:
                 change = self._queue[0]
                 try:
-                    if change.receipt is None or not (change.receipt.done() or self._closed):
+                    if not change.disabled() and (change.receipt is None or not (change.receipt.done() or self._closed)):
                         await self._perform(change)
                         refresh |= change.recent is None
+                        agenda_changed |= change.command in _AGENDA_WRITES
                 except VisitWithdrawn:
                     # A withdrawn visit does not invalidate earlier, confirmed work.
-                    pass
+                    if change.command in _CHOOSE:
+                        self._resume_clock(resolved=change)
                 except _WriteBusy:
-                    if change.command == "visit":
-                        self._clear("pending", keep_clock=True)
-                        if not self._can_open(change):
-                            self._queue.popleft()
-                            continue
-                    self._defer_write(writer)
-                    self._retry_writer(attempt)
-                    if change.command == "visit" and self._retry is None and self._since is None:
-                        self.session.pause()
-                    break
+                    if not change.disabled() and (change.command != "visit" or self._can_open(change)):
+                        if change.command == "visit":
+                            self._clear("pending", keep_clock=True)
+                        self._defer_write(writer)
+                        self._retry_writer(attempt)
+                        if change.command == "visit" and self._retry is None and self._since is None:
+                            self.session.pause()
+                        break
                 except (OSError, sqlite3.Error, ValueError, LedgerBusy):
                     self._write_failed(change)
                 except Exception:
@@ -855,6 +902,8 @@ class Studio:
                 self._queue.popleft()
                 if change is self._visit:
                     self._visit = None
+                    if self._since is None:
+                        self._leave()
                 attempt = 0
                 self._pending = max(0, self._pending - change.seconds)
                 if change.receipt is not None and not change.receipt.done():
@@ -867,7 +916,8 @@ class Studio:
             self._worker = None
         if not self._closed and self.owner.current():
             life_surface.changed(self)
-            life_planning.refresh(self.owner, source="specialist")
+            if agenda_changed:
+                life_planning.refresh(self.owner, source="specialist")
         if refresh and self.work and self.work.goal and self.owner.current():
             install_work.observe_stage(self.owner, "specialist")
 
@@ -927,12 +977,15 @@ def profile(owner) -> tuple[Path, str] | None:
 
 
 def install(owner) -> None:
+    from . import life_settings
+
     desk = owner.component("work")
     identity = profile(owner)
     if not desk or owner.component("life") is not None or not identity:
         return
     studio = owner.attach("life", Studio(owner, desk, identity[0]))
     studio._withdraw = expression.register(owner, "life", studio.prepare, priority=51)
+    life_settings.register(studio)
 
 
 def blocks(kind: str, title: str, content: str) -> list[dict]:
