@@ -18,15 +18,27 @@ class _View:
 
     def __init__(self):
         self.lock = asyncio.Lock()
-        self.revision: int | None = None
+        self._last_revision: int | None = None
         self.enabled: bool | None = None
         self.applied = True
+
+    @property
+    def edit_revision(self) -> int | None:
+        """A failed read blocks edits but does not make old notices current."""
+        return self._last_revision if self.enabled is not None else None
+
+    def accept_notice(self, snapshot) -> None:
+        # Only notifications can arrive out of order. A successful local
+        # reload is authoritative, including after restoring an older file.
+        if self._last_revision is None or snapshot.revision >= self._last_revision:
+            self.publish(snapshot)
 
     def publish(self, snapshot) -> bool:
         from . import life_surface
 
         previous = self.enabled
-        self.revision = snapshot.revision if snapshot else None
+        if snapshot is not None:
+            self._last_revision = snapshot.revision
         self.enabled = install_work.resolve_choice("hobbies", snapshot.settings) if snapshot else None
         notify_all = previous is not self.enabled or not self.applied
         self.applied = True
@@ -58,11 +70,12 @@ class _View:
     async def save(self, enabled: bool, current: Callable[[], bool]) -> bool:
         from utils import chat_avatar_connections, preferences
 
-        if install_work.locked("hobbies") or current() is not True:
+        revision = self.edit_revision
+        if revision is None or install_work.locked("hobbies") or current() is not True:
             return False
         try:
             result = await preferences.asave_global_conversation_settings_versioned(
-                {_KEY: enabled}, expected_revision=self.revision,
+                {_KEY: enabled}, expected_revision=revision,
             )
         except Exception:
             return False
@@ -110,11 +123,8 @@ async def apply_saved(snapshot) -> None:
         return
     for studio, view in list(_studios.items()):
         if studio.identity[0] == root / "companion":
-            # Same profile, same view. A later write or a reload may have
-            # finished while the endpoint was waiting for its disk worker.
             async with view.lock:
-                if view.revision is None or snapshot.revision >= view.revision:
-                    view.publish(snapshot)
+                view.accept_notice(snapshot)
             return
 
 
@@ -135,17 +145,17 @@ def resume_creation(owner) -> None:
 async def change(owner, enabled: bool, *, current: Callable[[], bool]) -> bool:
     """Write one field at the displayed revision. Never replay a stale click."""
     view = _view(owner)
-    if view is None or type(enabled) is not bool or view.revision is None or view.enabled is enabled:
+    if view is None or type(enabled) is not bool or view.enabled is enabled:
         return False
 
     def authorized():
         return owner.current() and current() is True
 
-    if not authorized():
+    revision = view.edit_revision
+    if revision is None or not authorized():
         return False
-    revision = view.revision
     async with view.lock:
-        if view.revision != revision:
+        if view.edit_revision != revision:
             return False
         # The worker thread may already have replaced the file when its requesting
         # page disconnects. Finish projecting that commit before releasing the lock.
