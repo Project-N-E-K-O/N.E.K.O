@@ -18,7 +18,7 @@ function fixture(state, features = {}) {
     const schedule = fn => { frames.set(++id, fn); return id; };
     const document = { hidden: false, createElement: () => ({ getContext: () => ({ ...ctx, drawImage() {} }) }) };
     vm.runInNewContext(source, {
-        window, document,
+        window, document, CustomEvent,
         performance: { now: () => now },
         requestAnimationFrame: schedule, setTimeout: schedule,
         cancelAnimationFrame: key => frames.delete(key), clearTimeout: key => frames.delete(key)
@@ -59,7 +59,7 @@ function fixture(state, features = {}) {
         assert.equal(m.layeredAnimationStart, 123);
         return draws.length - before;
     }
-    return { m, layer, change, settle, frame, document, draws, last: () => draws.at(-1) };
+    return { m, layer, change, settle, frame, document, window, frames, draws, last: () => draws.at(-1) };
 }
 
 test('a stopped position-only canvas wakes for work, break and exit without a pointer event', () => {
@@ -133,6 +133,90 @@ test('an unavailable canvas cannot leave a pending work frame spinning', () => {
     f.frame();
     f.m.canvasElement.getContext = () => null;
     assert.equal(f.settle(), 0);
+});
+
+for (const event of ['neko-character-switch-settled', 'neko:home-tutorial-lock-changed', 'neko-game-window-state-change']) {
+    test(`a deferred work snapshot takes effect on ${event} without another pointer event`, async () => {
+        const f = fixture({ follow_type: 0, pos_y_max: 10 });
+        const host = f.window.AvatarRuntimeHost;
+        const read = host.getWorkPose;
+        let blocked = true;
+        host.getWorkPose = () => blocked ? null : read();
+        f.change(desk);
+        assert.equal(f.settle(), 0);
+        // The game window's visibility handler can run after the PNG listener.
+        f.window.addEventListener(event, () => { blocked = false; });
+        f.window.dispatchEvent(new Event(event));
+        await Promise.resolve();
+        f.settle();
+        assert.ok(Math.abs(f.last().offset[1] - 4.8) < 0.05);
+    });
+}
+
+test('an unchanged raw pointer can still observe a newly effective work pose', () => {
+    const f = fixture({ follow_type: 0, pos_y_max: 10 });
+    const move = () => f.m.handleLayeredPointerMove({ clientX: 5, clientY: 5 });
+    move();
+    f.settle();
+    f.window.AvatarRuntimeHost.getWorkPose = () => desk;
+    move();
+    f.settle();
+    assert.ok(Math.abs(f.last().offset[1] - 4.8) < 0.05);
+});
+
+test('a state change after settling renders the new range without waiting for cursor input', () => {
+    const f = fixture({ follow_type: 0, pos_y_max: 10 });
+    f.layer.states = [f.layer.state, { follow_type: 0, pos_y_max: 30 }];
+    f.m.layeredMetadata.state_count = 2;
+    f.change(desk);
+    f.settle();
+    assert.equal(f.m.setLayeredStateIndex(1), true);
+    f.settle();
+    assert.ok(Math.abs(f.last().offset[1] - 14.4) < 0.05);
+});
+
+test('closed eyes align with a stationary face on the first blink draw', () => {
+    const f = fixture({ follow_type: 0, pos_y_max: 10, should_blink: true, open_eyes: true });
+    f.m.layeredMetadata.layers.push({ _imageIndex: 0, order: 1, state: { ...f.layer.state, open_eyes: false } });
+    f.change(desk);
+    f.settle();
+    f.m.startLayeredBlinkLoop();
+    f.frame();
+    assert.equal(f.m.layeredBlinking, true);
+    assert.ok(Math.abs(f.last().offset[1] - 4.8) < 0.05);
+    f.m.clearLayeredTimers();
+});
+
+test('turning tracking off after dragging recenters even an inactive pointer', () => {
+    const f = fixture({ follow_type: 0, pos_x_max: 20 });
+    const move = () => f.m.handleLayeredPointerMove({ clientX: 85, clientY: 5 });
+    move();
+    f.settle();
+    f.m._dragState = {};
+    move();
+    f.m._dragState = null;
+    assert.equal(f.m.layeredPointer.active, false);
+    f.m.setMouseTrackingEnabled(false);
+    f.settle();
+    assert.ok(Math.abs(f.last().offset[0]) < 0.05);
+});
+
+test('only a live standalone redraw can restart interpolation after the geometry changes', () => {
+    const f = fixture({ follow_type: 0, follow_mouse_velocity: true, dragSpeed: 1, pos_x_max: 20 });
+    f.m.handleLayeredPointerMove({ clientX: 5, clientY: 5 });
+    f.settle();
+    const rect = f.m.canvasElement.getBoundingClientRect;
+    f.m.canvasElement.getBoundingClientRect = () => ({ ...rect(), left: 10 });
+    assert.ok(f.m.renderLayeredSnapshotCanvas());
+    assert.equal(f.frames.size, 0);
+    f.m.drawLayeredState();
+    assert.ok(Math.abs(f.last().offset[0]) > 1);
+    assert.ok(f.settle() > 0);
+    assert.ok(Math.abs(f.last().offset[0]) < 0.05);
+    f.m._renderingPaused = true;
+    f.m.canvasElement.getBoundingClientRect = rect;
+    f.m.drawLayeredState();
+    assert.equal(f.frames.size, 0);
 });
 
 test('hidden and paused canvases stay asleep and tracking preferences do not gate work', () => {

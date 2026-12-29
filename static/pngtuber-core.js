@@ -276,12 +276,10 @@
                 this.attachLayeredPointerTracking();
             } else {
                 this.detachLayeredPointerTracking();
-                const recenter = this.layeredPointer.active && !window.AvatarRuntimeHost?.getWorkPose?.(this);
+                // Dragging clears active but leaves the last sampled gaze.
+                const recenter = this.layeredPointer.active || this.layeredPointer.clientX != null;
                 this.resetLayeredPointerTracking();
-                if (this.isLayeredActive()) {
-                    this.layeredPointer.dirty = recenter;
-                    this.startLayeredAnimationLoop({ preserveTimeline: true });
-                }
+                this.refreshLayeredWorkPose(recenter);
             }
         }
 
@@ -618,6 +616,7 @@
                 && this.layeredPointer.clientY === event.clientY
                 && Math.abs(targetX - (Number(this.layeredPointer.targetX) || 0)) < 0.0001
                 && Math.abs(targetY - (Number(this.layeredPointer.targetY) || 0)) < 0.0001) {
+                this.refreshLayeredWorkPose();
                 return;
             }
             this.layeredPointer.targetX = targetX;
@@ -626,22 +625,24 @@
             this.layeredPointer.clientY = event.clientY;
             this.layeredPointer.active = true;
             this.layeredPointer.at = performance.now();
-            if (window.AvatarRuntimeHost?.getWorkPose?.(this)) return;
             // Distinct positions outside the canvas can clamp to the same
             // target, even though their distances from each layer differ.
-            this.layeredPointer.dirty = true;
-            this.startLayeredAnimationLoop({ preserveTimeline: true });
+            this.refreshLayeredWorkPose(true);
         }
 
-        refreshLayeredWorkPose() {
+        refreshLayeredWorkPose(pointerChanged = false) {
             if (this._renderingPaused || this._reviewedHidden || this._trackedPlayback
-                || !this.isLayeredActive() || this.isLayeredPlusModel() || !this.hasLayeredPointerTracking()) return;
+                || (this.layeredPointer?.dirty && this._layeredAnimationTick)) return;
             const pose = window.AvatarRuntimeHost?.getWorkPose?.(this);
-            if (pose?.x === this._layeredWorkPose?.x && pose?.y === this._layeredWorkPose?.y) return;
+            const changed = pose?.x !== this._layeredWorkPose?.x || pose?.y !== this._layeredWorkPose?.y;
+            if (!changed && (!pointerChanged || pose)) return;
+            if (!this.isLayeredActive() || this.isLayeredPlusModel()) return;
+            // An attached pointer listener already established this capability.
+            if (!this._layeredPointerAttached && !this.hasLayeredPointerTracking()) return;
             // Wake the ordinary loop for one draw, then let interpolation
             // decide whether another frame is needed.
             this.layeredPointer.dirty = true;
-            this.startLayeredAnimationLoop({ preserveTimeline: true });
+            if (!this._layeredAnimationTick) this.startLayeredAnimationLoop({ preserveTimeline: true });
         }
 
         handleLayeredPlayEvent(event) {
@@ -3478,7 +3479,7 @@
             return Math.max(0, Math.min(frame.frames - 1, Math.floor(physicsState.frameV) * hframes + Math.floor(physicsState.frameH)));
         }
 
-        layeredPhysicsTransform(layer, layerState, timestamp = performance.now(), frame = null, snapshot = false) {
+        layeredPhysicsTransform(layer, layerState, timestamp = performance.now(), frame = null, snapshot = false, align = false) {
             const hasPhysics = this.stateHasRemixPhysics(layerState);
             const hasMouseSheet = this.stateHasAnimateToMouseSheet(layerState);
             if (!hasPhysics && !hasMouseSheet) {
@@ -3553,7 +3554,10 @@
             let followRotation = 0;
             let followScaleX = 1;
             let followScaleY = 1;
-            const follow = dragSpeed > 0
+            // A blink can last less than the easing time. A newly shown
+            // layer on a resting face must use the settled gaze immediately.
+            const alignGaze = align && tracksPointer && !followsMouseVelocity;
+            const follow = alignGaze ? 1 : dragSpeed > 0
                 ? Math.max(0, Math.min(1, 1 / dragSpeed))
                 : Math.max(0, Math.min(1, mouseDelay * targetFollowMultiplier * dt * 60));
 
@@ -3651,8 +3655,8 @@
                     targetY = 0;
                 }
             }
-            const previousX = state.x;
-            const previousY = state.y;
+            const previousX = alignGaze ? targetX : state.x;
+            const previousY = alignGaze ? targetY : state.y;
             state.x += (targetX - state.x) * follow;
             state.y += (targetY - state.y) * follow;
 
@@ -3671,6 +3675,14 @@
             const clampedDragRotation = Math.max(Math.min(minLimit, maxLimit), Math.min(Math.max(minLimit, maxLimit), dragRotationDegrees * Math.PI / 180));
             const targetRotation = followRotation + clampedDragRotation * chainSoftness;
 
+            if (alignGaze) {
+                state.rotation = targetRotation;
+                state.scaleX = followScaleX;
+                state.scaleY = followScaleY;
+                if (hasMouseSheet && this.remixNumber(layerState, 'animate_to_mouse_speed', 1) > 0) {
+                    state.frameH = state.frameV = null;
+                }
+            }
             state.rotation += (targetRotation - state.rotation) * 0.15;
             state.stretch += (targetStretch - state.stretch) * 0.15;
             state.scaleX += (followScaleX - state.scaleX) * Math.max(0, Math.min(1, mouseDelay * dt * 60));
@@ -4104,6 +4116,10 @@
         }
 
         drawLayeredState(stateName = this.state || 'idle', timestamp = performance.now(), renderTarget = null) {
+            const standalone = !renderTarget && !this._renderingPaused && !this._reviewedHidden
+                && (!this._layeredAnimationTick || this.layeredAnimationFrame != null);
+            const align = standalone && !this.layeredPointer?.dirty && !this.layeredPointer?.settling
+                && !this._dragState && !this._touchZoomState;
             // Consume a requested draw even when the canvas is unavailable.
             if (!renderTarget && this.layeredPointer) {
                 this.layeredPointer.dirty = false;
@@ -4167,7 +4183,7 @@
                     if (!img) return;
                     const layerState = this.layerStateForRender(layer, stateName);
                     const frame = this.stateFrameInfo(layer, layerState, img, timestamp);
-                    const physics = this.layeredPhysicsTransform(layer, layerState, timestamp, frame, !!renderTarget);
+                    const physics = this.layeredPhysicsTransform(layer, layerState, timestamp, frame, !!renderTarget, align);
                     const drawFrame = physics.frame === null || physics.frame === undefined
                         ? frame
                         : this.stateFrameInfo(layer, layerState, img, timestamp, physics.frame);
@@ -4215,6 +4231,11 @@
                     }
                     ctx.restore();
                 });
+            // Single draws (state changes, blink, resize) may start an
+            // interpolation. An existing tick already owns its continuation.
+            if (standalone && !this._layeredAnimationTick && this.layeredPointer?.settling) {
+                this.startLayeredAnimationLoop({ preserveTimeline: true });
+            }
             return true;
         }
 
@@ -8445,7 +8466,18 @@
 
     // 监听帧率变更事件（与 live2d-core.js / vrm-manager.js / mmd-core.js 同名事件对齐）
     if (typeof window.addEventListener === 'function') {
-        window.addEventListener('neko:life-surface', () => window.pngtuberManager?.refreshLayeredWorkPose?.());
+        const refreshPose = () => window.pngtuberManager?.refreshLayeredWorkPose?.();
+        window.addEventListener('neko:life-surface', refreshPose);
+        // Game and tutorial handlers may update visibility later in this
+        // same dispatch. Read the current manager and effective pose after it.
+        const refreshAfterDispatch = () => Promise.resolve().then(refreshPose);
+        for (const event of ['neko-character-switch-settled', 'neko:home-tutorial-lock-changed',
+            'neko:yui-guide:tutorial-input-restored', 'neko-game-window-state-change']) {
+            window.addEventListener(event, refreshAfterDispatch);
+        }
+        window.addEventListener('neko:gal-stage', (event) => {
+            if (event.detail?.kind === 'begin' || event.detail?.kind === 'end') refreshAfterDispatch();
+        });
         window.addEventListener('neko-frame-rate-changed', () => {
             const manager = window.pngtuberManager;
             if (manager && typeof manager.applyTargetFrameRate === 'function') {
