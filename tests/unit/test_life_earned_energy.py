@@ -105,6 +105,30 @@ async def test_midnight_during_continuous_work_is_not_a_rest(desk, save_before_m
 
 
 @pytest.mark.asyncio
+async def test_reloading_creation_settings_during_rest_does_not_restart_the_clock(desk):
+    open_role, settings, now, day = desk
+    owner, studio = open_role()
+    try:
+        await _three_covers(studio, now, 2619)
+        day[0] += timedelta(days=1)
+        await _mode(studio, "work")
+        assert studio.settled_motivation()["next"] == "rest"
+        before = studio.work
+        # A legacy editor has no live settings notification.
+        settings["companionHobbies"] = False
+        assert not await studio.refresh() and studio.disabled
+        settings["companionHobbies"] = True
+        assert await studio.refresh()
+        assert not studio.working and not studio.session.active()
+        now[0] += 120
+        await _mode(studio, "leisure")
+        assert studio.work == before
+        assert studio.settled_motivation()["next"] == "rest"
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("manual", [True, False])
 async def test_rest_survives_rereads_and_reopen_but_only_a_day_off_earns_extra_recovery(desk, manual):
     open_role, _, now, day = desk

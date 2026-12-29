@@ -328,11 +328,13 @@ class Studio:
             self._timer.cancel()
             self._timer = None
 
-    def _confirm_clock(self, change, work: Work | None, *, reenabled=False, resting=False):
+    def _confirm_clock(self, change, work: Work | None, *, reenabled=False):
         # Start at confirmation, even if displaying a card takes much longer.
         if change is self._visit:
             self._visit = None
-        if resting:
+        # Refreshing the view or reloading settings is not a new choice.
+        # Honor a rest already committed by the same visit or another window.
+        if self._outcome == "resting" or (self._motivation and self._motivation[0].next == "rest"):
             # Keep the selected draft below so a confirmed goal can still
             # target it. Only the studio clock and its live seat are paused.
             self._pause_clock()
@@ -897,7 +899,7 @@ class Studio:
             else:
                 (self.work, self._skills, self._prefs, self.result, self._outcome,
                  self._stage_changed, self._motivation) = state
-                self._confirm_clock(change, self.work, reenabled=reenabled, resting=self._outcome == "resting")
+                self._confirm_clock(change, self.work, reenabled=reenabled)
             if not local or self._closed or not change.card_current():
                 return
             if state is None and change.command != "show_book":
