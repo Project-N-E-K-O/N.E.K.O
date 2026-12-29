@@ -1020,6 +1020,8 @@ def test_compact_studio_over_reply_choices_releases_the_bar_on_close(page: Page)
     page.goto(f"{ORIGIN}/studio")
     page.evaluate(PARK_BAR, 748)
     page.evaluate("""() => {
+        window.actions = [];
+        window.appWebSocket = {sendLifeAction: (_, action) => { window.actions.push(action.op); return true; }};
         window.__nekoLifeSurface = {
             type: 'life_surface', lanlan_name: 'A', revision: 'one', mode: 'work', working: true,
             creation_enabled: true, creation_locked: false, can_reserve: true,
@@ -1028,13 +1030,15 @@ def test_compact_studio_over_reply_choices_releases_the_bar_on_close(page: Page)
         window.NekoChatWindow.mountChatWindow(document.getElementById('react-chat-window-root'), {
             chatSurfaceMode: 'compact', galgameModeEnabled: true,
             galgameOptions: ['First', 'Second', 'Third'].map((text, i) => ({text, label: String(i + 1)})),
+            onGalgameOptionSelect: option => window.actions.push(option.text),
         });
     }""")
     options = page.locator('.composer-galgame-option')
     expect(options).to_have_count(3)
     page.locator('[data-life-action="toggle"]').click(timeout=2000)
-    page.locator('[data-life-action="show_work"]').click(trial=True, timeout=2000)
     page.locator('[data-life-action="reserve"]').click(trial=True, timeout=2000)
+    page.locator('[data-life-action="show_work"]').click(timeout=2000)
+    assert page.evaluate("window.actions") == ["show_work"]
     page.locator('[data-life-action="close"]').click()
     for option in options.all():
         option.click(trial=True, timeout=2000)
