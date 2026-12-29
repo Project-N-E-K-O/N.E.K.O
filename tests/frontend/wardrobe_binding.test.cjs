@@ -2822,6 +2822,7 @@ function vrmReloadFixture() {
             setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}
         })}, console:{log:noop,error:noop}, t:k=>k, showStatus:noop, window:{VRM_DEFAULT_LIGHTING:{main:2}},
         vrmAnimationSelect:select, vrmAnimationSelectBtn:null, getCharacterName:async ()=>'B',
+        vrmMotionClearRevision:null,vrmAnimationPlaybackRequestId:0,vrmMotionCatalogPlayer:null,playVrmAnimationBtn:null,
         loadIdleAnimationOptions:async()=>true, getSelectedIdleAnimations:()=>[], setSelectedIdleAnimations:noop, stopIdleRotation:noop,
         applyLightingValues(value){light=value;return ready;}, isCurrentSelection:()=>true,
         isSuppressedModelManagerChangeEvent:()=>true,e:{},loadVrmMotionCatalog:async ()=>[],
@@ -5122,6 +5123,51 @@ for (const pinned of [false,true]) {
         assert.ok(select.options.some(option=>option.value==='a.vrma'));
     });
 }
+
+test('explicit VRM No motion survives picker and upload refreshes until a character restore', async () => {
+    const fixture = vrmReloadFixture();
+    const {ctx, select} = fixture;
+    fixture.failed = false;
+    select.addEventListener = (type,handler)=>{ if (type==='change') select.change=handler; };
+    vm.runInContext(section('// VRM 动作选择事件 - 首次点击时加载动作列表',
+        '// 更新VRM动作播放按钮图标'),ctx);
+    const choose = value => {
+        select.value = value;
+        return select.change({target:select});
+    };
+    select.value = '_no_motion_';
+    assert.equal(await ctx.loadVRMAnimations(),true);
+    assert.equal(select.value,'b.vrma');
+    await choose('_no_motion_');
+    await choose(''); // Open the upload picker without replacing the selection.
+    for (const refresh of [true,false]) {
+        assert.equal(await ctx.loadVRMAnimations(refresh),true);
+        assert.equal(select.value,'_no_motion_');
+    }
+    assert.equal(ctx.window.hasUnsavedChanges,true);
+    await choose('a.vrma');
+    assert.equal(await ctx.loadVRMAnimations(true),true);
+    assert.equal(select.value,'a.vrma');
+    await choose('_no_motion_');
+    assert.equal(await ctx.loadVRMAnimations(false,{vrm_animation:'b.vrma'}),true);
+    assert.equal(select.value,'b.vrma');
+    await choose('_no_motion_');
+    ctx.characterRevision++;
+    assert.equal(await ctx.loadVRMAnimations(true),true);
+    assert.equal(select.value,'b.vrma');
+
+    // An explicit clear during the saved-motion lookup wins over the late response.
+    select.value = '_no_motion_';
+    const started = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    ctx.getSavedVrmAnimationUrl = () => { started.resolve(); return pending.promise; };
+    const refresh = ctx.loadVRMAnimations(true);
+    await started.promise;
+    await choose('_no_motion_');
+    pending.resolve('b.vrma');
+    assert.equal(await refresh,true);
+    assert.equal(select.value,'_no_motion_');
+});
 
 test('opening the VRM motion picker shares a linked reload without interrupting it', async () => {
     const fixture = vrmReloadFixture();

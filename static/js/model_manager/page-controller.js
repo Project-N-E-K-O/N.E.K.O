@@ -427,6 +427,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let isVrmAnimationPlaying = false; // 跟踪VRM动作播放状态
     let vrmAnimationPlaybackRequestId = 0;
     let lastVrmAnimationSelection = '_no_motion_';
+    let vrmMotionClearRevision = null;
     let isVrmExpressionPlaying = false; // 跟踪VRM表情播放状态
     let pendingMmdPreview = null;
     let isMmdAnimationPlaying = false; // 跟踪MMD手动预览动画播放状态
@@ -4746,19 +4747,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                         vrmAnimationSelect.appendChild(option);
                     });
                 }
-                // 选中态优先级：会话内用户主动选的真实动作（previousValue）
-                // > 角色已保存的单动作（reserved vrm.animation）> 无动作。
-                // 关键：模板给 select 预置了 value=_no_motion_ 的初始 option（见 model_manager.html），
-                // 首次进页面 previousValue 就是这个 sentinel——必须把它排除在「会话内选择」外，
-                // 否则恢复分支永远走不到，下拉停在 _no_motion_，无关保存又把 vrm_animation 清成 ''
-                // （即本次要修的回归）。不恢复已保存值时，saveModelToCharacter 会把 _no_motion_
-                // 映射成 vrm_animation:''，后端据此清空保留字段。
+                // 模板初始值也是“无动作”。只有当前角色手动清空过，刷新目录才保留它。
+                const keepClear = () => !restoreSettings && !restoreOwner && vrmMotionClearRevision === characterRevision;
                 let resolvedValue = '_no_motion_';
                 if (previousValue && previousValue !== '_no_motion_' && Array.from(vrmAnimationSelect.options)
                         .some(option => option.value === previousValue)) {
                     resolvedValue = previousValue;
-                } else {
-                    // previousValue 是 _no_motion_ sentinel 或空（典型：首次进入页面）→ 回退到已保存动作
+                } else if (!keepClear()) {
                     const savedAnimation = restoreSettings
                         ? restoreSettings.vrm_animation
                         : await getSavedVrmAnimationUrl(restoreOwner);
@@ -4790,7 +4785,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                         resolvedValue = matched.value;
                     }
                 }
-                vrmAnimationSelect.value = resolvedValue;
+                if (restoreSettings || restoreOwner) vrmMotionClearRevision = null;
+                // 读取已保存动作期间，用户也可能刚选了“无动作”。
+                vrmAnimationSelect.value = keepClear() ? '_no_motion_' : resolvedValue;
                 lastVrmAnimationSelection = vrmAnimationSelect.value || '_no_motion_';
                 vrmAnimationSelect.disabled = false;
                 if (vrmAnimationSelectBtn) {
@@ -4950,6 +4947,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 updateVRMAnimationSelectButtonText();
                 return;
             }
+
+            vrmMotionClearRevision = selectedValue === '_no_motion_' ? characterRevision : null;
+            window.hasUnsavedChanges = true;
 
             // 无动作选项：停止当前播放的 VRM 动作
             if (selectedValue === '_no_motion_') {
