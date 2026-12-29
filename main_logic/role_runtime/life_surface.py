@@ -172,31 +172,18 @@ class _Page:
         if not self.current():
             return
         studio, surface = self.studio, self.surface
-        if studio.writing and op == "sync":
-            if not await self._wait_for_save():
+        if op and result == "ok":
+            if not await self._wait_for_save(op=op):
                 result = "unavailable"
             if not self.current():
                 return
-        elif studio.writing and op and result == "ok":
-            await studio.settle()
-            if not self.current():
-                return
-            if studio.writing:
-                result = "unavailable"
+            if op == "sync" and not studio.writing:
+                surface.observe()
         elif studio.writing and not op:
             # Exhausted retries may leave a save queued past the review's deadline.
             shown = self.last and self.last.get("plan")
             if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
                 return
-        # A withdrawn visit can leave the snapshot empty. Read only after
-        # draining it, so the first response already shows the original.
-        if op in ("sync", "leisure") and result == "ok":
-            if studio.work is None and life_settings.fields(self.owner)["creation_enabled"] is True:
-                await studio.refresh()
-                if not self.current():
-                    return
-            if op == "sync" and not studio.writing:
-                surface.observe()
         self.dirty = self.withdrawn = False
         # Same-draft credit cannot change the last confirmed work or naming
         # agreement. Keep them visible, but never authorize an action on them.
@@ -310,14 +297,27 @@ class _Page:
                 if source == "show_work":
                     self.surface.pending = None
 
-    async def _wait_for_save(self):
-        self.studio.resume_stalled_save()
+    async def _wait_for_save(self, *, op=None):
+        """Bound the page's wait, including any reread. The writer is shielded."""
+        studio = self.studio
         try:
             async with asyncio.timeout(_SAVE_WAIT):
-                await self.studio.wait_active_save()
+                if studio.writing:
+                    if op is None or op == "sync":
+                        # A precondition or sync must not reset scheduled retries.
+                        studio.resume_stalled_save()
+                        await studio.wait_active_save()
+                    else:
+                        # The action already ran, including any visit withdrawal.
+                        await studio.settle()
+                # A withdrawn visit can leave the snapshot empty. Read only
+                # after draining it, within the same wait as the original save.
+                if (op in ("sync", "leisure") and self.current() and not studio.writing
+                        and studio.work is None and life_settings.fields(self.owner)["creation_enabled"] is True):
+                    await studio.refresh()
         except TimeoutError:
             return False
-        return not self.studio.writing
+        return not studio.writing
 
     async def _check_action(self, op, revision, prior):
         """Recheck the user's choice after saving time on the displayed draft."""

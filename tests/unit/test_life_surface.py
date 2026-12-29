@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import install_work, life_surface
 from tests.support.loop_waits import wait_until
 from tests.unit.test_installed_life import desk  # noqa: F401
@@ -119,6 +120,52 @@ async def test_sync_briefly_joins_a_visit_started_in_chat_without_cancelling_it(
         else:
             assert frame["result"] == "ok" and frame["working"] and frame["work"]
         assert studio.working and not studio.writing
+    finally:
+        release.set()
+        await owner.aclose()
+
+
+async def test_leisure_cancels_the_visit_without_holding_the_page_for_a_slow_credit(pages, monkeypatch):
+    open_role, _, now, _ = pages
+    owner, studio = open_role()
+    entered, release = asyncio.Event(), asyncio.Event()
+    perform = studio._perform
+
+    async def hold_credit(change):
+        if change.command == "credit":
+            entered.set()
+            await release.wait()
+        await perform(change)
+
+    try:
+        await _act(owner, "sync")
+        await _act(owner, "work")
+        draft = studio.work.id
+        ledger = HobbyLedger(*studio.identity, create=False)
+        monkeypatch.setattr(studio, "_perform", hold_credit)
+        now[0] += 60
+        _say(owner, "/neko leisure")
+        await wait_until(entered.is_set)
+        writer = studio._worker
+        _say(owner, "/neko work")
+        assert studio.has_queued_visit and studio.pending_seconds() == 60
+
+        timeout = Mock(wraps=asyncio.timeout)
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "timeout", timeout)
+            frame = await asyncio.wait_for(_act(owner, "leisure"), 2)
+        timeout.assert_any_call(0.25)
+        assert frame["op"] == "leisure" and frame["result"] == "unavailable"
+        assert frame["mode"] == "leisure" and not frame["working"]
+        assert not writer.done() and not owner.component("life_surface").page.lock.locked()
+        assert ledger.read(draft).seconds == 0
+
+        now[0] += 90
+        release.set()
+        await writer
+        await wait_until(lambda: _frames(owner.manager.websocket)[-1]["work"] is not None)
+        assert ledger.read(draft).seconds == 60 and len(ledger.shelf()) == 1
+        assert not studio.working and not studio.writing and studio._timer is None
     finally:
         release.set()
         await owner.aclose()
