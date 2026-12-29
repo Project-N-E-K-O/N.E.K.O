@@ -2822,7 +2822,8 @@ function vrmReloadFixture() {
             setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}
         })}, console:{log:noop,error:noop}, t:k=>k, showStatus:noop, window:{VRM_DEFAULT_LIGHTING:{main:2}},
         vrmAnimationSelect:select, vrmAnimationSelectBtn:null, getCharacterName:async ()=>'B',
-        vrmMotionClearRevision:null,vrmAnimationPlaybackRequestId:0,vrmMotionCatalogPlayer:null,playVrmAnimationBtn:null,
+        lastVrmAnimationSelection:'_no_motion_',vrmMotionEdit:null,
+        vrmAnimationPlaybackRequestId:0,vrmMotionCatalogPlayer:null,playVrmAnimationBtn:null,
         loadIdleAnimationOptions:async()=>true, getSelectedIdleAnimations:()=>[], setSelectedIdleAnimations:noop, stopIdleRotation:noop,
         applyLightingValues(value){light=value;return ready;}, isCurrentSelection:()=>true,
         isSuppressedModelManagerChangeEvent:()=>true,e:{},loadVrmMotionCatalog:async ()=>[],
@@ -5124,7 +5125,7 @@ for (const pinned of [false,true]) {
     });
 }
 
-test('explicit VRM No motion survives picker and upload refreshes until a character restore', async () => {
+function vrmPickerFixture() {
     const fixture = vrmReloadFixture();
     const {ctx, select} = fixture;
     fixture.failed = false;
@@ -5135,6 +5136,11 @@ test('explicit VRM No motion survives picker and upload refreshes until a charac
         select.value = value;
         return select.change({target:select});
     };
+    return {ctx, select, choose};
+}
+
+test('explicit VRM No motion survives picker and upload refreshes until a character restore', async () => {
+    const {ctx, select, choose} = vrmPickerFixture();
     select.value = '_no_motion_';
     assert.equal(await ctx.loadVRMAnimations(),true);
     assert.equal(select.value,'b.vrma');
@@ -5155,19 +5161,27 @@ test('explicit VRM No motion survives picker and upload refreshes until a charac
     ctx.characterRevision++;
     assert.equal(await ctx.loadVRMAnimations(true),true);
     assert.equal(select.value,'b.vrma');
-
-    // An explicit clear during the saved-motion lookup wins over the late response.
-    select.value = '_no_motion_';
-    const started = Promise.withResolvers();
-    const pending = Promise.withResolvers();
-    ctx.getSavedVrmAnimationUrl = () => { started.resolve(); return pending.promise; };
-    const refresh = ctx.loadVRMAnimations(true);
-    await started.promise;
-    await choose('_no_motion_');
-    pending.resolve('b.vrma');
-    assert.equal(await refresh,true);
-    assert.equal(select.value,'_no_motion_');
 });
+
+for (const choices of [['_no_motion_'], ['a.vrma'], ['a.vrma','_no_motion_','a.vrma'], ['']]) {
+    test('VRM saved motion lookup respects later picker choices: '+JSON.stringify(choices), async () => {
+        const {ctx, select, choose} = vrmPickerFixture();
+        select.value = '_no_motion_';
+        const started = Promise.withResolvers();
+        const pending = Promise.withResolvers();
+        ctx.getSavedVrmAnimationUrl = () => { started.resolve(); return pending.promise; };
+        const refresh = ctx.loadVRMAnimations(true);
+        await started.promise;
+        for (const value of choices) await choose(value);
+        pending.resolve('b.vrma');
+        assert.equal(await refresh,true);
+        // Opening the upload dialog alone is not a selection.
+        const expected = choices.at(-1) || 'b.vrma';
+        assert.equal(select.value,expected);
+        assert.equal(ctx.lastVrmAnimationSelection,expected);
+        assert.equal(select.disabled,false);
+    });
+}
 
 test('opening the VRM motion picker shares a linked reload without interrupting it', async () => {
     const fixture = vrmReloadFixture();

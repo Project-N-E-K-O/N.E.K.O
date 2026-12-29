@@ -427,7 +427,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let isVrmAnimationPlaying = false; // 跟踪VRM动作播放状态
     let vrmAnimationPlaybackRequestId = 0;
     let lastVrmAnimationSelection = '_no_motion_';
-    let vrmMotionClearRevision = null;
+    let vrmMotionEdit = null;
     let isVrmExpressionPlaying = false; // 跟踪VRM表情播放状态
     let pendingMmdPreview = null;
     let isMmdAnimationPlaying = false; // 跟踪MMD手动预览动画播放状态
@@ -4748,12 +4748,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                     });
                 }
                 // 模板初始值也是“无动作”。只有当前角色手动清空过，刷新目录才保留它。
-                const keepClear = () => !restoreSettings && !restoreOwner && vrmMotionClearRevision === characterRevision;
+                const editBeforeLookup = vrmMotionEdit;
+                const keepClear = !restoreSettings && !restoreOwner
+                    && editBeforeLookup?.revision === characterRevision && editBeforeLookup.value === '_no_motion_';
                 let resolvedValue = '_no_motion_';
                 if (previousValue && previousValue !== '_no_motion_' && Array.from(vrmAnimationSelect.options)
                         .some(option => option.value === previousValue)) {
                     resolvedValue = previousValue;
-                } else if (!keepClear()) {
+                } else if (!keepClear) {
                     const savedAnimation = restoreSettings
                         ? restoreSettings.vrm_animation
                         : await getSavedVrmAnimationUrl(restoreOwner);
@@ -4785,9 +4787,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                         resolvedValue = matched.value;
                     }
                 }
-                if (restoreSettings || restoreOwner) vrmMotionClearRevision = null;
-                // 读取已保存动作期间，用户也可能刚选了“无动作”。
-                vrmAnimationSelect.value = keepClear() ? '_no_motion_' : resolvedValue;
+                // 每次手选都会生成新记录。读取期间若有手选，保留下拉框中的最新值。
+                if (vrmMotionEdit === editBeforeLookup) {
+                    if (restoreSettings || restoreOwner) vrmMotionEdit = null;
+                    vrmAnimationSelect.value = keepClear ? '_no_motion_' : resolvedValue;
+                }
                 lastVrmAnimationSelection = vrmAnimationSelect.value || '_no_motion_';
                 vrmAnimationSelect.disabled = false;
                 if (vrmAnimationSelectBtn) {
@@ -4948,7 +4952,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
 
-            vrmMotionClearRevision = selectedValue === '_no_motion_' ? characterRevision : null;
+            vrmMotionEdit = {revision: characterRevision, value: selectedValue};
             window.hasUnsavedChanges = true;
 
             // 无动作选项：停止当前播放的 VRM 动作
