@@ -334,6 +334,46 @@ def _visit_owns_input(character_name: str) -> bool:
     return spec is not None and spec.kind == VISIT_ROUTE_KIND
 
 
+def dispatch_studio(manager, websocket, message=None):
+    """A settings rebuild can restore a requested subscription, never a previous action."""
+    scope = getattr(websocket, "_neko_action_scope", None)
+    if not scope:
+        return
+    name = manager.lanlan_name
+
+    # Ordinary index and chat pages bind to receive visit updates too.
+    # Only actual input ownership excludes studio traffic.
+    def available():
+        holder = _terminals.current_viewing_controller(manager)
+        return (holder is not None and holder.websocket is websocket
+                and getattr(websocket, "_neko_action_scope", None) == scope
+                and not _visit_owns_input(name))
+
+    if not available() or not window.matches(websocket, name, manager):
+        return
+    from main_logic.role_runtime import life_surface
+
+    if message is None:
+        grant, uid = getattr(websocket, "_neko_studio_subscription", (None, None))
+        if grant != scope or not window.owns_uid(manager, name, uid):
+            return
+    elif message.get("op") == "sync":
+        uid = window.unique_uid(getattr(manager, "character_basic_config", None), name)
+        websocket._neko_studio_subscription = (scope, uid)
+
+    async def deliver():
+        if message is None:
+            # An explicit sync may have reached the new manager first.
+            owner = getattr(manager, "_role_runtime", None)
+            studio = owner and owner.component("life")
+            if studio and life_surface.visible(studio):
+                return
+        await life_surface.handle(manager, websocket, message or {"op": "sync"}, available=available)
+
+    # Reading an original or settling work must never hold up microphone frames.
+    _fire_task(deliver())
+
+
 def _visit_socket_bound(websocket) -> bool:
     """This connection passed ``visit_bind`` (the mark lives on the connection object, design §4.5)."""
     return getattr(websocket, VISIT_SOCKET_BOUND_ATTR, False) is True
@@ -1955,16 +1995,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
 
             if action == "life_surface":
-                # Ordinary index and chat pages bind to receive visit updates too.
-                # Only actual input ownership excludes studio traffic.
-                if not _terminals.input_blocked(_terminal) and not _visit_owns_input(lanlan_name):
-                    from main_logic.role_runtime import life_surface
-
-                    # Reading an original or settling work must never hold up microphone frames.
-                    _fire_task(life_surface.handle(
-                        session_manager[lanlan_name], websocket, message,
-                        available=lambda: not _visit_owns_input(lanlan_name),
-                    ))
+                dispatch_studio(session_manager[lanlan_name], websocket, message)
                 continue
 
             if action == "browser_pairing":
