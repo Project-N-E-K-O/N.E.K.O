@@ -18,7 +18,7 @@ from .runtime import get_runtime
 
 _log = logging.getLogger(__name__)
 _READS = ("show_book", "show_work", "show_reserved")
-_EDITS = ("reserve", "reschedule", "cancel", "choose", "restore")
+_EDITS = ("reserve", "reschedule", "postpone", "cancel", "choose", "restore")
 
 
 def _edit(studio, op, message):
@@ -37,6 +37,8 @@ def _edit(studio, op, message):
         return None
     if op == "reschedule" and tomorrow != agenda.naming_day:
         return NamingEdit(cover.id, agenda.revision, tomorrow)
+    if op == "postpone" and tomorrow == agenda.naming_day:
+        return NamingEdit(cover.id, agenda.revision, tomorrow + timedelta(days=1))
     if op == "cancel":
         return NamingEdit(cover.id, agenda.revision, None)
     choice = message.get("choice")
@@ -55,6 +57,7 @@ def _naming(agenda, today):
         reserved_title=cover.title if cover else None,
         can_reserve=bool(agenda and agenda.cover and not cover),
         can_reschedule=bool(cover and day and day != today + timedelta(days=1)),
+        can_postpone=bool(cover and day == today + timedelta(days=1)),
         choices=cover_title_pair(cover.title) if cover and day and day <= today else None,
         latest_title=latest.title if latest else None,
         latest_alias=agenda and agenda.latest_alias,
@@ -135,22 +138,33 @@ class _Page:
                 and not self.studio.writing and self.version == self._version())
 
     async def publish(self, op=None, result=None, request_id=None):
-        if not self.current() or self.studio.writing:
+        if not self.current():
             return
         studio, surface = self.studio, self.surface
+        if studio.writing:
+            if not op:
+                return
+            await studio.settle()
+            if not self.current():
+                return
+            if studio.writing:
+                result = "unavailable"
         version = self._version()
         if version != self.version:
             self.revision, self.version = uuid4().hex, version
             self.card = self.discovery = None
         settings = version[-1]
-        enabled = settings["creation_enabled"] is True and not studio.disabled
+        enabled = settings["creation_enabled"] is True and not studio.disabled and not studio.writing
         work = studio.work if enabled else None
         agenda = studio.settled_agenda() if enabled else None
-        can_compare = bool(agenda and agenda.journal and agenda.naming_cover
-                           and not agenda.naming_cover.complete)
+        can_compare = bool(agenda and agenda.journal and agenda.cover and agenda.naming_cover == agenda.cover)
         if not can_compare:
             self.plan_requested = False
-        plan = life_planning.plan(self.owner) if self.plan_requested else None
+        plan = None
+        if self.plan_requested:
+            plan = life_planning.plan(self.owner, request=op == "review" and result == "ok")
+        if op in ("compare", "review") and result == "ok" and not plan:
+            result = "unavailable"
         view = None
         if work and known_title(work.kind, work.title):
             view = dict(kind=work.kind, stage=work.stage, complete=work.complete, title=work.title)
@@ -231,9 +245,8 @@ class _Page:
             await life_settings.load(self.owner)
             if self.current() and not studio.writing and studio.work is None:
                 await studio.refresh()
-            if self.current() and studio.writing:
-                await studio.settle()
-            self.surface.observe()
+            if self.current() and not studio.writing:
+                self.surface.observe()
             ok = True
         elif not self._fresh(revision):
             await self.publish(op, "stale")
@@ -242,17 +255,21 @@ class _Page:
             ok = await life_settings.change(
                 self.owner, op == "enable", current=lambda: self.current() and self.revision == revision,
             )
+        elif op in ("work", "leisure"):
+            ok = studio.desk.select(op)
         elif life_settings.fields(self.owner)["creation_enabled"] is not True or studio.disabled:
             ok = False
         elif op in _EDITS:
             edit = _edit(studio, op, message)
             ok = edit is not None and await studio.update_agenda(edit, authorized=self.current)
+        elif op in ("choose_cover", "choose_journal"):
+            ok = await studio.choose(op.removeprefix("choose_"), authorized=self.current)
         elif op in _READS:
             request_id = await self._show(op)
             ok = request_id is not None
         elif op in ("compare", "review"):
             self.plan_requested = True
-            ok = life_planning.plan(self.owner, request=op == "review") is not None
+            ok = True
         else:
             return
         await self.publish(op, "ok" if ok else "unavailable", request_id)
