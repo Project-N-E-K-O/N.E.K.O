@@ -5063,6 +5063,16 @@ test('MMD restores target physics before loading and verifies the engine before 
         isMmdSuperseded:()=>false,mmdSnapshot:snapshot}),false);
     assert.equal(owner.changed,true);
     assert.equal(manager.ambient,priorAmbient);
+
+    // The active card changed while the failed switch was rolling back in an unnamed window.
+    ctx.getCharacterName = async () => 'C';
+    ctx.e.restoreOwner = {name:'B',uid:'uid-b'};
+    uid = 'uid-b';
+    const rollback = await load();
+    assert.equal(rollback.characterName,'B');
+    assert.equal(await ctx.loadCharacterLighting({restore:true,restoreOwner:ctx.e.restoreOwner,
+        isMmdSuperseded:()=>false,mmdSnapshot:rollback}),target);
+    assert.deepEqual(calls.slice(-2),Array(2).fill('/api/characters/catgirl/B/mmd_settings'));
 });
 
 test('failed idle catalogs block VRM and MMD restore while successful empty lists are valid', async () => {
@@ -5204,6 +5214,24 @@ for (const initialUid of ['uid-b',null]) {
             assert.equal(await load(initialUid),true);
             assert.equal(ctx.window._modelManagerLoadedOwner.uid,initialUid);
             assert.equal(fixture.light.ambient,0.4);
+
+            // A disappeared. Restore B even though the unnamed URL now resolves to C.
+            const originalUrl = 'https://example.test/model_manager';
+            const location = {href:originalUrl};
+            Object.assign(ctx,{URL,location,history:{replaceState(_,title,url){location.href=String(url);}},
+                savingInProgress:false,characterLoading:false,linkedSaveReceipt:null,
+                rememberModelManagerCharacterNameFallback(){},
+                getCharacterName:async()=>ctx.window._modelManagerCharacterName =
+                    new URL(location.href).searchParams.get('lanlan_name') || 'C'});
+            ctx.window._modelManagerCharacterName = 'B';
+            ctx.savePositionBtn.disabled = false;
+            Object.assign(target,{model_type:'live3d',vrm:option.value,lighting:{ambient:0.7}});
+            vm.runInContext(section('window.previewWardrobeCharacter =','async function loadCurrentCharacterModel('),ctx);
+            assert.equal(await ctx.window.previewWardrobeCharacter('A',false,'uid-a'),false);
+            assert.equal(location.href,originalUrl);
+            assert.equal(ctx.window._modelManagerCharacterName,'B');
+            assert.equal(ctx.savePositionBtn.disabled,false);
+            assert.equal(fixture.light.ambient,0.7);
         });
     }
 }

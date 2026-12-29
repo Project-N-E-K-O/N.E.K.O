@@ -3079,7 +3079,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (stale()) return false;
                 const restoreStale = captureVrmIdleRestoreGuard(stale);
                 await loadIdleAnimationOptions();
-                if (!restoreStale()) await restoreVrmIdleAnimation(restoreStale);
+                if (!restoreStale()) await restoreVrmIdleAnimation(restoreStale, options.restoreOwner);
                 if (stale()) return false;
             }
             // 更新上传按钮提示文本（VRM模式）
@@ -3186,7 +3186,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // 获取已保存的光照配置，避免用错误的默认值初始化场景
                     let savedLightingConfig = null;
                     try {
-                        const _characterName = await getCharacterName();
+                        const _characterName = options.restoreOwner?.name ?? await getCharacterName();
                         if (_characterName) {
                             const _charData = await RequestHelper.fetchJson('/api/characters');
                             savedLightingConfig = _charData['猫娘']?.[_characterName]?.lighting || null;
@@ -3284,10 +3284,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const isSuperseded = () => revision !== characterRevision ||
                         switchGeneration !== modelDisplaySwitchGeneration || options.isStale?.();
                     if (isSuperseded()) return false;
-                    await initializeMmdAnimations(isSuperseded);
+                    await initializeMmdAnimations(isSuperseded, options.restoreOwner);
                     if (isSuperseded()) return false;
                     try {
-                        const ordinaryFor = await getCharacterName();
+                        const ordinaryFor = options.restoreOwner?.name ?? await getCharacterName();
                         await loadMmdSettingsFromServer({
                             ordinaryFor, isSuperseded, restoreOwner: options.restoreOwner,
                             expectedUid: options.restoreOwner ? options.restoreOwner.uid : window.wardrobeCardUid?.(ordinaryFor)
@@ -4044,7 +4044,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!modelPath) return;
 
             // 检查语音模式状态
-            const voiceStatus = await checkVoiceModeStatus();
+            const voiceStatus = await checkVoiceModeStatus(e.restoreOwner);
             if (!isCurrentSelection()) return;
             if (voiceStatus.isCurrent && voiceStatus.isVoiceMode) {
                 showStatus(t('live2d.cannotChangeModelInVoiceMode', '语音模式下无法切换模型，请先停止语音对话'), 3000);
@@ -4164,7 +4164,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             currentLive3dSubType = 'vrm';
             localStorage.setItem('live3dSubType', 'vrm');
             if (needsSwitch) {
-                await switchModelDisplay('live3d', 'vrm');
+                await switchModelDisplay('live3d', 'vrm', { restoreOwner: e.restoreOwner });
                 if (!isCurrentSelection()) return;
                 // switchModelDisplay 重建了 vrmModelSelect，需要重新选中当前模型
                 if (vrmModelSelect) {
@@ -4433,7 +4433,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     return false;
                 }
                 if (restoring && linkedTarget && !settings) return false;
-                const animationsReady = await loadVRMAnimations(false, restoring ? settings : null, isCurrentSelection);
+                const animationsReady = await loadVRMAnimations(false, restoring ? settings : null, isCurrentSelection, e.restoreOwner);
                 if (!isCurrentSelection()) return;
                 if (restoring && linkedTarget && !animationsReady) return false;
                 if (restoring && !settings) {
@@ -4455,7 +4455,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 showStatus(t('live2d.vrmModelLoadFailed', `加载 VRM 模型失败: ${errMsg}。您仍可以保存模型设置。`, { error: errMsg }));
                 // 即使模型加载失败，也尝试加载动作列表（可能用户想预览其他动作）
                 try {
-                    await loadVRMAnimations(false);
+                    await loadVRMAnimations(false, null, isCurrentSelection, e.restoreOwner);
                     if (!isCurrentSelection()) return;
                 } catch (animError) {
                     console.warn('加载动作列表失败:', animError);
@@ -4667,7 +4667,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // 加载 VRM 动作列表：用户导入动作与结构化动作清单共用一个选择器。
-    async function loadVRMAnimations(refreshCatalog = false, restoreSettings = null, isCurrent = () => true) {
+    async function loadVRMAnimations(refreshCatalog = false, restoreSettings = null, isCurrent = () => true, restoreOwner) {
         // 打开选择器时复用正在恢复的角色动作。上传或切换语言则等恢复完成后再刷新目录。
         const pending = loadVRMAnimations.latest;
         if (!restoreSettings && pending?.restore?.isCurrent()) {
@@ -4761,7 +4761,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // previousValue 是 _no_motion_ sentinel 或空（典型：首次进入页面）→ 回退到已保存动作
                     const savedAnimation = restoreSettings
                         ? restoreSettings.vrm_animation
-                        : await getSavedVrmAnimationUrl();
+                        : await getSavedVrmAnimationUrl(restoreOwner);
                     if (!isCurrentRequest()) return false;
                     persistedVrmAnimationValue = (typeof savedAnimation === 'string' && savedAnimation) || null;
                     if (persistedVrmAnimationValue) {
@@ -5634,7 +5634,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 let mmdSnapshot = null;
                 if (restoring) {
                     // Physics is created inside loadModel. Use the target card, never the source cache.
-                    const characterName = await getCharacterName();
+                    const characterName = e.restoreOwner?.name ?? await getCharacterName();
                     if (characterName && !isMmdLoadSuperseded(true)) {
                         try {
                             mmdSnapshot = await fetchMmdSettings(characterName, linkedUid, e.restoreOwner);
@@ -6130,11 +6130,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         return () => edit !== vrmIdleEditRevision || ownerChanged() || isSuperseded?.();
     }
 
-    async function restoreVrmIdleAnimation(stale = captureVrmIdleRestoreGuard()) {
+    async function restoreVrmIdleAnimation(stale = captureVrmIdleRestoreGuard(), restoreOwner) {
         try {
             const currentSelection = () => JSON.stringify(getSelectedIdleAnimations('vrm-idle-animation-multiselect'));
             const before = currentSelection();
-            const characterName = await getCharacterName();
+            const characterName = restoreOwner?.name ?? await getCharacterName();
             if (!characterName || stale()) return;
 
             const data = await RequestHelper.fetchJson('/api/characters', { cache: 'no-store' });
@@ -6159,9 +6159,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 读取角色已保存的单个 VRM 动作（reserved vrm.animation）。
     // 与 restoreVrmIdleAnimation 对偶：后者恢复待机动作多选，本函数为 loadVRMAnimations
     // 提供单动作下拉的恢复值，避免首次进入页面时下拉默认落在 _no_motion_。
-    async function getSavedVrmAnimationUrl() {
+    async function getSavedVrmAnimationUrl(restoreOwner) {
         try {
-            const characterName = await getCharacterName();
+            const characterName = restoreOwner?.name ?? await getCharacterName();
             if (!characterName) return null;
 
             const data = await RequestHelper.fetchJson('/api/characters');
@@ -6302,22 +6302,22 @@ document.addEventListener('DOMContentLoaded', async () => {
                 (mmdIdleOwner === manualMmdOwner && mmdIdleOwner.revision === characterRevision)));
     }
 
-    async function initializeMmdAnimations(isSuperseded) {
+    async function initializeMmdAnimations(isSuperseded, restoreOwner) {
         const keepSelection = () => hasMmdIdleDraft(window._modelManagerCharacterName);
         const refreshed = await loadMMDAnimations({isSuperseded});
         if (refreshed === 'stale' || isSuperseded()) return;
         const ready = await loadMmdIdleAnimationOptions({keepSelection, isSuperseded});
         if (!ready || isSuperseded() || keepSelection()) return;
-        await restoreMmdIdleAnimation(isSuperseded);
+        await restoreMmdIdleAnimation(isSuperseded, restoreOwner);
     }
 
     /**
      * 从角色配置恢复MMD待机动作选择并播放
      */
-    async function restoreMmdIdleAnimation(isSuperseded) {
+    async function restoreMmdIdleAnimation(isSuperseded, restoreOwner) {
         const revision = characterRevision;
         try {
-            const characterName = await getCharacterName();
+            const characterName = restoreOwner?.name ?? await getCharacterName();
             if (!characterName) return;
 
             const data = await RequestHelper.fetchJson('/api/characters');
@@ -6435,7 +6435,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const stale = options.isSuperseded || options.isMmdSuperseded || (() => false);
         const isSuperseded = () => stale() || (vrmLoad && vrmLightingOwner !== vrmLoad);
         try {
-            const characterName = await getCharacterName();
+            const characterName = options.restoreOwner?.name ?? await getCharacterName();
             if (!characterName) return;
             if (isSuperseded()) return false;
 
@@ -6548,9 +6548,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 但不要重复加载，因为这会覆盖 loadCurrentCharacterModel() 设置的选择器值
 
     // 检查语音模式状态的辅助函数
-    async function checkVoiceModeStatus() {
+    async function checkVoiceModeStatus(restoreOwner) {
         try {
-            const characterName = await getCharacterName();
+            const characterName = restoreOwner?.name ?? await getCharacterName();
             if (!characterName) return { isVoiceMode: false, isCurrent: false };
 
             // 使用 RequestHelper，设置较短的超时时间（5秒）
@@ -10117,7 +10117,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (rollback) rollback.identityChanged = true;
                 return false;
             }
-            // Bind the async 3D change events to this read, including a legacy null UID.
+            // Pin all nested 3D reads to this card, including a legacy null UID.
+            // On rollback an unnamed URL may already resolve to a different active card.
             // A missing settings service is recoverable, a different card is not.
             const restoreOwner = { name: characterName, uid: ownerUid, savedControls };
 

@@ -847,7 +847,7 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     const vrmHandler = source.indexOf('async function handleSelectedVrmModel(');
     assert.ok(source.includes("vrmModelSelect.addEventListener('change', loadSelectedVrmModel)"));
     assert.ok(vrmHandler > 0);
-    const vrmVoiceIdx = source.indexOf('const voiceStatus = await checkVoiceModeStatus();', vrmHandler);
+    const vrmVoiceIdx = source.indexOf('const voiceStatus = await checkVoiceModeStatus(e.restoreOwner);', vrmHandler);
     const vrmBumpIdx = source.indexOf('userModelSelectionGeneration += 1;', vrmHandler);
     assert.ok(vrmVoiceIdx > vrmHandler, 'vrm 语音检查不存在');
     assert.ok(vrmBumpIdx > vrmVoiceIdx, 'vrmModelSelect 自增必须在语音检查之后');
