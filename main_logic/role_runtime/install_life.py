@@ -203,7 +203,12 @@ class Studio:
                 self._off = Event()
             if self._outcome == "off":
                 self._outcome = "pending"
-            self._ensure_work()
+            if self._in_work():
+                self._ensure_work()
+            elif life_surface.visible(self):
+                # An open window can be in leisure or on a break. Restore its
+                # shelf and appointment from disk without beginning a visit.
+                self._request_refresh()
         else:
             self._off.set()
             self._visit = None
@@ -533,12 +538,15 @@ class Studio:
             return None
         return self.work.agenda
 
+    def _request_refresh(self):
+        if not any(item.command == "refresh" and not item.disabled() for item in self._queue):
+            self._submit(self._change("refresh"))
+
     async def refresh(self) -> bool:
         """Read an existing ledger behind earlier writes. Never create a draft on connect."""
         if self._closed or not self.owner.current():
             return False
-        if not any(item.command == "refresh" and not item.disabled() for item in self._queue):
-            self._submit(self._change("refresh"))
+        self._request_refresh()
         await self.settle()
         return self.owner.current() and self.settled_draft() is not None
 
@@ -883,8 +891,7 @@ class Studio:
                         agenda_changed |= change.command in _AGENDA_WRITES
                 except VisitWithdrawn:
                     # A withdrawn visit does not invalidate earlier, confirmed work.
-                    if change.command in _CHOOSE:
-                        self._resume_clock(resolved=change)
+                    pass
                 except _WriteBusy:
                     if not change.disabled() and (change.command != "visit" or self._can_open(change)):
                         if change.command == "visit":
@@ -900,6 +907,11 @@ class Studio:
                     self._write_failed(change)
                     _log.warning("Local artwork unavailable")
                 self._queue.popleft()
+                # Cancellation can also precede _perform. The selection was
+                # already paused when enqueued. Only the confirmed draft may
+                # restart, and only from the instant this choice is resolved.
+                if change.command in _CHOOSE and self._since is None:
+                    self._resume_clock()
                 if change is self._visit:
                     self._visit = None
                     if self._since is None:
