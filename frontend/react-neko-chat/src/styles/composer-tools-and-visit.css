@@ -512,7 +512,8 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
     12px,
     calc(
       var(--desktop-compact-surface-top, var(--compact-surface-top, 0px))
-        - var(--compact-visit-layer-reserved-block-size, 22px) - var(--compact-tool-hang-reserve, 0px) + 6px
+        - var(--compact-visit-layer-reserved-block-size, 22px)
+        - max(var(--compact-tool-hang-reserve, 0px), var(--compact-tool-pop-above-reserve, 0px)) + 6px
     )
   );
   bottom: auto;

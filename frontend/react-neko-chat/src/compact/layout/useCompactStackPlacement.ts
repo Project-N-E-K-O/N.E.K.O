@@ -8,14 +8,8 @@ const MUSIC_SIDE_ATTR = 'data-compact-music-side';
 const MUSIC_ROOM = 100; // 音乐条在上方要占多高：离条 12 加它自己 88（styles.css 里的默认值）
 const VARS = ['--compact-stack-room', '--compact-stack-glass-extra'];
 
-// 样式表里夹在条和这些东西之间的那几样，各占多高（都写在根节点上）
-const ABOVE_RESERVES = [
-  '--compact-visit-layer-reserved-block-size', '--compact-speech-ticker-lift', '--compact-choice-above-reserve', '--compact-tool-hang-reserve',
-];
-const BELOW_RESERVES = ['--compact-choice-below-reserve', '--compact-tool-hang-below-reserve'];
-
-function sumRootPx(root: HTMLElement, names: string[]): number {
-  return names.reduce((sum, name) => sum + (Number.parseFloat(root.style.getPropertyValue(name)) || 0), 0);
+function rootPx(root: HTMLElement, name: string): number {
+  return Number.parseFloat(root.style.getPropertyValue(name)) || 0;
 }
 
 function clearStackPlacement(root: HTMLElement) {
@@ -66,8 +60,17 @@ export function useCompactStackPlacement(options: {
       const glassBottom = Math.max(shellRect.bottom, frameRef.current?.getBoundingClientRect().bottom ?? 0);
       const availableAbove = Math.max(0, Math.floor(shellRect.top) - EDGE_MARGIN);
       const availableBelow = Math.max(0, Math.floor(window.innerHeight - glassBottom) - EDGE_MARGIN - BELOW_GAP);
-      const aboveReserve = sumRootPx(root, ABOVE_RESERVES);
-      const belowReserve = sumRootPx(root, BELOW_RESERVES);
+      // 与 compact-surface.css 一致。换边按动画结束时的占用计算，避免过渡期间来回翻。
+      const aboveReserve = rootPx(root, '--compact-visit-layer-reserved-block-size')
+        + rootPx(root, '--compact-speech-ticker-lift')
+        + Math.max(
+          rootPx(root, '--compact-tool-hang-reserve') + rootPx(root, '--compact-choice-above-reserve'),
+          rootPx(root, '--compact-tool-pop-above-reserve'),
+        );
+      const belowReserve = Math.max(
+        rootPx(root, '--compact-tool-hang-below-reserve') + rootPx(root, '--compact-choice-below-reserve'),
+        rootPx(root, '--compact-tool-pop-below-reserve'),
+      );
       const side = chooseCompactStackSide({
         current: root.getAttribute(SIDE_ATTR) === 'below' ? 'below' : 'above',
         availableAbove: Math.max(0, availableAbove - aboveReserve),
