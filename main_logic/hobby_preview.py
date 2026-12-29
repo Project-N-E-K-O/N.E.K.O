@@ -11,7 +11,7 @@ from pathlib import Path
 from . import hobby_titles
 from .hobby_ledger import (
     FIRST_EXPANDED_EDITION, CoverSample, Work, _FINISH, _KINDS, _digest, _match, _reprint, _skills,
-    book_view, display_cover, matches_template, valid_preference,
+    book_view, cover_print, matches_template, valid_preference,
 )
 
 _MAX_DATABASE = 64 * 1024 * 1024
@@ -67,9 +67,9 @@ def _checked_work(row, active: str, selection: int) -> Work:
 def _displayed_work(db, row, active, selection):
     work = _checked_work(row, active, selection)
     if work.kind == "cover":
-        content = display_cover(db, work.id, work.title, work.content, work.stage, row[4])
+        title, content = cover_print(db, work.id, work.title, work.content, work.stage, row[4])
         if content != work.content:
-            return replace(work, content=content)
+            return replace(work, title=title, content=content)
     return work
 
 
@@ -233,7 +233,7 @@ def _album(db, current):
         for index, row in enumerate(rows):
             if not index and work.kind == kind and work.id != row[0]:
                 raise ValueError
-            item = _checked_work(row, work.id, work.selection)
+            item = _displayed_work(db, row, work.id, work.selection)
             if row[4] != count + int(not item.complete) or (index and not item.complete):
                 raise ValueError
             if item.complete:

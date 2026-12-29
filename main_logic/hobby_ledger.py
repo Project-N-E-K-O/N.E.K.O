@@ -199,11 +199,13 @@ class PaletteEcho:
             "SELECT * FROM works WHERE id=? AND kind='cover' AND seconds=? AND length(content)<=32768",
             (sample.source, _FINISH),
         ).fetchone()
-        if (previous and previous["edition"] + 1 == row["edition"] and previous["title"] != row["title"]
+        if (previous and previous["edition"] + 1 == row["edition"]
                 and _display_digest(db, previous) == sample.digest
                 and _match("cover", previous["title"], previous["content"], 4, previous["edition"]) == palette
                 and _match("cover", row["title"], row["content"], 4, row["edition"]) == palette):
-            return cls(previous["title"], row["id"], sample.ticket)
+            title = _display_title(db, previous)
+            if title != _display_title(db, row):
+                return cls(title, row["id"], sample.ticket)
         return None
 
 
@@ -674,18 +676,26 @@ def _agenda(db: sqlite3.Connection) -> Agenda | None:
         return None
 
 
+def _display_title(db, row):
+    """Metadata-only reads must not open a cover just to resolve its name."""
+    if row["kind"] == "cover":
+        return alias(db, row["id"], row["title"]) or row["title"]
+    return row["title"]
+
+
 def _work(db: sqlite3.Connection, row: sqlite3.Row, *, selection: int | None = None) -> Work:
     # A joined historical row has NULL here. Zero is a valid active selection.
     if selection is None:
         selection = row["selection"]
     goal = _goal(db, row, selection) if selection is not None else None
+    title, content = _display_print(db, row)
     return Work(
         row["id"],
         row["kind"],
-        row["title"],
+        title,
         row["seconds"],
         date.fromisoformat(row["created"]),
-        _display_content(db, row),
+        content,
         selection if selection is not None else 0,
         goal=goal, budget=_budget(db, goal, row["seconds"]),
     )
@@ -801,15 +811,15 @@ class _InsertSource:
             return None
         work_id, digest = self.shown
         cycle = _prior_cycle("cover", self.album, self.edition)
-        _, svg = _cover(
+        original, svg = _cover(
             self.edition, 4, self.template.playful, self.template.key, self.template.motif, cycle=cycle,
         )
-        if _digest(display_cover(db, work_id, self.album, svg, 4, self.edition)) != digest:
+        if _digest(display_cover(db, work_id, original, svg, 4, self.edition)) != digest:
             return None
         exists = db.execute(
             "SELECT 1 FROM works WHERE id=? AND kind='cover' AND seconds=? "
             "AND edition=? AND title=? AND content=?",
-            (work_id, _FINISH, self.edition, self.album, svg),
+            (work_id, _FINISH, self.edition, original, svg),
         ).fetchone()
         return number if exists else None
 
@@ -936,7 +946,7 @@ class HobbyLedger:
             raise ValueError("invalid shelf page")
         with self._db() as db:
             return tuple(
-                _info(row)
+                replace(_info(row), title=_display_title(db, row))
                 for row in db.execute(
                     "SELECT id, kind, title, seconds, created FROM works ORDER BY rowid DESC LIMIT ? OFFSET ?",
                     (limit, offset),
@@ -1393,7 +1403,7 @@ class HobbyLedger:
                 album = None
                 if kind == "journal" and edition > len(_STORIES) and choice is None and last and today > last:
                     source = _finished_album(active)
-                    album = active["title"] if source else None
+                    album = _display_title(db, active) if source else None
                     # Reuse only the row already verified for this new insert.
                     # A title can repeat. Neither the title nor the edition proves delivery.
                     if (album and shown and active["edition"] >= FIRST_EXPANDED_EDITION
@@ -1635,10 +1645,13 @@ def _cover_reprint(db: sqlite3.Connection, row: sqlite3.Row) -> tuple[str, int] 
     front, number, rest = row["content"].partition(f"{label}{edition:03d}</text>")
     if not number:
         raise ValueError("Missing cover issue number")
-    matches = _earlier_editions(db, row, front + label, "%03d", "</text>" + rest)
+    candidates = _earlier_editions(db, row, front + label, "%03d", "</text>" + rest)
+    # A separately chosen name can distinguish two otherwise identical originals.
+    title = _display_title(db, row)
+    matches = (item for item in candidates if (alias(db, item[0], row["title"]) or row["title"]) == title)
     chapter = _chapter(edition, False, cycle)
     if chapter is None:
-        match = matches.fetchone()  # These first three drawings have fixed faces.
+        match = next(matches, None)  # These first three drawings have fixed faces.
         return (match[0], match[1]) if match else None
     # Only exact v1 matches need an expression check. Rebuild the known
     # numbered string, never load or redraw the rest of the shelf.
@@ -1951,28 +1964,37 @@ def _cover(
     return title, "\n".join(pieces)
 
 
-def display_cover(db, work_id, title, base, stage, edition):
-    """Keep a complete v1 print. Apply only a verified local expression to it."""
+def cover_print(db, work_id, title, base, stage, edition) -> tuple[str, str]:
+    """Project both local choices on the verified v1 print. Never edit the original."""
+    lettering = alias(db, work_id, title) or title
     expression = hobby_titles.expression(db, work_id, base)
-    if expression is None:
-        return base
+    if lettering == title and expression is None:
+        return title, base
     template = _template("cover", title, base, stage, edition)
-    if template is None or template.playful == expression:
-        return base
+    if template is None or (lettering == title and template.playful == expression):
+        return title, base
+    # Each design has two titles. Switching lettering alone keeps the face,
+    # even when the prior edition had no separate expression setting.
+    playful = template.playful if lettering == title else not template.playful
     return _cover(
-        edition, stage, template.playful, template.key, template.motif,
-        cycle=_prior_cycle("cover", title, edition), expression=expression,
-    )[1]
+        edition, stage, playful, template.key, template.motif,
+        cycle=_prior_cycle("cover", title, edition),
+        expression=template.playful if expression is None else expression,
+    )
 
 
-def _display_content(db, row):
+def display_cover(db, work_id, title, base, stage, edition):
+    return cover_print(db, work_id, title, base, stage, edition)[1]
+
+
+def _display_print(db, row):
     if row["kind"] != "cover":
-        return row["content"]
-    return display_cover(db, row["id"], row["title"], row["content"], _info(row).stage, row["edition"])
+        return row["title"], row["content"]
+    return cover_print(db, row["id"], row["title"], row["content"], _stage_at(row["seconds"]), row["edition"])
 
 
 def _display_digest(db, row):
-    return _digest(_display_content(db, row))
+    return _digest(_display_print(db, row)[1])
 
 
 def _draft_template(row: sqlite3.Row, stage: int) -> _Composition | None:
