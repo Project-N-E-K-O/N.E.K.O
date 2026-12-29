@@ -573,7 +573,7 @@ test('same-card links save edited lighting, idle and position with the current U
     Object.assign(ctx,{
         isSupportedVrmIdlePath:vrmReloadFixture().ctx.isSupportedVrmIdlePath,
         vrmLightingOwner:window._modelManagerLoadedOwner, modelData:{vrm:'a.vrm',idle_animation:['/user_vrm/animation/new.vrma']}, modelName:'a.vrm',characterName:'A',
-        positionPath:'',savingModelType:'live3d',effectiveLive3dSubType:'vrm',
+        positionPath:'',checkedUid:undefined, savingModelType:'live3d',effectiveLive3dSubType:'vrm',
         document:{getElementById:id=>({'ambient-light-slider':{value:'0.45'},'main-light-slider':{value:'1.3'}})[id]},
         RequestHelper:{fetchJson:async(url,opts)=>{writes.push([url,JSON.parse(opts.body)]);return {success:true};}},
         captureSettingsSnapshot:()=>({live3d:'a.vrm'}),captureVrmLightingSnapshot:()=>({}),
@@ -3059,7 +3059,7 @@ function mmdMotionFixture(t) {
         mmdAnimationSelectBtn:null, updateMMDAnimationDropdown(){}, isMmdIdlePlaying:false,
         mmdIdleOwner:null, mmdMotionSelection:null, manualMmdOwner:null, isMmdAnimationPlaying:false, pendingMmdPreview:null,
         updateMMDAnimationPlayButtonIcon(){}, updateMMDAnimationSelectButtonText(){}, startIdleRotation(){}, loadMmdSettingsFromServer:async()=>true,
-        getMmdSettingsUid:()=>owner.uid, savingModelType:'live3d', effectiveLive3dSubType:'mmd',
+        getMmdSettingsUid:()=>owner.uid, checkedUid:undefined, savingModelType:'live3d', effectiveLive3dSubType:'mmd',
         positionPath:'', captureSettingsSnapshot:()=>({live3d:'cat.pmx'}),
         RequestHelper:{async fetchJson(url,opts){
             if (url==='/api/model/mmd/animations') return {success:true,animations:['wait01.vmd','pose.vmd']};
@@ -3445,7 +3445,7 @@ test('unsupported legacy VRM idle paths cannot block model or lighting writes',a
     const played=[];
     Object.assign(ctx,{
         linkedTarget:null,linkedUid:null,modelName:'b.vrm',characterName:'B',positionPath:'',
-        savingModelType:'live3d',effectiveLive3dSubType:'vrm',isCurrentPreview:()=>true,
+        checkedUid:undefined, savingModelType:'live3d',effectiveLive3dSubType:'vrm',isCurrentPreview:()=>true,
         createModelSaveResult:(status,message,details)=>({status,message,details}),
         captureSettingsSnapshot:()=>({idleAnimation:JSON.stringify(selected())}),
         startIdleRotation:(_,urls)=>played.push(Array.from(urls))
@@ -3931,40 +3931,86 @@ for (const phase of ['read','confirm']) {
     });
 }
 
+for (const mode of ['live2d','pngtuber','vrm','mmd']) {
+    for (const uid of ['uid-a',null]) {
+        test('save button pins the checked owner through overwrite confirmation: '+mode+', uid='+uid,async()=>{
+            const {ctx,next}=restoreRosterFixture();
+            ctx.roster.A.character_uid=next.A.character_uid=uid;
+            ctx.window.confirmWardrobeOverwrite=async()=>{
+                next.A={character_uid:'replacement',live2d:'untouched'};
+                return true;
+            };
+            ctx.window.live2dManager={saveUserPreferences:async()=>true};
+            const type=['vrm','mmd'].includes(mode)?'live3d':mode;
+            const subType=type==='live3d'?mode:'';
+            const path=({vrm:'/user_vrm/models/hero.vrm',mmd:'/user_mmd/models/cat.pmx'})[mode];
+            const writes=[];
+            let click;
+            // Simulate a manual selection after the initial 3D model failed to load (no loaded owner).
+            const save={
+                window:ctx.window,document:{getElementById:()=>null},linkedTarget:null,
+                console:{log(){},warn(){},error(_,e){if (e?.name==='ReferenceError'||e?.name==='TypeError') throw e;}},
+                currentModelType:type,currentLive3dSubType:subType,currentModelFiles:{},
+                currentModelInfo:{type:mode,name:'old',path,pngtuber:{idle_image:'cat.png'}},
+                modelSelect:null,mergePNGTuberConfigForSave:(_,config)=>({...config}),
+                vrmModelSelect:{value:path,options:[]},vrmAnimationSelect:null,mmdAnimationSelect:null,
+                getSelectedIdleAnimations:()=>[],getMmdSettingsUid:()=>null,mmdMotionSelection:null,mmdIdleOwner:null,
+                live2dModel:{scale:{}},live2DPreferencePath:()=>'/first',live2dPreviewStillCurrent:()=>true,
+                getCharacterName:async()=>'A',rememberModelManagerCharacterNameFallback(){},
+                userModelSelectionGeneration:1,modelDisplaySwitchGeneration:1,live2dModelLoadGeneration:1,
+                savePositionBtn:{disabled:false,addEventListener(_,fn){click=fn;}},savingInProgress:false,
+                modelSaveBlocked:()=>false,optionalPNGTuberSelectionReadyToSave:()=>true,isVrmUploadPreview:()=>false,
+                restorePendingParameterEditorSaveState:async()=>false,clearPendingParameterEditorSaveState(){},
+                snapshotsEqual,captureSettingsSnapshot:()=>({}),modelSelectionChanged:()=>false,
+                isModelManagerSaveContextCurrent:()=>true,
+                captureModelManagerSaveContext:()=>({characterName:'A',modelType:type,live3dSubType:subType}),
+                showStatus(){},showModelManagerToast(){},t:key=>key,recordModelManagerSave(){},notifyModelManagerCardSaved(){},
+                RequestHelper:{fetchJson:async(url,request)=>{
+                    const payload=JSON.parse(request.body);
+                    writes.push({url,method:request.method,payload});
+                    if ('expected_character_uid' in payload && payload.expected_character_uid!==next.A.character_uid) throw Error('409');
+                    Object.assign(next.A,payload);
+                    return {success:true};
+                }}
+            };
+            vm.runInNewContext(section('function createModelSaveResult(', 'function optionalPNGTuberSelectionReadyToSave(')
+                +section('async function saveModelToCharacter(', 'async function switchModelDisplay(')
+                +section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'),save);
+            await click();
+            assert.equal(writes.length,1);
+            assert.equal(writes[0].method,'PUT');
+            assert.equal(writes[0].url,'/api/characters/catgirl/l2d/A');
+            assert.equal(writes[0].payload.expected_character_uid,uid);
+            assert.deepEqual(next.A,{character_uid:'replacement',live2d:'untouched'});
+
+            if (type==='live3d') {
+                // A conflicting owner discovered later must block the PUT entirely.
+                ctx.window._modelManagerLoadedOwner={name:'A',uid:'replacement'};
+                const conflict=await save.saveModelToCharacter(path,null,{
+                    characterName:'A',checkedUid:uid,isCurrentPreview:()=>true
+                });
+                assert.equal(conflict.status,'fail');
+                assert.equal(conflict.details.error.message,'wardrobe.bindingChangedRetry');
+                assert.equal(writes.length,1);
+            }
+        });
+    }
+}
+
 for (const uid of ['uid-a',null]) {
-    test('ordinary Live2D save pins the checked owner through overwrite confirmation, uid='+uid,async()=>{
-        const {ctx,next}=restoreRosterFixture();
-        ctx.roster.A.character_uid=next.A.character_uid=uid;
-        ctx.window.confirmWardrobeOverwrite=async()=>{
-            next.A={character_uid:'replacement',live2d:'untouched'};
-            return true;
-        };
-        const attempt={characterName:'A',isCurrentPreview:()=>true};
-        assert.equal(await ctx.window.wardrobeCheckSaveTarget('A',attempt),true);
+    test('stale idle selection cannot override the checked owner, uid='+uid,async()=>{
         const writes=[];
-        const save={window:ctx.window,document:{getElementById:()=>null},console:{log(){},error(){}},showStatus(){},t:key=>key,
+        const save={window:{},document:{getElementById:()=>null},console:{log(){},error(){}},showStatus(){},t:key=>key,
             currentModelType:'live2d',currentLive3dSubType:'',currentModelFiles:{},currentModelInfo:{name:'old'},linkedTarget:null,
-            RequestHelper:{fetchJson:async(url,request)=>{
-                const payload=JSON.parse(request.body);
-                writes.push(payload);
-                if ('expected_character_uid' in payload && payload.expected_character_uid!==next.A.character_uid) throw Error('409');
-                next.A.live2d=payload.live2d;
-                return {success:true};
-            }}};
+            RequestHelper:{fetchJson:async()=>writes.push('unexpected')}};
         vm.runInNewContext(section('function createModelSaveResult(', 'function optionalPNGTuberSelectionReadyToSave(')
             +section('async function saveModelToCharacter(', 'async function switchModelDisplay('),save);
-        const result=await save.saveModelToCharacter('old',null,attempt);
-        assert.equal(writes.length,1);
-        assert.equal(writes[0].expected_character_uid,uid);
-        assert.equal(next.A.live2d,'untouched');
-        assert.equal(result.status,'fail');
-
-        // A stale idle selection must not redirect the PUT or overwrite the guard.
+        const attempt={characterName:'A',checkedUid:uid,isCurrentPreview:()=>true};
         save.document.getElementById=id=>id==='motion-select'?{dataset:{idleOwnerUid:'replacement'}}:null;
         const conflict=await save.saveModelToCharacter('old',null,attempt);
         assert.equal(conflict.status,'fail');
         assert.equal(conflict.details.error.message,'wardrobe.bindingChangedRetry');
-        assert.equal(writes.length,1);
+        assert.equal(writes.length,0);
     });
 }
 
@@ -4964,7 +5010,7 @@ test('ordinary VRM switch keeps the model usable without saving stale settings u
     };
     Object.assign(ctx, {
         linkedTarget:null, linkedUid:null, modelName:'b.vrm', characterName:'B',
-        positionPath:'', savingModelType:'live3d', effectiveLive3dSubType:'vrm',
+        positionPath:'', checkedUid:undefined, savingModelType:'live3d', effectiveLive3dSubType:'vrm',
         captureSettingsSnapshot:()=>({live3d:'b.vrm'}), captureVrmLightingSnapshot:()=>({}),
         isCurrentPreview:()=>true, createModelSaveResult:status=>status
     });

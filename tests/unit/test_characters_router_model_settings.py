@@ -581,7 +581,13 @@ async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('legacy', [False, True])
-async def test_live2d_save_rejects_recreated_card_after_confirmation(monkeypatch, legacy):
+@pytest.mark.parametrize('model', [
+    {'model_type': 'live2d', 'live2d': 'mao_pro'},
+    {'model_type': 'pngtuber', 'pngtuber': {'idle_image': '/static/pngtuber/default/idle.png'}},
+    {'model_type': 'live3d', 'vrm': '/user_vrm/models/hero.vrm'},
+    {'model_type': 'live3d', 'mmd': '/user_mmd/models/cat.pmx'},
+], ids=['live2d', 'pngtuber', 'vrm', 'mmd'])
+async def test_model_save_rejects_recreated_card_after_confirmation(monkeypatch, legacy, model):
     from utils.config_manager import assign_new_character_uid
 
     characters = _build_characters_fixture()
@@ -589,7 +595,7 @@ async def test_live2d_save_rejects_recreated_card_after_confirmation(monkeypatch
     checked_uid = None if legacy else assign_new_character_uid(card)
     assign_new_character_uid(card)
     response, _, saved = await _call_update(monkeypatch, {
-        'model_type': 'live2d', 'live2d': 'mao_pro', 'expected_character_uid': checked_uid,
+        **model, 'expected_character_uid': checked_uid,
     }, characters)
     assert response.status_code == 409
     assert saved is None
