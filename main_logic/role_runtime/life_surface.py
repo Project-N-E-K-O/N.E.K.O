@@ -20,6 +20,8 @@ _log = logging.getLogger(__name__)
 _READS = ("show_book", "show_work", "show_reserved", "show_named")
 _SEND_TIMEOUT = 10
 _EDITS = ("reserve", "reschedule", "postpone", "cancel", "choose", "restore")
+_EXPLICIT = (*_READS, *_EDITS, "enable", "disable", "work", "leisure",
+             "choose_cover", "choose_journal", "compare", "review")
 
 
 def _edit(studio, op, message):
@@ -259,6 +261,14 @@ class _Page:
         if op in ("opened", "displayed"):
             self._receipt(op, message)
             return
+        if op in _EXPLICIT:
+            if not self._fresh(revision):
+                await self.publish(op, "stale")
+                return
+            # A fresh explicit action replaces the subject of the next follow-up.
+            # End both an opened cover and a card still waiting for its receipt.
+            self.card = None
+            studio.end_reference()
         request_id = None
         if op == "sync":
             await life_settings.load(self.owner)
@@ -268,9 +278,6 @@ class _Page:
             if self.current() and not studio.writing:
                 self.surface.observe()
             ok = True
-        elif not self._fresh(revision):
-            await self.publish(op, "stale")
-            return
         elif op in ("enable", "disable"):
             ok = await life_settings.change(
                 self.owner, op == "enable", current=lambda: self.current() and self.revision == revision,
