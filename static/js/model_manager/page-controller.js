@@ -1898,7 +1898,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // are separate milestones. Retry only the stages that have not succeeded.
     let linkedSaveReceipt = null;
     let characterLoading = true;
-    async function saveModelToCharacter(modelName, itemId, { characterName, positionPath, isCurrentPreview }) {
+    async function saveModelToCharacter(modelName, itemId, { characterName, positionPath, isCurrentPreview, checkedUid }) {
         const savingModelType = currentModelType;
         let effectiveLive3dSubType = currentLive3dSubType || '';
         let reloadTarget, linkDetails;
@@ -2151,6 +2151,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (linking) {
                 // Explicit null guards a legacy card against replacement by a named successor with a UID.
                 modelData.expected_character_uid = linkedUid || null;
+            } else if (savingModelType === 'live2d' && checkedUid !== undefined) {
+                // Idle controls may be absent or belong to an earlier preview.
+                if (modelData.expected_character_uid !== undefined && modelData.expected_character_uid !== checkedUid) {
+                    throw new Error(t('wardrobe.bindingChangedRetry', '角色已变更，请重新选择角色后再保存。'));
+                }
+                modelData.expected_character_uid = checkedUid;
             }
             const identityOnly = linking && !window._modelManagerLocalLink;
             if (identityOnly) {

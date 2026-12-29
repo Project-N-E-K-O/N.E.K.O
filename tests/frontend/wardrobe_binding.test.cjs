@@ -1197,6 +1197,47 @@ test('cloud dialog intercepts Escape only during a pending action',()=>{
     } finally { window.close(); }
 });
 
+for (const cloud of [false,true]) {
+    test('native wardrobe close keeps the same editor frame, cloud='+cloud,async t=>{
+        const {window}=new (require('jsdom').JSDOM)('<button id="manage"></button>',{url:'http://localhost/model_manager'});
+        t.after(()=>window.close());
+        const {document}=window;
+        const wardrobe=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+        const manage=document.getElementById('manage');
+        let refreshes=0,dismissals=0;
+        window.NekoUI={createEars:()=>document.createElement('span'),playLeave:(_,done)=>done()};
+        window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+        window.HTMLDialogElement.prototype.close=function(){this.open=false;this.onclose();};
+        vm.runInNewContext(wardrobe.slice(wardrobe.indexOf('let suspendedCards ='),wardrobe.indexOf('const list = panel.querySelector',wardrobe.indexOf('function openCards('))),
+            {window,document,manage,CustomEvent:window.CustomEvent,tr:key=>key,switching:false,activeGroup:null,roster:{},
+                characters:async()=>{refreshes++;}});
+        manage.click();
+        const dialog=document.querySelector('#wardrobe-cards');
+        const frame=dialog.querySelector('iframe');
+        const editor=frame.contentDocument.createElement('div');
+        if (cloud) {
+            editor.id='card-cloudsave-frame';
+            editor.toggleAttribute('data-busy',true);
+            editor.addEventListener('cloudsave-dismiss',()=>dismissals++);
+        } else editor.className='catgirl-panel-overlay';
+        frame.contentDocument.documentElement?.remove();
+        frame.contentDocument.append(editor);
+        for (let i=0;i<4;i++) {
+            dialog.dispatchEvent(new window.Event('cancel',{cancelable:false}));
+            dialog.close();
+            assert.equal(dialog.open,true);
+            assert.equal(document.querySelector('#wardrobe-card-frame'),frame);
+            assert.ok(editor.isConnected);
+        }
+        assert.equal(refreshes,0);
+        assert.equal(dismissals,cloud?4:0);
+        editor.remove();
+        dialog.querySelector('button').click();
+        assert.equal(dialog.isConnected,false);
+        assert.equal(refreshes,1);
+    });
+}
+
 test('closing wardrobe cards keeps restore checks alive and refreshes after late completion', async t => {
     const {createRequire} = require('node:module');
     const {JSDOM} = createRequire(path.resolve(__dirname,'../../frontend/react-neko-chat/package.json'))('jsdom');
@@ -3890,6 +3931,43 @@ for (const phase of ['read','confirm']) {
     });
 }
 
+for (const uid of ['uid-a',null]) {
+    test('ordinary Live2D save pins the checked owner through overwrite confirmation, uid='+uid,async()=>{
+        const {ctx,next}=restoreRosterFixture();
+        ctx.roster.A.character_uid=next.A.character_uid=uid;
+        ctx.window.confirmWardrobeOverwrite=async()=>{
+            next.A={character_uid:'replacement',live2d:'untouched'};
+            return true;
+        };
+        const attempt={characterName:'A',isCurrentPreview:()=>true};
+        assert.equal(await ctx.window.wardrobeCheckSaveTarget('A',attempt),true);
+        const writes=[];
+        const save={window:ctx.window,document:{getElementById:()=>null},console:{log(){},error(){}},showStatus(){},t:key=>key,
+            currentModelType:'live2d',currentLive3dSubType:'',currentModelFiles:{},currentModelInfo:{name:'old'},linkedTarget:null,
+            RequestHelper:{fetchJson:async(url,request)=>{
+                const payload=JSON.parse(request.body);
+                writes.push(payload);
+                if ('expected_character_uid' in payload && payload.expected_character_uid!==next.A.character_uid) throw Error('409');
+                next.A.live2d=payload.live2d;
+                return {success:true};
+            }}};
+        vm.runInNewContext(section('function createModelSaveResult(', 'function optionalPNGTuberSelectionReadyToSave(')
+            +section('async function saveModelToCharacter(', 'async function switchModelDisplay('),save);
+        const result=await save.saveModelToCharacter('old',null,attempt);
+        assert.equal(writes.length,1);
+        assert.equal(writes[0].expected_character_uid,uid);
+        assert.equal(next.A.live2d,'untouched');
+        assert.equal(result.status,'fail');
+
+        // A stale idle selection must not redirect the PUT or overwrite the guard.
+        save.document.getElementById=id=>id==='motion-select'?{dataset:{idleOwnerUid:'replacement'}}:null;
+        const conflict=await save.saveModelToCharacter('old',null,attempt);
+        assert.equal(conflict.status,'fail');
+        assert.equal(conflict.details.error.message,'wardrobe.bindingChangedRetry');
+        assert.equal(writes.length,1);
+    });
+}
+
 test('save reports a genuinely changed preview during confirmation',async()=>{
     const {ctx,warnings}=restoreRosterFixture();
     ctx.window.confirmWardrobeOverwrite=async()=>{ctx.roster.A={...ctx.roster.A,live2d:'Z'};return true;};
@@ -4014,9 +4092,9 @@ test('closing create shows the new card when the background read finishes '+(ref
     const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
     const start=src.indexOf('dialog.onclose = async () => {',src.indexOf('function reopenForRestore('));
     let added;
-    Object.assign(ctx,{dialog:{remove(){}},suspendedCards:false,checks:new Set(),create:true,
+    Object.assign(ctx,{dialog:{remove(){}},leaving:true,suspendedCards:false,checks:new Set(),create:true,
         previous:new Set(['A']),manage:{focus(){}},showBinding:name=>{added=name;}});
-    vm.runInNewContext(src.slice(start,src.indexOf('        dialog.showModal();',start)),ctx);
+    vm.runInNewContext(src.slice(start,src.indexOf('\n        dialog.showModal();',start)),ctx);
     const pending=Promise.withResolvers();
     const refresh=Promise.withResolvers();
     ctx.RequestHelper.fetchJson=()=>pending.promise;
@@ -4043,9 +4121,9 @@ test('closing create after a restore keeps the loaded appearance until overwrite
     const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
     const start=src.indexOf('dialog.onclose = async () => {',src.indexOf('function reopenForRestore('));
     let added;
-    Object.assign(ctx,{dialog:{remove(){}},suspendedCards:false,checks:new Set(),create:true,
+    Object.assign(ctx,{dialog:{remove(){}},leaving:true,suspendedCards:false,checks:new Set(),create:true,
         previous:new Set(['A']),manage:{focus(){}},showBinding:name=>{added=name;}});
-    vm.runInNewContext(src.slice(start,src.indexOf('        dialog.showModal();',start)),ctx);
+    vm.runInNewContext(src.slice(start,src.indexOf('\n        dialog.showModal();',start)),ctx);
     await ctx.dialog.onclose();
     assert.equal(added,'B');
     assert.equal(ctx.roster.B,next.B);

@@ -580,6 +580,22 @@ async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('legacy', [False, True])
+async def test_live2d_save_rejects_recreated_card_after_confirmation(monkeypatch, legacy):
+    from utils.config_manager import assign_new_character_uid
+
+    characters = _build_characters_fixture()
+    card = characters['猫娘']['测试角色']
+    checked_uid = None if legacy else assign_new_character_uid(card)
+    assign_new_character_uid(card)
+    response, _, saved = await _call_update(monkeypatch, {
+        'model_type': 'live2d', 'live2d': 'mao_pro', 'expected_character_uid': checked_uid,
+    }, characters)
+    assert response.status_code == 409
+    assert saved is None
+
+
+@pytest.mark.asyncio
 async def test_legacy_link_rejects_a_new_uid_under_the_same_name(monkeypatch):
     from utils.config_manager import assign_new_character_uid
 

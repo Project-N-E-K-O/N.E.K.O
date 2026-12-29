@@ -1603,16 +1603,18 @@
         shell.append(header, frame);
         dialog.append(window.NekoUI.createEars(), shell);
         document.body.append(dialog);
-        function canReturn() {
+        function activeCardEditor() {
             const doc = frame.contentDocument;
-            if (!doc) return true;
-            const cloud = doc.getElementById('card-cloudsave-frame');
-            if (cloud) {
-                cloud.dispatchEvent(new CustomEvent('cloudsave-dismiss'));
+            return doc?.getElementById('card-cloudsave-frame') ||
+                doc?.querySelector('.catgirl-panel-overlay, dialog[open], #master-profile-backdrop:not([aria-hidden="true"])');
+        }
+        function canReturn() {
+            const editor = activeCardEditor();
+            if (!editor) return true;
+            if (editor.id === 'card-cloudsave-frame') {
+                editor.dispatchEvent(new CustomEvent('cloudsave-dismiss'));
                 return false;
             }
-            const editing = doc.querySelector('.catgirl-panel-overlay, dialog[open], #master-profile-backdrop:not([aria-hidden="true"])');
-            if (!editing) return true;
             label.textContent = tr('closeEditor');
             frame.focus();
             return false;
@@ -1648,6 +1650,12 @@
             window.NekoUI.playLeave(dialog, () => dialog.close());
         }
         back.onclick = returnToAppearance;
+        dialog.onkeydown = event => {
+            if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            returnToAppearance();
+        };
         dialog.oncancel = event => {
             event.preventDefault();
             returnToAppearance();
@@ -1690,6 +1698,13 @@
         }
         dialog.onclose = async () => {
             if (suspendedCards || dialog.open) return;
+            // Chromium can deliver a non-cancelable close after repeated Escape.
+            // Keep the live iframe and do not dispatch another dismissal.
+            if (!leaving && activeCardEditor()) {
+                dialog.showModal();
+                frame.focus();
+                return;
+            }
             if (checks.size) dialog.reopenForRestore = reopenForRestore;
             else dialog.remove();
             try {
@@ -1912,6 +1927,9 @@
             }
             return bindingChanged();
         }
+        // Pin the identity we checked, even if the server replaces the card
+        // while the overwrite prompt is open. Null explicitly guards legacy cards.
+        attempt.checkedUid = rosterUid(before) || null;
         if (appearanceKey(before) === appearanceKey(latest)) return true;
         if (!await window.confirmWardrobeOverwrite()) return false;
         if (!stillCurrent()) return bindingChanged();
