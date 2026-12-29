@@ -46,5 +46,7 @@ def test_vrm_legacy_mouse_tracking_respects_disabled_state():
     assert "this._initMouseLookAtTracking();" not in disabled_branch
     assert "document.removeEventListener('mousemove', this._mouseMoveHandler);" not in enabled_path
     assert "this._initMouseLookAtTracking();" in enabled_path
-    assert "else if (!this.isMouseTrackingEnabled())" in animate_section
-    assert "this.currentModel.vrm.lookAt.target = null;" in animate_section
+    legacy_guard = "else if (workPose || !this.isMouseTrackingEnabled())"
+    assert legacy_guard in animate_section
+    no_tracking = animate_section.split(legacy_guard, 1)[1].split("} else {", 1)[0]
+    assert "this.currentModel.vrm.lookAt.target = null;" in no_tracking

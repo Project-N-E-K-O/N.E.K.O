@@ -158,18 +158,19 @@ class VRMAnimation {
         }
     }
 
-    update(delta) {
+    update(delta, idleSpeed = 1) {
         const safeDelta = (delta <= 0 || delta > VRMAnimation.MAX_DELTA_THRESHOLD)
             ? VRMAnimation.DEFAULT_FRAME_DELTA
             : delta;
-        const updateDelta = safeDelta * this.playbackSpeed;
 
         if (this.vrmaIsPlaying && this.vrmaMixer) {
-            this.vrmaMixer.update(updateDelta);
+            // Only the motion clip changes speed. Speech follows the audio clock.
+            const speed = this.playbackSpeed * (this.isIdleAnimation ? idleSpeed : 1);
+            this.vrmaMixer.update(safeDelta * speed);
             this._refreshPoseAfterMixerUpdate();
         }
         if (this.lipSyncActive && this.analyser) {
-            this._updateLipSync(updateDelta);
+            this._updateLipSync(safeDelta);
         } else {
             const model = this.manager.currentModel;
             const mouthOpen = window.appMutedLipSync?.mouthOpenFor('vrm', model);

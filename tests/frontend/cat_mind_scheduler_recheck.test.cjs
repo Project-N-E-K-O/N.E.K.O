@@ -335,9 +335,7 @@ test('non-native desktop provider changes may wake one retained explicit intent'
   assert.equal(runtime.requests[0].actionId, 'cat1_play_yarn');
 });
 
-test('provider-ready presentation wakes retained yarn intent without waiting for clock', () => {
-  const runtime = createRuntime('cat1_play_yarn', { providerReady: false });
-  runtime.enter();
+function offerYarn(runtime) {
   runtime.observe('chat_yarn_drag_completed', {
     userInitiated: true,
     startedFarFromCat: true,
@@ -348,6 +346,12 @@ test('provider-ready presentation wakes retained yarn intent without waiting for
     pathDistancePx: 310,
     movementThresholdPx: 24,
   });
+}
+
+test('provider-ready presentation wakes retained yarn intent without waiting for clock', () => {
+  const runtime = createRuntime('cat1_play_yarn', { providerReady: false });
+  runtime.enter();
+  offerYarn(runtime);
   assert.equal(runtime.requests.length, 0);
   assert.ok(runtime.win.nekoCatMind.getDebugSnapshot().actionIntentEvidence.cat1_play_yarn);
 
@@ -689,12 +693,50 @@ test('quiet work skips clock-driven cat actions but still accepts an offered yar
   const offer = createRuntime('cat1_play_yarn');
   offer.win.AvatarRuntimeHost = { getWorkPose: () => ({}) };
   offer.enter();
-  offer.observe('chat_yarn_drag_completed', {
-    userInitiated: true, startedFarFromCat: true, endedNearCat: true,
-    startDistanceToCatPx: 320, endDistanceToCatPx: 20, directApproachDistancePx: 300,
-    pathDistancePx: 310, movementThresholdPx: 24, playable: true,
-  });
+  offerYarn(offer);
   assert.equal(offer.requests[0]?.actionId, 'cat1_play_yarn');
+});
+
+test('quiet work resumes a blocked yarn offer on provider recovery, never on a clock tick', () => {
+  const runtime = createRuntime('cat1_play_yarn', { providerReady: false });
+  runtime.win.AvatarRuntimeHost = { getWorkPose: () => ({}) };
+  runtime.enter();
+  offerYarn(runtime);
+  assert.equal(runtime.requests.length, 0);
+  assert.equal(runtime.win.nekoCatMind.getDebugSnapshot().scheduler.providerRecheckNeeded, true);
+  runtime.setProviderReady(true);
+  const checks = runtime.dryRunCalls();
+  runtime.observe('cat_elapsed', { elapsedMs: 1 });
+  assert.equal(runtime.dryRunCalls(), checks);
+  runtime.observe('cat1_stretch_done_near_chat');
+  assert.equal(runtime.requests.length, 1);
+  assert.equal(runtime.requests[0].actionId, 'cat1_play_yarn');
+  startRequest(runtime, runtime.requests[0], 'quiet-offer');
+  assert.equal(runtime.win.nekoCatMind.getDebugSnapshot().scheduler.providerRecheckNeeded, false);
+});
+
+test('quiet work never substitutes an autonomous action for a refused or expired invitation', () => {
+  const runtime = createRuntime('cat1_social_ping');
+  runtime.win.AvatarRuntimeHost = { getWorkPose: () => ({}) };
+  runtime.enter();
+  runtime.advanceNeed();
+  runtime.observe('chat_yarn_drag_completed', { userInitiated: true, interruptedYarn: true });
+  runtime.observe('cat1_stretch_done_near_chat');
+  assert.equal(runtime.dryRunCalls(), 0);
+  offerYarn(runtime);
+  assert.equal(runtime.requests.length, 0); // Social ping is available. Yarn is blocked.
+  const checks = runtime.dryRunCalls();
+  // The periodic tick and the readiness event can share a single selector pass.
+  runtime.win.dispatchEvent(new CustomEventLike('neko:cat-mind:observation', {
+    detail: { type: 'cat_elapsed', source: 'cat-mind-clock', tier: 'cat1', timestamp: runtime.now(), detail: { elapsedMs: 1 } },
+  }));
+  runtime.observe('cat1_walk_done_near_chat');
+  assert.equal(runtime.dryRunCalls(), checks + 1, 'only the offered activity is reconsidered');
+  assert.equal(runtime.requests.length, 0);
+  runtime.advanceTime(10 * 60 * 1000);
+  runtime.observe('cat1_stretch_done_near_chat');
+  assert.equal(runtime.dryRunCalls(), checks + 1);
+  assert.equal(runtime.requests.length, 0);
 });
 
 test('position presentation busy is a shared Cat Mind hard gate', () => {

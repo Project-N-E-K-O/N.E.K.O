@@ -1928,12 +1928,16 @@ export function init(): void {
         });
     }
 
+    function hasFreshIntentFor(actionId: string, timestamp: number) {
+        return getDecayedActionIntentLevel(runtimeState.actionIntentEvidence[actionId], timestamp) >= 0.05;
+    }
+
     function hasFreshActionIntent(timestamp: number) {
         if (!runtimeState.actionIntentEvidence || typeof runtimeState.actionIntentEvidence !== 'object') {
             return false;
         }
         return Object.keys(runtimeState.actionIntentEvidence).some(function (actionId) {
-            return getDecayedActionIntentLevel(runtimeState.actionIntentEvidence[actionId], timestamp) >= 0.05;
+            return hasFreshIntentFor(actionId, timestamp);
         });
     }
 
@@ -2094,12 +2098,17 @@ export function init(): void {
             return;
         }
 
-        // Keep observing needs, but don't start a walk, yarn game or social
-        // ping on the clock during quiet work. Direct interactions still win.
-        if (window.AvatarRuntimeHost?.getWorkPose?.() && !triggerTypes.some(isUserInteractionObservationType)) {
-            base.reason = 'quiet_work';
-            recordDecision(base);
-            return;
+        // A provider may become ready after an invitation. Work stays quiet on
+        // clock ticks and never replaces an offered activity with an idle one.
+        var workIntentOnly = false;
+        if (window.AvatarRuntimeHost?.getWorkPose?.()) {
+            var direct = triggerTypes.some(isUserInteractionObservationType);
+            if (!direct && (!scheduler.providerRecheckNeeded || triggerTypes.every(isClockObservationType))) {
+                base.reason = 'quiet_work';
+                recordDecision(base);
+                return;
+            }
+            workIntentOnly = !direct || triggerTypes.includes(OBSERVATION_TYPES.CHAT_YARN_DRAG_COMPLETED);
         }
 
         // 排在硬闸门之后、且合并完 deferredTriggers 之后：既不盖掉硬闸门原因，
@@ -2117,12 +2126,14 @@ export function init(): void {
         }
 
         var selectedCandidate: Candidate | null = null;
-        var idleRandomCandidate = evaluateIdleRandomCandidate(providers, triggerTypes, scheduler.lastEvaluatedAt);
-        base.candidates.push(idleRandomCandidate);
-        if (idleRandomCandidate.allowed) {
-            selectedCandidate = idleRandomCandidate;
-            base.outcome = idleRandomCandidate.actionId;
-            base.reason = 'idle_random_candidate';
+        if (!workIntentOnly) {
+            var idleRandomCandidate = evaluateIdleRandomCandidate(providers, triggerTypes, scheduler.lastEvaluatedAt);
+            base.candidates.push(idleRandomCandidate);
+            if (idleRandomCandidate.allowed) {
+                selectedCandidate = idleRandomCandidate;
+                base.outcome = idleRandomCandidate.actionId;
+                base.reason = 'idle_random_candidate';
+            }
         }
 
         var actionIds = selectedCandidate ? [] : [
@@ -2134,6 +2145,7 @@ export function init(): void {
             ACTION_IDS.CAT3_SLEEP_FEEDBACK,
         ];
         actionIds.forEach(function (actionId) {
+            if (workIntentOnly && !hasFreshIntentFor(actionId, scheduler.lastEvaluatedAt)) return;
             var candidate: Candidate = {
                 actionId: actionId,
                 score: null,
@@ -2169,7 +2181,7 @@ export function init(): void {
                     candidate.reason = typeof providerDecision.reason === 'string'
                         ? providerDecision.reason
                         : 'provider_rejected';
-                    if (getActionIntentContribution(actionId, scheduler.lastEvaluatedAt).level >= 0.05) {
+                    if (hasFreshIntentFor(actionId, scheduler.lastEvaluatedAt)) {
                         scheduler.providerRecheckNeeded = true;
                     }
                 } else {

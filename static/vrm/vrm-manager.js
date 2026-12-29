@@ -828,7 +828,7 @@ class VRMManager {
 
                 // 4. 动画更新（mixer.update → VRMA 动作）
                 if (this.animation) {
-                    this.animation.update(workPose && this.animation.isIdleAnimation ? delta * workPose.idleSpeed : delta);
+                    this.animation.update(delta, workPose?.idleSpeed);
                 }
 
                 // 5. VRM 核心更新（LookAt / SpringBone 物理）— 受画质设置影响
