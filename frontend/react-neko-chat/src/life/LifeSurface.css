@@ -66,6 +66,36 @@
 
 .life-studio [data-life-action="toggle"] span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .life-studio .nk-icon { width: 18px; height: 18px; color: var(--life-accent); flex: none; }
+
+/* History owns the last line all the way to the capsule. Use the reserved
+   tool gutter instead, including when the player lifts the history stack. */
+.compact-export-history-anchor .chat-clear-screen-tools { anchor-name: --life-history-tools; }
+.compact-music-player-mount:not(:empty) { anchor-name: --life-player; }
+.app-shell[data-compact-export-history-open="false"] .compact-music-player-mount:not(:empty) ~ .life-studio.is-compact {
+  position-anchor: --life-player;
+  bottom: clamp(8px, calc(100vh - var(--life-top) + 104px), 100vh - 44px);
+  bottom: clamp(8px, calc(anchor(top) + 4px), 100vh - 44px);
+}
+.app-shell[data-compact-export-history-open="true"] .life-studio.is-compact {
+  --life-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
+  --life-edge: min(calc(var(--life-left) + var(--life-width) - 56px), calc(100vw - 68px));
+  --life-lift: calc(100vh - var(--life-top) + 40px);
+  position-anchor: --life-history-tools;
+  left: var(--life-edge);
+  bottom: clamp(8px, var(--life-lift), 100vh - 44px);
+  left: anchor(left, var(--life-edge));
+  bottom: clamp(8px, anchor(top, var(--life-lift)), 100vh - 44px);
+  margin-bottom: 4px;
+}
+.app-shell[data-compact-export-history-open="true"] .life-studio.is-compact [data-life-action="toggle"] {
+  justify-content: center;
+  padding: 0;
+  width: 32px;
+  height: 32px;
+}
+.app-shell[data-compact-export-history-open="true"] .life-studio.is-compact [data-life-action="toggle"] span {
+  display: none;
+}
 .life-studio[data-life-discover="true"] [data-life-action="toggle"]::after {
   content: "";
   position: absolute;

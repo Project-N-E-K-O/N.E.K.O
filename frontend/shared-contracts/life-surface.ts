@@ -30,7 +30,7 @@ export interface LifeSnapshot {
   working: boolean;
   work: { key: string; kind: 'cover' | 'journal'; stage: number; complete: boolean; title: string } | null;
   discover: boolean;
-  creation_enabled?: boolean;
+  creation_enabled?: boolean | null;
   creation_locked?: boolean;
   reserved_title: string | null;
   reserved_for: string | null;

@@ -242,7 +242,8 @@ function Studio({ view, messages, openHistory }: Props & { view: LifeSnapshot })
           : tr('unavailable', 'Unavailable. Please try again later.')}</span>}
         <div className="life-row life-setting">
           <span>{tr('creation', 'Creative projects for all characters')}</span>
-          {locked ? <small>{tr('locked', 'Disabled by the system')}</small> :
+          {locked ? <small>{view.creation_locked ? tr('locked', 'Disabled by the system')
+            : tr('unavailable', 'Unavailable. Please try again later.')}</small> :
             <button type="button" role="switch" aria-checked={enabled} disabled={!!busy}
               aria-label={tr('creation', 'Creative projects for all characters')}
               data-life-action={enabled ? 'disable' : 'enable'}

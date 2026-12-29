@@ -63,10 +63,14 @@ it.each(['compact', 'full'] as const)('mounts in %s only for the connected role,
   push({ result: 'stale', op: 'choose_journal' });
   expect(screen.getByText(/The work changed/)).toHaveAttribute('role', 'status');
   expect(ops()).toEqual(['enable', 'choose_journal']);
-  push({ lanlan_name: 'B', creation_locked: true, creation_enabled: false, work: null });
+  push({ lanlan_name: 'B', creation_locked: true, creation_enabled: null, work: null });
   expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
   click('toggle');
   expect(screen.queryByRole('switch')).toBeNull();
+  expect(screen.getByText('Disabled by the system')).toBeVisible();
+  push({ lanlan_name: 'B', creation_locked: false, creation_enabled: null, work: null });
+  expect(screen.queryByRole('switch')).toBeNull();
+  expect(screen.getByText(/Unavailable/)).toBeVisible();
   expect(screen.queryByText('Moon')).toBeNull();
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(button('toggle')).toHaveFocus();

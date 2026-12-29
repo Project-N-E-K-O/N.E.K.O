@@ -51,6 +51,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     }
 
     mod.sendLifeAction = (snapshot, action) => {
+        if (action.op === 'displayed' && !undisplayed) return false;
         if (snapshot !== current || !snapshot || !active(owner) || S.isSwitchingCatgirl
             || window.nekoTerminalControl?.isHandoverPending?.()
             || character() !== snapshot.lanlan_name) return false;

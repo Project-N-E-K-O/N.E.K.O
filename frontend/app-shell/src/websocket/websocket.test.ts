@@ -578,6 +578,7 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         socket.deliver({ ...finished, revision: 'new-day' });
         expect(snapshot().discover).toBe(true);
         expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'displayed' })).toBe(true);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'displayed' })).toBe(false);
         socket.deliver({ ...finished, revision: 'new-day' });
         expect(snapshot().discover).toBe(false);
         socket.deliver({ ...finished, discover: true });
