@@ -324,14 +324,15 @@ async def test_new_credit_behind_a_blocked_recovery(window, work_clock, monkeypa
         entered, release = asyncio.Event(), asyncio.Event()
         perform = studio._perform
 
-        async def hold_second(change):
+        async def hold_second(change) -> None:
             if change.credit_for and change.credit_for[2] == 30:
                 entered.set()
                 await release.wait()
             if arrival == "busy_again" and change.credit_for and change.credit_for[2] == 45:
                 with _locked_book(ledger, monkeypatch):
-                    return await perform(change)
-            await perform(change)
+                    await perform(change)
+            else:
+                await perform(change)
 
         monkeypatch.setattr(studio, "_perform", hold_second)
         sync = asyncio.create_task(_action(owner, "sync"))
