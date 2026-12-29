@@ -30,8 +30,10 @@ def _issue(owner, studio, agenda, today, controller):
     generation = owner.reload_generation
 
     def current():
+        # A connected shelf can precede the first chat session. Let that
+        # session open exactly once. Ordinary chat turns don't own this view.
         return (
-            session.current(owner, owner.input_revision, generation)
+            session.current(owner, owner.input_revision, generation, allow_start=True)
             and controller.current(owner.manager)
             and getattr(owner.manager, "user_language", None) == language
             and owner.component("life") is studio and studio.today() == today
