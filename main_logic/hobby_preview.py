@@ -268,7 +268,7 @@ def _read_file(
     path: Path, *, collection: bool = False, completed_kind: str | None = None,
     preferences_only: bool = False, require_existing: bool = False, current_view: bool = False,
     book_only: bool = False, recent_field: str | None = None, album: bool = False, previous=None,
-    first_format=None, shown_cover=None, plan=None,
+    first_format=None, shown_cover=None, plan=None, reserved_cover=None,
 ) -> tuple[Work, ...] | dict:
     try:
         if (
@@ -300,7 +300,13 @@ def _read_file(
                     preferences_only=preferences_only or book_only, recent_field=recent_field, previous=previous,
                     plan=plan,
                 )
-                if first_format is not None:
+                if reserved_cover is not None:
+                    row, = db.execute(
+                        "SELECT id, kind, created, seconds, edition, title, content FROM works "
+                        "WHERE id=? AND kind='cover' LIMIT 2", (reserved_cover,),
+                    )
+                    result = (_displayed_work(db, row, reserved_cover, 0),)
+                elif first_format is not None:
                     result = {"first": _first_format(db, result, first_format)}
                 elif shown_cover is not None:
                     source, digest, title = shown_cover
@@ -392,6 +398,14 @@ def verify_previous(identity, previous, kind, title) -> bool:
     """Check exactly one known completion, without reading preferences or returning a body."""
     original, = _read_file(_path(identity), previous=previous)
     return (original.kind, original.title) == (kind, title)
+
+
+def read_reserved_cover(identity: tuple[Path, str], work_id: str) -> Work:
+    """Only the cover from the role's naming appointment, even after another draft opens."""
+    if not _valid_id(work_id):
+        raise ValueError("Hobby ledger unavailable")
+    work, = _read_file(_path(identity), reserved_cover=work_id)
+    return work
 
 
 def read_completed_pair(identity: tuple[Path, str], kind: str) -> tuple[Work, ...]:

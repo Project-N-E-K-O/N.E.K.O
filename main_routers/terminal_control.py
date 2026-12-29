@@ -98,6 +98,8 @@ UNMIRRORED_TYPES = frozenset({
     CONTROL_TYPE,
     # Per connection: the reply to this socket's own ping.
     "pong",
+    # A local studio snapshot and its actions belong to one controlling page.
+    "life_surface",
     # Status codes change local state (e.g. stop recording).
     "status",
     # The controller's own input, microphone and screenshots.
@@ -562,9 +564,9 @@ def _mirror_text(character_name: str, websocket: Any, text: str) -> None:
         if message_type == "chat_blocks":
             request = payload.get("request_id")
             metadata = payload.get("metadata")
-            if (isinstance(request, str) and request.startswith("work-note:")
+            if (isinstance(request, str) and request.startswith(("work-note:", "hobby:life:"))
                     and isinstance(metadata, dict) and metadata.get("source") == "system"):
-                return  # A local bookmark reply is only for the requesting controller.
+                return  # A local bookmark or original is only for the requesting controller.
         if message_type == "nekopower_question":
             from main_logic.role_runtime import action_confirm
 

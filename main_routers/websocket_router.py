@@ -1854,6 +1854,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 if message.get("action") == "reviewed_input_activity":
                     # UI activity carries no authority and must not close an active recorder.
                     continue
+                if message.get("action") == "life_surface":
+                    # An old page's display receipt must not displace a voice recorder.
+                    continue
                 if message.get("action") == "screen_inspection_response":
                     # A late screen-read reply from a displaced window. Its
                     # request belonged to this socket and is already
@@ -1942,6 +1945,14 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # its greeting would start a new turn, so it is skipped. The
                 # finished cat time is used up so no later return reuses it.
                 session_manager[lanlan_name].consume_goodbye_cycle_duration()
+                continue
+
+            if action == "life_surface":
+                if not _terminals.input_blocked(_terminal) and not _visit_socket_bound(websocket):
+                    from main_logic.role_runtime import life_surface
+
+                    # Reading an original or settling work must never hold up microphone frames.
+                    _fire_task(life_surface.handle(session_manager[lanlan_name], websocket, message))
                 continue
 
             if action == "browser_pairing":

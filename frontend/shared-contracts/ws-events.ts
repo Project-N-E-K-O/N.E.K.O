@@ -30,6 +30,7 @@ export const WS_EVENTS = {
   game_route_speech_cancel: ['game_type', 'session_id', 'sdk_speech_correlation_id'],
   game_window_state_change: ['action', 'game_type'],
   jukebox_control: ['command'],
+  life_surface: ['lanlan_name', 'revision', 'mode', 'working', 'work', 'discover'],
   mini_game_invite_options: ['game_type', 'session_id', 'options'],
   mini_game_invite_resolved: ['action', 'session_id'],
   music_allowlist_add: ['domains'],
@@ -93,6 +94,7 @@ export type WsAction =
   | 'goodbye_state'
   | 'greeting_check'
   | 'language_update'
+  | 'life_surface'
   | 'music_playback_state'
   | 'pause_session'
   | 'ping'
