@@ -48,12 +48,14 @@ from typing import Optional, Callable, Dict, Any, Awaitable, List  # noqa: F401
 
 from enum import Enum
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from main_logic.tool_calling import (  # noqa: F401
     OnToolCallCallback,
     ToolCall,
     ToolDefinition,
+    ToolInputKey,
     ToolResult,
     parse_arguments_json,
 )
@@ -99,6 +101,120 @@ import contextvars as _contextvars  # noqa: E402
 RESPONSE_DONE_SID_ROTATION: "_contextvars.ContextVar[bool]" = _contextvars.ContextVar(
     "response_done_sid_rotation", default=False,
 )
+
+_transcript_rotation = _contextvars.ContextVar("transcript_rotation", default=None)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class GeminiExternalInput:
+    """Identity of one provider submission, retained until its terminal event."""
+
+    speech_id: str | None
+    prepared_connection: int
+    connection: int
+
+    def current_for(self, client, speech_id: str | None) -> bool:
+        return (
+            bool(speech_id) and self.speech_id == speech_id
+            and self is client._gemini_external_outcome_token
+            and self.connection == client._connection_generation
+        )
+
+
+class TranscriptRotation:
+    """Pair a native transcript callback with the reply that opens after it.
+
+    The host alone supplies the opaque registration. A child task, another
+    client, or the next utterance cannot inherit a callback's binding.
+    """
+
+    def __init__(self, client, *, after_reply=False, item_id=None):
+        self.client = client
+        self.item_id = item_id
+        self.opened_sid = None
+        self.scope = getattr(client, "_tool_scope_generation", 0)
+        self.after_reply = after_reply
+        self.tool_received = False
+        self.completed = False
+        self.previous_admission = None
+        self.first_on_connection = getattr(client, "_voice_connection_epoch", None) == (
+            getattr(client, "_connection_generation", None), getattr(client, "_current_turn_epoch", None)
+        )
+        self.external = None
+        self.registration = None
+        # A recorded tool call must not retain the live client.
+        self.tool_key = ToolInputKey()
+
+    def successor(self, *, new_input: bool, interrupted: bool = False):
+        """A new utterance gets a fresh receipt. A late onset keeps the existing one."""
+        successor = TranscriptRotation(self.client, after_reply=new_input or self.after_reply or interrupted)
+        if new_input:
+            # A tool-only reply never opened a new host ID. Keep proof of
+            # its admission for the next rotation, never its refusal.
+            successor.previous_admission = self.registration or self.previous_admission
+            if self.registration is None:
+                # One bounded marker until the combined transcript is admitted.
+                successor.tool_key = ToolInputKey(
+                    owner=self.tool_key.owner, provisional_serial=self.tool_key.provisional_serial,
+                )
+        else:
+            successor.previous_admission = self.previous_admission
+            successor.tool_key = self.tool_key
+            successor.registration = self.registration
+            successor.tool_received = self.tool_received
+            successor.completed = self.completed
+        return successor
+
+    def opened(self, sid):
+        """Server VAD opens a reply before its transcript. Gemini does the reverse."""
+        if self.item_id:
+            self.opened_sid = sid
+            self.client._pending_voice_rotation = self
+        else:
+            self.release()
+
+    def submitted_for(self, speech_id: str | None) -> bool:
+        """Only the reply to this still-active external input can carry its ID."""
+        external = self.external
+        return isinstance(external, GeminiExternalInput) and external.current_for(self.client, speech_id)
+
+    def follows(self, scope: int) -> bool:
+        """A new transcript after a settled reply also works without VAD events."""
+        return self.after_reply or self.scope > scope
+
+    @classmethod
+    def pending(cls, client):
+        value = getattr(client, "_pending_voice_rotation", None)
+        if (isinstance(value, cls) and value.client is client
+                and value.scope == getattr(client, "_tool_scope_generation", 0)
+                and (not value.item_id or value.opened_sid == client._read_host_turn_id())):
+            return value
+        return None
+
+    def release(self):
+        """Retire just this pairing, never a newer input from another callback."""
+        if getattr(self.client, "_pending_voice_rotation", None) is self:
+            self.client._pending_voice_rotation = None
+
+    @contextmanager
+    def bind(self, *, admitting=False):
+        token = _transcript_rotation.set((self, asyncio.current_task(), admitting))
+        try:
+            yield
+        finally:
+            _transcript_rotation.reset(token)
+
+    @staticmethod
+    def current(client, *, admitting=False):
+        binding = _transcript_rotation.get()
+        if binding is not None:
+            rotation, task, phase = binding
+            if (phase == admitting and task is asyncio.current_task() and client is rotation.client
+                    and rotation.scope == getattr(client, "_tool_scope_generation", 0)):
+                return rotation
+        return None
+
+
 # Retain at least this many random hex digits after truncation (80 bits), making same-connection collisions negligible.
 _CLIENT_ITEM_ID_MIN_RANDOM_HEX = 20
 

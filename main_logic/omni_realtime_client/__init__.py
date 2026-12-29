@@ -33,6 +33,7 @@ from ._shared import (  # noqa: F401 - preserve the legacy module namespace
     ToolCall,
     ToolDefinition,
     ToolResult,
+    TranscriptRotation,
     TurnDetectionMode,
     VisualDeliveryMode,
     VISION_ANALYSIS_MAX_TOKENS,

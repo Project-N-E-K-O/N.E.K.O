@@ -253,6 +253,9 @@ class _ResponseExternalTurnsMixin:
             # losing the user's turn.
             #
             # Use Offline's ladder: sample, compress, and drop only as last resort, keeping at least one image.
+            # Another utterance may become current during image compression.
+            # Dropping stale frames still sends the original utterance's text.
+            prepared_input = (self._read_host_turn_id(), self._connection_generation)
             _fitted, _notice = await _responses_facade.fit_images_to_turn_budget(
                 list(staged_images),
                 _responses_facade.TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES,
@@ -315,6 +318,7 @@ class _ResponseExternalTurnsMixin:
                 #      invalidate this turn's record.
             await self._submit_external_gemini_turn(
                 clean,
+                prepared_input=prepared_input,
                 images_bytes=images_bytes,
                 visual_still_owned=visual_still_owned,
                 screen_consent_holds=screen_consent_holds,
@@ -883,6 +887,7 @@ class _ResponseExternalTurnsMixin:
         self,
         text: str,
         *,
+        prepared_input: tuple[str | None, int] | None = None,
         images_bytes: tuple[bytes, ...] = (),
         visual_still_owned=None,
         screen_consent_holds=None,
@@ -906,6 +911,13 @@ class _ResponseExternalTurnsMixin:
         frame_source = str(
             source or getattr(self, "_latest_image_source", "") or "unknown"
         )
+        from ._shared import GeminiExternalInput
+
+        # Capture before any wait: a newer input can take the host ID while
+        # the previous external turn is being retired.
+        if prepared_input is None:
+            prepared_input = (self._read_host_turn_id(), self._connection_generation)
+        speech_id, prepared_connection = prepared_input
         submit_task = _responses_facade.asyncio.current_task()
         # Previous external turn may still await its terminal event: overlapping utterance B's prepare can run
         # **before** A's SDK send, when no token exists to quarantine, so prepare's
@@ -918,6 +930,21 @@ class _ResponseExternalTurnsMixin:
         if getattr(self, "_gemini_external_outcome_token", None) is not None:
             self._start_gemini_external_submit_quarantine()
             await self._await_gemini_external_quarantine()
+
+        # Cancellation while Core joins the old listener leaves no submission
+        # token. The next send must still recover this connection's listener.
+        generation = self._connection_generation
+        restart = self.on_external_submit_reconnect
+        if self._gemini_listener_pending == generation and restart is not None:
+            connection = self._gemini_session
+            if (
+                connection is None
+                or not await restart()
+                or generation != self._connection_generation
+                or connection is not self._gemini_session
+                or self._gemini_external_outcome_token is not None
+            ):
+                raise RuntimeError("Gemini external input lost its receive loop")
         # An external-ASR turn **is** a new user utterance, but bypasses
         # _transport's _user_recent_activity_time update sites (audio never reaches provider).
         # Without updating, _is_new_turn classifies its first content as late continuation: _interrupted suppresses
@@ -959,8 +986,10 @@ class _ResponseExternalTurnsMixin:
                 )
             images_bytes = kept_images
         self._user_recent_activity_time = _responses_facade.time.time()
-        outcome_token = object()
         self._gemini_external_submit_task = submit_task
+        # Quarantine can reconnect this client. Only the connection actually
+        # receiving the submission may answer it.
+        outcome_token = GeminiExternalInput(speech_id, prepared_connection, self._connection_generation)
         self._gemini_external_outcome_token = outcome_token
         accepted = False
         quarantined = False
