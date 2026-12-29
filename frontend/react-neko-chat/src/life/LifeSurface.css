@@ -23,7 +23,7 @@
 /* Keep the folded tab tied to the capsule even when history is closed. */
 .life-studio.is-compact {
   --life-left: var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw));
-  --life-top: var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh));
+  --life-top: calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) - var(--compact-stack-above-reserve, 0px));
   position: fixed;
   left: clamp(8px, calc(var(--life-left) + 20px), 100vw - 124px);
   bottom: clamp(8px, calc(100vh - var(--life-top) + 3px), 100vh - 44px);

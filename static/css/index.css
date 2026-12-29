@@ -1542,8 +1542,8 @@ body.neko-game-active [id$="-lock-icon"] {
     pointer-events: none;
 }
 
-/* 灵感选项挂在 body 上（100002）。工具弹窗打开时抬高聊天窗这一层，选项留在原位。 */
-#react-chat-window-overlay:has(.compact-tool-pop:not(.is-leaving)) {
+/* 灵感选项挂在 body 上（100002）。工具弹窗或紧凑创作台展开时抬高聊天窗，收起即恢复。 */
+#react-chat-window-overlay:has(.compact-tool-pop:not(.is-leaving), .life-studio.is-compact > [data-life-panel]) {
     --compact-tool-pop-z-offset: 3;
 }
 
