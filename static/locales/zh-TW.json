@@ -2009,6 +2009,7 @@
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
             "hopscotch": "Hopscotch",
+            "haryai": "HaryAI",
             "vllm_omni": "vLLM-Omni",
             "gptsovits": "GPT-SoVITS"
         },
@@ -2101,6 +2102,7 @@
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
             "hopscotch": "Hopscotch",
+            "haryai": "HaryAI",
             "vllm_omni": "vLLM-Omni"
         },
         "freeVersionNoApiKey": "免費版無需API Key",

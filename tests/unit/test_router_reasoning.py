@@ -20,6 +20,7 @@ MARTLLM = 'https://api.martllm.com/v1'
 WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
 NODECODE = 'https://api.nodecode.ai/v1'
 HOPSCOTCH = 'https://api.hopscotchlabs.ai/v1'
+HARYAI = 'https://api.haryai.com/v1'
 STANDARDCOMPUTE = 'https://api.stdcmpt.com/v1'
 GLM_CODING_PLAN = 'https://open.bigmodel.cn/api/coding/paas/v4'
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
@@ -29,7 +30,7 @@ _DIALECTS = {
     OPPER: 'opper', ORCAROUTER: 'orcarouter', OPENROUTER: 'openrouter', REQUESTY: 'requesty',
     ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', NODECODE: 'nodecode',
     HOPSCOTCH: 'hopscotch', STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
-    GLM_CODING_PLAN: 'glm_coding_plan',
+    GLM_CODING_PLAN: 'glm_coding_plan', HARYAI: 'haryai',
 }
 
 
@@ -696,3 +697,31 @@ def test_hopscotch_maps_only_measured_glm_ids():
         bodies, _ = _wire_bodies(model, HOPSCOTCH, ({},))
         assert 'thinking' not in bodies[0]
         assert 'reasoning_effort' not in bodies[0]
+
+
+@pytest.mark.unit
+def test_haryai_default_model_sends_the_native_deepseek_bodies():
+    """HaryAI keeps the vendor's id, so every slot's default uses the registered DeepSeek forms.
+    The provider row covers every model on the host, so the cap stays in max_completion_tokens
+    and memory calls send no extra_body."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['haryai']
+    assert profile['OPENROUTER_URL'] == HARYAI
+    model = 'deepseek-flash'
+    assert {v for k, v in profile.items() if k.endswith('_MODEL')} == {model}
+    assert P.resolve_router_model(model, _dialect(HARYAI)) == model
+    assert P.MODELS_EXTRA_BODY_MAP[model] is P.EXTRA_BODY_CLAUDE
+    memory = P.memory_thinking_extra_body(_dialect(HARYAI), 8192)
+    assert memory is None
+    bodies, _ = _wire_bodies(model, HARYAI, (
+        {}, {'extra_body': focus_extra_body(model, _dialect(HARYAI))},
+        {'extra_body': memory}, {'max_completion_tokens': 64},
+    ))
+    assert [body.get('thinking') for body in bodies] == [
+        {'type': 'disabled'}, {'type': 'enabled'}, None, {'type': 'disabled'},
+    ]
+    assert [body.get('reasoning_effort') for body in bodies] == [None, None, None, None]
+    assert P.get_token_limit_field(_dialect(HARYAI)) == 'max_completion_tokens'
+    assert bodies[3]['max_completion_tokens'] == 64
+    assert 'max_tokens' not in bodies[3]

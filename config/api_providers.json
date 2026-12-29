@@ -460,6 +460,19 @@
       "vision_model": "z-ai/glm-5.3-flash",
       "agent_model": "z-ai/glm-5.3-flash"
     },
+    "haryai": {
+      "key": "haryai",
+      "name": "HaryAI",
+      "description": "第三方多模型网关，OpenAI 兼容接口，预付余额按量计费，国内版不支持",
+      "openrouter_url": "https://api.haryai.com/v1",
+      "conversation_model": "deepseek-flash",
+      "memory_model": "deepseek-flash",
+      "recognition_model": "deepseek-flash",
+      "decision_model": "deepseek-flash",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "deepseek-flash",
+      "agent_model": "deepseek-flash"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni",
@@ -547,6 +560,7 @@
     "worldrouter": "ASSIST_API_KEY_WORLDROUTER",
     "nodecode": "ASSIST_API_KEY_NODECODE",
     "hopscotch": "ASSIST_API_KEY_HOPSCOTCH",
+    "haryai": "ASSIST_API_KEY_HARYAI",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -660,6 +674,10 @@
     },
     "hopscotch": {
       "config_field": "assistApiKeyHopscotch",
+      "restricted": true
+    },
+    "haryai": {
+      "config_field": "assistApiKeyHaryai",
       "restricted": true
     },
     "vllm_omni": {
