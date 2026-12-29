@@ -276,8 +276,10 @@
                 this.attachLayeredPointerTracking();
             } else {
                 this.detachLayeredPointerTracking();
+                const recenter = this.layeredPointer.active && !window.AvatarRuntimeHost?.getWorkPose?.(this);
                 this.resetLayeredPointerTracking();
                 if (this.isLayeredActive()) {
+                    this.layeredPointer.dirty = recenter;
                     this.startLayeredAnimationLoop({ preserveTimeline: true });
                 }
             }
@@ -624,6 +626,21 @@
             this.layeredPointer.clientY = event.clientY;
             this.layeredPointer.active = true;
             this.layeredPointer.at = performance.now();
+            if (window.AvatarRuntimeHost?.getWorkPose?.(this)) return;
+            // Distinct positions outside the canvas can clamp to the same
+            // target, even though their distances from each layer differ.
+            this.layeredPointer.dirty = true;
+            this.startLayeredAnimationLoop({ preserveTimeline: true });
+        }
+
+        refreshLayeredWorkPose() {
+            if (this._renderingPaused || this._reviewedHidden || this._trackedPlayback
+                || !this.isLayeredActive() || this.isLayeredPlusModel() || !this.hasLayeredPointerTracking()) return;
+            const pose = window.AvatarRuntimeHost?.getWorkPose?.(this);
+            if (pose?.x === this._layeredWorkPose?.x && pose?.y === this._layeredWorkPose?.y) return;
+            // Wake the ordinary loop for one draw, then let interpolation
+            // decide whether another frame is needed.
+            this.layeredPointer.dirty = true;
             this.startLayeredAnimationLoop({ preserveTimeline: true });
         }
 
@@ -1286,7 +1303,9 @@
             const hasWiggleMotion = layerMotionEnabled
                 && Math.abs(Number(layerState.wiggle_amp) || 0) > 0.0001
                 && Math.abs(Number(layerState.wiggle_freq || layerState.rot_frq) || 0) > 0.0001;
-            const hasFrameAnimation = spriteSheetEnabled && this.stateHasFrameAnimation(layerState);
+            // Mouse-selected sheets advance towards a target, not with time.
+            const hasFrameAnimation = spriteSheetEnabled && !this.stateHasAnimateToMouseSheet(layerState)
+                && this.stateHasFrameAnimation(layerState);
             return hasXMotion || hasYMotion || hasWiggleMotion || this.stateHasRemixLayerOscillation(layerState) || hasFrameAnimation;
         }
 
@@ -2960,7 +2979,9 @@
                     return;
                 }
                 if (this._layeredAnimationNeedsFullRate(timestamp)) {
-                    const activeTimerFps = this._resolveActiveTimerTickFps();
+                    const hiddenPointer = typeof document !== 'undefined' && document.hidden
+                        && (this.layeredPointer?.dirty || this.layeredPointer?.settling);
+                    const activeTimerFps = hiddenPointer ? null : this._resolveActiveTimerTickFps();
                     if (activeTimerFps != null) {
                         this._scheduleLayeredAnimationTimer(tick, activeTimerFps);
                     } else {
@@ -3278,13 +3299,17 @@
             return this.isRemixBlinkLayer(layerState) ? REMIX_BLINK_TARGET_FOLLOW_MULTIPLIER : 1;
         }
 
-        layeredPointerForLayer(layer, layerState, frame, timestamp = performance.now(), delay = 0.1) {
-            const pointer = this.updateLayeredPointer(timestamp, delay);
+        layeredPointerForLayer(layer, layerState, frame, timestamp = performance.now(), delay = 0.1, snapshot = false) {
             const desk = window.AvatarRuntimeHost?.getWorkPose?.(this);
             if (desk) {
-                // PNG layer coordinates point down, unlike Cubism and VRM.
-                return { x: desk.x, y: -desk.y };
+                // PNG Y points down. Mouse sheets use distances in the
+                // layer's follow range, never the live cursor coordinates.
+                const x = desk.x, y = -desk.y;
+                return { x, y, active: true,
+                    rawX: x * Math.abs(this.remixNumber(layerState, 'pos_x_max')) || 0,
+                    rawY: y * Math.abs(this.remixNumber(layerState, 'pos_y_max')) || 0 };
             }
+            const pointer = snapshot ? this.layeredPointer : this.updateLayeredPointer(timestamp, delay);
             const clientX = Number(pointer.clientX);
             const clientY = Number(pointer.clientY);
             if (!Number.isFinite(clientX) || !Number.isFinite(clientY) || !this.canvasElement) return pointer;
@@ -3322,6 +3347,8 @@
         }
 
         layeredPointerNeedsFrame(timestamp = performance.now()) {
+            if (this.layeredPointer?.dirty || this.layeredPointer?.settling) return true;
+            if (window.AvatarRuntimeHost?.getWorkPose?.(this)) return false;
             if (!this.isMouseTrackingEnabled()) return false;
             if (!this.hasLayeredPointerTracking()) return false;
             const pointer = this.layeredPointer || {};
@@ -3366,6 +3393,9 @@
             const drag = this.currentLayeredDragVelocity(timestamp);
             if (Math.hypot(drag.x, drag.y) > 1) return true;
             for (const state of this.layeredPhysicsByLayer.values()) {
+                // Pointer layers report remaining motion as they draw.
+                // A layer hidden mid-transition mustn't keep the loop alive.
+                if (state.pointerSettling != null) continue;
                 if (Math.abs(Number(state.x) || 0) > 0.02
                     || Math.abs(Number(state.y) || 0) > 0.02
                     || Math.abs(Number(state.rotation) || 0) > 0.0005
@@ -3442,17 +3472,24 @@
             const speed = Math.max(0, this.remixNumber(layerState, 'animate_to_mouse_speed', 1));
             physicsState.frameH = this.moveToward(Number(physicsState.frameH ?? targetFrameX), targetFrameX, speed);
             physicsState.frameV = this.moveToward(Number(physicsState.frameV ?? targetFrameY), targetFrameY, speed);
+            if (speed > 0 && (physicsState.frameH !== targetFrameX || physicsState.frameV !== targetFrameY)) {
+                physicsState.pointerSettling = true;
+            }
             return Math.max(0, Math.min(frame.frames - 1, Math.floor(physicsState.frameV) * hframes + Math.floor(physicsState.frameH)));
         }
 
-        layeredPhysicsTransform(layer, layerState, timestamp = performance.now(), frame = null) {
+        layeredPhysicsTransform(layer, layerState, timestamp = performance.now(), frame = null, snapshot = false) {
             const hasPhysics = this.stateHasRemixPhysics(layerState);
             const hasMouseSheet = this.stateHasAnimateToMouseSheet(layerState);
             if (!hasPhysics && !hasMouseSheet) {
                 return { x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, meshX: 0, meshY: 0, frame: null };
             }
             const key = this.layeredPhysicsKey(layer);
+            const tracksPointer = this.stateHasPointerTracking(layerState);
             let state = this.layeredPhysicsByLayer.get(key);
+            // An export samples pointer motion without advancing the live
+            // interpolation or its stop condition. Only exports copy state.
+            if (snapshot && tracksPointer && state) state = { ...state };
             if (!state) {
                 state = {
                     x: 0,
@@ -3471,7 +3508,7 @@
                     lastMouseY: null,
                     lastTime: timestamp
                 };
-                this.layeredPhysicsByLayer.set(key, state);
+                if (!snapshot || !tracksPointer) this.layeredPhysicsByLayer.set(key, state);
             }
 
             const dt = Math.max(0.001, Math.min(0.05, (timestamp - (state.lastTime || timestamp)) / 1000 || 1 / 60));
@@ -3485,8 +3522,8 @@
             const mouseDelay = this.remixNumber(layerState, 'mouse_delay', 0.1);
             const pointerDelay = this.remixPointerDelay(layerState, mouseDelay);
             const targetFollowMultiplier = this.remixTargetFollowMultiplier(layerState);
-            const pointer = this.stateHasPointerTracking(layerState)
-                ? this.layeredPointerForLayer(layer, layerState, frame, timestamp, pointerDelay)
+            const pointer = tracksPointer
+                ? this.layeredPointerForLayer(layer, layerState, frame, timestamp, pointerDelay, snapshot)
                 : { x: 0, y: 0 };
             const followsMouseVelocity = this.remixBool(layerState, 'follow_mouse_velocity');
             let velocity = { mouseDeltaX: 0, mouseDeltaY: 0, distanceX: 0, distanceY: 0, distanceLength: 0 };
@@ -3605,7 +3642,7 @@
             targetX -= drag.x * dragSpeed * 0.011;
             targetY -= drag.y * dragSpeed * 0.011;
             if (this.layeredRuntimeFeatureEnabled('physics_v2') && this.remixBool(layerState, 'drag_snap')) {
-                const pointerActive = !!this.layeredPointer?.active;
+                const pointerActive = tracksPointer ? !!pointer.active : !!this.layeredPointer?.active;
                 if (!pointerActive && Math.hypot(drag.x, drag.y) < 1) {
                     targetX = 0;
                     targetY = 0;
@@ -3635,7 +3672,19 @@
             state.stretch += (targetStretch - state.stretch) * 0.15;
             state.scaleX += (followScaleX - state.scaleX) * Math.max(0, Math.min(1, mouseDelay * dt * 60));
             state.scaleY += (followScaleY - state.scaleY) * Math.max(0, Math.min(1, mouseDelay * dt * 60));
+            // A nonzero gaze is a resting position. Only the remaining
+            // distance to the target requires another frame.
+            state.pointerSettling = tracksPointer ? (
+                (follow > 0 && (Math.abs(state.x - targetX) > 0.02 || Math.abs(state.y - targetY) > 0.02
+                    || (!followsMouseVelocity && (Math.abs(state.targetX - desiredX) > 0.02
+                        || Math.abs(state.targetY - desiredY) > 0.02))))
+                || Math.abs(state.rotation - targetRotation) > 0.0005
+                || Math.abs(state.stretch - targetStretch) > 0.0005
+                || (mouseDelay > 0 && (Math.abs(state.scaleX - followScaleX) > 0.0005
+                    || Math.abs(state.scaleY - followScaleY) > 0.0005))
+            ) : null;
             const animatedFrame = this.updateAnimateToMouseFrame(layerState, frame, pointer, state);
+            if (!snapshot && state.pointerSettling && this.layeredPointer) this.layeredPointer.settling = true;
 
             return {
                 x: state.x,
@@ -4050,6 +4099,11 @@
         }
 
         drawLayeredState(stateName = this.state || 'idle', timestamp = performance.now(), renderTarget = null) {
+            // Consume a requested draw even when the canvas is unavailable.
+            if (!renderTarget && this.layeredPointer) {
+                this.layeredPointer.dirty = false;
+                this.layeredPointer.settling = false;
+            }
             if (!this.isLayeredActive() || !this.canvasElement) return false;
             const canvas = renderTarget?.canvas || this.canvasElement;
             const ctx = canvas.getContext('2d');
@@ -4096,6 +4150,7 @@
             if (this.isLayeredPlusModel()) {
                 return this.drawPlusLayerTree(ctx, layers, stateName, timestamp);
             }
+            if (!renderTarget) this._layeredWorkPose = window.AvatarRuntimeHost?.getWorkPose?.(this);
             const modelMotion = this.modelMotionTransform(stateName, timestamp);
             const layerMotionEnabled = this.layeredRuntimeFeatureEnabled('layer_motion');
             const canvasPadding = Number(this.layeredCanvasPadding) || 0;
@@ -4107,7 +4162,7 @@
                     if (!img) return;
                     const layerState = this.layerStateForRender(layer, stateName);
                     const frame = this.stateFrameInfo(layer, layerState, img, timestamp);
-                    const physics = this.layeredPhysicsTransform(layer, layerState, timestamp, frame);
+                    const physics = this.layeredPhysicsTransform(layer, layerState, timestamp, frame, !!renderTarget);
                     const drawFrame = physics.frame === null || physics.frame === undefined
                         ? frame
                         : this.stateFrameInfo(layer, layerState, img, timestamp, physics.frame);
@@ -8385,6 +8440,7 @@
 
     // 监听帧率变更事件（与 live2d-core.js / vrm-manager.js / mmd-core.js 同名事件对齐）
     if (typeof window.addEventListener === 'function') {
+        window.addEventListener('neko:life-surface', () => window.pngtuberManager?.refreshLayeredWorkPose?.());
         window.addEventListener('neko-frame-rate-changed', () => {
             const manager = window.pngtuberManager;
             if (manager && typeof manager.applyTargetFrameRate === 'function') {
