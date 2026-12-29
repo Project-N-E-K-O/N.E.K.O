@@ -367,6 +367,16 @@ def test_required_locale_keys_exist_in_all_locales():
 
 
 @pytest.mark.unit
+def test_archived_draft_card_uses_python_format_fields():
+    # The server formats this card before sending it, unlike the i18next panel.
+    for locale_path in sorted(LOCALES_DIR.glob("*.json")):
+        labels = json.loads(locale_path.read_text(encoding="utf-8"))["lifeSurface"]
+        text = labels["archivedLabel"].format(stage=3, date="2026-12-29")
+        assert "3" in text and "2026-12-29" in text, locale_path.name
+        assert "{" not in text and "}" not in text, locale_path.name
+
+
+@pytest.mark.unit
 def test_avatar_tool_rps_ui_keys_exist_in_all_locales():
     invalid_by_locale: dict[str, list[str]] = {}
     locale_paths = sorted(LOCALES_DIR.glob("*.json"))

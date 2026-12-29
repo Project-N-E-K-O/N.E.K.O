@@ -20,7 +20,7 @@ from time import time
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from . import hobby_chapters, hobby_neighbours, hobby_titles
+from . import hobby_chapters, hobby_life, hobby_motivation, hobby_neighbours, hobby_titles
 
 _KINDS = ("cover", "journal")
 _INCLINATIONS = {"restful": "journal", "playful": "cover"}
@@ -838,6 +838,10 @@ class VisitWithdrawn(Exception):
     """The automatic visit ended before selection. No draft was changed."""
 
 
+_Snapshot = tuple[Work | None, dict[str, Skill], dict[str, str], str | None]
+_LifeView = tuple[hobby_motivation.Motivation, hobby_life.Entry | None, tuple[str, ...]]
+
+
 class LedgerBusy(RuntimeError):
     """A normal root did not grant the write. The transaction has not started."""
 
@@ -966,8 +970,8 @@ class HobbyLedger:
             return _preferences(db)
 
     def snapshot(
-        self, *, include_stage_result=False, include_draft=False,
-    ) -> tuple[Work | None, dict[str, Skill], dict[str, str], str | None]:
+        self, *, include_stage_result=False, include_draft=False, include_life=False,
+    ) -> _Snapshot | tuple[*_Snapshot, _LifeView | None]:
         """Observe active work, shelf counts and draft identity in one read transaction."""
         with self._db() as db:
             row = _active(db)
@@ -983,12 +987,54 @@ class HobbyLedger:
                 prior = _boundary_entry(db, work)
                 if prior is not None:
                     work = replace(work, prior_stage=prior)
-            return work, _skills(db), _preferences(db), _cover_draft(db)
+            agenda = work.agenda if work else None
+            cover_id = _cover_draft(db) if agenda is None else (agenda.cover.id if agenda.cover else None)
+            snapshot = work, _skills(db), _preferences(db), cover_id
+            if not include_life:
+                return snapshot
+            try:
+                view = self._life_view(db, work.id if work else None, agenda)
+            except Exception:
+                # The optional projection cannot invalidate an already settled draft.
+                view = None
+            return *snapshot, view
 
     def read_agenda(self) -> Agenda | None:
         """Read the same view without opening a draft or creating a book."""
         with self._db(timeout=0.25) as db:
             return _agenda(db)
+
+    @staticmethod
+    def _life_drafts(db):
+        # The original partial index permits at most one draft per kind.
+        return db.execute(
+            f"SELECT id, kind FROM works WHERE seconds < {_FINISH} ORDER BY rowid DESC"
+        ).fetchall()
+
+    @classmethod
+    def _life_view(cls, db, work_id, agenda=None):
+        store = hobby_life.Store(db)
+        current = store.entry(work_id) if work_id else None
+        # The ordinary studio snapshot has already read both draft references
+        # under this exact transaction. Standalone readers still need the index.
+        drafts = (cls._life_drafts(db) if agenda is None else
+                  ((draft.id, draft.kind) for draft in (agenda.cover, agenda.journal) if draft))
+        rested = []
+        for draft_id, kind in drafts:
+            item = current if draft_id == work_id else store.entry(draft_id)
+            if item.rested:
+                rested.append(kind)
+        if agenda is not None and len(rested) == len(_KINDS):
+            # The agenda is keyed by kind. The recovery list is newest first.
+            rested = [row["kind"] for row in cls._life_drafts(db)]
+        return store.read(), current, tuple(rested)
+
+    def read_life(self) -> _LifeView:
+        """Read the role, current selection and recoverable kinds together, without opening a body."""
+        if not self.path.exists():
+            return hobby_motivation.Motivation(), None, ()
+        with self._db(timeout=0.25) as db:
+            return self._life_view(db, db.execute("SELECT active FROM book").fetchone()[0])
 
     def change_naming(
         self, work_id: str, revision: int, day: date | None, *, choice: int | None, restore: bool,
@@ -1034,6 +1080,7 @@ class HobbyLedger:
                 "INSERT OR REPLACE INTO cover_naming(slot,revision,work_id,day) VALUES(1,?,?,?)",
                 (revision + 1, target.id if day else None, day.isoformat() if day else None),
             )
+            hobby_life.Store(db).protect(work_id)
         self._stage_changed()
         return True
 
@@ -1172,6 +1219,7 @@ class HobbyLedger:
                 "INSERT OR REPLACE INTO stage_goals(work_id,version,target) VALUES (?,?,?)",
                 (new.work_id, new.version, new.target),
             )
+            hobby_life.Store(db).protect(new.work_id)
         self._stage_changed()
         return True
 
@@ -1298,6 +1346,11 @@ class HobbyLedger:
                 db.execute(
                     "INSERT OR REPLACE INTO preferences VALUES (?, ?)", (key, value)
                 )
+            store = hobby_life.Store(db)
+            if value is not None and key == "favorite":
+                for draft in self._life_drafts(db):
+                    if draft["kind"] == value and not store.entry(draft["id"]).rested:
+                        store.protect(draft["id"])
             if key != "favorite":
                 prefs = _preferences(db)
                 for row in db.execute(
@@ -1311,6 +1364,12 @@ class HobbyLedger:
                             and row["kind"] == "cover"
                         )
                     ):
+                        # General preferences apply to the next new piece,
+                        # not to an original the user has not reclaimed.
+                        if store.entry(row["id"]).rested:
+                            continue
+                        if key == "next_palette" and value is not None:
+                            store.protect(row["id"])
                         # A colour edit keeps the composition. Setting or
                         # clearing style starts from the user's new choice.
                         prior = _draft_template(row, _info(row).stage)
@@ -1320,6 +1379,93 @@ class HobbyLedger:
         if reuse is not None:
             self._reuse = reuse
         return True
+
+    @staticmethod
+    def _protected(db, row, entry, prefs) -> bool:
+        if not entry.autonomous or entry.protected:
+            return True
+        if not entry.rested and (prefs.get("favorite") == row["kind"]
+                                 or (row["kind"] == "cover" and prefs.get("next_palette"))):
+            return True
+        # A v1 writer can adopt a goal or name a cover without knowing about
+        # origin records. Recheck those promises within this transaction.
+        goal = _goal(db, row, row["selection"])
+        if goal is None or goal.version:
+            return True
+        if row["kind"] == "cover":
+            agenda = _agenda(db)
+            return bool(agenda is None or (agenda.naming_cover and agenda.naming_cover.id == row["id"])
+                        or alias(db, row["id"], row["title"]))
+        return False
+
+    def _life_choice(self, db, store, active, day, choice, disposition, interest, last, prefs):
+        """Choose under the visit lock. A rest does not open or credit a draft."""
+        store.reconcile()
+        state = store.read()
+        drafts = {r["kind"]: store.entry(r["id"]) for r in self._life_drafts(db)}
+        # A deliberate pick can still reclaim the original. Passing the cooldown
+        # merely offers the kind for a fresh start; never resume it automatically.
+        parked = {k for k, item in drafts.items() if item.rested and k != choice}
+
+        def available_for_start(kind):
+            if kind not in parked:
+                return True
+            if not hobby_motivation.can_restart(state, day=day, kind=kind):
+                return False
+            # A legacy window can name a shelved cover without selecting it.
+            # Keep a claimed original recoverable and offer other kinds instead.
+            item = drafts[kind]
+            row = db.execute(
+                "SELECT id,kind,seconds,title,selection FROM works CROSS JOIN book WHERE id=? AND active<>?",
+                (item.work_id, item.work_id),
+            ).fetchone()
+            return bool(row and 0 < row["seconds"] < _STEP and not self._protected(db, row, item, prefs))
+
+        available = tuple(kind for kind in _KINDS if available_for_start(kind))
+        current = (active["kind"] if active and active["seconds"] < _FINISH and active["kind"] not in parked
+                   else None)
+        other = next((kind for kind in drafts if kind not in parked and kind != current), None)
+        requested = choice
+        if not current and not other and not choice:
+            if active and active["seconds"] >= _FINISH and last and day.isoformat() <= last:
+                return active, None, False, None  # Keep today's finished work.
+            if prefs.get("favorite") in available:
+                requested = prefs["favorite"]
+            elif "cover" in available and prefs.get("next_palette") in _PALETTES:
+                requested = "cover"
+
+        entry = drafts.get(current)
+        protected = entry is not None and self._protected(db, active, entry, prefs)
+        decision = hobby_motivation.choose(
+            state, day=day, owner=self._owner,
+            active=current, active_id=active["id"] if current else None,
+            seconds=active["seconds"] if current else 0,
+            autonomous=bool(entry and entry.autonomous), protected=protected, other=other,
+            active_feedback=entry.feedback if entry else None,
+            disposition=disposition, interest=interest, requested=requested, available=available,
+        )
+        kind = decision.kind
+        if (requested and kind != requested) or (kind is not None and kind not in available):
+            raise ValueError("unavailable draft choice")
+        if decision.action == "shelve":
+            if (entry is None or protected or requested or kind == current
+                    or not store.rest(entry.work_id)):
+                raise ValueError("cannot shelve this draft")
+        if kind is None and current and state.next != "rest":
+            # A second window may still hold a clock for this draft. Retire
+            # its selection once, even if the user later resumes the same work.
+            db.execute("UPDATE book SET selection=selection+1")
+        # A newly occupied slot and its reason are one commit. Never mark a
+        # recovery or a mere change of direction as starting afresh.
+        store.update(replace(decision.state, reason="fresh_start") if kind in parked else decision.state)
+        row = active if kind and kind == current else None
+        if row is None and kind in drafts:
+            row = db.execute("SELECT * FROM works WHERE id=?", (drafts[kind].work_id,)).fetchone()
+        if kind in parked:
+            if not row or not active or row["id"] == active["id"] or choice:
+                raise ValueError("expected an inactive draft for a fresh start")
+            return None, kind, requested is not None, row
+        return row, kind, requested is not None, None
 
     @staticmethod
     def _can_rest(db, active, day: date) -> bool:
@@ -1343,7 +1489,9 @@ class HobbyLedger:
         seat: object | None = None,
         shown: tuple[str, str] | None = None,
         authorized: Callable[[], bool] | None = None,
-    ) -> Work:
+        life: bool = False,
+        interest: str | None = None,
+    ) -> Work | None:
         """Resume the requested draft or follow the character's own interests."""
         if type(day) is not date or (choice is not None and choice not in _KINDS):
             raise ValueError("invalid day or hobby")
@@ -1360,7 +1508,18 @@ class HobbyLedger:
             active = _active(db)
             today = day.isoformat()
             last = db.execute("SELECT visited FROM book").fetchone()[0]
-            if active and choice is None and active["seconds"] < _FINISH:
+            planned = displaced = None
+            manual = choice is not None
+            if life:
+                store = hobby_life.Store(db)
+                prefs = _preferences(db)
+                row, planned, manual, displaced = self._life_choice(
+                    db, store, active, day, choice, disposition, interest, last, prefs,
+                )
+                if planned is None:
+                    store.selected()
+                    return _work(db, row) if row else None
+            elif active and choice is None and active["seconds"] < _FINISH:
                 row = active
             else:
                 row = db.execute(
@@ -1373,11 +1532,12 @@ class HobbyLedger:
             new_blank = False
             paired = None
             if row is None:
-                prefs = _preferences(db)
+                if not life:
+                    prefs = _preferences(db)
                 # Only a live seat can supply a current self-report. Leave
                 # yesterday's original selected and reuse the usual visited
                 # date below, without storing a mood or inventing a new work.
-                if (active and seat is not None and disposition == "restful" and choice is None
+                if (not life and active and seat is not None and disposition == "restful" and choice is None
                         and not prefs.get("favorite") and not prefs.get("next_palette")
                         and self._can_rest(db, active, day)):
                     row = active
@@ -1386,14 +1546,29 @@ class HobbyLedger:
                 # A one-use colour is a concrete idea for the next free
                 # project. A standing palette alone never directs her day.
                 requested = "cover" if prefs.get("next_palette") in _PALETTES else None
-                kind = choice or prefs.get("favorite") or requested or self._choose(db, day, disposition)
+                kind = planned or choice or prefs.get("favorite") or requested or self._choose(db, day, disposition)
                 edition = skills[kind].completed + 1
+                prior = None
+                if displaced is not None:
+                    from . import hobby_archive
+
+                    # Reuse the v1 draft slot only after verifying the exact
+                    # original. Any subsequent failure rolls back both writes.
+                    prior = _draft_template(displaced, 1)
+                    if (prior is None or displaced["edition"] != edition or displaced["kind"] != kind
+                            or not hobby_archive.seal(db, displaced["id"], store=store)):
+                        raise ValueError("cannot preserve the previous draft")
                 work_id = uuid4().hex
                 db.execute(
                     "INSERT INTO works VALUES (?, ?, ?, 0, ?, '', '')",
                     (work_id, kind, today, edition),
                 )
+                if life:
+                    store.insert(work_id, manual=manual)
                 motif = _motif(music) if kind == "cover" else None
+                if kind == "cover" and prior and not motif:
+                    # A drawing choice, independent of any claim about playback.
+                    motif = next(shape for shape in _ORNAMENTS if shape != prior.motif)
                 if motif:
                     _add_motif(db, work_id, motif)
                 elif kind == "cover":
@@ -1402,6 +1577,8 @@ class HobbyLedger:
                     "SELECT * FROM works WHERE id=?", (work_id,)
                 ).fetchone()
                 variant = None if disposition is None else disposition == "playful"
+                if prior:
+                    variant = not prior.playful
                 # An autonomous sequel can borrow a scene from the last finished
                 # cover. A requested project, resumed draft or same-day switch cannot.
                 album = None
@@ -1414,6 +1591,11 @@ class HobbyLedger:
                             and shown == (active["id"], _display_digest(db, active))):
                         paired = source
                 row = _render(db, row, prefs, variant, album)
+                if displaced is not None and authorized is not None and authorized() is not True:
+                    raise VisitWithdrawn
+            elif manual:
+                # Picking an existing draft is a takeover, never a new origin.
+                (store if life else hobby_life.Store(db)).protect(row["id"])
             changed = active is None or active["id"] != row["id"]
             db.execute(
                 "UPDATE book SET active=?, visited=?, selection=selection+?",
@@ -1421,6 +1603,8 @@ class HobbyLedger:
             )
             # A switch increments the selection after we fetched the draft.
             selection = db.execute("SELECT selection FROM book").fetchone()[0] if changed else active["selection"]
+            if life:
+                store.selected()
             work = _work(db, row, selection=selection)
         if changed:
             self._insert_source = (
@@ -1493,11 +1677,12 @@ class HobbyLedger:
         music: _Music = None,
         credit_day: date | None = None,
         shown: tuple[str, str] | None = None,
+        life: bool = False,
     ) -> tuple[Work | None, float]:
         """Return credit with the work from the same transaction. Replays earn zero."""
         if type(seconds) not in (float, int) or not 0 < seconds <= 86_400:
             raise ValueError("expected positive finite seconds")
-        if credit_day is not None and type(credit_day) is not date:
+        if (life or credit_day is not None) and type(credit_day) is not date:
             raise ValueError("invalid work date")
         receipt = _digest(event_id)
         with self._db(write=True) as db:
@@ -1520,6 +1705,11 @@ class HobbyLedger:
                 return None, 0.0
             if not fresh:
                 return _work(db, row), 0.0
+            if life:
+                store = hobby_life.Store(db)
+                state = store.read()
+            if life and state.next == "rest":
+                return None, 0.0
             total = min(_FINISH, round(row["seconds"] + seconds, 6))
             db.execute("UPDATE works SET seconds=? WHERE id=?", (total, work_id))
             previous = _info(row)
@@ -1581,6 +1771,11 @@ class HobbyLedger:
                     skip = True  # A failed optional check cannot invalidate earned progress.
                 if skip:
                     work = replace(work, skip_offer=True)
+            earned = round(total - previous.seconds, 6)
+            if life and earned > 0:
+                store.update(hobby_motivation.credit(
+                    state, kind=work.kind, day=credit_day, seconds=earned, complete=work.complete,
+                ))
             return work, total - previous.seconds
 
 

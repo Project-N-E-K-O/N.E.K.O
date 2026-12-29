@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
-from main_logic import desk_intent, hobby_preview
+from main_logic import desk_intent, hobby_life, hobby_preview
 from main_logic.hobby_ledger import (
     WORK_SECONDS, CoverSample, HobbyLedger, LedgerBusy, PreferenceTarget, VisitWithdrawn, Work,
     known_title, valid_preference,
@@ -76,6 +76,24 @@ class _StageEdit:
 
 
 @dataclass(slots=True)
+class _Reaction:
+    """One controller's explicit response to the selection it actually saw."""
+
+    work_id: str
+    selection: int
+    revision: int
+    feedback: str | None
+    committed: bool = False
+
+    def apply(self, ledger: HobbyLedger, *, today: date, authorized: Callable[[], bool]) -> bool:
+        self.committed = hobby_life.react(
+            ledger, self.work_id, self.selection, self.revision, self.feedback,
+            day=today, authorized=authorized,
+        )
+        return self.committed
+
+
+@dataclass(slots=True)
 class _PreferenceEdit:
     field: str
     value: str | None
@@ -131,7 +149,7 @@ class _Change:
     turn: expression.Turn | None = None
     recent: tuple[str, str] | None = None
     disposition: str | None = None
-    edit: _StageEdit | _PreferenceEdit | life_agenda.NamingEdit | None = None
+    edit: _StageEdit | _PreferenceEdit | _Reaction | life_agenda.NamingEdit | None = None
     receipt: asyncio.Future | None = None
     authorized: Callable[[], bool] | None = field(default=None, repr=False)
     seat: object | None = field(default=None, repr=False)
@@ -185,7 +203,7 @@ class Studio:
         self._shown: tuple[expression.Turn, CoverSample, action_confirm.Controller | None] | None = None
         self._last = self._read_receipt = self._recent = None
         self.work = self.result = None
-        self._prefs = self._skills = None
+        self._prefs = self._skills = self._motivation = None
 
     @property
     def writing(self) -> bool:
@@ -302,11 +320,16 @@ class Studio:
             self._timer.cancel()
             self._timer = None
 
-    def _confirm_clock(self, change, work: Work | None, *, reenabled=False):
+    def _confirm_clock(self, change, work: Work | None, *, reenabled=False, resting=False):
         # Start at confirmation, even if displaying a card takes much longer.
         if change is self._visit:
             self._visit = None
-        if work is not None and self._in_work():
+        if resting:
+            # Keep the selected draft below so a confirmed goal can still
+            # target it. Only the studio clock and its live seat are paused.
+            self._pause_clock()
+            self._leave()
+        elif work is not None and self._in_work():
             # A read can update a seat it already owns, never claim a newly
             # available one. Only a confirmed opt-in or a deliberate switch
             # to a draft can start here. Automatic visits are admitted earlier.
@@ -543,6 +566,33 @@ class Studio:
         if not any(item.command == "refresh" and not item.disabled() for item in self._queue):
             self._submit(self._change("refresh"))
 
+    def settled_motivation(self) -> dict | None:
+        """Only the last committed local view. A UI read cannot change the day's decision."""
+        if self._closed or self.disabled or self.writing or not self.owner.current() or not self._motivation:
+            return None
+        state, entry, resumable = self._motivation
+        if (entry and entry.work_id) != (self.work and self.work.id):
+            return None
+        return dict(
+            work_id=entry and entry.work_id, feedback=entry and entry.feedback,
+            revision=entry.revision if entry and not entry.rested else None,
+            mood=state.mood_on(self.today()), energy=state.energy,
+            decision=state.decision, next=state.next, reason=state.reason,
+            resumable=resumable,
+        )
+
+    async def reconsider(self, feedback: str | None, *, authorized: Callable[[], bool]) -> bool:
+        """Feedback influences a later visit. It never switches a draft or starts a timer."""
+        view = self.settled_motivation()
+        if (not view or self.work is None or view["revision"] is None or not authorized()
+                or feedback not in ("encourage", "redirect", None) or feedback == view["feedback"]):
+            return False
+        edit = _Reaction(self.work.id, self.work.selection, view["revision"], feedback)
+        self._checkpoint()
+        receipt = asyncio.get_running_loop().create_future()
+        self._submit(self._change("feedback", edit=edit, authorized=authorized, receipt=receipt))
+        return await receipt
+
     async def refresh(self) -> bool:
         """Read an existing ledger behind earlier writes. Never create a draft on connect."""
         if self._closed or not self.owner.current():
@@ -611,7 +661,7 @@ class Studio:
                 ledger = HobbyLedger(*self.identity, create=creating, config_manager=self._config_manager)
             if not creating and not ledger.path.exists():
                 if command == "hobby_preferences" or preference is not None:
-                    return None, None, {}, None, "not_applied" if preference else "ready", None
+                    return None, None, {}, None, "not_applied" if preference else "ready", None, None
                 return None
             self._ledger = ledger
         ledger = self._ledger
@@ -633,13 +683,13 @@ class Studio:
         if command == "stage":
             if not isinstance(change.edit, _StageEdit) or not change.edit.apply(ledger, authorized=authorized):
                 outcome = "not_applied"
-        elif command == "agenda":
+        elif command in ("agenda", "feedback"):
             try:
                 with _detect_busy():
                     applied = change.edit.apply(ledger, today=self.today(), authorized=authorized)
             except _WriteBusy:
                 # Never replay a click. Read the current selection below so
-                # the user can retry against the latest settled appointment.
+                # the user can retry against the latest settled view.
                 applied = False
             if not applied:
                 outcome = "not_applied"
@@ -647,9 +697,13 @@ class Studio:
             with _detect_busy():
                 committed = ledger.visit(
                     change.day, choice=_CHOOSE.get(command), disposition=change.disposition,
-                    seat=change.seat, music=music,
+                    seat=change.seat, music=music, life=True,
                     authorized=(lambda: self._can_open(change) and still_active()) if command == "visit" else authorized,
                 )
+                if committed is None:
+                    if command != "visit":
+                        return None
+                    outcome = "resting"
         elif command == "credit":
             if change.credit_for is not None:
                 work_id, selection, previous = change.credit_for
@@ -657,7 +711,7 @@ class Studio:
                     committed, _ = ledger.advance_interval(
                         work_id, selection=selection, previous_seconds=previous,
                         seconds=min(change.seconds, WORK_SECONDS), credit_day=change.day, event_id=change.event_id,
-                        seat=change.seat, music=music,
+                        seat=change.seat, music=music, life=True,
                     )
                 if committed is None:
                     return None
@@ -675,8 +729,10 @@ class Studio:
         # replay its event or undo a confirmed selection or completion.
         try:
             changed = ledger.watch_stage_budget()
-            work, skills, prefs, _ = ledger.snapshot(include_draft=True, include_stage_result=True)
-            return work, skills, prefs, ledger.latest_stage_result(), outcome, changed
+            work, skills, prefs, _, motivation = ledger.snapshot(
+                include_draft=True, include_stage_result=True, include_life=True,
+            )
+            return work, skills, prefs, ledger.latest_stage_result(), outcome, changed, motivation
         except Exception:
             if committed is None:
                 raise
@@ -817,8 +873,9 @@ class Studio:
             if state is None:
                 self._write_failed(change)
             else:
-                self.work, self._skills, self._prefs, self.result, self._outcome, self._stage_changed = state
-                self._confirm_clock(change, self.work, reenabled=reenabled)
+                (self.work, self._skills, self._prefs, self.result, self._outcome,
+                 self._stage_changed, self._motivation) = state
+                self._confirm_clock(change, self.work, reenabled=reenabled, resting=self._outcome == "resting")
             if not local or self._closed or not change.card_current():
                 return
             if state is None and change.command != "show_book":
@@ -872,7 +929,7 @@ class Studio:
             self._leave()
         self._outcome = status
         self.work = self.result = self._skills = self._prefs = self._shown = None
-        self._ledger = self._recent = None
+        self._ledger = self._recent = self._motivation = None
 
     def _defer_write(self, writer):
         # A busy writer must not keep a card or a stage confirmation waiting.
