@@ -65,6 +65,29 @@ test('Cubism draws the desk gaze over pointer focus and NekoFace without saving 
     assert.equal(f.m.isMouseTrackingEnabled(), false);
 });
 
+test('startup Idle at NORMAL priority allows work gaze while explicitly playing the same clip takes precedence', async t => {
+    const f = await createFaceFixture();
+    t.after(() => f.release());
+    f.ctx.NekoFaceBridge.detach();
+    const host = work(f.ctx).AvatarRuntimeHost;
+    f.m.emotionMapping.motions = { Idle: ['Tap.motion3.json'] };
+    await f.m.setEmotion('Idle', { startupIdle: true });
+    assert.equal(f.native.state.currentGroup, 'Tap');
+    assert.equal(f.native.state.currentPriority, 2);
+    assert.equal(f.m.hasActiveActionMotion(), true, 'other motion callers still see an occupied slot');
+    assert.ok(host.getWorkPose(f.m));
+    f.native.stopAllMotions();
+    // The SDK can retain a NORMAL reservation while the native IDLE loop
+    // continues. A reservation alone has no rendered motion to protect.
+    f.native.state.setCurrent('Idle', 3, 1);
+    f.native.state.setReserved('Idle', 1, 2);
+    assert.equal(f.m.hasActiveActionMotion(), true);
+    assert.ok(host.getWorkPose(f.m));
+    f.native.stopAllMotions();
+    assert.equal(await f.m.playActionMotion('Tap', 0), true);
+    assert.equal(host.getWorkPose(f.m), null);
+});
+
 test('VRM and MMD can look down before a first pointer move and release without an input event', async () => {
     const THREE = await import('data:text/javascript;base64,' + Buffer.from(read('static/libs/three.core.js')).toString('base64'));
     const win = work({ THREE, mouseTrackingEnabled: false, addEventListener() {} });
