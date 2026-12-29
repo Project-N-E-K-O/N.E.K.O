@@ -304,9 +304,26 @@ def register_user_input(mgr: Any, rotation=None) -> None:
     if rotation is not None:
         turn.voice_scope = rotation.scope
         rotation.registration = turn
-        for entry in getattr(mgr, "_turn_toolkit_outcomes", None) or ():
-            if call_serial(entry) is rotation.tool_key.provisional_serial:
-                entry.user_turn_serial = turn.serial
+        _bind_provisional_calls(mgr, turn)
+
+
+def _bind_provisional_calls(mgr: Any, turn: RegisteredUserTurn) -> None:
+    """Settle this transcript's own tool receipts, even after a tool-only close."""
+    marker = turn.tool_key.provisional_serial
+    active = getattr(mgr, "_turn_toolkit_outcomes", None) or []
+    closed = getattr(mgr, "_last_closed_turn_toolkit", None)
+    if isinstance(closed, tuple) and len(closed) == 2:
+        # Until the first transcript is admitted, the host has no numbered
+        # input and a turn end moves all receipts to the last closed record.
+        # Move only exact marker matches, never calls of another input.
+        serial, entries = closed
+        matching = [entry for entry in entries if call_serial(entry) is marker]
+        if matching:
+            mgr._last_closed_turn_toolkit = (serial, tuple(e for e in entries if call_serial(e) is not marker))
+            active = mgr._turn_toolkit_outcomes = matching + active
+    for entry in active:
+        if call_serial(entry) is marker:
+            entry.user_turn_serial = turn.serial
 
 
 def user_turn_serial_of(mgr: Any, speech_id: Any, *, pin: bool = False) -> Any:

@@ -979,7 +979,7 @@ class _GeminiMixin:
         if words or (speech_started and after_reply) or (interrupted and self._gemini_user_transcript.strip()):
             self._pending_voice_rotation = TranscriptRotation(self, after_reply=after_reply)
 
-    def _finish_gemini_input(self, *, interrupted: bool) -> None:
+    def _finish_gemini_input(self, *, interrupted: bool, complete: bool) -> None:
         """Keep a tool-only retry with its input, or hand off to overlapping speech."""
         pending = TranscriptRotation.pending(self)
         onset = getattr(self, "_gemini_onset_during_reply", None)
@@ -987,7 +987,9 @@ class _GeminiMixin:
         if pending is not None:
             # Until a tool call arrives, a late completion can still
             # belong to the interrupted output. Keep the same input open.
-            if not interrupted and pending.tool_received:
+            # A single provider frame may report both interruption and
+            # completion. Only the latter closes a tool-only input.
+            if complete and pending.tool_received:
                 pending.completed = True
         elif self._is_responding and (
             interrupted or onset == (self._connection_generation, self._current_turn_epoch)
@@ -1354,7 +1356,7 @@ class _GeminiMixin:
                 # Audio can stay interrupted through a whole tool-only reply.
                 # Its completion belongs to the input, not the playback state.
                 if current_terminal and native_input:
-                    self._finish_gemini_input(interrupted=was_interrupted)
+                    self._finish_gemini_input(interrupted=was_interrupted, complete=complete)
 
                 # Warning: deliberately do **not** trigger on_audio_done here (issue #1566's audio-completion signal;
                 # see _transport.py's response.audio.done branch). Gemini (native +

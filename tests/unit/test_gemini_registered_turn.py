@@ -1070,6 +1070,40 @@ async def test_tool_receipts_survive_until_merged_transcript_admission(native, i
     assert [entry.user_turn_serial for entry in manager._turn_toolkit_outcomes] == [before + 1] * spoken_parts
 
 
+@pytest.mark.parametrize("parts", [1, 2])
+@pytest.mark.parametrize("changed", [False, True], ids=["same", "reconnected"])
+async def test_closed_tool_only_reply_waits_for_its_transcript(native, parts, changed):
+    from main_logic.toolkit.turn_check import followup_reason, judged_turn_outcomes
+
+    manager, _, receive = native
+    installed = manager._register_toolkit_tool()
+    assert installed
+    manager.session.on_response_done = manager.handle_response_complete
+    # Keep the real queue and close path. No unrelated renewal or prewarming.
+    manager._finalize_turn_after_emit = AsyncMock()
+    for index in range(parts):
+        await receive(input_transcription=SimpleNamespace(text="Request"))
+        await receive(call=f"lookup-{index}", music=True)
+        await receive(turn_complete=True)
+    if changed:
+        manager.session._on_connection_attached()
+    await receive(input_transcription=SimpleNamespace(text="Supplement"))
+    await receive(output_transcription=SimpleNamespace(text="Reply"))
+    await receive(turn_complete=True)
+
+    ends = [m for m in manager.sync_message_queue.messages if isinstance(m, dict) and m.get("data") == "turn end"]
+    assert len(ends) == parts + 1
+    assert ends[-1]["user_turn_serial"] == 1
+    outcomes = judged_turn_outcomes(manager, 1)
+    if changed:
+        assert "toolkit_called" not in ends[-1]
+        assert not outcomes
+    else:
+        assert ends[-1]["toolkit_called"] is True
+        assert len(outcomes) == parts
+        assert followup_reason("promised", outcomes) is None
+
+
 @pytest.mark.parametrize("boundary", ["admitted", "role", "reconnect"])
 async def test_provisional_tool_accounting_stops_at_its_owner(native, boundary):
     manager, _, receive = native
@@ -1120,6 +1154,33 @@ async def test_tool_only_refusal_waits_for_completion(native, interrupt, signal)
     await receive(input_transcription=SimpleNamespace(text="New request"))
     await receive(call="after-end")
     assert [row[0].id for row in session.tool_responses] == ["ask", "before-end", "after-end"]
+    assert cards.waiting_card(manager.lanlan_name)
+
+
+@pytest.mark.parametrize("terminal", ["combined", "interrupt_first", "complete_first"])
+@pytest.mark.parametrize("signal", ["start", "activity", "words"])
+async def test_tool_only_completion_with_interruption(native, terminal, signal):
+    manager, session, receive = native
+    await receive(input_transcription=SimpleNamespace(text="Request"))
+    await receive(call="ask")
+    await _decline(manager)
+    if terminal == "combined":
+        await receive(interrupted=True, turn_complete=True)
+    elif terminal == "interrupt_first":
+        await receive(interrupted=True)
+        await receive(turn_complete=True)
+    else:
+        await receive(turn_complete=True)
+        await receive(interrupted=True)
+
+    await receive(call="retry")
+    assert cards.waiting_card(manager.lanlan_name) is None
+    if signal == "words":
+        await receive(input_transcription=SimpleNamespace(text="New request"))
+    else:
+        await receive(**{signal: True})
+    await receive(call="new")
+    assert [row[0].id for row in session.tool_responses] == ["ask", "retry", "new"]
     assert cards.waiting_card(manager.lanlan_name)
 
 
