@@ -97,6 +97,12 @@
     },
     "lifeSurface": {
         "book": "Sketchbook",
+        "afternoonsLabel": "Afternoon album",
+        "afternoons": "Those Strange Afternoons We Spent Together",
+        "afternoonsEmpty": "No stories in this collection yet.",
+        "inspiration": "Inspiration",
+        "viewSource": "See what inspired it",
+        "backToStory": "Back to story",
         "close": "Collapse",
         "open": "Open original",
         "cover": "Playlist cover",

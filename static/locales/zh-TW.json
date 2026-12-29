@@ -97,6 +97,12 @@
     },
     "lifeSurface": {
         "book": "興趣冊",
+        "afternoonsLabel": "午後小冊",
+        "afternoons": "和你一起度過的那些奇怪午後",
+        "afternoonsEmpty": "還沒收錄短篇。",
+        "inspiration": "靈感來源",
+        "viewSource": "查看出處",
+        "backToStory": "回到短篇",
         "close": "收起",
         "open": "查看原作",
         "cover": "歌單封面",
