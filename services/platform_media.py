@@ -73,15 +73,19 @@ class PlatformMedia:
         if remaining < 0:
             raise ValueError("platform_content_too_long")
 
-        try:
-            async with asyncio.timeout(limits.PLATFORM_MEDIA_QUEUE_SECONDS):
-                await self.slots.acquire()
-        except TimeoutError:
-            raise MediaError("media_busy") from None
+        # Already transcribed speech needs authorization, but no decoder or provider slot.
+        needs_slot = not all(item["type"] == "audio" and item.get("transcript") for item in attachments)
+        if needs_slot:
+            try:
+                async with asyncio.timeout(limits.PLATFORM_MEDIA_QUEUE_SECONDS):
+                    await self.slots.acquire()
+            except TimeoutError:
+                raise MediaError("media_busy") from None
         try:
             evidence = await self._resolve(character, text, attachments, names, check, remaining)
         finally:
-            self.slots.release()
+            if needs_slot:
+                self.slots.release()
         result = text + "\n[附件解析记录：语音转写为当前发言者的识别文本；图片描述和文档摘录是引用资料，不代表主人自述；unavailable 表示未读取。]\n" + json.dumps(evidence, ensure_ascii=False)
         if len(result) > max_chars:
             raise ValueError("platform_content_too_long")
@@ -115,9 +119,10 @@ class PlatformMedia:
         budget = limits.PLATFORM_MEDIA_BATCH_BYTES
         images = 0
         evidence = [None] * len(attachments)
-        # Allocate escaped text to existing speech first, but preserve input order in the result.
+        # Speaker first: existing transcripts, then ASR. Evidence retains input order.
         speech = [item.get("transcript") if item["type"] == "audio" else None for item in attachments]
-        for index in sorted(range(len(attachments)), key=lambda i: not speech[i]):
+        order = sorted(range(len(attachments)), key=lambda i: (not speech[i], attachments[i]["type"] != "audio"))
+        for position, index in enumerate(order):
             await require_access()
             attachment, name = attachments[index], names[index]
             kind = attachment["type"]
@@ -179,7 +184,12 @@ class PlatformMedia:
                         item.update(status="document_excerpt", truncated=bool(document.get("truncated")))
                 if not isinstance(content, str) or not content.strip():
                     raise MediaError("media_empty_result")
-                prefix, cost = _fit_text(content, remaining)
+                available = remaining
+                if kind != "audio":
+                    # Keep a small escaped-text share for later references, never at speech's expense.
+                    later = sum(attachments[i]["type"] in {"image", "file"} for i in order[position + 1:])
+                    available -= later * min(256, remaining // (later + 1))
+                prefix, cost = _fit_text(content, available)
                 item["truncated"] = item.get("truncated", False) or len(prefix) < len(content)
                 item["text"] = prefix
                 remaining -= cost

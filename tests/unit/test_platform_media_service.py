@@ -4,7 +4,7 @@ import io
 import json
 import sys
 import wave
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from PIL import Image
@@ -317,7 +317,8 @@ async def test_document_worker_reaped_and_capacity_recovered(monkeypatch, cancel
     assert records(text)[0]["status"] == "image_description"
 
 
-async def test_platform_vision_awaits_and_closes_async_client(monkeypatch):
+@pytest.mark.parametrize("locale", ["ja", "zh-TW", "en"])
+async def test_platform_vision_awaits_and_closes_async_client(monkeypatch, locale):
     from types import SimpleNamespace
     from utils import config_manager, platform_vision
 
@@ -332,7 +333,12 @@ async def test_platform_vision_awaits_and_closes_async_client(monkeypatch):
     client.ainvoke.return_value = SimpleNamespace(content="red")
     factory = AsyncMock(return_value=client)
     monkeypatch.setattr(platform_vision, "create_chat_llm_async", factory)
-    assert await platform_vision.describe_platform_image({"mime_type": "image/jpeg", "data": "abc"}, "?") == "red"
+    from utils.language_utils import language_context
+    with language_context(locale):
+        assert await platform_vision.describe_platform_image({"mime_type": "image/jpeg", "data": "abc"}, "?") == "red"
+    prompt = client.ainvoke.await_args.args[0][0].content
+    assert f"language code: {locale}" in prompt and "original language" in prompt
+    assert "Respond in Chinese" not in prompt
     factory.assert_awaited_once()
     client.__aexit__.assert_awaited_once()
 
@@ -361,3 +367,57 @@ async def test_packaged_document_worker_dispatches_through_launcher(monkeypatch,
     media = engine("中文资料".encode("utf-16"))
     text = await media.prepare("cat", "", [attachment("file", name="note.txt")], check=AsyncMock())
     assert records(text)[0]["text"] == "中文资料"
+
+
+async def test_untranscribed_speech_precedes_long_document_and_leaves_image_room():
+    media = engine()
+    blobs = {"doc": b"x" * 8000, "voice": wav(), "image": png()}
+    media.downloader.side_effect = lambda url, **kw: blobs[url.rsplit("/", 1)[1]]
+    items = [attachment("file", name="long.txt", url="https://cdn.example/doc"),
+             attachment("audio", url="https://cdn.example/voice"),
+             attachment("image", url="https://cdn.example/image")]
+    text = await media.prepare("cat", "", items, check=AsyncMock(), max_chars=1500)
+    doc, audio, image = records(text)
+    assert audio["status"] == "transcribed" and audio["text"] == "语音内容"
+    assert doc["truncated"] and doc["text"] and image["text"] == "一张红色图片"
+    assert len(text) <= 1500 and media.downloader.await_args_list[0].args[0].endswith("/voice")
+
+
+async def test_transcript_only_skips_busy_queue_but_not_access_checks(monkeypatch):
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_QUEUE_SECONDS", .02)
+    media = engine()
+    media.slots = asyncio.Semaphore(0)
+    items = [attachment("audio", content_type="video/mp4", transcript="hello")]
+    assert items[0]["type"] == "audio"
+    text = await media.prepare("cat", "", items, check=AsyncMock())
+    assert records(text)[0]["text"] == "hello" and media.slots.locked()
+    with pytest.raises(PermissionError):
+        await media.prepare("cat", "", items, check=AsyncMock(side_effect=PermissionError))
+    media.downloader.assert_not_awaited()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+async def test_failed_connections_refund_but_partial_bodies_spend_allowance(monkeypatch, partial):
+    import aiohttp
+    from utils.platform_media import download_media
+
+    async def request(session, method, url, **kwargs):
+        if url.path != "/valid" and not partial:
+            raise aiohttp.ClientConnectorError(MagicMock(), ConnectionRefusedError("private details"))
+        response = MagicMock(status=200, headers={}, content_length=None)
+        response.__aenter__.return_value = response
+        end = b"" if url.path == "/valid" else aiohttp.ClientPayloadError("private details")
+        response.content.read = AsyncMock(side_effect=[b"hello", end])
+        return response
+
+    monkeypatch.setattr(aiohttp.ClientSession, "_request", request)
+    media = engine()
+    media.downloader = AsyncMock(side_effect=download_media)
+    items = [attachment("file")] * 2 + [attachment("file", name="ok.txt", url="https://cdn.example/valid")]
+    text = await media.prepare("cat", "", items, check=AsyncMock())
+    first, second, last = records(text)
+    assert first["reason"] == second["reason"] == "media_read_failed" and "private details" not in text
+    if partial:
+        assert last["reason"] == "media_batch_too_large" and media.downloader.await_count == 2
+    else:
+        assert last["text"] == "hello" and media.downloader.await_count == 3

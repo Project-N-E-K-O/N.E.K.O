@@ -29,7 +29,8 @@ def normalize_attachments(value) -> list[PlatformAttachment]:
         if not isinstance(item, dict):
             raise ValueError("invalid_attachment")
         mime = _label(item.get("content_type"), 128).lower().split(";", 1)[0]
-        kind = mime.split("/", 1)[0]
+        # A voice message can use an MP4 container labelled video/mp4.
+        kind = "audio" if item.get("type") == "audio" else mime.split("/", 1)[0]
         if kind not in {"image", "audio", "video"}:
             kind = item.get("type")
             if kind not in ("image", "audio", "video", "file"):

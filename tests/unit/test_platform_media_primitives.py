@@ -70,7 +70,7 @@ def test_real_desktop_document_parser_and_plain_text():
     "http://169.254.169.254/latest", "http://10.0.0.1/a", "https://user:secret@example.com/a",
     "http://224.0.0.1/a", "https://example.com:999/a", "http://[::ffff:127.0.0.1]/a",
     "http://example.com/a\nsecret", "http://１６９.２５４.１６９.２５４/latest", "http://１２７.0.0.1/",
-    "http://127。0。0。1/", "http://①②⑦.0.0.1/"])
+    "http://198.18.0.12/", "http://127。0。0。1/", "http://①②⑦.0.0.1/"])
 async def test_download_refuses_local_and_credential_urls(url, monkeypatch):
     import aiohttp
     request = AsyncMock(side_effect=AssertionError("unexpected request"))
@@ -196,7 +196,8 @@ def test_platform_document_rejects_binary_and_replacement_text(data):
         media.read_document("note.txt", "text/plain", data)
 
 
-def test_raw_aac_uses_pcm_not_duration_estimate(monkeypatch):
+@pytest.mark.parametrize("fmt", ["aac", "mp3"])
+def test_estimated_duration_uses_pcm_limit(monkeypatch, fmt):
     from types import SimpleNamespace
     import av
 
@@ -207,7 +208,7 @@ def test_raw_aac_uses_pcm_not_duration_estimate(monkeypatch):
         wrapped = MagicMock(wraps=container)
         wrapped.__enter__.return_value = wrapped
         wrapped.__exit__.side_effect = container.__exit__
-        wrapped.format = SimpleNamespace(name="aac")
+        wrapped.format = SimpleNamespace(name=fmt)
         wrapped.duration = 1380 * av.time_base
         return wrapped
 
@@ -216,3 +217,70 @@ def test_raw_aac_uses_pcm_not_duration_estimate(monkeypatch):
     assert len(media.decode_audio(wav())) == 32000
     with pytest.raises(media.MediaError, match="audio_too_long"):
         media.decode_audio(wav(2))
+
+
+def test_grayscale_png_compares_transparency_at_original_depth():
+    row = b"\x00\x00" * 16 + b"\x00\x80" * 16 + b"\x01\x80" * 16
+    image = Image.frombytes("I;16", (48, 16), row * 16)
+    with _converted(image, "PNG", transparency=32768) as result:
+        assert max(result.getpixel((4, 4))) < 10
+        assert min(result.getpixel((24, 4))) > 245
+        assert 125 <= result.getpixel((40, 4))[0] <= 130
+
+
+@pytest.mark.parametrize("probe,extra,allowed", [
+    ("198.19.1.1", None, True), ("198.19.1.1", "fc00::42", True),
+    ("93.184.216.34", None, False), ("198.19.1.1", "10.0.0.1", False),
+    ("198.19.1.1", "::ffff:127.0.0.1", False),
+])
+async def test_fake_ip_requires_independent_dns_and_pins_only_ipv4(monkeypatch, probe, extra, allowed):
+    import aiohttp
+
+    # The web tool's force-enable flag must not bypass media verification.
+    monkeypatch.setenv("NEKO_WEB_FETCH_ALLOW_FAKE_IP", "1")
+    seen = []
+    async def lookup(host, port, **kwargs):
+        seen.append(host)
+        if host == "example.com":
+            addresses = ["198.18.0.12"] + ([extra] if extra else [])
+        else:
+            assert host == "example.org."
+            addresses = [probe]
+        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))
+                for ip in addresses]
+
+    async def request(session, method, url, **kwargs):
+        rows = await session.connector._resolver.resolve(url.raw_host, 443)
+        assert [row["host"] for row in rows] == ["198.18.0.12"]
+        response = MagicMock(status=200, headers={}, content_length=2)
+        response.__aenter__.return_value = response
+        response.content.read = AsyncMock(side_effect=[b"ok", b""])
+        return response
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    monkeypatch.setattr(aiohttp.ClientSession, "_request", request)
+    if allowed:
+        assert await media.download_media("https://example.com/image") == b"ok"
+        assert seen == ["example.com", "example.org."]
+    else:
+        with pytest.raises(media.MediaNotReadError, match="unsafe_media_address"):
+            await media.download_media("https://example.com/image")
+
+
+@pytest.mark.parametrize("in_body", [False, True])
+async def test_download_timeout_refunds_only_before_body(monkeypatch, in_body):
+    import aiohttp
+
+    async def stall(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    response = MagicMock(status=200, headers={}, content_length=None)
+    response.__aenter__.return_value = response
+    response.content.read = AsyncMock(side_effect=stall)
+    request = AsyncMock(return_value=response, side_effect=None if in_body else stall)
+    monkeypatch.setattr(aiohttp.ClientSession, "_request", request)
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_DOWNLOAD_SECONDS", .05)
+    with pytest.raises((TimeoutError, media.MediaNotReadError)) as caught:
+        await media.download_media("https://cdn.example/item")
+    assert isinstance(caught.value, media.MediaNotReadError) is not in_body
+    assert response.content.read.await_count == int(in_body)

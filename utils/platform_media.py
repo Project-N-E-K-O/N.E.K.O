@@ -12,6 +12,7 @@ from urllib.parse import urljoin
 from yarl import URL
 
 from config import platform_settings as settings
+from utils.public_dns import is_public_address, public_dns_addresses
 
 
 class MediaError(ValueError):
@@ -38,12 +39,20 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
                 )
             except OSError:
                 raise MediaNotReadError("media_dns_failed") from None
-            if not rows or any(not _public_address(row[4][0]) for row in rows):
+            try:
+                addresses = [ipaddress.ip_address(row[4][0]) for row in rows]
+                # Media does not accept IPv6 transition addresses, even for mapped proxy IPs.
+                if any(_blocked_ipv6(ip) for ip in addresses):
+                    raise ValueError
+                allowed = await public_dns_addresses(host, addresses)
+            except ValueError:
+                raise MediaNotReadError("unsafe_media_address") from None
+            if not allowed:
                 raise MediaNotReadError("unsafe_media_address")
             # The connector connects to THESE addresses, never a second DNS lookup.
             return [{"hostname": host, "host": row[4][0], "port": port,
                      "family": row[0], "proto": row[2], "flags": socket.AI_NUMERICHOST}
-                    for row in rows]
+                    for row, address in zip(rows, addresses) if address in allowed]
 
         async def close(self):
             pass
@@ -51,11 +60,14 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
     timeout = aiohttp.ClientTimeout(total=settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS)
     connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False)
     # No shared internal client, cookies, bearer tokens, proxy environment or decompression.
-    async with asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS):
-        async with aiohttp.ClientSession(connector=connector, timeout=timeout, trust_env=False,
-                                         cookie_jar=aiohttp.DummyCookieJar(),
-                                         headers={"Accept-Encoding": "identity"},
-                                         auto_decompress=False) as client:
+    reading_body = False
+    try:
+        async with (
+            asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS),
+            aiohttp.ClientSession(connector=connector, timeout=timeout, trust_env=False,
+                                  cookie_jar=aiohttp.DummyCookieJar(), headers={"Accept-Encoding": "identity"},
+                                  auto_decompress=False) as client,
+        ):
             for _ in range(4):
                 target = _validate_url(url)
                 async with client.get(target, allow_redirects=False) as response:
@@ -74,6 +86,7 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
                         reason = ("media_too_large" if response.content_length > settings.PLATFORM_MEDIA_MAX_BYTES
                                   else "media_batch_too_large")
                         raise MediaNotReadError(reason)
+                    reading_body = True
                     data = bytearray()
                     while True:
                         # At most one overflow-probe byte, not another full chunk.
@@ -87,21 +100,21 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
                     if not data:
                         raise MediaError("media_empty")
                     return bytes(data)
+    except (aiohttp.ClientError, TimeoutError) as exc:
+        if reading_body:
+            raise  # Even a failed first read can have consumed part of the allowance.
+        reason = "media_timeout" if isinstance(exc, TimeoutError) else "media_read_failed"
+        raise MediaNotReadError(reason) from None
     raise MediaNotReadError("media_redirect_limit")
 
 
-def _public_address(address: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(address)
-        if isinstance(ip, ipaddress.IPv6Address):
-            # Reject transition/embedded addresses as well as local IPv6.
-            if (ip.ipv4_mapped or ip.sixtofour or ip.teredo or ip.is_site_local
-                    or ip in ipaddress.ip_network("64:ff9b::/96")
-                    or ip in ipaddress.ip_network("64:ff9b:1::/48")):
-                return False
-        return ip.is_global and not ip.is_multicast and not ip.is_unspecified
-    except ValueError:
-        return False
+def _blocked_ipv6(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Media also rejects transition and embedded addresses even for public IPv4."""
+    return isinstance(ip, ipaddress.IPv6Address) and bool(
+        ip.ipv4_mapped or ip.sixtofour or ip.teredo or ip.is_site_local
+        or ip in ipaddress.ip_network("64:ff9b::/96")
+        or ip in ipaddress.ip_network("64:ff9b:1::/48")
+    )
 
 
 def _validate_url(url: str) -> URL:
@@ -118,11 +131,11 @@ def _validate_url(url: str) -> URL:
                 or target.port not in {80, 443}):
             raise ValueError
         try:
-            ipaddress.ip_address(host)
+            ip = ipaddress.ip_address(host)
         except ValueError:
             pass  # Hostnames are validated against actual DNS results by the connector.
         else:
-            if not _public_address(host):
+            if _blocked_ipv6(ip) or not is_public_address(ip):
                 raise ValueError
         return target
     except (ValueError, TypeError):
@@ -142,7 +155,15 @@ def prepare_image(data: bytes) -> dict:
         image.seek(0)
         image = ImageOps.exif_transpose(image)
         if image.mode.startswith("I;16"):
-            image = image.convert("I").point(lambda value: value * (1 / 257)).convert("L")
+            import numpy as np
+
+            # PNG tRNS keys refer to original samples, not their quantized 8-bit values.
+            pixels = np.asarray(image)
+            key = image.info.get("transparency")
+            gray = (pixels // 257).astype(np.uint8)
+            if key is not None:
+                gray[pixels == key] = 255
+            image = Image.fromarray(gray)
         if "A" in image.getbands() or "transparency" in image.info:
             rgba = image.convert("RGBA")
             image = Image.new("RGB", rgba.size, "white")
@@ -181,8 +202,8 @@ def decode_audio(data: bytes) -> bytes:
             raise MediaError("audio_format_unsupported")
         if not container.streams.audio:
             raise MediaError("audio_stream_missing")
-        # Raw AAC duration is a bitrate estimate. Enforce the decoded PCM cap below.
-        if (container.format.name != "aac" and container.duration
+        # Raw AAC and VBR MP3 can report bitrate-based estimates. Enforce the decoded PCM cap below.
+        if (container.format.name not in {"aac", "mp3"} and container.duration
                 and container.duration / av.time_base > settings.PLATFORM_MEDIA_AUDIO_SECONDS):
             raise MediaError("audio_too_long")
         resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
