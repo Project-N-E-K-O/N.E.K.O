@@ -639,9 +639,10 @@ class Studio:
             self._submit(self._change("refresh"))
         return True
 
-    def settled_motivation(self) -> dict | None:
+    def settled_motivation(self, *, allow_credit=False) -> dict | None:
         """Only the last committed local view. A UI read cannot change the day's decision."""
-        if self._closed or self.disabled or self.writing or not self.owner.current() or not self._motivation:
+        if (self._closed or self.disabled or not self.owner.current() or not self._motivation
+                or self.writing and not (allow_credit and self.credit_only)):
             return None
         state, entry, resumable = self._motivation
         if (entry and entry.work_id) != (self.work and self.work.id):

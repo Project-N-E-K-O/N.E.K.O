@@ -61,11 +61,11 @@ def _archived_blocks(identity, work_id, language):
             *install_life.blocks(work.kind, work.title, work.content)]
 
 
-def _direction(studio, work):
+def _direction(studio, work, *, previous=None):
     """Keep the ledger revision private, including when undo restores an earlier view."""
     from .life_intention import describe
 
-    info = studio.settled_motivation()
+    info = studio.settled_motivation(allow_credit=True) if previous else studio.settled_motivation()
     if not info or info["work_id"] != (work.id if work else None):
         return None, None
     working = bool(studio.working and work and not work.complete)
@@ -77,7 +77,7 @@ def _direction(studio, work):
         state = {"switch": "switched", "shelve": "shelved"}.get(decision)
         if working and not state:
             state = "creating"
-    hint = describe(studio, state=info) or {}
+    hint = previous or describe(studio, state=info) or {}
     activity = dict(
         state=state, mood=info["mood"], next=hint.get("next", info["next"]), reason=hint.get("reason"),
         resumable=[kind for kind in ("cover", "journal") if kind in info["resumable"]
@@ -221,21 +221,24 @@ class _Page:
         credit = studio.credit_only
         agenda = studio.settled_agenda(allow_credit=credit)
         settings = life_settings.fields(self.owner)
-        subject = (studio.today() if agenda and agenda.naming_day else None, studio.desk.mode, studio.working,
+        subject = (studio.today() if agenda and agenda.naming_day else None,
                    (work.id, work.selection, work.stage, work.title) if work else None,
                    agenda and agenda.revision)
-        # Only the same confirmed draft can remain visible while saving time.
-        # Keep its last direction and feedback together. Actions still wait for settlement.
-        if (credit and agenda is not None and self.version and self.version[0] == subject
-                and self.version[-1] == settings and self.last and self.last["revision"] == self.revision
-                and self.last["work"] is not None and self._same_priority(agenda)):
+        mode = studio.desk.mode, studio.working
+        # Leaving work can precede the last save. Keep the same confirmed
+        # draft and hint, but project its activity in the new mode immediately.
+        confirmed = bool(credit and agenda is not None and self.version and self.version[0] == subject
+                         and self.version[-1] == settings and self.last and self.last["revision"] == self.revision
+                         and self.last["work"] is not None and self._same_priority(agenda))
+        if confirmed and self.version[1] == mode:
             return self.version, self.last["activity"], agenda, True
-        enabled = settings["creation_enabled"] is True and not studio.disabled and not studio.writing
-        activity, feedback = _direction(studio, work) if enabled else (None, None)
+        enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
+        previous = self.last["activity"] if confirmed else None
+        activity, feedback = _direction(studio, work, previous=previous) if enabled else (None, None)
         # Mood can fade overnight without changing any action. Still publish
         # it with the frame, but keep the draft, feedback and appointment fences.
         direction = activity and {key: value for key, value in activity.items() if key != "mood"}
-        return (subject, direction, feedback, settings), activity, agenda, False
+        return (subject, mode, direction, feedback, settings), activity, agenda, confirmed
 
     def _same_priority(self, agenda):
         # Once a comparison is visible, its order belongs to the button's

@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from main_logic.hobby_ledger import HobbyLedger
-from tests.unit.test_installed_life import desk  # noqa: F401
+from main_logic.role_runtime import install_life
+from tests.unit.test_installed_life import _locked_book, desk  # noqa: F401
 from tests.unit.test_life_surface import _act, _frames, pages  # noqa: F401
 
 
@@ -92,6 +93,42 @@ async def test_feedback_during_a_save_rechecks_the_displayed_stage(pages, timer_
             assert response["revision"] != shown["revision"]
             assert (await _react(owner, response, "encourage"))["result"] == "ok"
             assert book.read_life()[1].feedback == "encourage"
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("seconds, result, feedback", [(60, "ok", "redirect"), (900, "stale", "encourage")])
+async def test_leaving_work_before_a_stalled_credit_preserves_the_confirmed_feedback(
+    pages, monkeypatch, seconds, result, feedback,
+):
+    open_role, _, now, _ = pages
+    owner, studio = open_role()
+    try:
+        await _act(owner, "sync")
+        active = await _act(owner, "work")
+        rated = await _react(owner, active, "encourage")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        with _locked_book(ledger, monkeypatch):
+            now[0] += seconds
+            paused = await _act(owner, "leisure")
+            assert paused["result"] == "unavailable" and paused["revision"] != rated["revision"]
+            assert not paused["working"] and paused["mode"] == "leisure"
+            assert paused["activity"] == {**rated["activity"], "state": None}
+            assert paused["work"] == rated["work"]
+            for _ in install_life._BUSY_RETRIES:
+                studio._retry._run()
+                await studio.wait_active_save()
+            assert studio.pending_seconds() == seconds and studio._retry is None
+
+        assert (await _react(owner, rated, "redirect"))["result"] == "stale"
+        assert ledger.read().seconds == 0
+        response = await _react(owner, paused, "redirect")
+        assert response["result"] == result and response["work"]["feedback"] == feedback
+        assert (await _act(owner, "sync"))["work"] == response["work"]
+        state, entry, _ = ledger.read_life()
+        assert entry.feedback == feedback and entry.work_id == studio.work.id
+        assert state.cover_seconds + state.journal_seconds == ledger.read().seconds == seconds
+        assert not studio.working and not studio.pending_seconds()
     finally:
         await owner.aclose()
 

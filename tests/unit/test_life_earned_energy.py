@@ -2,12 +2,16 @@
 
 from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
 from main_logic.hobby_ledger import HobbyLedger
+from main_logic.role_runtime import install_work, life_settings
 from tests.unit.test_installed_life import desk  # noqa: F401
 from tests.unit.test_installed_work import _say
+from tests.unit.test_life_settings import desks  # noqa: F401
+from utils.conversation_settings_constants import FIRST_WORK_MARKER
 
 
 async def _mode(studio, name):
@@ -126,6 +130,39 @@ async def test_reloading_creation_settings_during_rest_does_not_restart_the_cloc
         assert studio.settled_motivation()["next"] == "rest"
     finally:
         await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reenabling_during_role_reload_keeps_the_committed_rest_on_reattachment(desks, monkeypatch):
+    editor, owner, path, _ = desks
+    path.with_name(FIRST_WORK_MARKER).touch()
+    await life_settings.load(editor)
+    studio = owner.component("life")
+    now, day = [0], [studio.today()]
+    monkeypatch.setattr(studio.desk, "clock", lambda: now[0])
+    monkeypatch.setattr(studio, "today", lambda: day[0])
+    await _three_covers(studio, now, 2619)
+    day[0] += timedelta(days=1)
+    await _mode(studio, "work")
+    assert studio.settled_motivation()["decision"] == "rest"
+    ledger = HobbyLedger(*studio.identity, create=False)
+    original, rest = ledger.read(), ledger.read_life()
+    assert await life_settings.change(editor, False, current=editor.current)
+    owner.manager._reload_pending = True
+    assert await life_settings.change(editor, True, current=editor.current)
+    assert studio.disabled and not studio.writing
+    now[0] += 120
+    owner.manager._reload_pending = False
+    owner.manager.websocket = controller = AsyncMock()
+    await install_work.send_action_state(owner.manager, AsyncMock())
+    assert studio.disabled and not studio.writing
+    await install_work.send_action_state(owner.manager, controller)
+    await studio.wait_active_save()
+    assert not studio.disabled and not studio.working and studio._timer is None
+    assert studio.desk.mode == "work" and studio.work == original
+    now[0] += 120
+    await _mode(studio, "leisure")
+    assert ledger.read() == original and ledger.read_life() == rest
 
 
 @pytest.mark.asyncio
