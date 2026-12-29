@@ -2,7 +2,7 @@
   --compact-music-player-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
   position: fixed;
   left: calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw)) + (var(--compact-music-player-surface-width) / 2));
-  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-music-player-offset-y, 12px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px) + var(--compact-tool-hang-reserve, 0px));
+  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-music-player-offset-y, 12px) + var(--compact-stack-above-reserve, 0px));
   box-sizing: border-box;
   display: block;
   width: min(calc(var(--compact-music-player-surface-width) - 16px), 360px, calc(100vw - 24px));
@@ -54,18 +54,9 @@
 }
 
 .app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-export-history-anchor {
-  bottom: calc(
-    100vh
-    - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
-    + var(--compact-music-player-offset-y, 12px)
-    + var(--compact-music-player-reserved-block-size, 88px)
-    + var(--compact-music-player-history-gap, 14px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
-    + var(--compact-tool-hang-reserve, 0px)
-  );
   --compact-stack-offset: calc(
     var(--compact-music-player-offset-y, 12px) + var(--compact-music-player-reserved-block-size, 88px)
-    + var(--compact-music-player-history-gap, 14px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
-    + var(--compact-tool-hang-reserve, 0px)
+    + var(--compact-music-player-history-gap, 14px) + var(--compact-stack-above-reserve, 0px)
   );
 }
 
@@ -74,7 +65,7 @@
    按钮往下挂着、选项也在条下方时，排在它们下面。 */
 :root[data-compact-stack-side="below"] .app-shell .compact-export-history-anchor.compact-export-history-anchor,
 :root[data-compact-stack-side="below"] .compact-music-recommendation-prompt {
-  --compact-stack-offset: calc(var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px));
+  --compact-stack-offset: var(--compact-stack-below-reserve, 0px);
   top: calc(
     var(--compact-surface-top, 0px) + var(--compact-surface-height, 58px) + var(--compact-stack-glass-extra, 0px) + 12px
       + var(--compact-stack-offset)
@@ -86,7 +77,7 @@
 :root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount {
   --compact-music-top: calc(
     var(--compact-surface-top, 0px) + var(--compact-surface-height, 58px) + var(--compact-stack-glass-extra, 0px) + 12px
-      + var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px)
+      + var(--compact-stack-below-reserve, 0px)
   );
   top: var(--compact-music-top);
   bottom: auto;
@@ -95,7 +86,7 @@
 :root[data-compact-music-side="below"] .app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-export-history-anchor.compact-export-history-anchor,
 :root[data-compact-music-side="below"] .app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-music-recommendation-prompt {
   --compact-stack-offset: calc(
-    var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px)
+    var(--compact-stack-below-reserve, 0px)
       + var(--compact-music-player-reserved-block-size, 88px) + var(--compact-music-player-history-gap, 14px)
   );
 }
