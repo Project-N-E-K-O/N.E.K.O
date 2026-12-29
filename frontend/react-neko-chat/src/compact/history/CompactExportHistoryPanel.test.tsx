@@ -308,7 +308,7 @@ describe('CompactExportHistoryPanel', () => {
     }
   });
 
-  it.each([true, false])('handles message wrapping before paint with auto-follow set to %s', autoScrollToBottom => {
+  function stubContentResize() {
     let resizeContent: () => void;
     vi.stubGlobal('ResizeObserver', class {
       constructor(private callback: ResizeObserverCallback) {}
@@ -322,17 +322,67 @@ describe('CompactExportHistoryPanel', () => {
       }
       disconnect() {}
     });
+    return () => act(() => resizeContent());
+  }
+
+  it.each([true, false])('handles message wrapping before paint with auto-follow set to %s', autoScrollToBottom => {
+    const resizeContent = stubContentResize();
     try {
       const { container } = renderPanel({ previewOpen: false, visibilityState: 'open', autoScrollToBottom });
       const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
       scroll.scrollTop = 120;
       Object.defineProperties(scroll, { scrollHeight: { value: 640 }, clientHeight: { value: 200 } });
       // 换行后内容变高，等到下一帧才跟随会先画出旧消息。
-      act(() => resizeContent());
+      resizeContent();
       expect(scroll.scrollTop).toBe(autoScrollToBottom ? 440 : 120);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it.each(['scroll', 'image'])('keeps following after the browser clamps scrollTop and %s arrives as content grows again', event => {
+    const resizeContent = stubContentResize();
+    try {
+      const props = createPanelProps({ previewOpen: false, visibilityState: 'open', autoScrollToBottom: true });
+      const { container } = render(<CompactExportHistoryPanel {...props} />);
+      const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+      let height = 640;
+      Object.defineProperties(scroll, { scrollHeight: { get: () => height }, clientHeight: { value: 200 } });
+      resizeContent();
+      expect(scroll.scrollTop).toBe(440);
+
+      // 变宽时浏览器把视口限制在新底边。前一次的 scroll 送达前，换行或图片可能再次增高内容。
+      height = 540;
+      scroll.scrollTop = 340;
+      resizeContent();
+      height = 640;
+      if (event === 'scroll') {
+        fireEvent.scroll(scroll);
+        expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(true);
+        resizeContent();
+      } else {
+        const image = document.createElement('img');
+        scroll.appendChild(image);
+        fireEvent.load(image);
+      }
+      expect(scroll.scrollTop).toBe(440);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('resumes following on send even when the parent batches scrolling up and sending', () => {
+    const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
+    const { container, rerender } = render(<CompactExportHistoryPanel {...props} scrollToBottomRequestId={0} />);
+    const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+    Object.defineProperties(scroll, { scrollHeight: { value: 640 }, clientHeight: { value: 200 } });
+    scroll.scrollTop = 310;
+    fireEvent.scroll(scroll);
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(false);
+
+    // 父组件合并了 false → true，只有发送请求发生变化。
+    rerender(<CompactExportHistoryPanel {...props} scrollToBottomRequestId={1} />);
+    expect(scroll.scrollTop).toBeGreaterThanOrEqual(440);
   });
 
   it.each(['manual', 'pending', 'auto'])('respects %s scrolling while an image loads', async source => {

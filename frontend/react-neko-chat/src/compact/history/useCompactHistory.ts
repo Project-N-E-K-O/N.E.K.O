@@ -74,6 +74,7 @@ export function useCompactHistory({
   const [compactExportPreviewOpen, setCompactExportPreviewOpen] = useState(false);
   const [compactExportSelectedIds, setCompactExportSelectedIds] = useState<Set<string>>(() => new Set());
   const [compactExportAutoScrollToBottom, setCompactExportAutoScrollToBottom] = useState(true);
+  const [scrollToBottomRequestId, setScrollToBottomRequestId] = useState(0);
   const compactExportHistoryGeometryStateRef = useRef<{ mounted: boolean; open: boolean } | null>(null);
   const theaterHistoryRestoreRef = useRef<{ open: boolean; mounted: boolean } | null>(null);
   const compactHistoryVisibilitySuppressClickRef = useRef(false);
@@ -342,7 +343,9 @@ export function useCompactHistory({
 
   function restoreCompactExportHistoryToBottomForOutgoingMessage() {
     if (compactExportHistoryOpen) {
+      // 上翻和发送可能被 React 合并为一次更新，即使跟随开关最终没变也要执行这次回底。
       setCompactExportAutoScrollToBottom(true);
+      setScrollToBottomRequestId(id => id + 1);
     }
   }
 
@@ -371,6 +374,7 @@ export function useCompactHistory({
       selectedCount: compactExportSelectedCount,
       selectableCount: compactExportSelectableCount,
       autoScrollToBottom: compactExportAutoScrollToBottom,
+      scrollToBottomRequestId,
       previewOpen: compactExportPreviewOpen,
       controlsOpen: compactExportControlsOpen,
       onAutoScrollToBottomChange: setCompactExportAutoScrollToBottom,

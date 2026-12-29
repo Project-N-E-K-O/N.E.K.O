@@ -77,6 +77,7 @@ type CompactExportHistoryPanelProps = {
   selectedCount: number;
   selectableCount: number;
   autoScrollToBottom: boolean;
+  scrollToBottomRequestId?: number;
   previewOpen: boolean;
   controlsOpen: boolean;
   choiceLayerAbove: boolean;
@@ -268,6 +269,7 @@ export default function CompactExportHistoryPanel({
   selectedCount,
   selectableCount,
   autoScrollToBottom,
+  scrollToBottomRequestId,
   previewOpen,
   controlsOpen,
   choiceLayerAbove,
@@ -535,9 +537,9 @@ export default function CompactExportHistoryPanel({
 
   useLayoutEffect(() => {
     autoScrollToBottomRef.current = autoScrollToBottom;
-    // 预览切换会替换滚动容器，旧容器的滚动位置不能沿用。
+    // 切换预览会替换容器，主动发送则要回到底部，两者都不能沿用之前的滚动位置。
     pinnedScrollTopRef.current = null;
-  }, [autoScrollToBottom, previewOpen]);
+  }, [autoScrollToBottom, previewOpen, scrollToBottomRequestId]);
 
   function pinHistoryBottom(node: HTMLDivElement, bottom = node.scrollHeight) {
     // 上翻已经移动了视口，但 scroll 事件可能晚于图片加载。内容缩短时浏览器也会
@@ -571,7 +573,7 @@ export default function CompactExportHistoryPanel({
         window.cancelAnimationFrame(frameId);
       }
     };
-  }, [autoScrollToBottom, displayMessages, previewOpen, visibilityState, thinking]);
+  }, [autoScrollToBottom, displayMessages, previewOpen, visibilityState, thinking, scrollToBottomRequestId]);
 
   // 图片（尤其是远端表情包 / GIF）可能在上面的固定 settle 帧结束后才完成解码。若图片块没有
   // width/height 元数据，它会从 0 高度增长到固有高度；此时 scrollHeight 增大但 scrollTop 不会
@@ -588,7 +590,12 @@ export default function CompactExportHistoryPanel({
       // 拉窄聊天条会让多条消息同时换行。绘制前就要跟到新底边，只有宿主的点击区域可以等下一帧。
       if (autoScrollToBottomRef.current) {
         const bottom = scrollNode.scrollHeight - scrollNode.clientHeight;
-        if (bottom - scrollNode.scrollTop > 1) pinHistoryBottom(scrollNode, bottom);
+        if (bottom - scrollNode.scrollTop > 1) {
+          pinHistoryBottom(scrollNode, bottom);
+        } else {
+          // 变宽时浏览器会自动把 scrollTop 限制在新底边。记下它，避免迟到的 scroll 被当成上翻。
+          pinnedScrollTopRef.current = scrollNode.scrollTop;
+        }
       }
       if (frameId !== null) return;
       frameId = window.requestAnimationFrame(() => {
