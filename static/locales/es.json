@@ -118,7 +118,7 @@
         "shelf": "Estudio",
         "idle": "Ahora no hay obras sobre la mesa.",
         "next": "Siguiente paso",
-        "coverLayout": "Diseñar la portada primero y dejar espacio para el título.",
+        "coverLayout": "Preparar la portada y elegir el título juntos el día acordado.",
         "journalFirst": "Seguir con el relato primero",
         "nameTogether": "Elegir un título juntos",
         "remaining": "{{minutes}} min para la próxima etapa",
@@ -139,7 +139,8 @@
         "chooseCover": "Dibujar una portada",
         "chooseJournal": "Escribir un relato",
         "postpone": "Aplazar un día",
-        "coverShort": "Portada"
+        "coverShort": "Portada",
+        "undoName": "Deshacer la elección del título"
     },
     "ambientContext": {
         "ballad": "Unos {bpm} BPM, con ritmo suave de balada lenta.",

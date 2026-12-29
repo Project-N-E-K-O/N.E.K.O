@@ -118,7 +118,7 @@
         "shelf": "创作台",
         "idle": "创作台上暂时没有作品。",
         "next": "接下来",
-        "coverLayout": "先排封面，留出标题位置",
+        "coverLayout": "先排封面，约好那天一起定名",
         "journalFirst": "先写短篇",
         "nameTogether": "一起取名",
         "remaining": "距下一阶段还需 {{minutes}} 分钟",
@@ -139,7 +139,8 @@
         "chooseCover": "画封面",
         "chooseJournal": "写短篇",
         "postpone": "顺延一天",
-        "coverShort": "封面"
+        "coverShort": "封面",
+        "undoName": "撤回取名"
     },
     "ambientContext": {
         "ballad": "约 {bpm} BPM，节奏舒缓，像慢板抒情曲。",

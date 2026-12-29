@@ -118,7 +118,7 @@
         "shelf": "작업실",
         "idle": "지금은 작업대에 작품이 없어요.",
         "next": "다음 할 일",
-        "coverLayout": "제목 자리를 남기고 표지부터 구성하기",
+        "coverLayout": "표지부터 구성하고 약속한 날에 같이 제목 정하기",
         "journalFirst": "단편부터 이어 쓰기",
         "nameTogether": "같이 제목 정하기",
         "remaining": "다음 단계까지 {{minutes}}분",
@@ -139,7 +139,8 @@
         "chooseCover": "표지 그리기",
         "chooseJournal": "단편 쓰기",
         "postpone": "하루 미루기",
-        "coverShort": "표지"
+        "coverShort": "표지",
+        "undoName": "제목 선택 취소"
     },
     "ambientContext": {
         "ballad": "약 {bpm} BPM으로 잔잔한 발라드 같아요.",

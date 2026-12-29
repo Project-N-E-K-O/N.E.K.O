@@ -118,7 +118,7 @@
         "shelf": "Ateliê",
         "idle": "A mesa de trabalho está vazia por enquanto.",
         "next": "Próximo passo",
-        "coverLayout": "Começar pela capa e deixar espaço para o título.",
+        "coverLayout": "Preparar a capa e escolher o título juntos no dia combinado.",
         "journalFirst": "Continuar o conto primeiro",
         "nameTogether": "Escolher um título juntos",
         "remaining": "{{minutes}} min até a próxima etapa",
@@ -139,7 +139,8 @@
         "chooseCover": "Desenhar uma capa",
         "chooseJournal": "Escrever um conto",
         "postpone": "Adiar um dia",
-        "coverShort": "Capa"
+        "coverShort": "Capa",
+        "undoName": "Desfazer a escolha do título"
     },
     "ambientContext": {
         "ballad": "Cerca de {bpm} BPM, com ritmo suave de balada lenta.",

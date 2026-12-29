@@ -118,7 +118,7 @@
         "shelf": "Studio",
         "idle": "Nothing on the desk right now.",
         "next": "Up next",
-        "coverLayout": "Lay out the cover first and leave room for the title.",
+        "coverLayout": "Lay out the cover first. Pick a title together on the agreed day.",
         "journalFirst": "Work on the story first",
         "nameTogether": "Pick a title together",
         "remaining": "{{minutes}} min to next stage",
@@ -139,7 +139,8 @@
         "chooseCover": "Draw a cover",
         "chooseJournal": "Write a story",
         "postpone": "Postpone by one day",
-        "coverShort": "Cover"
+        "coverShort": "Cover",
+        "undoName": "Undo title choice"
     },
     "ambientContext": {
         "ballad": "Around {bpm} BPM, with the gentle pulse of a slow ballad.",

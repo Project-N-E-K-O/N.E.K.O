@@ -118,7 +118,7 @@
         "shelf": "アトリエ",
         "idle": "今は机の上に作品がありません。",
         "next": "次の一歩",
-        "coverLayout": "先に表紙を整えて、題名の場所を空けておく",
+        "coverLayout": "先に表紙を整えて、約束の日に一緒に題名を決める",
         "journalFirst": "先に短編の続きを書く",
         "nameTogether": "一緒に題名を決める",
         "remaining": "次の段階まであと{{minutes}}分",
@@ -139,7 +139,8 @@
         "chooseCover": "表紙を描く",
         "chooseJournal": "短編を書く",
         "postpone": "1日延ばす",
-        "coverShort": "表紙"
+        "coverShort": "表紙",
+        "undoName": "題名の選択を取り消す"
     },
     "ambientContext": {
         "ballad": "約 {bpm} BPM。穏やかなテンポで、バラードのようです。",
