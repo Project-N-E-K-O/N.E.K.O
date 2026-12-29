@@ -4,13 +4,14 @@ import asyncio
 import json
 from dataclasses import replace
 from datetime import date, timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from main_logic.hobby_ledger import HobbyLedger, WorkInfo
-from main_logic.role_runtime import expression, life_planning, resources
+from main_logic.role_runtime import expression, life_planning, resources, runtime
 from main_logic.role_runtime.life_planning import plan, refresh
 from tests.support.loop_waits import wait_until
 from tests.unit.test_role_supervisor import collect, create as create, reply, say
@@ -235,6 +236,41 @@ async def test_late_result_cannot_override_cancelled_plan_or_another_role(shelf)
     untouched.assert_not_called()
 
 
+@pytest.mark.parametrize("state", ["pending", "ready", "budget"])
+async def test_last_two_shelf_slots_never_block_a_foreground_query(shelf, monkeypatch, state):
+    from main_logic.role_runtime import execution
+
+    monkeypatch.setattr(runtime, "SessionKernel", partial(runtime.SessionKernel, max_active=3))
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(question, facts):
+        started.set()
+        if state == "pending":
+            await release.wait()
+        return reply(question, facts)
+
+    owner, host, reason, _, _ = shelf(reasoner=respond)
+    if state == "budget":
+        host._service._max_calls = 0
+    assert plan(owner, request=True)["status"] == "pending"
+    if state == "pending":
+        await asyncio.wait_for(started.wait(), 1)
+    else:
+        await collect(host)
+    assert say(owner, "hello") is None
+    assert plan(owner)["status"] == ("local" if state == "budget" else state)
+    with execution._QUERY.work(owner) as query:
+        assert owner.kernel.query(query).status == "active"
+        # Watchers release the sibling too, even if nobody reopens the shelf.
+        await asyncio.sleep(0)
+        assert {row.kind for row in owner.kernel.list_sessions()} == {"expression", "task_query"}
+    release.set()
+    await collect(host)
+    assert [row.kind for row in owner.kernel.list_sessions()] == ["expression"]
+    assert "advice" not in plan(owner)
+    assert reason.await_count == int(state != "budget")
+
+
 @pytest.mark.parametrize("case", ["timeout", "bad_evidence", "budget"])
 async def test_incomplete_or_unavailable_advice_preserves_the_local_answer(shelf, case):
     async def unavailable(question, facts):
@@ -253,6 +289,7 @@ async def test_incomplete_or_unavailable_advice_preserves_the_local_answer(shelf
     assert plan(owner, request=True)["status"] == "pending"
     await collect(host)
     assert plan(owner) == {**local, "status": "local"}
+    assert [row.kind for row in owner.kernel.list_sessions()] == ["expression"]
     assert reason.await_count == int(case != "budget")
     notify.assert_called_once_with(owner)
 

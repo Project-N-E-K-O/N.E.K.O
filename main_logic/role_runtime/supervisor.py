@@ -71,6 +71,10 @@ class Review:
     timer: asyncio.TimerHandle | None = None
     watchers: list = field(default_factory=list)
 
+    # Preserve a failed view's local response and deduplication until expiry
+    # without holding any kernel seats or an inference ticket.
+    local_fallback: bool = False
+
 
 def _current(issue: Issue) -> bool:
     try:
@@ -208,7 +212,7 @@ class Reviews:
             and item.reload_generation == self.owner.reload_generation
             and (not item.proposed or settings.proposals_enabled())
             and self._reviews.get(item.issue.purpose) is item and _current(item.issue)
-            and self.kernel.can_read(self.owner.root, item.domain, revision=1)
+            and (item.local_fallback or self.kernel.can_read(self.owner.root, item.domain, revision=1))
             and all(not signal.done() for signal, _ in item.watchers)
         )
 
@@ -238,15 +242,19 @@ class Reviews:
             self._withdrawn.append((item.issue.purpose, item.issue.key))
         if item.timer is not None:
             item.timer.cancel()
+        if not item.local_fallback:
+            self._release(item)
+        item.status = "stale"
+        self._notify_view(item)
+
+    def _release(self, item):
         for signal, callback in item.watchers:
             signal.remove_done_callback(callback)
         item.watchers.clear()
         self._service.cancel(item.request_id)
-        item.status = "stale"
         for handle in (item.domain, item.reasoning):
             with suppress(SessionError):
                 self.kernel.destroy(handle)
-        self._notify_view(item)
 
     def _expire(self, item):
         if self._reviews.get(item.issue.purpose) is not item:
@@ -300,14 +308,17 @@ class Reviews:
             if proposed:
                 return None
             self._drop(existing)
+        # A manual shelf request is explicit for inference admission, but
+        # its optional display must yield both seats to foreground tools.
+        preemptible = proposed or not policy.for_chat
         try:
             domain, reasoning = self.kernel.fork_group(
                 self.owner.root, (
-                    Leaf(issue.kind, 0 if proposed else 60, 4096,
+                    Leaf(issue.kind, 0 if preemptible else 60, 4096,
                          {"facts": [list(fact) for fact in issue.facts]}),
-                    Leaf("deliberation", 0 if proposed else 40, 8192),
+                    Leaf("deliberation", 0 if preemptible else 40, 8192),
                 ),
-                permissions=_SHARE, ttl=issue.remaining(), preemptible=proposed,
+                permissions=_SHARE, ttl=issue.remaining(), preemptible=preemptible,
             )
         except SessionError:
             return None
@@ -355,6 +366,9 @@ class Reviews:
             return
         item.status = result.status
         if result.advice is None:
+            if not item.policy.for_chat:
+                self._release(item)
+                item.local_fallback = True
             self._notify_view(item)
             return
         data = asdict(result.advice)
