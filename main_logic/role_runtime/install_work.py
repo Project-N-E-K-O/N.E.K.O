@@ -230,6 +230,10 @@ class WorkDesk:
             life.transition(until, working, state.deadline)
         self.revision += 1
         observe_stage(self.owner, "brainstem")
+        if life is not None:
+            from . import life_planning
+
+            life_planning.refresh(self.owner, source="brainstem")
 
     def _elapsed(self) -> None:
         if self._closed:
