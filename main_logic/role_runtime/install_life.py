@@ -38,7 +38,7 @@ _AGENDA_WRITES = {*_CLOCK_WRITES, "agenda", "stage"}
 
 
 class _WriteBusy(Exception):
-    """A write that affects the clock did not commit."""
+    """The ledger write did not commit."""
 
 
 @contextmanager
@@ -629,7 +629,14 @@ class Studio:
             if not isinstance(change.edit, _StageEdit) or not change.edit.apply(ledger, authorized=authorized):
                 outcome = "not_applied"
         elif command == "agenda":
-            if not change.edit.apply(ledger, today=self.today(), authorized=authorized):
+            try:
+                with _detect_busy():
+                    applied = change.edit.apply(ledger, today=self.today(), authorized=authorized)
+            except _WriteBusy:
+                # Never replay a click. Read the current selection below so
+                # the user can retry against the latest settled appointment.
+                applied = False
+            if not applied:
                 outcome = "not_applied"
         elif command in _CHOOSE or command == "visit":
             with _detect_busy():
@@ -685,7 +692,10 @@ class Studio:
         if (self._closed or turn.owner is not self.owner or not turn.current()
                 or (controller is not None and not controller.current(self.owner.manager))):
             return
-        self._shown = (replace(turn, text=""), sample, controller) if sample is not None else None
+        # Window opens are already text-free. Preserve their original session
+        # boundary even if the receipt arrives after a chat has ended.
+        shown = turn if not turn.text else replace(turn, text="")
+        self._shown = (shown, sample, controller) if sample is not None else None
 
     def _card(self, command: str):
         if command == "show_book":

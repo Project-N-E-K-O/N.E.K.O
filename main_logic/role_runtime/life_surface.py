@@ -215,9 +215,15 @@ class _Page:
 
     async def _show(self, op):
         """Read verified originals off-loop and recheck the same page before rendering."""
-        turn = expression.Turn(self.owner, "", "text", self.owner.input_revision)
-        revision = self.revision
         studio = self.studio
+        # A cover may precede chat. Scope it before reading, since a whole
+        # session can start and end before the page acknowledges the original.
+        turn = expression.Turn(
+            self.owner, "", "text", self.owner.input_revision,
+            _allow_first_session=bool(op == "show_work" and studio.work and studio.work.complete
+                                      and studio.work.kind == "cover"),
+        )
+        revision = self.revision
         if op in ("show_reserved", "show_named"):
             agenda = studio.settled_agenda()
             target = agenda and (agenda.naming_cover if op == "show_reserved" else agenda.latest_named)

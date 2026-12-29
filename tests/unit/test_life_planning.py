@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from weakref import ref
 
 import pytest
 
@@ -197,6 +198,79 @@ async def test_repeated_end_for_the_previous_generation_preserves_a_new_idle_req
     manager.session = object()
     await collect(host)
     assert plan(owner)["status"] == "ready"
+    reason.assert_awaited_once()
+
+
+async def test_idle_shelf_cannot_bind_after_two_starts_without_an_end_callback(shelf):
+    owner, host, reason, _, _ = shelf()
+    manager = owner.manager
+    manager.session = None
+    manager._session_generation = 4
+    plan(owner, request=True)
+    await collect(host)
+    manager._session_generation += 2
+    manager.session = object()
+    assert plan(owner)["status"] == "available"
+    reason.assert_awaited_once()
+
+
+async def test_first_chat_scope_does_not_retain_the_retired_client_or_follow_another_role(shelf):
+    class Client:
+        pass
+
+    owner, _, _, _, _ = shelf()
+    other, _, _, _, _ = shelf("B")
+    owner.manager.session = other.manager.session = None
+    first = runtime.FirstSessionScope(owner)
+    assert not first.current(other, other.input_revision, other.reload_generation)
+    assert first.current(owner, owner.input_revision, owner.reload_generation)
+    client = owner.manager.session = Client()
+    reference = ref(client)
+    assert first.current(owner, owner.input_revision, owner.reload_generation)
+    owner.manager.session = None
+    runtime.session_ended(owner.manager, client)
+    del client
+    assert reference() is None
+    assert not first.current(owner, owner.input_revision, owner.reload_generation)
+
+
+async def test_replacement_and_predecessor_can_retire_in_the_same_start_generation(shelf, monkeypatch):
+    from tests.unit.session_handoff_harness import ProviderClient, drain_manager, make_full_manager
+
+    with monkeypatch.context() as setup:
+        setup.setattr(runtime, "_identity", lambda manager: None)
+        manager, _, clients = await make_full_manager(monkeypatch)
+    owner, host, reason, _, _ = shelf()
+    manager.name = owner.kernel.role_id
+    manager.websocket._neko_action_scope = "page"
+    manager._role_runtime = owner
+    owner.manager = manager
+    previous, replacement = ProviderClient(), ProviderClient()
+    manager.session = previous
+    manager.is_active = True
+    deadline = asyncio.get_running_loop().time() + 10
+    operation, token = manager._claim_start_operation(
+        manager.websocket, "replace", "text", deadline, advance_generation=False,
+    )
+    try:
+        # start_session claims the successor generation before retiring the
+        # old client. The shelf is usable while the new client is connecting.
+        await manager._wait_session_handoff(deadline)
+        manager._session_generation = operation.generation
+        await manager._start_session_retire_previous()
+        assert manager.session is None
+        assert plan(owner, request=True)["status"] == "pending"
+        await collect(host)
+        assert plan(owner)["status"] == "ready"
+        manager.session = replacement
+        manager.is_active = True
+    finally:
+        manager._finish_start_operation(operation, token)
+        await drain_manager(manager, clients)
+    assert manager._session_generation == operation.generation
+    assert manager.session is None and previous.closed.is_set() and replacement.closed.is_set()
+    assert plan(owner)["status"] == "available"
+    assert host.active("life_plan") is None
     reason.assert_awaited_once()
 
 

@@ -89,6 +89,25 @@ class SessionScope:
         return False
 
 
+class FirstSessionScope:
+    """An idle shelf may bind its first session, even if it opens between reads."""
+
+    __slots__ = ("_scope", "_end_marker", "_latest_start")
+
+    def __init__(self, owner: RoleRuntime):
+        self._scope = SessionScope(owner)
+        self._end_marker = owner._session_end_marker
+        generation = getattr(owner.manager, "_session_generation", 0)
+        self._latest_start = generation + (getattr(owner.manager, "session", None) is None)
+
+    def current(self, owner: RoleRuntime, revision: int, reload_generation: int) -> bool:
+        return (
+            owner._session_end_marker is self._end_marker
+            and getattr(owner.manager, "_session_generation", 0) <= self._latest_start
+            and self._scope.current(owner, revision, reload_generation, allow_start=True)
+        )
+
+
 class RoleRuntime:
     """Own the role's root and the features explicitly installed on this manager."""
 
@@ -100,6 +119,8 @@ class RoleRuntime:
         self._input_revision = 0
         self._last_unscoped_input = 0
         self._direct_input_revision = 0
+        self._session_end_marker = object()
+        self._last_ended_session = None
         self._components: dict[str, object] = {}
         self._closing: asyncio.Task | None = None
 
@@ -246,6 +267,15 @@ def session_ended(manager, session) -> None:
     """Release session-bound state even while a temporary reload pauses access."""
     owner = getattr(manager, "_role_runtime", None)
     if isinstance(owner, RoleRuntime):
+        # Replacement advances the manager generation *before* retiring the
+        # old client. Deduplicate retries by client identity instead. Ignore
+        # a late retirement while a different client owns the live slot.
+        active = getattr(manager, "session", None)
+        if session is not None and (active is None or active is session):
+            last = owner._last_ended_session
+            if (last() if isinstance(last, ref) else last) is not session:
+                owner._last_ended_session = SessionScope._hold(session)
+                owner._session_end_marker = object()
         owner._notify("session_ended", session)
 
 

@@ -52,7 +52,9 @@
 - 作品、熟练度与偏好保存在应用文档目录下的 `companion/hobbies`。角色标识决定账本，每 90 秒尝试保存进度，离开、暂停和退役时按实际工作时长提交结算。作品在 15、30、45 分钟更新阶段，完成只增加一次熟练度。新一天优先接续未完稿，不计算关闭期间的离线时长。
 - 生成使用内置 Markdown 和 SVG 模板。选择、累计、展示和到点提醒均不调用模型。正常聊天本身沿用主聊服务。设为 `NEKO_ROLE_RUNTIME=0` 并重启可回到原行为，已有作品留在磁盘。
 
-阶段变更通过 `await life.update_stage(expected, update)` 提交。`expected` 是确认时已读取的原稿。用户切稿、撤回目标或预算版本已改变时返回 `False`。只有同一阶段的正常计时先完成时，才把最新秒数交给同步回调 `update(ledger, current_work)`。回调应调用账本现有的比较写入方法，返回真实的布尔结果。
+阶段变更通过 `await life.update_stage(expected, update)` 提交。`expected` 是确认时已读取的原稿。用户切稿、撤回目标或预算版本已改变时返回 `False`。同一阶段的计时先结算时，同步回调 `update(ledger, current_work, authorized)` 会收到包含最新工时的稿件。
+
+第三个参数 `authorized` 是可重复调用的有效性检查。将它与当前轮、控制窗口的检查合并，把检查函数作为 `authorized=` 参数传给账本的 `change_stage_goal` 或 `change_stage_budget`，并返回实际写入结果。账本取得写锁后会再次调用该函数。等待期间一旦关闭创作，即使随后重新开启，旧请求也不能写入。
 
 ### 保存和交接的边界
 

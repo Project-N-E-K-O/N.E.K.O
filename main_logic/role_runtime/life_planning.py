@@ -10,7 +10,7 @@ from . import settings, supervisor
 from .action_confirm import Controller
 from .issues import Issue
 from .reasoning_schema import INSTRUCTION_TEMPLATE
-from .runtime import SessionScope
+from .runtime import FirstSessionScope
 
 _PURPOSE = "life_plan"
 _RULES = INSTRUCTION_TEMPLATE.format(
@@ -22,22 +22,13 @@ _RULES = INSTRUCTION_TEMPLATE.format(
 
 
 class _ShelfLifetime:
-    """A session may start and end between two reads of an idle shelf."""
+    """Withdraw a stale request without waiting for a page read."""
 
     def __init__(self, host):
         self.host = host
-        self.last_end = None
 
     def session_ended(self, session):
-        manager = self.host.owner.manager
-        active = getattr(manager, "session", None)
-        # Shutdown usually detaches the client before notifying components.
-        # A late notification for a previous client cannot retire its successor.
-        if session is None or (active is not None and active is not session):
-            return
-        # Retrying shutdown of the same generation must not revoke a new idle request.
-        self.last_end = getattr(manager, "_session_generation", None) or object()
-        self.host.active(_PURPOSE)  # Retire the old request without waiting for a page read.
+        self.host.active(_PURPOSE)
 
 
 def _issue(owner, studio, agenda, today, controller):
@@ -45,17 +36,14 @@ def _issue(owner, studio, agenda, today, controller):
 
     language = getattr(owner.manager, "user_language", None)
     locale = normalize_language_code(language or "zh", format="full")
-    session = SessionScope(owner)
+    session = FirstSessionScope(owner)
     generation = owner.reload_generation
-    lifetime = owner.component(_PURPOSE)
-    last_end = lifetime.last_end
 
     def current():
         # A connected shelf can precede the first chat session. Let that
         # session open exactly once. Ordinary chat turns don't own this view.
         return (
-            lifetime.last_end == last_end
-            and session.current(owner, owner.input_revision, generation, allow_start=True)
+            session.current(owner, owner.input_revision, generation)
             and controller.current(owner.manager)
             and getattr(owner.manager, "user_language", None) == language
             and owner.component("life") is studio and studio.today() == today

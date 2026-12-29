@@ -302,6 +302,49 @@ async def test_old_profile_without_a_hobby_choice_stays_off(tmp_path, window, wo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", [
+    "first", "start_before_ack", "sent_only", "ended", "ended_before_ack", "switched", "next_draft", "other_input",
+])
+async def test_opened_cover_before_chat_is_for_the_first_adjacent_input_only(window, work_clock, boundary):
+    async with window() as (owner, studio):
+        manager = owner.manager
+        chat, manager.session = manager.session, None
+        manager._session_generation = 0
+        assert (await _action(owner, "work"))["working"]
+        work_clock.seconds += 2700
+        assert (await _action(owner, "leisure"))["discover"]
+        receipt = await _action(owner, "show_work")
+        card, = _frames(owner, "chat_blocks")
+        assert card["request_id"] == receipt["request_id"] and card["blocks"][0]["type"] == "image"
+        if boundary == "start_before_ack":
+            manager.session = chat
+            manager._session_generation += 1
+        if boundary not in ("sent_only", "ended_before_ack"):
+            await _action(owner, "opened", request_id=card["request_id"], revision=receipt["revision"])
+        assert owner.input_revision == 0
+        if boundary in ("ended", "ended_before_ack"):
+            previous = manager.session = object()
+            manager._session_generation += 1
+            manager.session = None
+            runtime.session_ended(manager, previous)
+            if boundary == "ended_before_ack":
+                await _action(owner, "opened", request_id=card["request_id"], revision=receipt["revision"])
+        elif boundary == "switched":
+            manager.websocket._neko_action_scope = "other-window"
+        elif boundary == "next_draft":
+            assert (await _action(owner, "choose_journal"))["result"] == "ok"
+
+        if manager.session is None:
+            manager.session = chat
+            manager._session_generation += 1
+        if boundary == "other_input":
+            await _send_text(owner, "今天过得怎么样？")
+        await _send_text(owner, "这次标题很好下次用蓝色")
+        expected = {"next_palette": "blue"} if boundary in ("first", "start_before_ack") else {}
+        assert HobbyLedger(*studio.identity, create=False).preferences() == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("op", ["choose_journal", "work", "sync"])
 async def test_only_passive_window_updates_preserve_feedback_on_an_opened_cover(window, work_clock, op):
     async with window() as (owner, studio):
