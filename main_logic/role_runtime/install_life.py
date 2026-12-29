@@ -263,14 +263,25 @@ class Studio:
         self._pending += change.seconds
         self._start_writer()
 
-    def _retry_writer(self, attempt: int):
+    def _retry_writer(self, attempt: int, recover_through: _Change | None):
         # Unlike a work heartbeat, this never captures time or resumes work.
-        if not self._closed and attempt < len(_BUSY_RETRIES):
-            self._retry = asyncio.get_running_loop().call_later(
-                _BUSY_RETRIES[attempt], self._start_writer, attempt + 1,
-            )
+        if self._closed or attempt >= len(_BUSY_RETRIES):
+            return
+        if recover_through is not None:
+            # Only work queued after the recovery can trigger a retry. New
+            # intervals depend on previous_seconds, so keep the original order.
+            for job in reversed(self._queue):
+                if job is recover_through:
+                    return
+                if not job.disabled() and (job.credit_for is not None or self._can_open(job)):
+                    break
+            else:
+                return
+        self._retry = asyncio.get_running_loop().call_later(
+            _BUSY_RETRIES[attempt], self._start_writer, attempt + 1, recover_through,
+        )
 
-    def _start_writer(self, attempt: int = 0, *, recovering: bool = False):
+    def _start_writer(self, attempt: int = 0, recover_through: _Change | None = None):
         if self._retry is not None:
             self._retry.cancel()
             self._retry = None
@@ -278,7 +289,7 @@ class Studio:
             return
         if attempt and not self.owner.current():
             if self.owner._attached():
-                self._retry_writer(attempt)
+                self._retry_writer(attempt, recover_through)
             return
         try:
             loop = asyncio.get_running_loop()
@@ -286,9 +297,6 @@ class Studio:
             # An owner can be retired synchronously before aclose drains it.
             return
         writer = _WRITERS.setdefault(self.identity, _Writer())
-        # Snapshot the tail before the task starts. Later submissions keep
-        # their normal retries even when they join the same writer.
-        recover_through = self._queue[-1] if recovering else None
         self._worker = writer.tail = loop.create_task(
             self._run(writer, writer.tail, attempt, recover_through), name="role-artwork",
         )
@@ -943,8 +951,7 @@ class Studio:
                         if change.command == "visit":
                             self._clear("pending", keep_clock=True)
                         self._defer_write(writer)
-                        if recover_through is None:
-                            self._retry_writer(attempt)
+                        self._retry_writer(attempt, recover_through)
                         if change.command == "visit" and self._retry is None and self._since is None:
                             self.session.pause()
                         break
@@ -954,7 +961,10 @@ class Studio:
                     self._write_failed(change)
                     _log.warning("Local artwork unavailable")
                 self._queue.popleft()
-                if change is recover_through:
+                # An old save completing does not replenish the new work's budget.
+                if recover_through is None:
+                    attempt = 0
+                elif change is recover_through:
                     recover_through = None
                 # Cancellation can also precede _perform. The selection was
                 # already paused when enqueued. Only the confirmed draft may
@@ -965,7 +975,6 @@ class Studio:
                     self._visit = None
                     if self._since is None:
                         self._leave()
-                attempt = 0
                 self._pending = max(0, self._pending - change.seconds)
                 if change.receipt is not None and not change.receipt.done():
                     change.receipt.set_result(change.edit is not None and change.edit.committed)
@@ -984,8 +993,8 @@ class Studio:
 
     def resume_stalled_save(self):
         """Give an exhausted queue one attempt on a fresh controller request."""
-        if self._worker is None and self._retry is None and not self._closed and self.owner.current():
-            self._start_writer(recovering=True)
+        if self._queue and self._worker is None and self._retry is None and not self._closed and self.owner.current():
+            self._start_writer(recover_through=self._queue[-1])
 
     async def wait_active_save(self):
         """Join only the current writer. Never start a stalled or exhausted retry."""

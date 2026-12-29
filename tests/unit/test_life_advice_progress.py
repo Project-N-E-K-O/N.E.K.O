@@ -303,6 +303,81 @@ async def test_recovery_applies_only_to_the_saves_already_queued(window, work_cl
         assert ledger.read(draft).seconds == 45 and not studio.writing
 
 
+@pytest.mark.parametrize("arrival", ["leave_work", "still_busy", "busy_again", "refresh"])
+async def test_new_credit_behind_a_blocked_recovery(window, work_clock, monkeypatch, arrival):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        draft = studio.work.id
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60, 60))
+        with _locked_book(ledger, monkeypatch):
+            for seconds in (30, 15):
+                work_clock.seconds += seconds
+                studio._checkpoint()
+            await studio.wait_active_save()
+            for _ in install_life._BUSY_RETRIES:
+                studio._retry._run()
+                await studio.wait_active_save()
+        assert studio._retry is None and studio.pending_seconds() == 45
+
+        # Pause the second old slice before it encounters the lock again.
+        entered, release = asyncio.Event(), asyncio.Event()
+        perform = studio._perform
+
+        async def hold_second(change):
+            if change.credit_for and change.credit_for[2] == 30:
+                entered.set()
+                await release.wait()
+            if arrival == "busy_again" and change.credit_for and change.credit_for[2] == 45:
+                with _locked_book(ledger, monkeypatch):
+                    return await perform(change)
+            await perform(change)
+
+        monkeypatch.setattr(studio, "_perform", hold_second)
+        sync = asyncio.create_task(_action(owner, "sync"))
+        try:
+            await wait_until(entered.is_set)
+            assert ledger.read(draft).seconds == 30
+            with _locked_book(ledger, monkeypatch):
+                if arrival == "refresh":
+                    studio._request_refresh()
+                else:
+                    work_clock.seconds += 10
+                    studio.desk.select("leisure")
+                release.set()
+                assert (await sync)["result"] == "unavailable"
+                await studio.wait_active_save()
+                if arrival == "refresh":
+                    assert studio._retry is None
+                    return
+                assert studio._retry is not None and studio.pending_seconds() == 25
+                if arrival == "still_busy":
+                    for _ in install_life._BUSY_RETRIES:
+                        studio._retry._run()
+                        await studio.wait_active_save()
+                    assert studio._retry is None and ledger.read(draft).seconds == 30
+        finally:
+            release.set()
+            await sync
+
+        if arrival == "leave_work":
+            # The last ten seconds must reach disk without another user action.
+            studio._retry._run()
+            await studio.wait_active_save()
+        else:
+            if arrival == "busy_again":
+                # The old slice succeeds before the new slice hits a second
+                # lock. Do not grant a second retry sequence at that boundary.
+                for _ in install_life._BUSY_RETRIES:
+                    studio._retry._run()
+                    await studio.wait_active_save()
+                assert studio._retry is None and ledger.read(draft).seconds == 45
+                monkeypatch.setattr(studio, "_perform", perform)
+            assert (await _action(owner, "sync"))["result"] == "ok"
+        assert not studio.writing and studio.pending_seconds() == 0
+        assert ledger.read(draft).seconds == 55
+
+
 @pytest.mark.parametrize("boundary", ["current", "disabled", "handoff"])
 async def test_expiry_while_a_save_stays_queued_only_clears_the_current_view(
     window, work_clock, dedicated, monkeypatch, boundary,
