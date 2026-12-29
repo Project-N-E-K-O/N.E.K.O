@@ -6,6 +6,10 @@
     'use strict';
 
     // DOM 元素
+    const inlineFrame = window.frameElement?.id === 'salon-3d-emotion' ? window.frameElement : null;
+    const getHost = () => inlineFrame ? window.parent : window.opener;
+    if (inlineFrame) document.body.classList.add('emotion-inline');
+
     const modelSelect = document.getElementById('model-select');
     const modelSingleselect = document.getElementById('model-singleselect');
     const modelSingleselectHeader = modelSingleselect.querySelector('.singleselect-header');
@@ -26,6 +30,9 @@
     // 状态变量
     const emotions = ['neutral', 'happy', 'relaxed', 'sad', 'angry', 'surprised'];
     let currentModelInfo = null;
+    let draft;
+    const submittingDrafts = new WeakSet();
+    let mappingRevision = 0;
     let modelListState = 'loading';
     let availableExpressions = [];
     let currentSelectionId = 0;
@@ -73,13 +80,32 @@
             el.setAttribute('aria-disabled', String(!ready));
             el.tabIndex = ready ? 0 : -1;
         });
-        saveBtn.disabled = !ready || !!saveController;
-        resetBtn.disabled = !ready;
+        syncMappingButtons();
     }
+
+    function syncMappingButtons() {
+        const disabled = phase !== 'ready' || draft?.saving;
+        saveBtn.disabled = disabled || !!saveController;
+        resetBtn.disabled = disabled;
+    }
+
+    inlineFrame?.addEventListener('vrm-save-finished', ({detail: {name, committed}}) => {
+        if (disposed || currentModelInfo?.name !== name || !draft) return;
+        // A replacement frame may have read the shared mapping before this commit.
+        // Keep newer edits, and never reload the frame that submitted the save.
+        if (committed && !submittingDrafts.has(draft) && !draft.read()) {
+            mappingRevision++;
+            if (phase === 'ready' && canOperate()) {
+                void loadModelExpressions(name, currentModelInfo, ++currentSelectionId);
+                return;
+            }
+        }
+        syncMappingButtons();
+    });
 
     function getSource() {
         try {
-            return window.opener && !window.opener.closed ? window.opener.VRMEmotionSource : null;
+            return getHost() && !getHost().closed ? getHost().VRMEmotionSource : null;
         } catch (_) {
             return null;
         }
@@ -424,6 +450,9 @@
 
                 // Mapping APIs share one identity per exact stem, including built-in/user copies.
                 const mappingNames = new Set();
+                const requested = inlineFrame?.dataset.path;
+                const matches = model => model.path === requested || model.url === requested;
+                if (requested) data.models.sort((a,b) => Number(matches(b)) - Number(matches(a)));
                 data.models.forEach(model => {
                     if (mappingNames.has(model.name)) return;
                     mappingNames.add(model.name);
@@ -455,6 +484,15 @@
 
                 syncModelSelectorPlaceholder();
                 syncEmptyHint();
+                if (inlineFrame && !currentModelInfo) {
+                    const {path, model} = inlineFrame.dataset;
+                    const options = Array.from(modelSelect.options).filter(option => option.dataset.info);
+                    const selected = options.find(option => {
+                        const info = JSON.parse(option.dataset.info);
+                        return path && (info.path === path || info.url === path);
+                    }) || options.find(option => option.value === model);
+                    if (selected) selectModelFromDropdown(selected.value, JSON.parse(selected.dataset.info));
+                }
             } else {
                 modelListState = 'empty';
                 const emptyText = getModelPlaceholderText();
@@ -485,6 +523,7 @@
         const selectionId = currentSelectionId;
         
         currentModelInfo = modelInfo;
+        draft = inlineFrame?.emotionDraft?.('vrm', modelInfo);
         modelSelect.value = modelName;
         modelSingleselectText.removeAttribute('data-i18n');
         modelSingleselectText.textContent = modelName;
@@ -767,6 +806,8 @@
                             else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                         }
                         updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
+                        mappingRevision++;
+                        draft?.write(collectMapping());
                     };
 
                     checkbox.addEventListener('change', () => {
@@ -803,6 +844,8 @@
 
     // 加载情感映射配置
     async function loadEmotionMapping(modelName, selectionId = currentSelectionId, signal = operation?.controller.signal) {
+        const revision = mappingRevision;
+        const draftAtStart = draft?.read();
         const response = await fetch(`/api/model/vrm/emotion_mapping/${encodeURIComponent(modelName)}`, { signal });
         if (!response.ok) {
             const status = response.status;
@@ -811,15 +854,22 @@
         const data = await response.json();
         if (disposed || signal?.aborted || selectionId !== currentSelectionId) return;
         if (!data.success) throw createLocalizedError(() => t('vrmEmotionManager.configLoadFailed', '配置加载失败'));
+        const currentDraft = draft?.read();
+        // A different path can commit the same mapping even without a draft here.
+        if (!currentDraft && (draftAtStart || revision !== mappingRevision)) {
+            return loadEmotionMapping(modelName, selectionId, signal);
+        }
         retainedBindings = {};
-        if (!data.config) {
+        const config = currentDraft ?? data.config;
+        // Default candidates absent from this model are not custom bindings to retain.
+        if (!config || (!currentDraft && data.is_default)) {
             applyDefaultConfig();
             return;
         }
         emotions.forEach(emotion => {
             const expressionMS = document.querySelector(`.emotion-expression-select[data-emotion="${emotion}"]`);
             expressionMS.querySelectorAll('input').forEach(cb => { cb.checked = false; });
-            const value = data.config[emotion];
+            const value = config[emotion];
             const names = (Array.isArray(value) ? value : value ? [value] : []).filter(name => typeof name === 'string');
             names.forEach(name => {
                 const cb = expressionMS.querySelector(`input[value="${CSS.escape(name)}"]`);
@@ -856,27 +906,7 @@
         });
     }
 
-    // 保存情感映射配置
-    async function saveEmotionMapping() {
-        if (!currentModelInfo) {
-            showStatus(() => t('vrmEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
-            return;
-        }
-
-        if (!canOperate() || saveController) return;
-        const selectionId = currentSelectionId;
-        const modelName = currentModelInfo.name;
-        const controller = new AbortController();
-        saveController = controller;
-        saveBtn.disabled = true;
-        const deadline = setTimeout(() => {
-            controller.abort();
-            if (!disposed && selectionId === currentSelectionId && saveController === controller) {
-                showStatus(() => t('vrmEmotionManager.saveTimeout', '保存超时，结果未确认；请检查配置后再重试'), 'error');
-            }
-        }, LOAD_TIMEOUT_MS);
-        saveDeadline = deadline;
-
+    function collectMapping() {
         const config = {};
 
         emotions.forEach(emotion => {
@@ -890,9 +920,72 @@
                 if (selected.length > 0) config[emotion] = selected;
             }
         });
+        return config;
+    }
+
+    // 保存情感映射配置
+    function showSaveSuccess(config, revision) {
+        if (Object.keys(config).length === 0) {
+            // A late reset response must not overwrite edits made during the request.
+            if (revision === mappingRevision) applyDefaultConfig();
+            showStatus(() => t('vrmEmotionManager.configReset', '已重置为默认配置'), 'success');
+        } else {
+            showStatus(() => t('vrmEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+        }
+    }
+
+    async function saveInlineMapping(config, revision) {
+        const submitted = draft;
+        const selectionId = currentSelectionId;
+        submittingDrafts.add(submitted);
+        try {
+            const task = submitted.saveVrm(JSON.stringify(config), submitted.read(), LOAD_TIMEOUT_MS);
+            syncMappingButtons();
+            const data = await task;
+            if (disposed || selectionId !== currentSelectionId) return;
+            if (data?.success) {
+                showSaveSuccess(config, revision);
+            } else {
+                throw new Error(data?.error || t('common.unknownError', '未知错误'));
+            }
+        } catch (error) {
+            if (disposed || selectionId !== currentSelectionId) return;
+            showStatus(() => error.name === 'TimeoutError'
+                ? t('vrmEmotionManager.saveTimeout', '保存超时，结果未确认；请检查配置后再重试')
+                : t('vrmEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
+        } finally {
+            submittingDrafts.delete(submitted);
+        }
+    }
+
+    async function saveEmotionMapping() {
+        if (!currentModelInfo) {
+            showStatus(() => t('vrmEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
+            return;
+        }
+
+        if (!canOperate() || saveController || draft?.saving) return;
+        const config = collectMapping();
+        const revision = mappingRevision;
+        if (draft?.saveVrm) return saveInlineMapping(config, revision);
+        const selectionId = currentSelectionId;
+        const modelName = currentModelInfo.name;
+        const controller = new AbortController();
+        saveController = controller;
+        saveBtn.disabled = true;
+        const deadline = setTimeout(() => {
+            controller.abort();
+            if (!disposed && selectionId === currentSelectionId && saveController === controller) {
+                showStatus(() => t('vrmEmotionManager.saveTimeout', '保存超时，结果未确认；请检查配置后再重试'), 'error');
+            }
+        }, LOAD_TIMEOUT_MS);
+        saveDeadline = deadline;
+
+        const submittedDraft = draft;
+        const submitted = submittedDraft?.read();
 
         try {
-            const response = await fetch(`/api/model/vrm/emotion_mapping/${encodeURIComponent(modelName)}`, {
+            const response = await window.localMutationFetch(`/api/model/vrm/emotion_mapping/${encodeURIComponent(modelName)}`, {
                 method: 'POST',
                 signal: controller.signal,
                 headers: {
@@ -901,9 +994,10 @@
                 body: JSON.stringify(config)
             });
 
-            if (disposed || controller.signal.aborted || selectionId !== currentSelectionId) return;
+            if (disposed || controller.signal.aborted) return;
 
             if (!response.ok) {
+                if (selectionId !== currentSelectionId) return;
                 console.error(`保存情感映射配置失败: HTTP ${response.status}`, await response.text().catch(() => ''));
                 if (disposed || controller.signal.aborted || selectionId !== currentSelectionId) return;
                 const status = response.status;
@@ -912,10 +1006,14 @@
             }
 
             const data = await response.json();
-            if (disposed || controller.signal.aborted || selectionId !== currentSelectionId) return;
+            if (disposed || controller.signal.aborted) return;
+            // The submitted snapshot belongs to the original model. Only its UI
+            // feedback depends on that model still being selected.
+            if (data.success) submittedDraft?.saved(submitted);
+            if (selectionId !== currentSelectionId) return;
 
             if (data.success) {
-                showStatus(() => t('vrmEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+                showSaveSuccess(config, revision);
             } else {
                 const detail = data.error;
                 showStatus(() => t('vrmEmotionManager.saveFailed', '保存失败') + ': ' + (detail || t('common.unknownError', '未知错误')), 'error');
@@ -936,7 +1034,7 @@
 
     // 重置配置
     function resetConfig() {
-        if (!canOperate()) return;
+        if (!canOperate() || draft?.saving) return;
         const hadRetained = Object.keys(retainedBindings).length > 0;
         retainedBindings = {};
         unavailableBindings.hidden = true;
@@ -947,6 +1045,8 @@
             refreshMultiselectLabels(labelMap);
         }
         applyDefaultConfig();
+        mappingRevision++;
+        draft?.write(collectMapping());
         showStatus(() => t('vrmEmotionManager.configReset', '已重置为默认配置'), 'info');
     }
 

@@ -320,7 +320,7 @@ async def test_legacy_image_worker_keeps_slot_and_never_calls_late_model(monkeyp
     def slow_image(value):
         assert threading.get_ident() != loop_thread
         loop.call_soon_threadsafe(entered.set)
-        assert finish.wait(5)
+        assert finish.wait(30)
         return original(value)
 
     monkeypatch.setattr(vision, "_validated_image", slow_image)

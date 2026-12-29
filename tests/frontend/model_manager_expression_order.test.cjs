@@ -24,7 +24,7 @@ function deferred() {
 
 // Run the real edit and preview listeners. Pause the native persistent playback
 // after the POST, so a click in this window is deterministic on fast machines.
-function fixture({ holdPost = false, holdClear = false, holdPreview = false } = {}) {
+function fixture({ holdPost = false, holdClear = false, holdPreview = false, holdSaves = false } = {}) {
     const timers = new Map();
     let nextTimer = 0;
     const statuses = [];
@@ -33,6 +33,8 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
     const previewing = deferred();
     let select;
     const calls = [];
+    let resident = ['old.exp3.json', 'other.exp3.json'];
+    const saves = [];
     const started = deferred();
     const playback = deferred();
     let preview;
@@ -80,14 +82,22 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
         Live2DManager: { workshopModelFilesUrl: () => false },
         RequestHelper: {
             async fetchJson(_, options) {
+                if (options?.method === 'POST') assert.ok(options.send === ctx.modelManagerMutationFetch, 'a write is sent with the token');
                 if (holdPost && options?.method === 'POST') {
                     started.resolve();
                     return playback.promise;
                 }
-                return options?.method === 'POST' ? { success: true }
-                    : { success: true, config: { expressions: { '常驻': ['old.exp3.json'] } } };
+                if (options?.method !== 'POST') return { success: true, config: { expressions: { '常驻': [...resident] } } };
+                if (holdSaves) {
+                    const held = deferred();
+                    saves.push(held);
+                    await held.promise;
+                }
+                resident = JSON.parse(options.body).expressions['常驻'];
+                return { success: true };
             },
         },
+        modelManagerMutationFetch() {},
         emotionMappingUrl() { return '/mapping'; },
         workshopPreviewLoaded() { return false; },
         samePersistentExpression(left, right) { return left === right; },
@@ -104,17 +114,18 @@ function fixture({ holdPost = false, holdClear = false, holdPreview = false } = 
     vm.runInContext([
         section('let live2dModelLoadGeneration = 0;', 'let pngtuberModelListSequence = 0;'),
         section("if (expressionSelect) {\n        expressionSelect.addEventListener(", 'let savingInProgress = false;'),
+        section('const mappingChanges = ', '// 添加常驻表情'),
         section("persistentSelect.addEventListener('change', async () => {", 'function setControlsDisabled(disabled)'),
     ].join('\n'), ctx);
     return {
-        calls, started, playback, add, timers, statuses, clearing, clearStarted, previewing,
+        calls, started, playback, add, saves, resident: () => resident, timers, statuses, clearing, clearStarted, previewing,
         window: ctx.window,
         button: ctx.playExpressionBtn,
         clear(via) {
             ctx.expressionSelect.value = '_no_expression_';
             return via === 'change' ? select({ target: ctx.expressionSelect }) : preview();
         },
-        remove: () => ctx.window.removePersistentExpression('old.exp3.json'),
+        remove: (file = 'old.exp3.json') => ctx.window.removePersistentExpression(file),
         play(name) { ctx.expressionSelect.value = name + '.exp3.json'; return preview(); },
         switchModel() {
             ctx.live2dModel = model('second');
@@ -153,6 +164,40 @@ for (const holdPost of [true, false]) {
         await next;
     });
 }
+
+for (const [name, second, left] of [
+    ['two removals', f => f.remove('other.exp3.json'), []],
+    ['a removal and an addition', f => f.add(), ['other.exp3.json', 'new.exp3.json']],
+]) {
+    test(name + ' in a row both reach the file, however slow the first save is', async () => {
+        const f = fixture({ holdSaves: true });
+        f.playback.resolve();
+        const edits = [f.remove(), second(f)];
+        for (let i = 0; i < 2; i++) {
+            await new Promise(setImmediate);
+            assert.equal(f.saves.length, i + 1, 'the next one waits for the one before');
+            f.saves[i].resolve();
+        }
+        await Promise.all(edits);
+        assert.deepEqual([...f.resident()], left);
+    });
+}
+
+test('a failed save does not hold up the next edit, and a queued one is dropped with its model', async () => {
+    const f = fixture({ holdSaves: true });
+    f.playback.resolve();
+    const failed = f.remove(), next = f.remove('other.exp3.json');
+    await new Promise(setImmediate);
+    f.saves[0].reject(new Error('save failed'));
+    await failed;
+    await new Promise(setImmediate);
+    const dropped = f.remove();
+    f.switchModel();
+    f.saves[1].resolve();
+    await Promise.all([next, dropped]);
+    assert.deepEqual([[...f.resident()], f.saves.length], [['old.exp3.json'], 2]);
+    assert.deepEqual(f.statuses, ['live2d.persistentExpressionRemoveFailed']);
+});
 
 test('a replacement model starts immediately and the old preview cannot follow it', async () => {
     const f = fixture();

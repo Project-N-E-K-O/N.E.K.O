@@ -15,6 +15,13 @@ _REPO_ROOT = str(_Path(__file__).resolve().parents[2])
 if _sys.path[:1] != [_REPO_ROOT]:
     _sys.path.insert(0, _REPO_ROOT)
 
+# asyncio's time limits stop charging this process for the seconds a CI machine stands still.
+# Before any test, product module or library can bind one of the replaced names, so also before
+# the isolation below, which imports product modules. The module itself needs only asyncio.
+from tests.support import stall_free_timeouts as _stall_free_timeouts  # noqa: E402
+
+_stall_free_timeouts.install()
+
 # Before ANY product module is imported (this file's own imports below build the
 # ConfigManager singleton during collection): telemetry opt-out, inherited storage-root
 # variables dropped, logs redirected, ConfigManager root resolution pointed at a
@@ -98,6 +105,18 @@ def _isolate_plugin_runtime_root(
     # so ANCHOR / CLOUDSAVE stayed set for the rest of the session -- and before
     # the ConfigManager singleton was isolated they named the real root.
     restore_storage_root_env(before)
+
+
+@pytest.fixture
+def wall_clock_timeouts():
+    """asyncio's time limits run on the wall clock in this test, as in the standard library.
+
+    Same fixture as in tests/conftest.py, which this rootdir does not see. For a test that
+    moves the clock and expects a limit to be up at once; see
+    tests/support/stall_free_timeouts.py for how limits are timed otherwise.
+    """
+    with _stall_free_timeouts.wall_clock_timeouts():
+        yield
 
 
 @pytest.fixture(autouse=True)

@@ -39,6 +39,30 @@ def _note_wait_bubble(host, call: ToolCall) -> None:
     host._tool_wait_bubble = True
 
 
+def _toolkit_call_serial(host, session, call: ToolCall, arrival_turn: str, *, user_owned: bool):
+    """Attribute the lookup on arrival without changing which tools can run."""
+    from main_logic.toolkit.turn_check import tool_input_key, user_turn_serial_is_noted, user_turn_serial_of
+
+    if call.reply_owner is None:
+        submitted = call.provider_meta.get("submitted_speech_id")
+        if submitted:
+            # A newer utterance may already own the host ID or pending transcript.
+            # An evicted ID must not be pinned to the latest serial either.
+            if submitted != arrival_turn and not user_turn_serial_is_noted(host, submitted):
+                return tool_input_key(host, None).provisional_serial
+            arrival_turn = submitted
+        elif user_owned and session is getattr(host, "session", None):
+            from main_logic.omni_realtime_client import TranscriptRotation
+
+            # Native tools can precede both admission and speech-ID rotation.
+            pending = TranscriptRotation.pending(session)
+            if pending is not None:
+                if pending.registration is not None:
+                    return pending.registration.serial
+                return tool_input_key(host, pending).provisional_serial
+    return user_turn_serial_of(host, arrival_turn, pin=user_owned)
+
+
 class ToolDispatchCoordinator(SessionCollaborator):
     """Tool invocation, result routing and registry synchronization."""
 
@@ -124,12 +148,19 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 return bridge.ToolResult(call_id=call.call_id, name=call.name,
                                   output=rejected["output"], is_error=True,
                                   screen_evidence=True)
+        # A wait bubble may yield to another input or connection. Capture
+        # ownership on arrival and expose it only inside the built-in handler.
+        enable_call = call.name == bridge.ENABLE_NEKOPOWER_TOOL_NAME
+        builtin_enable = enable_call and bridge.ToolCallingMixin._held_by_builtin(host.tool_registry, call.name)
+        if builtin_enable:
+            enable_binding = bridge.nekopower_enable.capture_call(host, turn_session, call)
         # Capture the current speech_id BEFORE the first await (light_bubble) so
         # unowned calls (reply_owner=None) still detect a turn switch that happens
         # while the wait-bubble send is in flight.
         fallback_turn_id = str(getattr(host, "current_speech_id", "") or "")
         builtin_toolkit = False
         arrival_owner = ""
+        arrival_turn = fallback_turn_id
         if call.reply_owner is None and fallback_turn_id:
             # A realtime response that called a tool is continued after its
             # response.done (see _link_tool_continuation); the continuation
@@ -181,9 +212,12 @@ class ToolDispatchCoordinator(SessionCollaborator):
         # at turn close, but keep their own removable mark while the holder
         # may change. A rejected call must not undo another tool's action.
         self_marking_names = (host._self_settings_tool_name(), bridge.TOOLKIT_TOOL_NAME)
+        # The enable tool rechecks its holder after the wait in both modes.
+        # Its mark must be removable until that check admits this call.
+        check_holder = use_runtime or enable_call
         provisional_entry = None
         if invoke_plugin is None and not host._only_looks_up(call.name) and not host._defers_acted_mark(call.name):
-            if use_runtime or call.name in self_marking_names:
+            if check_holder or call.name in self_marking_names:
                 provisional_entry = object()
                 provisional = getattr(host, "_turn_provisional_acts", None)
                 if not isinstance(provisional, set):
@@ -192,7 +226,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 provisional.add(provisional_entry)
             else:
                 host._turn_acted_through_tools = True
-        if use_runtime:
+        if check_holder:
             action_turn = getattr(host, "_turn_provisional_acts", None)
 
             def turn_open():
@@ -207,16 +241,10 @@ class ToolDispatchCoordinator(SessionCollaborator):
         # The handler fills in the outcome (main_logic.toolkit.turn_check).
         toolkit_entry = None
         if call.name == bridge.TOOLKIT_TOOL_NAME and host._toolkit_is_builtin() and not builtin_screen_reader:
-            # Under the user turn the reply answers, read now: a newer turn
-            # may start (and an older reply close) while it runs.
-            if call.reply_owner is not None:
-                arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
-            else:
-                arrival_turn = fallback_turn_id
-            toolkit_entry = bridge.ToolkitCall(
-                bridge.TOOLKIT_TOOL_NAME, bridge.PENDING,
-                bridge.user_turn_serial_of(host, arrival_turn, pin=arrival_owner == "user"),
+            serial = _toolkit_call_serial(
+                host, turn_session, call, arrival_turn, user_owned=arrival_owner == "user",
             )
+            toolkit_entry = bridge.ToolkitCall(bridge.TOOLKIT_TOOL_NAME, bridge.PENDING, serial)
             outcomes = getattr(host, "_turn_toolkit_outcomes", None)
             if not isinstance(outcomes, list):
                 outcomes = []
@@ -244,6 +272,13 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 raise
             except Exception:
                 logger.debug("[%s] lighting the tool-wait bubble failed", host.lanlan_name, exc_info=True)
+        if enable_call and bridge.ToolCallingMixin._held_by_builtin(host.tool_registry, call.name) != builtin_enable:
+            # Neither a newly registered plugin nor a new built-in may
+            # inherit a pending call from the previous holder.
+            if provisional_entry is not None:
+                provisional.discard(provisional_entry)
+            call.mark_never_ran()
+            return ToolResult(call.call_id, call.name, {"error": "tool_unavailable", "retry": False}, is_error=True)
         if use_runtime and invoke_plugin is None:
             # A built-in or missing entry cannot hand off to a plugin that
             # registered while the wait bubble was being sent.
@@ -371,7 +406,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
             if screen_toolkit_call:
                 result.not_screen_evidence = True
             return result
-        if use_runtime and provisional_entry is not None and call.name not in self_marking_names:
+        if check_holder and provisional_entry is not None and call.name not in self_marking_names:
             provisional.discard(provisional_entry)
             if turn_open():
                 host._turn_acted_through_tools = True
@@ -437,7 +472,12 @@ class ToolDispatchCoordinator(SessionCollaborator):
         else:
             if native_query_guard is not None and (declined := native_query_guard()) is not None:
                 return declined
-            result = await host.tool_registry.execute(call)
+            enable_token = bridge.nekopower_enable.enable_call.set(enable_binding) if builtin_enable else None
+            try:
+                result = await host.tool_registry.execute(call)
+            finally:
+                if enable_token is not None:
+                    bridge.nekopower_enable.enable_call.reset(enable_token)
             if native_query_guard is not None:
                 if (declined := native_query_guard()) is not None:
                     return declined

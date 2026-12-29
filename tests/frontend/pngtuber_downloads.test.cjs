@@ -123,8 +123,8 @@ for(const language of ['zh-CN','zh-TW','en','ja','ko','ru','es','pt'])test(`same
  assert.equal(f.select.options[0].textContent,'YUI Chibi','an unambiguous built-in name stays unchanged');
 });
 test('save blocked notification uses the translation wrapper and exists in all supported locales',()=>{
- const block=pageBlock("        if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave())",'        savingInProgress = true;');
- let message;vm.runInNewContext('function save(){'+block+'};save()', {currentModelType:'pngtuber',optionalPNGTuberSelectionReadyToSave:()=>false,t:key=>key==='live2d.pngtuberDownload.saveBlocked'?'localized save message':key,showStatus:value=>message=value});
+ const block=pageBlock("        if (!restoreOnly && currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave())",'        savingInProgress = true;');
+ let message;vm.runInNewContext('function save(){'+block+'};save()', {restoreOnly:false,currentModelType:'pngtuber',optionalPNGTuberSelectionReadyToSave:()=>false,t:key=>key==='live2d.pngtuberDownload.saveBlocked'?'localized save message':key,showStatus:value=>message=value});
  assert.equal(message,'localized save message');
  for(const language of ['zh-CN','zh-TW','en','ja','ko','ru','es','pt'])assert.ok(localeTranslator(language)('live2d.pngtuberDownload.saveBlocked'));
 });
@@ -445,7 +445,7 @@ for(const scenario of ['newly-ready','already-ready','other-resource'])test(`com
 
 for(const scenario of ['superseded-list','changed-selection','list-failure'])test(`upload operation handles list replacement without losing valid preview (${scenario})`,async()=>{
  const f=concurrentSwitchFixture(),selected=[],fallback=[];f.box.uploadStatus={style:{}};f.box.uploadBtn={};f.box.setUploadStatusMessage=()=>{};
- f.box.fetch=async()=>({json:async()=>({success:true,folder:'imported',pngtuber:{idle_image:'imported.png'}})});
+ f.box.modelManagerMutationFetch=async()=>({json:async()=>({success:true,folder:'imported',pngtuber:{idle_image:'imported.png'}})});
  f.box.FormData=class{append(){}};f.box.Event=class{};f.box.setTimeout=()=>0;f.select.dispatchEvent=()=>selected.push(f.select.value);
  f.box.window.loadPNGTuberAvatar=async config=>fallback.push(config.idle_image);
  vm.runInNewContext(pageBlock('    async function uploadPNGTuberFiles(', '    if (pngtuberModelUpload)'),f.box);
@@ -459,7 +459,7 @@ for(const scenario of ['superseded-list','changed-selection','list-failure'])tes
 
 test('invalidated upload never replaces a newer valid mode-switch list task',async()=>{
  const f=concurrentSwitchFixture();let finishUpload;f.box.uploadStatus={style:{}};f.box.uploadBtn={};f.box.setUploadStatusMessage=()=>{};f.box.FormData=class{append(){}};f.box.Event=class{};f.box.setTimeout=()=>0;
- f.box.fetch=()=>new Promise(resolve=>finishUpload=()=>resolve({json:async()=>({success:true,folder:'imported',pngtuber:{}})}));
+ f.box.modelManagerMutationFetch=()=>new Promise(resolve=>finishUpload=()=>resolve({json:async()=>({success:true,folder:'imported',pngtuber:{}})}));
  vm.runInNewContext(pageBlock('    async function uploadPNGTuberFiles(', '    if (pngtuberModelUpload)'),f.box);
  const uploading=f.box.uploadPNGTuberFiles([{name:'model.json'}]);f.box.modelDisplaySwitchGeneration+=2;
  const latest=f.box.loadPNGTuberModels();assert.equal(f.requests.length,1);finishUpload();await uploading;assert.equal(f.requests.length,1);

@@ -61,6 +61,8 @@ from nekopower.runtime.tools import tool_schemas
 from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext
 from nekopower.runtime.tools.host_tools import build_host_tools
 
+from tests.support.cut_off_work import until_cut_off
+
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -769,7 +771,7 @@ async def test_end_to_end_task_agent_media_loop_and_callback_hint(tmp_path: Path
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn, **_what: fn()
-        manager._settles, manager._refusals = {}, {}
+        manager._settles, manager._refusals, manager._being_put_down = {}, {}, {}
 
         ended = await manager._end(
             commission.id,
@@ -969,7 +971,7 @@ async def test_collect_report_media_retries_transient_ledger_read_and_fails_open
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn, **_what: fn()
-        manager._settles, manager._refusals = {}, {}
+        manager._settles, manager._refusals, manager._being_put_down = {}, {}, {}
 
         artifacts, hint = await manager._collect_report_media_artifacts(
             comm_retry,
@@ -1100,7 +1102,7 @@ async def test_worktree_artifacts_staged_durably_survive_worktree_removal(
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn, **_what: fn()
-        manager._settles, manager._refusals = {}, {}
+        manager._settles, manager._refusals, manager._being_put_down = {}, {}, {}
 
         ended = await manager._end(
             commission.id,
@@ -1200,7 +1202,7 @@ async def test_collect_report_media_skips_derived_fallback_when_ledger_dirs_pres
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn, **_what: fn()
-        manager._settles, manager._refusals = {}, {}
+        manager._settles, manager._refusals, manager._being_put_down = {}, {}, {}
 
         # Actual session_dir & workdir were provided -> stale fallback images MUST NOT be picked up.
         artifacts, hint = await manager._collect_report_media_artifacts(
@@ -1349,10 +1351,10 @@ async def test_end_bounds_hung_media_collector_with_timeout(
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn, **_what: fn()
-        manager._settles, manager._refusals = {}, {}
+        manager._settles, manager._refusals, manager._being_put_down = {}, {}, {}
 
         async def _hung_collect(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:
-            await asyncio.sleep(5.0)
+            await until_cut_off()
             return [], ""
 
         monkeypatch.setattr(np_settings, "TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS", 0.05)
@@ -1460,7 +1462,7 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
         manager._tree_of = {}
         manager._closed = False
         manager._looked = lambda fn, **_what: fn()
-        manager._settles, manager._refusals = {}, {}
+        manager._settles, manager._refusals, manager._being_put_down = {}, {}, {}
         manager._untold, manager._results_to_come = Untold(), collections.Counter()
 
         session = types.SimpleNamespace(
@@ -1544,7 +1546,7 @@ async def test_resumed_commission_emits_distinct_per_report_request_ids(
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn, **_what: fn()
-        manager._settles, manager._refusals = {}, {}
+        manager._settles, manager._refusals, manager._being_put_down = {}, {}, {}
 
         # First report: commission blocks with draft image.
         assert await manager._end(
@@ -1837,7 +1839,7 @@ async def test_character_runtime_media_revalidation_timeout_delivers_text_prompt
 
     # 1. All artifacts hang: text callback still arrives promptly without output_hint.
     async def _always_hang(entry: dict[str, Any], **kwargs: Any) -> Any:
-        await asyncio.sleep(5.0)
+        await until_cut_off()
         return None
 
     monkeypatch.setattr(media_mod, "aread_validated_media_artifact", _always_hang)
@@ -1878,7 +1880,7 @@ async def test_character_runtime_media_revalidation_timeout_delivers_text_prompt
     async def _first_ok_second_hang(entry: dict[str, Any], **kwargs: Any) -> Any:
         if entry.get("filename") == "fast.png":
             return orig_read(entry)
-        await asyncio.sleep(5.0)
+        await until_cut_off()
         return None
 
     monkeypatch.setattr(media_mod, "aread_validated_media_artifact", _first_ok_second_hang)

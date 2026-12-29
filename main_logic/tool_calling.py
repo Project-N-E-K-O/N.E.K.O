@@ -141,6 +141,17 @@ class ToolDefinition:
         }
 
 
+@dataclass(eq=False, slots=True)
+class ToolInputKey:
+    """Local identity for early calls and refusals, never authority to execute."""
+
+    owner: tuple | None = None
+    enable_declined: bool = False
+    # Several tool-only requests can share one eventual transcript. Their
+    # accounting follows that transcript, while each refusal stays local.
+    provisional_serial: object = field(default_factory=object, repr=False)
+
+
 @dataclass
 class ToolCall:
     """Parsed tool invocation from the model.

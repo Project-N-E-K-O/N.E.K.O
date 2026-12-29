@@ -12,6 +12,7 @@ from services.theater import numeric_v2_evaluator as evaluator
 from services.theater.numeric_v2_runtime import TurnRequestV2
 from tests.unit.test_theater_numeric_v2_player_transition import initiation_case
 from tests.unit.test_theater_numeric_v2_transition_history import _candidate
+from tests.support.cut_off_work import until_cut_off
 
 
 QUOTE = '左侧走廊通往阅览室，通道已经开放。'
@@ -56,7 +57,7 @@ def _clients(monkeypatch, *, role=(), scene=(), fail=None, together=False, struc
             if together:
                 await asyncio.wait_for(ready.wait(), 0.2)
             if fail == self.task:
-                await asyncio.sleep(1)
+                await until_cut_off()
             if is_role:
                 body = dict(body_violations=list(role), failure_reason='新增玩家行动。' if role else '')
             else:

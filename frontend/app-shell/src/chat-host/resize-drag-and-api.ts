@@ -466,6 +466,15 @@ export function initResizeDragAndApi(): void {
 
         document.addEventListener('mousemove', function (event) {
             if (!I.dragState) return;
+            if (I.dragState.minimizedYarn) {
+                if (I.dragState.touch) return;
+                // 屏幕边缘松手可能漏掉 mouseup。鼠标回来时先检查主键，避免悬停也挪动球或触发跨屏拖动。
+                // 已交给桌面端的跨屏拖动由它回传松手坐标，不能被先到的悬停事件取消。
+                if (!I.dragState.hostDrag && (event.buttons & 1) === 0) {
+                    requireBinding(I, 'stopDrag')({ suppressClick: true });
+                    return;
+                }
+            }
             updateDrag(event.clientX, event.clientY, event.screenX, event.screenY);
         });
 
@@ -531,6 +540,14 @@ export function initResizeDragAndApi(): void {
             var detail = event && event.detail ? event.detail : {};
             if (!Number.isFinite(detail.clientX) || !Number.isFinite(detail.clientY)) return;
             startDrag(detail.clientX!, detail.clientY!, { compactSurface: true });
+        });
+        // 网页漏掉 mouseup 时，和 React 一起结束这次拖动，避免鼠标回来后聊天条继续跟随。
+        window.addEventListener('neko:compact-surface-drag-end', function (event: DetailEvent<{ reason?: string }>) {
+            if (!I.dragState?.compactSurface || I.dragState.hostDrag || requireBinding(I, 'isElectronChatWindow')()) return;
+            var reason = event.detail?.reason;
+            if (reason === 'window-blur' || reason === 'buttons-release') {
+                requireBinding(I, 'stopDrag')({ suppressClick: true });
+            }
         });
     }
 

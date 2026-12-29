@@ -74,6 +74,37 @@ describe('useCompactStackPlacement', () => {
     expect(side()).toBe('below');
   });
 
+  it('counts a popover and the choices behind it only once on either side', () => {
+    vi.stubGlobal('innerHeight', 900);
+    render(<Bar />);
+    // 上面有 638px，工具栏和选项合计 350px，面板从聊天条算起占 400px，仍能放下历史。
+    root.style.setProperty('--compact-tool-hang-reserve', '180px');
+    root.style.setProperty('--compact-choice-above-reserve', '170px');
+    root.style.setProperty('--compact-tool-pop-above-reserve', '400px');
+    moveBar(650);
+    expect(side()).toBe('above');
+    // 面板高过选项时它决定剩余空间；矮过选项时仍要让开选项。
+    moveBar(600);
+    expect(side()).toBe('below');
+    root.style.setProperty('--compact-tool-pop-above-reserve', '270px');
+    moveBar(620);
+    expect(side()).toBe('above');
+    moveBar(565);
+    expect(side()).toBe('below');
+
+    root.style.removeProperty('--compact-tool-hang-reserve');
+    root.style.removeProperty('--compact-choice-above-reserve');
+    root.style.removeProperty('--compact-tool-pop-above-reserve');
+    root.style.setProperty('--compact-tool-hang-below-reserve', '150px');
+    root.style.setProperty('--compact-choice-below-reserve', '170px');
+    root.style.setProperty('--compact-tool-pop-below-reserve', '390px');
+    moveBar(180);
+    expect(side()).toBe('below');
+    root.style.setProperty('--compact-tool-pop-below-reserve', '560px');
+    moveBar(180);
+    expect(side()).toBe('above');
+  });
+
   it('counts the buttons hanging outside the glass, on whichever side they hang', () => {
     render(<Bar />);
     nextFrame();

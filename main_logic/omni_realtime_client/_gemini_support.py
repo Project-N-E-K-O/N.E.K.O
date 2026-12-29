@@ -25,10 +25,12 @@ from ._shared import (
     GEMINI_CANCELLED_TERMINAL_TTL_SECONDS,
     GEMINI_TURN_IMAGE_MIME,
     Any,
+    GeminiExternalInput,
     List,
     Path,
     ToolCall,
     ToolResult,
+    TranscriptRotation,
     TurnDetectionMode,
     asyncio,
     atomic_write_json,
@@ -850,6 +852,9 @@ class _GeminiMixin:
             logger.error("Gemini session not established")
             return
         connection_generation = self._connection_generation
+        # A session handoff can start this loop directly, without a restart.
+        if not self._fatal_error_occurred:
+            self.note_listener_installed(connection_generation)
         try:
             while not self._fatal_error_occurred:
                 if (
@@ -927,6 +932,90 @@ class _GeminiMixin:
             "allow_text_continuations": True,
             "_proactive_token": proactive_token,
         }
+
+    def submitted_after_reconnect(self, speech_id: str, prepared_connection: int) -> bool:
+        """The same utterance was prepared before quarantine and sent after it."""
+        token = getattr(self, "_gemini_external_outcome_token", None)
+        return (
+            isinstance(token, GeminiExternalInput) and token.current_for(self, speech_id)
+            and token.prepared_connection == prepared_connection != token.connection
+        )
+
+    def has_pending_voice_input_after(self, scope: int) -> bool:
+        """A completed reply or a new tool scope alone is not user speech."""
+        pending = TranscriptRotation.pending(self)
+        return pending is not None and pending.registration is None and pending.follows(scope)
+
+    def _track_gemini_input(self, *, words, speech_started, interrupted, retire_tools):
+        """One pending input spans transcript chunks until its reply opens."""
+        if not (words or speech_started or interrupted):
+            return
+        pending = TranscriptRotation.pending(self)
+        if speech_started:
+            self.note_user_turn_started()
+        elif retire_tools:
+            self._retire_interrupted_gemini_tools()
+
+        live_reply = self._live_reply_expects_terminal()
+        if live_reply and not interrupted:
+            # A transcript tail can still belong to this reply. Only an onset
+            # identifies overlapping speech, and the old reply owns its tools
+            # until the provider ends it.
+            if speech_started:
+                self._gemini_onset_during_reply = (self._connection_generation, self._current_turn_epoch)
+            return
+        # A spoken reply releases its rotation. A tool-only reply keeps it
+        # for retries. Both end at the next explicit onset or new words.
+        if pending is not None:
+            new_input = pending.completed and (speech_started or words)
+            if new_input or pending.scope != self._tool_scope_generation:
+                self._pending_voice_rotation = pending.successor(new_input=new_input, interrupted=interrupted)
+            return
+        # Late playback can reopen audio dispatch without reopening the reply.
+        after_reply = (
+            interrupted or self._interrupted or (self._is_responding and not live_reply)
+            or getattr(self, "_gemini_completed_epoch", None) == self._current_turn_epoch
+        )
+        if words or (speech_started and after_reply) or (interrupted and self._gemini_user_transcript.strip()):
+            self._pending_voice_rotation = TranscriptRotation(self, after_reply=after_reply)
+
+    def _finish_gemini_input(self, *, interrupted: bool, complete: bool) -> None:
+        """Keep a tool-only retry with its input, or hand off to overlapping speech."""
+        pending = TranscriptRotation.pending(self)
+        onset = getattr(self, "_gemini_onset_during_reply", None)
+        self._gemini_onset_during_reply = None
+        if pending is not None:
+            # Until a tool call arrives, a late completion can still
+            # belong to the interrupted output. Keep the same input open.
+            # A single provider frame may report both interruption and
+            # completion. Only the latter closes a tool-only input.
+            if complete and pending.tool_received:
+                pending.completed = True
+        elif self._is_responding and (
+            interrupted or onset == (self._connection_generation, self._current_turn_epoch)
+        ):
+            # An explicit interruption also ends resumed tail playback,
+            # even though that fragment never owed us another completion.
+            # The next tool can precede transcription. This provisional key
+            # is not a transcript admission and cannot enable anything.
+            self._pending_voice_rotation = TranscriptRotation(self, after_reply=True)
+
+    async def _admit_gemini_input(self, *, external=None) -> TranscriptRotation:
+        """Both normal replies and interruptions use the same admission."""
+        pending = TranscriptRotation.pending(self)
+        rotation = pending or TranscriptRotation(self)
+        if self._gemini_user_transcript and (self.on_input_transcript or self.on_input_transcript_with_route):
+            # An interruption can deliver the first part before the reply.
+            # A rejected trailing chunk must not erase that admission.
+            prior = rotation.registration
+            with rotation.bind(admitting=True):
+                if not await self._deliver_input_transcript(self._gemini_user_transcript):
+                    rotation.registration = prior
+        elif pending is None:
+            rotation.external = external
+        if rotation.registration is None:
+            rotation.release()
+        return rotation
 
     def _gemini_starts_reply(self) -> bool:
         """Apply the same new-turn test to tools, external ASR and output."""
@@ -1079,6 +1168,12 @@ class _GeminiMixin:
             if hasattr(response, 'tool_call') and response.tool_call:
                 fcs = list(getattr(response.tool_call, 'function_calls', []) or [])
                 if fcs:
+                    # A tool may precede the reply that rotates the host ID.
+                    # Use the same submission for both, never the latest utterance.
+                    metadata = {}
+                    if isinstance(external_outcome_token, GeminiExternalInput):
+                        sid = external_outcome_token.speech_id
+                        metadata["submitted_speech_id"] = sid if external_outcome_token.current_for(self, sid) else ""
                     calls = []
                     for fc in fcs:
                         args = dict(getattr(fc, 'args', None) or {})
@@ -1087,6 +1182,7 @@ class _GeminiMixin:
                             arguments=args,
                             call_id=getattr(fc, 'id', '') or '',
                             raw_arguments=json.dumps(args, ensure_ascii=False),
+                            provider_meta=metadata.copy(),
                         ))
                     if self.on_tool_call is None:
                         logger.warning(
@@ -1129,25 +1225,33 @@ class _GeminiMixin:
                 starts_reply=starts_reply, collector=collector,
                 interrupted=was_interrupted, complete=complete,
             )
-            if (
+            speech_started = (
                 (vad_signal_type is not None and str(getattr(vad_signal_type, 'value', vad_signal_type)).endswith("_SOS"))
                 or getattr(activity_type, 'value', activity_type) == "ACTIVITY_START"
+            )
+            self._track_gemini_input(
+                words=bool(input_text and input_text.strip()), speech_started=speech_started,
+                interrupted=was_interrupted, retire_tools=retire_tools,
+            )
+
+            proactive_owner = getattr(self, "_gemini_proactive_outcome_owner", None)
+            proactive_token = None
+            if (
+                proactive_owner is not None
+                and proactive_owner[0] == connection_generation
+                and proactive_owner[1] is session
+                and (len(proactive_owner) <= 4 or proactive_owner[4] == getattr(self, "_tool_scope_generation", 0))
             ):
-                self.note_user_turn_started()
-            elif retire_tools:
-                self._retire_interrupted_gemini_tools()
+                proactive_token = proactive_owner[2]
+            native_input = (
+                not self._skip_until_next_response and external_outcome_token is None and proactive_token is None
+            )
+            if native_input and collector is not None:
+                pending = TranscriptRotation.pending(self)
+                if pending is not None:
+                    pending.tool_received = True
 
             if server_content:
-                proactive_owner = getattr(self, "_gemini_proactive_outcome_owner", None)
-                proactive_token = None
-                if (
-                    proactive_owner is not None
-                    and proactive_owner[0] == connection_generation
-                    and proactive_owner[1] is session
-                    and (len(proactive_owner) <= 4 or proactive_owner[4] == getattr(self, "_tool_scope_generation", 0))
-                ):
-                    proactive_token = proactive_owner[2]
-
                 # Warning: detect turn start whichever arrives first, model_turn or output_transcription.
                 if has_ai_content and not self._is_responding:
                     # Even a continuation owns its callbacks. Only a confirmed
@@ -1168,23 +1272,19 @@ class _GeminiMixin:
                         self._voice_handoff_response_input_sequence = handoff_input_sequence
                         self._interrupted = False
                         # Send accumulated user input before the AI starts responding.
-                        if self._gemini_user_transcript and (
-                            self.on_input_transcript
-                            or self.on_input_transcript_with_route
-                        ):
-                            await self._deliver_input_transcript(
-                                self._gemini_user_transcript
-                            )
-                            if not event_owner_is_current():
-                                return
-                            self._gemini_user_transcript = ""  # Clear accumulation.
+                        rotation = await self._admit_gemini_input(external=external_outcome_token)
+                        if not event_owner_is_current():
+                            return
+                        if self.on_input_transcript or self.on_input_transcript_with_route:
+                            self._gemini_user_transcript = ""
                         self._begin_gemini_conversation_observation(proactive_token)
                         self._gemini_user_transcript_after_interrupt = False
                         self._is_first_text_chunk = True  # Reset the first-chunk flag.
                         self._gemini_current_transcript = ""  # Clear accumulation.
                         self._gemini_turn_emitted_output = False
                         if not self._skip_until_next_response and not self._interrupted and self.on_new_message:
-                            await self.on_new_message()
+                            with rotation.bind():
+                                await self.on_new_message()
                             if not event_owner_is_current():
                                 return
                             # Core rotates the host speech id while opening the
@@ -1192,6 +1292,7 @@ class _GeminiMixin:
                             # later standalone event for this same provider
                             # turn, so keep their ownership snapshot aligned.
                             self._current_turn_host_id = self._read_host_turn_id()
+                        rotation.release()
                     else:
                         # A late fragment reopens _is_responding for dispatch,
                         # but a second turn_complete is not guaranteed.
@@ -1247,6 +1348,15 @@ class _GeminiMixin:
                 # Their ownership checks exclude a successor's cancellation.
                 # A combined interrupted/complete frame spends one record.
                 _owed_to_cancelled = (was_interrupted or complete) and self._consume_cancelled_terminal()
+                current_terminal = (
+                    (was_interrupted or complete) and not _owed_to_cancelled
+                    and handoff_turn_epoch == self._turn_epoch == self._current_turn_epoch
+                    and event_owner_is_current()
+                )
+                # Audio can stay interrupted through a whole tool-only reply.
+                # Its completion belongs to the input, not the playback state.
+                if current_terminal and native_input:
+                    self._finish_gemini_input(interrupted=was_interrupted, complete=complete)
 
                 # Warning: deliberately do **not** trigger on_audio_done here (issue #1566's audio-completion signal;
                 # see _transport.py's response.audio.done branch). Gemini (native +
@@ -1280,13 +1390,8 @@ class _GeminiMixin:
                         )
                     if not was_interrupted:
                         settle_event_outcome()
-                    if (
-                        not was_interrupted
-                        and not _owed_to_cancelled
-                        and not self._interrupted
-                        and handoff_turn_epoch == self._turn_epoch == self._current_turn_epoch
-                        and event_owner_is_current()
-                    ):
+                    if current_terminal and not self._interrupted and not was_interrupted:
+                        self._gemini_completed_epoch = self._current_turn_epoch
                         # Gemini has no per-event turn ID. Use the existing
                         # turn/cancellation classification and this event's
                         # snapshot, never a marker replaced across callbacks.
@@ -1353,16 +1458,16 @@ class _GeminiMixin:
                     self._interrupted = True
                     self._is_responding = False
                     self._gemini_turn_emitted_output = False
-                    # Send accumulated user input on interruption too.
+                    # Even a whitespace chunk is a playback signal. Only
+                    # actual words can be admitted as user input.
                     if self._gemini_user_transcript:
                         self._gemini_user_transcript_after_interrupt = True
-                        if self.on_input_transcript or self.on_input_transcript_with_route:
-                            await self._deliver_input_transcript(
-                                self._gemini_user_transcript
-                            )
-                            if not event_owner_is_current():
-                                return
-                        self._gemini_user_transcript = ""
+                    if self._gemini_user_transcript.strip():
+                        # Keep an accepted registration until its reply opens.
+                        await self._admit_gemini_input()
+                        if not event_owner_is_current():
+                            return
+                    self._gemini_user_transcript = ""
                     logger.info("Gemini response was interrupted by user")
 
         except Exception as e:

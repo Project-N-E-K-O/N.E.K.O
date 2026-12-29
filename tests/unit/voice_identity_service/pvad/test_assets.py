@@ -224,20 +224,21 @@ async def test_close_is_bounded_while_download_native_io_is_blocked(
     def blocked_mkdir(path, *args, **kwargs):
         if path.name.startswith(".ecapa-"):
             entered.set()
-            assert release.wait(2)
+            assert release.wait(30)
         return original_mkdir(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "mkdir", blocked_mkdir)
     download = downloader(tmp_path, lambda request: httpx.Response(
         200, content=small_bundle[request.url.path[1:]]))
-    download.start()
-    assert await asyncio.to_thread(entered.wait, 1)
+    try:
+        download.start()
+        assert await asyncio.to_thread(entered.wait, 1)
 
-    await asyncio.wait_for(download.close(timeout=0.01), 0.5)
-    assert not download._task.done()
-    assert download.snapshot() is None
-
-    release.set()
+        await asyncio.wait_for(download.close(timeout=0.01), 0.5)
+        assert not download._task.done()
+        assert download.snapshot() is None
+    finally:
+        release.set()
     with pytest.raises(asyncio.CancelledError):
         await download._task
     assert not list(tmp_path.glob(".ecapa-*"))
@@ -251,25 +252,26 @@ async def test_initialize_cancellation_keeps_verifier_owned_until_it_returns(
 
     def blocked_verify(_directory):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(30)
         finished.set()
         raise ValueError("missing")
 
     monkeypatch.setattr(assets, "_verify_bundle", blocked_verify)
     download = downloader(tmp_path, lambda request: pytest.fail("unexpected download"))
-    startup = asyncio.create_task(download.initialize())
-    assert await asyncio.to_thread(entered.wait, 1)
+    try:
+        startup = asyncio.create_task(download.initialize())
+        assert await asyncio.to_thread(entered.wait, 1)
 
-    startup.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await startup
-    assert download._task is not None and not download._task.done()
-    assert not finished.is_set()
+        startup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await startup
+        assert download._task is not None and not download._task.done()
+        assert not finished.is_set()
 
-    await asyncio.wait_for(download.close(timeout=0.01), 0.5)
-    assert not finished.is_set()
-
-    release.set()
+        await asyncio.wait_for(download.close(timeout=0.01), 0.5)
+        assert not finished.is_set()
+    finally:
+        release.set()
     await download._task
     assert finished.is_set()
 

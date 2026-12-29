@@ -12,6 +12,7 @@ from services.theater.numeric_v2_runtime import MetricChangeV2, NumericV2Runtime
 from tests.unit.test_theater_numeric_v2_natural_ending import _engine
 from tests.unit.test_theater_numeric_v2_runtime import _binding, _opening
 from tests.unit.test_theater_numeric_v2_transition_history import _candidate
+from tests.support.cut_off_work import until_cut_off
 
 
 @pytest.mark.asyncio
@@ -635,7 +636,7 @@ async def test_dispute_real_timeout_becomes_evaluator_error(monkeypatch):
             return False
 
         async def ainvoke(self, messages):
-            await asyncio.sleep(1)
+            await until_cut_off()
 
     async def config(_):
         return dict(model='test-thinking', base_url='http://test.invalid')

@@ -46,6 +46,7 @@ from fastapi.responses import JSONResponse
 from .model_file_errors import model_file_error
 from .shared_state import get_config_manager
 from .workshop_router import get_subscribed_workshop_items
+from .system_router._shared import LocalMutationRoute
 from utils.asyncio_executor import to_thread_through_cancellation
 from utils.file_utils import atomic_write_json_async
 from utils.logger_config import get_module_logger
@@ -56,6 +57,8 @@ from services.model_workshop.tasks import _drain_sync
 from services.model_workshop.paths import WorkshopError, identity
 
 router = APIRouter(prefix="/api/model/mmd", tags=["mmd"])
+# Uploads and settings writes.
+guarded_router = APIRouter(route_class=LocalMutationRoute)
 logger = get_module_logger(__name__, "Main")
 
 # MMD model path constants.
@@ -471,7 +474,7 @@ async def _handle_mmd_file_upload(
 # ═══════════════════ Route endpoints ═══════════════════
 
 
-@router.post('/upload')
+@guarded_router.post('/upload')
 async def upload_mmd_model(file: UploadFile = File(...)):
     """Upload an MMD model file (PMX/PMD)."""
     config_mgr = get_config_manager()
@@ -482,7 +485,7 @@ async def upload_mmd_model(file: UploadFile = File(...)):
     return await _handle_mmd_file_upload(file, mmd_dir, ALLOWED_MODEL_EXTENSIONS, 'MMD 模型')
 
 
-@router.post('/upload_animation')
+@guarded_router.post('/upload_animation')
 async def upload_mmd_animation(file: UploadFile = File(...)):
     """Upload a VMD animation file."""
     config_mgr = get_config_manager()
@@ -493,7 +496,7 @@ async def upload_mmd_animation(file: UploadFile = File(...)):
     return await _handle_mmd_file_upload(file, mmd_dir, ALLOWED_ANIMATION_EXTENSIONS, 'VMD 动画', 'animation')
 
 
-@router.post('/upload_zip')
+@guarded_router.post('/upload_zip')
 async def upload_mmd_zip(file: UploadFile = File(...)):
     """Upload an MMD model ZIP package (PMX/PMD + textures), automatically extracted into a subdirectory."""
     config_mgr = get_config_manager()
@@ -1101,7 +1104,7 @@ async def _resolve_mmd_mapping_model(config, model_name, model_url):
     return model_path
 
 
-@router.post('/emotion_mapping')
+@guarded_router.post('/emotion_mapping')
 async def update_emotion_mapping(request: Request):
     """Update the emotion mapping configuration of an MMD model."""
     try:
@@ -1498,3 +1501,6 @@ async def delete_mmd_animation(request: Request):
     except Exception as e:
         logger.error(f"删除 VMD 动画失败: {e}", exc_info=True)
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
+
+
+router.include_router(guarded_router)

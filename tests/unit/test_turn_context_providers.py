@@ -25,6 +25,8 @@ from config.prompts.prompts_turn_context import (
 )
 from main_logic.core.turn_context import TurnContextMixin
 
+from tests.support.cut_off_work import until_cut_off
+
 pytestmark = pytest.mark.unit
 
 
@@ -103,7 +105,7 @@ async def test_a_provider_past_the_budget_is_dropped_without_delaying_the_turn(m
     async def fake_post(url, payload, *, deadline):
         calls.append((url.rsplit("/", 1)[-1], payload))
         if "memory" in url:
-            await asyncio.sleep(5)
+            await until_cut_off()
         return _knowledge_payload()
 
     monkeypatch.setattr(tc, "_post_json", fake_post)

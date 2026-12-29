@@ -64,6 +64,7 @@ from nekopower.runtime.protocol import (
 from nekopower.runtime.session import TRANSCRIPT_FILE, SessionError, TaskAgentSession
 from nekopower.runtime.snapshot import REASON_OPENED, REASON_PRESET, SYSTEM_FILE, _VERSION, read_snapshot
 from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, call, finish, make_spec, open_session, say
+from tests.support.cut_off_work import until_cut_off
 from utils.llm_prompt_leak_check import check_text_for_leaks
 from utils.tokenize import count_tokens
 
@@ -568,7 +569,7 @@ async def test_dialogue_turn_respects_max_turns_output_tokens_and_short_timeout(
     monkeypatch.setattr(np_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
 
     async def hang() -> None:
-        await asyncio.sleep(5.0)
+        await until_cut_off()
 
     slow_llm = ScriptedLLM([[hang, say("too late"), finish()]])
 

@@ -139,7 +139,7 @@ async def test_image_worker_retains_admission_until_actual_settlement(model, mon
     def slow_images(items):
         assert threading.get_ident() != loop_thread, "Pillow still runs on the event loop"
         loop.call_soon_threadsafe(entered.set)
-        assert finish.wait(5), "test failed to release the image worker"
+        assert finish.wait(30), "test failed to release the image worker"
         return original(items)
 
     monkeypatch.setattr(service, "validate_vision_attachments", slow_images)

@@ -18,6 +18,7 @@ from tests.utils.theater_prompt import prompt_payload
 from tests.unit.test_theater_numeric_v2_natural_ending import _engine
 from tests.unit.test_theater_numeric_v2_runtime import _binding, _opening
 from tests.unit.test_theater_numeric_v2_transition_history import _candidate
+from tests.support.cut_off_work import until_cut_off
 
 
 def _session():
@@ -80,7 +81,7 @@ async def test_lookup_selects_real_records_and_reports_failures(monkeypatch, mod
         async def ainvoke(self, messages):
             rows = prompt_payload(messages[1].content)['records']
             calls.append(rows)
-            if mode == 'timeout': await asyncio.sleep(1)
+            if mode == 'timeout': await until_cut_off()
             ids = [row['id'] for row in rows if '许可撤回' in row['text']] if mode == 'found' else []
             if mode == 'invented_id': ids = [100000]
             return SimpleNamespace(content=json.dumps({'evidence_ids': ids}))

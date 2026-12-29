@@ -55,6 +55,45 @@
   }
 }
 
+.emotion-inline.emotion-manager-page--vrm #status-message {
+  top: 5px;
+  bottom: auto;
+}
+
+/* 内嵌侧栏只由外层内容区滚动，预览随表情数量自然增高。 */
+.emotion-inline.emotion-manager-page--vrm .preview-section {
+  margin-top: 12px;
+  padding: 12px 14px 16px;
+  gap: 12px;
+  flex: none;
+}
+
+.emotion-inline.emotion-manager-page--vrm .preview-header {
+  padding-bottom: 8px;
+}
+
+.emotion-inline.emotion-manager-page--vrm .preview-buttons {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 10px 8px;
+  margin: 0;
+  padding: 0;
+  max-height: none;
+  overflow: visible;
+}
+
+.emotion-inline.emotion-manager-page--vrm .preview-btn.nk-btn {
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px;
+  overflow-wrap: anywhere;
+}
+
+.emotion-inline.emotion-manager-page--vrm .preview-empty {
+  grid-column: 1 / -1;
+}
+
 .emotion-manager-page--vrm #emotion-load-state:not([hidden]) {
   display: flex;
   align-items: center;

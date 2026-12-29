@@ -15,6 +15,7 @@ export function useCompactSurfaceDrag(compactYarnFoldRef: React.RefObject<Compac
   // compact surface 控件（毛线球、右边圆钮、玻璃空白处）的「按住拖动对话框」手势追踪。
   const compactToolOriginDragRef = useRef<{
     pointerId: number;
+    pointerType: string;
     startClientX: number;
     startClientY: number;
     startScreenX: number;
@@ -173,41 +174,26 @@ export function useCompactSurfaceDrag(compactYarnFoldRef: React.RefObject<Compac
     dispatchCompactToolOriginDragPrimeEnd,
   ]);
 
-  const cancelCompactToolOriginDrag = useCallback((reason: string) => {
+  const cancelCompactToolOriginDrag = useCallback((
+    reason: string,
+    point?: Partial<Pick<PointerEvent, 'clientX' | 'clientY' | 'screenX' | 'screenY'>>,
+  ) => {
     // 任务栏上松手（pointerup 到不了窗口）、被新的按下替掉、卸载：条里的球也松开
-    compactYarnFoldRef.current?.press(false);
     const state = compactToolOriginDragRef.current;
     if (!state) {
+      compactYarnFoldRef.current?.press(false);
       clearCompactToolOriginDocumentListeners();
       return;
     }
-    const pointerId = state.pointerId;
-    dispatchCompactToolOriginDragEnd({
-      pointerId,
-      clientX: state.lastForwardedClientX ?? state.startClientX,
-      clientY: state.lastForwardedClientY ?? state.startClientY,
-      screenX: state.lastForwardedScreenX ?? state.startScreenX,
-      screenY: state.lastForwardedScreenY ?? state.startScreenY,
-    }, reason);
-    if (!state.primeEnded) {
-      state.primeEnded = true;
-      dispatchCompactToolOriginDragPrimeEnd(pointerId);
-    }
-    const captureTarget = state.captureTarget;
-    compactToolOriginDragRef.current = null;
-    clearCompactToolOriginDocumentListeners();
-    if (captureTarget && typeof captureTarget.releasePointerCapture === 'function') {
-      try {
-        if (captureTarget.hasPointerCapture?.(pointerId)) {
-          captureTarget.releasePointerCapture(pointerId);
-        }
-      } catch (_) {}
-    }
-  }, [
-    clearCompactToolOriginDocumentListeners,
-    dispatchCompactToolOriginDragEnd,
-    dispatchCompactToolOriginDragPrimeEnd,
-  ]);
+    finishCompactToolOriginDragFromPointer({
+      type: reason,
+      pointerId: state.pointerId,
+      clientX: point?.clientX ?? state.lastForwardedClientX ?? state.startClientX,
+      clientY: point?.clientY ?? state.lastForwardedClientY ?? state.startClientY,
+      screenX: point?.screenX ?? state.lastForwardedScreenX ?? state.startScreenX,
+      screenY: point?.screenY ?? state.lastForwardedScreenY ?? state.startScreenY,
+    });
+  }, [clearCompactToolOriginDocumentListeners, finishCompactToolOriginDragFromPointer]);
 
   const beginCompactToolOriginDrag = useCallback((event: ReactPointerEvent) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
@@ -236,6 +222,7 @@ export function useCompactSurfaceDrag(compactYarnFoldRef: React.RefObject<Compac
     dispatchCompactToolOriginDragPrime(event);
     compactToolOriginDragRef.current = {
       pointerId: event.pointerId,
+      pointerType: event.pointerType,
       startClientX: event.clientX,
       startClientY: event.clientY,
       startScreenX: event.screenX,
@@ -247,16 +234,49 @@ export function useCompactSurfaceDrag(compactYarnFoldRef: React.RefObject<Compac
     const pointerId = event.pointerId;
     const handleDocumentPointerMove = (nativeEvent: PointerEvent) => {
       if (nativeEvent.pointerId !== pointerId) return;
+      // 窗口外松手可能漏掉 pointerup。鼠标回来时已没有按键，不能再转发拖动。
+      if (nativeEvent.pointerType === 'mouse' && nativeEvent.buttons === 0) {
+        cancelCompactToolOriginDrag('buttons-release', nativeEvent);
+        return;
+      }
       updateCompactToolOriginDragFromPointer(nativeEvent);
     };
     const handleDocumentPointerEnd = (nativeEvent: PointerEvent) => {
       if (nativeEvent.pointerId !== pointerId) return;
       finishCompactToolOriginDragFromPointer(nativeEvent);
     };
+    // 同窗跨屏后可能只有宿主收到松手，能拿到页面坐标时优先用它。
+    const handleDesktopRelease = (event?: Event) => {
+      const drag = compactToolOriginDragRef.current;
+      if (!drag?.moved || drag.hostDragEnded) return;
+      const point = (event as CustomEvent<{ clientX?: number; clientY?: number }> | undefined)?.detail;
+      cancelCompactToolOriginDrag('desktop-release',
+        Number.isFinite(point?.clientX) && Number.isFinite(point?.clientY) ? point : undefined);
+    };
+    // 独立窗口可能在 React 越过拖动阈值前就接管。只认 dragging 从 true 到 false 的变化。
+    let desktopDragging = false;
+    const handleDesktopLayout = (event: Event) => {
+      const dragging = (event as CustomEvent<{ dragging?: boolean } | null>).detail?.dragging;
+      if (typeof dragging !== 'boolean') return;
+      if (desktopDragging && !dragging) handleDesktopRelease();
+      desktopDragging = dragging;
+    };
+    const handleWindowBlur = () => {
+      // 网页切到其他标签页可能再也收不到松手。桌面跨屏也会失焦，仍由宿主结束拖动。
+      if (desktopDragging || document.body.classList.contains('electron-chat-window')) return;
+      const drag = compactToolOriginDragRef.current;
+      if (drag?.moved && !drag.hostDragEnded) cancelCompactToolOriginDrag('window-blur');
+    };
+    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('neko:same-window-chat-host-drag-release', handleDesktopRelease);
+    window.addEventListener('neko:desktop-compact-layout-change', handleDesktopLayout);
     document.addEventListener('pointermove', handleDocumentPointerMove, true);
     document.addEventListener('pointerup', handleDocumentPointerEnd, true);
     document.addEventListener('pointercancel', handleDocumentPointerEnd, true);
     compactToolOriginDocumentCleanupRef.current = () => {
+      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('neko:same-window-chat-host-drag-release', handleDesktopRelease);
+      window.removeEventListener('neko:desktop-compact-layout-change', handleDesktopLayout);
       document.removeEventListener('pointermove', handleDocumentPointerMove, true);
       document.removeEventListener('pointerup', handleDocumentPointerEnd, true);
       document.removeEventListener('pointercancel', handleDocumentPointerEnd, true);

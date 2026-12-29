@@ -33,6 +33,7 @@ from tests.unit.visit_runtime_harness import (
     teardown,
     wait_for,
 )
+from tests.support.cut_off_work import until_cut_off
 from utils import visit_route_state
 
 
@@ -1440,7 +1441,7 @@ async def test_a_ceremony_turn_shares_one_deadline_between_lock_and_generation(t
     monkeypatch.setattr(runtime_talk, "_stream_bounded", spy_bounded)
 
     async def slow_stream(text, **kwargs):
-        await asyncio.sleep(2)
+        await until_cut_off()
 
     # Double session isolates one_shot_turn's own timing from the ongoing round's lock.
     stub = SimpleNamespace(turn_lock=asyncio.Lock(), history=[], client=SimpleNamespace(stream_text=slow_stream),

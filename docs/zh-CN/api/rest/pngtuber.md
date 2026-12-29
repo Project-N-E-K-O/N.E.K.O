@@ -4,7 +4,9 @@
 
 管理 PNGTuber 形象——基于 2D 图片的虚拟形象，通过切换图片状态（待机、说话、互动反应）来驱动外观。接口涵盖模型包上传、列出与删除。
 
-这是三个第一方本地模型管理路由：`POST /api/model/pngtuber/upload_model`、`GET /api/model/pngtuber/models` 和 `DELETE /api/model/pngtuber/model`。上传/删除会写入用户模型目录，失败结构为 `{ "success": false, "error": "..." }`，且没有单独认证层。路径末尾没有 `/`。
+这是三个第一方本地模型管理路由：`POST /api/model/pngtuber/upload_model`、`GET /api/model/pngtuber/models` 和 `DELETE /api/model/pngtuber/model`。上传/删除会写入用户模型目录，失败结构为 `{ "success": false, "error": "..." }`。删除没有单独的检查，上传的检查见下。路径末尾没有 `/`。
+
+这里的 `POST` 都会写本机文件，要同时满足两条，否则返回 `403` 和 `error_code: "csrf_validation_failed"`：`Origin`（或 `Referer`）和服务地址一致，N.E.K.O. 自己的页面会自动带上；带 `X-CSRF-Token` 头，值是 `/api/config/mutation_token` 的 `autostart_csrf_token`。脚本调用时两个都要自己带。
 
 ## 模型包
 

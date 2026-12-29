@@ -63,6 +63,11 @@ function fixture(route, type, options = {}) {
             async refresh() {}
         }
     };
+    if (options.pageConfigReady) {
+        window.pageConfigReady = options.pageConfigReady;
+        window.lanlan_config = { lanlan_name: '' };
+        window.cubism4Model = '';
+    }
     const firstCharacterRead = options.beforeFirstCharacterRead;
     const ctx = vm.createContext({
         window,
@@ -173,7 +178,7 @@ function fixture(route, type, options = {}) {
         assert.equal(callbacks.length, 1);
         callbacks[0][0]();
     };
-    const result = {window, dataUrl, event, store, writes, commits, modelKey, requests, received, runWatchdog, pageConfigReads, effects};
+    const result = {window, ctx, dataUrl, event, store, writes, commits, modelKey, requests, received, runWatchdog, pageConfigReads, effects};
     windows.push(result);
     return result;
 }
@@ -1058,6 +1063,54 @@ test('legacy unstamped follower switches still discard the old role and accept t
 
 
 for (const route of ['/chat', '/chat_full']) {
+    test(route + ': tray reload recovers the cached Pet portrait after chat identity is ready', async () => {
+        windows.length = 0; queue.length = 0;
+        const pet = fixture('/', 'live2d', { realAvatarRelay: true });
+        const config = hold();
+        const follower = fixture(route, 'live2d', { realAvatarRelay: true, pageConfigReady: config.promise });
+        const chat = follower.window;
+        const messages = [];
+        chat.reactChatWindowHost = {
+            getState: () => ({ messages }),
+            appendMessage: message => messages.push(message),
+            updateMessage: (id, patch) => Object.assign(messages.find(m => m.id === id), patch),
+        };
+        vm.runInContext(flatDomainScript('static/app/app-chat-adapter.js'), follower.ctx);
+
+        // The config event precedes the asynchronous current-character check. Pet has
+        // a valid cached image, so loading the same model won't publish another one.
+        chat.dispatchEvent({ type: 'neko:config-injected', detail: { lanlan_name: 'A' } });
+        await flush();
+        assert.equal(follower.dataUrl(), '');
+        Object.assign(chat.lanlan_config, pet.window.lanlan_config);
+        config.release(true);
+        await config.promise;
+        assert.deepEqual(queue.filter(m => m.action === 'request_avatar').map(m => m.lanlan_name), ['A']);
+        chat.createAssistantBubble('first', { turnId: 'first', status: 'sent' });
+        await flush();
+        chat.createAssistantBubble('second', { turnId: 'second', status: 'sent' });
+        assert.deepEqual(messages.map(m => m.avatarUrl), [portraitA, portraitA]);
+        assert.deepEqual(follower.writes, []);
+    });
+
+    for (const scenario of ['portrait already received', 'newer character switch']) {
+        test(route + ': skip the delayed startup avatar request after ' + scenario, async () => {
+            windows.length = 0; queue.length = 0;
+            const config = hold();
+            const follower = fixture(route, 'live2d', { realAvatarRelay: true, pageConfigReady: config.promise });
+            const chat = follower.window;
+            chat.lanlan_config.lanlan_name = 'A';
+            if (scenario === 'portrait already received') {
+                chat.appChatAvatar.setExternalAvatar(injectedA, 'live2d');
+            } else {
+                chat.appState._switchAttemptCounter = 1;
+            }
+            config.release(true);
+            await config.promise;
+            assert.equal(queue.some(m => m.action === 'request_avatar'), false);
+        });
+    }
+
     test(route + ': follower refresh shows its result locally without relaying it back to Pet', async () => {
         windows.length = 0; queue.length = 0;
         const pet = fixture('/', 'live2d', {realAvatarRelay: true});

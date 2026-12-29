@@ -161,18 +161,19 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
     let listPayload = listBefore;
     let changeHandler = null;
     const buttonTextUpdates = [];
+    const notices = [];
     const sandbox = {
         RequestHelper: { fetchJson: async () => listPayload },
         document: { createElement: () => new FakeOption() },
         t: (_key, fallback) => fallback,
         console,
-        window: { mmdManager: modelLoaded ? { currentModel: {} } : null },
+        window: { _modelManagerCharacterName: 'B', wardrobeCardUid: () => 'replacement', mmdManager: modelLoaded ? { currentModel: {} } : null },
         FormData: class { append() {} },
-        fetch: async () => {
+        modelManagerMutationFetch: async () => {
             listPayload = listAfter;
             return { json: async () => uploadResponse };
         },
-        showStatus() {},
+        showStatus(message) { notices.push(message); },
         setControlsDisabled() {},
         mmdAnimations: [],
         mmdAnimationSelect: select,
@@ -180,8 +181,18 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
         uploadMmdAnimationBtn: null,
         // Disabled by default in templates/model_manager.html.
         playMmdAnimationBtn: { disabled: true },
+        getMmdSettingsUid: () => null,
+        characterRevision: 1,
+        manualMmdOwner: {name:'B', uid:'original', revision:1},
+        getSelectedIdleAnimations: () => [],
+        loadMmdIdleAnimationOptions: async ({catalog}) => {
+            assert.equal(catalog, await listAfter);
+            return true;
+        },
+        mmdMotionSelection: null,
         isMmdAnimationUploading: false,
         isMmdAnimationPlaying: false,
+        pendingMmdPreview: null,
         mmdAnimationFileUpload: {
             value: '',
             addEventListener(type, handler) {
@@ -203,11 +214,148 @@ function loadVmdUploadHandler({ listBefore, listAfter, uploadResponse, modelLoad
     return {
         select,
         buttonTextUpdates,
+        notices,
         playButton: sandbox.playMmdAnimationBtn,
+        get playing() { return sandbox.isMmdAnimationPlaying; },
+        set loading(value) { if (value) sandbox.beginMmdPreview(); },
+        switchModel() { sandbox.window.mmdManager.currentModel = {}; },
+        set playing(value) { sandbox.isMmdAnimationPlaying = value; },
+        choose(value) {
+            select.value = value;
+            sandbox.mmdMotionSelection = {value};
+        },
+        switchCharacter() { sandbox.characterRevision++; },
+        get uploadOwner() { return sandbox.mmdMotionSelection?.owner; },
         loadInitialList: () => sandbox.helpers.loadMMDAnimations(),
         upload: filename => changeHandler({ target: { files: [{ name: filename }] } }),
     };
 }
+
+test('VMD upload does not select the previous character’s motion after a switch', async () => {
+    const previous = listEntry('/user_mmd/animation', 'previous.vmd');
+    const uploaded = listEntry('/user_mmd/animation', 'new.vmd');
+    let finish;
+    const page = loadVmdUploadHandler({
+        listBefore: { success: true, animations: [previous] },
+        listAfter: new Promise(resolve => { finish = resolve; }),
+        uploadResponse: uploadResult('new.vmd'),
+    });
+    await page.loadInitialList();
+    page.select.value = previous.url;
+    const uploading = page.upload('new.vmd');
+    await new Promise(resolve => setImmediate(resolve));
+    page.switchCharacter();
+    finish({success:true,animations:[previous,uploaded]});
+    await uploading;
+    assert.equal(page.select.value,previous.url);
+    assert.equal(page.uploadOwner,undefined);
+});
+
+for (const playing of [true, false]) {
+    test('VMD upload preserves a playback '+(playing ? 'start' : 'stop')+' during refresh', async () => {
+        const previous = listEntry('/user_mmd/animation', 'previous.vmd');
+        const uploaded = listEntry('/user_mmd/animation', 'new.vmd');
+        let finish;
+        const page = loadVmdUploadHandler({
+            listBefore: { success: true, animations: [previous] },
+            listAfter: new Promise(resolve => { finish = resolve; }),
+            uploadResponse: uploadResult('new.vmd'),
+        });
+        await page.loadInitialList();
+        page.select.value = previous.url;
+        page.playing = !playing;
+        const upload = page.upload('new.vmd');
+        await new Promise(resolve => setImmediate(resolve));
+        page.playing = playing;
+        finish({ success: true, animations: [previous, uploaded] });
+        await upload;
+        assert.equal(page.playing, playing);
+        assert.equal(page.select.value, playing ? previous.url : uploaded.url);
+        assert.equal(page.buttonTextUpdates.at(-1), page.select.value);
+        assert.match(page.notices.at(-1), /上传成功/);
+    });
+}
+
+test('VMD upload ignores a pending preview for the previous model', async () => {
+    const current = listEntry('/user_mmd/animation', 'current.vmd');
+    const uploaded = listEntry('/user_mmd/animation', 'new.vmd');
+    const page = loadVmdUploadHandler({
+        listBefore: { success: true, animations: [current] },
+        listAfter: { success: true, animations: [current, uploaded] },
+        uploadResponse: uploadResult('new.vmd'),
+    });
+    await page.loadInitialList();
+    page.choose(current.url);
+    page.loading = true;
+    page.switchModel();
+    await page.upload('new.vmd');
+    assert.equal(page.select.value, uploaded.url);
+    assert.equal(page.playing, false);
+});
+
+for (const state of ['playing', 'loading']) {
+    test('VMD upload keeps the selected motion while a preview is '+state, async () => {
+        const current = listEntry('/user_mmd/animation', 'current.vmd');
+        const uploaded = listEntry('/user_mmd/animation', 'new.vmd');
+        const page = loadVmdUploadHandler({
+            listBefore: { success: true, animations: [current] },
+            listAfter: { success: true, animations: [current, uploaded] },
+            uploadResponse: uploadResult('new.vmd'),
+        });
+        await page.loadInitialList();
+        page.choose(current.url);
+        page.playButton.disabled = false;
+        page.playing = state === 'playing';
+        page.loading = state === 'loading';
+        await page.upload('new.vmd');
+        assert.equal(page.select.value, current.url);
+        assert.equal(page.buttonTextUpdates.at(-1), current.url);
+        assert.equal(page.playing, state === 'playing');
+        assert.equal(page.playButton.disabled, false);
+        assert.equal(page.uploadOwner, undefined);
+        assert.ok(page.select.options.some(option => option.value === uploaded.url));
+        assert.match(page.notices.at(-1), /上传成功/);
+    });
+}
+
+test('VMD upload does not replace a newer manual selection', async () => {
+    const manual = listEntry('/user_mmd/animation', 'manual.vmd');
+    const uploaded = listEntry('/user_mmd/animation', 'new.vmd');
+    let finish;
+    const page = loadVmdUploadHandler({
+        listBefore: { success: true, animations: [manual] },
+        listAfter: new Promise(resolve => { finish = resolve; }),
+        uploadResponse: uploadResult('new.vmd'),
+    });
+    await page.loadInitialList();
+    const upload = page.upload('new.vmd');
+    await new Promise(resolve => setImmediate(resolve));
+    page.choose(manual.url);
+    finish({ success: true, animations: [manual, uploaded] });
+    await upload;
+    assert.equal(page.select.value, manual.url);
+    assert.equal(page.buttonTextUpdates.at(-1), manual.url);
+    assert.equal(page.uploadOwner, undefined);
+});
+
+test('superseded VMD upload refresh still reports success without changing selection', async () => {
+    let finish;
+    const page = loadVmdUploadHandler({
+        listBefore: { success: true, animations: [] },
+        listAfter: new Promise(resolve => { finish = resolve; }),
+        uploadResponse: uploadResult('new.vmd'),
+    });
+    const upload = page.upload('new.vmd');
+    await new Promise(resolve => setImmediate(resolve));
+    const newer = page.loadInitialList();
+    finish({ success: true, animations: [listEntry('/user_mmd/animation', 'new.vmd')] });
+    await Promise.all([upload, newer]);
+    assert.equal(page.uploadOwner, undefined);
+    assert.equal(page.select.value, '');
+    assert.equal(page.playButton.disabled, true);
+    assert.ok(page.buttonTextUpdates.every(value => value === ''));
+    assert.match(page.notices.at(-1), /上传成功/);
+});
 
 for (const filename of NAMES) {
     test(`upload handler selects the uploaded VMD "${filename}"`, async () => {
@@ -224,6 +372,7 @@ for (const filename of NAMES) {
 
         await page.upload(filename);
 
+        assert.equal(page.uploadOwner?.uid, 'original');
         assert.equal(page.select.value, `/user_mmd/animation/${filename}`);
         assert.equal(page.buttonTextUpdates.at(-1), `/user_mmd/animation/${filename}`);
         // The play button starts disabled (nothing previewed yet) and must be usable now.

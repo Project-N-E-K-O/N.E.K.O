@@ -101,6 +101,11 @@ function createMockElement(overrides: Record<string, unknown> = {}) {
       hasAttribute(key: string) {
         return attributes.has(key);
       },
+      toggleAttribute(key: string, force = !attributes.has(key)) {
+        if (force) attributes.set(key, '');
+        else attributes.delete(key);
+        return force;
+      },
       removeAttribute(key: string) {
         attributes.delete(key);
       },
@@ -515,6 +520,23 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     // Exercise live React host render props end-to-end.
     (host.setViewProps as (p: Record<string, unknown>) => void)({});
     expect(env.getMountedProps()).toBeTruthy();
+  });
+
+  it.each(['window-blur', 'buttons-release'])('ends a web compact drag without mouseup on %s', reason => {
+    const env = createChatHostSandbox({ bodyAttributes: { 'data-initial-chat-surface-mode': 'compact' } });
+    env.elements['react-chat-window-drag-handle'] = createMockElement();
+    env.doc.readyState = 'complete';
+    vm.runInContext(petBundleCode, env.context);
+    const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    for (const domain of [CHAT_HOST_CORE_DOMAIN, CHAT_HOST_SURFACE_DOMAIN, CHAT_HOST_FEATURES_DOMAIN, CHAT_HOST_API_DOMAIN]) {
+      registry.initDomain(domain);
+    }
+    const shell = env.elements['react-chat-window-shell'];
+    const dispatch = env.win.dispatchEvent as (e: { type: string; detail: unknown }) => void;
+    dispatch({ type: 'neko:compact-surface-drag-grab', detail: { clientX: 27, clientY: 127 } });
+    expect(shell.classList.contains('is-dragging')).toBe(true);
+    dispatch({ type: 'neko:compact-surface-drag-end', detail: { reason } });
+    expect(shell.classList.contains('is-dragging')).toBe(false);
   });
 
   it('rejects protocolVersion !== 1 snapshots on non-Pet hosts without advancing lastSeenSeq', () => {

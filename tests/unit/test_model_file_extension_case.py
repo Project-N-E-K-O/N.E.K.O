@@ -29,7 +29,7 @@ from main_routers.system_router import _shared as system_shared
 pytestmark = pytest.mark.unit
 
 
-def _vrm_upload_headers():
+def _own_page_headers():
     return {
         "Origin": "http://testserver",
         "X-CSRF-Token": system_shared.AUTOSTART_CSRF_TOKEN,
@@ -105,7 +105,7 @@ def test_mmd_uploaded_animation_with_any_extension_case_is_listed_played_and_del
     (mmd_app.static_anim / "builtin.vmd").write_bytes(b"static-vmd")
     (mmd_app.user_anim / "notes.txt").write_bytes(b"not an animation")
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         for name in MMD_ANIMATION_NAMES:
             upload = client.post("/api/model/mmd/upload_animation",
                                  files={"file": (name, b"vmd-" + name.encode(), "application/octet-stream")})
@@ -148,7 +148,7 @@ def test_mmd_models_with_any_extension_case_are_listed(mmd_app):
     (mmd_app.mmd_dir / "Textures" / "skin.png").write_bytes(b"png")
     (mmd_app.workshop_item / "Shop.PMD").write_bytes(b"pmd")
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         upload = client.post("/api/model/mmd/upload",
                              files={"file": ("Top.PMX", b"pmx", "application/octet-stream")})
         assert upload.status_code == 200, upload.text
@@ -181,7 +181,7 @@ def test_mmd_models_treat_reserved_folders_in_any_case_as_reserved(mmd_app):
     (mmd_app.mmd_dir / "Good").mkdir()
     (mmd_app.mmd_dir / "Good" / "Good.pmx").write_bytes(b"pmx")
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         models = client.get("/api/model/mmd/models").json()["models"]
 
     assert [model["url"] for model in models] == ["/user_mmd/Good/Good.pmx"]
@@ -195,7 +195,7 @@ def test_folders_named_like_models_are_not_models(mmd_app):
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("Miku/Miku.pmx", b"pmx")
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         models = client.get("/api/model/mmd/models").json()["models"]
         assert {model["url"] for model in models if model.get("broken")} == {
             "/user_mmd/Miku", "/user_mmd/Residue",
@@ -217,7 +217,7 @@ def test_mmd_zip_with_upper_case_model_extension_is_imported(mmd_app):
         archive.writestr("Miku/Miku.PMX", b"pmx")
         archive.writestr("Miku/tex.png", b"png")
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         response = client.post("/api/model/mmd/upload_zip",
                                files={"file": ("Miku.zip", buffer.getvalue(), "application/zip")})
         assert response.status_code == 200, response.text
@@ -248,7 +248,7 @@ def test_vrm_uploaded_animation_with_any_extension_case_is_listed_and_played(vrm
     with TestClient(vrm_app.app) as client:
         for name in VRM_ANIMATION_NAMES:
             upload = client.post("/api/model/vrm/upload_animation",
-                                 headers=_vrm_upload_headers(),
+                                 headers=_own_page_headers(),
                                  files={"file": (name, b"vrma-" + name.encode(), "application/octet-stream")})
             assert upload.status_code == 200, upload.text
             assert upload.json()["file_path"] == f"/user_vrm/animation/{name}"
@@ -315,7 +315,7 @@ def test_existing_folder_with_an_uncheckable_model_path_is_kept(mmd_app, monkeyp
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("Miku/Miku.pmx", b"new model")
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         response = client.post("/api/model/mmd/upload_zip",
                                files={"file": ("Miku.zip", buffer.getvalue(), "application/zip")})
         assert response.status_code == 400, response.text
@@ -350,7 +350,7 @@ def test_models_list_skips_uncheckable_paths_and_keeps_the_rest(mmd_app, monkeyp
     monkeypatch.setattr(Path, "is_file", is_file)
     logger = MagicMock()
     monkeypatch.setattr(mmd_router, "logger", logger)
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         response = client.get("/api/model/mmd/models")
 
     assert response.status_code == 200, response.text
@@ -382,7 +382,7 @@ def test_zip_import_returns_a_checkable_model(mmd_app, monkeypatch, locked):
         archive.writestr("Miku/A.pmx", b"pmx")
         archive.writestr("Miku/B.PMX", b"pmx")
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         response = client.post("/api/model/mmd/upload_zip",
                                files={"file": ("Miku.zip", buffer.getvalue(), "application/zip")})
 
@@ -490,7 +490,7 @@ def test_mmd_models_list_skips_an_uncheckable_top_folder(mmd_app, monkeypatch):
     logger = MagicMock()
     monkeypatch.setattr(mmd_router, "logger", logger)
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         response = client.get("/api/model/mmd/models")
 
     assert response.status_code == 200, response.text
@@ -507,7 +507,7 @@ def test_mmd_delete_by_folder_refuses_an_uncheckable_folder(mmd_app, monkeypatch
     (mmd_app.mmd_dir / "Locked" / "tex.png").write_bytes(b"png")
     _raise_for_names(monkeypatch, "is_dir", {"Locked"})
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         response = client.request("DELETE", "/api/model/mmd/model", json={"url": "/user_mmd/Locked"})
 
     assert response.status_code == 400, response.text
@@ -525,7 +525,7 @@ def test_mmd_delete_counts_around_an_uncheckable_file(mmd_app, monkeypatch, url)
             (mmd_app.mmd_dir / folder / name).write_bytes(b"x")
     _raise_for_names(monkeypatch, "is_file", {"Locked.png"})
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         response = client.request("DELETE", "/api/model/mmd/model", json={"url": url})
 
     assert response.status_code == 200, response.text
@@ -556,7 +556,7 @@ def test_mmd_zip_import_into_a_linked_or_relative_mmd_dir(mmd_app, monkeypatch, 
         archive.writestr("Miku/Miku.pmx", b"pmx")
         archive.writestr("Miku/tex.png", b"png")
 
-    with TestClient(mmd_app.app) as client:
+    with TestClient(mmd_app.app, headers=_own_page_headers()) as client:
         response = client.post("/api/model/mmd/upload_zip",
                                files={"file": ("Miku.zip", buffer.getvalue(), "application/zip")})
 
@@ -595,7 +595,7 @@ def locked_vrm_link(vrm_app, tmp_path):
 def _upload_vrm(client, name):
     return client.post(
         "/api/model/vrm/upload",
-        headers=_vrm_upload_headers(),
+        headers=_own_page_headers(),
         files={"file": (name, b"glTF-new", "application/octet-stream")},
     )
 

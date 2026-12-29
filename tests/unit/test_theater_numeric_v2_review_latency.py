@@ -13,11 +13,14 @@ from types import SimpleNamespace
 import pytest
 
 from services.theater import numeric_v2_evaluator as evaluator
-from services.theater import numeric_v2_workflow
+from services.theater import _numeric_v2_workflow_guards, numeric_v2_workflow
 from services.theater.numeric_v2_workflow import NUMERIC_V2_REVIEW_BUDGET_SECONDS
 from services.theater.numeric_v2_actor import NumericV2ActorOutputError
 from tests.unit.test_theater_numeric_v2_review_capacity import _fixture
 from tests.unit.test_theater_numeric_v2_runtime import _binding
+from tests.support.loop_waits import wait_until
+from tests.fake_clock import patch_module_asyncio
+from tests.support.cut_off_work import until_cut_off
 
 
 def _long_history_session(engine, session, prose_repeats=20):
@@ -99,7 +102,7 @@ async def test_judge_messages_are_built_before_client_and_deadline_covers_close(
 
         async def __aexit__(self, *args):
             # Old implementation closed outside the deadline, letting this exceed it without timeout.
-            await asyncio.sleep(0.5)
+            await until_cut_off()
             return False
 
         async def ainvoke(self, messages):
@@ -203,7 +206,7 @@ async def test_workflow_review_pack_timeout_never_connects_or_commits(tmp_path, 
         try:
             messages = real_build(*args, **kwargs)
             loop.call_soon_threadsafe(entered.set)
-            release.wait(2.0)
+            release.wait(30)
             return messages
         finally:
             finished.set()
@@ -254,6 +257,13 @@ async def test_workflow_review_pack_timeout_never_connects_or_commits(tmp_path, 
     monkeypatch.setattr(evaluator, 'NUMERIC_V2_TRANSITION_JUDGE_TIMEOUT_SECONDS', 0.05)
     monkeypatch.setattr(numeric_v2_workflow, 'NUMERIC_V2_TRANSITION_JUDGE_TIMEOUT_SECONDS', 0.05)
 
+    limits = []
+
+    def timeout(seconds):
+        limits.append(asyncio.timeout(seconds))
+        return limits[-1]
+
+    patch_module_asyncio(monkeypatch, _numeric_v2_workflow_guards, timeout=timeout)
     diagnostics = {}
     task = asyncio.create_task(numeric_v2_workflow._execute_numeric_v2_turn(
         config_manager=object(), runtime=runtime, current=current,
@@ -261,7 +271,7 @@ async def test_workflow_review_pack_timeout_never_connects_or_commits(tmp_path, 
         ensure_current_binding=lambda _: _binding(), diagnostics_sink=diagnostics))
     try:
         await asyncio.wait_for(entered.wait(), timeout=2.0)
-        await asyncio.sleep(0.08)
+        await wait_until(lambda: any(limit.expired() for limit in limits))
         release.set()
         with pytest.raises(NumericV2ActorOutputError, match='numeric_v2_transition_review_failed'):
             await task
@@ -889,7 +899,7 @@ async def test_dispute_review_receives_only_remaining_budget(tmp_path, monkeypat
             await asyncio.sleep(0.1)
         if kwargs.get('dispute_review'):
             if slow_dispute:
-                await asyncio.sleep(0.08)
+                await until_cut_off()
             return evaluator.NumericV2TransitionOfferReview(False, False, (), ())
         return _violating_review(**kwargs)
 

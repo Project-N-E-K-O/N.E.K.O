@@ -50,6 +50,7 @@ function createEmotionManagerDom(fetchHandler) {
     w.console = { log() {}, warn() {}, error: (...args) => console.error('[emotion_mgr]', ...args) };
     w.fetch = fetchHandler;
 
+    w.eval(fs.readFileSync(path.join(root, 'static/js/local-mutation-fetch.js'), 'utf8'));
     w.eval(inlineScript);
     return { dom, w, doc: w.document };
 }
@@ -586,7 +587,7 @@ test('F0063: per-model save queue serializes overlapping saves for the same mode
 
     // Trigger Save #1 on ModelA and wait until its POST is suspended in flight
     const save1Promise = w.saveEmotionMapping();
-    await flushMicrotasks(10);
+    await flushMicrotasks(30);      // the token is asked for before the first write
     assert.ok(trace.includes('post1:start'));
 
     // Switch ModelA -> ModelB -> ModelA so save button re-enables on fresh selection, then trigger Save #2

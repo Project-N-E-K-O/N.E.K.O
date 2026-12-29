@@ -616,6 +616,62 @@ async def test_a_commission_whose_worktree_is_gone_when_it_is_taken_up_again_get
     assert done.result_summary.startswith("all of them") and await host.ledger.trees() == []
 
 
+@pytest.mark.parametrize("said", ["before that is looked at again", "as that is looked at again"])
+@pytest.mark.parametrize("changed", [True, False], ids=["having changed files", "having changed none"])
+async def test_one_that_goes_on_while_it_cannot_be_put_down_as_stuck_on_its_account_has_what_it_changes_landed(
+    hosts, tmp_path, monkeypatch, changed, said,
+):
+    """It said that it is stuck, and let go of its worktree with that, before its account ran out in the same run."""
+    begins = asyncio.Event()
+    host, _trees, workdir, _one, two, members = await _two_members(
+        hosts, tmp_path,
+        second=[
+            *([_write("links.txt", "half")] if changed else []), [begins.wait, *_report("which pages?", status="blocked")],
+            _write("more.txt"), _report("all of them"),
+        ],
+    )
+    agents, cid, saying, tried = host.task_agents, two.commission_id, [], []
+    on_ended, writes, collects = agents._on_ended, agents._reporter.transition, agents._collect_report_media_artifacts
+
+    async def ran_out(session: Any, event: dict[str, Any]) -> None:
+        if session.commission_id == cid and event.get("reason") == "completed" and not tried and not saying:
+            session.runtime_name = "builtin"
+            event.update(reason="error", error="out of credit", code="account_quota")
+        await on_ended(session, event)
+
+    async def says() -> None:
+        saying.append(None)
+        saying[0] = await host.tell(cid, "every page")
+
+    async def writing(commission_id: str, status: str, **values: Any) -> Any:
+        if commission_id == cid and status == "blocked" and values.get("reason") == "out of credit" and len(tried) < 3:
+            tried.append(status)
+            if len(tried) == 3 and said.startswith("before"):
+                await says()
+            raise OSError("the disk is full")
+        return await writes(commission_id, status, **values)
+
+    async def collecting(commission: Any, *args: Any, **more: Any) -> Any:
+        if len(tried) == 3 and not saying:
+            await says()
+        return await collects(commission, *args, **more)
+
+    monkeypatch.setattr(settings, "REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    monkeypatch.setattr(settings, "OUTBOX_RETRY_BASE_SECONDS", 0.05)
+    monkeypatch.setattr(agents, "_on_ended", ran_out)
+    monkeypatch.setattr(agents._reporter, "transition", writing)
+    monkeypatch.setattr(agents, "_collect_report_media_artifacts", collecting)
+    host.release.set()
+    begins.set()
+
+    done = await wait_status(host, cid, "done")
+    assert (len(tried), saying) == (3, [True]) and done.result_summary.startswith("all of them")
+    assert "every page" in _said_to(members["broken links"])
+    # Not only said to be done.
+    assert ((workdir / "more.txt").exists(), (workdir / "links.txt").exists()) == (True, changed)
+    assert await host.ledger.trees() == []
+
+
 # ---------------------------------------------------------------------------
 # Landing
 # ---------------------------------------------------------------------------

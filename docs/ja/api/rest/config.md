@@ -123,6 +123,7 @@ server が古い decision を拒否できるようにします。
 | メソッドとパス | 用途 |
 |---|---|
 | `GET /api/config/page_config` | 指定/現在キャラクターと Live2D、VRM、MMD、PNGTuber path を解決。任意 query `lanlan_name`。応答は `no-store`。 |
+| `GET /api/config/mutation_token` | `X-CSRF-Token` header に入れる `autostart_csrf_token` だけを返します。`page_config` も返しますが、先に Steam の照会を待つことがあります。応答は `no-store`。 |
 | `GET /api/config/character_reserved_fields` | frontend/backend 共通の予約 profile field 設定を返します。 |
 | `GET /api/config/steam_language` | Steam locale と利用可能なら GeoIP hint を返します。 |
 | `GET /api/config/user_language` | frontend/subtitle 用 user language を返します。 |
@@ -155,6 +156,7 @@ GET  /api/config/steam_language
 GET  /api/config/user_language
 GET  /api/config/character_reserved_fields
 GET  /api/config/page_config
+GET  /api/config/mutation_token
 GET  /api/config/preferences
 POST /api/config/preferences
 POST /api/config/preferences/set-preferred

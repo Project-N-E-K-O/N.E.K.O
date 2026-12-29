@@ -59,10 +59,13 @@ function installController(parent, manager, models, options, calls) {
             loadVRMExpressions = () => deps.calls.push({ expressions: vrmManager.currentModel?.url }),
             markModelChangedForCardFacePrompt = () => {};
         const isSuppressedModelManagerChangeEvent = () => false;
+        ${code.slice(code.indexOf('    function reportWardrobePreview('), code.indexOf('    function findPNGTuberOptionByConfig('))}
         ${pathHelpers}
         ${code.slice(selectionStart, selectionEnd)}
         ${code.slice(resetStart, resetEnd)}
-        return { get loadCount() { return typeof vrmSelectionLoadCount === 'number'
+        const characterLoading = false, savingInProgress = false;
+        ${code.slice(code.indexOf('    function modelSaveBlocked()'), code.indexOf('    function recordModelManagerSave('))}
+        return { modelSaveBlocked, get loadCount() { return typeof vrmSelectionLoadCount === 'number'
             ? vrmSelectionLoadCount : Number(Boolean(vrmSelectionLoad)); },
             get retainedLoadCount() { return typeof vrmSelectionLoads !== 'undefined'
                 ? vrmSelectionLoads.size : Number(Boolean(vrmSelectionLoad)); },
@@ -197,6 +200,7 @@ function surface(t, options = {}) {
         }
         return { ok: !options.apiError, status: 500, json: async () => ({ success: true, expressions: ['neutral', 'happy'] }) };
     };
+    w.eval(fs.readFileSync(path.join(root, 'static/js/local-mutation-fetch.js'), 'utf8'));
     w.eval(source);
     t.after(() => { w.dispatchEvent(new w.Event('pagehide')); dom.window.close(); });
     return {
@@ -287,6 +291,27 @@ test('unsupported existing bindings remain reference data and survive ordinary s
     assert.equal(s.w.document.querySelector('input[value="customMissing"]'), null);
     await s.w.VRMEmotionManager.saveEmotionMapping();
     assert.deepEqual(JSON.parse(s.posts()[0].body), { happy: ['happy', 'customMissing'] });
+});
+test('saving an empty VRM mapping restores the available defaults in the standalone editor', async t => {
+    const s = surface(t, { state: 'ready' });
+    await s.select('A');
+    const check = name => s.w.document.querySelector(`[data-emotion="${name}"] input[value="${name}"]`);
+    check('happy').click();
+    await s.w.VRMEmotionManager.saveEmotionMapping();
+    assert.deepEqual(JSON.parse(s.posts()[0].body), {});
+    assert.equal(check('happy').checked, true);
+    assert.equal(check('sad').checked, true);
+    assert.match(s.w.document.getElementById('status-message').textContent, /已重置为默认配置/);
+});
+test('reopened defaults do not retain candidates this model cannot display', async t => {
+    const s = surface(t, { state: 'ready', mappingDeferred: async () => ({
+        ok: true, json: async () => ({ success: true, is_default: true, config: { happy: ['happy', 'joy'] } })
+    }) });
+    await s.select('A');
+    assert.equal(s.w.document.getElementById('unavailable-bindings').hidden, true);
+    for (const input of s.w.document.querySelectorAll('.emotion-expression-select input:checked')) input.click();
+    await s.w.VRMEmotionManager.saveEmotionMapping();
+    assert.deepEqual(JSON.parse(s.posts()[0].body), {});
 });
 test('explicit default reset removes unavailable bindings and their notice before saving', async t => {
     const s = surface(t, { state: 'ready', config: { happy: ['happy', 'customMissing'] } }); await s.select('A');
@@ -928,14 +953,17 @@ for (const stage of ['parse', 'frame', 'beforeSave', 'save']) test(`superseded u
         frameWait: fn => frames.push(fn), preferenceSave: () => saving.promise });
     const uploadUrl = '/user_vrm/upload.vrm';
     const probe = s.controller.orientUpload(uploadUrl); const observed = probe.catch(error => error);
+    assert.equal(s.controller.modelSaveBlocked(), true);
     if (stage !== 'parse') {
         jobs[0].resolve(); await flush();
         const steps = stage === 'frame' ? 0 : stage === 'beforeSave' ? 3 : 4;
         for (let i = 0; i < steps; i++) { frames.shift()(); await flush(); }
     }
+    assert.equal(s.controller.modelSaveBlocked(), true);
     s.controller.select.value = '/static/vrm/B.vrm';
     s.controller.select.dispatchEvent(new s.w.opener.Event('change')); await flush();
     jobs[1].resolve(); await flush();
+    assert.equal(s.controller.modelSaveBlocked(), false);
     if (stage === 'parse') jobs[0].resolve();
     saving.resolve(true); await flush();
     for (let i = 0; frames.length && i < 10; i++) { frames.shift()(); await flush(); }
@@ -964,7 +992,9 @@ for (const invalidation of ['sameUrl', 'close', 'managerReplacement']) test(`upl
 
 test('current upload saves its own transform and disposes only its temporary model', async t => {
     const s = surface(t, { state: 'ready', actualController: true });
+    assert.equal(s.controller.modelSaveBlocked(), false);
     await s.controller.orientUpload('/user_vrm/upload.vrm');
+    assert.equal(s.controller.modelSaveBlocked(), true, 'empty canvas before automatic selection');
     const saves = s.calls.filter(x => x.preferences);
     assert.equal(saves.length, 1); assert.equal(saves[0].preferences, '/user_vrm/upload.vrm');
     assert.equal(saves[0].rotation.y, 0.5);

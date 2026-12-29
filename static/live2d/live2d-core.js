@@ -23,6 +23,7 @@ function getLive2DDesktopDefaultViewport(renderer) {
     const screen = renderer && renderer.screen;
     const rendererW = Number(screen && screen.width);
     const rendererH = Number(screen && screen.height);
+    if (renderer?.nekoDesktopPreview) return { width: rendererW, height: rendererH };
     // Niri physically crops the Pet window, but the model still lives in the
     // full virtual-desktop coordinate space (see doResize).
     const niriVirtualViewport = typeof getLive2DNiriPetVirtualViewportSize === 'function'
@@ -399,6 +400,12 @@ class Live2DManager {
                     throw new Error('PIXI.Application 创建失败：返回值为 null 或 undefined');
                 }
 
+                // The wardrobe frames the stage separately. Keep model coordinates in
+                // desktop space for the lifetime of a screen-sized preview renderer.
+                if (!useViewportSize && document.body?.classList?.contains('model-manager-page')) {
+                    this.pixi_app.renderer.nekoDesktopPreview = true;
+                }
+
                 try {
                     canvas.style.background = 'transparent';
                     canvas.style.backgroundColor = 'transparent';
@@ -494,12 +501,13 @@ class Live2DManager {
                     // 每轮 setBounds 都会再次缩放人物并反过来改变下一轮裁剪范围。
                     const niriVirtualViewport = getLive2DNiriPetVirtualViewportSize();
                     const niriPhysicalCropActive = !!niriVirtualViewport;
+                    const previewScreen = renderer.nekoDesktopPreview ? window.screen : null;
                     const newW = Math.max(
-                        niriVirtualViewport?.width || window.innerWidth || window.screen.width || 1,
+                        niriVirtualViewport?.width || previewScreen?.width || window.innerWidth || window.screen.width || 1,
                         1
                     );
                     const newH = Math.max(
-                        niriVirtualViewport?.height || window.innerHeight || window.screen.height || 1,
+                        niriVirtualViewport?.height || previewScreen?.height || window.innerHeight || window.screen.height || 1,
                         1
                     );
                     const prevResolution = renderer.resolution || 1;
@@ -5760,7 +5768,9 @@ class Live2DManager {
             } else {
                 this.currentModel.anchor.set(0.65, 0.75);
                 // 换屏中退出时 renderer 可能尚未 resize，倍率和保存的视口必须与默认落点一致。
-                if (this._pendingDisplaySwitch) resetViewport = getLive2DDesktopDefaultViewport(this.pixi_app.renderer);
+                if (this._pendingDisplaySwitch || this.pixi_app.renderer.nekoDesktopPreview) {
+                    resetViewport = getLive2DDesktopDefaultViewport(this.pixi_app.renderer);
+                }
                 const scale = Math.min(
                     0.5,
                     ((resetViewport?.height ?? window.innerHeight) * 0.75) / 7000,

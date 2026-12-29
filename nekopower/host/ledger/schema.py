@@ -1415,8 +1415,10 @@ class SaidTo:
     # was said to it, up to when that is there (None: all): a copy has it as it was made.
     opened_at: int | None = None
     there_upto: int | None = None
-    # Which of ``rows`` were said by another that went on with this one, in a conversation that is not that one.
+    # Which of ``rows`` were said by another that went on with this one, in a conversation that is not that one; and which
+    # were by one of which it is not on record whether that conversation has it.
     elsewhere: frozenset[int] = frozenset()
+    maybe_elsewhere: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

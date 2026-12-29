@@ -1890,7 +1890,7 @@ TASK_AGENT_COMMISSION_CONTINUES_CLEARED = (
 # Said after that message where not all of what the user said to the earlier commissions fits in it
 # (``TASK_AGENT_SAID_EARLIER_MAX_TOKENS``).
 TASK_AGENT_SAID_EARLIER_LEFT_OUT = (
-    "The user said more than this while that was worked on. Some of it, the oldest first, is left out "
+    "The user said more than this while that was worked on. Some of it, as a rule the oldest, is left out "
     "here for its length: ask the user where you need it."
 )
 

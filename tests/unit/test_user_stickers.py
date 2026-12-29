@@ -40,6 +40,8 @@ from utils.user_sticker_store import (
     prepare_sticker_upload,
 )
 
+from tests.support.cut_off_work import until_cut_off
+
 
 def _make_png(width: int = 64, height: int = 64, color=(255, 180, 120, 255)) -> bytes:
     buf = io.BytesIO()
@@ -909,7 +911,7 @@ async def test_sticker_vision_respects_refusal_cache_legacy_route_and_total_time
         monkeypatch.setattr("utils.sticker_vision.STICKER_VISION_TIMEOUT_SECONDS", 0.05)
 
         async def _slow_call(*_args, **_kwargs):
-            await asyncio.sleep(0.5)
+            await until_cut_off()
             return SimpleNamespace(content='{"label": "晚了", "description": "超时了"}')
 
         monkeypatch.setattr("utils.sticker_vision.run_image_call", _slow_call)

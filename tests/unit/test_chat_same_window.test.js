@@ -813,7 +813,10 @@ test('dragging the ball keeps the size the view has now', async (t) => {
   const page = await openChat(t);
   await page.setMode('minimized');
   page.view = { x: 800, y: 600, width: 234, height: 160 };
-  const mouse = (type, screenX, screenY) => new page.w.MouseEvent(type, { bubbles: true, button: 0, clientX: 30, clientY: 30, screenX, screenY });
+  const mouse = (type, screenX, screenY) => new page.w.MouseEvent(type, {
+    bubbles: true, button: 0, buttons: type === 'mouseup' ? 0 : 1,
+    clientX: 30, clientY: 30, screenX, screenY,
+  });
   page.w.document.getElementById('react-chat-window-drag-handle').dispatchEvent(mouse('mousedown', 830, 630));
   // 气泡收完，视图缩回只包着球；原点没变，所以没有平移通知。
   page.view = { x: 800, y: 600, width: 92, height: 92 };

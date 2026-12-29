@@ -534,7 +534,7 @@ async def test_timed_out_model_load_is_cancelled_and_model_is_released(
         def load(self) -> bool:
             self.load_calls += 1
             self.load_started.set()
-            if not self.load_release.wait(1.0):
+            if not self.load_release.wait(30):
                 raise TimeoutError("test did not release model load")
             return True
 
@@ -558,19 +558,22 @@ async def test_timed_out_model_load_is_cancelled_and_model_is_released(
     monkeypatch.setattr(service, "_model_factory", lambda: next(models))
     await service.initialize()
 
-    with pytest.raises(VoiceIdentityServiceError, match="model_unavailable"):
-        await service.start_enrollment()
-    assert await asyncio.to_thread(model.load_started.wait, 1.0)
-    assert await asyncio.to_thread(model.close_finished.wait, 1.0)
-    assert model.closed
-    assert service._model_load_cleanup_task is None  # type: ignore[attr-defined]
-    retry = await service.start_enrollment()
-    assert model.load_calls == 1
-    assert retry_model.load_calls == 1
-    assert not retry_model.closed
-    assert await service.cancel_enrollment(retry.enrollment_id)
-    assert retry_model.closed
-    await service.close()
+    try:
+        with pytest.raises(VoiceIdentityServiceError, match="model_unavailable"):
+            await service.start_enrollment()
+        assert await asyncio.to_thread(model.load_started.wait, 1.0)
+        assert await asyncio.to_thread(model.close_finished.wait, 1.0)
+        assert model.closed
+        assert service._model_load_cleanup_task is None  # type: ignore[attr-defined]
+        retry = await service.start_enrollment()
+        assert model.load_calls == 1
+        assert retry_model.load_calls == 1
+        assert not retry_model.closed
+        assert await service.cancel_enrollment(retry.enrollment_id)
+        assert retry_model.closed
+        await service.close()
+    finally:
+        model.load_release.set()
 
 @pytest.mark.unit
 @pytest.mark.asyncio

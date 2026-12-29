@@ -44,6 +44,7 @@ from tests.unit.nekopower.plugin_server_fake import (
     finish,
     plugin,
 )
+from tests.support.cut_off_work import until_let_go
 
 
 @pytest.fixture
@@ -1348,10 +1349,13 @@ async def test_a_stop_of_the_one_it_names_says_what_of_its_project_was_not_shown
         def __init__(self, reading: str) -> None:
             super().__init__()
             self.reading = reading
+            # Let go once the first round was given up on: a machine that stands still must not let the reading win.
+            self.let_go = asyncio.Event()
 
         async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
             if tier == "under_way":
-                await asyncio.sleep(0.2)
+                await until_let_go(self.let_go)
+                self.let_go.clear()
                 return self.reading
             return await super().complete(tier, messages)
 
@@ -1363,9 +1367,11 @@ async def test_a_stop_of_the_one_it_names_says_what_of_its_project_was_not_shown
         said = {"does": "stop", "items": [1], "named": True}
         if scope:
             said["scope"] = scope
-        host.brain._decision = LexicalDecisionModel(Slow(json.dumps(said)))
+        slow = Slow(json.dumps(said))
+        host.brain._decision = LexicalDecisionModel(slow)
         before = len(await outbox(host, KIND_RECEIPT))
         assert (await _dispatch(host, "stop the footer one", lang="en")).kind == "received", reading
+        slow.let_go.set()
         await host.brain.settle()
         late = (await outbox(host, KIND_RECEIPT))[before:]
         assert [(item.payload["receipt"], item.payload["delivery_mode"]) for item in late] == [("stopped", mode)], reading
@@ -1376,7 +1382,8 @@ async def test_a_stop_of_the_one_it_names_says_what_of_its_project_was_not_shown
     # what was stopped with everything, but what that could not stop.
     monkeypatch.setattr("config.nekopower_settings.UNDER_WAY_READ_ROWS", 1)
     monkeypatch.setattr(host.brain._task_agents, "abort", not_closed)
-    host.brain._decision = LexicalDecisionModel(Slow('{"does": "stop", "items": [1], "named": true, "scope": "these"}'))
+    slow = Slow('{"does": "stop", "items": [1], "named": true, "scope": "these"}')
+    host.brain._decision = LexicalDecisionModel(slow)
     spawn = host.brain._spawn
     stopping = {"all": True}
 
@@ -1400,6 +1407,7 @@ async def test_a_stop_of_the_one_it_names_says_what_of_its_project_was_not_shown
         await filed("redo the footer", "Shop site")
         before = len(await outbox(host, KIND_RECEIPT))
         assert (await _dispatch(host, "stop the footer one", lang="en")).kind == "received"
+        slow.let_go.set()
         await host.brain.settle()
         (late,) = (await outbox(host, KIND_RECEIPT))[before:]
         assert (late.payload["receipt"], late.payload["delivery_mode"]) == ("stop_failed", "proactive")
@@ -2000,11 +2008,12 @@ async def test_a_late_receipt_that_could_not_tell_what_the_sentence_did_wakes_he
     monkeypatch.setattr("config.nekopower_settings.DISPATCH_FIRST_ROUND_SECONDS", 0.05)
     host = _host(hosts, tmp_path, server, FakeDecisionLLM())
     working = commission("c1", "sort the photos", route="task_agent", status="working")
+    let_go = asyncio.Event()  # Once the first round was given up on.
 
     class Slow(FakeDecisionLLM):
         async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
             if tier == "under_way":
-                await asyncio.sleep(0.2)
+                await until_let_go(let_go)
                 raise RuntimeError("the model did not answer")
             return await super().complete(tier, messages)
 
@@ -2017,6 +2026,7 @@ async def test_a_late_receipt_that_could_not_tell_what_the_sentence_did_wakes_he
 
     receipt = await host.brain.dispatch("ok", lanlan_name="Lan", lang="en")
     assert receipt.kind == "received"
+    let_go.set()
     await host.brain.settle()
 
     # Its conclusion (new work, could not be told) wakes her: a question it may have answered still waits.
@@ -2033,11 +2043,12 @@ async def test_a_late_receipt_is_not_told_once_everything_was_stopped(server, ho
     monkeypatch.setattr("config.nekopower_settings.DISPATCH_FIRST_ROUND_SECONDS", 0.05)
     host = _host(hosts, tmp_path, server, FakeDecisionLLM())
     working = commission("c1", "sort the photos", route="task_agent", status="working")
+    let_go = asyncio.Event()  # Once the first round was given up on.
 
     class Slow(FakeDecisionLLM):
         async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
             if tier == "under_way":
-                await asyncio.sleep(0.2)
+                await until_let_go(let_go)
                 # Everything is stopped while the first round is still reading.
                 host.brain._dispatch_generation += 1
                 return '{"does": "stop", "items": [1], "named": true}'
@@ -2055,6 +2066,7 @@ async def test_a_late_receipt_is_not_told_once_everything_was_stopped(server, ho
     monkeypatch.setattr(host.brain, "_stop", stop)
 
     assert (await host.brain.dispatch("stop it", lanlan_name="Lan", lang="en")).kind == "received"
+    let_go.set()
     await host.brain.settle()
 
     # What the round came to is over with the stop of everything: nothing of it is told now.
@@ -2064,10 +2076,12 @@ async def test_a_late_receipt_is_not_told_once_everything_was_stopped(server, ho
     async def stop_now(*_args: Any, **_kwargs: Any) -> Any:
         return working, True, None
 
+    let_go.clear()
+
     class Quick(FakeDecisionLLM):
         async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
             if tier == "under_way":
-                await asyncio.sleep(0.2)
+                await until_let_go(let_go)
                 return '{"does": "stop", "items": [1], "named": true}'
             return await super().complete(tier, messages)
 
@@ -2085,10 +2099,12 @@ async def test_a_late_receipt_is_not_told_once_everything_was_stopped(server, ho
 
     monkeypatch.setattr(host.brain, "_spawn", spawn_then_stop_everything)
     assert (await host.brain.dispatch("stop it", lanlan_name="Lan", lang="en")).kind == "received"
+    let_go.set()
     await host.brain.settle()
     assert await outbox(host, KIND_RECEIPT) == []
     monkeypatch.setattr(host.brain, "_spawn", spawn)
     host.brain._decision = LexicalDecisionModel(Slow())
+    let_go.clear()
 
     # Not a stop that could not confirm what it ran ended: stopping everything does not take that
     # one up again, and she says so.
@@ -2097,6 +2113,7 @@ async def test_a_late_receipt_is_not_told_once_everything_was_stopped(server, ho
 
     monkeypatch.setattr(host.brain, "_stop", stop_not_confirmed)
     assert (await host.brain.dispatch("stop it", lanlan_name="Lan", lang="en")).kind == "received"
+    let_go.set()
     await host.brain.settle()
     (late,) = await outbox(host, KIND_RECEIPT)
     assert (late.payload["receipt"], late.payload["delivery_mode"]) == ("stop_failed", "proactive")

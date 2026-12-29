@@ -12,6 +12,7 @@ from services.theater.numeric_v2_actor_output import NumericV2ActorOutputError, 
 from services.theater.numeric_v2_performance import performance_content_blocks
 from tests.unit.test_theater_numeric_v2_entry_trigger_order import CASES, _case
 from tests.utils.theater_prompt import prompt_payload
+from tests.support.cut_off_work import until_cut_off
 
 
 COMBINED_CASES = [*CASES,
@@ -177,7 +178,7 @@ async def test_combined_entry_request_keeps_one_generation_deadline(monkeypatch)
         async def __aexit__(self, *args): pass
         async def ainvoke(self, messages, **kwargs):
             calls.append(messages)
-            await asyncio.sleep(1)
+            await until_cut_off()
 
     async def factory(*args, **kwargs): return Client()
 

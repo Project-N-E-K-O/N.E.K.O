@@ -27,7 +27,7 @@ from typing import Any
 
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
-from .earlier import Earlier, Said, room_beside, said_earlier, within
+from .earlier import Earlier, Said, of_before, room_beside, said_earlier, within
 from .types import logger, said_together, _REPLY_LANGUAGES, _Session, _SessionAction, _VOICE_ASR_TOLERANCE_NOTE
 from .untold import Word
 
@@ -502,7 +502,7 @@ class OpeningMixin:
 
         def choose() -> tuple[list[Word], bool]:
             room, is_all_there_is = room_beside(opening)
-            kept, is_left_out = within(earlier.before, room, cuts=is_all_there_is)
+            kept, is_left_out = of_before(earlier.before, room, cuts=is_all_there_is)
             words = [each.again() for each, _text in kept]
             for word, (_each, text) in zip(words, kept):
                 word.text = text

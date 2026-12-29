@@ -25,7 +25,7 @@ async def test_projection_deadline_preserves_result_evidence(fixture, monkeypatc
     def stalled_read(*args, **kwargs):
         entered.set()
         try:
-            assert release.wait(5)
+            assert release.wait(30)
             if late_failure:
                 raise OSError("controlled late read failure")
             cm.key = "changed-after-projection-deadline"
@@ -91,7 +91,7 @@ async def test_query_feedback_uses_remaining_budget(client, monkeypatch, tmp_pat
         if project:
             entered.set()
             try:
-                assert release.wait(5)
+                assert release.wait(30)
             finally:
                 finished.set()
         return read(*args, **kwargs)
@@ -243,7 +243,7 @@ async def test_overwrite_feedback_default_bound_keeps_committed_evidence(client,
         if project:
             entered.set()
             try:
-                assert release.wait(5)
+                assert release.wait(30)
             finally:
                 finished.set()
         return read(*args, **kwargs)

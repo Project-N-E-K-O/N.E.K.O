@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from main_routers import live2d_router, mmd_router, pngtuber_router, vrm_router
+from main_routers.system_router import _shared as system_shared
 from main_routers.model_file_errors import MODEL_FILE_ERROR_PREFIX, ModelFileError
 from main_routers.pngtuber_importers import PNGTuberImportError, import_pngtuber_package
 
@@ -88,10 +89,8 @@ def client(tmp_path, monkeypatch):
     app = FastAPI()
     for module in (mmd_router, vrm_router, pngtuber_router, live2d_router):
         monkeypatch.setattr(module, "get_config_manager", lambda: config)
-        monkeypatch.setattr(module, "_validate_local_mutation_request", lambda *_a, **_k: None, raising=False)
         app.include_router(module.router)
-        if hasattr(module, "upload_router"):
-            app.include_router(module.upload_router)
+    monkeypatch.setattr(system_shared, "_validate_local_mutation_request", lambda *_a, **_k: None)
     with TestClient(app) as test_client:
         yield test_client
 
