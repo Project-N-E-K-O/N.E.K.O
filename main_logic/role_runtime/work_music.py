@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
+from math import inf
 from time import time
 
 
@@ -40,7 +41,8 @@ def capture(manager) -> Inspiration | None:
     """Bind a pending drawing to this role's confirmed playback before queuing it."""
     if not getattr(manager, "_music_confirmed_state", None):
         return None
-    from config.music_settings import MUSIC_CONTEXT_RECENT_SECONDS
+    from starlette.websockets import WebSocketState
+
     from main_logic.music_context import music_context_state
 
     # Older pages may still report a track for conversation. Only the current
@@ -49,12 +51,19 @@ def capture(manager) -> Inspiration | None:
     scope = getattr(player, "_neko_action_scope", None)
     if not isinstance(scope, str) or not scope or player is not getattr(manager, "websocket", None):
         return None
+    # A close can precede the router's cleanup of the last receipt.
+    if any(getattr(player, field, WebSocketState.CONNECTED) is not WebSocketState.CONNECTED
+           for field in ("client_state", "application_state")):
+        return None
     state = music_context_state(manager)
     if not state or state["state"] != "playing":
         return None
+    # Live playback outlasts recent history. The classifier expires separately.
+    # The player's start stamp identifies the track on a different clock.
     confirmed, started = state.get("confirmed_at"), state.get("playback_started_at")
     playback = (state.get("playback_window_id"), state.get("playback_id"))
-    if (type(confirmed) not in (float, int) or not 0 <= time() - confirmed < MUSIC_CONTEXT_RECENT_SECONDS
+    if (type(confirmed) not in (float, int) or not 0 < confirmed <= time() < inf
+            or type(started) not in (float, int) or not 0 < started < inf
             or playback != getattr(manager, "_music_playback_owner_key", None)
             or started != getattr(manager, "_music_playback_owner_started_at", None)
             or (playback[1], "playing", started) != getattr(manager, "_music_playback_event_key", None)):
