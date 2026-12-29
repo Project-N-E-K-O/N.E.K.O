@@ -117,7 +117,25 @@ class PlatformMedia:
                 return await operation(*args, **kwargs)
 
         budget = limits.PLATFORM_MEDIA_BATCH_BYTES
-        images = 0
+        images = [i for i, item in enumerate(attachments) if item["type"] == "image"]
+        excess_images = set(images[limits.PLATFORM_MEDIA_MAX_IMAGES:])
+
+        def download_error(index, allowance):
+            # Use the same preflight for text reservations and actual downloads.
+            item = attachments[index]
+            if item["type"] == "video":
+                return "video_understanding_unavailable"
+            if index in excess_images:
+                return "image_count_limit"
+            if allowance <= 0:
+                return "media_batch_too_large"
+            size = item.get("size")
+            if size is not None and size > allowance:
+                return "media_too_large"
+            if not item["url"]:
+                return "media_url_missing"
+            return None
+
         evidence = [None] * len(attachments)
         # Speaker first: existing transcripts, then ASR. Evidence retains input order.
         speech = [item.get("transcript") if item["type"] == "audio" else None for item in attachments]
@@ -128,27 +146,16 @@ class PlatformMedia:
             kind = attachment["type"]
             item = {"type": kind, "name": name, "status": "unavailable"}
             try:
+                transcript = speech[index]
+                allowance = min(budget, limits.PLATFORM_MEDIA_MAX_BYTES)
+                if not transcript and (reason := download_error(index, allowance)):
+                    raise MediaError(reason)
                 if remaining <= 0:
                     raise MediaError("media_text_limit")
-                if kind == "video":
-                    raise MediaError("video_understanding_unavailable")
-                transcript = speech[index]
                 if transcript:
                     content = transcript
                     item["status"] = "platform_transcript"
                 else:
-                    if kind == "image":
-                        if images >= limits.PLATFORM_MEDIA_MAX_IMAGES:
-                            raise MediaError("image_count_limit")
-                        images += 1
-                    size = attachment.get("size")
-                    allowance = min(budget, limits.PLATFORM_MEDIA_MAX_BYTES)
-                    if allowance <= 0:
-                        raise MediaError("media_batch_too_large")
-                    if size is not None and size > allowance:
-                        raise MediaError("media_too_large")
-                    if not attachment["url"]:
-                        raise MediaError("media_url_missing")
                     # Partial failures spend their reservation, preventing cap bypass.
                     budget -= allowance
                     try:
@@ -187,7 +194,8 @@ class PlatformMedia:
                 available = remaining
                 if kind != "audio":
                     # Keep a small escaped-text share for later references, never at speech's expense.
-                    later = sum(attachments[i]["type"] in {"image", "file"} for i in order[position + 1:])
+                    allowance = min(budget, limits.PLATFORM_MEDIA_MAX_BYTES)
+                    later = sum(download_error(i, allowance) is None for i in order[position + 1:])
                     available -= later * min(256, remaining // (later + 1))
                 prefix, cost = _fit_text(content, available)
                 item["truncated"] = item.get("truncated", False) or len(prefix) < len(content)

@@ -20,6 +20,8 @@ import ipaddress
 import os
 import re
 import socket
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 _LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
@@ -38,6 +40,9 @@ _FAKE_IP_V6_NETWORKS = (
 # for these too, whereas an attacker's DNS record on a non-Fake-IP network cannot.
 _FAKE_IP_PROBE_HOSTS = ("example.com.", "example.org.")
 _FAKE_IP_PROBE_TIMEOUT_SECONDS = 2.0
+_PROBE_LIMIT = 2
+_PROBE_POOL = ThreadPoolExecutor(max_workers=_PROBE_LIMIT, thread_name_prefix="fake-ip-dns")
+_PROBE_SLOTS = threading.BoundedSemaphore(_PROBE_LIMIT)
 
 
 def is_public_address(address: Address) -> bool:
@@ -91,15 +96,21 @@ async def _is_fake_ip_dns_active(target_host: str, *, allow_web_override: bool) 
     if override in ("0", "false", "no"):
         return False
     lowered = target_host.lower().rstrip(".")
-    loop = asyncio.get_running_loop()
     for probe in _FAKE_IP_PROBE_HOSTS:
         if probe.rstrip(".") == lowered:
             continue
+        # Don't queue behind stalled probes or compete with normal DNS in the default pool.
+        if not _PROBE_SLOTS.acquire(blocking=False):
+            return False
         try:
-            infos = await asyncio.wait_for(
-                loop.getaddrinfo(probe, 443, type=socket.SOCK_STREAM),
-                timeout=_FAKE_IP_PROBE_TIMEOUT_SECONDS,
-            )
+            lookup = _PROBE_POOL.submit(socket.getaddrinfo, probe, 443, type=socket.SOCK_STREAM)
+        except RuntimeError:  # Executor unavailable during shutdown.
+            _PROBE_SLOTS.release()
+            return False
+        # Only the native future knows when a running lookup has actually stopped.
+        lookup.add_done_callback(lambda _: _PROBE_SLOTS.release())
+        try:
+            infos = await asyncio.wait_for(asyncio.wrap_future(lookup), timeout=_FAKE_IP_PROBE_TIMEOUT_SECONDS)
         except (OSError, asyncio.TimeoutError):
             continue
         saw_fake_v4 = False

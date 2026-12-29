@@ -383,6 +383,18 @@ async def test_untranscribed_speech_precedes_long_document_and_leaves_image_room
     assert len(text) <= 1500 and media.downloader.await_args_list[0].args[0].endswith("/voice")
 
 
+async def test_unreadable_references_do_not_shorten_document(monkeypatch):
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_TEXT_CHARS", 1024)
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_MAX_IMAGES", 1)
+    media = engine(b"x" * 8000)
+    items = [attachment("file", name="long.txt"), attachment("image", url=""),
+             attachment("image"), attachment("file", size=limits.PLATFORM_MEDIA_MAX_BYTES + 1)]
+    doc, *failed = records(await media.prepare("cat", "", items, check=AsyncMock()))
+    assert len(json.dumps(doc["text"])) == 1024
+    assert [item["reason"] for item in failed] == ["media_url_missing", "image_count_limit", "media_too_large"]
+    media.downloader.assert_awaited_once()
+
+
 async def test_transcript_only_skips_busy_queue_but_not_access_checks(monkeypatch):
     monkeypatch.setattr(limits, "PLATFORM_MEDIA_QUEUE_SECONDS", .02)
     media = engine()

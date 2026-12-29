@@ -3,6 +3,7 @@ import asyncio
 import base64
 import io
 import socket
+import threading
 import wave
 import zipfile
 from unittest.mock import AsyncMock, MagicMock
@@ -11,7 +12,7 @@ import pytest
 from PIL import Image
 
 from config import platform_settings as settings
-from utils import platform_media as media
+from utils import platform_media as media, public_dns
 
 pytestmark = pytest.mark.unit
 
@@ -80,6 +81,21 @@ async def test_download_refuses_local_and_credential_urls(url, monkeypatch):
     request.assert_not_awaited()
 
 
+@pytest.mark.parametrize("host", ["127.1", "2130706433", "0177.0.0.1", "017700000001", "127.0.0.1.",
+                                  "0x7f000001", "0x7f.1", "１２７.１"])
+async def test_numeric_host_rejected_before_connector(monkeypatch, host):
+    import aiohttp
+
+    lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))])
+    connect = AsyncMock(side_effect=AssertionError("unexpected connection"))
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    monkeypatch.setattr(aiohttp.TCPConnector, "_wrap_create_connection", connect)
+    with pytest.raises(media.MediaNotReadError, match="^unsafe_media_url$"):
+        await media.download_media(f"http://{host}/")
+    lookup.assert_not_awaited()
+    connect.assert_not_awaited()
+
+
 async def test_dns_private_resolution_never_connects(monkeypatch):
     loop = asyncio.get_running_loop()
     lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))])
@@ -93,7 +109,8 @@ async def test_dns_private_resolution_never_connects(monkeypatch):
     connect.assert_not_awaited()
 
 
-@pytest.mark.parametrize("case", ["ok", "redirect_private", "declared_large", "declared_batch_large", "stream_large", "encoded", "http404"])
+@pytest.mark.parametrize("case", ["ok", "redirect_private", "redirect_numeric", "declared_large",
+                                  "declared_batch_large", "stream_large", "encoded", "http404"])
 @pytest.mark.parametrize("limit", [2, 8])
 async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
     import aiohttp
@@ -103,8 +120,9 @@ async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
     seen = []
 
     class Response:
-        status = 302 if case == "redirect_private" else 404 if case == "http404" else 200
+        status = 302 if case.startswith("redirect_") else 404 if case == "http404" else 200
         headers = ({"Location": "http://１２７.0.0.1/secret"} if case == "redirect_private"
+                   else {"Location": "http://127.1/secret"} if case == "redirect_numeric"
                    else {"Content-Encoding": "gzip"} if case == "encoded" else {})
         content_length = 999 if case == "declared_large" else 4 if case == "declared_batch_large" else None
         @property
@@ -143,7 +161,10 @@ async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
     else:
         with pytest.raises(media.MediaError) as exc:
             await media.download_media("https://cdn.example/image", max_bytes=limit)
-        assert isinstance(exc.value, media.MediaNotReadError) is (case in {"http404", "declared_large", "declared_batch_large", "encoded", "redirect_private"})
+        before_body = case.startswith("redirect_") or case in {"http404", "declared_large", "declared_batch_large", "encoded"}
+        assert isinstance(exc.value, media.MediaNotReadError) is before_body
+        if case.startswith("redirect_"):
+            assert str(exc.value) == "unsafe_media_url"
         if case == "declared_large" or (case == "stream_large" and limit == 8):
             assert str(exc.value) == "media_too_large"
         elif case in {"ok", "declared_batch_large", "stream_large"}:
@@ -196,7 +217,7 @@ def test_platform_document_rejects_binary_and_replacement_text(data):
         media.read_document("note.txt", "text/plain", data)
 
 
-@pytest.mark.parametrize("fmt", ["aac", "mp3"])
+@pytest.mark.parametrize("fmt", ["aac", "mp3", "amr"])
 def test_estimated_duration_uses_pcm_limit(monkeypatch, fmt):
     from types import SimpleNamespace
     import av
@@ -239,7 +260,7 @@ async def test_fake_ip_requires_independent_dns_and_pins_only_ipv4(monkeypatch, 
     # The web tool's force-enable flag must not bypass media verification.
     monkeypatch.setenv("NEKO_WEB_FETCH_ALLOW_FAKE_IP", "1")
     seen = []
-    async def lookup(host, port, **kwargs):
+    def lookup(host, port, **kwargs):
         seen.append(host)
         if host == "example.com":
             addresses = ["198.18.0.12"] + ([extra] if extra else [])
@@ -257,7 +278,8 @@ async def test_fake_ip_requires_independent_dns_and_pins_only_ipv4(monkeypatch, 
         response.content.read = AsyncMock(side_effect=[b"ok", b""])
         return response
 
-    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", AsyncMock(side_effect=lookup))
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
     monkeypatch.setattr(aiohttp.ClientSession, "_request", request)
     if allowed:
         assert await media.download_media("https://example.com/image") == b"ok"
@@ -265,6 +287,46 @@ async def test_fake_ip_requires_independent_dns_and_pins_only_ipv4(monkeypatch, 
     else:
         with pytest.raises(media.MediaNotReadError, match="unsafe_media_address"):
             await media.download_media("https://example.com/image")
+
+
+async def test_fake_ip_probe_capacity_tracks_native_lookup(monkeypatch):
+    loop = asyncio.get_running_loop()
+    started = asyncio.Queue()
+    release = threading.Event()
+
+    def stall(host, port, *args, **kwargs):
+        loop.call_soon_threadsafe(started.put_nowait, host)
+        assert release.wait(5)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.12", port))]
+
+    def probe():
+        return public_dns._is_fake_ip_dns_active("example.com", allow_web_override=False)
+
+    monkeypatch.delenv("NEKO_WEB_FETCH_ALLOW_FAKE_IP", raising=False)
+    monkeypatch.setattr(socket, "getaddrinfo", stall)
+    executor = MagicMock(wraps=loop.run_in_executor)
+    monkeypatch.setattr(loop, "run_in_executor", executor)
+    try:
+        task = asyncio.create_task(probe())
+        assert await asyncio.wait_for(started.get(), 2) == "example.org."
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        monkeypatch.setattr(public_dns, "_FAKE_IP_PROBE_TIMEOUT_SECONDS", .1)
+        assert not await probe()
+        assert await asyncio.wait_for(started.get(), 2) == "example.org."
+        executor.assert_not_called()
+        # Both native queries are still running. Do not even queue a third.
+        pool = public_dns._PROBE_POOL
+        submit = MagicMock(wraps=pool.submit)
+        monkeypatch.setattr(pool, "submit", submit)
+        assert not await probe()
+        submit.assert_not_called()
+    finally:
+        release.set()
+    async with asyncio.timeout(2):
+        while not await probe():
+            await asyncio.sleep(.01)
 
 
 @pytest.mark.parametrize("in_body", [False, True])

@@ -12,7 +12,7 @@ from urllib.parse import urljoin
 from yarl import URL
 
 from config import platform_settings as settings
-from utils.public_dns import is_public_address, public_dns_addresses
+from utils.public_dns import is_public_address, is_public_hostname, public_dns_addresses
 
 
 class MediaError(ValueError):
@@ -133,7 +133,9 @@ def _validate_url(url: str) -> URL:
         try:
             ip = ipaddress.ip_address(host)
         except ValueError:
-            pass  # Hostnames are validated against actual DNS results by the connector.
+            # Reject legacy numeric spellings before the connector's IP fast path.
+            if not is_public_hostname(host):
+                raise ValueError from None
         else:
             if _blocked_ipv6(ip) or not is_public_address(ip):
                 raise ValueError
@@ -202,8 +204,8 @@ def decode_audio(data: bytes) -> bytes:
             raise MediaError("audio_format_unsupported")
         if not container.streams.audio:
             raise MediaError("audio_stream_missing")
-        # Raw AAC and VBR MP3 can report bitrate-based estimates. Enforce the decoded PCM cap below.
-        if (container.format.name not in {"aac", "mp3"} and container.duration
+        # Raw AAC, AMR and VBR MP3 can report bitrate-based estimates. Enforce the decoded PCM cap below.
+        if (container.format.name not in {"aac", "amr", "mp3"} and container.duration
                 and container.duration / av.time_base > settings.PLATFORM_MEDIA_AUDIO_SECONDS):
             raise MediaError("audio_too_long")
         resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
