@@ -83,7 +83,7 @@
 .compact-music-recommendation-prompt {
   position: fixed;
   left: clamp(12px, var(--desktop-compact-surface-left, var(--compact-surface-left, 12px)), calc(100vw - min(300px, calc(100vw - 24px)) - 12px));
-  --compact-stack-offset: calc(16px + var(--compact-speech-ticker-lift, 0px) + var(--compact-stack-above-reserve, 0px));
+  --compact-stack-offset: calc(16px + var(--compact-stack-above-reserve, 0px));
   bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-stack-offset));
   width: min(300px, calc(100vw - 24px));
   /* 条上方（或下方）剩多少就最多多高，放不下自己滚：见 useCompactStackPlacement */

@@ -2,7 +2,7 @@
   --compact-music-player-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
   position: fixed;
   left: calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw)) + (var(--compact-music-player-surface-width) / 2));
-  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-music-player-offset-y, 12px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-stack-above-reserve, 0px));
+  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-music-player-offset-y, 12px) + var(--compact-stack-above-reserve, 0px));
   box-sizing: border-box;
   display: block;
   width: min(calc(var(--compact-music-player-surface-width) - 16px), 360px, calc(100vw - 24px));
@@ -54,16 +54,9 @@
 }
 
 .app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-export-history-anchor {
-  bottom: calc(
-    100vh
-    - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
-    + var(--compact-music-player-offset-y, 12px)
-    + var(--compact-music-player-reserved-block-size, 88px)
-    + var(--compact-music-player-history-gap, 14px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-stack-above-reserve, 0px)
-  );
   --compact-stack-offset: calc(
     var(--compact-music-player-offset-y, 12px) + var(--compact-music-player-reserved-block-size, 88px)
-    + var(--compact-music-player-history-gap, 14px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-stack-above-reserve, 0px)
+    + var(--compact-music-player-history-gap, 14px) + var(--compact-stack-above-reserve, 0px)
   );
 }
 

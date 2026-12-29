@@ -22,11 +22,15 @@
 @property --compact-tool-pop-above-reserve { syntax: "<length>"; inherits: true; initial-value: 0px; }
 @property --compact-tool-pop-below-reserve { syntax: "<length>"; inherits: true; initial-value: 0px; }
 
-/* 工具弹窗和选项会重叠，聊天记录、音乐条、推荐卡只需让到两者中更远的边缘。 */
+/* 工具弹窗和选项会重叠，只需让到两者中更远的边缘。串门条和上沿小字单独占高，
+   聊天记录、音乐条和推荐卡共用与 useCompactStackPlacement 一致的预留量。 */
 :root {
-  --compact-stack-above-reserve: max(
-    var(--compact-tool-hang-reserve, 0px) + var(--compact-choice-above-reserve, 0px),
-    var(--compact-tool-pop-above-reserve, 0px)
+  --compact-stack-above-reserve: calc(
+    var(--compact-visit-layer-reserved-block-size, 0px) + var(--compact-speech-ticker-lift, 0px)
+      + max(
+        var(--compact-tool-hang-reserve, 0px) + var(--compact-choice-above-reserve, 0px),
+        var(--compact-tool-pop-above-reserve, 0px)
+      )
   );
   --compact-stack-below-reserve: max(
     var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px),
