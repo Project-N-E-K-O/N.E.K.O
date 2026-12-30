@@ -309,13 +309,13 @@ describe('CompactExportHistoryPanel', () => {
     }
   });
 
-  function stubContentResize() {
-    let resizeContent: () => void;
+  function stubHistoryResize(className = 'compact-export-history-scroll-content') {
+    let resize: () => void;
     vi.stubGlobal('ResizeObserver', class {
       constructor(private callback: ResizeObserverCallback) {}
       observe(target: Element) {
-        if (target.classList.contains('compact-export-history-scroll-content')) {
-          resizeContent = () => this.callback(
+        if (target.classList.contains(className)) {
+          resize = () => this.callback(
             [{ target, contentRect: { width: 280 } } as ResizeObserverEntry],
             this as unknown as ResizeObserver,
           );
@@ -323,11 +323,11 @@ describe('CompactExportHistoryPanel', () => {
       }
       disconnect() {}
     });
-    return () => act(() => resizeContent());
+    return () => act(() => resize());
   }
 
   it.each([true, false])('handles message wrapping before paint with auto-follow set to %s', autoScrollToBottom => {
-    const resizeContent = stubContentResize();
+    const resizeContent = stubHistoryResize();
     try {
       const { container } = renderPanel({ previewOpen: false, visibilityState: 'open', autoScrollToBottom });
       const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
@@ -347,7 +347,7 @@ describe('CompactExportHistoryPanel', () => {
     ['surface', 'scroll'],
     ['surface', 'image'],
   ])('keeps following when %s reports a clamp and %s arrives as content grows again', (source, event) => {
-    const resizeContent = stubContentResize();
+    const resizeContent = stubHistoryResize();
     try {
       const props = createPanelProps({ previewOpen: false, visibilityState: 'open', autoScrollToBottom: true });
       const { container } = render(<CompactExportHistoryPanel {...props} />);
@@ -486,33 +486,55 @@ describe('CompactExportHistoryPanel', () => {
     { growth: 'transition', next: 'manual', expectedTop: 300 },
     { growth: 'simultaneous', next: 'message', expectedTop: 380 },
     { growth: 'simultaneous', next: 'scroll', expectedTop: 380 },
-  ])('handles $next after viewport growth ($growth)', ({ growth, next, expectedTop }) => {
+    { growth: 'simultaneous', next: 'message', expectedTop: 360 },
+    { growth: 'simultaneous', next: 'scroll', expectedTop: 360 },
+    { growth: 'resize', next: 'small scroll', expectedTop: 520 },
+    { growth: 'transition', next: 'small scroll', expectedTop: 520 },
+    { growth: 'before commit', next: 'message', expectedTop: 460 },
+    { growth: 'before commit', next: 'small scroll', expectedTop: 520 },
+    { growth: 'before commit', next: 'manual', expectedTop: 300 },
+  ])('handles $next after viewport growth ($growth), ending at $expectedTop', ({ growth, next, expectedTop }) => {
+    const resizeViewport = stubHistoryResize('compact-export-history-scroll');
     const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
     const { container, rerender } = render(<CompactExportHistoryPanel {...props} />);
+    vi.unstubAllGlobals();
     const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
     let height = 200;
     let content = 640;
     let top = 440;
     Object.defineProperties(scroll, {
       clientHeight: { get: () => height },
-      scrollHeight: { get: () => content },
+      // React 提交之前，旧消息仍在 DOM 中。模拟没有任何尺寸或滚动通知的动画帧。
+      scrollHeight: { get: () => growth === 'before commit' && scroll.querySelectorAll('article').length === 1
+        ? 640 : content },
       scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, content - height); } },
     });
     const refresh = () => act(() => { window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh')); });
     refresh();
     fireEvent.scroll(scroll);
-    // 同次布局中内容也增高时，用户上翻到 380 后不会被浏览器限制到 360。
-    const simultaneous = growth === 'simultaneous';
-    if (simultaneous) top -= 60;
-    height = 280;
-    if (!simultaneous) top = 360; // 视口先增高，浏览器已收紧到旧内容的底边。
-    // 工具弹层收起时，CSS 过渡逐帧增高视口，不会逐帧派发布局事件。
-    if (growth === 'resize') refresh();
+    if (growth === 'simultaneous') {
+      // 用户上翻后，内容与视口同次增高。即便恰好停在 360，也没有观察到收紧。
+      top = expectedTop;
+      height = 280;
+    } else {
+      if (next === 'small scroll') {
+        top -= 29;
+        fireEvent.scroll(scroll);
+        height += 20;
+      } else {
+        height = 280;
+        top = 360;
+      }
+      // 视口先增高。拖动会派发布局事件，工具栏 CSS 过渡只会触发尺寸监听。
+      if (growth === 'resize') refresh();
+      if (growth === 'transition') resizeViewport();
+    }
     if (next === 'shrink') {
       height = 200;
       refresh();
     } else {
       if (next === 'manual') top -= 60;
+      if (next === 'small scroll') top -= 5;
       content += 100;
       if (next === 'scroll') fireEvent.scroll(scroll);
       rerender(<CompactExportHistoryPanel {...props} messages={[message, { ...message, id: 'new' }]} />);
