@@ -20,6 +20,7 @@ _STAGE_SECONDS = 900
 _MICROSECONDS_PER_POINT = 90_000_000
 _REST_BELOW = 35
 _RECOVERY_PER_DAY = 24
+_OVERNIGHT_BREAK = 8 * 60 * 60
 _CHANGE_COOLDOWN = 7
 
 
@@ -51,6 +52,10 @@ class Motivation:
     latest_reaction: str | None = None
     reaction_day: int = 0
     reaction_until: float = 0
+    # UTC seconds captured with the work event, independent of when its writer ran.
+    overnight_end: float | None = None
+    rest_until: float | None = None
+    rest_round: int = 0
 
     @property
     def mood(self) -> str:
@@ -106,6 +111,8 @@ def from_dict(raw: dict) -> Motivation:
         raise ValueError("invalid studio state") from None
     if (
         not all(_number(n) for n in (state.energy, state.cover_seconds, state.journal_seconds, state.reaction_until))
+        or any(t is not None and not _number(t) for t in (state.overnight_end, state.rest_until))
+        or type(state.rest_round) is not int or not 0 <= state.rest_round <= 3
         or state.energy > 100
         or not _number(state.left_seconds) or state.left_seconds >= _STAGE_SECONDS
         or type(state.other_completed) is not int or state.other_completed < 0
@@ -131,21 +138,30 @@ def from_dict(raw: dict) -> Motivation:
     return state
 
 
-def _today(state: Motivation, day: date) -> Motivation:
+def _today(state: Motivation, day: date, at: float | None = None) -> Motivation:
     if type(day) is not date:
         raise ValueError("invalid studio date")
     today = day.toordinal()
-    if today <= state.last_day:
+    if today < state.last_day:
         return state
+    if today == state.last_day:
+        # A continuous visit can span midnight and consume this day's calendar
+        # boundary. Only a later, timed visit can settle the missing recovery.
+        end = state.overnight_end
+        if end is None or not _number(at) or at - end < _OVERNIGHT_BREAK:
+            return state
+        return replace(state, overnight_end=None, energy=min(100, state.energy + _RECOVERY_PER_DAY))
     # A gap can restore energy. It cannot earn work, weaken a preference or create a debt.
     elapsed = today - state.last_day if state.last_day else 0
     # Settle an actual day off once, only after leaving that day. Starting a
     # requested work instead clears the rest and grants no instant refill.
     recovery = _RECOVERY_PER_DAY * (elapsed + int(state.next == "rest"))
-    return replace(state, last_day=today, energy=min(100, state.energy + recovery))
+    return replace(state, last_day=today, overnight_end=None, energy=min(100, state.energy + recovery))
 
 
-def credit(state: Motivation, *, kind: str, seconds: float, complete: bool, day: date) -> Motivation:
+def credit(
+    state: Motivation, *, kind: str, seconds: float, complete: bool, day: date, at: float | None = None,
+) -> Motivation:
     """Only the interval the writer actually credited, never the requested duration."""
     if kind not in _KINDS or not _number(seconds) or type(complete) is not bool or type(day) is not date:
         raise ValueError("invalid studio progress")
@@ -155,6 +171,10 @@ def credit(state: Motivation, *, kind: str, seconds: float, complete: bool, day:
     # checkpoint across midnight must not change the energy of the same work.
     field = kind + "_seconds"
     changes = {field: round(getattr(state, field) + seconds, 6), "last_day": max(state.last_day, day.toordinal())}
+    if state.overnight_end is not None or 0 < state.last_day < day.toordinal():
+        # Further earned work moves the start of the break forward. A clock
+        # rollback cannot bring it closer. Missing evidence forfeits this catch-up.
+        changes["overnight_end"] = max(state.overnight_end or 0, at) if _number(at) else None
     if complete:
         field = kind + "_completed"
         changes.update({
@@ -246,7 +266,7 @@ def choose(
     seconds: float = 0, autonomous: bool = False, protected: bool = False,
     other: str | None = None, disposition: str | None = None, interest: str | None = None,
     available: tuple[str, ...] = _KINDS, requested: str | None = None,
-    active_feedback: str | None = None, active_id: str | None = None,
+    active_feedback: str | None = None, active_id: str | None = None, at: float | None = None,
 ) -> Decision:
     """Select a direction at a real visit. Never change a work or an agreement here."""
     if (not isinstance(owner, str) or not owner
@@ -254,7 +274,7 @@ def choose(
             or disposition not in tuple(_INCLINATION) or active_feedback not in (*_REACTION, None) or not _number(seconds)
             or type(autonomous) is not bool or type(protected) is not bool or any(k not in _KINDS for k in available)):
         raise ValueError("invalid studio choices")
-    state = _today(state, day)
+    state = _today(state, day, at)
     today = state.last_day
 
     def decide(kind, action, reason, *, remember=False):

@@ -71,9 +71,18 @@ class Store:
             self._db.execute(_STATE)
             self._schemas["hobby_life"] = _STATE
         if self._schemas["hobby_life"] == _STATE:
+            # Earlier preview builds read a strict record. Leave their ordinary
+            # book format unchanged whenever there is no pending timed state.
+            data = asdict(state)
+            if state.overnight_end is None:
+                del data["overnight_end"]
+            if state.rest_until is None:
+                del data["rest_until"]
+            if state.rest_round == 0:
+                del data["rest_round"]
             self._db.execute(
                 "INSERT INTO hobby_life(slot,state) VALUES(1,?) ON CONFLICT(slot) DO UPDATE SET state=excluded.state "
-                "WHERE state<>excluded.state", (json.dumps(asdict(state), allow_nan=False, separators=(",", ":")),),
+                "WHERE state<>excluded.state", (json.dumps(data, allow_nan=False, separators=(",", ":")),),
             )
 
     def selected(self) -> None:
