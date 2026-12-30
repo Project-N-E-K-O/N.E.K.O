@@ -342,6 +342,44 @@ def test_nested_scrollers_each_get_their_own_edge(spage: Page) -> None:
 
 
 @pytest.mark.frontend
+def test_switching_scrollers_fades_in_without_animating_thumb_length(spage: Page) -> None:
+    # Like a long character description inside a scrolling panel, with overflow on both axes.
+    spage.emulate_media(reduced_motion="no-preference")
+    _install(spage, """
+        <div style="width:400px;height:400px;overflow:auto">
+          <div style="width:800px;height:800px">
+            <div style="width:150px;height:150px;overflow:auto">
+              <div style="width:600px;height:600px"></div>
+            </div>
+          </div>
+        </div>
+    """)
+    spage.mouse.move(80, 80)
+    spage.wait_for_timeout(FADE_MS)
+    spage.evaluate("""() => {
+        window.barTransitions = [];
+        document.addEventListener('transitionrun', event => {
+            if (event.target.matches('.nk-floatbar.is-on') && event.propertyName === 'opacity') {
+                window.barTransitions.push(event.target.matches('.nk-floatbar--y') ? 'fade-y' : 'fade-x');
+            }
+            if (!event.target.matches('.nk-floatbar__thumb')) return;
+            const length = event.target.closest('.nk-floatbar--y') ? 'height' : 'width';
+            if (event.propertyName === length) window.barTransitions.push(length);
+        });
+    }""")
+    lengths = """() => ['y', 'x'].map(axis => {
+        const thumb = document.querySelector('.nk-floatbar--' + axis + '.is-on .nk-floatbar__thumb');
+        return axis === 'y' ? thumb.offsetHeight : thumb.offsetWidth;
+    })"""
+    inner = spage.evaluate(lengths)
+    spage.mouse.move(250, 250)
+    spage.wait_for_timeout(FADE_MS)
+    outer = spage.evaluate(lengths)
+    assert outer[0] > inner[0] and outer[1] > inner[1]
+    assert sorted(spage.evaluate("window.barTransitions")) == ["fade-x", "fade-y"]
+
+
+@pytest.mark.frontend
 def test_wheel_on_a_thumb_at_its_limit_moves_on_to_the_outer_scroller(spage: Page) -> None:
     # The wheel over a thumb is handed to the scroller under it, which scrolls by script, and a
     # scroll by script never chains outward by itself. What the inner one cannot take goes on to

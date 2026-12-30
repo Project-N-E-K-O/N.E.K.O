@@ -1669,12 +1669,14 @@
     }
 
     // 从指针下面的元素往外找最近的能滚的。碰到 position: fixed 的一层就停：在浮层上面不显示它底下整页的滚动条
+    // data-nk-scrollbar-boundary 只限制悬停时往外找，实际滚动时仍显示正在滚的那一层。
     // node 是指针底下的那个节点（调用处已排除空值），文字节点就从它所在的元素开始
     function floatbarTargetFrom(node, axis) {
         let el = node.nodeType === 1 ? node : node.parentElement;
         if (!el || !el.closest('[data-nk-scrollbar="float"]')) return null;
         for (; el; el = el.parentElement) {
             if (floatbarCanScroll(el, axis)) return floatbarServes(el) ? el : null;
+            if (el.hasAttribute('data-nk-scrollbar-boundary')) return null;
             if (el !== document.documentElement && el !== document.body && getComputedStyle(el).position === 'fixed') return null;
         }
         return null;
@@ -1917,6 +1919,7 @@
         const span = track - size;
         const range = m.full - m.view;
         const offset = range > 0 ? Math.round(span * Math.min(1, Math.max(0, m.pos / range))) : 0;
+        const targetChanged = bar.target !== m.target;
         bar.target = m.target;
         bar.geo = { span, range };
         const meta = bar.meta;
@@ -1966,10 +1969,12 @@
         bar.thumb.style.transform = y ? `translateY(${css(offset)}px)` : `translateX(${css(offset)}px)`;
         root.classList.toggle('is-active', !!bar.active && bar.active === m.target);
         root.classList.toggle('is-dragging', !!bar.drag);
-        if (!bar.shown) {
+        if (targetChanged) {
             bar.shown = true;
-            void root.offsetWidth;   // 先按「没显示」排一次，再亮出来：这样有淡入
-            root.classList.add('is-on');
+            // 滑块复用到另一块时从透明开始，哪怕上一块还在淡出。同一块内滚动不重播。
+            root.classList.add('is-on', 'is-entering');
+            void getComputedStyle(root).opacity;
+            root.classList.remove('is-entering');
         }
         return `${bar.lastCss.left},${bar.lastCss.top},${track},${size},${offset},${cut.join(',')}`;
     }

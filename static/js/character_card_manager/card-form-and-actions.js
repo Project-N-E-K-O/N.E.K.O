@@ -553,6 +553,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
     const profileFieldsList = document.createElement('div');
     profileFieldsList.className = 'panel-profile-fields-list';
+    // 在设定之间移动时，行间空隙不唤起外层面板的滚动条。
+    profileFieldsList.setAttribute('data-nk-scrollbar-boundary', '');
     const handleProfileFieldLayoutCommit = function (event) {
         if (event && event.target && event.target.tagName === 'TEXTAREA') {
             _syncProfileFieldsGridLayout(profileFieldsList);
