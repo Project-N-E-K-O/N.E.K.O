@@ -28,6 +28,8 @@ export interface LifeSnapshot {
   revision: string;
   mode: 'work' | 'leisure' | 'game' | null;
   working: boolean;
+  /** Opening a draft can outlive the mode change. A settled snapshot stands on its own. */
+  opening?: 'pending' | 'failed';
   work: { key: string; kind: 'cover' | 'journal'; stage: number; complete: boolean; title: string } | null;
   discover: boolean;
   creation_enabled?: boolean | null;

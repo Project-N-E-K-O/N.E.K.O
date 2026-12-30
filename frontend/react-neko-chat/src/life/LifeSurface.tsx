@@ -66,22 +66,35 @@ export function LifeSurface(props: Props) {
 function Studio({ view, messages, openHistory, historyOpen = true }: Props & { view: LifeSnapshot }) {
   const panelId = useId();
   const [open, setOpen] = useState(false);
-  const [request, setRequest] = useState<{ op: LifeAction['op']; from: LifeSnapshot } | null>(null);
+  const [request, setRequest] = useState<{
+    op: LifeAction['op']; from: LifeSnapshot; interrupt?: 'leisure' | 'disable';
+  } | null>(null);
   const busy = request?.op;
   const [error, setError] = useState<'stale' | 'unavailable' | null>(null);
   const [card, setCard] = useState<{ id: string; revision: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
-  const { work, working, revision } = view;
-  const discover = view.discover && view.mode === 'leisure' && work?.complete;
+  const { revision } = view;
   const enabled = view.creation_enabled === true;
+  const entering = busy === 'work';
+  const opening = enabled && view.mode === 'work' ? view.opening : undefined;
+  // A retry can succeed. Scope this failure to the snapshot reporting it.
+  const unavailableWork = view.mode === 'work' && view.op === 'work' && view.result === 'unavailable';
+  const preparing = enabled && (entering || opening === 'pending' || !!request?.interrupt);
+  const failed = !preparing && (opening === 'failed' || unavailableWork);
+  const blocked = !!busy || preparing;
+  const canInterrupt = !busy || (entering && !request?.interrupt);
+  const work = preparing ? null : view.work;
+  const working = !preparing && view.working;
+  const discover = view.discover && view.mode === 'leisure' && work?.complete;
   const locked = view.creation_locked !== false || typeof view.creation_enabled !== 'boolean';
   const shelf = tr('shelf', 'Studio');
   const kind = work?.kind === 'cover' ? tr('cover', 'Playlist cover') : tr('story', 'Short story');
-  const status = !work ? tr('idle', 'No draft yet.') : work.complete ? tr('ready', 'Finished')
+  const status = preparing ? tr('preparing', 'Preparing')
+    : !work ? tr('idle', 'No draft yet.') : work.complete ? tr('ready', 'Finished')
     : working ? tr('working', 'Creating') : tr('paused', 'Paused');
   const activeLabel = work?.kind === 'cover' ? tr('coverShort', 'Cover') : kind;
-  const label = discover ? tr('discover', 'New work') : working && work ? activeLabel : shelf;
+  const label = preparing ? status : discover ? tr('discover', 'New work') : working && work ? activeLabel : shelf;
 
   const compact = !!openHistory;
   useEffect(() => {
@@ -93,16 +106,16 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       // replacement studio in the same commit will report its own geometry.
       if (!root.current && !document.querySelector('.life-studio.is-compact')) refresh();
     };
-  }, [compact, open, view, error]);
+  }, [compact, open, view, error, entering]);
 
   useEffect(() => {
     if (!view.reserved_for) return;
     const resume = () => {
-      if (!document.hidden && !busy) send(view, { op: 'sync' });
+      if (!document.hidden && !blocked) send(view, { op: 'sync' });
     };
     document.addEventListener('visibilitychange', resume);
     return () => document.removeEventListener('visibilitychange', resume);
-  }, [view, busy]);
+  }, [view, blocked]);
 
   useEffect(() => {
     if (!discover) return;
@@ -155,25 +168,45 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   }, [busy]);
 
   useEffect(() => {
-    if (!request || request.from === view || view.op !== busy) return;
+    if (!request || request.from === view) return;
+    if (entering && (request.from.creation_enabled !== view.creation_enabled
+      || request.from.creation_locked !== view.creation_locked
+      || (view.op && view.op !== 'work' && view.op !== 'sync'))) {
+      setRequest(null);
+      return;
+    }
+    if (view.op !== busy) return;
     setRequest(null);
-    if (view.result !== 'ok') {
+    // Work mode can take effect even if opening the draft needs a retry.
+    // Interrupt once on the mode receipt, never on a stale or unrelated update.
+    if (entering && request.interrupt && view.mode === 'work' && view.revision !== request.from.revision
+      && (view.result === 'ok' || view.result === 'unavailable')) {
+      const op = request.interrupt;
+      if (send(view, { op })) setRequest({ op, from: view, interrupt: op });
+      else setError('unavailable');
+    } else if (view.result !== 'ok' && !unavailableWork) {
       setError(view.result === 'stale' ? 'stale' : 'unavailable');
     } else if (view.request_id && busy?.startsWith('show_')) {
       setCard({ id: view.request_id, revision: view.revision });
       openHistory?.({ persist: false });
       setOpen(false);
     }
-  }, [busy, request, view, openHistory]);
+  }, [busy, request, view, openHistory, entering, unavailableWork]);
 
   function act(action: LifeAction) {
-    if (busy) return;
+    const interrupt = action.op === 'leisure' || action.op === 'disable' ? action.op : undefined;
+    if (blocked && !(canInterrupt && interrupt)) return;
+    if (request) {
+      setRequest({ ...request, interrupt });
+      return;
+    }
     setError(null);
     if (!send(view, action)) setError('unavailable');
-    else setRequest({ op: action.op, from: view });
+    else setRequest({ op: action.op, from: view, interrupt: preparing ? interrupt : undefined });
   }
   const button = (op: Exclude<LifeAction['op'], 'opened' | 'choose'>, text: React.ReactNode) =>
-    <button type="button" disabled={!!busy} data-life-action={op} onClick={() => act({ op })}>{text}</button>;
+    <button type="button" disabled={op === 'leisure' ? !canInterrupt : blocked}
+      data-life-action={op} onClick={() => act({ op })}>{text}</button>;
 
   return (
     <div ref={root} className={'life-studio' + (compact ? ' is-compact' : '')} data-compact-no-drag="true"
@@ -194,7 +227,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
         data-compact-geometry-owner="surface" data-compact-geometry-item="lifePanel">
         <div className="life-row life-heading">
           <strong>{shelf}</strong>
-          {view.mode === 'work' ? button('leisure', tr('leisure', 'Back to leisure'))
+          {entering || view.mode === 'work' ? button('leisure', tr('leisure', 'Back to leisure'))
             : button('work', tr('work', 'Work together'))}
           <button type="button" data-life-action="close" aria-label={tr('close', 'Close')}
             onClick={() => { setOpen(false); toggle.current?.focus(); }}><NekoIcon name="x" /></button>
@@ -204,7 +237,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
             <NekoIcon name={!work ? 'book' : work.kind === 'cover' ? 'palette' : 'pen'} entry />
             <div>
               {work && <b>{work.title}</b>}
-              <span>{[work && kind, status, work && !work.complete &&
+              <span role={preparing ? 'status' : undefined}>{[work && kind, status, work && !work.complete &&
                 tr('stage', 'Stage {{stage}}', { stage: String(work.stage) })].filter(Boolean).join(' · ')}</span>
             </div>
           </div>
@@ -220,7 +253,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
             <span>{view.reserved_title}</span>
             {view.choices && <div className="life-row" role="group" aria-label={tr('choose', 'Choose a title')}>
               <span>{tr('choose', 'Choose a title')}</span>
-              {view.choices.map((name, index) => <button type="button" key={index} disabled={!!busy}
+              {view.choices.map((name, index) => <button type="button" key={index} disabled={blocked}
                 data-life-action="choose" data-life-choice={index}
                 onClick={() => act({ op: 'choose', choice: index === 0 ? 0 : 1 })}>{name}</button>)}
             </div>}
@@ -249,13 +282,13 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
               </>)} />}
           </div>}
         </>}
-        {error && <span role="status">{error === 'stale' ? tr('stale', 'The work changed. Choose again.')
+        {(error || failed) && <span role="status">{error === 'stale' ? tr('stale', 'The work changed. Choose again.')
           : tr('unavailable', 'Unavailable. Please try again later.')}</span>}
         <div className="life-row life-setting">
           <span>{tr('creation', 'Creative projects for all characters')}</span>
           {locked ? <small>{view.creation_locked ? tr('locked', 'Disabled by the system')
             : tr('unavailable', 'Unavailable. Please try again later.')}</small> :
-            <button type="button" role="switch" aria-checked={enabled} disabled={!!busy}
+            <button type="button" role="switch" aria-checked={enabled} disabled={enabled ? !canInterrupt : blocked}
               aria-label={tr('creation', 'Creative projects for all characters')}
               data-life-action={enabled ? 'disable' : 'enable'}
               onClick={() => act({ op: enabled ? 'disable' : 'enable' })} />}
