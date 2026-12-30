@@ -1816,7 +1816,7 @@ export function init(): void {
         // A practice composer temporarily projects its own draft onto the real
         // input. Let its owner synchronously restore ordinary chat before we
         // take a snapshot. No draft text crosses the event or window boundary.
-        window.dispatchEvent(new CustomEvent('neko:theater-before-draft'));
+        window.dispatchEvent(new CustomEvent('neko:theater-before-draft', { detail: null }));
         var chatHost = host();
         captureOrdinaryDraft(chatHost);
         captureChatSurfaceMode(chatHost);

@@ -52,6 +52,7 @@ COPY frontend/app-shell /src/frontend/app-shell
 #    and read by plugin-manager's vite.config.ts (virtual:neko-icons, nekoIcons.mjs)
 #  - static/css: design-system base (neko-ui.css) extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
 #  - static/locales: JSON read by react-neko-chat tests, which `tsc -b` checks
+#  - static/tutorial/yui15/chat.js: practice bridge imported as raw text by react-neko-chat tests
 #  - static/neko-stickers.js: sticker data referenced by the plugin-manager sync test
 #  - static/neko-ui.js: floating scrollbar script extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
 #  - plugin/sdk/hosted-ui: public types checked by plugin-manager (vue-tsc)
@@ -67,6 +68,7 @@ COPY static/avatar/avatar-ui-icons.js /src/static/avatar/avatar-ui-icons.js
 COPY static/css /src/static/css
 COPY static/icons /src/static/icons
 COPY static/locales /src/static/locales
+COPY static/tutorial/yui15/chat.js /src/static/tutorial/yui15/chat.js
 COPY static/neko-stickers.js /src/static/neko-stickers.js
 COPY static/neko-ui.js /src/static/neko-ui.js
 COPY plugin/sdk/hosted-ui /src/plugin/sdk/hosted-ui
