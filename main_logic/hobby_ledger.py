@@ -1427,7 +1427,7 @@ class HobbyLedger:
                         or alias(db, row["id"], row["title"]))
         return False
 
-    def _life_choice(self, db, store, active, day, choice, disposition, interest, last, prefs):
+    def _life_choice(self, db, store, active, day, choice, disposition, interest, last, prefs, at):
         """Choose under the visit lock. A rest does not open or credit a draft."""
         store.reconcile()
         state = store.read()
@@ -1466,7 +1466,7 @@ class HobbyLedger:
         entry = drafts.get(current)
         protected = entry is not None and self._protected(db, active, entry, prefs)
         decision = hobby_motivation.choose(
-            state, day=day, owner=self._owner,
+            state, day=day, owner=self._owner, at=at,
             active=current, active_id=active["id"] if current else None,
             seconds=active["seconds"] if current else 0,
             autonomous=bool(entry and entry.autonomous), protected=protected, other=other,
@@ -1520,6 +1520,7 @@ class HobbyLedger:
         authorized: Callable[[], bool] | None = None,
         life: bool = False,
         interest: str | None = None,
+        at: float | None = None,
     ) -> Work | None:
         """Resume the requested draft or follow the character's own interests."""
         if type(day) is not date or (choice is not None and choice not in _KINDS):
@@ -1543,7 +1544,7 @@ class HobbyLedger:
             if life:
                 prefs = _preferences(db)
                 row, planned, manual, displaced = self._life_choice(
-                    db, store, active, day, choice, disposition, interest, last, prefs,
+                    db, store, active, day, choice, disposition, interest, last, prefs, at,
                 )
                 if planned is None:
                     store.selected()
@@ -1714,6 +1715,7 @@ class HobbyLedger:
         credit_day: date | None = None,
         shown: tuple[str, str] | None = None,
         life: bool = False,
+        at: float | None = None,
     ) -> tuple[Work | None, float]:
         """Return credit with the work from the same transaction. Replays earn zero."""
         if type(seconds) not in (float, int) or not 0 < seconds <= 86_400:
@@ -1811,7 +1813,7 @@ class HobbyLedger:
             earned = round(total - previous.seconds, 6)
             if life and earned > 0:
                 store.update(hobby_motivation.credit(
-                    state, kind=work.kind, day=credit_day, seconds=earned, complete=work.complete,
+                    state, kind=work.kind, day=credit_day, seconds=earned, complete=work.complete, at=at,
                 ))
             return work, total - previous.seconds
 

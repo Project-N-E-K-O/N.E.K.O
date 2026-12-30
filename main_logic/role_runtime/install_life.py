@@ -7,6 +7,7 @@ import base64
 import json
 import logging
 import sqlite3
+import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -157,6 +158,8 @@ class _Change:
     seat: object | None = field(default=None, repr=False)
     music: work_music.Inspiration | None = field(default=None, repr=False)
     disabled: Callable[[], bool] = field(default=lambda: False, repr=False)
+    at: float | None = None
+    rest_generation: int | None = None
 
     def card_current(self) -> bool:
         # Turn already scopes a read to this input, chat instance and reload.
@@ -179,7 +182,7 @@ _WRITERS: dict[tuple[Path, str], _Writer] = {}
 class Studio:
     """Capture time on the owner loop. Serialize local work and file reads off it."""
 
-    def __init__(self, owner, desk, root: Path, *, today=date.today):
+    def __init__(self, owner, desk, root: Path, *, today=date.today, wall_time=time.time):
         self.owner = owner
         self.desk = desk
         self.session = LifeSession(owner)
@@ -188,8 +191,11 @@ class Studio:
         self.identity = root, owner.kernel.role_id
         self._config_manager = getattr(owner.manager, "_config_manager", None)
         self.today = today
+        self.wall_time = wall_time
         self._queue = deque()
         self._worker = self._timer = self._retry = None
+        self._rest_wake: asyncio.TimerHandle | None = None
+        self._rest_key: tuple[int, float] | None = None
         self._working = False
         self._visit = None
         self._visit_renewed = False
@@ -265,14 +271,60 @@ class Studio:
         self._seat = None
         self.session.pause()
 
-    def _change(self, command, **kwargs):
+    def _cancel_rest(self):
+        if self._rest_wake is not None:
+            self._rest_wake.cancel()
+            self._rest_wake = self._rest_key = None
+
+    def resume_rest(self):
+        """Honor the committed deadline, including after a controller reconnects."""
+        state = self._motivation and self._motivation[0]
+        if (not state or state.next != "rest" or state.rest_until is None
+                or not self._in_work() or self.disabled or self.session.ended()
+                or any(j.command in _CHOOSE for j in self._queue)):
+            return
+        if self._visit is not None:
+            if self._can_open(self._visit):
+                return
+            self.withdraw_opening()  # The old controller lost an in-flight wake at reload.
+        key = self.owner.reload_generation, state.rest_until
+        if self._rest_key == key:
+            return  # A reread cannot move a scheduled decision.
+        self._cancel_rest()
+        remaining = state.rest_until - self.wall_time()
+        if remaining <= 0:
+            self.ensure_work(rest_generation=key[0])
+            return
+        self._rest_key = key
+        self._rest_wake = asyncio.get_running_loop().call_later(remaining, self._rest_due, key)
+
+    def _rest_due(self, key):
+        # A user choice or another visit can replace even an identical deadline.
+        if key is not self._rest_key:
+            return
+        self._cancel_rest()
+        if self.owner.reload_generation == key[0]:
+            # Check the wall clock again before settling a timer that may
+            # have fired early. Only the ordinary visit can start work.
+            self.resume_rest()
+
+    def _change(self, command, *, ended_at=None, **kwargs):
         # Capture only the desk's own live playback. A queued write must not
         # pick up a different song by the time it acquires the ledger lock.
-        seat = None
+        seat = at = None
+        day = self.today()
         if command in _CLOCK_WRITES and self._in_work():
             self._seat = seat = work_music.seat(self.owner.manager, self._seat)
+            if command != "credit":
+                at = self.wall_time()
+        if ended_at is not None:
+            # A late timer or a delayed writer cannot shorten a real break.
+            # Capture the earned endpoint once, including on role retirement.
+            now = self.wall_time()
+            at = now - max(0, self.desk.clock() - ended_at)
+            day -= date.fromtimestamp(now) - date.fromtimestamp(at)
         music = work_music.capture(self.owner.manager) if seat is not None else None
-        return _Change(command, self.today(), seat=seat, music=music, disabled=self._off.is_set, **kwargs)
+        return _Change(command, day, seat=seat, music=music, disabled=self._off.is_set, at=at, **kwargs)
 
     def _elapsed(self, now: float) -> float:
         if self._since is None:
@@ -343,10 +395,12 @@ class Studio:
             self._leave()
             return
         seconds = round(self._elapsed(until), 6)
-        self._since = None
+        since, self._since = self._since, None
         if seconds > 0 and self._target is not None:
             draft, selection, previous = self._target
-            change = self._change("credit", seconds=seconds, event_id=uuid4().hex, credit_for=self._target)
+            end = since + min(seconds, max(0, WORK_SECONDS - previous))
+            change = self._change("credit", seconds=seconds, event_id=uuid4().hex,
+                                  credit_for=self._target, ended_at=end)
             self._target = draft, selection, round(previous + seconds, 6)
             self._submit(change)
 
@@ -366,12 +420,23 @@ class Studio:
             self._visit = None
         # Refreshing the view or reloading settings is not a new choice.
         # Honor a rest already committed by the same visit or another window.
-        if self._outcome == "resting" or (self._motivation and self._motivation[0].next == "rest"):
+        state = self._motivation and self._motivation[0]
+        resting = self._outcome == "resting" or (state and state.next == "rest")
+        if resting:
             # Keep the selected draft below so a confirmed goal can still
             # target it. Only the studio clock and its live seat are paused.
             self._pause_clock()
             self._leave()
-        elif work is not None and self._in_work():
+            if (reenabled and change.command != "visit" and state
+                    and (state.rest_until is None or state.decision_day < change.day.toordinal())):
+                # A legacy settings edit can reopen yesterday's resting desk
+                # without sending the normal creation_changed notification.
+                self.ensure_work()
+            else:
+                self.resume_rest()
+        else:
+            self._cancel_rest()
+        if not resting and work is not None and self._in_work():
             # A read can update a seat it already owns, never claim a newly
             # available one. Only a confirmed opt-in or a deliberate switch
             # to a draft can start here. Automatic visits are admitted earlier.
@@ -404,6 +469,7 @@ class Studio:
         self._working = working
         self._deadline = deadline
         if not working:
+            self._cancel_rest()
             self._visit = None
             self._leave()
         else:
@@ -415,7 +481,7 @@ class Studio:
             self._resume_clock()
         life_surface.changed(self)
 
-    def ensure_work(self, *, entering=False):
+    def ensure_work(self, *, entering=False, rest_generation=None):
         # A mode or focus request can outlive the previous creation setting.
         # Let the ordinary writer check it again without duplicating a pending choice.
         if not self._in_work():
@@ -423,7 +489,8 @@ class Studio:
         if (entering or self.work is None or not self.session.active()) and not any(
             item is self._visit or item.command in _CHOOSE and not item.disabled() for item in self._queue
         ):
-            self._visit = self._change("visit", disposition=self.desk.disposition())
+            self._cancel_rest()
+            self._visit = self._change("visit", disposition=self.desk.disposition(), rest_generation=rest_generation)
             self._submit(self._visit)
         elif self._queue:
             self._visit_renewed = self._visit is not None
@@ -456,7 +523,8 @@ class Studio:
         self._arm()
 
     def _can_open(self, change):
-        return change is self._visit and self._in_work()
+        return (change is self._visit and self._in_work()
+                and (change.rest_generation is None or change.rest_generation == self.owner.reload_generation))
 
     def _arm(self):
         if self._since is None or self._closed or self._timer is not None:
@@ -675,6 +743,7 @@ class Studio:
         return self.owner.current() and self.settled_draft() is not None
 
     def _changing_draft(self):
+        self._cancel_rest()
         self._visit = None
         self._accrue(self.desk.clock())
         self._pause_clock()
@@ -770,7 +839,7 @@ class Studio:
             with _detect_busy():
                 committed = ledger.visit(
                     change.day, choice=_CHOOSE.get(command), disposition=change.disposition,
-                    seat=change.seat, music=music, life=True,
+                    seat=change.seat, music=music, life=True, at=change.at,
                     authorized=(lambda: self._can_open(change) and still_active()) if command == "visit" else authorized,
                 )
                 if committed is None:
@@ -784,7 +853,7 @@ class Studio:
                     committed, _ = ledger.advance_interval(
                         work_id, selection=selection, previous_seconds=previous,
                         seconds=min(change.seconds, WORK_SECONDS), credit_day=change.day, event_id=change.event_id,
-                        seat=change.seat, music=music, life=True,
+                        seat=change.seat, music=music, life=True, at=change.at,
                     )
                 if committed is None:
                     return None
@@ -994,6 +1063,7 @@ class Studio:
             self._resume_clock(resolved=change)
 
     def _clear(self, status, *, keep_clock=False):
+        self._cancel_rest()
         if not keep_clock:
             self._stop_clock()
             self._leave()
@@ -1102,6 +1172,7 @@ class Studio:
         if self._closed:
             return
         self._closed = True
+        self._cancel_rest()
         self._withdraw()
         if self._timer:
             self._timer.cancel()

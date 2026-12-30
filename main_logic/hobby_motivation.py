@@ -20,6 +20,7 @@ _STAGE_SECONDS = 900
 _MICROSECONDS_PER_POINT = 90_000_000
 _REST_BELOW = 35
 _RECOVERY_PER_DAY = 24
+_OVERNIGHT_BREAK = 8 * 60 * 60
 _CHANGE_COOLDOWN = 7
 
 
@@ -51,6 +52,10 @@ class Motivation:
     latest_reaction: str | None = None
     reaction_day: int = 0
     reaction_until: float = 0
+    # UTC seconds captured with the work event, independent of when its writer ran.
+    overnight_end: float | None = None
+    rest_until: float | None = None
+    rest_round: int = 0
 
     @property
     def mood(self) -> str:
@@ -106,6 +111,8 @@ def from_dict(raw: dict) -> Motivation:
         raise ValueError("invalid studio state") from None
     if (
         not all(_number(n) for n in (state.energy, state.cover_seconds, state.journal_seconds, state.reaction_until))
+        or any(t is not None and not _number(t) for t in (state.overnight_end, state.rest_until))
+        or type(state.rest_round) is not int or not 0 <= state.rest_round <= 3
         or state.energy > 100
         or not _number(state.left_seconds) or state.left_seconds >= _STAGE_SECONDS
         or type(state.other_completed) is not int or state.other_completed < 0
@@ -131,21 +138,31 @@ def from_dict(raw: dict) -> Motivation:
     return state
 
 
-def _today(state: Motivation, day: date) -> Motivation:
-    if type(day) is not date:
-        raise ValueError("invalid studio date")
+def _today(state: Motivation, day: date, at: float | None = None) -> Motivation:
     today = day.toordinal()
-    if today <= state.last_day:
+    if today < state.last_day:
         return state
+    if today == state.last_day:
+        # A continuous visit can span midnight and consume this day's calendar
+        # boundary. Only a later, timed visit can settle the missing recovery.
+        end = state.overnight_end
+        if end is None or not _number(at) or at - end < _OVERNIGHT_BREAK:
+            return state
+        return replace(state, overnight_end=None, energy=min(100, state.energy + _RECOVERY_PER_DAY))
     # A gap can restore energy. It cannot earn work, weaken a preference or create a debt.
     elapsed = today - state.last_day if state.last_day else 0
-    # Settle an actual day off once, only after leaving that day. Starting a
-    # requested work instead clears the rest and grants no instant refill.
-    recovery = _RECOVERY_PER_DAY * (elapsed + int(state.next == "rest"))
-    return replace(state, last_day=today, energy=min(100, state.energy + recovery))
+    # A rest starting just before midnight has not earned the extra day-off
+    # recovery yet. Untimed records retain the original calendar behaviour.
+    rested = state.next == "rest" and (
+        state.rest_until is None or state.rest_round > 0 or (_number(at) and at >= state.rest_until)
+    )
+    recovery = _RECOVERY_PER_DAY * (elapsed + int(rested))
+    return replace(state, last_day=today, overnight_end=None, energy=min(100, state.energy + recovery))
 
 
-def credit(state: Motivation, *, kind: str, seconds: float, complete: bool, day: date) -> Motivation:
+def credit(
+    state: Motivation, *, kind: str, seconds: float, complete: bool, day: date, at: float | None = None,
+) -> Motivation:
     """Only the interval the writer actually credited, never the requested duration."""
     if kind not in _KINDS or not _number(seconds) or type(complete) is not bool or type(day) is not date:
         raise ValueError("invalid studio progress")
@@ -155,6 +172,10 @@ def credit(state: Motivation, *, kind: str, seconds: float, complete: bool, day:
     # checkpoint across midnight must not change the energy of the same work.
     field = kind + "_seconds"
     changes = {field: round(getattr(state, field) + seconds, 6), "last_day": max(state.last_day, day.toordinal())}
+    if state.overnight_end is not None or 0 < state.last_day < day.toordinal():
+        # Further earned work moves the start of the break forward. A clock
+        # rollback cannot bring it closer. Missing evidence forfeits this catch-up.
+        changes["overnight_end"] = max(state.overnight_end or 0, at) if _number(at) else None
     if complete:
         field = kind + "_completed"
         changes.update({
@@ -241,21 +262,40 @@ def _preference(state: Motivation, owner: str, day: date, interest: str | None, 
     return selected, reason
 
 
+def _rest_deadline(owner: str, energy: float, rounds: int, at: float | None) -> float | None:
+    if not _number(at):
+        return None
+    # A stable pace for this role, plus up to an hour for deeper fatigue.
+    # Once short breaks can no longer change the choice, check less often.
+    pace = int(owner[:2], 16) % 16
+    fatigue = round(60 * max(0, 1 - energy / _REST_BELOW))
+    minutes = 120 if rounds == 3 else 45 + pace + fatigue
+    return at + minutes * 60
+
+
 def choose(
     state: Motivation, *, day: date, owner: str, active: str | None = None,
     seconds: float = 0, autonomous: bool = False, protected: bool = False,
     other: str | None = None, disposition: str | None = None, interest: str | None = None,
     available: tuple[str, ...] = _KINDS, requested: str | None = None,
-    active_feedback: str | None = None, active_id: str | None = None,
+    active_feedback: str | None = None, active_id: str | None = None, at: float | None = None,
 ) -> Decision:
     """Select a direction at a real visit. Never change a work or an agreement here."""
+    if type(day) is not date:
+        raise ValueError("invalid studio date")
     if (not isinstance(owner, str) or not owner
             or any(k not in (*_KINDS, None) for k in (active, other, requested, interest))
             or disposition not in tuple(_INCLINATION) or active_feedback not in (*_REACTION, None) or not _number(seconds)
             or type(autonomous) is not bool or type(protected) is not bool or any(k not in _KINDS for k in available)):
         raise ValueError("invalid studio choices")
-    state = _today(state, day)
+    # Reopening an unfinished break must not consume the calendar boundary
+    # before its first real reconsideration. An explicit pick can still end it.
+    if (not requested and state.next == "rest" and state.rest_until is not None
+            and (not _number(at) or at < state.rest_until)):
+        return Decision(None, "rest", "fatigue", state)
+    state = _today(state, day, at)
     today = state.last_day
+    rounds = 0
 
     def decide(kind, action, reason, *, remember=False):
         completed = state.cover_completed + state.journal_completed
@@ -270,15 +310,22 @@ def choose(
             state, decision=action, reason=reason, next=kind or "rest", decision_day=today,
             last_change=today if action in ("switch", "shelve") else state.last_change,
             completed_at_shelving=completed if action == "shelve" else state.completed_at_shelving,
-            last_rest=today if action == "rest" else state.last_rest,
+            last_rest=today if action == "rest" and state.next != "rest" else state.last_rest,
+            rest_until=_rest_deadline(owner, state.energy, rounds, at) if action == "rest" else None,
+            rest_round=rounds if action == "rest" else 0,
             **checkpoint,
         )
         return Decision(kind, action, reason, updated)
 
     if requested:
         return decide(requested, "resume" if requested in (active, other) else "create", "requested")
-    if state.decision_day == today and state.next == "rest":
-        return Decision(None, "rest", "fatigue", state)
+    if state.next == "rest":
+        if state.rest_until is not None:
+            # One actual reconsideration per deadline, even after a long absence.
+            rounds = min(3, state.rest_round + 1)
+        elif state.decision_day == today:
+            # Arm a legacy, untimed break on its first timed visit.
+            return decide(None, "rest", "fatigue")
     current = active or other
     if current and state.decision_day == today and state.next == current:
         return Decision(current, "resume", "continue", state)
@@ -290,7 +337,9 @@ def choose(
     if current and (protected or not autonomous):
         support = max(0, support)
     rest_below = _REST_BELOW - 2 * max(-1, min(1, support))
-    if state.energy < rest_below and (not state.last_rest or today - state.last_rest >= 4):
+    # Short breaks ease willingness to resume, never credit time or refill energy.
+    # The cooldown limits *new* breaks only, not another look at the current one.
+    if state.energy < rest_below - 2 * rounds and (rounds or not state.last_rest or today - state.last_rest >= 4):
         return decide(None, "rest", "fatigue")
 
     if current and (protected or not autonomous or not active):
