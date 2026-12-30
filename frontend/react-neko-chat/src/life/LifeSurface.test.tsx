@@ -31,10 +31,10 @@ function lastMemoryId() {
   if (!('memory_request' in action)) throw new Error('Expected a correlated album read');
   return action.memory_request;
 }
-function deliver(memory_request: string, item: LifeMemoryArticle | null, role = 'A') {
+function deliver(memory_request: string, item: LifeMemoryArticle | null, role = 'A', revision = 'r1') {
   act(() => {
     window.dispatchEvent(new CustomEvent('neko:life-memory', {
-      detail: { lanlan_name: role, revision: 'r1', memory_request, article: item },
+      detail: { lanlan_name: role, revision, memory_request, article: item },
     }));
   });
 }
@@ -212,6 +212,87 @@ it.each(['compact', 'full'] as const)('pages through finished %s works without l
   expect(button('album_next')).toBeNull();
   expect(screen.getByText('One quiet afternoon.')).toBeVisible();
   expect(document.querySelector('[data-message-id], [data-compact-export-history-message-id]')).toBeNull();
+});
+
+it.each(['compact', 'full'] as const)('keeps the %s album in place through an unrelated draft stage', mode => {
+  const cover = { ...desk, work: { ...base.work!, stage: 1 } };
+  push(cover);
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('album');
+  const id = lastMemoryId();
+  deliver(id, { ...linked, total: 5 });
+  push({ ...cover, op: 'show_source', result: 'ok', memory_request: id });
+  const page = screen.getByRole('region', { name: 'Rain' });
+  page.scrollTop = 87;
+
+  const later = { ...cover, revision: 'r2', work: { ...cover.work, stage: 2 } };
+  push({ ...later, album_continues: true });
+  push(later); // The server only marks the transition, not subsequent updates.
+  expect(screen.queryByText('Page 2 of 5')).toBeInTheDocument();
+  expect(screen.getByRole('region', { name: 'Rain' })).toBe(page);
+  expect(page.scrollTop).toBe(87);
+  expect(ops()).toEqual(['show_source']);
+  click('album_next');
+  const next = lastMemoryId();
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }),
+    { op: 'show_source', album: 'next', article_key: linked.key, memory_request: next });
+  deliver(next, { ...painting, total: 5 }, 'A', 'r2');
+  push({ ...later, op: 'show_source', result: 'ok', memory_request: next });
+  expect(screen.getByText('Page 3 of 5')).toBeInTheDocument();
+});
+
+it('preserves the cover and zoom state of a retained page, never its draft preview or a late read', () => {
+  const initial = { ...desk, work: { ...story.work, complete: false, stage: 1 } };
+  const progress = { ...initial, revision: 'r2', album_continues: true, work: { ...initial.work, stage: 2 } };
+  push(initial);
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('album');
+  const id = lastMemoryId();
+  deliver(id, linked);
+  push({ ...initial, op: 'show_source', result: 'ok', memory_request: id });
+  click('view_source');
+  click('album_zoom');
+  push(progress);
+  expect(button('album_zoom')).toHaveAttribute('aria-expanded', 'true');
+  click('album_zoom');
+  click('back_to_story');
+  click('album_next');
+  const late = lastMemoryId();
+  push({ ...progress, revision: 'r3', work: { ...initial.work, stage: 3 } });
+  deliver(late, painting, 'A', 'r2');
+  push({ ...progress, revision: 'r3', op: 'show_source', result: 'ok', memory_request: late });
+  expect(screen.queryByText(painting.text)).toBeNull();
+
+  push(initial);
+  click('afternoons');
+  const preview = lastMemoryId();
+  deliver(preview, article);
+  push({ ...initial, op: 'show_source', result: 'ok', memory_request: preview });
+  expect(screen.getByText('One quiet afternoon.')).toBeVisible();
+  push(progress);
+  expect(screen.queryByText('One quiet afternoon.')).toBeNull();
+});
+
+it.each([
+  { revision: 'r2' },
+  { revision: 'r2', album_continues: true, work: { ...story.work, complete: false, key: 'other' } },
+  { revision: 'r2', album_continues: true, work: { ...story.work, complete: false, source_title: 'Changed' } },
+  { revision: 'r2', album_continues: true, creation_enabled: false },
+  { revision: 'r2', album_continues: true, lanlan_name: 'B' },
+])('drops a changed or unconfirmed album context %j', patch => {
+  const initial = { ...desk, work: { ...story.work, complete: false } };
+  push(initial);
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('album');
+  const id = lastMemoryId();
+  deliver(id, linked);
+  push({ ...initial, op: 'show_source', result: 'ok', memory_request: id });
+  expect(screen.getByText('One quiet afternoon.')).toBeVisible();
+  push({ ...initial, ...patch });
+  expect(screen.queryByText('One quiet afternoon.')).toBeNull();
 });
 
 it('reads the illustration ending and magnifies the same artwork locally without turning a page', () => {

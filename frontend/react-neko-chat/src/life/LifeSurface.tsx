@@ -106,8 +106,11 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   const canRead = open && enabled && !preparing && view.can_read_memory === true;
   const canPage = canRead && view.can_browse_album === true;
   const source = work?.kind === 'journal' ? work.source_title : undefined;
-  const issue = canRead && reading?.revision === revision && reading.workKey === work?.key
-    && reading.source === source && (!reading.album || canPage) ? reading : null;
+  // Only the host can retain a finished page across a draft stage. A preview
+  // or an outstanding read still belongs to its exact desk revision.
+  const retained = view.album_continues && !busy && reading?.album && reading.article?.key && work && !work.complete;
+  const issue = canRead && reading && (reading.revision === revision || retained)
+    && reading.workKey === work?.key && reading.source === source && (!reading.album || canPage) ? reading : null;
   const canBrowse = enabled && !preparing && view.can_browse_archive === true;
   const page = canBrowse && archive?.revision === revision ? archive : null;
   const activity = enabled && !preparing ? view.activity : null;
@@ -139,6 +142,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
 
   useEffect(() => {
     if (reading && !issue) setReading(null);
+    else if (issue && issue.revision !== revision) setReading({ ...issue, revision });
     if (!issue && returnTo.current) {
       root.current?.querySelector<HTMLButtonElement>('[data-life-action="' + returnTo.current + '"]')?.focus();
       returnTo.current = null;
