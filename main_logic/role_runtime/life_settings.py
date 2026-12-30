@@ -19,6 +19,7 @@ class _View:
     def __init__(self):
         self.lock = asyncio.Lock()
         self._last_revision: int | None = None
+        self._last_write = 0
         self._verify_notices = False
         self.enabled: bool | None = None
         self.applied = True
@@ -28,13 +29,15 @@ class _View:
         """A failed read blocks edits but does not make old notices current."""
         return self._last_revision if self.enabled is not None else None
 
-    async def accept_notice(self, snapshot) -> None:
+    async def accept_notice(self, snapshot, disable_generation: int | None) -> None:
         if self._verify_notices:
-            await self.refresh(notice=True)
+            await self.refresh(notice=True, disable_generation=disable_generation)
         elif self._last_revision is None or snapshot.revision >= self._last_revision:
             self.publish(snapshot)
 
-    def publish(self, snapshot) -> bool:
+    def publish(self, snapshot, *, pause=False) -> bool:
+        from utils.preferences import get_preferences_write_generation
+
         from . import life_surface
 
         previous = self.enabled
@@ -45,7 +48,10 @@ class _View:
             self._verify_notices = True
         if snapshot is not None:
             self._last_revision = snapshot.revision
+            self._last_write = get_preferences_write_generation()
         self.enabled = install_work.resolve_choice("hobbies", snapshot.settings) if snapshot else None
+        # Stop the clocks without certifying an unreadable setting or allowing an edit.
+        choice = False if pause else self.enabled
         notify_all = previous is not self.enabled or not self.applied
         self.applied = True
         for studio, view in list(_studios.items()):
@@ -54,7 +60,7 @@ class _View:
                 try:
                     # A heartbeat can read an intervening opt-out before its
                     # notification. Only the desk knows if it needs to resume.
-                    reconciled = self.enabled is not None and studio.creation_changed(self.enabled)
+                    reconciled = choice is not None and studio.creation_changed(choice)
                     if notify_all or reconciled:
                         life_surface.changed(studio)
                 except Exception:
@@ -62,7 +68,7 @@ class _View:
                     self.applied = False
         return self.applied
 
-    async def refresh(self, *, notice=False):
+    async def refresh(self, *, notice=False, disable_generation=None):
         from utils import preferences
 
         try:
@@ -77,7 +83,13 @@ class _View:
                 )
         except Exception:
             snapshot = None
-        self.publish(snapshot)
+        # After a restore even a higher revision may be stale. Only pause
+        # for this process's confirmed opt-out, still current after the read.
+        pause = (
+            snapshot is None and disable_generation is not None and disable_generation > self._last_write
+            and preferences.preferences_write_generation_current(disable_generation)
+        )
+        self.publish(snapshot, pause=pause)
 
     async def save(self, enabled: bool, current: Callable[[], bool]) -> bool:
         from utils import chat_avatar_connections, preferences
@@ -126,7 +138,7 @@ async def load(owner) -> None:
                 await view.refresh()
 
 
-async def apply_saved(snapshot) -> None:
+async def apply_saved(snapshot, *, disable_generation: int | None = None) -> None:
     """Apply a committed conversation-settings edit even when no studio page is open."""
     from utils.config_manager import peek_app_docs_dir
 
@@ -136,7 +148,7 @@ async def apply_saved(snapshot) -> None:
     for studio, view in list(_studios.items()):
         if studio.identity[0] == root / "companion":
             async with view.lock:
-                await view.accept_notice(snapshot)
+                await view.accept_notice(snapshot, disable_generation if snapshot.settings.get(_KEY) is False else None)
             return
 
 
