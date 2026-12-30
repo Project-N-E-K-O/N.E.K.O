@@ -69,7 +69,7 @@
         function draw(card, target) {
             if (signal.aborted) return false;
             const manager = root.live2dManager;
-            const sidebar = root.document.getElementById('sidebar')?.getBoundingClientRect();
+            const sidebar = root.document.querySelector('aside.mm-sidebar')?.getBoundingClientRect();
             const type = root._modelManagerCurrentAvatarType;
             if ((model && manager?.currentModel !== model) || (type && type !== 'live2d')) {
                 stop();

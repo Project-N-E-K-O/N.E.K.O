@@ -84,10 +84,10 @@ window.WeekParts.model = async function model(host, send, opts = {}) {
         /* DROPDOWN */
         return DropdownManager;
     })({NekoIcons:window.NekoIcons,t});
-    let motionManager, expressionManager;
-    const updateMotionSelectButtonText = () => motionManager.updateButtonText();
-    const updateExpressionSelectButtonText = () => expressionManager.updateButtonText();
-    /* INIT_PICKERS */
+    const motionManager = new DropdownManager(/* MOTION_OPTIONS */);
+    const expressionManager = new DropdownManager(/* EXPRESSION_OPTIONS */);
+    function updateMotionSelectButtonText() { motionManager.updateButtonText(); }
+    function updateExpressionSelectButtonText() { expressionManager.updateButtonText(); }
     /* POPULATE */
     /* BACK */
     updateBackToMainButtonText();

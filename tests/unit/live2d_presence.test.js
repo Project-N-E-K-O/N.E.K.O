@@ -130,7 +130,7 @@ test('signed mouth curvature follows the smile while independent lip sync and ma
 test('mixes one frame in profile space, preserving blinks and live speech even with aliased IDs', () => {
     const cue = { variant: 'b', elapsed: 1.42 };
     const full = fixture(), half = fixture();
-    for (const { face, P, values } of [full, half]) {
+    for (const { P, values } of [full, half]) {
         // Closed left eye. Right eye opens in the opposite direction.
         values[P.eyeLOpen.i] = 0;
         Object.assign(P.eyeROpen, { min: 0, def: 0, max: 1 });

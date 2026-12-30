@@ -21,7 +21,7 @@ function practice(lang) {
     d.documentElement.setAttribute('data-yui15-practice','');
     w.NekoIcons = { create: () => d.createElement('i') };
     w.fetch = w.BroadcastChannel = () => assert.fail('No memory API or subscriptions');
-    w.eval(read('static/js/memory_browser/recent-practice.js'));
+    w.eval(read('static/tutorial/yui15/recent-practice.js'));
     w.eval(read('static/js/memory_browser.js'));
     const copy = load('lessons/07/' + lang);
     const {before,after} = copy.labels;

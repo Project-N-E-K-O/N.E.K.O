@@ -7,7 +7,7 @@ const { JSDOM } = require('jsdom');
 const source = name => fs.readFileSync(path.resolve(__dirname, '../../static/tutorial/yui15', name + '.js'), 'utf8');
 
 function manager(t, width = 1920, height = 1080) {
-    const {window:w} = new JSDOM('<aside id="sidebar"><div id="expression-select-wrapper">' +
+    const {window:w} = new JSDOM('<aside id="sidebar" class="mm-sidebar"><div id="expression-select-wrapper">' +
         '<button id="expression-select-btn"></button></div><button id="play-expression-btn"></button>' +
         '<button id="save-position-btn"></button></aside><canvas></canvas><article></article>', {
         runScripts:'outside-only', pretendToBeVisual:true, url:'http://localhost/model_manager'
@@ -179,7 +179,7 @@ test('wide wardrobe keeps the cat button and the expression list clear while the
             '<div class="salon-tools"><button data-view="settings"></button></div><nav class="holo-rail"></nav>');
         const right = width * .64;
         const side = f.find('#sidebar');
-        side.className = 'mode-live2d';
+        side.classList.add('mode-live2d');
         side.getBoundingClientRect = () => ({left:right, right:width-60, width:width-60-right});
         f.find('.salon-tools').getBoundingClientRect = () => ({left:right-66,right:right-12,width:54});
         f.find('.holo-rail').getBoundingClientRect = () => ({right:width*.085});
@@ -211,7 +211,7 @@ test('wide wardrobe keeps the cat button and the expression list clear while the
 test('the wardrobe relay points to model settings and skips just that step on a visible picker', t => {
     const {w,find} = manager(t,1200,760);
     const panel = find('#sidebar'), button = find('#expression-select-btn');
-    panel.className = 'mode-live2d';
+    panel.classList.add('mode-live2d');
     panel.insertAdjacentHTML('afterbegin','<div class="salon-heading"><button data-view="settings"></button></div>');
     panel.insertAdjacentHTML('beforebegin','<div class="salon-tools"><button data-view="settings"></button></div>');
     let request, frame, target;
