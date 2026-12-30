@@ -96,6 +96,46 @@ async def test_refused_pick_preserves_the_rest_not_the_request(desk, monkeypatch
         await owner.aclose()
 
 
+@pytest.mark.parametrize("outcome", ["busy", "withdrawn", "chosen"])
+async def test_pick_replaces_a_busy_wake_without_inheriting_its_provisional_seat(desk, monkeypatch, outcome):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        book = await _rest(studio, now, day)
+        original, key = book.read(), studio._rest_key
+        now[0] += key[1] - studio.wall_time()
+        with _locked_book(book, monkeypatch):
+            studio._rest_due(key)
+            await studio.wait_active_save()
+            retry = studio._retry
+            assert retry is not None and studio.has_queued_visit and not studio.working
+            if outcome == "busy":
+                assert not await studio.choose("journal", authorized=owner.current)
+        if outcome == "withdrawn":
+            allowed = Mock(side_effect=[True, False])
+            assert not await studio.choose("journal", authorized=allowed)
+            assert allowed.call_count == 2
+        elif outcome == "chosen":
+            assert await studio.choose("journal", authorized=owner.current)
+        assert retry.cancelled() and not studio.writing
+        if outcome == "chosen":
+            assert studio.working and studio.work.kind == "journal" and studio._rest_wake is None
+            await _earn(studio, now, 10)
+            assert book.read().seconds == 10 and book.read(original.id).seconds == original.seconds
+            return
+        assert not studio.working and not studio.session.active() and studio._timer is None
+        assert studio._rest_wake is not None and studio._rest_key == key
+        now[0] += 90
+        assert studio.pending_seconds() == 0 and studio.work == original and book.read() == original
+        studio._rest_due(studio._rest_key)
+        await studio.wait_active_save()
+        assert studio.working and studio.work.id == original.id and studio.pending_seconds() == 0
+        await _earn(studio, now, 10)
+        assert book.read().seconds == original.seconds + 10
+    finally:
+        await owner.aclose()
+
+
 async def test_reconnected_controller_can_reclaim_a_break_while_an_old_pick_waits(desk, monkeypatch):
     open_role, _, now, day = desk
     owner, studio = open_role()
