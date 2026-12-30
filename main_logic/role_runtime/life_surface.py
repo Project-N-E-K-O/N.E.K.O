@@ -44,6 +44,7 @@ class _AlbumCursor:
     """Keep just the two verified references behind the current page's buttons."""
 
     key: str
+    reader: str | None
     work_id: str
     related_id: str | None
     position: int
@@ -94,13 +95,13 @@ def _print_article(work, cover):
     return article
 
 
-def _album_page(identity, direction, work_id):
+def _album_page(identity, direction, work_id, reader):
     from main_logic import hobby_folio
 
     page = hobby_folio.read_page(identity, direction=direction, work_id=work_id)
     if not page:
         return None, None
-    cursor = _AlbumCursor(uuid4().hex, page.work.id, page.related_id, page.position, page.total)
+    cursor = _AlbumCursor(uuid4().hex, reader, page.work.id, page.related_id, page.position, page.total)
     article = _print_article(page.work, page.cover)
     article.update(key=cursor.key, kind=page.work.kind, position=page.position, total=page.total)
     if page.related_id:
@@ -473,20 +474,24 @@ class _Page:
             created=work.created.isoformat(), seconds=work.seconds,
         )
 
-    def _album_request(self, message):
+    def _album_request(self, message, reader):
         direction = message["album"]
         if "work_key" in message:
             return None
+        key = message.get("article_key")
+        # A named window owns one slot across reopens. Older clients only
+        # identify a particular page by its handle, even on a shared socket.
+        cursor = next((item for item in self.album
+                       if item.reader == reader and (reader is not None or item.key == key)), None)
         if direction in ("first", "last") and "article_key" not in message:
-            return direction, None
-        cursor = next((item for item in self.album if item.key == message.get("article_key")), None)
-        if not cursor:
+            return direction, None, cursor
+        if not cursor or cursor.key != key:
             return None
         if direction == "related" and cursor.related_id:
-            return direction, cursor
+            return direction, cursor.related_id, cursor
         if ((direction == "prev" and cursor.position > 1)
                 or (direction == "next" and cursor.position < cursor.total)):
-            return direction, cursor
+            return direction, cursor.work_id, cursor
         return None
 
     async def _read_memory(self, message):
@@ -500,8 +505,11 @@ class _Page:
             return "unavailable", None
         # Only the button actually shown may wake a stalled chat choice.
         # Recheck its revision after settlement before resolving the source.
+        reader = _request_tag(message.get("album_reader"))
+        if "album_reader" in message and (reader is None or "album" not in message):
+            return "stale", None
         if "album" in message:
-            request = self._album_request(message)
+            request = self._album_request(message, reader)
             if not request:
                 return "stale", None
         else:
@@ -516,10 +524,9 @@ class _Page:
         anchor = cursor = None
         try:
             if request:
-                direction, anchor = request
-                target = anchor.related_id if direction == "related" else anchor and anchor.work_id
-                cursor, article = await asyncio.to_thread(_album_page, self.studio.identity, direction, target)
-                result = "stale" if anchor and not article else "ok"
+                direction, target, anchor = request
+                cursor, article = await asyncio.to_thread(_album_page, self.studio.identity, direction, target, reader)
+                result = "stale" if target and not article else "ok"
             else:
                 work = self.studio.work
                 source = work and work.source

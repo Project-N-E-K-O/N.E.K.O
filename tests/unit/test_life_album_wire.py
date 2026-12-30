@@ -24,11 +24,14 @@ def _standalone(book):
     return book.advance(draft.id, selection=draft.selection, seconds=WORK_SECONDS, event_id=draft.id)
 
 
-async def _page(owner, direction, key=None):
+async def _page(owner, direction, key=None, *, reader=None):
     fields = {"article_key": key} if key is not None else {}
+    if reader is not None:
+        fields["album_reader"] = reader
     tag = "read_" + str(len(_frames(owner.manager.websocket)))
     reply = await _act(owner, "show_source", memory_request=tag, album=direction, **fields)
     assert reply["memory_request"] == tag and not reply["discover"]
+    assert "album_reader" not in reply
     return reply
 
 
@@ -130,6 +133,55 @@ async def test_two_windows_sharing_a_controller_can_turn_their_own_pages(pages):
         await owner.aclose()
 
 
+async def test_reopening_one_reader_cannot_evict_the_other_readers_middle_page(pages):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        book = HobbyLedger(*studio.identity)
+        first, middle, last = (_standalone(book) for _ in range(3))
+        await _act(owner, "sync")
+        start = (await _page(owner, "first", reader="A"))["article"]
+        left = (await _page(owner, "next", start["key"], reader="A"))["article"]
+        assert left["text"] == middle.content
+        for _ in range(10):
+            await _page(owner, "first", reader="B")
+            await _page(owner, "last", reader="B")
+        reply = await _page(owner, "next", left["key"], reader="A")
+        assert reply["result"] == "ok" and reply["article"]["text"] == last.content
+        back = (await _page(owner, "prev", reply["article"]["key"], reader="A"))["article"]
+        assert (await _page(owner, "prev", back["key"], reader="A"))["article"]["text"] == first.content
+        assert (await _page(owner, "next", left["key"], reader="A"))["result"] == "stale"
+    finally:
+        await owner.aclose()
+
+
+async def test_reader_cannot_reuse_a_replaced_key_or_another_windows_page(pages, monkeypatch):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        book = HobbyLedger(*studio.identity)
+        _standalone(book)
+        _standalone(book)
+        await _act(owner, "sync")
+        old = (await _page(owner, "first", reader="A"))["article"]["key"]
+        current = (await _page(owner, "first", reader="A"))["article"]["key"]
+        legacy = (await _page(owner, "first"))["article"]["key"]
+        read = Mock(wraps=hobby_folio.read_page)
+        monkeypatch.setattr(hobby_folio, "read_page", read)
+        for key, reader in ((old, "A"), (current, "B"), (current, None), (legacy, "A")):
+            assert (await _page(owner, "next", key, reader=reader))["result"] == "stale"
+        for tag in ("", "!", "x" * 65, None):
+            refused = await _act(owner, "show_source", memory_request="invalid", album="first", album_reader=tag)
+            assert refused["result"] == "stale" and "article" not in refused
+        refused = await _act(owner, "show_source", memory_request="legacy", album_reader="A")
+        assert refused["result"] == "stale" and "article" not in refused
+        read.assert_not_called()
+        assert (await _page(owner, "next", current, reader="A"))["result"] == "ok"
+        assert (await _page(owner, "next", legacy))["result"] == "ok"
+    finally:
+        await owner.aclose()
+
+
 async def test_only_the_finished_illustration_has_a_readable_ending(pages):
     open_role, _, now, day = pages
     day[0] = date(2026, 12, 31)
@@ -151,9 +203,11 @@ async def test_only_the_finished_illustration_has_a_readable_ending(pages):
         illustration = studio.work
         ending = hobby_series_art.ending(illustration.series)
         assert ending and ending not in repr(finished)
-        first = (await _page(owner, "first"))["article"]
+        first = (await _page(owner, "first", reader="A"))["article"]
         assert first["text"] == story.content and first["related_title"] == illustration.title
-        second = (await _page(owner, "related", first["key"]))["article"]
+        for _ in range(10):
+            await _page(owner, "last", reader="B")
+        second = (await _page(owner, "related", first["key"], reader="A"))["article"]
         assert second["text"] == ending and second["kind"] == "cover"
         assert base64.b64decode(second["image"].split(",")[1]).decode() == illustration.content
         assert second["related_title"] == story.title
@@ -162,7 +216,8 @@ async def test_only_the_finished_illustration_has_a_readable_ending(pages):
         await owner.aclose()
 
 
-async def test_unavailable_album_is_not_empty_and_does_not_spend_the_page_key(pages):
+@pytest.mark.parametrize("reader", [None, "A"])
+async def test_unavailable_album_is_not_empty_and_does_not_spend_the_page_key(pages, reader):
     open_role, _, _, _ = pages
     owner, studio = open_role()
     try:
@@ -170,13 +225,13 @@ async def test_unavailable_album_is_not_empty_and_does_not_spend_the_page_key(pa
         _standalone(book)
         last = _standalone(book)
         await _act(owner, "sync")
-        key = (await _page(owner, "first"))["article"]["key"]
+        key = (await _page(owner, "first", reader=reader))["article"]["key"]
         with closing(sqlite3.connect(book.path)) as writer:
             writer.execute("BEGIN EXCLUSIVE")
             for direction, anchor in (("last", None), ("next", key)):
-                refused = await _page(owner, direction, anchor)
+                refused = await _page(owner, direction, anchor, reader=reader)
                 assert refused["result"] == "unavailable" and "article" not in refused
-        assert (await _page(owner, "next", key))["article"]["text"] == last.content
+        assert (await _page(owner, "next", key, reader=reader))["article"]["text"] == last.content
     finally:
         await owner.aclose()
 
