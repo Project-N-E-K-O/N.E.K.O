@@ -420,14 +420,21 @@ class _Page:
     async def _read_memory(self, message):
         """Only an explicit panel read can return originals. No chat card or feedback anchor."""
         revision = message.get("revision")
-        if not self._fresh(revision) or not self.last or self.last["revision"] != revision:
+        if not self.current() or not self.last or self.last["revision"] != revision or revision != self.revision:
             return "stale", None
         if self.studio.disabled or not self.last["can_read_memory"]:
             return "unavailable", None
+        # Only the button actually shown may wake a stalled chat choice.
+        # Recheck its revision after settlement before resolving the source.
+        shown = self.last["work"]
+        key = shown["key"] if shown and shown.get("source_title") else None
+        if message.get("work_key") != key:
+            return "stale", None
+        failure = await self._check_action("show_source", revision, None)
+        if failure:
+            return failure, None
         work = self.studio.work
         source = work and work.source
-        if message.get("work_key") != (self.work_key if source else None):
-            return "stale", None
         article = await asyncio.to_thread(_article, self.studio.identity, work.id if source else None, source)
         if not self._fresh(revision):
             return "stale", None
