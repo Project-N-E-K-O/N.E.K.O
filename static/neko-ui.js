@@ -1668,15 +1668,23 @@
         return value === 'auto' || value === 'scroll' || value === 'overlay';
     }
 
+    // 只有指定的子元素在当前方向确实能滚时，才阻止悬停查找越过这组元素。实际滚动不受限制。
+    function floatbarStopsHover(el, axis) {
+        const selector = el.getAttribute('data-nk-scrollbar-boundary');
+        if (!selector) return false;
+        let candidates;
+        try { candidates = el.querySelectorAll(selector); } catch (_) { return false; }
+        return Array.prototype.some.call(candidates, (child) => floatbarCanScroll(child, axis));
+    }
+
     // 从指针下面的元素往外找最近的能滚的。碰到 position: fixed 的一层就停：在浮层上面不显示它底下整页的滚动条
-    // data-nk-scrollbar-boundary 只限制悬停时往外找，实际滚动时仍显示正在滚的那一层。
     // node 是指针底下的那个节点（调用处已排除空值），文字节点就从它所在的元素开始
     function floatbarTargetFrom(node, axis) {
         let el = node.nodeType === 1 ? node : node.parentElement;
         if (!el || !el.closest('[data-nk-scrollbar="float"]')) return null;
         for (; el; el = el.parentElement) {
             if (floatbarCanScroll(el, axis)) return floatbarServes(el) ? el : null;
-            if (el.hasAttribute('data-nk-scrollbar-boundary')) return null;
+            if (floatbarStopsHover(el, axis)) return null;
             if (el !== document.documentElement && el !== document.body && getComputedStyle(el).position === 'fixed') return null;
         }
         return null;
@@ -1856,9 +1864,14 @@
         floatbarKick();
     }
 
+    function floatbarTarget(bar) {
+        // 指针从内容区直接移到滑块上时，hover 仍记着原来的内容。滚动结束后保持指针下的滑块。
+        const onThumb = bar.target && bar.thumb.matches(':hover');
+        return bar.drag || bar.active || (onThumb ? bar.target : bar.hover);
+    }
+
     // 量一条：返回要画的样子，不画就返回 null。只读不写（两条都量完再一起写，一帧只排一次版）
-    function floatbarMeasure(bar) {
-        const target = bar.drag || bar.active || bar.hover;
+    function floatbarMeasure(bar, target) {
         if (!target || !target.isConnected || !floatbarCanScroll(target, bar.axis)) return null;
         // 挂在哪一层、压过谁、被谁裁，每次量都重算：祖先的定位、变换随时会变（面板进场、页面切换），
         // 只在换了目标时算一次的话，裁切和层叠会停在旧的样子上。祖先链很短、样式都是现成的，一帧算一次不费事
@@ -1982,7 +1995,8 @@
     function floatbarFrame() {
         floatbars.frame = 0;
         const bars = FLOATBAR_AXES.map((axis) => floatbars[axis]).filter(Boolean);
-        const measured = bars.map((bar) => floatbarMeasure(bar));
+        const targets = bars.map(floatbarTarget);
+        const measured = bars.map((bar, i) => floatbarMeasure(bar, targets[i]));
         // 同一块里两条都有：竖的那条在底下让开横的那一溜
         if (measured.length === 2 && measured[0] && measured[1] && measured[0].target === measured[1].target) {
             measured[0].end -= FLOATBAR.strip - FLOATBAR.edge;
@@ -1990,7 +2004,7 @@
         }
         const sig = bars.map((bar, i) => floatbarApply(bar, measured[i])).join('|');
         // 指针所在的那一块就算现在放得下也盯着：内容一变长，马上画出来
-        floatbarWatch(bars.map((bar) => bar.drag || bar.active || bar.hover));
+        floatbarWatch(targets);
         floatbarPolling();
         if (!bars.some((bar) => bar.shown)) return;
         floatbars.still = sig === floatbars.sig ? floatbars.still + 1 : 0;
