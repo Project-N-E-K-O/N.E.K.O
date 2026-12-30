@@ -5,7 +5,7 @@ import base64
 import json
 import sqlite3
 from contextlib import closing, contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -42,6 +42,7 @@ def desk(tmp_path, monkeypatch):
         install_life.install(owner)
         life = owner.component("life")
         life.today = lambda: day[0]
+        life.wall_time = lambda: datetime.combine(day[0], time.min).timestamp() + now[0]
         return owner, life
 
     return open_role, settings, now, day
