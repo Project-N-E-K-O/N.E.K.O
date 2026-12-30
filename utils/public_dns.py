@@ -21,7 +21,7 @@ import os
 import re
 import socket
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 _LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
@@ -42,7 +42,8 @@ _FAKE_IP_PROBE_HOSTS = ("example.com.", "example.org.")
 _FAKE_IP_PROBE_TIMEOUT_SECONDS = 2.0
 _PROBE_LIMIT = 2
 _PROBE_POOL = ThreadPoolExecutor(max_workers=_PROBE_LIMIT, thread_name_prefix="fake-ip-dns")
-_PROBE_SLOTS = threading.BoundedSemaphore(_PROBE_LIMIT)
+_PROBE_LOCK = threading.Lock()
+_PROBES: dict[str, tuple[Future, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]]] = {}
 
 
 def is_public_address(address: Address) -> bool:
@@ -82,6 +83,49 @@ def _is_fake_ip_v6(address: Address) -> bool:
     )
 
 
+def _finish_probe(host: str) -> None:
+    # Only native completion releases capacity. Never cache completed DNS answers.
+    with _PROBE_LOCK:
+        _, waiters = _PROBES.pop(host)
+        pending = tuple(waiters)
+    for loop, ready in pending:
+        try:
+            loop.call_soon_threadsafe(ready.set)
+        except RuntimeError:  # A caller's loop has already closed.
+            continue
+
+
+async def _probe_dns(host: str) -> list:
+    """Share a native lookup across loops, but give each caller its own deadline."""
+    ready = asyncio.Event()
+    waiter = (asyncio.get_running_loop(), ready)
+    with _PROBE_LOCK:
+        current = _PROBES.get(host)
+        if current is None:
+            if len(_PROBES) >= _PROBE_LIMIT:
+                return []
+            try:
+                lookup = _PROBE_POOL.submit(socket.getaddrinfo, host, 443, type=socket.SOCK_STREAM)
+            except RuntimeError:  # Executor shutdown.
+                return []
+            waiters = set()
+            _PROBES[host] = (lookup, waiters)
+        else:
+            lookup, waiters = current
+        waiters.add(waiter)
+    if current is None:
+        # add_done_callback can run synchronously; register outside the lock.
+        lookup.add_done_callback(lambda _: _finish_probe(host))
+    try:
+        async with asyncio.timeout(_FAKE_IP_PROBE_TIMEOUT_SECONDS):
+            await ready.wait()
+        return lookup.result()  # Signalled only after completion.
+    finally:
+        # A stalled native call must not retain cancelled or timed-out callers.
+        with _PROBE_LOCK:
+            waiters.discard(waiter)
+
+
 async def _is_fake_ip_dns_active(target_host: str, *, allow_web_override: bool) -> bool:
     """Confirm that the host's DNS resolver is actively synthesizing proxy Fake-IPs.
 
@@ -99,18 +143,8 @@ async def _is_fake_ip_dns_active(target_host: str, *, allow_web_override: bool) 
     for probe in _FAKE_IP_PROBE_HOSTS:
         if probe.rstrip(".") == lowered:
             continue
-        # Don't queue behind stalled probes or compete with normal DNS in the default pool.
-        if not _PROBE_SLOTS.acquire(blocking=False):
-            return False
         try:
-            lookup = _PROBE_POOL.submit(socket.getaddrinfo, probe, 443, type=socket.SOCK_STREAM)
-        except RuntimeError:  # Executor unavailable during shutdown.
-            _PROBE_SLOTS.release()
-            return False
-        # Only the native future knows when a running lookup has actually stopped.
-        lookup.add_done_callback(lambda _: _PROBE_SLOTS.release())
-        try:
-            infos = await asyncio.wait_for(asyncio.wrap_future(lookup), timeout=_FAKE_IP_PROBE_TIMEOUT_SECONDS)
+            infos = await _probe_dns(probe)
         except (OSError, asyncio.TimeoutError):
             continue
         saw_fake_v4 = False

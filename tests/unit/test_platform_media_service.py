@@ -93,6 +93,17 @@ async def test_partial_failure_keeps_speech_and_reports_unread_video():
     assert media.downloader.await_count == 1
 
 
+@pytest.mark.parametrize("metadata", [b"", b"JUNK\x03\x00\x00\x00abc\x00"])
+async def test_truncated_wav_never_reaches_asr(metadata):
+    data = wav()
+    # Optional odd-sized RIFF chunks include one pad byte before the data header.
+    data = data[:4] + (len(data) + len(metadata) - 8).to_bytes(4, "little") + data[8:36] + metadata + data[36:]
+    media = engine(data[:-16000])
+    item, = records(await media.prepare("cat", "", [attachment("audio")], check=AsyncMock()))
+    assert item["status"] == "unavailable" and item["reason"] == "audio_truncated"
+    media.transcribe.assert_not_awaited()
+
+
 async def test_invalid_or_silk_audio_never_claims_transcription():
     media = engine(b"#!SILK_V3invalid")
     text = await media.prepare("cat", "", [attachment("audio")], check=AsyncMock())
@@ -393,6 +404,19 @@ async def test_unreadable_references_do_not_shorten_document(monkeypatch):
     assert len(json.dumps(doc["text"])) == 1024
     assert [item["reason"] for item in failed] == ["media_url_missing", "image_count_limit", "media_too_large"]
     media.downloader.assert_awaited_once()
+
+
+async def test_reference_reservations_use_cumulative_declared_sizes(monkeypatch):
+    doc, image = b"x" * 8000, png()
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_BATCH_BYTES", len(doc) + 2 * len(image))
+    monkeypatch.setattr(limits, "PLATFORM_MEDIA_TEXT_CHARS", 1024)
+    media = engine()
+    media.downloader.side_effect = [doc, image, image]
+    items = [attachment("file", name="long.txt"), *[attachment("image", size=len(image)) for _ in range(3)]]
+    excerpt, first, second, last = records(await media.prepare("cat", "", items, check=AsyncMock()))
+    assert len(json.dumps(excerpt["text"])) == 1024 - 2 * 256
+    assert first["status"] == second["status"] == "image_description"
+    assert last["reason"] == "media_batch_too_large" and media.downloader.await_count == 3
 
 
 async def test_transcript_only_skips_busy_queue_but_not_access_checks(monkeypatch):

@@ -194,8 +194,12 @@ class PlatformMedia:
                 available = remaining
                 if kind != "audio":
                     # Keep a small escaped-text share for later references, never at speech's expense.
-                    allowance = min(budget, limits.PLATFORM_MEDIA_MAX_BYTES)
-                    later = sum(download_error(i, allowance) is None for i in order[position + 1:])
+                    planned, later = budget, 0
+                    for i in order[position + 1:]:
+                        if download_error(i, min(planned, limits.PLATFORM_MEDIA_MAX_BYTES)) is None:
+                            later += 1
+                            # Only plan against declared sizes; charge actual bytes at download.
+                            planned -= attachments[i].get("size") or 0
                     available -= later * min(256, remaining // (later + 1))
                 prefix, cost = _fit_text(content, available)
                 item["truncated"] = item.get("truncated", False) or len(prefix) < len(content)

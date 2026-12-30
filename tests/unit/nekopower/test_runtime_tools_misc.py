@@ -547,6 +547,44 @@ async def test_a_public_name_resolves_to_the_checked_address(monkeypatch) -> Non
     assert await web.resolve_public("one.example.com", 443) == "1.1.1.1"
 
 
+@pytest.mark.parametrize("count", [4, 10])
+async def test_concurrent_web_fetch_shares_fake_ip_probe(monkeypatch, count):
+    import socket
+    import httpx2 as httpx
+
+    release = threading.Event()
+    targets, probes = [], []
+    answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.42", 443))]
+
+    async def lookup(host, port, **kwargs):
+        targets.append(host)
+        if len(targets) == count:
+            asyncio.get_running_loop().call_soon(release.set)
+        return answer
+
+    def probe(host, port, **kwargs):
+        probes.append(host)
+        assert release.wait(5)
+        return answer
+
+    async def send(self, request, **kwargs):
+        assert request.url.host == "198.18.0.42"
+        return httpx.Response(200, text="OK", request=request)
+
+    monkeypatch.delenv("NEKO_WEB_FETCH_ALLOW_FAKE_IP", raising=False)
+    monkeypatch.setattr(web, "select_proxy", lambda _: None)
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    monkeypatch.setattr(socket, "getaddrinfo", probe)
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    try:
+        results = await asyncio.gather(*(web.web_fetch(f"https://page{i}.example.test/") for i in range(count)),
+                                       return_exceptions=True)
+    finally:
+        release.set()
+    assert sum("HTTP 200" in str(result) for result in results) == count, results
+    assert probes == ["example.com."]
+
+
 async def test_a_public_name_resolving_to_proxy_fake_ip_is_allowed_while_literals_stay_blocked(monkeypatch) -> None:
     import socket
 

@@ -183,6 +183,21 @@ def prepare_image(data: bytes) -> dict:
     raise MediaError("image_too_large")
 
 
+def _check_wav_length(data: bytes) -> None:
+    """Reject a short RIFF data chunk only when its byte count is known."""
+    if not data.startswith(b"RIFF") or data[8:12] != b"WAVE":
+        return
+    offset = 12
+    while offset + 8 <= len(data):
+        size = int.from_bytes(data[offset + 4:offset + 8], "little")
+        if data[offset:offset + 4] == b"data":
+            # Streaming encoders use placeholders and may also flag a valid final packet as corrupt.
+            if size not in (0, 0x7FFFFFFF, 0xFFFFFFFF) and size > len(data) - offset - 8:
+                raise MediaError("audio_truncated")
+            return
+        offset += 8 + size + (size & 1)  # RIFF chunks are word-aligned.
+
+
 def decode_audio(data: bytes) -> bytes:
     """Decode an in-memory recording to the standalone ASR's mono PCM16 format."""
     import av
@@ -194,6 +209,7 @@ def decode_audio(data: bytes) -> bytes:
     result = bytearray()
     if data.startswith((b"#!SILK", b"\x02#!SILK")):
         raise MediaError("audio_silk_unsupported")
+    _check_wav_length(data)
     # Block nested file/protocol opens even if a demuxer probes a playlist.
     def reject_external_io(*args, **kwargs):
         raise MediaError("audio_external_io_forbidden")

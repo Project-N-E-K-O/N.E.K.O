@@ -58,6 +58,13 @@ def test_real_audio_decode_pcm_and_duration_limit(monkeypatch):
         media.decode_audio(wav(2))
 
 
+@pytest.mark.parametrize("length", [0, 0x7FFFFFFF, 0xFFFFFFFF])
+def test_streaming_wav_unknown_length_still_decodes(length):
+    data = bytearray(wav())
+    data[40:44] = length.to_bytes(4, "little")
+    assert media.decode_audio(bytes(data)) == b"\x01\x00" * 16000
+
+
 def test_real_desktop_document_parser_and_plain_text():
     assert "Actual document words" in media.read_document("note.docx", "", docx())["content"]
     assert media.read_document("note.txt", "text/plain", b"hello")["content"] == "hello"
@@ -289,6 +296,42 @@ async def test_fake_ip_requires_independent_dns_and_pins_only_ipv4(monkeypatch, 
             await media.download_media("https://example.com/image")
 
 
+async def test_shared_probe_survives_waiter_cancellation_and_timeout(monkeypatch):
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    calls = []
+
+    def lookup(host, port, **kwargs):
+        calls.append(host)
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.42", port))]
+
+    def probe():
+        return public_dns._is_fake_ip_dns_active("example.com", allow_web_override=False)
+
+    monkeypatch.delenv("NEKO_WEB_FETCH_ALLOW_FAKE_IP", raising=False)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    first = asyncio.create_task(probe())
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        other = asyncio.create_task(probe())
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        monkeypatch.setattr(public_dns, "_FAKE_IP_PROBE_TIMEOUT_SECONDS", .05)
+        assert not await probe()
+    finally:
+        release.set()
+    assert await other
+    assert calls == ["example.org."]
+    # A completed answer must not become a persistent authorization cache.
+    assert await probe()
+    assert calls == ["example.org.", "example.org."]
+
+
 async def test_fake_ip_probe_capacity_tracks_native_lookup(monkeypatch):
     loop = asyncio.get_running_loop()
     started = asyncio.Queue()
@@ -299,8 +342,8 @@ async def test_fake_ip_probe_capacity_tracks_native_lookup(monkeypatch):
         assert release.wait(5)
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.12", port))]
 
-    def probe():
-        return public_dns._is_fake_ip_dns_active("example.com", allow_web_override=False)
+    def probe(target="example.com"):
+        return public_dns._is_fake_ip_dns_active(target, allow_web_override=False)
 
     monkeypatch.delenv("NEKO_WEB_FETCH_ALLOW_FAKE_IP", raising=False)
     monkeypatch.setattr(socket, "getaddrinfo", stall)
@@ -313,8 +356,9 @@ async def test_fake_ip_probe_capacity_tracks_native_lookup(monkeypatch):
         with pytest.raises(asyncio.CancelledError):
             await task
         monkeypatch.setattr(public_dns, "_FAKE_IP_PROBE_TIMEOUT_SECONDS", .1)
-        assert not await probe()
-        assert await asyncio.wait_for(started.get(), 2) == "example.org."
+        # Occupy the other slot with a distinct independent probe.
+        assert not await probe("example.org")
+        assert await asyncio.wait_for(started.get(), 2) == "example.com."
         executor.assert_not_called()
         # Both native queries are still running. Do not even queue a third.
         pool = public_dns._PROBE_POOL
