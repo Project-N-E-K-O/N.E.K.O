@@ -545,6 +545,10 @@ class Studio:
                 return
             if not self.working:
                 self.ensure_work()
+            elif self.work is None:
+                # A refused pick can hide the draft without losing its clock.
+                # Republish the original without making a second work decision.
+                self.request_refresh()
         # The last pick consumes the receipt even if settling an earlier
         # credit has already restarted the clock without another visit.
         self._deferred_opening = None

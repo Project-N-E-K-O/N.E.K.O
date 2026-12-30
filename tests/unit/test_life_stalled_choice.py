@@ -4,6 +4,7 @@ import pytest
 
 from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import install_life
+from tests.support.loop_waits import wait_until
 from tests.unit.test_installed_life import _locked_book
 from tests.unit.test_installed_stage import work_clock as work_clock
 from tests.unit.test_installed_work import _say
@@ -15,6 +16,33 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 async def _switch_in_chat(owner, studio):
     await owner.manager._process_stream_data_internal({"input_type": "text", "data": "/neko journal"})
     await studio.wait_active_save()  # Do not give the stalled queue an extra attempt.
+
+
+async def test_repeated_work_restores_the_hidden_draft_without_restarting_its_clock(window, work_clock, monkeypatch):
+    async with window() as (owner, studio):
+        await _action(owner, "choose_cover")
+        await _action(owner, "work")
+        book = HobbyLedger(*studio.identity, create=False)
+        original = book.read()
+        with _locked_book(book, monkeypatch):
+            _say(owner, "/neko journal")
+            await studio.wait_active_save()
+            assert studio.working
+            await wait_until(lambda: _frames(owner)[-1]["work"] is None)
+            # The work request arrives before the writer can resolve the second pick.
+            _say(owner, "/neko journal")
+            _say(owner, "/neko work")
+            await studio.wait_active_save()
+            # Reads can finish under this lock. A second visit would still be queued.
+            assert studio.working and not studio.writing and studio.work.id == original.id
+
+        # Neither a sync nor the next automatic checkpoint should be needed.
+        await wait_until(lambda: _frames(owner)[-1]["working"], 2)
+        assert _frames(owner)[-1]["work"]["title"] == original.title
+        assert studio.working and not studio.has_pending_opening and book.read() == original
+        work_clock.seconds += 10
+        await _action(owner, "leisure")
+        assert book.read().id == original.id and book.read().seconds == 10
 
 
 @pytest.mark.parametrize("stalled", [True, False])
