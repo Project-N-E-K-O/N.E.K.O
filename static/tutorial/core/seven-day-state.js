@@ -176,6 +176,8 @@
         return {
             version: 3,
             autoStopped: parsed.autoStopped === true || legacyFinished,
+            // A current opt-out only silences reminders. Migration survives replay and reset.
+            legacyTutorialSettled: parsed.legacyTutorialSettled === true || legacyFinished,
             firstSeenDate: parseCalendarDayNumber(parsed.firstSeenDate) === null
                 ? today
                 : parsed.firstSeenDate,
@@ -370,6 +372,7 @@
         return normalizeState(Object.assign({}, baseState, {
             completedRounds,
             skippedRounds,
+            legacyTutorialSettled: localState.legacyTutorialSettled || serverState.legacyTutorialSettled,
             resetHistory: mergeResetHistory(localState.resetHistory, serverState.resetHistory),
         }), {
             storage: null,

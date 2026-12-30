@@ -44,6 +44,7 @@ def test_completed_legacy_home_tutorial_is_migrated_once(tmp_path):
     assert response["state"]["completedRounds"] == [1]
     assert response["state"]["firstSeenDate"] == "2026-07-01"
     assert response["state"]["autoStopped"] is True
+    assert response["state"]["legacyTutorialSettled"] is True
 
     (tmp_path / "tutorial_prompt.json").write_text(json.dumps({
         "home_tutorial_completed": False,
@@ -242,6 +243,7 @@ def test_existing_seven_day_progress_is_migrated_on_read_without_writing(tmp_pat
     assert result["revision"] == 19
     assert result["state"]["version"] == 3
     assert result["state"]["autoStopped"] is stopped
+    assert result["state"]["legacyTutorialSettled"] is stopped
     for field in state.keys() - {"version"}:
         assert result["state"][field] == state[field]
 
@@ -267,7 +269,20 @@ def test_old_single_day_replay_keeps_suppression_until_explicit_restart(
     }))
     migrated = get_seven_day_tutorial_state_response(config_manager=_ConfigManager(tmp_path))["state"]
     assert migrated["autoStopped"] is expected_stopped
+    assert migrated["legacyTutorialSettled"] is legacy_marker
     assert migrated["manualResetRound"] == 4
+
+
+@pytest.mark.unit
+def test_stopping_new_tutorial_is_not_legacy_migration(tmp_path):
+    manager = _ConfigManager(tmp_path)
+    replace_seven_day_tutorial_state(
+        {"version": 3, "autoStopped": True, "firstSeenDate": "2026-01-01"},
+        expected_revision=0, config_manager=manager,
+    )
+    state = get_seven_day_tutorial_state_response(config_manager=manager)["state"]
+    assert state["autoStopped"] is True
+    assert state["legacyTutorialSettled"] is False
 
 
 @pytest.mark.unit
@@ -321,4 +336,5 @@ def test_replaying_a_day_does_not_revoke_suppression_but_full_reset_can(tmp_path
     )
     restarted = get_seven_day_tutorial_state_response(config_manager=manager)
     assert restarted["state"]["autoStopped"] is False
+    assert restarted["state"]["legacyTutorialSettled"] is True
     assert restarted["state"]["completedRounds"] == restarted["state"]["skippedRounds"] == []

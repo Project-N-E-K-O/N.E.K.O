@@ -72,10 +72,9 @@ export function initMethodsButtons(): void {
 
         function isExistingTutorialUser(state?: any) {
             if (!state) return false;
-            // v3 records the old rollout explicitly. Previewing a lesson, including day 4,
-            // must not move the social entry's independent three-day clock.
-            if (state.autoStopped === true) return true;
-            if (Number(state.version) >= 3) return false;
+            // Only a migrated profile can bypass the independent three-day countdown.
+            // New profiles can stop reminders or replay any lesson on their first day.
+            if (Number(state.version) >= 3) return state.legacyTutorialSettled === true;
             const settledRounds = new Set([
                 ...(Array.isArray(state.completedRounds) ? state.completedRounds : []),
                 ...(Array.isArray(state.skippedRounds) ? state.skippedRounds : [])

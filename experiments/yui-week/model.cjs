@@ -58,11 +58,19 @@ module.exports = function bundleModel(modelFiles) {
     }
     const script = read('experiments/yui-week/model.js')
         .replace('/* BUNDLE */', () => JSON.stringify({lang,name,html,messages,files}))
-        .replace('/* DROPDOWN */', () => menuClass)
         .replace('/* MOTION_OPTIONS */', () => pickerConfig('motionManager'))
         .replace('/* EXPRESSION_OPTIONS */', () => pickerConfig('expressionManager'))
         .replace('/* POPULATE */', () => between(controller, 'function updateSelectWithOptions(select, options, defaultText, type) {', '// 情绪映射加载'))
         .replace('/* BACK */', () => between(controller, 'function updateBackToMainButtonText() {','// 检测页面来源，设置返回按钮文本'));
+    // Create the stock class inside each scene's DOM scope. Its static instance
+    // list and document listeners must not leak across replays.
+    const bundled = `${script}
+function createDropdownManager(window, document) {
+    ${menuClass}
+    return DropdownManager;
+}
+window.WeekParts ||= {};
+window.WeekParts.model = model.bind(null, createDropdownManager);`;
     return '<style>\n@scope (.week-model) {\n' + css + '\n}\n</style>\n<script>\n(()=>{\n' +
-        script.replace(/<\/script/gi,'<\\/script') + '\n})();\n</script>';
+        bundled.replace(/<\/script/gi,'<\\/script') + '\n})();\n</script>';
 };

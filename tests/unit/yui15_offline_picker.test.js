@@ -11,6 +11,8 @@ test('the offline model scene initializes both stock pickers for every replay', 
     t.after(() => dom.window.close());
     const w = dom.window;
     w.eval(fs.readFileSync(path.resolve(__dirname, '../../static/avatar/avatar-ui-icons.js'), 'utf8'));
+    const errors = [];
+    w.addEventListener('error', event => errors.push(event.message));
     const slot = w.document.querySelector('main');
     const wrap = w.document.createElement('template');
     // The fixture provides filenames only. No Live2D assets are needed in CI.
@@ -28,6 +30,8 @@ test('the offline model scene initializes both stock pickers for every replay', 
         assert.equal(play.inert, false);
         play.click();
         scene.do('reset');
+        assert.equal(slot.querySelector('#expression-select').selectedIndex, 0);
+        assert.equal(scene.targets().xxy, null);
         assert.equal(play.inert, true);
         scene.do('visible', false);
         assert.deepEqual(Object.keys(scene.targets()), []);
@@ -37,4 +41,5 @@ test('the offline model scene initializes both stock pickers for every replay', 
         scene.destroy();
         assert.equal(slot.children.length, 0);
     }
+    assert.deepEqual(errors, []);
 });

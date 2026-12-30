@@ -86,10 +86,12 @@ test('v2 mixed completion or opt-out stays quiet without inventing eight more sk
         await manager.checkAndStartTutorial();
         assert.equal(read().version, 3);
         assert.equal(read().autoStopped, true);
+        assert.equal(read().legacyTutorialSettled, true);
         assert.deepEqual(read().skippedRounds, partial.skippedRounds || []);
         assert.equal(calls.length, 0);
         state.resetAll();
         assert.equal(read().autoStopped, false);
+        assert.equal(read().legacyTutorialSettled, true);
         assert.equal(state.getNextAutoRound(read()), 1);
     }
 });
@@ -197,6 +199,7 @@ test('permanent opt-out releases the reservation and suppresses future hints whi
     await manager.checkAndStartTutorial();
     const stopped = read();
     assert.equal(stopped.autoStopped, true);
+    assert.equal(stopped.legacyTutorialSettled, false);
     for (const key of ['manualResetRound', 'pendingRound', 'lastAutoShownRound']) assert.equal(stopped[key], null);
     assert.equal(stopped.lastAutoShownDate, '');
     assert.equal(stopped.lastAutoReservationId, '');

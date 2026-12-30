@@ -1,6 +1,5 @@
 // Keep this as a real DOM window: every guide anchor is a visible app control.
-window.WeekParts ||= {};
-window.WeekParts.model = async function model(host, send, opts = {}) {
+async function model(createDropdownManager, host, send, opts = {}) {
     const [{lang,name,html,messages,files}] = [/* BUNDLE */];
     const doc = host.ownerDocument;
     const shell = doc.createElement('div');
@@ -80,10 +79,7 @@ window.WeekParts.model = async function model(host, send, opts = {}) {
     };
     // The stock fallback list stays on the scaled stage. A native top-layer
     // popover would cover the film cursor, lesson highlight and subtitles.
-    const DropdownManager = ((window) => {
-        /* DROPDOWN */
-        return DropdownManager;
-    })({NekoIcons:window.NekoIcons,t});
+    const DropdownManager = createDropdownManager({NekoIcons:window.NekoIcons,t}, document);
     const motionManager = new DropdownManager(/* MOTION_OPTIONS */);
     const expressionManager = new DropdownManager(/* EXPRESSION_OPTIONS */);
     function updateMotionSelectButtonText() { motionManager.updateButtonText(); }
@@ -165,4 +161,4 @@ window.WeekParts.model = async function model(host, send, opts = {}) {
     }
     if (opts.visible === false) command('visible',false);
     return {targets,do:command,destroy};
-};
+}

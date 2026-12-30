@@ -136,6 +136,8 @@ def normalize_seven_day_tutorial_state(
         if round_number not in completed_rounds
     ]
     reset_history = _normalize_reset_history(raw.get("resetHistory"))
+    # Migration is permanent even when a full reset enables automatic lessons again.
+    legacy_settled = settled_by_legacy_migration or raw.get("legacyTutorialSettled") is True
     auto_stopped = raw.get("autoStopped") is True
     if raw.get("version") in (None, 1, 2, "1", "2"):
         # Preserve the old finish line without inventing outcomes for days 8–15.
@@ -145,12 +147,15 @@ def normalize_seven_day_tutorial_state(
             entry["day"] == "all" for entry in reset_history
         )
         legacy_opt_out = raw.get("never_remind") is True or raw.get("status") == "never"
-        auto_stopped = auto_stopped or was_suppressed or legacy_opt_out or all(
+        legacy_finished = legacy_opt_out or all(
             day in settled for day in range(1, LEGACY_ROUND_COUNT + 1)
         )
+        legacy_settled = legacy_settled or legacy_finished
+        auto_stopped = auto_stopped or was_suppressed or legacy_finished
     return {
         "version": SEVEN_DAY_TUTORIAL_SCHEMA_VERSION,
         "autoStopped": auto_stopped,
+        "legacyTutorialSettled": legacy_settled,
         "firstSeenDate": _normalize_date(raw.get("firstSeenDate"), default=date.today().isoformat()),
         "completedRounds": completed_rounds,
         "skippedRounds": skipped_rounds,
@@ -242,6 +247,7 @@ def _migrate_legacy_tutorial_state(config_manager=None) -> dict[str, Any] | None
     migrated_state = normalize_seven_day_tutorial_state({
         # All qualifying users of the one-page predecessor retain manual access only.
         "autoStopped": True,
+        "legacyTutorialSettled": True,
         "firstSeenDate": _legacy_first_seen_date(legacy_state),
         "completedRounds": [1] if completed else [],
         "skippedRounds": skipped_rounds,
@@ -312,6 +318,9 @@ def replace_seven_day_tutorial_state(
             "revision": current["revision"] + 1,
             "state": normalize_seven_day_tutorial_state(raw_state),
         }
+        # An older client may omit the marker on a write or send a stale local snapshot.
+        if current["state"] and current["state"]["legacyTutorialSettled"]:
+            store["state"]["legacyTutorialSettled"] = True
         if current.get("settledByLegacyMigration") is True:
             store["settledByLegacyMigration"] = True
         atomic_write_json(
