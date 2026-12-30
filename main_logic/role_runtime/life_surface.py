@@ -51,6 +51,16 @@ class _AlbumCursor:
     total: int
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _MemoryRead:
+    """A pending reply. The reader still owns its displayed page until the send succeeds."""
+
+    result: str
+    article: dict | None = None
+    anchor: _AlbumCursor | None = None
+    cursor: _AlbumCursor | None = None
+
+
 def _request_tag(tag):
     if (isinstance(tag, str) and 1 <= len(tag) <= 64 and tag.isascii()
             and all(char.isalnum() or char in "_-" for char in tag)):
@@ -515,33 +525,33 @@ class _Page:
             return direction, cursor.work_id, cursor
         return None
 
-    async def _read_memory(self, message):
+    async def _read_memory(self, message) -> _MemoryRead:
         """Only an explicit panel read can return originals. No chat card or feedback anchor."""
         from main_logic.hobby_memories import ReadUnavailable
 
         revision = message.get("revision")
         if not self.current() or not self.last or self.last["revision"] != revision or revision != self.revision:
-            return "stale", None
+            return _MemoryRead("stale")
         if self.studio.disabled or not self.last["can_read_memory"]:
-            return "unavailable", None
+            return _MemoryRead("unavailable")
         # Only the button actually shown may wake a stalled chat choice.
         # Recheck its revision after settlement before resolving the source.
         reader = _request_tag(message.get("album_reader"))
         if "album_reader" in message and (reader is None or "album" not in message):
-            return "stale", None
+            return _MemoryRead("stale")
         if "album" in message:
             request = self._album_request(message, reader)
             if not request:
-                return "stale", None
+                return _MemoryRead("stale")
         else:
             request = None
             shown = self.last["work"]
             key = shown["key"] if shown and shown.get("source_title") else None
             if "article_key" in message or message.get("work_key") != key:
-                return "stale", None
+                return _MemoryRead("stale")
         failure = await self._check_action("show_source", revision, None)
         if failure:
-            return failure, None
+            return _MemoryRead(failure)
         anchor = cursor = None
         try:
             if request:
@@ -556,12 +566,8 @@ class _Page:
         except ReadUnavailable:
             result, article = "unavailable", None
         if not self._fresh(revision):
-            return "stale", None
-        if cursor:
-            if anchor:
-                self.album.remove(anchor)
-            self.album.append(cursor)
-        return result, article
+            return _MemoryRead("stale")
+        return _MemoryRead(result, article, anchor, cursor)
 
     async def _show(self, op):
         """Read verified originals off-loop and recheck the same page before rendering."""
@@ -707,9 +713,15 @@ class _Page:
             tag = _request_tag(message.get("memory_request"))
             if tag:
                 end_previous_cover = studio.defer_end_reference()
-                result, article = await self._read_memory(message)
-                sent_result = await self.publish(op, result, memory_request=tag, article=article)
-                if sent_result == "ok" and article and self.current():
+                read = await self._read_memory(message)
+                sent_result = await self.publish(op, read.result, memory_request=tag, article=read.article)
+                if sent_result == "ok" and read.article and self.current():
+                    # Publishing may change the revision. The client discards
+                    # such a reply even when the socket accepted it.
+                    if read.cursor and self.revision == revision:
+                        if read.anchor:
+                            self.album.remove(read.anchor)
+                        self.album.append(read.cursor)
                     # The page lock serializes its card receipts, but chat can
                     # open another cover during either the read or the send.
                     self.card = None

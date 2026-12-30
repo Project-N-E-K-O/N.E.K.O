@@ -307,6 +307,41 @@ async def test_unavailable_album_is_not_empty_and_does_not_spend_the_page_key(pa
         await owner.aclose()
 
 
+@pytest.mark.parametrize("reader, direction, error", [
+    (None, "next", OSError), ("A", "last", TimeoutError), ("A", "next", None),
+])
+async def test_undelivered_page_does_not_spend_the_displayed_key(pages, monkeypatch, reader, direction, error):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        book = HobbyLedger(*studio.identity)
+        first, last = _standalone(book), _standalone(book)
+        await _act(owner, "sync")
+        left = (await _page(owner, "first", reader=reader))["article"]["key"]
+        right = (await _page(owner, "last", reader="B"))["article"]["key"]
+        socket = owner.manager.websocket
+        before = len(_frames(socket))
+        with monkeypatch.context() as patch:
+            if error:
+                # Only the replacement fails. An unavailable receipt can still arrive.
+                patch.setattr(socket.send_json, "side_effect", [error(), None])
+            else:
+                page = owner.component("life_surface").page
+                patch.setattr(page, "_wait_for_save", AsyncMock(return_value=False))
+            await _page(owner, direction, left if direction == "next" else None, reader=reader)
+        attempts = _frames(socket)[before:]
+        if error:
+            assert attempts[0]["article"]["text"] == last.content
+        if error is not TimeoutError:
+            assert attempts[-1]["result"] == "unavailable" and "article" not in attempts[-1]
+        assert (await _page(owner, "prev", right, reader="B"))["article"]["text"] == first.content
+        retry = await _page(owner, "next", left, reader=reader)
+        assert retry["result"] == "ok" and retry["article"]["text"] == last.content
+        assert (await _page(owner, "next", left, reader=reader))["result"] == "stale"
+    finally:
+        await owner.aclose()
+
+
 @pytest.mark.parametrize("change", ["disable", "handover"])
 async def test_an_album_read_cannot_follow_a_change_of_controller_or_setting(pages, monkeypatch, change):
     open_role, _, _, _ = pages
