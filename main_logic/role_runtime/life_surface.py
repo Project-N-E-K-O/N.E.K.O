@@ -406,7 +406,7 @@ class _Page:
             if context != self._stop_context():
                 await self.publish(op, "stale")
                 return
-            if studio.confirmed_opening(opening) and (self.opening == opening or self._fresh(self.revision)):
+            if studio.can_stop_opening(opening) and (self.opening == opening or self._fresh(self.revision)):
                 revision = self.revision
                 crossed = True
         if op in _EXPLICIT:
@@ -427,7 +427,7 @@ class _Page:
                 # The settings writer checks once more after its own disable has taken effect.
                 return (self.current() and self.revision == revision and (
                     not crossed or studio.disabled
-                    or (context == self._stop_context() and studio.confirmed_opening(opening))
+                    or (context == self._stop_context() and studio.can_stop_opening(opening))
                 ))
 
             ok = await life_settings.change(self.owner, op == "enable", current=current)
