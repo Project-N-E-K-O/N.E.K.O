@@ -150,7 +150,7 @@ def test_shared_attachment_matches_the_print_seen_by_an_earlier_release(tmp_path
     assert book.path.read_bytes() == before
 
 
-@pytest.mark.parametrize("damage", ["witness", "subject", "print"])
+@pytest.mark.parametrize("damage", ["witness", "subject", "print", "encoding"])
 def test_an_unreadable_illustration_keeps_its_place_between_intact_stories(tmp_path, damage):
     identity = tmp_path, ROLE
     book = HobbyLedger(*identity)
@@ -161,6 +161,8 @@ def test_an_unreadable_illustration_keeps_its_place_between_intact_stories(tmp_p
     with book._db(write=True) as db:
         if damage == "print":
             db.execute("UPDATE works SET content='damaged' WHERE id=?", (picture.id,))
+        elif damage == "encoding":
+            db.execute("UPDATE works SET content=CAST(? AS TEXT) WHERE id=?", (b"\xe4\xbd", picture.id))
         elif damage == "subject":
             db.execute("UPDATE hobby_series SET subject='unknown'")
         else:
@@ -205,14 +207,15 @@ def test_transient_illustration_read_failure_is_not_a_damaged_page(tmp_path, mon
 
 
 @pytest.mark.parametrize("standalone", [True, False])
-def test_a_damaged_story_keeps_its_page_and_neighbours(tmp_path, standalone):
+@pytest.mark.parametrize("damage", ["damaged", b"\xe4\xbd"])
+def test_a_damaged_story_keeps_its_page_and_neighbours(tmp_path, standalone, damage):
     identity = tmp_path, ROLE
     book = HobbyLedger(*identity)
     earlier = _legacy(book)
     story = _legacy(book) if standalone else _story(book)
     later = _legacy(book)
     with book._db(write=True) as db:
-        db.execute("UPDATE works SET content='damaged' WHERE id=?", (story.id,))
+        db.execute("UPDATE works SET content=CAST(? AS TEXT) WHERE id=?", (damage, story.id))
     before = book.path.read_bytes()
     missing = read_page(identity, direction="next", work_id=earlier.id)
     assert (missing.work_id, missing.position, missing.total) == (story.id, 2, 3)
@@ -222,7 +225,7 @@ def test_a_damaged_story_keeps_its_page_and_neighbours(tmp_path, standalone):
     assert book.path.read_bytes() == before
 
 
-@pytest.mark.parametrize("error", ["lock", "attachment", "damaged_attachment", "unreadable_binding"])
+@pytest.mark.parametrize("error", ["lock", "attachment", "damaged_attachment", "attachment_bytes", "unreadable_binding"])
 def test_failed_read_is_not_an_empty_book(tmp_path, error):
     identity = tmp_path, "4" * 32
     book = HobbyLedger(*identity)
@@ -235,6 +238,9 @@ def test_failed_read_is_not_an_empty_book(tmp_path, error):
             db.commit()
         elif error == "damaged_attachment":
             db.execute("UPDATE works SET content='damaged' WHERE kind='cover'")
+            db.commit()
+        elif error == "attachment_bytes":
+            db.execute("UPDATE works SET content=CAST(? AS TEXT) WHERE kind='cover'", (b"\xff",))
             db.commit()
         else:
             db.execute("UPDATE hobby_memories SET version=2")

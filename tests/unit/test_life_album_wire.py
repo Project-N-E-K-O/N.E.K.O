@@ -288,14 +288,15 @@ async def test_only_the_finished_illustration_has_a_readable_ending(pages):
         await owner.aclose()
 
 
-async def test_album_opens_past_a_damaged_last_story_on_first_sync(pages):
+@pytest.mark.parametrize("damage", ["damaged", b"\xe4\xbd"])
+async def test_album_opens_past_a_damaged_last_story_on_first_sync(pages, damage):
     open_role, _, _, _ = pages
     owner, studio = open_role()
     try:
         book = HobbyLedger(*studio.identity)
         first, last = _standalone(book), _standalone(book)
         with book._db(write=True) as db:
-            db.execute("UPDATE works SET content='damaged' WHERE id=?", (last.id,))
+            db.execute("UPDATE works SET content=CAST(? AS TEXT) WHERE id=?", (damage, last.id))
         before = book.path.read_bytes()
         assert (await _act(owner, "sync"))["can_browse_album"]
         page = (await _page(owner, "last"))["article"]

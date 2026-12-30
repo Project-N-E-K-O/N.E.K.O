@@ -29,6 +29,14 @@ class UnreadablePage:
     total: int
 
 
+def _album_text(raw: bytes) -> str | bytes:
+    """Keep undecodable fields invalid for the existing per-original checks."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+
+
 def _locate(db, direction, work_id, series):
     # Book insertion order is durable across reopens. Older works have no
     # completion timestamps. Locate the anchor again in this snapshot.
@@ -82,6 +90,9 @@ def read_page(
                 return None
             key, kind, position, total = target
             active, selection = db.execute("SELECT active,selection FROM book").fetchone()
+            # Only this page's private read connection. SQLite otherwise reports
+            # malformed TEXT as an OperationalError before the print can be checked.
+            db.text_factory = _album_text
             pair = hobby_series.read_pair(db, key) if series else None
             related = None
             if pair:
