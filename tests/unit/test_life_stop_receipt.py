@@ -13,6 +13,78 @@ from tests.unit.test_life_journey import _action, _frames, window  # noqa: F401
 from utils import preferences
 
 
+@pytest.mark.parametrize("op", ["leisure", "disable"])
+async def test_settled_fractional_intervals_do_not_block_stopping_a_slow_opening(
+    window, work_clock, monkeypatch, op,
+):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        book = HobbyLedger(*studio.identity, create=False)
+        # Let both intervals enter the same writer before it gets a turn.
+        work_clock.seconds += 12.3
+        _say(owner, "/neko leisure")
+        _say(owner, "/neko work")
+        work_clock.seconds += 7.9
+        _say(owner, "/neko leisure")
+        assert studio.pending_seconds() == pytest.approx(20.2)
+        await studio.settle()
+        assert book.read().seconds == 20.2 and not studio.writing
+        outstanding = studio.pending_seconds()
+        await _action(owner, "sync")
+
+        release = asyncio.Event()
+        perform = studio._perform
+
+        async def hold(change):
+            if change.command == "visit":
+                await release.wait()
+            await perform(change)
+
+        monkeypatch.setattr(studio, "_perform", hold)
+        try:
+            pending = await _action(owner, "work")
+            reply = await _action(owner, op, revision=pending["revision"])
+            assert reply["result"] == "ok"
+            assert outstanding == 0 and pending["opening"] == "pending"
+            assert not reply["working"] and "opening" not in reply
+            if op == "leisure":
+                assert reply["mode"] == "leisure"
+            else:
+                assert not reply["creation_enabled"]
+        finally:
+            release.set()
+            await studio.settle()
+        assert book.read().seconds == 20.2 and studio.pending_seconds() == 0
+
+
+async def test_one_unsettled_microsecond_survives_a_larger_save(window, work_clock, monkeypatch):
+    async with window() as (owner, studio):
+        await _action(owner, "work")
+        book = HobbyLedger(*studio.identity, create=False)
+        waiting, release = asyncio.Event(), asyncio.Event()
+        perform = studio._perform
+
+        async def hold_last(change):
+            if change.command == "credit" and change.seconds == 0.000001:
+                waiting.set()
+                await release.wait()
+            await perform(change)
+
+        monkeypatch.setattr(studio, "_perform", hold_last)
+        try:
+            work_clock.seconds += 12.3
+            studio._checkpoint()
+            work_clock.seconds += 0.000001
+            _say(owner, "/neko leisure")
+            await wait_until(waiting.is_set)
+            assert book.read().seconds == 12.3
+            assert studio.pending_seconds() == 0.000001
+        finally:
+            release.set()
+            await studio.settle()
+        assert book.read().seconds == 12.300001 and studio.pending_seconds() == 0
+
+
 @pytest.mark.parametrize("case", ["leisure", "disable", "reread", "preference", "settings_failure"])
 async def test_only_withdrawn_opening_cleanup_may_outlive_a_successful_stop(window, monkeypatch, case):
     async with window() as (owner, studio):

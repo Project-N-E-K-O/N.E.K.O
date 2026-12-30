@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import sqlite3
 from collections import deque
 from collections.abc import Callable
@@ -181,7 +182,6 @@ class Studio:
         # Draft ID, selection and expected seconds including already queued work.
         # Keep this identity independent of whether we can display a snapshot.
         self._target: tuple[str, int, float] | None = None
-        self._pending = 0.0
         self.last_credit_failure: str | None = None
         self._ledger = None
         self._outcome = "pending"
@@ -267,12 +267,17 @@ class Studio:
             now = min(now, self._deadline)
         return max(0, now - self._since)
 
+    @property
+    def _queued_seconds(self) -> float:
+        # The writer retains the in-flight interval at the head through retries.
+        # Sum only outstanding credits so settled fractions cannot leave a balance.
+        return math.fsum(change.seconds for change in self._queue if change.command == "credit")
+
     def pending_seconds(self) -> float:
-        return self._pending + self._elapsed(self.desk.clock())
+        return self._queued_seconds + self._elapsed(self.desk.clock())
 
     def _submit(self, change: _Change):
         self._queue.append(change)
-        self._pending += change.seconds
         self._start_writer()
 
     def _new_write_waiting(self, boundary: _Change) -> bool:
@@ -389,7 +394,7 @@ class Studio:
             self._leave()
         else:
             self.ensure_work(entering=not was_working)
-            if not was_working and self._pending and self._target and self._visit is not None:
+            if not was_working and self._target and self._visit is not None and self._queued_seconds:
                 # A rapid explicit re-entry can continue a confirmed selection
                 # while payment for its previous slice is still queued.
                 self.session.start()
@@ -418,7 +423,7 @@ class Studio:
 
     def only_stop_cleanup(self, *, opening: str | None = None) -> bool:
         """A withdrawn visit and rereading the shelf have no outstanding edits."""
-        if self._visit is not None or self._since is not None or self._pending:
+        if self._visit is not None or self._since is not None or self._queued_seconds:
             return False
         if opening is not None and not any(
             job.command == "visit" and job.event_id == opening for job in self._queue
@@ -473,7 +478,7 @@ class Studio:
             return
         # A readable snapshot and work mode alone cannot grant a seat.
         if (not self._in_work() or not self.session.active() or self._target is None or self._target[2] >= WORK_SECONDS
-                or (self._visit is not None and not self._pending)):
+                or (self._visit is not None and not self._queued_seconds)):
             return
         if self._since is None:
             self._since = self.desk.clock()
@@ -1010,7 +1015,6 @@ class Studio:
         writer.handoff = tuple(replace(change, seat=None, music=None)
                                for change in self._queue if change.command == "credit")
         self._queue.clear()
-        self._pending = 0.0
 
     async def _run(self, writer, prior, attempt, recover_through: _Change | None):
         refresh = False
@@ -1020,7 +1024,6 @@ class Studio:
                 await asyncio.shield(prior)
             if writer.handoff:
                 self._queue.extendleft(reversed(writer.handoff))
-                self._pending += sum(change.seconds for change in writer.handoff)
                 writer.handoff = ()
             while self._queue:
                 change = self._queue[0]
@@ -1061,7 +1064,6 @@ class Studio:
                     self._visit = None
                     if self._since is None:
                         self._leave()
-                self._pending = max(0, self._pending - change.seconds)
                 if change.receipt is not None and not change.receipt.done():
                     change.receipt.set_result(change.edit is not None and change.edit.committed)
         finally:
