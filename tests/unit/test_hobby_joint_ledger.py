@@ -2,10 +2,11 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from unittest.mock import Mock
 
 import pytest
 
-from main_logic import hobby_ledger, hobby_memories, hobby_preview
+from main_logic import hobby_ledger, hobby_memories, hobby_preview, hobby_story
 from main_logic.hobby_ledger import HobbyLedger, VisitWithdrawn, WORK_SECONDS, journal_insert
 from main_logic.role_runtime.life_agenda import NamingEdit
 
@@ -77,6 +78,35 @@ def test_a_display_or_unfulfilled_decision_does_not_create_a_shared_story(tmp_pa
     story = book.visit(TOMORROW, choice="journal", shown=shown, life=True)
     assert story.source is None and cover.title not in story.content
     assert hobby_memories.read_pair((tmp_path, ROLE), None, None) is None
+
+
+def test_clock_and_snapshot_share_an_unchanged_print_but_never_a_stale_selection(tmp_path, monkeypatch):
+    book = HobbyLedger(tmp_path, ROLE)
+    _cover(book)
+    render = Mock(wraps=hobby_story.render)
+    monkeypatch.setattr(hobby_story, "render", render)
+    first = book.visit(DAY, choice="journal", life=True)
+    assert first.source and render.call_count == 1
+    for tick in range(1, 11):
+        work, earned = book.advance_interval(
+            first.id, seconds=90, selection=first.selection, previous_seconds=90 * (tick - 1),
+            life=True, credit_day=DAY, event_id=f"tick-{tick}",
+        )
+        seen = book.snapshot(include_draft=True, include_life=True)[0]
+        assert earned == 90 and seen == work and seen.source == first.source
+        assert render.call_count == work.stage
+    assert work.stage == 2
+    book.visit(DAY, choice="cover", life=True)
+    restored = book.visit(DAY, choice="journal", life=True)
+    assert restored.id == work.id and restored.selection != work.selection
+    assert restored.content == work.content and render.call_count == 3
+
+    # A projection must be revalidated against this transaction, even when
+    # the story itself has not changed and the same reader is still open.
+    with book._db(write=True) as db:
+        db.execute("UPDATE hobby_memories SET version=2 WHERE story_id=?", (work.id,))
+    base = book.snapshot(include_draft=True, include_life=True)[0]
+    assert base.source is None and base.content != work.content
 
 
 def test_resuming_an_old_draft_does_not_consume_the_next_story_or_steal_another_roles_source(tmp_path):

@@ -688,9 +688,18 @@ def _display_title(db, row):
     return row["title"]
 
 
+@dataclass(slots=True, repr=False)
+class _LastPrint:
+    """One role writer's last verified story. Holds no chat or connection."""
+
+    key: tuple | None = None
+    content: str = ""
+
+
 def _work(
     db: sqlite3.Connection, row: sqlite3.Row, *, selection: int | None = None,
     store: hobby_life.Store | None = None, source: hobby_memories.Source | None = None,
+    previous: _LastPrint | None = None,
 ) -> Work:
     # A joined historical row has NULL here. Zero is a valid active selection.
     if selection is None:
@@ -707,7 +716,9 @@ def _work(
         selection if selection is not None else 0,
         goal=goal, budget=_budget(db, goal, row["seconds"]), source=source,
     )
-    return journal_print(db, work, row["edition"], store=store) if work.kind == "journal" else work
+    if work.kind == "journal":
+        return journal_print(db, work, row["edition"], store=store, previous=previous)
+    return work
 
 
 def _skill_level(completed: int) -> int:
@@ -760,10 +771,14 @@ def _cover_draft(db: sqlite3.Connection) -> str | None:
     return row["id"] if row else None
 
 
-def _active(db: sqlite3.Connection) -> sqlite3.Row | None:
-    return db.execute(
-        "SELECT works.*, book.selection FROM works JOIN book ON works.id = book.active"
+def _active(db: sqlite3.Connection, *, store: hobby_life.Store | None = None) -> sqlite3.Row | None:
+    columns, join = hobby_memories.active_join(store)
+    row = db.execute(
+        f"SELECT works.*, book.selection{columns} FROM works JOIN book ON works.id = book.active{join}"
     ).fetchone()
+    if columns:
+        hobby_memories.remember(store, row)
+    return row
 
 
 def _matches_interval(
@@ -861,6 +876,7 @@ class HobbyLedger:
         # A resumed file cannot reconstruct this writer-local permission.
         self._blank_cover: tuple[str, int, object] | None = None
         self._insert_source: _InsertSource | None = None
+        self._last_print = _LastPrint()
         self._reuse: tuple[CoverSample, int] | None = None
         self.palette_echo: PaletteEcho | None = None
         self.path = Path(root) / "hobbies" / (self._owner + ".sqlite3")
@@ -979,12 +995,12 @@ class HobbyLedger:
     ) -> _Snapshot | tuple[*_Snapshot, _LifeView | None]:
         """Observe active work, shelf counts and draft identity in one read transaction."""
         with self._db() as db:
-            row = _active(db)
             try:
                 store = hobby_life.Store(db) if include_life else None
             except sqlite3.Error:
                 store = None  # Optional metadata cannot invalidate the settled v1 work.
-            work = _work(db, row, store=store) if row else None
+            row = _active(db, store=store)
+            work = _work(db, row, store=store, previous=self._last_print) if row else None
             if include_draft and work:
                 work = replace(work, agenda=_agenda(db))
             if include_draft and work and work.goal and work.kind in _KINDS:
@@ -1519,20 +1535,20 @@ class HobbyLedger:
             # A queued work request may expire while waiting for the writer.
             if authorized is not None and authorized() is not True:
                 raise VisitWithdrawn
-            active = _active(db)
+            store = hobby_life.Store(db) if life else None
+            active = _active(db, store=store)
             today = day.isoformat()
             last = db.execute("SELECT visited FROM book").fetchone()[0]
-            planned = displaced = memory = store = None
+            planned = displaced = memory = None
             manual = choice is not None
             if life:
-                store = hobby_life.Store(db)
                 prefs = _preferences(db)
                 row, planned, manual, displaced = self._life_choice(
                     db, store, active, day, choice, disposition, interest, last, prefs,
                 )
                 if planned is None:
                     store.selected()
-                    return _work(db, row, store=store) if row else None
+                    return _work(db, row, store=store, previous=self._last_print) if row else None
             elif active and choice is None and active["seconds"] < _FINISH:
                 row = active
             else:
@@ -1624,7 +1640,7 @@ class HobbyLedger:
             selection = db.execute("SELECT selection FROM book").fetchone()[0] if changed else active["selection"]
             if life:
                 store.selected()
-            work = _work(db, row, selection=selection, store=store, source=memory)
+            work = _work(db, row, selection=selection, store=store, source=memory, previous=self._last_print)
             if memory is not None and work.source != memory:
                 raise ValueError("unable to render the claimed cover")
         if changed:
@@ -1735,7 +1751,7 @@ class HobbyLedger:
             db.execute("UPDATE works SET seconds=? WHERE id=?", (total, work_id))
             previous = _info(row)
             before = row
-            row = _active(db)
+            row = _active(db, store=store if life else None)
             stage = _info(row).stage
             if previous.stage != stage:
                 _record_stage_result(db, before, stage)
@@ -1781,7 +1797,8 @@ class HobbyLedger:
                             self._insert_source = replace(source, track=track)
                     except Exception:
                         pass  # An optional echo must never prevent settlement.
-            work = _work(db, row, selection=before["selection"], store=store if life else None)
+            work = _work(db, row, selection=before["selection"], store=store if life else None,
+                         previous=self._last_print)
             if total == _FINISH:
                 try:
                     # Only writers build this accelerator. Read-only v1 books
@@ -2190,13 +2207,18 @@ def _cover(
     return title, "\n".join(pieces)
 
 
-def journal_print(db, work: Work, edition: int, *, store=None) -> Work:
+def journal_print(db, work: Work, edition: int, *, store=None, previous: _LastPrint | None = None) -> Work:
     """Rebuild the exact shared text from its v1 base and frozen source, without loading a cover."""
     if work.kind != "journal":
         return work
     source = work.source or hobby_memories.read(db, work.id, store=store)
     if source is None:
         return work
+    # Credit changes the clock, not this stage's text. Compare the actual
+    # source from this transaction as well as the selection and exact base.
+    key = (work.id, work.selection, edition, work.stage, work.title, work.content, source)
+    if previous is not None and key == previous.key:
+        return replace(work, content=previous.content, source=source)
     from . import hobby_story
 
     composition = _template(work.kind, work.title, work.content, work.stage, edition)
@@ -2205,6 +2227,8 @@ def journal_print(db, work: Work, edition: int, *, store=None) -> Work:
             work.content, title=source.title, stage=work.stage, motif=source.motif, feedback=source.feedback,
         )
         if content != work.content:
+            if previous is not None:
+                previous.key, previous.content = key, content
             return replace(work, content=content, source=source)
     return replace(work, source=None) if work.source is not None else work
 
