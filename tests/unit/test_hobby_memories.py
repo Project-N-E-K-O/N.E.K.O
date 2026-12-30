@@ -2,14 +2,14 @@
 
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import date
 
 import pytest
 
 from main_logic import hobby_life, hobby_memories
-from main_logic.hobby_ledger import HobbyLedger, VisitWithdrawn, WORK_SECONDS, _digest, cover_title_pair
+from main_logic.hobby_ledger import HobbyLedger, VisitWithdrawn, WORK_SECONDS, _active, _digest, cover_title_pair
 from main_logic.role_runtime.life_agenda import NamingEdit
 
 pytestmark = pytest.mark.unit
@@ -127,6 +127,48 @@ def test_an_unverifiable_newer_print_is_not_a_qualifying_source(tmp_path):
     story = new_story(book)
     assert story.source is not None and story.source.work_id == earlier.id
     assert new_story(book).source == story.source
+
+
+def test_cached_source_is_never_evidence_in_another_book(tmp_path):
+    a, b = HobbyLedger(tmp_path, "a"), HobbyLedger(tmp_path, "b")
+    named(a)
+    story = new_story(a)
+    with a._db() as db, b._db() as other:
+        store = hobby_life.Store(db)
+        _active(db, store=store)
+        assert store.active_story == (story.id, story.source)
+        assert hobby_memories.read(other, story.id, store=store) is None
+
+
+@pytest.mark.parametrize("case", ["legacy", "first", "unrelated"])
+def test_ordinary_credit_and_snapshot_need_no_separate_memory_query(tmp_path, monkeypatch, case):
+    book = HobbyLedger(tmp_path, "a")
+    if case != "legacy":
+        named(book)
+    story = new_story(book)
+    if case == "unrelated":
+        finish(book, story)
+        story = new_story(book)
+    assert (story.source is not None) == (case == "first")
+    queries = []
+    connect = book._db
+
+    @contextmanager
+    def traced(**kwargs):
+        with connect(**kwargs) as db:
+            db.set_trace_callback(queries.append)
+            yield db
+
+    monkeypatch.setattr(book, "_db", traced)
+    saved, earned = book.advance_interval(
+        story.id, seconds=90, event_id="ordinary", credit_day=DAY, life=True,
+    )
+    snapshot = book.snapshot(include_life=True, include_draft=True)[0]
+    assert earned == 90 and saved.content == snapshot.content == story.content
+    assert saved.source == snapshot.source == story.source
+    assert not any("FROM hobby_memories" in query for query in queries)
+    joins = [query for query in queries if "JOIN hobby_memories" in query]
+    assert len(joins) == (0 if case == "legacy" else 2)
 
 
 def test_withdrawal_rolls_back_the_link_and_two_writers_get_one_story(tmp_path):
