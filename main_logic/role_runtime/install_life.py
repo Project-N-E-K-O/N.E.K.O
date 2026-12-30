@@ -526,12 +526,21 @@ class Studio:
             return self._deferred_opening[1]
         return None
 
+    def _opening_id(self) -> str | None:
+        """The same page receipt identifies the visit before and during a pick."""
+        if self._visit is None:
+            return self._deferred_id() if self._in_work() else None
+        if not self._visit.disabled() and self._can_open(self._visit):
+            return self._visit.event_id
+        return None
+
     def _after_pick(self, change: _Change) -> None:
         if change.disabled() or self._deferred_opening is None:
             return
         # Only a queue of definite refusals can resume the original request.
         # A committed selection already went through _confirm_clock.
-        if not change.pick.refused or not self._in_work() or not self._deferred_id():
+        if (not change.pick.refused or not self._in_work() or not self._deferred_id()
+                or self._rest_deadline() is not None):
             self._deferred_opening = None
         elif not self._waiting_for_pick():
             self.ensure_work()
@@ -564,29 +573,39 @@ class Studio:
     @property
     def has_queued_visit(self) -> bool:
         # An already cancelled visit may still sit behind an earned interval.
-        return any(job.command == "visit" and not job.disabled() for job in self._queue)
+        return self._opening_id() is not None or any(
+            job.command == "visit" and not job.disabled() for job in self._queue
+        )
 
     def only_stop_cleanup(self, *, opening: str | None = None) -> bool:
-        """A withdrawn visit and rereading the shelf have no outstanding edits."""
-        if self._visit is not None or self._since is not None or self._queued_seconds:
+        """A stop receipt covers the mode and earned time, never the result of a manual pick."""
+        if (self._visit is not None or self._deferred_id() is not None
+                or self._since is not None or self._queued_seconds):
             return False
-        if opening is not None and not any(
+        # The page checked the opening before stopping. A pick can settle
+        # separately in leisure, but can no longer restart this work session.
+        stopped_pick = not self._in_work() and any(job.pick is not None for job in self._queue)
+        if opening is not None and not stopped_pick and not any(
             job.command == "visit" and job.event_id == opening for job in self._queue
         ):
             return False
-        return all(job.command in ("visit", "refresh") for job in self._queue)
+        return all(job.command in ("visit", "refresh") or (stopped_pick and job.pick is not None)
+                   for job in self._queue)
 
     @property
     def active_opening(self) -> str | None:
         """Only a live opening, never a withdrawn visit or a scheduled retry."""
-        visit = self._visit
-        if visit is not None and self._worker is not None and not visit.disabled() and self._can_open(visit):
-            # A quick stop and restart leaves withdrawn visits ahead of this one.
-            for item in self._queue:
-                if item is visit:
-                    return visit.event_id
-                if item.command != "visit":
-                    break
+        if self._worker is None:
+            return None
+        opening = self._opening_id()
+        if opening is None or self._visit is None:
+            return opening
+        # A quick stop and restart leaves withdrawn visits ahead of this one.
+        for item in self._queue:
+            if item is self._visit:
+                return opening
+            if item.command != "visit":
+                break
         return None
 
     def can_stop_opening(self, opening: str | None) -> bool:
@@ -601,15 +620,14 @@ class Studio:
         """Only follow the visit this page acknowledged. An intentional rest is not a failure."""
         if not opening or not self._in_work() or self.working:
             return None
-        if self._deferred_id() == opening or (
-            self._visit is not None and self._visit.event_id == opening and not self._visit.disabled()
-        ):
+        if self._opening_id() == opening:
             # The queue survives an exhausted retry, but no writer will wake on its own.
             return "pending" if self._worker is not None or self._retry is not None else "failed"
         return "failed" if self._opening_result == (opening, "failed") else None
 
     def withdraw_opening(self) -> None:
         """Invalidate a queued visit without discarding previously earned time."""
+        self._deferred_opening = None
         if self._visit is not None:
             self._visit = None
             if self._since is None:
@@ -850,14 +868,16 @@ class Studio:
         return self.owner.current() and self.settled_draft() is not None
 
     def _changing_draft(self):
-        if (self._visit is not None and self._visit.rest_generation is None and self._can_open(self._visit)
-                and self._since is None and self._rest_deadline() is None):
-            self._deferred_opening = self.owner.reload_generation, self._visit.event_id
+        # A pick suspends the same opening, whereas an explicit stop cancels it.
+        if self._visit is not None:
+            visit = self._visit
+            defer = (visit.rest_generation is None and self._can_open(visit)
+                     and self._since is None and self._rest_deadline() is None)
+            self.withdraw_opening()
+            if defer:
+                self._deferred_opening = self.owner.reload_generation, visit.event_id
         self._cancel_rest()
         self._opening_result = None
-        # Release an unconfirmed visit's seat before a refused selection
-        # could use it to restart the previously resting draft.
-        self.withdraw_opening()
         self._accrue(self.desk.clock())
         self._pause_clock()
 
@@ -1177,6 +1197,9 @@ class Studio:
             self.last_credit_failure = change.event_id
         if change is self._visit:
             self._opening_result = change.event_id, "failed"
+        refused_pick = refused and change.pick is not None
+        if refused_pick:
+            change.pick.refused = True
         if refused and change.rest_generation is not None:
             # Nothing committed. Keep the resting work and its decision,
             # never a refused user selection or an assumed new clock.
@@ -1185,10 +1208,8 @@ class Studio:
         # Preferences, stage edits and views cannot replace the running draft.
         # A selection known not to have committed can resume the previous one
         # from this instant, never including the unconfirmed wait.
-        resume = refused and change.command in _CHOOSE
-        self._clear("unavailable", keep_clock=resume or change.command not in _CLOCK_WRITES)
-        if resume:
-            change.pick.refused = True
+        self._clear("unavailable", keep_clock=refused_pick or change.command not in _CLOCK_WRITES)
+        if refused_pick:
             self._resume_clock(resolved=change)
 
     def _clear(self, status, *, keep_clock=False):
@@ -1231,6 +1252,10 @@ class Studio:
                         await self._perform(change)
                         refresh |= change.recent is None
                         agenda_changed |= change.command in _AGENDA_WRITES
+                    elif change.pick is not None:
+                        # A receipt can already have failed behind a busy credit.
+                        # This pick never entered the ledger, so it cannot replace the draft.
+                        change.pick.refused = True
                 except VisitWithdrawn:
                     # A withdrawn visit does not invalidate earlier, confirmed work.
                     pass
@@ -1262,8 +1287,10 @@ class Studio:
                 # Cancellation can also precede _perform. The selection was
                 # already paused when enqueued. Only the confirmed draft may
                 # restart, and only from the instant this choice is resolved.
-                if change.command in _CHOOSE and self._since is None:
-                    self._resume_clock()
+                if change.pick is not None:
+                    if self._since is None:
+                        self._resume_clock()
+                    self._after_pick(change)
                 if change is self._visit:
                     self._visit = None
                     if self._since is None:
@@ -1272,8 +1299,6 @@ class Studio:
                         and not change.disabled()):
                     # Rearm only after releasing the visit and any uncommitted choice.
                     self.resume_rest(after_attempt=True)
-                elif change.pick is not None:
-                    self._after_pick(change)
                 if change.receipt is not None and not change.receipt.done():
                     change.receipt.set_result(change.edit is not None and change.edit.committed)
         finally:
