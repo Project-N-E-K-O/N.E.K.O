@@ -53,20 +53,28 @@ async def _load_avatar(owner: int) -> bytes | None:
 
     from steamworks._native_avatar import request_avatar
 
-    pending = await asyncio.to_thread(request_avatar, owner)
-    while get_steamworks() is steam:
-        png = await asyncio.to_thread(_read_avatar_png, owner)
-        if png or not pending:
-            return png
+    waited = False
+    while await asyncio.to_thread(request_avatar, owner):
+        waited = True
         await asyncio.sleep(0.1)
-        if get_steamworks() is steam:
-            steam.run_callbacks()
-    return None
+        if get_steamworks() is not steam:
+            return None
+        steam.run_callbacks()
+
+    if waited:
+        # On a cold lookup Steam can briefly expose a valid 64x64 placeholder
+        # even after the persona arrives. Allow the image to catch up.
+        await asyncio.sleep(0.5)
+    if get_steamworks() is not steam:
+        return None
+    if waited:
+        steam.run_callbacks()
+    return await asyncio.to_thread(_read_avatar_png, owner)
 
 
 @router.get("/author/{steam_id}/avatar")
 async def get_workshop_author_avatar(steam_id: str) -> Response:
-    """Serve only authors seen in Workshop results. Empty responses keep the initials."""
+    """Serve only authors seen in Workshop results. Empty responses keep the initial."""
     if not re.fullmatch(r"[1-9][0-9]{16}", steam_id) or not any(
         entry.get("steamIDOwner") == steam_id for entry in ugc._ugc_details_cache.values()
     ):

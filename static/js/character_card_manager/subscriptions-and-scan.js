@@ -58,15 +58,36 @@ function workshopAuthorAvatar(item, rawAuthor) {
     return `<div class="author-avatar" aria-hidden="true"${attr}>${escapeHtml(initial)}</div>`;
 }
 
+// Leave connections available for item details and other user actions.
+const WORKSHOP_AVATAR_CONCURRENCY = 3;
+const workshopAvatarQueue = [];
+let activeWorkshopAvatars = 0;
+
 function loadWorkshopAuthorAvatars(root) {
-    root.querySelectorAll('.author-avatar[data-steam-id]').forEach(avatar => {
+    workshopAvatarQueue.push(...root.querySelectorAll('.author-avatar[data-steam-id]'));
+    drainWorkshopAvatarQueue();
+}
+
+function drainWorkshopAvatarQueue() {
+    while (activeWorkshopAvatars < WORKSHOP_AVATAR_CONCURRENCY && workshopAvatarQueue.length) {
+        const avatar = workshopAvatarQueue.shift();
+        if (!avatar.isConnected) continue;
+        activeWorkshopAvatars++;
         const image = new Image();
         image.alt = '';
         image.decoding = 'async';
-        // Keep the initial until a valid image loads, including on Steam timeouts.
-        image.onload = () => avatar.replaceChildren(image);
+        image.onerror = finishWorkshopAvatar;
+        image.onload = () => {
+            if (avatar.isConnected) avatar.replaceChildren(image);
+            finishWorkshopAvatar();
+        };
         image.src = `/api/steam/workshop/author/${avatar.dataset.steamId}/avatar`;
-    });
+    }
+}
+
+function finishWorkshopAvatar() {
+    activeWorkshopAvatars--;
+    drainWorkshopAvatarQueue();
 }
 
 function renderSubscriptionsEmptyState(subscriptionsList, text) {

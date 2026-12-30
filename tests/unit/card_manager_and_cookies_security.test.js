@@ -314,6 +314,31 @@ test('F0450: requestQR renders upstream error detail via DOM textContent without
   assert.equal(context.sanitizeQrImageSrc('javascript:alert(1)'), '');
 });
 
+test('workshop avatars share a request limit and skip cards removed during loading', () => {
+  const images = [];
+  const context = {
+    window: { addEventListener() {} },
+    Image: class {
+      constructor() { images.push(this); }
+    },
+  };
+  vm.runInNewContext(subscriptionsSource, context);
+  const avatars = Array.from({ length: 10 }, (_, index) => ({
+    dataset: { steamId: String(76561198000000000n + BigInt(index)) },
+    isConnected: true,
+    replaceChildren: () => assert.fail('a removed card received an image'),
+  }));
+  context.loadWorkshopAuthorAvatars({ querySelectorAll: () => avatars.slice(0, 9) });
+  context.loadWorkshopAuthorAvatars({ querySelectorAll: () => avatars.slice(9) });
+  assert.equal(images.length, 3);
+  images[0].onerror();
+  assert.equal(images.length, 4);
+  for (const card of avatars.slice(0, 9)) card.isConnected = false;
+  images[1].onload();
+  assert.equal(images.length, 5);
+  assert.ok(images[4].src.includes(avatars[9].dataset.steamId));
+});
+
 test('R1111-P3-06: subscriptions-and-scan escapes errors, tags, status, and preview URLs', async () => {
   const { document } = createFakeDom();
   const listEl = document.registerElement('subscriptions-list', document.createElement('div'));

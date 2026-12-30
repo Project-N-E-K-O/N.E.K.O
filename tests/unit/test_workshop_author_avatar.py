@@ -27,7 +27,7 @@ def steam(monkeypatch):
 
 
 @pytest.mark.parametrize("version", ["v017", "v018"])
-async def test_workshop_avatar_waits_for_steam_and_shares_png_by_owner(steam, monkeypatch, version):
+async def test_workshop_avatar_reads_cached_steam_image_and_shares_png_by_owner(steam, monkeypatch, version):
     def size(utils, image, width, height):
         width._obj.value = height._obj.value = 64
         return True
@@ -38,8 +38,8 @@ async def test_workshop_avatar_waits_for_steam_and_shares_png_by_owner(steam, mo
 
     lib = SimpleNamespace(
         SteamAPI_SteamUtils_v010=Mock(return_value=22),
-        SteamAPI_ISteamFriends_RequestUserInformation=Mock(return_value=True),
-        SteamAPI_ISteamFriends_GetMediumFriendAvatar=Mock(side_effect=[0, 77]),
+        SteamAPI_ISteamFriends_RequestUserInformation=Mock(return_value=False),
+        SteamAPI_ISteamFriends_GetMediumFriendAvatar=Mock(return_value=77),
         SteamAPI_ISteamUtils_GetImageSize=Mock(side_effect=size),
         SteamAPI_ISteamUtils_GetImageRGBA=Mock(side_effect=rgba),
     )
@@ -56,9 +56,31 @@ async def test_workshop_avatar_waits_for_steam_and_shares_png_by_owner(steam, mo
     with Image.open(io.BytesIO(first.body)) as png:
         assert png.size == (64, 64)
         assert png.getpixel((0, 0)) == (32, 16, 64, 255)
-    steam.run_callbacks.assert_called_once()
+    steam.run_callbacks.assert_not_called()
     lib.SteamAPI_ISteamFriends_RequestUserInformation.assert_called_once_with(11, int(OWNER), False)
     lib.SteamAPI_ISteamUtils_GetImageRGBA.assert_called_once()
+
+
+async def test_workshop_avatar_does_not_cache_a_placeholder_while_steam_is_loading(steam, monkeypatch):
+    request = Mock(side_effect=[True, True, False])
+    placeholder = bytes((128, 128, 128, 255))
+    actual = bytes((12, 34, 56, 255))
+
+    def read(owner):
+        # A temporary image can have the same dimensions as the final one.
+        return (placeholder if request.call_count < 3 else actual) * (64 * 64)
+
+    read_image = Mock(side_effect=read)
+    monkeypatch.setattr(_native_avatar, "request_avatar", request)
+    monkeypatch.setattr(_native_avatar, "read_medium_avatar", read_image)
+
+    response = await author_avatar.get_workshop_author_avatar(OWNER)
+    assert response.status_code == 200
+    with Image.open(io.BytesIO(response.body)) as png:
+        assert png.getpixel((0, 0)) == tuple(actual)
+    assert author_avatar._avatars[OWNER] == response.body
+    read_image.assert_called_once_with(int(OWNER))
+    assert steam.run_callbacks.call_count >= 2
 
 
 @pytest.mark.parametrize("owner", ["invalid", "76561198000000002"])
