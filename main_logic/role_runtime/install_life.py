@@ -182,6 +182,7 @@ class Studio:
         # Keep this identity independent of whether we can display a snapshot.
         self._target: tuple[str, int, float] | None = None
         self._pending = 0.0
+        self.last_credit_failure: str | None = None
         self._ledger = None
         self._outcome = "pending"
         self._stage_changed = None
@@ -414,6 +415,16 @@ class Studio:
     def has_queued_visit(self) -> bool:
         # An already cancelled visit may still sit behind an earned interval.
         return any(job.command == "visit" and not job.disabled() for job in self._queue)
+
+    def only_stop_cleanup(self, *, opening: str | None = None) -> bool:
+        """A withdrawn visit and rereading the shelf have no outstanding edits."""
+        if self._visit is not None or self._since is not None or self._pending:
+            return False
+        if opening is not None and not any(
+            job.command == "visit" and job.event_id == opening for job in self._queue
+        ):
+            return False
+        return all(job.command in ("visit", "refresh") for job in self._queue)
 
     @property
     def active_opening(self) -> str | None:
@@ -964,6 +975,9 @@ class Studio:
     def _write_failed(self, change, *, refused=False):
         if change.disabled():
             return
+        if change.credit_for is not None:
+            # A successful reread can restore the draft, not the missing interval.
+            self.last_credit_failure = change.event_id
         if change is self._visit:
             self._opening_result = change.event_id, "failed"
         # Preferences, stage edits and views cannot replace the running draft.
