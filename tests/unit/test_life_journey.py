@@ -14,6 +14,7 @@ from starlette.websockets import WebSocketState
 from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import life_surface, runtime
 from tests.support.loop_waits import wait_until
+from tests.unit.test_installed_life import _studio_wall_time
 from tests.unit.test_installed_stage import work_clock  # noqa: F401
 from tests.unit.test_life_music import _motifs, _play
 from tests.unit.test_life_music import cache  # noqa: F401
@@ -36,6 +37,7 @@ def window(tmp_path, monkeypatch, work_clock):
     monkeypatch.setattr(preferences, "_get_preferences_write_path", lambda: str(path))
     (tmp_path / preferences.FIRST_WORK_MARKER).touch()
     work_clock.day = date(2026, 12, 17)
+    wall_time = _studio_wall_time(lambda: work_clock.day, lambda: work_clock.seconds)
 
     @asynccontextmanager
     async def open_role(key="a"):
@@ -55,6 +57,7 @@ def window(tmp_path, monkeypatch, work_clock):
         try:
             studio = owner.component("life")
             studio.today = lambda: work_clock.day
+            studio.wall_time = wall_time
             await _action(owner, "sync")
             yield owner, studio
         finally:
