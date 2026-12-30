@@ -941,6 +941,17 @@ class Studio:
         """A new explicit desk action ends the previous cover's feedback window."""
         self._shown = None
 
+    def defer_end_reference(self) -> Callable[[], None]:
+        """A slow album read may only end the cover open when it started."""
+        shown = self._shown
+
+        def end() -> None:
+            # Opening even the same image again creates a new feedback target.
+            if self._shown is shown:
+                self.end_reference()
+
+        return end
+
     def opened(self, turn, sample, *, controller=None):
         """Retain a text-free feedback anchor only after the host reports success."""
         if (self._closed or turn.owner is not self.owner or not turn.current()

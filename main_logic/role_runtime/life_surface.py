@@ -283,7 +283,7 @@ class _Page:
     async def publish(self, op=None, result=None, request_id=None, *, work_request=None,
                       archive_request=None, archive=None,
                       memory_request=None, article=None,
-                      requested_at=None):
+                      requested_at=None) -> str | None:
         if not self.current():
             return
         studio, surface = self.studio, self.surface
@@ -393,6 +393,7 @@ class _Page:
         if discover and self.current():
             self.discovery = self.revision
             surface.sent = work.id
+        return result
 
     def _archive_offset(self, message):
         direction = message.get("direction")
@@ -599,13 +600,14 @@ class _Page:
         if op == "show_source":
             tag = _request_tag(message.get("memory_request"))
             if tag:
+                end_previous_cover = studio.defer_end_reference()
                 result, article = await self._read_memory(message)
-                await self.publish(op, result, memory_request=tag, article=article)
-                if result == "ok" and article and self.current():
-                    # A different print ends both an open cover and its late
-                    # receipt. The album itself never becomes a feedback card.
+                sent_result = await self.publish(op, result, memory_request=tag, article=article)
+                if sent_result == "ok" and article and self.current():
+                    # The page lock serializes its card receipts, but chat can
+                    # open another cover during either the read or the send.
                     self.card = None
-                    studio.end_reference()
+                    end_previous_cover()
             return
         archive_request = _archive_request(message)
         if op in _EXPLICIT:
