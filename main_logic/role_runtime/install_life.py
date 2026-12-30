@@ -942,12 +942,18 @@ class Studio:
         self._shown = None
 
     def defer_end_reference(self) -> Callable[[], None]:
-        """A slow album read may only end the cover open when it started."""
-        shown = self._shown
+        """A successful album read supersedes only earlier cover requests."""
+        shown, last_request = self._shown, self._last
 
         def end() -> None:
-            # Opening even the same image again creates a new feedback target.
-            if self._shown is shown:
+            current = self._shown
+            if current is None:
+                return
+            # An earlier chat request can finish while the album waits for
+            # the writer. Panel receipts share the page lock and have no
+            # separate chat turn, so keep their exact opening identity.
+            turn, _, controller = current
+            if current is shown or (controller is None and turn.revision == last_request):
                 self.end_reference()
 
         return end
