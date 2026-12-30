@@ -21,7 +21,7 @@ class Page:
 
 
 @dataclass(frozen=True, slots=True)
-class UnreadableIllustration:
+class UnreadablePage:
     """A position in the book, without an original or a verified link."""
 
     work_id: str
@@ -60,7 +60,7 @@ def _locate(db, direction, work_id, series):
 
 def read_page(
     identity: tuple[Path, str], *, direction: str, work_id: str | None = None,
-) -> Page | UnreadableIllustration | None:
+) -> Page | UnreadablePage | None:
     """Resolve a server-held ID, never a client offset or a title."""
     if direction not in ("first", "last", "prev", "next", "related"):
         return None
@@ -93,14 +93,19 @@ def read_page(
                 # Keep its neighbours reachable without substituting a base print.
                 if not hobby_preview._valid_id(key):
                     raise hobby_memories.ReadUnavailable
-                return UnreadableIllustration(key, position, total)
+                return UnreadablePage(key, position, total)
             elif direction == "related":
                 return None
             else:
                 row = db.execute(
                     "SELECT id,kind,created,seconds,edition,title,content FROM works WHERE id=?", (key,),
                 ).fetchone()
-                work = hobby_preview._displayed_work(db, row, active, selection)
+                try:
+                    work = hobby_preview._displayed_work(db, row, active, selection)
+                except hobby_preview.InvalidPrint:
+                    # The original has a verified identity and a numbered slot.
+                    # Storage errors and failures reading an attachment still retry.
+                    return UnreadablePage(key, position, total)
             cover = None
             if work.source is not None:
                 attachment = hobby_memories.attachment(db, key, work.source, active, selection)

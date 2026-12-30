@@ -249,7 +249,9 @@ def read_pair(db: sqlite3.Connection, work_id: str) -> tuple[Work, Work] | None:
         if not row:
             return None
         try:
-            pair.append(hobby_preview._displayed_work(db, row, active, selection))
+            # Use the link verified in this snapshot. Optional background
+            # reads deliberately tolerate errors and cannot verify a page.
+            pair.append(hobby_preview._displayed_work(db, row, active, selection, verified_series=link))
         except (TypeError, ValueError):
             return None
     story, cover = pair

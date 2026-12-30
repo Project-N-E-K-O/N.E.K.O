@@ -47,6 +47,10 @@ def _valid_id(value) -> bool:
     return type(value) is str and re.fullmatch("[0-9a-f]{32}", value) is not None
 
 
+class InvalidPrint(ValueError):
+    """An identified work's stored original does not match its local template."""
+
+
 def _checked_work(row, active: str, selection: int) -> Work:
     key, kind, created, seconds, edition, title, content = row
     if (
@@ -54,21 +58,23 @@ def _checked_work(row, active: str, selection: int) -> Work:
         or type(created) is not str or len(created) != 10
         or type(seconds) not in (float, int) or not 0 <= seconds <= _FINISH
         or type(edition) is not int or not 1 <= edition <= 999_999
-        or type(title) is not str or type(content) is not str
+        or type(title) is not str
     ):
         raise ValueError
     day = date.fromisoformat(created)
-    work = Work(key, kind, title, seconds, day, content, selection if key == active else 0)
-    if day.isoformat() != created or not matches_template(kind, title, content, work.stage, edition):
+    if day.isoformat() != created:
         raise ValueError
+    work = Work(key, kind, title, seconds, day, content, selection if key == active else 0)
+    if type(content) is not str or not matches_template(kind, title, content, work.stage, edition):
+        raise InvalidPrint
     return work
 
 
-def _displayed_work(db, row, active, selection):
+def _displayed_work(db, row, active, selection, *, verified_series=None):
     work = _checked_work(row, active, selection)
     if work.kind == "journal":
         return journal_print(db, work, row[4])
-    return project_cover(db, work, row[4], checked=True)
+    return project_cover(db, work, row[4], checked=True, verified_series=verified_series)
 
 
 def _preferences(db):

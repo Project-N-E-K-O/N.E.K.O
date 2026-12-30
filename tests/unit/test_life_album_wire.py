@@ -288,29 +288,55 @@ async def test_only_the_finished_illustration_has_a_readable_ending(pages):
         await owner.aclose()
 
 
-@pytest.mark.parametrize("late_receipt", [False, True])
-async def test_unreadable_illustration_opens_at_its_page_without_ending_cover_feedback(pages, monkeypatch, late_receipt):
+async def test_album_opens_past_a_damaged_last_story_on_first_sync(pages):
     open_role, _, _, _ = pages
     owner, studio = open_role()
     try:
         book = HobbyLedger(*studio.identity)
-        day = date(2026, 12, 16)
-        story = _finish(book, book.visit(day, life=True, disposition="restful"))
-        picture = _finish(book, book.visit(day + timedelta(days=1), life=True, disposition="playful"))
-        assert picture.series.story_id == story.id
+        first, last = _standalone(book), _standalone(book)
+        with book._db(write=True) as db:
+            db.execute("UPDATE works SET content='damaged' WHERE id=?", (last.id,))
+        before = book.path.read_bytes()
+        assert (await _act(owner, "sync"))["can_browse_album"]
+        page = (await _page(owner, "last"))["article"]
+        assert page == dict(kind="unavailable", key=page["key"], position=2, total=2)
+        assert (await _page(owner, "prev", page["key"]))["article"]["text"] == first.content
+        assert book.path.read_bytes() == before
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("late_receipt", [False, True])
+@pytest.mark.parametrize("broken", ["illustration", "story"])
+async def test_unreadable_page_keeps_its_place_without_ending_cover_feedback(pages, monkeypatch, late_receipt, broken):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        book = HobbyLedger(*studio.identity)
+        if broken == "illustration":
+            day = date(2026, 12, 16)
+            story = _finish(book, book.visit(day, life=True, disposition="restful"))
+            missing = _finish(book, book.visit(day + timedelta(days=1), life=True, disposition="playful"))
+            assert missing.series.story_id == story.id
+        else:
+            story, missing = _standalone(book), _standalone(book)
+            _finish(book, book.visit(DAY, choice="cover", life=True))
         await _act(owner, "sync")
         card = await _act(owner, "show_work")
         if not late_receipt:
             await _act(owner, "opened", request_id=card["request_id"])
             assert studio._shown
         with book._db(write=True) as db:
-            db.execute("UPDATE hobby_series SET witness='damaged'")
+            if broken == "illustration":
+                db.execute("UPDATE hobby_series SET witness='damaged'")
+            else:
+                db.execute("UPDATE works SET content='damaged' WHERE id=?", (missing.id,))
         before = book.path.read_bytes()
         latest = await _page(owner, "last", reader="A")
         assert latest["result"] == "ok"
         page = latest["article"]
         assert page == dict(kind="unavailable", key=page["key"], position=2, total=2)
-        assert page["key"] not in (story.id, picture.id)
+        assert page["key"] not in (story.id, missing.id)
         if late_receipt:
             await _act(owner, "opened", request_id=card["request_id"])
         assert studio._shown

@@ -111,7 +111,7 @@ def _album_page(identity, direction, work_id, reader):
     page = hobby_folio.read_page(identity, direction=direction, work_id=work_id)
     if not page:
         return None, None
-    if isinstance(page, hobby_folio.UnreadableIllustration):
+    if isinstance(page, hobby_folio.UnreadablePage):
         cursor = _AlbumCursor(uuid4().hex, reader, page.work_id, None, page.position, page.total)
         return cursor, dict(kind="unavailable", key=cursor.key, position=page.position, total=page.total)
     cursor = _AlbumCursor(uuid4().hex, reader, page.work.id, page.related_id, page.position, page.total)

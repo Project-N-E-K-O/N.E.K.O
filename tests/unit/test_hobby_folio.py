@@ -176,38 +176,68 @@ def test_an_unreadable_illustration_keeps_its_place_between_intact_stories(tmp_p
     assert book.path.read_bytes() == before
 
 
-def test_transient_illustration_read_failure_is_not_a_damaged_page(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failed_read", [1, 2])
+def test_transient_illustration_read_failure_is_not_a_damaged_page(tmp_path, monkeypatch, failed_read):
     identity = tmp_path, ROLE
     book = HobbyLedger(*identity)
     _finish(book, book.visit(DAY, life=True, disposition="restful"))
     picture = _finish(book, book.visit(DAY + timedelta(days=1), life=True, disposition="playful"))
+    before = book.path.read_bytes()
+    read, calls = hobby_series._read, []
 
-    def busy(*args):
-        raise sqlite3.OperationalError("database is locked")
+    def busy(db, work_id, **kwargs):
+        calls.append(work_id)
+        if len(calls) == failed_read:
+            raise sqlite3.OperationalError("database is locked")
+        return read(db, work_id, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(hobby_series, "read_pair", busy)
-        with pytest.raises(hobby_memories.ReadUnavailable):
-            read_page(identity, direction="last")
+        patch.setattr(hobby_series, "_read", busy)
+        if failed_read == 1:
+            with pytest.raises(hobby_memories.ReadUnavailable):
+                read_page(identity, direction="last")
+        else:
+            # Rendering the same verified pair must never need a second lookup.
+            assert read_page(identity, direction="last").work.content == picture.content
+        assert calls == [picture.id]
     assert read_page(identity, direction="last").work.content == picture.content
+    assert book.path.read_bytes() == before
 
 
-@pytest.mark.parametrize("error", ["lock", "attachment", "story", "unreadable_binding"])
+@pytest.mark.parametrize("standalone", [True, False])
+def test_a_damaged_story_keeps_its_page_and_neighbours(tmp_path, standalone):
+    identity = tmp_path, ROLE
+    book = HobbyLedger(*identity)
+    earlier = _legacy(book)
+    story = _legacy(book) if standalone else _story(book)
+    later = _legacy(book)
+    with book._db(write=True) as db:
+        db.execute("UPDATE works SET content='damaged' WHERE id=?", (story.id,))
+    before = book.path.read_bytes()
+    missing = read_page(identity, direction="next", work_id=earlier.id)
+    assert (missing.work_id, missing.position, missing.total) == (story.id, 2, 3)
+    assert read_page(identity, direction="prev", work_id=later.id) == missing
+    assert read_page(identity, direction="prev", work_id=missing.work_id).work.content == earlier.content
+    assert read_page(identity, direction="next", work_id=missing.work_id).work.content == later.content
+    assert book.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("error", ["lock", "attachment", "damaged_attachment", "unreadable_binding"])
 def test_failed_read_is_not_an_empty_book(tmp_path, error):
     identity = tmp_path, "4" * 32
     book = HobbyLedger(*identity)
-    story = _story(book)
+    _story(book)
     with closing(sqlite3.connect(book.path)) as db:
         if error == "lock":
             db.execute("BEGIN EXCLUSIVE")
         elif error == "attachment":
             db.execute("UPDATE hobby_memories SET print_digest='missing'")
             db.commit()
-        elif error == "unreadable_binding":
-            db.execute("UPDATE hobby_memories SET version=2")
+        elif error == "damaged_attachment":
+            db.execute("UPDATE works SET content='damaged' WHERE kind='cover'")
             db.commit()
         else:
-            db.execute("UPDATE works SET content='damaged' WHERE id=?", (story.id,))
+            db.execute("UPDATE hobby_memories SET version=2")
             db.commit()
         with pytest.raises(hobby_memories.ReadUnavailable):
             read_page(identity, direction="first")

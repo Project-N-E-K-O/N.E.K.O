@@ -2270,8 +2270,8 @@ def journal_print(db, work: Work, edition: int, *, store=None, previous: _LastPr
 
 
 def _cover_projection(
-    db, work_id, title, base, stage, edition, *, lettering=None, store=None, previous=None, checked=False,
-    include_series=True,
+    db, work_id, title, base, stage, edition, *, link: hobby_series.Link | None,
+    lettering=None, previous=None, checked=False,
 ) -> tuple[str, str, hobby_series.Link | None]:
     """Apply the lettering and the illustration to the same verified print."""
     if lettering is None:
@@ -2279,7 +2279,6 @@ def _cover_projection(
     elif lettering not in (cover_title_pair(title) or ()):
         raise ValueError("unknown lettering for this cover")
     expression = hobby_titles.expression(db, work_id, base)
-    link = hobby_series.read(db, work_id, store=store) if include_series else None
     image = base
     if lettering != title or expression is not None or (link and not checked):
         if type(base) is not str or not base.strip():
@@ -2311,10 +2310,18 @@ def _cover_projection(
     return lettering, image, None
 
 
-def project_cover(db, work: Work, edition: int, *, store=None, previous=None, checked=False) -> Work:
+def project_cover(
+    db, work: Work, edition: int, *, store=None, previous=None, checked=False,
+    verified_series: hobby_series.Link | None = None,
+) -> Work:
+    link = verified_series
+    if link is None:
+        link = hobby_series.read(db, work.id, store=store)
+    elif (link.cover_id, link.cover_edition) != (work.id, edition):
+        raise ValueError("illustration does not match the requested edition")
     title, content, series = _cover_projection(
         db, work.id, work.title, work.content, work.stage, edition,
-        store=store, previous=previous, checked=checked,
+        link=link, previous=previous, checked=checked,
     )
     if series is None and title == work.title and content == work.content:
         return work
@@ -2326,7 +2333,8 @@ def cover_print(
 ) -> tuple[str, str]:
     """Reproduce the same visible print for a frozen source or display receipt."""
     return _cover_projection(
-        db, work_id, title, base, stage, edition, lettering=lettering, include_series=include_series,
+        db, work_id, title, base, stage, edition, lettering=lettering,
+        link=hobby_series.read(db, work_id) if include_series else None,
     )[:2]
 
 
