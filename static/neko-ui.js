@@ -1984,15 +1984,17 @@
         bar.thumb.style[y ? 'height' : 'width'] = `${css(size)}px`;
         bar.thumb.style[y ? 'width' : 'height'] = '';
         bar.thumb.style.transform = y ? `translateY(${css(offset)}px)` : `translateX(${css(offset)}px)`;
-        root.classList.toggle('is-active', !!bar.active && bar.active === m.target);
+        // 内外两层交替滚动时，保持滑块的透明度，避免每次换目标都从透明开始。
+        const active = bar.active === m.target;
+        const continuingScroll = active && root.classList.contains('is-active');
+        root.classList.toggle('is-active', active);
         root.classList.toggle('is-dragging', !!bar.drag);
         // 淡出期间记住原来的滚动区，指针移回来时从当前透明度接着淡入。
         if (!bar.shown) {
             bar.shown = true;
             root.classList.add('is-on');
         }
-        if (targetChanged) {
-            // 只有换到另一块时才从透明开始。
+        if (targetChanged && !continuingScroll) {
             root.classList.add('is-entering');
             void getComputedStyle(root).opacity;
             root.classList.remove('is-entering');

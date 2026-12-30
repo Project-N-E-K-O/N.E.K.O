@@ -380,6 +380,31 @@ def test_switching_scrollers_fades_in_without_animating_thumb_length(spage: Page
 
 
 @pytest.mark.frontend
+def test_concurrent_scrolls_do_not_restart_the_thumb_fade(spage: Page) -> None:
+    spage.emulate_media(reduced_motion="no-preference")
+    _install(spage, NESTED)
+    spage.mouse.move(400, 240)
+    spage.wait_for_timeout(FADE_MS)
+    spage.mouse.wheel(0, 20)
+    spage.wait_for_selector(".nk-floatbar--y.is-active")
+    # An auto-following log scrolls between wheel events on the surrounding panel.
+    spage.evaluate("""() => {
+        window.fades = 0;
+        document.addEventListener('transitionrun', event => {
+            if (event.propertyName === 'opacity' && event.target.matches('.nk-floatbar--y.is-on')) {
+                window.fades++;
+            }
+        });
+        document.getElementById('inner').scrollTop = 40;
+    }""")
+    spage.wait_for_timeout(100)
+    spage.mouse.wheel(0, 20)
+    spage.wait_for_function("document.getElementById('outer').scrollTop > 20")
+    spage.wait_for_timeout(100)
+    assert spage.evaluate("window.fades") == 0
+
+
+@pytest.mark.frontend
 def test_returning_to_the_same_scroller_resumes_the_fade(spage: Page) -> None:
     spage.emulate_media(reduced_motion="no-preference")
     _install(spage, BOX)
