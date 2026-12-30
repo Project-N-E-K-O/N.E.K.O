@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import type { LifeAction, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
+import type { LifeAction, LifeMemoryArticle, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
 import App, { COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS } from '../App';
 import type { ChatMessage } from '../message-schema';
 import { LifeSurface } from './LifeSurface';
@@ -31,7 +31,7 @@ function lastMemoryId() {
   if (!('memory_request' in action)) throw new Error('Expected a correlated album read');
   return action.memory_request;
 }
-function deliver(memory_request: string, item: typeof article | null, role = 'A') {
+function deliver(memory_request: string, item: LifeMemoryArticle | null, role = 'A') {
   act(() => {
     window.dispatchEvent(new CustomEvent('neko:life-memory', {
       detail: { lanlan_name: role, revision: 'r1', memory_request, article: item },
@@ -133,8 +133,117 @@ it('only requests the latest linked story on demand, with an explicit empty resu
   expect(send).toHaveBeenCalledWith(expect.anything(), { op: 'show_source', memory_request: tag });
   deliver(tag, null);
   push({ can_read_memory: true, op: 'show_source', result: 'ok', memory_request: tag });
-  expect(screen.getByText('No stories in this collection yet.')).toBeVisible();
+  expect(screen.getByText('No works in this collection yet.')).toBeVisible();
   expect(button('view_source')).toBeNull();
+});
+
+const desk = { ...story, can_browse_album: true };
+const solo = { kind: 'journal', key: 'a1', title: 'Rain', text: 'A quiet morning.', created: '2026-12-25',
+  position: 1, total: 3 } as const;
+const linked = { ...article, kind: 'journal', key: 'b2', position: 2, total: 3, related_title: 'Tomorrow' } as const;
+const painting = { kind: 'cover', key: 'c3', position: 3, total: 3, title: 'Tomorrow', created: '2026-12-26',
+  image: article.source_image, related_title: 'Rain' } as const;
+function acceptPage(item: LifeMemoryArticle | null, memory_request = lastMemoryId()) {
+  deliver(memory_request, item);
+  push({ ...desk, op: 'show_source', result: 'ok', memory_request });
+}
+
+it.each(['compact', 'full'] as const)('pages through finished %s works without losing the current story', mode => {
+  push(desk);
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  expect(button('afternoons')).toHaveTextContent('Current work');
+  expect(send).not.toHaveBeenCalled();
+  click('album');
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'show_source', memory_request: lastMemoryId(), album: 'last' });
+  acceptPage(painting);
+  expect(screen.getByAltText('Tomorrow')).toHaveAttribute('src', painting.image);
+  expect(button('album_related')).toHaveTextContent('Earlier story');
+  expect(button('album_last')).toBeDisabled();
+  expect(button('album_next')).toBeDisabled();
+  click('album_first');
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'show_source', memory_request: lastMemoryId(), album: 'first' });
+  acceptPage(solo);
+  expect(screen.getByText('Original story')).toBeVisible();
+  expect(screen.getByText('A quiet morning.')).toBeVisible();
+  expect(button('view_source')).toBeNull();
+  expect(button('album_related')).toBeNull();
+  expect(button('album_prev')).toBeDisabled();
+  expect(button('album_first')).toBeDisabled();
+  const reader = screen.getByRole('region', { name: 'Rain' });
+  expect(reader).toHaveFocus();
+  fireEvent.keyDown(reader, { key: 'ArrowLeft' });
+  fireEvent.keyDown(reader, { key: 'ArrowRight', ctrlKey: true });
+  expect(ops()).toHaveLength(2);
+  fireEvent.keyDown(reader, { key: 'ArrowRight' });
+  expect(button('album_next')).toBeDisabled();
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), {
+    op: 'show_source', memory_request: lastMemoryId(), album: 'next', article_key: solo.key,
+  });
+  acceptPage(linked);
+  expect(screen.getByText('Page 2 of 3')).toBeInTheDocument();
+  expect(screen.getByText('One quiet afternoon.')).toBeVisible();
+  expect(button('album_related')).toHaveTextContent('Follow-up illustration');
+  click('view_source');
+  expect(screen.getByText('Our title')).toBeVisible();
+  expect(screen.getByText('Original title · Dusk')).toBeVisible();
+  click('back_to_story');
+  expect(ops()).toHaveLength(3);
+  click('album_related');
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), {
+    op: 'show_source', memory_request: lastMemoryId(), album: 'related', article_key: linked.key,
+  });
+  acceptPage(painting);
+  click('album_related');
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), {
+    op: 'show_source', memory_request: lastMemoryId(), album: 'related', article_key: painting.key,
+  });
+  acceptPage(linked);
+  fireEvent.keyDown(screen.getByRole('region', { name: 'Rain' }), { key: 'ArrowLeft' });
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ album: 'prev', article_key: linked.key }));
+  acceptPage(solo);
+  click('album_last');
+  acceptPage(painting);
+  click('afternoons_back');
+  expect(button('album')).toHaveFocus();
+  click('afternoons');
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'show_source', memory_request: lastMemoryId(), work_key: 'a' });
+  acceptPage(article);
+  expect(button('album_next')).toBeNull();
+  expect(screen.getByText('One quiet afternoon.')).toBeVisible();
+  expect(document.querySelector('[data-message-id], [data-compact-export-history-message-id]')).toBeNull();
+});
+
+it('rejects late page turns after returning, closing or losing the album, even with the same work', () => {
+  push(desk);
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('album');
+  acceptPage(painting);
+  click('album_prev');
+  const first = lastMemoryId();
+  click('afternoons_back');
+  click('album');
+  const second = lastMemoryId();
+  acceptPage(linked, first);
+  expect(screen.queryByText('One quiet afternoon.')).toBeNull();
+  acceptPage(painting, second);
+  click('album_related');
+  const third = lastMemoryId();
+  click('close');
+  acceptPage(linked, third);
+  click('toggle');
+  expect(button('album')).toBeEnabled();
+  click('album');
+  acceptPage(linked);
+  click('album_first');
+  const fourth = lastMemoryId();
+  push({ ...desk, can_browse_album: false });
+  expect(button('album')).toBeNull();
+  expect(button('afternoons')).toBeEnabled();
+  acceptPage(solo, fourth);
+  expect(screen.queryByText('A quiet morning.')).toBeNull();
+  expect(button('album')).toBeEnabled();
 });
 
 it('discards a previous album request on close, visit, role change or revision change', () => {

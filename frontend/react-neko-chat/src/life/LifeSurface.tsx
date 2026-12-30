@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { LifeAction, LifeMemoryArticle, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
-import { AfternoonPage } from './AfternoonPage';
+import { AfternoonPage, type AlbumTurn } from './AfternoonPage';
 import { i18n } from '../i18n';
 import type { ChatMessage } from '../message-schema';
 import { NekoIcon } from '../ui/NekoIcon';
@@ -16,7 +16,9 @@ type Props = {
   historyOpen?: boolean;
 };
 type ArchivePage = { revision: string; entry: NonNullable<LifeSnapshot['archive']> | null };
-type Reading = { revision: string; workKey?: string; source?: string; article: LifeMemoryArticle | null; cover: boolean };
+type Reading = {
+  revision: string; workKey?: string; source?: string; article: LifeMemoryArticle | null; cover: boolean; album: boolean;
+};
 type MemoryResponse = { lanlan_name: string; revision: string; memory_request: string; article: LifeMemoryArticle | null };
 let memorySequence = 0;
 let archiveSequence = 0;
@@ -79,6 +81,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   } | null>(null);
   const [archive, setArchive] = useState<ArchivePage | null>(null);
   const [reading, setReading] = useState<Reading | null>(null);
+  const returnTo = useRef<'album' | 'afternoons' | null>(null);
   const inbox = useRef<{ id: string; article?: LifeMemoryArticle | null } | null>(null);
   const busy = request?.action.op;
   const ambiguousWork = useRef(false);
@@ -100,9 +103,10 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   const working = !preparing && view.working;
   const discover = view.discover && view.mode === 'leisure' && work?.complete;
   const canRead = open && enabled && !preparing && view.can_read_memory === true;
+  const canPage = canRead && view.can_browse_album === true;
   const source = work?.kind === 'journal' ? work.source_title : undefined;
   const issue = canRead && reading?.revision === revision && reading.workKey === work?.key
-    && reading.source === source ? reading : null;
+    && reading.source === source && (!reading.album || canPage) ? reading : null;
   const canBrowse = enabled && !preparing && view.can_browse_archive === true;
   const page = canBrowse && archive?.revision === revision ? archive : null;
   const activity = enabled && !preparing ? view.activity : null;
@@ -134,6 +138,10 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
 
   useEffect(() => {
     if (reading && !issue) setReading(null);
+    if (!issue && returnTo.current) {
+      root.current?.querySelector<HTMLButtonElement>('[data-life-action="' + returnTo.current + '"]')?.focus();
+      returnTo.current = null;
+    }
     if (!canRead) return;
     // The host emits the article once, immediately before its matching
     // snapshot. Keep it off the window, transcript and persistent state.
@@ -235,7 +243,8 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
     if (!request && view.op === 'work') ambiguousWork.current = false;
     if (!request) return;
     if (request.action.op === 'show_source') {
-      if (!canRead || request.from.revision !== revision || request.from.work?.key !== work?.key
+      if (!canRead || (request.action.album && !canPage)
+        || request.from.revision !== revision || request.from.work?.key !== work?.key
         || request.from.work?.source_title !== work?.source_title) {
         setRequest(null);
         return;
@@ -275,12 +284,14 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       const op = request.interrupt;
       if (send(view, { op })) setRequest({ action: { op }, from: view, interrupt: op });
       else setError('unavailable');
-    } else if (busy === 'show_source') {
+    } else if (request.action.op === 'show_source') {
       const article = inbox.current?.article;
       inbox.current = null;
-      if (view.result !== 'ok' || article === undefined || (source && article?.source_title !== source)) {
+      const album = !!request.action.album;
+      // A collection page has its own provenance, independent of the draft on the desk.
+      if (view.result !== 'ok' || article === undefined || (!album && source && article?.source_title !== source)) {
         setError(view.result === 'stale' ? 'stale' : 'unavailable');
-      } else setReading({ revision, workKey: work?.key, source, article, cover: false });
+      } else setReading({ revision, workKey: work?.key, source, article, album, cover: false });
     } else if (view.result !== 'ok' && !unavailableWork) {
       setError(view.result === 'stale' ? 'stale' : 'unavailable');
     } else if (busy === 'archive') {
@@ -291,7 +302,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       openHistory?.({ persist: false });
       setOpen(false);
     }
-  }, [busy, request, view, openHistory, open, canBrowse, revision, entering, unavailableWork, canRead, work?.key, source]);
+  }, [busy, request, view, openHistory, open, canBrowse, revision, entering, unavailableWork, canRead, canPage, work?.key, source]);
 
   function act(action: LifeAction) {
     const interrupt = action.op === 'leisure' || action.op === 'disable' ? action.op : undefined;
@@ -318,6 +329,12 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   }
   const readStory = () => act({ op: 'show_source', memory_request: 'story_' + ++memorySequence,
     ...(source && work ? { work_key: work.key } : {}) });
+  function readAlbum(album: AlbumTurn) {
+    if (!canPage || busy) return;
+    const memory_request = 'story_' + ++memorySequence;
+    if (album === 'first' || album === 'last') act({ op: 'show_source', memory_request, album });
+    else if (issue?.article?.key) act({ op: 'show_source', memory_request, album, article_key: issue.article.key });
+  }
   const button = (op: Exclude<LifeAction['op'], 'opened' | 'choose' | 'feedback' | 'archive' | 'show_archive' | 'show_source'>, text: React.ReactNode) =>
     <button type="button" disabled={op === 'leisure' ? !canInterrupt : blocked}
       data-life-action={op} onClick={() => act({ op })}>{text}</button>;
@@ -341,7 +358,12 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
         data-compact-geometry-owner="surface" data-compact-geometry-item="lifePanel">
         <div className={'life-row life-heading' + (issue ? ' is-reading' : '')}>
           {!issue && <strong>{page?.entry ? tr('archiveNumber', 'Draft {{number}}', { number: String(page.entry.position) }) : shelf}</strong>}
-          {issue ? <button type="button" data-life-action="afternoons_back" onClick={() => setReading(null)}>
+          {issue ? <button type="button" data-life-action="afternoons_back" onClick={() => {
+            returnTo.current = issue.album ? 'album' : 'afternoons';
+            setReading(null);
+            setRequest(null);
+            setError(null);
+          }}>
             <NekoIcon name="chev-left" />{tr('backToDesk', 'Back to studio')}</button>
             : page ? <button type="button" data-life-action="archive_back" onClick={() => {
             setArchive(null);
@@ -353,7 +375,8 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
           <button type="button" data-life-action="close" aria-label={tr('close', 'Close')}
             onClick={() => { setOpen(false); toggle.current?.focus(); }}><NekoIcon name="x" /></button>
         </div>
-        {issue ? <AfternoonPage article={issue.article} cover={issue.cover}
+        {issue ? <AfternoonPage key={issue.article?.key} article={issue.article} cover={issue.cover}
+          navigate={issue.album ? readAlbum : undefined} busy={!!busy}
           turn={() => setReading({ ...issue, cover: !issue.cover })} />
           : page ? <Archive entry={page.entry} read={readArchive} busy={!!busy} /> : enabled && <>
           <div className="life-draft">
@@ -371,13 +394,15 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
           {canRead && source && <button type="button" className="life-inspiration" data-life-action="afternoons"
             disabled={!!busy} onClick={readStory}>
             <NekoIcon name="book" entry />
-            <span><small>{tr('inspiration', 'Inspiration')}</small>{source}</span>
+            <span><small>{canPage && tr('currentDraft', 'Current work') + ' · '}{tr('inspiration', 'Inspiration')}</small>{source}</span>
             <NekoIcon name="chev-right" />
           </button>}
           <div className="life-row">
             {work && button('show_work', tr('open', 'View original'))}
             {button('show_book', tr('book', 'Sketchbook'))}
-            {canRead && !source && <button type="button" data-life-action="afternoons" disabled={!!busy}
+            {canPage ? <button type="button" className="life-album" data-life-action="album" disabled={!!busy}
+              onClick={() => readAlbum('last')}><NekoIcon name="book" />{tr('afternoonsLabel', 'Afternoon album')}</button>
+              : canRead && !source && <button type="button" data-life-action="afternoons" disabled={!!busy}
               onClick={readStory}>{tr('afternoonsLabel', 'Afternoon album')}</button>}
             {canBrowse && <button type="button" data-life-action="archive" disabled={!!busy}
               onClick={() => readArchive()}>{tr('viewDraft', 'View earlier drafts')}</button>}
