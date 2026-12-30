@@ -305,7 +305,11 @@ class _Page:
             shown = self.last and self.last.get("plan")
             if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
                 return
-        self.dirty = self.withdrawn = False
+        # A source reply cannot carry a discovery. Let the queued push
+        # reconsider that completion after this read releases the page lock.
+        if op != "show_source" or not surface.pending:
+            self.dirty = False
+        self.withdrawn = False
         version, activity, agenda, confirmed = self._snapshot()
         if version != self.version or not self._same_priority(agenda):
             if self.opening is None:
