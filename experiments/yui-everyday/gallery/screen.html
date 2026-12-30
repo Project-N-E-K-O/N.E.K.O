@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<title></title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="go" viewBox="0 0 24 24"><path d="M4 12H20M14 6l6 6-6 6"/></symbol>
+  <symbol id="film" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3"/></symbol>
+  <symbol id="re" viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8.2 8.2 0 1 1 1.5 6"/></symbol>
+  <symbol id="wave" viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></symbol>
+  <symbol id="playIcon" viewBox="0 0 24 24"><path d="M6 4v16l14-8z" fill="currentColor" stroke-width="1"/></symbol>
+  <symbol id="stopIcon" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+  <symbol id="headphones" viewBox="0 0 24 24"><path d="M3 15v-3a9 9 0 0 1 18 0v3"/><rect x="3" y="12" width="5" height="9" rx="2"/><rect x="16" y="12" width="5" height="9" rx="2"/></symbol>
+  <symbol id="paw" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><ellipse cx="4.1" cy="10" rx="2.2" ry="3.2" transform="rotate(-23 4 10)"/><ellipse cx="9.1" cy="5.7" rx="2.3" ry="3.2"/><ellipse cx="15.3" cy="5.7" rx="2.3" ry="3.2"/><ellipse cx="20.2" cy="10" rx="2.2" ry="3.2" transform="rotate(23 20 10)"/><path d="M6 15q6-9 12 0c4 5 0 8-4 6q-2-1-4 0c-4 2-8-1-4-6"/></g></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+</svg>
+<div class="sky" aria-hidden="true"><canvas id="platform"></canvas></div>
+<main>
+  <header>
+    <canvas id="lamp" aria-hidden="true" width="392" height="320"></canvas>
+    <div class="heading"><p class="cap"><span data-i18n="artist"></span><i></i><span data-i18n="lead"></span></p>
+      <h1 data-i18n="title"></h1><p class="line" data-i18n="quote"></p>
+    </div>
+  </header>
+  <section class="show" data-aria="show">
+    <figure class="screen">
+      <div class="frame">
+        <video id="movie" controls preload="auto" playsinline ></video>
+        <button id="bigPlay" data-aria="playFilm"><svg class="icon"><use href="#playIcon"/></svg></button>
+        <div id="missing" role="status" hidden><span data-i18n="missing"></span><button id="retry" data-i18n="retry"></button></div>
+      </div>
+      <figcaption>
+        <div class="caption" aria-live="polite"><span id="now"></span><span id="mode"></span></div>
+        <div class="tools">
+          <button id="rewind"><svg class="icon"><use href="#re"/></svg><span data-i18n="replay"></span></button>
+          <a href="#listen" id="jump"><svg class="icon"><use href="#headphones"/></svg><span data-i18n="jump"></span></a>
+        </div>
+      </figcaption>
+    </figure>
+    <aside class="ticket">
+      <section aria-labelledby="langLabel"><h2 id="langLabel" data-i18n="voice"></h2><div id="languages"></div></section>
+      <section aria-labelledby="routeLabel"><h2 id="routeLabel"><span data-i18n="scenes"></span><small data-i18n="answers"></small></h2>
+        <div class="routes">
+          <button data-route="a"><b>A</b><span data-i18n="a"></span></button>
+          <button data-route="b"><b>B</b><span data-i18n="b"></span></button>
+          <button data-route="meet" id="meetFilm"><svg class="icon"><use href="#playIcon"/></svg><span data-i18n="watch"></span></button>
+          <div class="moreFilms">
+            <button data-route="daily" id="dailyFilm"><svg class="icon"><use href="#playIcon"/></svg><span data-i18n="four"></span></button>
+            <button data-route="live" id="live"><svg class="icon"><use href="#film"/></svg><span data-i18n="live"></span></button>
+          </div>
+        </div>
+      </section>
+      <div class="rip" aria-hidden="true"></div>
+      <nav data-aria="playable">
+        <a id="first" class="cta"><svg class="icon"><use href="#paw"/></svg><span data-i18n="first"></span></a>
+        <a id="days" data-aria="allDays"><span data-i18n="days"></span><svg class="icon"><use href="#go"/></svg></a>
+        <a id="try" data-i18n="dayPlay"></a>
+        <a id="daily" data-i18n="dailyPlay"></a>
+      </nav>
+    </aside>
+  </section>
+  <section id="listen" aria-labelledby="hearTitle">
+    <div class="review-head">
+      <h2 id="hearTitle"><svg class="icon"><use href="#wave"/></svg><span data-i18n="review"></span></h2>
+      <div class="chapters" role="group" data-aria="chapter">
+        <button data-chapter="meet" data-i18n="meet"></button>
+        <button data-chapter="story"></button>
+        <button data-chapter="ten" data-i18n="ten"></button>
+        <button data-chapter="daily" data-i18n="daily"></button>
+        <button data-chapter="extra" data-i18n="extra"></button>
+      </div>
+      <select id="dub" data-aria="chooseLang"></select>
+    </div>
+    <div class="review">
+      <div class="reading">
+        <div class="quote-head"><span id="lineNo"></span><span id="detail"></span></div>
+        <div class="words" aria-live="polite"><p id="local"></p><p id="original" lang="zh-CN" hidden></p></div>
+        <div class="transport">
+          <button id="hear"><svg class="icon"><use href="#playIcon"/></svg><span></span></button>
+          <button id="compare"><svg class="icon"><use href="#headphones"/></svg><span></span></button>
+          <div class="step">
+            <button id="prev" data-aria="previous"><svg class="icon"><use href="#arrow"/></svg></button>
+            <button id="next" data-aria="next"><svg class="icon"><use href="#arrow"/></svg></button>
+          </div>
+        </div>
+        <p id="voiceError" role="status" hidden></p>
+      </div>
+      <div id="playlist" role="group" data-aria="pickLine"></div>
+    </div>
+    <audio id="take" preload="none"></audio>
+  </section>
+  <footer class="studio">
+    <strong data-i18n="links"></strong>
+    <a id="guide"><span data-i18n="guide"></span><svg class="icon"><use href="#go"/></svg></a>
+    <a id="firstFilm" data-i18n="realFirst"></a>
+    <a id="audition" data-i18n="audition"></a>
+    <a href="props.png" data-i18n="props"></a>
+  </footer>
+</main>
+<script>/*LANTERN*/</script>
+<script>/*STATION*/</script>
+<script>/*MEDIA*/</script>
+</body>
+</html>

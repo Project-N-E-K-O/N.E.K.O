@@ -1,0 +1,59 @@
+{
+  "title": "Se busca dragón",
+  "intro": "En «Aspecto de Chara», elige la cara que pondrá Youyi al hacer de dragón. Es una vista previa. No se guardan los ajustes.",
+  "outro": "Si no ves «Vista previa de movimiento» en «Aspecto de Chara», abre «Modelos». Elige una expresión y pulsa «Reproducir» en la fila de la carita para verla durante unos cinco segundos.",
+  "steps": {
+    "star": [
+      "Pulsa la estrella de cuatro puntas junto a Youyi",
+      "Se abrirá el panel de accesos rápidos."
+    ],
+    "settings": [
+      "Pulsa «Ajustes» al pie del panel",
+      "Busca el aspecto en «Personaje»."
+    ],
+    "character": [
+      "Abre «Personaje» a la izquierda",
+      "La tarjeta, el aspecto y la voz se ajustan por separado."
+    ],
+    "model": [
+      "Pulsa «Aspecto de Chara»",
+      "La personalidad está en «Tarjeta de personaje» y la voz en «Clon de voz»."
+    ],
+    "modelSettings": [
+      "Pulsa el icono del gato junto al panel derecho",
+      "En «Modelos», busca «Vista previa de movimiento»."
+    ],
+    "chooseExpr": [
+      "Busca la carita en «Vista previa de movimiento»",
+      "Pulsa esa fila para probar una expresión de Youyi."
+    ],
+    "pickExpression": [
+      "Elige una expresión de la lista",
+      "Si ves «xxy», prueba los ojos de estrella. También puedes elegir otra expresión. No hace falta guardar."
+    ],
+    "play": [
+      "Pulsa el botón de reproducción de la derecha",
+      "Fíjate en sus ojos."
+    ],
+    "revert": [
+      "Cierra «Aspecto de Chara» cuando termines",
+      "La expresión vuelve a la normalidad tras unos cinco segundos."
+    ],
+    "back": [
+      "Volvamos a la audición",
+      "Cierra «Ajustes» o salta este paso para dejar la ventana abierta."
+    ],
+    "withoutPreview": [
+      "Sigue la audición",
+      "Esta vez fíjate en la gema. Si las ventanas de ajustes o aspecto siguen abiertas, puedes cerrarlas sin guardar."
+    ],
+    "choice": [
+      "Al dragón le gusta la gema que tienes en la mano",
+      "¿Se la prestas?"
+    ]
+  },
+  "labels": {
+    "lend": "Vale, te dejo tocarla un poquito.",
+    "reject": "Lo siento, dragón. No te doy el papel."
+  }
+}

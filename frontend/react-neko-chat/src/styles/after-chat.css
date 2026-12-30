@@ -1,0 +1,111 @@
+/* Use the existing choice anchor. The desktop host measures this heading
+   and each native option to set the transparent window's interactive area. */
+.after-chat-ideas.composer-galgame-slot.is-open {
+  max-height: min(30vh, 208px);
+  padding: 3px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.after-chat-ideas .after-chat-heading {
+  gap: 4px;
+  padding: 3px 4px 3px 10px;
+  flex-wrap: nowrap;
+  box-sizing: border-box;
+}
+
+.after-chat-ideas .after-chat-heading > span {
+  padding: 0 4px;
+  text-wrap: pretty;
+}
+
+.after-chat-ideas .after-chat-heading > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 8px;
+  min-height: 28px;
+  margin-inline-start: 0;
+  color: var(--nk-primary-ink-base);
+  cursor: pointer;
+}
+
+.after-chat-ideas .after-chat-heading > button[data-yui15-dismiss] {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  color: var(--nk-ink-2);
+}
+
+.after-chat-ideas .after-chat-heading > button[data-yui15-dismiss]:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+}
+
+.after-chat-ideas .nk-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.after-chat-ideas .composer-galgame-option > .nk-icon {
+  color: var(--nk-primary-ink-base);
+  margin-block-start: 2px;
+}
+
+.after-chat-ideas .composer-galgame-option > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.after-chat-ideas .after-chat-heading:not(:has(> span)) {
+  margin-inline-start: auto;
+  width: fit-content;
+  border-radius: var(--nk-r-pill);
+  padding-inline-start: 4px;
+}
+
+/* In the smallest full chat window the controls can leave less than
+   half a line for the question. Give it a row and keep the first action
+   within reach. Further replies scroll inside the existing panel. */
+@media (max-width: 419px), (max-height: 419px) {
+  .composer-choice-layer[data-chat-surface-mode="full"] .after-chat-ideas {
+    max-height: clamp(132px, 30vh, 208px);
+  }
+
+  .composer-choice-layer[data-chat-surface-mode="full"] .after-chat-heading {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 0;
+    padding: 0;
+  }
+
+  .composer-choice-layer[data-chat-surface-mode="full"] .after-chat-heading > span {
+    flex-basis: 100%;
+    line-height: 1.25;
+    text-wrap: wrap;
+  }
+}
+
+/* Keep the start of the next reply in view when the user opens the
+   list. Retain the standard font size and the full chat's tap targets. */
+@media (max-height: 419px) {
+  .composer-choice-layer[data-chat-surface-mode="full"] .after-chat-ideas[data-mode="open"] {
+    max-height: 138px;
+  }
+
+  :root footer.composer-panel.chat-surface-mode-full .after-chat-ideas[data-mode="open"] .composer-galgame-options {
+    gap: 2px;
+    margin-block: 2px;
+  }
+
+  :root footer.composer-panel.chat-surface-mode-full .after-chat-ideas[data-mode="open"] .composer-galgame-option {
+    gap: 4px;
+    padding: 1px 5px 1px 4px;
+    line-height: 1.25;
+  }
+}

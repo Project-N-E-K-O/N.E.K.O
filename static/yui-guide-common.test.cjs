@@ -1631,7 +1631,7 @@ test('externalized chat spotlight ownership stops home overlay spotlight trackin
     assert.match(directorSource, /beforeExternalizedSpotlight: \(\) => this\.clearHomeSpotlightsForExternalizedChat\(\)/);
 });
 
-test('new user icebreaker clears and locks choice prompt while advancing branches', () => {
+test('new user icebreaker consumes and locks choice prompt while advancing branches', () => {
     const source = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/icebreaker/new-user-icebreaker.js'), 'utf8');
     const advanceWithChoiceStart = source.indexOf('    function advanceWithChoice(session, option, choice, label, choiceNodeId) {');
     assert.notEqual(advanceWithChoiceStart, -1, 'expected advanceWithChoice definition');
@@ -1641,7 +1641,8 @@ test('new user icebreaker clears and locks choice prompt while advancing branche
     const handleChoiceBlock = getBalancedBlockFrom(source, handleChoiceStart);
 
     assert.match(handleChoiceBlock, /if \(session\.choiceInFlight \|\| session\.freeTextInFlight\) return;/);
-    assert.match(handleChoiceBlock, /session\.choiceInFlight = true;\s*clearChoicePrompt\(\);/);
+    assert.match(handleChoiceBlock, /session\.choiceInFlight = true;\s*consumeChoicePrompt\(node, session\.localeData\);/);
+    assert.ok(handleChoiceBlock.indexOf('consumeChoicePrompt(') < handleChoiceBlock.indexOf("appendChatMessage('user'"));
     assert.match(
         handleChoiceBlock,
         /appendChatMessage\('user'[\s\S]*\)\.then\(function \(message\) \{[\s\S]*return advanceWithChoice\(session,\s*option,\s*choice,\s*label,\s*choiceNodeId\);/
@@ -1655,6 +1656,41 @@ test('new user icebreaker clears and locks choice prompt while advancing branche
         handleChoiceBlock,
         /\.catch\(function \(error\) \{[\s\S]*session\.choiceInFlight = false;\s*setChoicePrompt\(node,\s*session\.localeData\);/
     );
+});
+
+test('both candy questions reserve input through the next response', async () => {
+    const source = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/icebreaker/new-user-icebreaker.js'), 'utf8');
+    const functions = ['setChoicePrompt', 'consumeChoicePrompt', 'clearChoicePrompt'].map(name => {
+        const start = source.indexOf('    function ' + name + '(');
+        assert.notEqual(start, -1, 'expected ' + name + ' definition');
+        return getBalancedBlockFrom(source, start);
+    });
+    const events = [];
+    const context = vm.createContext({
+        activeSession: { sessionId: 'fixture' }, SOURCE: 'new_user_icebreaker',
+        window: { __NEKO_MULTI_WINDOW__: true }, firstSeatPrompts: new WeakSet(), seatScene: null,
+        shouldRenderIcebreakerOnLocalChatHost: () => false,
+        buildPromptOptions: node => node.options,
+        broadcastIcebreakerChoicePrompt: prompt => events.push(structuredClone(prompt)),
+        broadcastIcebreakerClearChoicePrompt: sessionId => events.push({ cleared: sessionId }),
+    });
+    vm.runInContext(functions.join('\n'), context);
+    const options = [{ choice: 'A', label: 'example' }];
+    const base = { sessionId: 'fixture', gameType: 'new_user_icebreaker' };
+    for (const clip of [1601, 1604, undefined]) {
+        const node = { clip, options };
+        const delivered = context.setChoicePrompt(node, {}, 750);
+        // Bind input immediately. Only button visibility waits for revealDelayMs.
+        assert.deepEqual(events.shift(), {
+            ...base, options, revealDelayMs: 750, ...(clip ? { seatStage: 'question' } : {}),
+            ...(clip === 1604 ? { day1SeatHint: 'hide' } : {}),
+        });
+        assert.equal(await delivered, true);
+        context.consumeChoicePrompt(node, {});
+        assert.deepEqual(events.splice(0), [clip === 1601 || clip === 1604
+            ? { ...base, options: [], seatStage: 'waiting', revealDelayMs: 0 }
+            : { cleared: 'fixture' }]);
+    }
 });
 
 test('new user icebreaker exports state used by greeting gating', () => {

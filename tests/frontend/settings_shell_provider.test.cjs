@@ -179,6 +179,27 @@ test('the avatar kind the shell keeps is readable but cannot be written', async 
     }
 });
 
+test('the independent settings window follows the pet presence capability and writes through the pet', async () => {
+    const window = load({ withStore: true });
+    const key = 'live2dPresenceEnabled';
+    const prefs = { available: true, avatarKind: 'live2d', storeKeys: [key], [key]: true };
+    const shell = fakeShell(snapshotWith({ petPrefs: prefs }));
+    const provider = window.NekoSettingsShellProvider.create(shell.bridge);
+    await provider.start();
+    const store = window.NekoSettingsStore;
+    store.use(provider);
+    assert.equal(store.isAvailable(key), true);
+    assert.equal(store.get(key), true);
+    assert.equal((await store.set(key, false)).ok, true);
+    assert.deepEqual(plain(shell.patches), [['petPreference', { key, value: false }]]);
+    assert.equal(store.get(key), false);
+    for (const petPrefs of [{ ...prefs, unavailableKeys: [key] }, { ...prefs, available: false }, { available: true }]) {
+        shell.push(snapshotWith({ petPrefs }));
+        assert.equal(store.isAvailable(key), false);
+    }
+    provider.stop();
+});
+
 test('pet page keys are written as petPreference and the cache is fresh by the time the answer comes', async () => {
     const window = load();
     const shell = fakeShell(snapshotWith());

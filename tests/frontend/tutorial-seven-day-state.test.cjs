@@ -89,7 +89,8 @@ test('legacy home completion migrates into the unified Day 1 round state once', 
 
     const state = stateApi.loadState({ storage, today: '2026-07-22' });
 
-    assert.equal(state.version, 2);
+    assert.equal(state.version, 3);
+    assert.equal(state.autoStopped, true);
     assert.deepEqual(state.completedRounds, [1]);
     assert.deepEqual(state.skippedRounds, []);
     assert.equal(state.legacyMigrationCompleted, true);
@@ -162,24 +163,24 @@ test('legacy-only local completion cannot overwrite initialized server progress'
     );
 });
 
-test('the unified scheduler advances one round on each of the first seven calendar days', () => {
+test('the unified scheduler advances one round on each of the first fifteen calendar days', () => {
     const storage = createMemoryStorage();
     let state = stateApi.loadState({ storage, today: '2026-07-01' });
 
-    for (let day = 1; day <= 7; day += 1) {
+    for (let day = 1; day <= 15; day += 1) {
         const today = `2026-07-${String(day).padStart(2, '0')}`;
         assert.equal(stateApi.getNextAutoRound(state, today), day);
         state = stateApi.markRoundOutcome(day, 'complete', { storage, today });
     }
 
-    assert.equal(stateApi.getNextAutoRound(state, '2026-07-08'), null);
-    assert.deepEqual(state.completedRounds, [1, 2, 3, 4, 5, 6, 7]);
+    assert.equal(stateApi.getNextAutoRound(state, '2026-07-16'), null);
+    assert.deepEqual(state.completedRounds, Array.from({ length: 15 }, (_, i) => i + 1));
 });
 
-test('seven cold starts trigger at most once per day and advance through Day 1-7', () => {
+test('fifteen cold starts trigger at most once per day and advance through Day 1-15', () => {
     const storage = createMemoryStorage();
 
-    for (let day = 1; day <= 7; day += 1) {
+    for (let day = 1; day <= 15; day += 1) {
         const today = `2026-07-${String(day).padStart(2, '0')}`;
         let state = stateApi.loadState({ storage, today });
         assert.equal(stateApi.getNextAutoRound(state, today), day);
@@ -195,9 +196,9 @@ test('seven cold starts trigger at most once per day and advance through Day 1-7
         stateApi.markRoundOutcome(day, 'complete', { storage, today });
     }
 
-    const state = stateApi.loadState({ storage, today: '2026-07-08' });
-    assert.deepEqual(state.completedRounds, [1, 2, 3, 4, 5, 6, 7]);
-    assert.equal(stateApi.getNextAutoRound(state, '2026-07-08'), null);
+    const state = stateApi.loadState({ storage, today: '2026-07-16' });
+    assert.deepEqual(state.completedRounds, Array.from({ length: 15 }, (_, i) => i + 1));
+    assert.equal(stateApi.getNextAutoRound(state, '2026-07-16'), null);
 });
 
 test('calendar day delta is stable across a daylight-saving transition', () => {

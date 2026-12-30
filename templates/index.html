@@ -85,6 +85,7 @@
 
     <!-- 教程样式定制 -->
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/tutorial/yui15/guide.css?v={{ static_asset_version }}">
     <!-- APlayer 库（本地） -->
     <link rel="stylesheet" href="/static/libs/APlayer.min.css?v={{ static_asset_version }}">
 </head>
@@ -305,6 +306,11 @@
     <script src="/static/avatar/avatar-popup-common.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/avatar/avatar-ui-popup.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-popup-config.js?v={{ static_asset_version }}" data-shell-dependency></script>
+    {% if tutorial_encounter|default(false) %}
+    <link rel="stylesheet" href="/static/tutorial/encounter-host.css?v={{ static_asset_version }}">
+    <script src="/static/tutorial/yui15/cover.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/encounter-host.js?v={{ static_asset_version }}"></script>
+    {% endif %}
     <script src="/static/avatar/avatar-ui-menu.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-app.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-power.js?v={{ static_asset_version }}"></script>
@@ -322,6 +328,7 @@
     <script src="/static/avatar/avatar-ui-drag.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/seven-day-state.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/yui15/schedule.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/avatar-floating-boot-predictor.js?v={{ static_asset_version }}"></script>
     <script src="/static/live2d/live2d-init.js?v={{ static_asset_version }}" data-shell-dependency></script>
 
@@ -419,13 +426,7 @@
 
     <link rel="stylesheet" href="/static/css/touch-config.css?v={{ static_asset_version }}">
     <script src="/static/touch-config.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day1-home-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day2-screen-voice-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day3-interaction-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day4-companion-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day5-personalization-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day6-agent-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day7-graduation-guide.js?v={{ static_asset_version }}"></script>
+    <!-- Load each day's lesson on demand via the 15-day home runtime. -->
     <script src="/static/tutorial/yui-guide/steps.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/avatar/yui-standin.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/visual/overlay-renderer.js?v={{ static_asset_version }}"></script>
@@ -461,6 +462,10 @@
     <script src="/static/tutorial/core/round-prelude-controller.js?v={{ static_asset_version }}"></script>
     <!-- 通用教程管理器（支持所有页面） -->
     {% include 'templates/_click_guide_scripts.html' %}
+    <script src="/static/tutorial/yui15/relay.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/yui15/chat.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/yui15/view.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/yui15/runtime.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/universal-manager.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/avatar/floating-guide-reset.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/icebreaker/assistant-loading.js?v={{ static_asset_version }}"></script>

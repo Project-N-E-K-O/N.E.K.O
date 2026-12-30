@@ -822,6 +822,12 @@ export function initReturnWindowDrag(rt: UiRuntime): void {
             return !!(bubble && bubble.closest('.neko-idle-return-btn.is-thought-bubble-active'));
         }
 
+        // Native drag shrinks the whole Pet window, even for a stationary press.
+        // Leave the recall button to its normal click handler during this step.
+        const holdingRecall = () => (window as Window & {
+            NekoYui15?: { holdingRecall?: boolean };
+        }).NekoYui15?.holdingRecall === true;
+
         state.handleMouseDown = (event: any) => {
             if (isVisitCatSceneActiveForReturnBallDrag()) return;
             if (event.button !== 0) {
@@ -830,6 +836,7 @@ export function initReturnWindowDrag(rt: UiRuntime): void {
                 return;
             }
             if (isThoughtBubbleEventTarget(event)) return;
+            if (holdingRecall()) return;
             beginDrag(event.screenX, event.screenY, event);
         };
         state.handlePointerDown = (event: any) => {
@@ -863,6 +870,7 @@ export function initReturnWindowDrag(rt: UiRuntime): void {
         state.handleTouchStart = (event: any) => {
             if (isVisitCatSceneActiveForReturnBallDrag()) return;
             if (isThoughtBubbleEventTarget(event)) return;
+            if (holdingRecall()) return;
             const edgeButton = (container.classList && container.classList.contains('neko-idle-return-btn'))
                 ? container : (container.querySelector && container.querySelector('.neko-idle-return-btn'));
             if (window.NekoEdgePeekController && window.NekoEdgePeekController.shouldBlockReturnBallDrag(edgeButton, container)) {

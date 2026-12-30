@@ -85,6 +85,7 @@
         const round = normalizeRound(day);
         const source = options.source || 'home_reset_button';
 
+        if (window.NekoYui15Schedule) return STATE_API.requestReplay(round);
         resetIcebreakerDay(round);
         const state = STATE_API.resetRound(round, { source });
         dispatchGuideResetEvent({ day: round, source, resetAt: state.updatedAt, state });
@@ -94,7 +95,7 @@
     function resetAllGuideRoundState(options = {}) {
         const source = options.source || 'all_tutorial_reset';
 
-        resetAllIcebreakerDays();
+        if (!window.NekoYui15Schedule) resetAllIcebreakerDays();
         const state = STATE_API.resetAll({ source });
         dispatchGuideResetEvent({ day: 'all', source, resetAt: state.updatedAt, state });
         return state;
@@ -154,6 +155,11 @@
     async function resetHomeTutorialDay(day, options = {}) {
         const round = normalizeRound(day);
         const source = options.source || 'home_reset_button';
+        if (window.NekoYui15Schedule) {
+            const state = await window.NekoYui15Schedule.requestReplay(round);
+            showResetToast(round);
+            return state;
+        }
         let state = null;
         const manager = window.universalTutorialManager || null;
         if (manager && typeof manager.resetAvatarFloatingGuideRoundState === 'function') {
@@ -178,6 +184,7 @@
     }
 
     async function resetAllAvatarFloatingGuideDays(options = {}) {
+        if (window.NekoYui15Schedule) await STATE_API.ready();
         const state = resetAllGuideRoundState(options);
         if (typeof STATE_API.flush === 'function') {
             await STATE_API.flush();
@@ -205,7 +212,7 @@
     function showResetToast(day) {
         const message = translateResetMessage(
             'tutorial.reset.daySuccess',
-            '已重置第 {{day}} 天新手教程，请刷新 Neko 后启动。',
+            '已安排重播第 {{day}} 天，刷新主页即可开始。',
             { day }
         );
         if (typeof window.showTutorialResetNotice === 'function') {

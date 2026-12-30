@@ -18,6 +18,7 @@ function getDesktopCompactLayout(event?: Event) {
 }
 
 type CompactChoicePlacementOptions = {
+  storyPlacementKey: string | null;
   galgameOptions: GalgameOption[];
   galgameOptionsLoading: boolean;
   choicePrompt: ChatWindowSchemaProps['choicePrompt'];
@@ -31,6 +32,7 @@ type CompactChoicePlacementOptions = {
 };
 
 export function useCompactChoicePlacement({
+  storyPlacementKey,
   galgameOptions,
   galgameOptionsLoading,
   choicePrompt,
@@ -46,6 +48,12 @@ export function useCompactChoicePlacement({
   const compactVisitLayerRef = useRef<HTMLDivElement | null>(null);
   const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
   const [compactChoiceLayoutPending, setCompactChoiceLayoutPending] = useState(!isCompactSurface);
+  // A new story panel starts in the measurable, inert state used by the
+  // compact fold. Publish its first placement and visibility in one render.
+  const [placedStory, setPlacedStory] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (!storyPlacementKey) setPlacedStory(null);
+  }, [storyPlacementKey]);
   const [layoutCheck, setLayoutCheck] = useState<{ height: number; reveal: () => void } | null>(null);
   const refreshCompactStackPlacement = useCompactStackPlacement({
     enabled: isCompactSurface,
@@ -214,6 +222,7 @@ export function useCompactChoicePlacement({
       const anchor = syncChoiceLayerSurfaceVars(desktopLayout);
       if (!anchor) return;
       const { layerNode: nextLayerNode, surfaceRect } = anchor;
+      if (storyPlacementKey) setPlacedStory(storyPlacementKey);
       const desktopForcedPlacement = desktopLayout?.compactChoicePlacement;
       const layerRect = nextLayerNode.getBoundingClientRect();
       const layerHeight = Math.max(layerRect.height, nextLayerNode.scrollHeight);
@@ -348,7 +357,7 @@ export function useCompactChoicePlacement({
       refreshCompactStackPlacement();
     };
     // 挂着的按钮开合、多一排少一排、换了边：选项跟着让
-  }, [compactChoiceLayerOpen, compactToolbarFootprint, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, refreshCompactStackPlacement, visitBarVisible]);
+  }, [compactChoiceLayerOpen, compactToolbarFootprint, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, storyPlacementKey, refreshCompactStackPlacement, visitBarVisible]);
 
   useEffect(() => {
     if (!isCompactSurface || !visitBarVisible) return;
@@ -388,7 +397,8 @@ export function useCompactChoicePlacement({
     compactChoiceLayerRef,
     compactVisitLayerRef,
     compactChoiceLayerPlacement,
-    compactChoiceLayoutPending,
+    compactChoiceLayoutPending: compactChoiceLayoutPending ||
+      (storyPlacementKey !== null && placedStory !== storyPlacementKey),
     refreshCompactStackPlacement,
   };
 }

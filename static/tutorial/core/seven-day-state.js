@@ -14,7 +14,8 @@
     const STORAGE_KEY = 'neko_avatar_floating_guide_v1';
     const SERVER_STATE_ENDPOINT = '/api/seven-day-tutorial/state';
     const LEGACY_HOME_TUTORIAL_KEYS = Object.freeze(['neko_tutorial_home_yui_v1']);
-    const ROUND_COUNT = 7;
+    const ROUND_COUNT = 15;
+    const REPLAY_SOURCE = 'yui15_replay';
     const RESET_HISTORY_LIMIT = 20;
     let authoritativeReady = false;
     let authoritativeRevision = 0;
@@ -163,8 +164,18 @@
             skippedRounds = omitRound(skippedRounds, 1);
         }
 
+        // A finished seven-day tutorial must stay quiet after the upgrade.
+        // Preserve the actual history. Newly added days are still available on demand.
+        const legacy = !(Number(parsed.version) >= 3);
+        const settled = new Set([...completedRounds, ...skippedRounds]);
+        const legacyFinished = legacy && (
+            [1, 2, 3, 4, 5, 6, 7].every(day => settled.has(day))
+            || (legacyCompletion && !Object.keys(parsed).length)
+            || parsed.never_remind === true || parsed.status === 'never'
+        );
         return {
-            version: 2,
+            version: 3,
+            autoStopped: parsed.autoStopped === true || legacyFinished,
             firstSeenDate: parseCalendarDayNumber(parsed.firstSeenDate) === null
                 ? today
                 : parsed.firstSeenDate,
@@ -301,7 +312,7 @@
         const resetRounds = new Set();
         (Array.isArray(sourceHistory) ? sourceHistory : []).forEach((entry) => {
             const key = getResetHistoryEntryKey(entry);
-            if (!key || knownKeys.has(key)) {
+            if (!key || knownKeys.has(key) || entry.source === REPLAY_SOURCE) {
                 return;
             }
             if (entry.day === 'all') {
@@ -352,7 +363,10 @@
             localState.skippedRounds.filter(round => !serverOnlyResetRounds.has(round))
                 .concat(serverState.skippedRounds.filter(round => !localOnlyResetRounds.has(round)))
         ).filter(round => !completedRounds.includes(round));
-        const baseState = serverOnlyResetRounds.size > 0 ? serverState : localState;
+        const pending = serverState.resetHistory.at(-1);
+        const serverReplay = pending?.source === REPLAY_SOURCE && serverState.manualResetRound
+            && !localState.resetHistory.some(entry => getResetHistoryEntryKey(entry) === getResetHistoryEntryKey(pending));
+        const baseState = serverOnlyResetRounds.size > 0 || serverReplay ? serverState : localState;
         return normalizeState(Object.assign({}, baseState, {
             completedRounds,
             skippedRounds,
@@ -485,8 +499,9 @@
             || JSON.stringify(normalizeRoundList(rawState.completedRounds)) !== JSON.stringify(state.completedRounds)
             || JSON.stringify(normalizeRoundList(rawState.skippedRounds)) !== JSON.stringify(state.skippedRounds);
         if (needsMigration && (!options || options.persistMigration !== false)) {
-            if (!isLegacyOnlyMigration) {
-                state.updatedAt = state.updatedAt || new Date().toISOString();
+            // Schema migration alone must not make an old local snapshot newer than the server.
+            if (!isLegacyOnlyMigration && !Object.keys(rawState).length) {
+                state.updatedAt = new Date().toISOString();
             }
             saveState(state, { storage, syncServer: false });
         }
@@ -624,6 +639,7 @@
             today: todayValue || getTodayLocalDate(),
         });
         const today = todayValue || getTodayLocalDate();
+        if (state.autoStopped && !isReplayPending(state)) return null;
         if (state.manualResetRound) {
             return state.manualResetRound;
         }
@@ -652,7 +668,8 @@
         const state = loadState(options);
         state.currentRound = null;
         if (state.pendingRound === round) state.pendingRound = null;
-        if (state.manualResetRound === round) state.manualResetRound = null;
+        if (state.manualResetRound === round && !isReplayPending(state)) state.manualResetRound = null;
+        if (options?.endState?.day === round) state.lastEndState = options.endState;
         if (normalizedOutcome === 'complete') {
             state.completedRounds = normalizeRoundList(state.completedRounds.concat(round));
             state.skippedRounds = omitRound(state.skippedRounds, round);
@@ -667,6 +684,24 @@
 
     function markDay1Completed(options) {
         return markRoundOutcome(1, 'complete', options);
+    }
+
+    // A one-day replay travels through the existing cross-window reset request.
+    // Unlike an explicit full reset, it never removes the original outcome.
+    function requestReplay(roundValue, options) {
+        const day = requireRound(roundValue);
+        const state = loadState(options);
+        const resetAt = new Date().toISOString();
+        state.manualResetRound = day;
+        state.updatedAt = resetAt;
+        state.resetHistory = state.resetHistory.concat([{ day, source: REPLAY_SOURCE, resetAt }]).slice(-RESET_HISTORY_LIMIT);
+        if (!saveState(state, options)) throw new Error('tutorial_replay_not_saved');
+        return state;
+    }
+
+    function isReplayPending(state) {
+        const request = state.resetHistory.at(-1);
+        return !!state.manualResetRound && request?.source === REPLAY_SOURCE && request.day === state.manualResetRound;
     }
 
     function resetRound(roundValue, options) {
@@ -703,6 +738,7 @@
         const state = loadState(options);
         const resetAt = new Date().toISOString();
         state.firstSeenDate = resolveToday(options);
+        state.autoStopped = false;
         state.completedRounds = [];
         state.skippedRounds = [];
         state.currentRound = null;
@@ -754,6 +790,12 @@
         state.lastAutoShownRound = null;
         state.lastAutoShownDate = '';
         state.lastAutoReservationId = '';
+        // Keep rollback and an explicit opt-out together in a single revision.
+        if (options?.stopAuto === true) {
+            state.autoStopped = true;
+            if (state.pendingRound === round) state.pendingRound = null;
+            if (state.manualResetRound === round && !isReplayPending(state)) state.manualResetRound = null;
+        }
         state.updatedAt = new Date().toISOString();
         saveState(state, options);
         return true;
@@ -784,6 +826,8 @@
         getNextAutoRound,
         markRoundOutcome,
         markDay1Completed,
+        requestReplay,
+        isReplayPending,
         resetRound,
         resetAll,
         markAutoStartReservation,

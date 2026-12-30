@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "要是换我买……给你挑颗酸到眯眼的？",
+    "replies": [
+      "这回我想试试薄荷味的。",
+      "（捏响糖纸）我挑最响的那颗。"
+    ],
+    "context": "悠怡把买草莓糖的人和吃糖的人弄混了。"
+  },
+  "zh-TW": {
+    "line": "換我買的話……要不要來顆酸到瞇眼的？",
+    "replies": [
+      "這次我想試試薄荷口味。",
+      "（捏捏糖果紙）我要挑最響的那顆。"
+    ],
+    "context": "悠怡把買草莓糖的人和吃糖的人搞混了。"
+  },
+  "en": {
+    "line": "If I’m buying… want one so sour it makes you pucker?",
+    "replies": [
+      "I’d go for mint this time.",
+      "(I crinkle a wrapper.) I’ll take the loudest one."
+    ],
+    "context": "Youyi mixed up who bought the strawberry candy and who ate it."
+  },
+  "ja": {
+    "line": "今度は私が買おっか。目がぎゅっとなるくらい酸っぱいの、どう？",
+    "replies": [
+      "今回はミント味がいいな。",
+      "（包み紙をカシャカシャ鳴らす）一番うるさいやつがいい！"
+    ],
+    "context": "ユーイはいちご飴を買った人と食べた人を取り違えた。"
+  },
+  "ko": {
+    "line": "이번엔 내가 산다면… 눈이 절로 감길 만큼 신 거 어때?",
+    "replies": [
+      "이번엔 민트 맛이 당기는데.",
+      "(사탕 껍질을 바스락거린다) 난 제일 시끄러운 걸로!"
+    ],
+    "context": "유이는 딸기 사탕을 산 사람과 먹은 사람을 헷갈렸다."
+  },
+  "ru": {
+    "line": "А если я пойду за конфетами… тебе кислую, чтобы аж зажмуриться?",
+    "replies": [
+      "Мне бы в этот раз мятную.",
+      "(Шуршу фантиком.) Мне ту, что громче всех шуршит!"
+    ],
+    "context": "Юи перепутала, кто купил клубничные конфеты и кто их съел."
+  },
+  "es": {
+    "line": "Si esta vez compro yo… ¿te traigo uno tan ácido que te haga cerrar los ojos?",
+    "replies": [
+      "Esta vez se me antoja uno de menta.",
+      "(Hago crujir el envoltorio.) ¡Me quedo con el más ruidoso!"
+    ],
+    "context": "Youyi confundió a quien compró los caramelos de fresa con quien se los comió."
+  },
+  "pt": {
+    "line": "Se eu comprar as balas… quer uma bem azedinha, daquelas de fazer careta?",
+    "replies": [
+      "Dessa vez eu iria de menta.",
+      "(Amasso o papel da bala.) Quero a que faz mais barulho!"
+    ],
+    "context": "Yui confundiu quem comprou as balas de morango com quem comeu."
+  }
+}

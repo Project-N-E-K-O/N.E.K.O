@@ -392,6 +392,93 @@ test('the avatar kind is a read-only key taken from the page config', async () =
     assert.equal(p.window.lanlan_config.model_type, 'vrm');
 });
 
+function presenceRuntime(window) {
+    window.lanlan_config = { model_type: 'live2d' };
+    window.NekoPresence = { apply() {} };
+    window.NekoLive2DPresenceMotion = { create() {} };
+    window.NekoEveryday = { create() {} };
+    window.NekoFaceBridge = { presenceReady: true };
+}
+
+test('Live2D presence follows the available runtime, independently of mouse tracking and clicks', async () => {
+    const key = 'live2dPresenceEnabled';
+    const p = page();
+    assert.equal(p.store.get(key), true);
+    assert.equal(p.store.isAvailable(key), false);
+    presenceRuntime(p.window);
+    for (const module of ['NekoPresence', 'NekoLive2DPresenceMotion', 'NekoEveryday', 'NekoFaceBridge']) {
+        const current = p.window[module];
+        delete p.window[module];
+        assert.equal(p.store.isAvailable(key), false, module);
+        p.window[module] = current;
+    }
+    p.window.mouseTrackingEnabled = false;
+    p.window.modelClickShakeEnabled = false;
+    assert.equal(p.store.isAvailable(key), true);
+    assert.equal((await p.store.set(key, false)).ok, true);
+    assert.equal(p.store.get(key), false); // this page has no localStorage
+    assert.equal((await p.store.set(key, true)).ok, true);
+    assert.equal(p.store.get('mouseTrackingEnabled'), false);
+    assert.equal(p.store.get('modelClickShakeEnabled'), false);
+    const seen = [];
+    p.store.subscribe(detail => seen.push([detail.key, detail.value]));
+    p.window.lanlan_config.model_type = 'vrm';
+    p.fire('vrm-model-loaded');
+    assert.equal(p.store.isAvailable(key), false);
+    assert.deepEqual(seen, [['avatarKind', 'vrm']]);
+    assert.equal((await p.store.set(key, false)).ok, false);
+    assert.equal(p.store.get(key), true);
+    assert.ok(!p.calls.includes('save'));
+});
+
+test('presence availability follows the mounted model without resetting the saved choice', async () => {
+    const key = 'live2dPresenceEnabled';
+    const p = page(presenceRuntime);
+    assert.equal((await p.store.set(key, false)).ok, true);
+    let ready = false;
+    p.window.NekoFaceBridge = { get presenceReady() { return ready; } };
+    const updates = [];
+    p.store.subscribe(change => {
+        if (change.key === key && change.external) updates.push([p.store.isAvailable(key), change.value]);
+    });
+    p.store.notifyExternalChange(key);
+    assert.equal((await p.store.set(key, true)).ok, false);
+    for (const invalid of [undefined, 1, 'true']) {
+        ready = invalid;
+        assert.equal(p.store.isAvailable(key), false);
+    }
+    ready = true;
+    p.store.notifyExternalChange(key);
+    assert.deepEqual(updates, [[false, false], [true, false]]);
+    assert.equal(p.store.get(key), false);
+    assert.equal((await p.store.set(key, true)).ok, true);
+});
+
+test('presence is immediate, persists locally and observes other pages without a server write', async () => {
+    const key = 'live2dPresenceEnabled';
+    const data = new Map();
+    const setup = window => {
+        presenceRuntime(window);
+        window.localStorage = { getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) };
+    };
+    const a = page(setup), b = page(setup);
+    const pending = a.store.set(key, false);
+    assert.equal(a.store.get(key), false);
+    assert.equal((await pending).ok, true);
+    assert.deepEqual([...data], [['neko.live2d.presence.enabled', '0']]);
+    assert.equal(page(setup).store.get(key), false);
+    const seen = [];
+    b.store.subscribe(detail => seen.push([detail.key, detail.value, detail.external]));
+    b.window.dispatchEvent({ type: 'storage', key: 'neko.live2d.presence.enabled' });
+    assert.equal(b.store.get(key), false);
+    b.window.dispatchEvent({ type: 'storage', key: 'unrelated' });
+    data.clear();
+    b.window.dispatchEvent({ type: 'storage', key: null });
+    assert.equal(b.store.get(key), true);
+    assert.deepEqual(seen, [[key, false, true], [key, true, true]]);
+    assert.ok(!a.calls.includes('save') && !b.calls.includes('save'));
+});
+
 test('the visit switches are available only once the visit module has found visiting released', () => {
     let released = false;
     const p = page((window) => {

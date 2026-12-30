@@ -1,0 +1,37 @@
+{
+  "title": "Un oído para el mar",
+  "intro": "Suena el timbre mientras haces la maleta. Practica cómo dejar un marcador para retomar la tarea al volver. El ejemplo se queda en este ejercicio.",
+  "outro": "Al confirmar, el marcador dura hasta que termine esta sesión de trabajo, con un máximo de 8 horas. Al salir o perder la conexión, se borra el marcador y se conserva el chat.",
+  "steps": {
+    "send": [
+      "Envía el ejemplo de la maleta",
+      "Para usarlo, habilita el temporizador de concentración y escribe «Trabajemos juntos» en el chat local. No hace falta iniciar la cuenta atrás. Aquí usa el chat de práctica."
+    ],
+    "confirm": [
+      "Practica la confirmación",
+      "Elige «Sí, adelante» para continuar o «No» para terminar. Ninguna opción guarda un marcador real."
+    ],
+    "declined": [
+      "Esta vez sin marcador",
+      "Ve a abrir la puerta. No se ha guardado nada ni se ha programado ningún aviso."
+    ],
+    "skipped": [
+      "Saltemos el marcador",
+      "No se ha guardado nada. Volvamos a la maleta. ¿Recuerdas qué faltaba?"
+    ],
+    "choice": [
+      "Ya estás de vuelta",
+      "Para retomar la tarea, envía solo «¿Dónde me quedé?». También puedes preguntarle a Youyi por el viaje."
+    ]
+  },
+  "labels": {
+    "yes": "Sí, adelante",
+    "no": "No",
+    "one": "¿Dónde me quedé?",
+    "two": "¿Tú también quieres ir?"
+  },
+  "start": "Trabajemos juntos",
+  "reply": "¡Claro, hagamos la maleta!",
+  "draft": "Guarda dónde me quedé: El cable de carga ya está en la maleta. Siguiente paso: guardar los auriculares.",
+  "question": "¿Guardar el texto que acabas de enviar como marcador temporal de trabajo?"
+}

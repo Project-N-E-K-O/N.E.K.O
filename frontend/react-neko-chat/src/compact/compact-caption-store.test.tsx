@@ -33,6 +33,58 @@ async function advanceCaptionReveal(steps = 30, stepMs = 150) {
 }
 
 describe('#4918 B5: store-isolated compact caption slice', () => {
+  it('renders timed candy cues on the first frame without changing ordinary speech or the draft', () => {
+    vi.useFakeTimers();
+    const container = createContainer();
+    const store = createChatStore();
+    store.patchSurface({ chatSurfaceMode: 'compact', compactChatState: 'input' });
+    act(() => { mountWithStore(container, store); });
+    const turnId = 'icebreaker-assistant-42-abcdef';
+    const segmentId = turnId + ':yui15-seat';
+    const preview = () => container.querySelector('.compact-chat-capsule-text')?.textContent;
+    const speech = () => container.querySelector('.compact-chat-speech');
+    const input = container.querySelector('textarea.composer-input')!;
+    const cue = (text: string) => act(() => { store.setCaption({ turnId, segmentId, text, isEnded: false }); });
+    cue('One, two...');
+    expect(preview()).toBe('One, two...');
+    expect(speech()).toHaveAttribute('data-speech-position', 'inline');
+    fireEvent.change(input, { target: { value: 'My own reply' } });
+    cue('Two and a half!');
+    expect(preview()).toBe('Two and a half!');
+    expect(speech()).toHaveAttribute('data-speech-position', 'ticker');
+    expect(input).toHaveValue('My own reply');
+    act(() => { store.setCaption(null); });
+    expect(preview()).not.toContain('Two and a half!');
+    act(() => {
+      store.setCaption({ turnId: 'icebreaker-assistant-next', segmentId: 'regular', text: 'Ordinary speech', isEnded: false });
+    });
+    expect(preview()).not.toContain('Ordinary speech');
+    expect(input).toHaveValue('My own reply');
+  });
+
+  it('lets a fresh recording supersede the outgoing draft fade without cancelling the send stamp', () => {
+    vi.useFakeTimers();
+    const container = createContainer();
+    const store = createChatStore();
+    store.patchSurface({ chatSurfaceMode: 'compact', compactChatState: 'input' });
+    act(() => { mountWithStore(container, store); });
+    const show = (turnId: string, text: string) => act(() => {
+      store.setCaption({ turnId, text, segmentId: turnId + ':yui15-seat', isEnded: false });
+    });
+    show('icebreaker-assistant-first', 'Ready?');
+    fireEvent.change(container.querySelector('textarea.composer-input')!, { target: { value: 'Yes' } });
+    const button = container.querySelector('.send-button-circle[type=submit]')!;
+    fireEvent.click(button);
+    const speech = container.querySelector('.compact-chat-speech');
+    expect(speech).toHaveAttribute('data-speech-position', 'tickerGone');
+    act(() => { store.setCaption(null); });
+    show('icebreaker-assistant-next', 'One, two...');
+    expect(speech).toHaveAttribute('data-speech-position', 'inline');
+    expect(speech).toHaveAttribute('data-speech-content', 'text');
+    expect(speech?.querySelector('.compact-chat-capsule-text')).toHaveTextContent('One, two...');
+    expect(button).toHaveClass('is-stamping');
+  });
+
   it('isolates compact captions across two simultaneously mounted mountWithStore instances and ignores global caption events', async () => {
     vi.useFakeTimers();
     const containerA = createContainer();

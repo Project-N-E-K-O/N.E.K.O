@@ -94,7 +94,7 @@ export interface PairMove {
     force?: boolean;
 }
 export type ComposerVisibility = { hidden?: boolean; reason?: string };
-export type TutorialEvent = DetailEvent<{ page?: string }>;
+export type TutorialEvent = DetailEvent<{ page?: string; yui15?: boolean }>;
 export type CaptionUpdate = Partial<Omit<CaptionEvent, 'segmentId'>> & {
     segmentId?: number | string | null;
     segmentIndex?: number | string;
@@ -266,11 +266,22 @@ export interface ShellMachine {
     renewLease(owner: string, leaseId: string): Promise<ChatSurfaceCommandResult>;
     releaseLease(owner: string, options?: LeaseRelease): LeaseResult;
 }
+export type StoryNode = 'root' | 'A' | 'B' | 'AA' | 'AB' | 'BA' | 'BB';
+export interface IcebreakerStory {
+    day: number;
+    node: StoryNode;
+    line: string;
+    mode: 'open' | 'one' | 'fold';
+    ending?: boolean;
+    turn?: number;
+}
 export interface ChoicePrompt {
     sessionId: string;
     gameType?: string;
     source?: string;
-    options: { choice: string; label: string; sessionId?: string }[];
+    day1SeatHint?: 'seat' | 'reply' | 'hide';
+    story?: IcebreakerStory;
+    options: { choice: string; label: string; sessionId?: string; storyNode?: StoryNode; storyTurn?: number }[];
     revealDelayMs?: number;
     revealAt?: number;
 }
@@ -444,7 +455,7 @@ export interface ApiHost extends InstalledCore {
     setHomeTutorialInputLocked(locked: boolean, reason: string): void;
     setGalgameModeTemporarilyDisabled(disabled: boolean): void;
     clearChoicePromptBySource(source: string, reason: string): boolean;
-    clearIcebreakerChoicePrompt(sessionId: string): boolean;
+    clearIcebreakerChoicePrompt(sessionId: string, options?: { retryRequestId?: string }): boolean;
     rememberIcebreakerGalgameHandoff(messageId: string): void;
     waitForAssistantBubblesFlushed(timeout: number): Promise<BubbleWait>;
     handleCancelledGalgameBubbleWait?(sequence: number): void;

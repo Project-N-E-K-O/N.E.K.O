@@ -1,6 +1,6 @@
 import { render, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import CompactExportHistoryPanel from '../compact/history/CompactExportHistoryPanel';
+import CompactExportHistoryPanel from './ExportHistoryPanel';
 import MessageBubble from '../full/MessageBubble';
 import MessageReactions from './MessageReactions';
 import { parseChatMessage, type ChatMessage } from '../message-schema';

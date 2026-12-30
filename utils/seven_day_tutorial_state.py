@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Authoritative persistence for the Day 1-7 tutorial progress."""
+"""Persist the 15-day tutorial in the original seven-day store."""
 
 from __future__ import annotations
 
@@ -29,9 +29,10 @@ from utils.prompt_state.core import load_state_file
 
 SEVEN_DAY_TUTORIAL_STATE_FILENAME = "seven_day_tutorial_state.json"
 LEGACY_TUTORIAL_PROMPT_STATE_FILENAME = "tutorial_prompt.json"
-SEVEN_DAY_TUTORIAL_SCHEMA_VERSION = 2
+SEVEN_DAY_TUTORIAL_SCHEMA_VERSION = 3
 SEVEN_DAY_TUTORIAL_STORE_VERSION = 1
-ROUND_COUNT = 7
+LEGACY_ROUND_COUNT = 7
+ROUND_COUNT = 15
 RESET_HISTORY_LIMIT = 20
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -124,7 +125,9 @@ def _normalize_end_state(value: Any) -> dict[str, Any] | None:
     }
 
 
-def normalize_seven_day_tutorial_state(raw_state: Any) -> dict[str, Any]:
+def normalize_seven_day_tutorial_state(
+    raw_state: Any, *, settled_by_legacy_migration: bool = False,
+) -> dict[str, Any]:
     raw = raw_state if isinstance(raw_state, dict) else {}
     completed_rounds = _normalize_round_list(raw.get("completedRounds"))
     skipped_rounds = [
@@ -132,8 +135,22 @@ def normalize_seven_day_tutorial_state(raw_state: Any) -> dict[str, Any]:
         for round_number in _normalize_round_list(raw.get("skippedRounds"))
         if round_number not in completed_rounds
     ]
+    reset_history = _normalize_reset_history(raw.get("resetHistory"))
+    auto_stopped = raw.get("autoStopped") is True
+    if raw.get("version") in (None, 1, 2, "1", "2"):
+        # Preserve the old finish line without inventing outcomes for days 8–15.
+        # An explicit full reset starts a new schedule even in a migrated store.
+        settled = set(completed_rounds).union(skipped_rounds)
+        was_suppressed = settled_by_legacy_migration and not any(
+            entry["day"] == "all" for entry in reset_history
+        )
+        legacy_opt_out = raw.get("never_remind") is True or raw.get("status") == "never"
+        auto_stopped = auto_stopped or was_suppressed or legacy_opt_out or all(
+            day in settled for day in range(1, LEGACY_ROUND_COUNT + 1)
+        )
     return {
         "version": SEVEN_DAY_TUTORIAL_SCHEMA_VERSION,
+        "autoStopped": auto_stopped,
         "firstSeenDate": _normalize_date(raw.get("firstSeenDate"), default=date.today().isoformat()),
         "completedRounds": completed_rounds,
         "skippedRounds": skipped_rounds,
@@ -146,7 +163,7 @@ def normalize_seven_day_tutorial_state(raw_state: Any) -> dict[str, Any]:
         "lastEndState": _normalize_end_state(raw.get("lastEndState")),
         "legacyMigrationCompleted": True,
         "updatedAt": _clean_string(raw.get("updatedAt"), limit=64) or None,
-        "resetHistory": _normalize_reset_history(raw.get("resetHistory")),
+        "resetHistory": reset_history,
     }
 
 
@@ -218,11 +235,13 @@ def _migrate_legacy_tutorial_state(config_manager=None) -> dict[str, Any] | None
         return None
 
     if existing_user or permanently_suppressed:
-        skipped_rounds = list(range(2 if completed else 1, ROUND_COUNT + 1))
+        skipped_rounds = list(range(2 if completed else 1, LEGACY_ROUND_COUNT + 1))
     else:
         skipped_rounds = [] if completed else [1]
 
     migrated_state = normalize_seven_day_tutorial_state({
+        # All qualifying users of the one-page predecessor retain manual access only.
+        "autoStopped": True,
         "firstSeenDate": _legacy_first_seen_date(legacy_state),
         "completedRounds": [1] if completed else [],
         "skippedRounds": skipped_rounds,
@@ -260,7 +279,10 @@ def load_seven_day_tutorial_store(config_manager=None) -> dict[str, Any]:
             "storeVersion": SEVEN_DAY_TUTORIAL_STORE_VERSION,
             "initialized": True,
             "revision": revision,
-            "state": normalize_seven_day_tutorial_state(raw.get("state")),
+            "state": normalize_seven_day_tutorial_state(
+                raw.get("state"),
+                settled_by_legacy_migration=raw.get("settledByLegacyMigration") is True,
+            ),
         }
         if raw.get("settledByLegacyMigration") is True:
             store["settledByLegacyMigration"] = True

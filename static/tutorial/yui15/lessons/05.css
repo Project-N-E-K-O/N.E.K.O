@@ -1,0 +1,55 @@
+.yui15-d05-gem {
+    position: fixed;
+    left: 26%;
+    top: 38%;
+    width: clamp(52px, 8vw, 108px);
+    aspect-ratio: 1.14;
+    pointer-events: none;
+    filter: drop-shadow(0 7px 7px #57409947);
+    transform: rotate(-11deg);
+    transition: transform .48s ease, filter .32s ease;
+}
+
+/* The jewel starts just outside the hair, above the control rail.
+   Mirror the touch animation with the actor without reflecting any text. */
+#yui15-guide[data-frame] .yui15-d05-gem {
+    left: 38%;
+    top: 34%;
+    width: clamp(52px, min(8vw, 10vh), 108px);
+    translate: -50% -50%;
+}
+#yui15-guide[data-frame="right"] .yui15-d05-gem {
+    left: 62%;
+    scale: -1 1;
+}
+
+.yui15-d05-gem::before {
+    content: "";
+    display: block;
+    width: 100%;
+    height: 100%;
+    clip-path: polygon(20% 0, 80% 0, 100% 32%, 50% 100%, 0 32%);
+    background: conic-gradient(from 0deg at 50% 32%, #f2ffff 0 46deg, #70d2f8 46deg 90deg,
+        #5598e1 90deg 144deg, #8e79de 144deg 180deg, #8fcffc 180deg 216deg,
+        #aec5ff 216deg 270deg, #b4eeff 270deg 315deg, #e7faff 315deg);
+}
+
+.yui15-d05-spark::after {
+    content: "";
+    position: absolute;
+    top: -24%;
+    right: 4%;
+    width: 38%;
+    aspect-ratio: 1;
+    background: #fffde4;
+    clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+    animation: yui15-d05-twinkle 1.9s ease-in-out 2 alternate;
+}
+
+.yui15-d05-touch { transform: translateX(7vw) rotate(8deg); }
+.yui15-d05-shine { transform: scale(1.25); filter: drop-shadow(0 0 16px #fff1a7); }
+@keyframes yui15-d05-twinkle { from { transform: scale(.48); } to { transform: scale(1.25); } }
+@media (prefers-reduced-motion: reduce) {
+    .yui15-d05-gem { transition: none; }
+    .yui15-d05-spark::after { animation: none; }
+}

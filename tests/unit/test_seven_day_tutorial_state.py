@@ -43,6 +43,7 @@ def test_completed_legacy_home_tutorial_is_migrated_once(tmp_path):
     assert response["revision"] == 1
     assert response["state"]["completedRounds"] == [1]
     assert response["state"]["firstSeenDate"] == "2026-07-01"
+    assert response["state"]["autoStopped"] is True
 
     (tmp_path / "tutorial_prompt.json").write_text(json.dumps({
         "home_tutorial_completed": False,
@@ -56,7 +57,7 @@ def test_completed_legacy_home_tutorial_is_migrated_once(tmp_path):
     {"never_remind": True},
     {"status": "never"},
 ))
-def test_legacy_never_remind_is_migrated_with_all_rounds_settled(tmp_path, suppression):
+def test_legacy_never_remind_suppresses_new_days(tmp_path, suppression):
     manager = _ConfigManager(tmp_path)
     (tmp_path / "tutorial_prompt.json").write_text(json.dumps({
         **suppression,
@@ -69,6 +70,7 @@ def test_legacy_never_remind_is_migrated_with_all_rounds_settled(tmp_path, suppr
     assert response["revision"] == 1
     assert response["state"]["completedRounds"] == []
     assert response["state"]["skippedRounds"] == list(range(1, 8))
+    assert response["state"]["autoStopped"] is True
 
 
 @pytest.mark.unit
@@ -76,7 +78,7 @@ def test_legacy_never_remind_is_migrated_with_all_rounds_settled(tmp_path, suppr
     (False, []),
     (True, [1]),
 ))
-def test_legacy_existing_user_is_migrated_with_all_rounds_settled(
+def test_legacy_existing_user_suppresses_new_days(
     tmp_path,
     completed,
     expected_completed,
@@ -94,6 +96,7 @@ def test_legacy_existing_user_is_migrated_with_all_rounds_settled(
     assert response["state"]["completedRounds"] == expected_completed
     expected_skipped = list(range(2 if completed else 1, 8))
     assert response["state"]["skippedRounds"] == expected_skipped
+    assert response["state"]["autoStopped"] is True
 
 
 @pytest.mark.unit
@@ -151,7 +154,7 @@ def test_replacement_is_normalized_and_revision_is_monotonic(tmp_path):
     first = replace_seven_day_tutorial_state(
         {
             "firstSeenDate": "not-a-date",
-            "completedRounds": [1, 1, 8, "2"],
+            "completedRounds": [1, 1, 16, "2"],
             "skippedRounds": [1, 3],
             "lastAutoShownRound": 99,
         },
@@ -214,3 +217,108 @@ def test_replacement_rejects_a_stale_revision_without_overwriting(tmp_path):
         "ok": True,
         **first,
     }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("complete, skipped, stopped", (
+    ([1, 2, 3, 4, 5, 6, 7], [], True),
+    ([1, 3, 7], [2, 4, 5, 6], True),
+    ([], [1, 2, 3, 4, 5, 6, 7], True),
+    ([1, 2, 4, 5, 6, 7], [], False),
+))
+def test_existing_seven_day_progress_is_migrated_on_read_without_writing(tmp_path, complete, skipped, stopped):
+    manager = _ConfigManager(tmp_path)
+    state = {
+        "version": 2, "completedRounds": complete, "skippedRounds": skipped,
+        "firstSeenDate": "2026-01-02", "lastAutoShownDate": "2026-01-08",
+        "lastAutoShownRound": 7, "lastAutoReservationId": "saved",
+    }
+    old_file = tmp_path / "seven_day_tutorial_state.json"
+    before = json.dumps({"revision": 19, "initialized": True, "state": state}).encode()
+    old_file.write_bytes(before)
+    result = get_seven_day_tutorial_state_response(config_manager=manager)
+
+    assert old_file.read_bytes() == before
+    assert result["revision"] == 19
+    assert result["state"]["version"] == 3
+    assert result["state"]["autoStopped"] is stopped
+    for field in state.keys() - {"version"}:
+        assert result["state"][field] == state[field]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("legacy_marker, past_reset, expected_stopped", (
+    (True, False, True),
+    (True, True, False),
+    (False, False, False),
+))
+def test_old_single_day_replay_keeps_suppression_until_explicit_restart(
+    tmp_path, legacy_marker, past_reset, expected_stopped,
+):
+    history = [{"day": "all"}] if past_reset else []
+    history.append({"day": 4, "source": "memory_browser_reset_select"})
+    state = {
+        "version": 2, "manualResetRound": 4, "resetHistory": history,
+        "skippedRounds": [1, 2, 3, 5, 6, 7],
+    }
+    (tmp_path / "seven_day_tutorial_state.json").write_text(json.dumps({
+        "initialized": True, "revision": 2, "state": state,
+        "settledByLegacyMigration": legacy_marker,
+    }))
+    migrated = get_seven_day_tutorial_state_response(config_manager=_ConfigManager(tmp_path))["state"]
+    assert migrated["autoStopped"] is expected_stopped
+    assert migrated["manualResetRound"] == 4
+
+
+@pytest.mark.unit
+def test_new_seventh_day_continues_and_late_round_fields_survive_a_reload(tmp_path):
+    manager = _ConfigManager(tmp_path)
+    first = replace_seven_day_tutorial_state(
+        {"version": 3, "completedRounds": list(range(1, 8))},
+        expected_revision=0, config_manager=manager,
+    )
+    assert first["state"]["autoStopped"] is False
+    state = {
+        **first["state"],
+        "completedRounds": [*range(1, 8), 8, 14, 15],
+        "skippedRounds": [8, 9, 16],
+        "currentRound": 15,
+        "pendingRound": 13,
+        "manualResetRound": 13,
+        "lastAutoShownRound": 14,
+        "lastEndState": {"day": 15, "outcome": "complete", "ended": True},
+        "resetHistory": [{"day": 13, "source": "yui15_replay"}],
+    }
+    saved = replace_seven_day_tutorial_state(state, expected_revision=1, config_manager=manager)
+    restored = get_seven_day_tutorial_state_response(config_manager=manager)
+    assert restored == {"ok": True, **saved}
+    actual = restored["state"]
+    for key in ("completedRounds", "currentRound", "pendingRound", "manualResetRound", "lastAutoShownRound"):
+        assert actual[key] == state[key]
+    assert actual["skippedRounds"] == [9]
+    assert actual["lastEndState"]["day"] == 15
+    assert actual["lastEndState"]["completed"] is True
+    assert actual["resetHistory"][-1]["day"] == 13
+
+
+@pytest.mark.unit
+def test_replaying_a_day_does_not_revoke_suppression_but_full_reset_can(tmp_path):
+    manager = _ConfigManager(tmp_path)
+    (tmp_path / "tutorial_prompt.json").write_text(json.dumps({"never_remind": True}))
+    migrated = get_seven_day_tutorial_state_response(config_manager=manager)
+    replay = {
+        **migrated["state"], "manualResetRound": 15, "pendingRound": 15,
+        "resetHistory": [{"day": 15, "source": "yui15_replay"}],
+    }
+    saved = replace_seven_day_tutorial_state(replay, expected_revision=1, config_manager=manager)
+    assert saved["state"]["autoStopped"] is True
+    assert saved["state"]["manualResetRound"] == 15
+    assert saved["state"]["skippedRounds"] == list(range(1, 8))
+
+    replace_seven_day_tutorial_state(
+        {"version": 3, "autoStopped": False, "manualResetRound": 1, "resetHistory": [{"day": "all"}]},
+        expected_revision=2, config_manager=manager,
+    )
+    restarted = get_seven_day_tutorial_state_response(config_manager=manager)
+    assert restarted["state"]["autoStopped"] is False
+    assert restarted["state"]["completedRounds"] == restarted["state"]["skippedRounds"] == []

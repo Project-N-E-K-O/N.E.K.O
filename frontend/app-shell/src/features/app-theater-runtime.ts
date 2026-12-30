@@ -534,7 +534,9 @@ export function init(): void {
         // 猫娘本地聊天有自己的草稿状态，不能误当作普通聊天草稿保存。
         if (snapshot.viewProps && snapshot.viewProps.catLocalTextOnly) return;
         var input = document.querySelector<HTMLTextAreaElement>('#react-chat-window-root .composer-input');
-        if (!input || typeof input.value !== 'string') return;
+        // A tutorial owns the visible composer only temporarily. Its example
+        // and any edits to it must never become an ordinary chat draft.
+        if (!input || input.closest('[data-yui15-practice],[data-yui15-step]') || typeof input.value !== 'string') return;
         // 主页面初始化模型时可能重挂 React；退出小剧场时用该快照恢复普通聊天草稿。
         state.ordinaryDraftRestore = { id: createId('theater_ordinary_draft_'), text: input.value };
     }
@@ -1811,6 +1813,10 @@ export function init(): void {
             }
             state.activityClaimId = pendingLaunch.activityClaimId;
         }
+        // A practice composer temporarily projects its own draft onto the real
+        // input. Let its owner synchronously restore ordinary chat before we
+        // take a snapshot. No draft text crosses the event or window boundary.
+        window.dispatchEvent(new CustomEvent('neko:theater-before-draft'));
         var chatHost = host();
         captureOrdinaryDraft(chatHost);
         captureChatSurfaceMode(chatHost);

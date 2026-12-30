@@ -154,9 +154,36 @@ test('daily tutorial audio keys have measured duration config for supported loca
     assert.deepEqual(mismatched, []);
 });
 
-test('day4 model lock replacement audio URL is versioned for immutable static caches', () => {
-    assert.match(directorSource, /avatar_floating_day4_model_lock:\s*'20260701'/);
-    assert.match(directorSource, /\?v=' \+ encodeURIComponent\(version\)/);
+test('day4 replacement audio URLs are versioned for direct and fallback locales', () => {
+    const guides = loadGuides();
+    const context = vm.createContext({
+        window: {
+            YuiGuideDailyGuides: guides,
+            NekoGuideCore: { GUIDE_EVENTS: {} },
+            i18n: {},
+            addEventListener() {}
+        },
+        document: {},
+        navigator: {}
+    });
+    const file = path.join(__dirname, 'tutorial/yui-guide/director/foundation.js');
+    vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+    const audioLocales = {
+        'zh-CN': 'zh', 'zh-TW': 'zh', en: 'en', 'es-ES': 'en',
+        'pt-BR': 'en', 'ja-JP': 'ja', 'ko-KR': 'ko', 'ru-RU': 'ru'
+    };
+    for (const id of ['day4_model_lock', 'day4_return_home', 'day4_wrap']) {
+        const scene = guides[4].round.scenes.find(entry => entry.id === id);
+        for (const [locale, recorded] of Object.entries(audioLocales)) {
+            context.window.i18n.language = locale;
+            const filename = guides[4].audioFilesByKey[scene.voiceKey][recorded];
+            assert.equal(
+                context.window.__YuiGuideDirector.guideAudioSrc(scene.voiceKey),
+                `/static/assets/tutorial/guide-audio/${recorded}/${encodeURIComponent(filename)}?v=20261228`,
+                `${id}:${locale}`
+            );
+        }
+    }
 });
 
 test('avatar floating narration duration does not estimate tutorial audio from text', () => {

@@ -1,0 +1,56 @@
+{
+  "title": "Hey? Hey!",
+  "intro": "Tap the paw pad to say “Hey?” and offer a treat. Your reply stays here. Resizing her with the wheel is optional and saves the new size.",
+  "outro": "Open + for props and click the same icon again to put one down. To resize Youyi, scroll over her.",
+  "steps": {
+    "send": [
+      "Click the paw pad to say “Hey?”",
+      "Your practice message is ready in the chat bar."
+    ],
+    "plus": [
+      "Open + or the props menu",
+      "Find a treat for her."
+    ],
+    "sugar": [
+      "Pick up the Lollipop",
+      "It’ll follow your pointer."
+    ],
+    "feed": [
+      "Click by her mouth to feed her",
+      "Offer up to three bites. Click the lollipop again to put it down at any time."
+    ],
+    "eat": [
+      "Another bite?",
+      "Click the lollipop to put it down"
+    ],
+    "lastBite": [
+      "One last bite?",
+      "You can also click the lollipop to put it down."
+    ],
+    "drop": [
+      "Three bites! Save the rest for later.",
+      "Click the lollipop to put it down"
+    ],
+    "zoom": [
+      "Point at Youyi and scroll down",
+      "Scroll down over an unlocked avatar. The new size will be saved."
+    ],
+    "choice": [
+      "What did you mean by “Hey”?",
+      "Pick a reply or skip."
+    ],
+    "noTarget": [
+      "Youyi is out of reach",
+      "Try again when her whole face is visible."
+    ],
+    "noZoom": [
+      "The size hasn’t changed",
+      "Scroll down over an unlocked avatar. The new size will be saved."
+    ]
+  },
+  "labels": {
+    "draft": "Hey?",
+    "A": "Of course! You knew that all along!",
+    "B": "Yeah. Youyi?"
+  }
+}

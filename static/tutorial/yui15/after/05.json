@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "再来一条！你随便加戏，我接得住！",
+    "replies": [
+      "这条龙一紧张就打嗝。",
+      "（递给她一根吹泡泡的小棒）"
+    ],
+    "context": "悠怡演恶龙，先叫勇者放下宝石，又问能不能摸一下。"
+  },
+  "zh-TW": {
+    "line": "再來一次！你儘管加戲，我接得住！",
+    "replies": [
+      "這隻龍一緊張就打嗝。",
+      "（遞給她一支泡泡棒）"
+    ],
+    "context": "悠怡演惡龍，先叫勇者放下寶石，又問能不能摸一下。"
+  },
+  "en": {
+    "line": "One more take! You change the script, I’ll improvise!",
+    "replies": [
+      "This dragon hiccups when she’s nervous.",
+      "(I hand her a bubble wand.)"
+    ],
+    "context": "Playing the dragon, Youyi told the hero to put the gem down, then asked to touch it."
+  },
+  "ja": {
+    "line": "もう一回！ 何を振られてもアドリブで返すよ！",
+    "replies": [
+      "このドラゴン、緊張するとしゃっくりが出るんだ。",
+      "（シャボン玉の吹き棒を渡す）"
+    ],
+    "context": "ドラゴン役のユーイは勇者に宝石を置けと言ったあと、触ってもいいかと聞いた。"
+  },
+  "ko": {
+    "line": "한 번 더! 맘껏 애드리브 쳐 봐. 내가 다 받아 줄게!",
+    "replies": [
+      "이 용은 긴장하면 딸꾹질을 해.",
+      "(비눗방울 막대를 건넨다)"
+    ],
+    "context": "용 역할을 맡은 유이는 용사에게 보석을 내려놓으라고 한 뒤 만져 봐도 되냐고 물었다."
+  },
+  "ru": {
+    "line": "Ещё дубль! Меняй сценарий, я подыграю!",
+    "replies": [
+      "Этот дракон от волнения начинает икать.",
+      "(Протягиваю ей палочку для мыльных пузырей.)"
+    ],
+    "context": "Юи в роли дракона велела положить камень на место, а потом спросила, можно ли его потрогать."
+  },
+  "es": {
+    "line": "¡Otra toma! Tú cambia el guion, que yo improviso.",
+    "replies": [
+      "A este dragón le da hipo cuando se pone nervioso.",
+      "(Le paso una varita para hacer pompas de jabón.)"
+    ],
+    "context": "Como dragón, Youyi le exigió al héroe que soltara la gema y luego pidió tocarla."
+  },
+  "pt": {
+    "line": "Mais uma tomada! Muda o roteiro que eu improviso!",
+    "replies": [
+      "Esse dragão soluça quando fica nervoso.",
+      "(Passo pra ela uma varinha de bolhas de sabão.)"
+    ],
+    "context": "Como dragão, Yui mandou o herói largar a joia e depois pediu pra tocar nela."
+  }
+}

@@ -2030,6 +2030,7 @@ class StreamingMixin:
                                 _noted_context = with_task_note(
                                     self, stream_text_kwargs.get("turn_context"), self.session,
                                     record_data, speech_id=new_user_sid, card_reader=card_reader,
+                                    ingress_time=_user_input_time,
                                 )
                                 if _noted_context is not None:
                                     stream_text_kwargs["turn_context"] = _noted_context

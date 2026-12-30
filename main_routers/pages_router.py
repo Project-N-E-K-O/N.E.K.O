@@ -129,6 +129,10 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/js/window_controls.js",
     _PROJECT_ROOT / "static/js/theme-packages.js",
     _PROJECT_ROOT / "static/js/theme-packages-settings.js",
+    *sorted(_PROJECT_ROOT.glob("static/tutorial/yui15/*.js")),
+    *sorted(_PROJECT_ROOT.glob("static/tutorial/yui15/lessons/*.js")),
+    *sorted(_PROJECT_ROOT.glob("static/tutorial/yui15/lessons/*.css")),
+    _PROJECT_ROOT / "static/tutorial/yui15/guide.css",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day1-home-guide.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day2-screen-voice-guide.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day3-interaction-guide.js",
@@ -305,11 +309,17 @@ _CHAT_PAGE_FRAME_HEADERS = {
 }
 
 
+def _tutorial_encounter_available() -> bool:
+    """Check the optional rehearsal without probing the server from each renderer."""
+    return (_PROJECT_ROOT / "static/tutorial/encounter/stage.html").is_file()
+
+
 @router.get("/", response_class=HTMLResponse)
 async def get_default_index(request: Request):
     templates = get_templates()
     return templates.TemplateResponse(request, "templates/index.html", {
         "request": request,
+        "tutorial_encounter": _tutorial_encounter_available(),
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
         **_react_chat_assets_ctx(),
@@ -568,6 +578,7 @@ async def get_chat_page(request: Request):
         "request": request,
         "initial_chat_surface_mode": "compact",
         "initial_chat_host_kind": "compact",
+        "tutorial_encounter": _tutorial_encounter_available(),
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
         **_react_chat_assets_ctx(),

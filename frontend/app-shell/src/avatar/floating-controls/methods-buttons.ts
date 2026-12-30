@@ -72,11 +72,15 @@ export function initMethodsButtons(): void {
 
         function isExistingTutorialUser(state?: any) {
             if (!state) return false;
+            // v3 records the old rollout explicitly. Previewing a lesson, including day 4,
+            // must not move the social entry's independent three-day clock.
+            if (state.autoStopped === true) return true;
+            if (Number(state.version) >= 3) return false;
             const settledRounds = new Set([
                 ...(Array.isArray(state.completedRounds) ? state.completedRounds : []),
                 ...(Array.isArray(state.skippedRounds) ? state.skippedRounds : [])
             ].map(Number));
-            const roundCount = Number(window.NekoSevenDayTutorialState?.ROUND_COUNT) || 7;
+            const roundCount = 7; // Legacy stores only.
             for (let round = 1; round <= roundCount; round += 1) {
                 if (!settledRounds.has(round)) return false;
             }
@@ -125,7 +129,7 @@ export function initMethodsButtons(): void {
             let firstSeenDate = getEarlierDateKey(storedFirstSeenDate, tutorialFirstSeenDate);
             if (!firstSeenDate) firstSeenDate = fallbackFirstSeenDate || today;
             if (existingUser && getCalendarDayDelta(firstSeenDate, today) < LOCK_DAYS) {
-                // 七日教程会把升级用户迁移为“全部轮次已结算”。将这个结论固化到
+                // 保留老用户已经解锁的入口。将这个结论固化到
                 // 社交入口自己的状态里，避免教程被重置后老用户又重新充能。
                 firstSeenDate = getUnlockedDateKey(todayDate);
             }

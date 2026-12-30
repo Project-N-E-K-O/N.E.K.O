@@ -3222,6 +3222,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     // time the user reopens the window the queue has usually
     // already finished.
     function refetchGalgameOptionsAfterOpen() {
+        // Local tutorial choices do not need a model call.
+        if (document.getElementById('react-chat-window-root')?.hasAttribute('data-yui15-practice')) return;
         requireHostFields(I, 'state');
         if (!I.state.galgameModeEnabled) return;
         var seqAtOpen = I.state._galgameRequestSeq;

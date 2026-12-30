@@ -37,7 +37,7 @@ function loadSocialUnlock(options = {}) {
     };
     if (options.withTutorialState) {
         window.NekoSevenDayTutorialState = {
-            ROUND_COUNT: 7,
+            ROUND_COUNT: 15,
             loadState() { return tutorialState; },
             ready() {
                 if (options.authoritativeTutorialState) {
@@ -138,6 +138,36 @@ test('existing users migrated by the seven-day tutorial skip charging immediatel
     assert.equal(unlockEvents[1].detail.existingUser, false);
 });
 
+test('a migrated user keeps the social entry after replaying a new day', () => {
+    const { api, storage, dispatchedEvents } = loadSocialUnlock({
+        withTutorialState: true,
+        tutorialState: {
+            version: 3, autoStopped: true, firstSeenDate: '2026-01-01',
+            completedRounds: [1], skippedRounds: [], manualResetRound: 15
+        }
+    });
+    const status = api.getStatus(new Date(2026, 0, 1, 12));
+    assert.equal(status.unlocked, true);
+    assert.equal(storage.get('neko.social.unlock.v1'), '2025-12-29');
+    assert.equal(dispatchedEvents.at(-1).detail.existingUser, true);
+});
+
+test('previewing day four cannot advance a new user beyond the natural-day gate', () => {
+    const { api, storage, dispatchedEvents } = loadSocialUnlock({
+        withTutorialState: true,
+        tutorialState: {
+            version: 3, autoStopped: false, firstSeenDate: '2026-01-01',
+            completedRounds: [1], pendingRound: 4, manualResetRound: 4,
+            resetHistory: [{ day: 4, source: 'yui15_replay' }]
+        }
+    });
+    assert.equal(api.getStatus(new Date(2026, 0, 1, 12)).remainingDays, 3);
+    assert.equal(api.getStatus(new Date(2026, 0, 3, 12)).unlocked, false);
+    assert.equal(storage.get('neko.social.unlock.v1'), '2026-01-01');
+    assert.equal(dispatchedEvents.at(-1).detail.existingUser, false);
+    assert.equal(api.getStatus(new Date(2026, 0, 4, 0)).unlocked, true);
+});
+
 test('users whose tutorial first-seen date is three days old skip charging', () => {
     const { api, storage } = loadSocialUnlock({
         withTutorialState: true,
@@ -184,6 +214,8 @@ test('authoritative tutorial migration refreshes an already-rendered social butt
             skippedRounds: []
         },
         authoritativeTutorialState: {
+            version: 3,
+            autoStopped: true,
             firstSeenDate: today,
             completedRounds: [],
             skippedRounds: [1, 2, 3, 4, 5, 6, 7]

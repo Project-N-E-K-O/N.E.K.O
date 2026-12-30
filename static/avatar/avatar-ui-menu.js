@@ -870,6 +870,17 @@
         tiles.appendChild(buildTile(prefix, 'all-settings', 'gear', 'avatarMenu.quick.tiles.settings', '设置',
             () => openSettings(manager, prefix, 'chat')));
         root.appendChild(tiles);
+        // Optional rehearsal, independent of both the three tiles and guide resets.
+        if (window.NekoTutorialEncounter) {
+            const preview = textNode('button', 'nk-btn nk-btn--secondary nk-btn--sm nk-quick__encounter',
+                'tutorialEncounter.entry', '教程小剧场 · 雨还没停？');
+            preview.type = 'button';
+            onActivate(preview, () => {
+                manager?.closePopupById?.('settings');
+                window.NekoTutorialEncounter.open();
+            });
+            root.appendChild(preview);
+        }
 
         // 顶边一对猫耳。它伸在面板外面，所以面板自己不再裁切：窗口太矮装不下时，滚动的是里面这一层
         popup.appendChild(window.NekoUI.createEars());
@@ -1563,6 +1574,17 @@
             });
         }
         if (modeRow) expressionChecks.appendChild(modeRow);
+
+        // 独立设置窗从主窗的偏好快照判断可用性，自身不加载 Live2D。
+        const presenceAvailable = () => sget('avatarKind') === 'live2d' && savailable('live2dPresenceEnabled');
+        expressionChecks.appendChild(checkCell({
+            key: 'live2dPresenceEnabled', watch: ['avatarKind'],
+            titleKey: 'avatarMenu.settings.avatar.presence', title: '靠近与让位',
+            hintKey: 'avatarMenu.settings.avatar.presenceHint', hint: '聊天或轻点她时，她偶尔会凑近或让开',
+            get: () => sdisplay('live2dPresenceEnabled') !== false,
+            isDisabled: () => !presenceAvailable() || spending('live2dPresenceEnabled'),
+            onSync: (cell) => { cell.style.display = presenceAvailable() ? '' : 'none'; }
+        }));
 
         const cat = groupCard('avatarMenu.settings.avatar.catGroup', '变猫');
         pane.appendChild(cat);

@@ -57,7 +57,7 @@ SUBTITLE_TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "templates" / "su
 PAGES_ROUTER_PATH = Path(__file__).resolve().parents[2] / "main_routers" / "pages_router.py"
 MAIN_SERVER_PATH = Path(__file__).resolve().parents[2] / "app" / "main_server" / "__init__.py"
 COMPACT_EXPORT_HISTORY_PANEL_PATH = (
-    COMPACT_SOURCE_DIR / "history" / "CompactExportHistoryPanel.tsx"
+    REACT_CHAT_APP_PATH.parent / "messages" / "ExportHistoryPanel.tsx"
 )
 
 
@@ -813,22 +813,31 @@ def test_home_tutorial_host_wires_avatar_tool_requests():
     assert "command.call(host, open === true" in interpage_source
 
 
-def test_icebreaker_home_template_loads_delivered_daily_guide_scripts():
+def test_icebreaker_home_template_loads_daily_runtime_before_autostart():
     source = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
-
-    for guide_script in [
-        "tutorial/yui-guide/days/day1-home-guide.js",
-        "tutorial/yui-guide/days/day2-screen-voice-guide.js",
-        "tutorial/yui-guide/days/day3-interaction-guide.js",
-        "tutorial/yui-guide/days/day4-companion-guide.js",
-        "tutorial/yui-guide/days/day5-personalization-guide.js",
-        "tutorial/yui-guide/days/day6-agent-guide.js",
-        "tutorial/yui-guide/days/day7-graduation-guide.js",
+    static_root = Path(__file__).resolve().parents[2] / "static"
+    assert '/static/tutorial/yui-guide/days/' not in source
+    assert '/static/tutorial/yui15/lessons/' not in source
+    position = -1
+    for script in [
+        "tutorial/core/seven-day-state.js",
+        "tutorial/yui15/schedule.js",
+        "tutorial/core/avatar-floating-boot-predictor.js",
+        "tutorial/yui15/relay.js",
+        "tutorial/yui15/chat.js",
+        "tutorial/yui15/view.js",
+        "tutorial/yui15/runtime.js",
+        "tutorial/core/universal-manager.js",
+        "tutorial/icebreaker/new-user-icebreaker.js",
     ]:
-        assert f'<script src="/static/{guide_script}' in source
-        assert (Path(__file__).resolve().parents[2] / "static" / guide_script).exists()
-
-    assert '<script src="/static/tutorial/icebreaker/new-user-icebreaker.js' in source
+        marker = f'<script src="/static/{script}'
+        assert source.count(marker) == 1
+        assert source.index(marker) > position
+        position = source.index(marker)
+        assert (static_root / script).is_file()
+    for day in range(1, 15):
+        assert (static_root / f"tutorial/yui15/lessons/{day:02}.js").is_file()
+    assert (static_root / "tutorial/encounter/stage.html").is_file()
 
 
 def test_idle_cat1_compact_mirror_ignores_pet_window_local_events():
@@ -1657,20 +1666,49 @@ def test_new_user_icebreaker_choice_prompt_dispatches_host_event():
     assert "source === 'new_user_icebreaker'" in choice_block
     before_icebreaker_block = choice_block.split("if (source === 'new_user_icebreaker')", 1)[0]
     assert "isHomeTutorialInteractionLocked()" not in before_icebreaker_block
-    assert "prompt.source !== 'new_user_icebreaker'" in choice_block
-    assert "state.choicePrompt = null;" in choice_block
+    consume_block = react_host.split("function consumeIcebreakerPrompt(", 1)[1].split(
+        "function handleComposerSubmit(", 1
+    )[0]
+    # Ordinary prompts clear. Seat and story prompts keep ownership while
+    # the next line is pending, without leaving any clickable options.
+    assert "if (prompt.seatStage !== 'question' && !prompt.story) return null;" in consume_block
+    assert "prompt.story ? { story: prompt.story } : {}" in consume_block
+    assert "source: 'new_user_icebreaker'" in consume_block
+    assert "sessionId: prompt.sessionId" in consume_block
+    assert "seatStage: 'waiting', options: []" in consume_block
+    assert (
+        choice_block.index("if (!prompt || prompt.source !== 'new_user_icebreaker') return;")
+        < choice_block.index("const dismiss = option.choice === 'dismiss';")
+        < choice_block.index("option.sessionId !== undefined && option.sessionId !== prompt.sessionId")
+        < choice_block.index("option.storyNode !== undefined && option.storyNode !== prompt.story.node")
+        < choice_block.index("if (!dismiss && prompt.seatStage === 'waiting') return;")
+        < choice_block.index("if (dismiss) releaseStory();")
+        < choice_block.index("state.choicePrompt = dismiss ? null : consumeIcebreakerPrompt(prompt);")
+        < choice_block.index("window.dispatchEvent(new CustomEvent('neko:icebreaker-choice-selected'")
+    )
     assert "choice: option.choice" in choice_block
     assert "label: option.label || ''" in choice_block
     assert "window.dispatchEvent(new CustomEvent('neko:icebreaker-choice-selected'" in choice_block
     assert "dispatchHostEvent('icebreaker-choice-selected', detail);" in choice_block
+    assert "prompt.story ? { storyNode: prompt.story.node } : {}" in choice_block
+    assert "interpage.postIcebreakerChoiceSelected(detail);" in choice_block
 
 
 def test_new_user_icebreaker_prompt_is_exposed_by_react_host():
     react_host = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    prompt_block = react_host.split("function setNewUserIcebreakerPrompt(payload)", 1)[1].split(
-        "function dismissChoicePromptIfMatches",
-        1,
-    )[0]
+    start = react_host.index("function setNewUserIcebreakerPrompt(")
+    prompt_block = react_host[start:react_host.index("function setChoicePrompt(", start)]
+
+    assert "payload.gameType === 'new_user_icebreaker' ? payload.seatStage : undefined" in prompt_block
+    assert "var waiting = seatStage === 'waiting' && Array.isArray(payload.options) && !rawOptions.length;" in prompt_block
+    assert "if (!rawOptions.length && !waiting) return;" in prompt_block
+    assert "if (!cleanedOptions.length && !waiting)" in prompt_block
+    assert "waiting || seatStage === 'question' ? { seatStage } : {}" in prompt_block
+    assert "!acceptStory(payload, sessionId, waiting)" in prompt_block
+    assert "story ? { storyNode: story.node } : {}" in prompt_block
+    assert "day: story.day, node: story.node, mode: story.mode, line: story.line" in prompt_block
+    assert "story.ending !== undefined ? { ending: story.ending } : {}" in prompt_block
+    assert "if (!waiting || story.ending) forgetStoryDraft();" in prompt_block
 
     assert "source: 'new_user_icebreaker'" in prompt_block
     assert "gameType: String(payload.gameType || 'new_user_icebreaker')" in prompt_block
@@ -1682,7 +1720,7 @@ def test_new_user_icebreaker_prompt_is_exposed_by_react_host():
     # record revealAt from revealDelayMs and let a timer reveal buttons later.
     assert "var revealDelayMs = Number(payload.revealDelayMs) || 0;" in prompt_block
     assert "revealAt: revealDelayMs > 0 ? Date.now() + revealDelayMs : 0" in prompt_block
-    assert "scheduleChoicePromptReveal();" in prompt_block
+    assert prompt_block.index("state.choicePrompt = {") < prompt_block.index("scheduleChoicePromptReveal();")
 
 
 def test_icebreaker_choice_prompt_reveal_delay_hides_buttons_not_state():
@@ -1698,6 +1736,13 @@ def test_icebreaker_choice_prompt_reveal_delay_hides_buttons_not_state():
         "function setNewUserIcebreakerPrompt",
         1,
     )[0]
+    # An empty waiting prompt stays hidden unless it is the closing line
+    # of the same answered question. Closing lines have no further choices.
+    assert "if (!prompt || (prompt.seatStage === 'waiting' && !prompt.story?.ending)) return null;" in reveal_block
+    ending_block = react_host.split("function acceptStory(", 1)[1].split("function consumeIcebreakerPrompt(", 1)[0]
+    assert "if (current?.story?.ending) return false;" in ending_block
+    assert "return waiting && current?.seatStage === 'waiting' && current.story?.node === story.node" in ending_block
+    assert "story.mode === 'open' && !!story.line.trim()" in ending_block
     assert "if (prompt.revealAt && Date.now() < prompt.revealAt) return null;" in reveal_block
 
     submit_block = react_host.split("function handleComposerSubmit(payload)", 1)[1].split(
@@ -1705,6 +1750,25 @@ def test_icebreaker_choice_prompt_reveal_delay_hides_buttons_not_state():
         1,
     )[0]
     assert "if (state.choicePrompt && state.choicePrompt.source === 'new_user_icebreaker')" in submit_block
+    waiting_block = submit_block.split("if (prompt.seatStage === 'waiting') {", 1)[1].split("}", 1)[0]
+    assert waiting_block.index("rollbackLastDraft(detail.requestId)") < waiting_block.index("return false;")
+    assert "prompt.story ? { storyNode: prompt.story.node } : {}" in submit_block
+    assert "interpage.postIcebreakerFreeTextSubmitted(icebreakerDetail);" in submit_block
+    ending_submit = submit_block.split("if (payload?.storyEnding === true) {", 1)[1].split("}", 1)[0]
+    assert "prompt?.story?.ending && payload.sessionId === prompt.sessionId" in ending_submit
+    assert "payload.storyNode === prompt.story.node) dismissStory();" in ending_submit
+    assert ending_submit.index("dismissStory();") < ending_submit.index("return false;")
+
+    clear_block = react_host.split("function clearIcebreakerChoicePrompt(sessionId, options)", 1)[1].split(
+        "function dismissChoicePromptIfMatches(", 1
+    )[0]
+    assert (
+        clear_block.index("if (options?.retryRequestId)")
+        < clear_block.index("sessionId !== prompt.sessionId || prompt.seatStage !== 'waiting'")
+        < clear_block.index("storyRequestId !== options.retryRequestId) return false;")
+        < clear_block.index("if (!state.rollbackDraft && visibleStorySurface()) rollbackLastDraft(storyRequestId);")
+        < clear_block.index("releaseStory();")
+    )
 
     # Reveal only if the same prompt remains active, avoiding expired choices after replacement/clearing during the delay.
     schedule_block = react_host.split("function scheduleChoicePromptReveal()", 1)[1].split(
@@ -2036,9 +2100,28 @@ def test_new_user_icebreaker_choice_listener_posts_context():
     assert "window.addEventListener('neko:icebreaker-choice-selected'" in script
     assert "handleChoice(event && event.detail);" in script
     assert "var choice = String(detail.choice || '');" in choice_block
-    assert "var label = (detail.option && detail.option.label) || getText(session.localeData, option.labelKey);" in choice_block
+    # Ordinary prompts preserve the displayed label with the localized text as fallback.
+    # Clips accept only a current session and the localized option for the selected id.
+    assert "return String(candidate.id || '') === choice;" in choice_block
+    assert "if (!option) return;" in choice_block
+    label = choice_block.index("var label = getText(session.localeData, option.labelKey);")
+    legacy = choice_block.index("if (!node.clip) label = detail.option?.label || label;")
+    clip = choice_block.index(
+        "else if (!seatCurrent(session) || (detail.option?.label && detail.option.label !== label)) return;"
+    )
+    assert label < legacy < clip < choice_block.index("session.choiceInFlight = true;")
     assert "appendChatMessage('user', label, {" in choice_block
+    # Hiding actions are local. Buttons and interpreted actions use the same ending.
+    assert "...(node.clip === 1604 ? {seatLocal: true} : {})" in choice_block
     assert "return advanceWithChoice(session, option, choice, label, choiceNodeId);" in choice_block
+    advance = script.split("function advanceWithChoice(", 1)[1].split("function handleChoice(", 1)[0]
+    assert advance.index("if (session.dayConfig.nodes[choiceNodeId]?.clip === 1604) return finishSeat(session, option.ending);") < advance.index(
+        "recordChoiceToPool(choicePayload)"
+    )
+    append_context = script.split("function appendLlmContext(role, text, meta)", 1)[1]
+    assert append_context.index("if (meta?.seatLocal) return Promise.resolve(true);") < append_context.index(
+        "function postContextWithHeaders(headers, allowRetry)"
+    )
     assert "return appendLlmContext(role, messageText, meta || {}).then(" in append_block
     assert "var ICEBREAKER_API_BASE = '/api/icebreaker';" in script
     assert "fetch(ICEBREAKER_API_BASE + '/context'" in context_block

@@ -1,0 +1,50 @@
+{
+  "title": "¡Responda, señor vaso!",
+  "intro": "Encuentra la entrada a la consola de plugins y detén una sola tarea de práctica local.",
+  "outro": "Consulta el estado en «Plugins» de NekoPower. La × de cada fila detiene solo esa tarea.",
+  "steps": {
+    "star": [
+      "Pulsa la estrella de cuatro puntas junto a Youyi",
+      "Se abrirá el panel de accesos rápidos."
+    ],
+    "power": [
+      "Pulsa el texto «NekoPower»",
+      "Esta demostración señala la entrada sin abrir la consola. No pulses la estrella de la derecha, que es el interruptor general."
+    ],
+    "fold": [
+      "Pulsa otra vez la estrella de cuatro puntas",
+      "Cierra el panel de accesos rápidos."
+    ],
+    "plugins": [
+      "Consulta el estado en «Plugins»",
+      "En la consola, «Plugins» está a la izquierda. Ahí puedes comprobar qué se está ejecutando. En la historia, el aviso de beber agua está apagado."
+    ],
+    "withoutConsole": [
+      "Sigamos con el vaso",
+      "Omitimos la consola. En la historia, el aviso está apagado. Tus plugins siguen como estaban."
+    ],
+    "sill": [
+      "Pulsa la estrella junto a la ventana de práctica",
+      "Abre la tarea de ejemplo para ver qué ha escrito Youyi. Tus tareas reales quedan aparte."
+    ],
+    "stop": [
+      "Pulsa la × a la derecha de esta tarea",
+      "Así solo paras esta. «Detener todo» también pararía las demás."
+    ],
+    "withoutHud": [
+      "Volvamos al vaso",
+      "Omitimos el panel. En uso normal, pulsa la × a la derecha de una tarea para detener solo esa."
+    ],
+    "choice": [
+      "Te toca responder",
+      "¿Hablas en nombre del vaso o das un sorbo?"
+    ]
+  },
+  "labels": {
+    "practice": "Práctica local",
+    "task": "Práctica · 30 avisos para beber agua",
+    "line": "1. Estimado vaso, entrega…",
+    "report": "¡Aquí el vaso! ¡Sigo lleno!",
+    "toast": "¿Y si bebemos juntos?"
+  }
+}

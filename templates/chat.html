@@ -574,9 +574,15 @@
     <!-- Theater curtain, theater side: nothing runs until this window's theater starts a show. -->
     <script src="/static/theater/curtain/loader.js?v={{ static_asset_version }}" data-gal-role="theater" data-shell-dependency></script>
     <script src="/static/js/theater_market.js?v={{ static_asset_version }}" data-shell-dependency></script>
+    {% if tutorial_encounter|default(false) %}
+    <script src="/static/tutorial/encounter-host.js?v={{ static_asset_version }}" defer></script>
+    {% endif %}
     <!-- Independent chat windows surface the same retained persona choices. -->
 
-    <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}"></script>
-    {% include 'templates/_click_guide_scripts.html' %}
+    {# The pet window owns progress and any visits to other pages. #}
+    {% with click_guide_chat_only=true %}
+        {% include 'templates/_click_guide_scripts.html' %}
+    {% endwith %}
+    <script src="/static/tutorial/yui15/chat.js?v={{ static_asset_version }}"></script>
 </body>
 </html>

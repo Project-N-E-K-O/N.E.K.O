@@ -3452,6 +3452,32 @@ export function init(): void {
         if (!isPopupAvailable()) return false;
 
         try {
+            ensureMicPopupScrollbarStyle();
+            micPopup.classList.add('neko-mic-popup-surface');
+            micPopup.style.minWidth = '220px';
+            micPopup.style.width = '220px';
+            micPopup.style.maxWidth = '220px';
+            micPopup.style.boxSizing = 'border-box';
+            micPopup.style.overflowY = 'hidden';
+            var deviceButtonLabel = window.t ? window.t('microphone.deviceTitle') : 'Select Microphone';
+            var screenButtonLabel = window.t ? window.t('buttons.screenShare') : 'Screen Share';
+            var speakerButtonLabel = window.t ? window.t('speaker.title') : '选择播放设备';
+            // The tutorial opens this same menu to identify the controls. Stop
+            // before any permission prompt, device probe, or settings reconciliation.
+            const preview = (window as CaptureWindow & { NekoYui15?: { active: boolean } }).NekoYui15?.active === true;
+            if (preview) {
+                const rows = [
+                    createMainActionButton(null, screenButtonLabel, null, 'screen', openScreenSourceSubwindow),
+                    createMainActionButton(null, deviceButtonLabel, null, 'device', openMicDeviceSubwindow),
+                    createMainActionButton(null, speakerButtonLabel, null, 'speaker-device', openSpeakerDeviceSubwindow),
+                ];
+                const column = document.createElement('div');
+                column.className = 'neko-mic-popup-scroll';
+                column.style.width = '100%';
+                column.append(...rows.map(createMainActionRow));
+                micPopup.replaceChildren(column);
+                return true;
+            }
             if (typeof window.refreshCoreApiCapability === 'function') {
                 // Capability is tri-state and null is deliberately fail-open.
                 // Refresh in the background so a slow config endpoint can
@@ -3461,13 +3487,6 @@ export function init(): void {
                     window.refreshCoreApiCapability({ force: true })
                 ).catch(function () { /* refresh helper owns reporting */ });
             }
-            ensureMicPopupScrollbarStyle();
-            micPopup.classList.add('neko-mic-popup-surface');
-            micPopup.style.minWidth = '220px';
-            micPopup.style.width = '220px';
-            micPopup.style.maxWidth = '220px';
-            micPopup.style.boxSizing = 'border-box';
-            micPopup.style.overflowY = 'hidden';
             var audioInputs = cachedMicDevices;
             if (!audioInputs || audioInputs.length === 0 || !micPermissionGranted) {
                 audioInputs = await ensureMicrophonePermission();
@@ -4440,7 +4459,7 @@ export function init(): void {
             }
 
             function createMainActionButton(
-                iconText: string | null, label: string, subLabel: string, actionKey: MicAction,
+                iconText: string | null, label: string, subLabel: string | null, actionKey: MicAction,
                 onClick: OpenPanel, interactionOptions?: MicActionOptions
             ) {
                 interactionOptions = interactionOptions || {};
@@ -4504,6 +4523,11 @@ export function init(): void {
                 }
                 button.appendChild(textWrap);
                 button.appendChild(arrow);
+                if (preview) {
+                    button.disabled = true;
+                    button.style.cursor = 'default';
+                    return button;
+                }
 
                 function openActionPanel(event: MouseEvent) {
                     return openMicActionPanel(actionKey, onClick, event).catch(function (error: unknown) {
@@ -4588,6 +4612,7 @@ export function init(): void {
                 actionButton.style.width = '0';
                 actionButton.style.flex = '1 1 0%';
                 row.appendChild(actionButton);
+                if (preview) return row;
                 var rowKey = actionButton.dataset.nekoMicMainAction as MicAction;
                 row.addEventListener('mouseenter', function () {
                     clearMicActionHoverCollapseTimer();
@@ -4958,12 +4983,9 @@ export function init(): void {
                 }
             }
 
-            var deviceButtonLabel = window.t ? window.t('microphone.deviceTitle') : 'Select Microphone';
             var currentMicLabel = S.selectedMicrophoneId === null
                 ? (window.t ? window.t('microphone.defaultDevice') : 'System Default Microphone')
                 : (audioInputs.find(function (device) { return device.deviceId === S.selectedMicrophoneId; }) || {}).label || deviceButtonLabel;
-            var screenButtonLabel = window.t ? window.t('buttons.screenShare') : 'Screen Share';
-            var speakerButtonLabel = window.t ? window.t('speaker.title') : '选择播放设备';
             function getCurrentSpeakerOutputs() {
                 return (cachedSpeakerDevices || audioOutputs || []).filter(isPhysicalSpeakerDevice);
             }

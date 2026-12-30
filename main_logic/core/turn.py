@@ -3002,6 +3002,21 @@ class TurnMixin:
         if metadata:
             message["metadata"] = metadata
 
+        # A background callback can have an ordinary chat original. Snapshot
+        # its delivery ownership before focus cleanup can yield to a new turn.
+        # A pending voice injection alone does not own the provider's response.
+        assistant_initiated = (
+            track_ai_turn and proof.get("origin") == "chat" and bool(effective_turn_id)
+            and (
+                expected_speech_id == effective_turn_id
+                or (
+                    isinstance(getattr(self, "session", None), OmniRealtimeClient)
+                    and effective_turn_id == self.current_speech_id
+                    and self.session.get_conversation_turn_type() == "proactive_reply"
+                )
+            )
+        )
+
         # Always write sync_message_queue/message_cache regardless of WS success,
         # preserving assistant content in cross_server history after disconnects.
         if is_first_chunk:
@@ -3148,7 +3163,12 @@ class TurnMixin:
                 getattr(self.websocket, 'client_state', None),
             )
         try:
-            return await self._get_dialogue_output().send_text(
+            output = self._get_dialogue_output()
+            # The sync queue retains the original object. Add this hint only
+            # to the desktop wire copy, never to other ports or history.
+            if assistant_initiated and isinstance(output, WebSocketDialogueOutput):
+                message = {**message, "assistant_initiated": True}
+            return await output.send_text(
                 message,
                 ui_enabled=ui_enabled,
                 tts_enabled=tts_enabled,
@@ -3483,7 +3503,31 @@ class TurnMixin:
                 pass
         await self.send_user_activity(interrupted_speech_id)
 
-    async def interrupt_mirror_speech(self, *, still_owned: Callable[[], bool] | None = None) -> None:
+    @staticmethod
+    def _is_icebreaker_tts_request(metadata: dict, request_id: str | None) -> bool:
+        """Match the /icebreaker/speak envelope and its existing makeMessageId token."""
+        if not isinstance(request_id, str) or not re.fullmatch(
+            r"icebreaker-tts-[0-9]{13}-[0-9a-z]{6}", request_id
+        ):
+            return False
+        source = "new_user_icebreaker"
+        if not isinstance(metadata, dict) or metadata.get("source") != source or metadata.get("kind") != source:
+            return False
+        session_id = metadata.get("session_id")
+        mirror = metadata.get("mirror")
+        if not isinstance(mirror, dict) or mirror.get("kind") != source:
+            return False
+        event = mirror.get("event")
+        return (
+            isinstance(session_id, str) and bool(session_id) and mirror.get("session_id") == session_id
+            and isinstance(event, dict)
+            and event.get("source") == source
+            and event.get("kind") == "icebreaker-line"
+        )
+
+    async def interrupt_mirror_speech(
+        self, *, still_owned: Callable[[], bool] | None = None, icebreaker_request_id: str | None = None,
+    ) -> None:
         """Cut whatever the character is saying before a mirrored line takes over.
 
         The ``interrupt_audio`` prelude of :meth:`mirror_assistant_speech`,
@@ -3522,7 +3566,10 @@ class TurnMixin:
                     self.lanlan_name, cancel_exc,
                 )
         if still_owned is None or still_owned():
-            await self.send_user_activity(interrupted_speech_id)
+            if icebreaker_request_id is not None:
+                await self.send_user_activity(interrupted_speech_id, icebreaker_request_id=icebreaker_request_id)
+            else:
+                await self.send_user_activity(interrupted_speech_id)
 
     async def _interrupt_mirror_stream(self, speech_id: str) -> None:
         """``MirrorSpeechStream.abort``: interrupt only while ``speech_id`` is still the current speech."""
@@ -3617,10 +3664,14 @@ class TurnMixin:
             return speech_guard is None or (self.current_speech_id == previous_id and speech_guard())
 
         if interrupt_audio:
-            if speech_guard is None:
-                await self.interrupt_mirror_speech()
-            else:
+            if speech_guard is not None:
                 await self.interrupt_mirror_speech(still_owned=may_take_over)
+            elif not mirror_text and emit_turn_end_after and self._is_icebreaker_tts_request(metadata, request_id):
+                # The new gesture may already be visible while we stop the old
+                # audio. Correlate this one notification without changing cancellation.
+                await self.interrupt_mirror_speech(icebreaker_request_id=request_id)
+            else:
+                await self.interrupt_mirror_speech()
 
         turn_id = None
 

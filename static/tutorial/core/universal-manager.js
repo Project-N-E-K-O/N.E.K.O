@@ -3,7 +3,7 @@
  * 支持所有页面的引导配置
  */
 
-// Home uses the Yui seven-day guide; non-home pages use the restored Driver.js page tutorial runtime.
+// The home page uses the daily Yui schedule. Other pages keep the Driver.js page runtime.
 const TUTORIAL_PAGES = Object.freeze([
     'home',
     'model_manager',
@@ -485,6 +485,7 @@ class UniversalTutorialManager {
 
     resetAvatarFloatingGuideRoundState(day, options = {}) {
         const round = normalizeAvatarFloatingGuideRound(day);
+        if (window.NekoYui15Schedule) return getSevenDayTutorialStateApi().requestReplay(round);
         return getSevenDayTutorialStateApi().resetRound(round, {
             source: options.source || 'home_reset_button',
         });
@@ -554,6 +555,7 @@ class UniversalTutorialManager {
 
     isAvatarFloatingGuideRoundRegistered(day) {
         const round = normalizeAvatarFloatingGuideRound(day);
+        if (window.NekoYui15Schedule) return typeof window.NekoYui15?.run === 'function';
         const registry = window.YuiGuideDailyGuides || {};
         const guideConfig = registry[round] || null;
         return !!(
@@ -724,6 +726,9 @@ class UniversalTutorialManager {
     }
 
     async maybeStartAvatarFloatingGuideAutoRound(delayMs = 1200) {
+        if (this.currentPage === 'home' && window.NekoYui15Schedule) {
+            return window.NekoYui15Schedule.startup(this);
+        }
         if (this.currentPage !== 'home' || this.isTutorialRunning || window.isInTutorial) {
             return false;
         }
@@ -1541,6 +1546,9 @@ class UniversalTutorialManager {
     }
 
     requestTutorialEnd(reason = 'destroy') {
+        if (this.currentPage === 'home' && window.NekoYui15Schedule?.active) {
+            return window.NekoYui15Schedule.cancel(reason);
+        }
         this.setTutorialEndReason(reason);
         this.clearAllTutorialLifecycles(reason);
         return this.onTutorialEnd();
@@ -1586,6 +1594,9 @@ class UniversalTutorialManager {
     }
 
     async destroy(reason = 'destroy') {
+        if (this.currentPage === 'home' && window.NekoYui15Schedule?.active) {
+            await window.NekoYui15Schedule.cancel();
+        }
         this.setTutorialEndReason(reason);
         this._isDestroyed = true;
         this.clearAllTutorialLifecycles(reason);
@@ -1649,6 +1660,10 @@ class UniversalTutorialManager {
      * 等待 i18n 就绪后再启动引导，避免回退到硬编码文案
      */
     startTutorialWhenI18nReady(delayMs = 0) {
+        if (this.currentPage === 'home' && window.NekoYui15Schedule) {
+            this.startTutorial();
+            return;
+        }
         if (this.isTutorialRunning || window.isInTutorial) {
             // 已在引导中：消耗掉本次启动意图，避免遗留到下次刷新
             this.consumeTutorialStartSource();
@@ -1746,6 +1761,10 @@ class UniversalTutorialManager {
             .replace(/'/g, '&#39;');
     }
 
+    recordYui15FirstDayEnd() {
+        recordAvatarFloatingGuideUsageRoundEnd(1);
+    }
+
     shouldShowDay1SystrayIntro(endMeta, avatarFloatingEndState) {
         if (!endMeta || !avatarFloatingEndState) {
             return false;
@@ -1784,6 +1803,8 @@ class UniversalTutorialManager {
                 detail: {
                     source: 'day1_systray_intro',
                     reason: 'closed',
+                    endState: options.endState,
+                    openedAt: options.openedAt,
                     timestamp: Date.now()
                 }
             }));
@@ -1826,10 +1847,12 @@ class UniversalTutorialManager {
                             <p>${platformEscape({ key: 'tutorial.systray.location.desc', fallback: 'N.E.K.O 的图标会出现在屏幕右下角的系统托盘里，点击一下就能找到它。', macFallback: 'N.E.K.O 的图标位于屏幕顶部的 macOS 菜单栏。' })}</p>
                             <p class="neko-day1-systray-note">${platformEscape({ key: 'tutorial.systray.location.note', fallback: '如果看不到，可以先展开托盘的小箭头，查看全部图标。', macFallback: '在顶部菜单栏找到图中的 N.E.K.O 图标。' })}</p>
                         </div>
-                        <img
-                            src="${isMac ? '/static/assets/tutorial/systray/macos_intro.png' : '/static/assets/tutorial/systray/stray_intro.png'}"
-                            alt="${platformEscape({ key: 'tutorial.systray.location.alt', fallback: '系统托盘位置示意图', macFallback: 'macOS 菜单栏图标和菜单示意图' })}"
-                        >
+                        <div class="neko-day1-systray-sample${isMac ? ' neko-day1-systray-sample--mac' : ''}">
+                            <img
+                                src="${isMac ? '/static/assets/tutorial/systray/macos_intro.png' : '/static/assets/tutorial/systray/stray_intro.png'}"
+                                alt="${platformEscape({ key: 'tutorial.systray.location.alt', fallback: '系统托盘位置示意图', macFallback: 'macOS 菜单栏中圈出的 N.E.K.O 图标' })}"
+                            >
+                        </div>
                     </div>
                     <div class="neko-day1-systray-content">
                         <section class="neko-day1-systray-menu" aria-labelledby="neko-day1-systray-menu-title">
@@ -1863,7 +1886,11 @@ class UniversalTutorialManager {
         `;
 
         if (window.NekoIcons && typeof window.NekoIcons.hydrate === 'function') window.NekoIcons.hydrate(overlay);
-        const close = () => this.closeDay1SystrayIntroModal();
+        const openedAt = Date.now();
+        const close = () => {
+            if (document.getElementById(overlay.id) !== overlay) return;
+            this.closeDay1SystrayIntroModal({ endState: avatarFloatingEndState, openedAt });
+        };
         overlay.addEventListener('click', (event) => {
             if (event.target === overlay) {
                 close();
@@ -1872,6 +1899,7 @@ class UniversalTutorialManager {
         overlay.querySelectorAll('button').forEach((button) => {
             button.addEventListener('click', close);
         });
+        window.dispatchEvent(new CustomEvent('neko:day1-systray-intro-opening'));
         document.body.appendChild(overlay);
         document.body.classList.add('neko-day1-systray-intro-open');
 
@@ -3571,6 +3599,10 @@ class UniversalTutorialManager {
     }
 
     async requestTutorialStart(source = 'manual', delayMs = 0) {
+        if (this.currentPage === 'home' && window.NekoYui15Schedule) {
+            return source === 'auto' || source === 'manual_reset'
+                ? window.NekoYui15Schedule.startup(this) : window.NekoYui15Schedule.replay(1);
+        }
         const requestedSource = source || 'manual';
         this.pendingTutorialStartSource = requestedSource;
         this.logTutorialFlow('request-tutorial-start', {
@@ -3620,6 +3652,10 @@ class UniversalTutorialManager {
      * @returns {Promise<boolean|null>} null when superseded, so callers must not recover or release startup gates.
      */
     async startAvatarFloatingGuideRound(day, options = {}) {
+        if (this.currentPage === 'home' && window.NekoYui15Schedule) {
+            return options.source === 'auto' ? window.NekoYui15Schedule.startup(this)
+                : window.NekoYui15Schedule.replay(normalizeAvatarFloatingGuideRound(day));
+        }
         if (window.isNekoClickGuideActive) return false;
         const round = normalizeAvatarFloatingGuideRound(day);
         const source = options.source || 'manual';
@@ -3848,6 +3884,18 @@ class UniversalTutorialManager {
             return;
         }
 
+        if (this.currentPage === 'home' && window.NekoYui15Schedule) {
+            if (window.NekoYui15Schedule.active) return;
+            if (!window.NekoYui15Schedule.allowsStartup()) {
+                this.dispatchStartupGreetingRelease('yui15-secondary-window');
+                return;
+            }
+            this.setHomeTutorialPending(true);
+            // Only an explicitly requested click tour may precede the daily home episode.
+            if (await window.NekoClickGuide?.handleStartup?.(this)) return;
+            return window.NekoYui15Schedule.startup(this);
+        }
+
         const handoffToken = await this.consumePendingYuiGuideHandoffToken();
         if (handoffToken) {
             this.startTutorialWhenI18nReady(500);
@@ -3966,6 +4014,11 @@ class UniversalTutorialManager {
 
 
     startTutorial() {
+        if (this.currentPage === 'home' && window.NekoYui15Schedule) {
+            if (window.NekoYui15Schedule.active) return false;
+            void this.requestTutorialStart(this.consumeTutorialStartSource());
+            return true;
+        }
         if (!this.isInitialized) {
             console.warn('[Tutorial] Yui Guide 管理器未初始化');
             return false;
@@ -4506,6 +4559,10 @@ class UniversalTutorialManager {
             return;
         }
 
+        if (pageKey === 'home' && window.NekoYui15Schedule) {
+            await window.NekoYui15Schedule.requestReplay(1);
+            return;
+        }
         if (pageKey === 'home') {
             this.resetAvatarFloatingGuideRoundState(1, {
                 source: 'manual_home_tutorial_reset',
@@ -4530,6 +4587,11 @@ class UniversalTutorialManager {
      * 重新启动当前页面的引导
      */
     async restartCurrentTutorial() {
+        if (this.currentPage === 'home' && window.NekoYui15Schedule) {
+            const day = window.NekoYui15Schedule.day || 1;
+            await window.NekoYui15Schedule.cancel();
+            return window.NekoYui15Schedule.replay(day);
+        }
         const restartRound = this.getHomeAvatarFloatingGuideStartRound({ includeActive: true });
         await this.requestTutorialEnd('restart');
         if (this._teardownPromise) {
@@ -4644,12 +4706,16 @@ async function destroyUniversalTutorialManagerInstance(reason = 'destroy') {
     window.universalTutorialManager = null;
 }
 
+function supportsUniversalTutorialViewport() {
+    return window.NekoYui15Schedule?.supportsViewport?.() ?? (window.innerWidth > 768);
+}
+
 function bindUniversalTutorialManagerResizeRetry() {
     if (window.__universalTutorialManagerResizeRetryBound) return;
     window.__universalTutorialManagerResizeRetryBound = true;
 
     window.addEventListener('resize', function retryUniversalTutorialManagerInit() {
-        if (window.innerWidth <= 768) return;
+        if (!supportsUniversalTutorialViewport()) return;
         window.removeEventListener('resize', retryUniversalTutorialManagerInit);
         window.__universalTutorialManagerResizeRetryBound = false;
         if (window.__universalTutorialManagerInitialized) return;
@@ -4697,7 +4763,7 @@ async function initializeUniversalTutorialManager() {
     }
 
     // 手机端不启用教程，避免引导遮罩、接管拖拽和移动端布局互相干扰。
-    if (window.innerWidth <= 768) {
+    if (!supportsUniversalTutorialViewport()) {
         bindUniversalTutorialManagerResizeRetry();
         await destroyUniversalTutorialManagerInstance('mobile-disabled');
         dispatchStartupGreetingReleaseWithoutManager('mobile-tutorial-disabled', {
@@ -4821,7 +4887,9 @@ async function resetTutorialForPage(pageKey) {
         return;
     }
 
-    if (window.universalTutorialManager) {
+    if (pageKey === 'home' && window.NekoYui15Schedule) {
+        await window.NekoYui15Schedule.requestReplay(1);
+    } else if (window.universalTutorialManager) {
         await window.universalTutorialManager.resetPageTutorial(pageKey);
     } else {
         if (pageKey === 'home') {

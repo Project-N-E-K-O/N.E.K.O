@@ -1,0 +1,37 @@
+{
+  "title": "Um ouvido para o mar",
+  "intro": "A campainha toca enquanto você faz a mala. Treine como deixar um marcador para retomar a tarefa na volta. O exemplo fica só neste exercício.",
+  "outro": "Depois de confirmado, o marcador vale só nesta sessão de trabalho, por até 8 horas. Se você sair ou perder a conexão, o marcador é apagado. O histórico do chat fica salvo.",
+  "steps": {
+    "send": [
+      "Envie o exemplo da mala",
+      "Para usar o recurso, habilite o temporizador de foco e escreva “Vamos trabalhar juntos” no chat de texto local. Não precisa iniciar a contagem. Aqui, use o chat de treino."
+    ],
+    "confirm": [
+      "Pratique a confirmação",
+      "Escolha “Sim, pode fazer” para continuar ou “Não” para terminar. Nenhuma opção salva um marcador de verdade."
+    ],
+    "declined": [
+      "Desta vez, sem marcador",
+      "Pode atender a porta. Nada foi salvo e nenhum lembrete foi criado."
+    ],
+    "skipped": [
+      "Vamos pular o marcador",
+      "Nada foi salvo. De volta à mala, você lembra o que falta guardar?"
+    ],
+    "choice": [
+      "Você voltou!",
+      "Para retomar, envie só “Onde parei?”. Ou pergunte à Youyi sobre a viagem."
+    ]
+  },
+  "labels": {
+    "yes": "Sim, pode fazer",
+    "no": "Não",
+    "one": "Onde parei?",
+    "two": "Você também quer ir?"
+  },
+  "start": "Vamos trabalhar juntos",
+  "reply": "Vamos! Vou te ajudar a fazer a mala.",
+  "draft": "Marque onde parei: O cabo já está na mala. Próximo passo: guardar os fones.",
+  "question": "Salvar o texto que você acabou de enviar como marcador temporário de trabalho?"
+}

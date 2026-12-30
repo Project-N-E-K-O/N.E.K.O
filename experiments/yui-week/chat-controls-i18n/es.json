@@ -1,0 +1,12 @@
+{
+  "user": "Tú",
+  "draft": "¿Hola?",
+  "greeting": "¿Hola? ¡Soy Lin Youyi!",
+  "mind": "Si me acaricias la cabeza, sé lo que piensas.",
+  "guess": "¡No me lo digas! ¡Déjame adivinar!",
+  "title": "Chat compacto · Práctica",
+  "missingQuestion": "Hace falta una pregunta para romper el hielo.",
+  "missingChoices": "Incluye dos opciones para esta práctica.",
+  "loadFailed": "No se cargó la ventana del chat.",
+  "notReady": "La barra del chat aún no está lista."
+}

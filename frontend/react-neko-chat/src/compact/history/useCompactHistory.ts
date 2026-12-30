@@ -12,7 +12,7 @@ import {
   isCompactExportMessageSelectable,
   type CompactExportActionRequest,
   type CompactExportPreviewResult,
-} from './CompactExportHistoryPanel';
+} from '../../messages/ExportHistoryPanel';
 import { i18n } from '../../i18n';
 import type { ChatMessage, ChatWindowSchemaProps } from '../../message-schema';
 import { COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS } from '../constants';

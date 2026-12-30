@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title></title>
+</head>
+<body>
+<div id="desk">
+ <canvas id="stage" tabindex="0" width="1600" height="900"></canvas>
+ <div id="widgets"></div>
+ <div id="help" class="click-guide-card nk-popup nk-popup--sm nk-glass--sky" aria-live="polite" hidden>
+  <header class="nk-popup__head"><i class="nk-star nk-star--mark"></i><h2 id="topic" class="nk-popup__title"></h2><span id="progress" class="click-guide-progress"></span></header>
+  <div class="nk-card nk-popup__body"><p id="action"></p><p id="detail"></p></div>
+  <footer class="nk-popup__foot click-guide-actions"><button id="skip" class="nk-btn nk-btn--ghost nk-btn--sm click-guide-skip"></button><button id="next" class="nk-btn nk-btn--ghost nk-btn--sm"></button></footer>
+ </div>
+ <section id="cover" class="click-guide-card nk-popup nk-glass--sky" aria-labelledby="introTitle">
+   <header class="nk-popup__head"><i class="nk-star nk-star--mark"></i><h1 id="introTitle" class="nk-popup__title"></h1><span class="click-guide-progress" id="length"></span></header>
+   <div class="nk-card nk-popup__body"><p id="lead"></p>
+    <p id="intro"></p>
+    <p id="note"></p></div>
+   <footer class="click-guide-actions nk-popup__foot"><button id="leave" class="nk-btn nk-btn--ghost click-guide-skip"></button><button disabled id="begin" class="nk-btn nk-btn--primary"></button></footer>
+ </section>
+ <div id="tools"><button id="choose" class="nk-btn nk-btn--ghost nk-btn--sm"></button><button id="pause" class="nk-btn nk-btn--ghost nk-btn--sm" hidden></button>
+ <button id="mute" class="nk-btn nk-btn--ghost nk-btn--sm"></button>
+ <button id="again" class="nk-btn nk-btn--ghost nk-btn--sm" hidden></button></div>
+ <div id="finish" class="nk-popup nk-glass--sky" hidden>
+  <header class="nk-popup__head"><i class="nk-star nk-star--mark"></i><h2 id="endTitle" class="nk-popup__title"></h2></header>
+  <footer class="nk-popup__foot"><button id="review" class="nk-btn nk-btn--ghost"></button><button class="nk-btn nk-btn--ghost" id="gaze" hidden></button><button class="nk-btn nk-btn--ghost" id="talk" hidden></button><button class="nk-btn nk-btn--primary" id="save"></button><button id="follow" class="nk-btn nk-btn--primary"></button></footer>
+ </div>
+ <div id="caption" hidden></div>
+ <div id="tip" hidden></div>
+ <div id="cur" hidden><svg viewBox="0 0 40 45" xmlns="http://www.w3.org/2000/svg"><path d="M4 3L7 35L15 27L22 41L29 38L21 24L34 23Z" fill="#315273" stroke="white" stroke-width="2.9" stroke-linejoin="round"/></svg></div>
+</div>
+<!--BUNDLE-->
+<script>window.WeekParts={};</script>
+<!--WIDGETS-->
+<style>
+:root{color-scheme:light}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#e5f0f6;font-family:"Microsoft YaHei",sans-serif}
+#desk{position:fixed;isolation:isolate;width:1600px;height:900px;transform-origin:0 0;overflow:clip;user-select:none}
+#desk [hidden]{display:none!important}
+#stage,#widgets{position:absolute;inset:0;width:1600px;height:900px}
+#stage{touch-action:none;z-index:0}#widgets{pointer-events:none;z-index:3}
+#desk :is(#help,#finish,#cover){position:absolute;z-index:8;transform-origin:0 0;max-height:none;max-width:none}
+#desk #help{left:75px;top:71px;width:395px;transform:scale(1.38)}
+#desk #help .nk-popup__body p:first-child{font-weight:700;line-height:1.45;font-size:19px;color:#244862}
+#desk #help .nk-popup__body p+p{font-size:14.5px;color:#48667e;line-height:1.55;margin-top:5px}
+#desk #help .nk-popup__foot{padding-top:8px}
+#desk #help .nk-popup__title{font-size:16px}
+#desk #cover{left:113px;top:212px;width:420px;transform:scale(1.52)}
+#desk #cover .nk-popup__title{font-size:19px}
+#desk #lead{font-size:26px;font-weight:800;letter-spacing:0;margin-bottom:10px}
+#desk #intro{font-size:16px;line-height:1.68}
+#desk #note{font-size:13px;margin-top:12px;color:#506f82}
+#desk #cover .nk-popup__foot{padding-top:14px}
+#desk #tools{position:absolute;z-index:8;top:35px;right:48px;display:flex;gap:8px;transform:scale(1.22);transform-origin:right top}
+#tools .nk-btn{color:#46637c;background:#ffffff85}
+#desk #finish{width:400px;top:32px;left:80px;transform:scale(1.32);padding-block:12px}
+#desk #finish header{padding-bottom:0}
+#desk #finish footer{padding-top:6px}
+#caption{position:absolute;left:50%;bottom:38px;transform:translateX(-50%);color:#fff;z-index:4;font-size:34px;font-weight:600;font-family:"Microsoft YaHei",sans-serif;line-height:1.48;background:rgba(30,57,78,.88);padding:10px 34px;border-radius:25px;max-width:1250px;width:max-content;text-align:center;pointer-events:none}
+#desk.dialog #caption{left:347px;max-width:540px;font-size:26px;bottom:26px}
+#desk.dialog #tools{display:none}
+#tip{position:absolute;z-index:20;pointer-events:none;top:335px;left:343px;transform:translateX(-50%);font-size:20px;line-height:1.4;color:#425e79;padding:9px 17px;border-radius:14px;background:#ffffffe5}
+#cur{position:absolute;width:47px;height:47px;background:center/contain no-repeat;z-index:2147483647;pointer-events:none}
+#desk.hold #widgets{pointer-events:none;visibility:hidden}
+#desk.hold #stage{filter:blur(4px);opacity:.33}
+#desk.hold #caption{display:none}
+.lesson-highlight .click-guide-ghost-cursor{display:none}
+@media(pointer:coarse) and (orientation:portrait){body::after{content:attr(data-rotate);position:absolute;bottom:8%;width:100%;text-align:center;color:#48667e;font-size:15px}}
+#widgets [data-lesson-settings="window"]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+#desk.expanded :is(#tools,#finish,#help,#caption){visibility:hidden}
+#desk #tools{right:28px;top:26px}
+#desk #help{top:40px}
+#desk #finish{width:398px}
+#desk[data-scene="F"] #tools{top:21px;right:20px}
+#desk[data-scene="F"] #tools #again{display:none}
+#desk.dialog #caption{font-size:25px;bottom:23px;width:528px}
+#desk .click-guide-card .nk-popup__body p{letter-spacing:.015em}
+
+#desk{--sky:#345e78;}
+#desk #help{top:28px;left:43px;width:405px;transform:scale(1.23);padding-block:12px}
+#help .nk-popup__head{padding-bottom:9px}
+#desk #help .nk-popup__foot{padding-top:6px}
+#desk #help .nk-popup__body{padding-block:11px}
+#desk #help .nk-popup__body p:first-child{font-size:18px}
+#desk #help .nk-popup__body p+p{font-size:14px;line-height:1.45;margin-top:4px}
+#desk #topic{letter-spacing:.04em}
+#desk #tools{display:flex;align-items:center;right:28px;top:21px}
+#desk #tools .nk-btn{font-size:13px;min-width:0}
+#desk.dialog #tools{display:none}
+#desk #finish{top:40px;left:56px;transform:scale(1.3);width:422px}
+#desk #finish footer{display:flex;gap:9px;flex-wrap:wrap}
+#desk #finish .nk-btn{font-size:14px;padding-inline:12px}
+#desk #finish.photo{width:482px;left:39px;top:35px;transform:scale(1)}
+#desk #finish.photo #endTitle{font-size:19px}
+#desk #finish.photo footer{padding-block:12px}
+#desk #stage{touch-action:none}
+#desk #help .nk-popup__body p+p{font-size:15px}
+#desk #finish.photo {left:50px;top:34px;width:506px}
+#desk #finish.photo footer{flex-wrap:wrap}
+#desk #caption{font-weight:500}
+#desk #help #next:disabled{visibility:hidden}
+#desk #cover{top:212px;width:420px}
+#cover #introTitle{letter-spacing:.085em}
+#desk #note{font-size:14px;line-height:1.62}
+#desk #chapters{z-index:16;position:absolute;width:464px;left:98px;top:100px;max-height:initial;transform-origin:0 0;transform:scale(1.25)}
+#chaptersBody{display:flex;flex-direction:column;gap:6px}
+#chaptersBody .nk-btn{font-size:15px;justify-content:flex-start;text-align:left}
+#desk.paused #widgets,#desk.paused #stage,#desk.paused #help,#desk.paused #cover,#desk.paused #caption{pointer-events:none;opacity:.3;filter:blur(3px)}
+#desk.paused #widgets *{pointer-events:none!important}
+#desk #cur{width:40px;height:43px;filter:drop-shadow(0 2px 4px #263d5d38);transform-origin:6px 5px}
+#desk #cur.pressed{transform:scale(.8)}
+#desk #caption{font-size:31px;padding:9px 28px;line-height:1.5;letter-spacing:.03em;max-width:1370px;bottom:24px}
+#desk.dialog #caption{font-size:25px;padding:10px 17px;max-width:503px;width:max-content;left:307px;bottom:26px}
+#desk #caption,#tip{font-family:"Microsoft YaHei","Noto Sans SC",sans-serif}
+#desk .week-host{position:absolute;inset:0;pointer-events:none}
+#cur svg{display:block}
+#desk #tip{top:auto;bottom:118px;left:800px;padding:12px 23px;width:max-content;max-width:720px}
+#desk #stage{outline:none}
+#desk #stage:focus-visible{outline:3px solid #83c9eb;outline-offset:-6px}
+#desk:is(.tiny) #caption{font-size:36px}
+#desk #intro{white-space:pre-line}
+#desk #note{white-space:pre-line}
+#desk #chapters button{letter-spacing:.03em}
+body.film #choose,body.film #again,body.film #pause,body.film #mute{visibility:hidden}
+#desk #finish:has(#gaze:not([hidden])){width:532px;transform:scale(1.17)}
+#desk #finish:has(#gaze:not([hidden])) button{font-size:15px;padding-inline:11px}
+</style>
+<!--PLAYER-->
+</body></html>

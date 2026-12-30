@@ -1,0 +1,24 @@
+#desk #finish{top:136px}
+#desk #finish #talk{display:inline-flex}
+#desk #finish button{margin:0}
+#desk #finish .nk-popup__body p{font-size:16px}
+#desk #caption {bottom:26px;max-width:1380px}
+#desk .week-host, #desk iframe {transform-origin:0 0}
+#desk .week-host#iceHost iframe{transform-origin:362px 366px}
+#desk #help .nk-popup__body{padding:11px 16px}
+#desk #help #action{font-size:18px}
+#desk #help #detail{line-height:1.38}
+#desk #tip {bottom:120px;z-index:22}
+#desk #cur{z-index:2147483647;pointer-events:none}
+#desk #stage:focus-visible{outline:3px solid #76add2;outline-offset:-6px}
+#desk #cover #intro{line-height:1.56}
+#desk #cover #note{font-size:14.4px}
+#desk .menu-next{display:inline-flex}
+#desk #help .nk-popup__foot{padding-top:4px}
+#desk #tools .nk-btn{opacity:1}
+#desk.edit #tools{top:11px}
+#desk.short-answer #caption{left:545px}
+#desk #caption.near{font-size:29px}
+#desk #help #progress{font-size:13px}
+#desk #topic{letter-spacing:0}
+#desk .nk-popup__title{line-height:1.35}

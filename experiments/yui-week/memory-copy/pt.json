@@ -1,0 +1,15 @@
+{
+  "before": "Tira uma foto minha!",
+  "after": "Tira uma foto comigo!",
+  "title": "Prática",
+  "memo": "Esta é uma conversa de exemplo. As alterações só valem durante esta prática.",
+  "captionA": "Um pra você. E o resto também.",
+  "captionB": "Era pra gente fazer cara de mau. Por que a gente tá rindo de novo?",
+  "download": "Foto com Lin Youyi.png",
+  "d11": {
+    "title": "Prática com balas de morango",
+    "original": "Você adora balas de morango.",
+    "quote": "Balas de morango que comprei pra Youyi.",
+    "correction": "Comprei as balas de morango pra Youyi."
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "box": {
+    "home": [
+      "Box Flats"
+    ],
+    "prefix": "Only",
+    "answer": "kittens"
+  },
+  "hub": {
+    "preview": "Signed-out preview",
+    "pending": "The panel is not ready yet.",
+    "missing": "The menu didn’t load."
+  }
+}

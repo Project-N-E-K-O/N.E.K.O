@@ -303,7 +303,9 @@ function live2dGetMotionOwners(motionManager) {
         state.reserve = function(...args) {
             if (owners.quarantine.size) return false;
             const accepted = reserve.apply(this, args);
-            if (accepted) {
+            // The SDK can reserve an Idle while a normal motion is loading.
+            // It uses reservedIdleGroup, independent of the action slot.
+            if (accepted && args[2] !== LIVE2D_MOTION_PRIORITY.IDLE) {
                 owners.reservation = { operation: owners.invocation, group: args[0], index: args[1] };
                 if (owners.invocation) owners.invocation.reservation = owners.reservation;
             }
@@ -324,6 +326,8 @@ function live2dGetMotionOwners(motionManager) {
             }
         };
         motionManager.on('motionStart', () => {
+            // Idle starting must not consume the still-pending action receipt.
+            if (state.currentPriority === LIVE2D_MOTION_PRIORITY.IDLE) return;
             if (owners.active?.operation) {
                 live2dRetireMotionMetadata(owners.active.operation); owners.active.operation.dispose();
             }
@@ -509,6 +513,10 @@ Live2DManager.prototype.removeModel = async function(options = {}) {
     const activeModel = this.currentModel || null;
     const stage = this.pixi_app && this.pixi_app.stage;
     const ticker = this.pixi_app && this.pixi_app.ticker;
+
+    // The stage is reused. Release model-scoped transforms synchronously,
+    // before removeAllListeners prevents observers from seeing destroy.
+    try { activeModel?.emit?.('neko-live2d-model-retiring'); } catch (_) {}
 
     // 先退休模型的口型写入权限。有效音频由外层 bridge 在新模型就绪后重新接管。
     this._lipSyncOwner = null;

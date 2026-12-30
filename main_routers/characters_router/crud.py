@@ -211,6 +211,12 @@ def current_catgirl_snapshot_generation() -> int:
     return int(getattr(character_config_mutation_lock, 'generation', 0))
 
 
+def is_current_catgirl_switch(name: str, revision: int) -> bool:
+    """Recheck a switch snapshot on the event loop, including a switch away and back."""
+    return (not character_config_mutation_lock.locked() and revision > 0
+            and revision == _catgirl_switch_revision and name == _catgirl_switch_revision_target)
+
+
 async def read_current_catgirl_snapshot(read, name_from, *, require_settled_registry=False):
     """Read config paired with committed identity and the mutation generation that produced it."""
     lock = character_config_mutation_lock

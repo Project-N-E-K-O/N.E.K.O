@@ -26,9 +26,10 @@ class _Scripts(HTMLParser):
 
 @pytest.mark.parametrize("template,host,limit", [("index.html", "pet-all", 158), ("chat.html", "chat-all", 52)])
 @pytest.mark.parametrize("with_theme", [False, True])
-def test_rendered_shell_script_budget_and_sync_boundaries(template, host, limit, with_theme):
-    # Include the nine guide scripts emitted by a Jinja loop. Theme packages add
-    # exactly one optional script. The raw template guard cannot see either.
+@pytest.mark.parametrize("with_encounter", [False, True])
+def test_rendered_shell_script_budget_and_sync_boundaries(template, host, limit, with_theme, with_encounter):
+    # Count the real per-window click guide and optional theater. Both must fit
+    # the original budget even when theme packages add their one extra script.
     env = Environment(loader=FileSystemLoader(ROOT), autoescape=select_autoescape(["html"]))
     html = env.get_template(f"templates/{template}").render(
         static_asset_version="slot-test",
@@ -36,12 +37,19 @@ def test_rendered_shell_script_budget_and_sync_boundaries(template, host, limit,
         vrm_defaults={},
         request=object(),
         theme_packages_available=lambda _: with_theme,
+        tutorial_encounter=with_encounter,
     )
     parser = _Scripts()
     parser.feed(html)
     parser.close()
     sources = [tag.get("src", "") for tag in parser.tags]
     assert sum(bool(src) for src in sources) <= limit + int(with_theme)
+    scripts = [urlsplit(src).path for src in sources]
+    assert scripts.count("/static/tutorial/encounter-host.js") == int(with_encounter)
+    assert scripts.count("/static/tutorial/yui15/chat.js") == 1
+    assert scripts.count("/static/tutorial/click-guide/home.js") == 1
+    for name in ("yui15/relay", "click-guide/state", "click-guide/opened-window"):
+        assert scripts.count(f"/static/tutorial/{name}.js") == int(host == "pet-all")
     assert sum(src.startswith("/static/js/theme-packages.js?") for src in sources) == int(with_theme)
     assert all(not src.startswith("/static/app/") for src in sources)
     entries = [tag for tag in parser.tags if "data-init-domain" in tag]

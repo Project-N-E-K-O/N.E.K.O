@@ -153,13 +153,51 @@ body.neko-day1-systray-intro-open {
   padding: 24px;
 }
 
-.neko-day1-systray-media img {
-  display: block;
+.neko-day1-systray-sample {
+  position: relative;
+  flex: none;
   width: min(304px, 100%);
-  height: auto;
-  margin: 0 auto;
+  /* 252 × 161 原图的上部是展开的图标区。下方输入法标签随系统语言变化。 */
+  aspect-ratio: 252 / 113;
+  overflow: hidden;
   border-radius: var(--nk-r-row);
   border: 1px solid var(--nk-line);
+}
+
+.neko-day1-systray-media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: left top;
+}
+
+/* 392 × 282 原图仅取菜单栏左侧四个图标。下方菜单项使用旁边的本地化说明。 */
+.neko-day1-systray-sample--mac {
+  aspect-ratio: 148 / 28;
+}
+
+.neko-day1-systray-sample--mac img {
+  position: absolute;
+  top: 0;
+  left: calc(-63 / 148 * 100%);
+  width: calc(392 / 148 * 100%);
+  max-width: none;
+  height: auto;
+}
+
+.neko-day1-systray-sample--mac::after {
+  content: "";
+  position: absolute;
+  box-sizing: border-box;
+  left: 7%;
+  top: 12%;
+  width: 15%;
+  aspect-ratio: 1;
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--nk-ink-ice);
+  pointer-events: none;
 }
 
 .neko-day1-systray-content {
@@ -251,7 +289,7 @@ body.neko-day1-systray-intro-open {
     padding: 18px;
   }
 
-  .neko-day1-systray-media img {
+  .neko-day1-systray-sample {
     width: min(250px, 100%);
   }
 }
