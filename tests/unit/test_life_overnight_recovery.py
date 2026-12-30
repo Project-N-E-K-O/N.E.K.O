@@ -88,7 +88,7 @@ def test_later_calendar_recovery_does_not_stack_with_a_pending_break(tmp_path, d
 @pytest.mark.parametrize(("elapsed", "rounds", "expected"), [
     (90, 0, 58), (2699, 0, 58), (2700, 0, 82), (90, 1, 82),
 ])
-def test_a_short_rest_across_midnight_only_earns_the_bonus_after_one_full_round(tmp_path, elapsed, rounds, expected):
+def test_manual_pick_across_midnight_only_earns_the_bonus_after_one_full_round(tmp_path, elapsed, rounds, expected):
     book = HobbyLedger(tmp_path, "rest")
     draft = visit(book, START, choice="cover")
     # A prior review that kept the studio at rest counts. The pending round
@@ -101,11 +101,35 @@ def test_a_short_rest_across_midnight_only_earns_the_bonus_after_one_full_round(
             overnight_end=START.timestamp() - EIGHT.total_seconds(),
         ))
     instant = START + timedelta(seconds=elapsed)
-    visit(book, instant)
-    visit(book, instant)
+    visit(book, instant, choice="cover")
+    visit(book, instant, choice="cover")
     assert book.read().id == draft.id
     state = book.read_life()[0]
     assert state.energy == expected and state.overnight_end is None
+
+
+@pytest.mark.parametrize("early_visits", [0, 1, 3])
+def test_reopening_before_the_first_rest_deadline_preserves_the_same_overnight_recovery(tmp_path, early_visits):
+    book = HobbyLedger(tmp_path, "sleeper")
+    for index, seconds in enumerate((2700, 2700, 2619)):
+        then = START - timedelta(days=1, hours=3 - index)
+        work = visit(book, then, choice="cover")
+        earn(book, work, then + timedelta(seconds=seconds), seconds, str(index))
+    assert visit(book, START) is None
+    rest = book.read_life()[0]
+    assert rest.energy == pytest.approx(34.9)
+    original = book.read()
+    for _ in range(early_visits):
+        book = HobbyLedger(tmp_path, "sleeper", create=False)
+        assert visit(book, END + timedelta(minutes=1)) is None
+        assert book.read_life()[0] == rest
+    due = datetime.fromtimestamp(rest.rest_until, tz=timezone.utc)
+    assert due.date() == END.date()
+    assert visit(book, due) == original
+    assert visit(book, due) == original
+    recovered = book.read_life()[0]
+    assert recovered.energy == pytest.approx(82.9)
+    assert recovered.cover_seconds == 8019
 
 
 def test_rollback_never_advances_a_break_and_untimed_work_drops_uncertain_evidence(tmp_path):

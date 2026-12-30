@@ -139,8 +139,6 @@ def from_dict(raw: dict) -> Motivation:
 
 
 def _today(state: Motivation, day: date, at: float | None = None) -> Motivation:
-    if type(day) is not date:
-        raise ValueError("invalid studio date")
     today = day.toordinal()
     if today < state.last_day:
         return state
@@ -283,11 +281,18 @@ def choose(
     active_feedback: str | None = None, active_id: str | None = None, at: float | None = None,
 ) -> Decision:
     """Select a direction at a real visit. Never change a work or an agreement here."""
+    if type(day) is not date:
+        raise ValueError("invalid studio date")
     if (not isinstance(owner, str) or not owner
             or any(k not in (*_KINDS, None) for k in (active, other, requested, interest))
             or disposition not in tuple(_INCLINATION) or active_feedback not in (*_REACTION, None) or not _number(seconds)
             or type(autonomous) is not bool or type(protected) is not bool or any(k not in _KINDS for k in available)):
         raise ValueError("invalid studio choices")
+    # Reopening an unfinished break must not consume the calendar boundary
+    # before its first real reconsideration. An explicit pick can still end it.
+    if (not requested and state.next == "rest" and state.rest_until is not None
+            and (not _number(at) or at < state.rest_until)):
+        return Decision(None, "rest", "fatigue", state)
     state = _today(state, day, at)
     today = state.last_day
     rounds = 0
@@ -316,8 +321,6 @@ def choose(
         return decide(requested, "resume" if requested in (active, other) else "create", "requested")
     if state.next == "rest":
         if state.rest_until is not None:
-            if not _number(at) or at < state.rest_until:
-                return Decision(None, "rest", "fatigue", state)
             # One actual reconsideration per deadline, even after a long absence.
             rounds = min(3, state.rest_round + 1)
         elif state.decision_day == today:
