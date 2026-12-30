@@ -1,6 +1,7 @@
 """Originals, appointments and the printed story survive independent book opens."""
 
-from datetime import date, timedelta
+import base64
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,9 @@ from main_logic import hobby_archive, hobby_life, hobby_preview
 from main_logic.hobby_ledger import HobbyLedger, WORK_SECONDS, cover_title_pair
 from main_logic.role_runtime import install_life, runtime
 from main_logic.role_runtime.life_agenda import NamingEdit
+from tests.support.loop_waits import wait_until
+from tests.unit.test_installed_stage import work_clock  # noqa: F401
+from tests.unit.test_life_journey import _action, _frames, window  # noqa: F401
 
 pytestmark = pytest.mark.unit
 DAY = date(2026, 12, 1)
@@ -170,3 +174,64 @@ def test_missing_cover_keeps_story_readable_without_substituting_a_same_title_dr
     assert hobby_preview.read_current_view(identity)["work"]["content"] == story.content
     assert book.read(story.id).content == story.content
     assert hobby_archive.read(identity, archive.id).seconds == 300
+
+
+@pytest.mark.asyncio
+async def test_rest_reopens_the_same_half_written_story_and_its_cover(window, work_clock):
+    start = datetime.combine(work_clock.day, time(8)).timestamp()
+
+    def wall():
+        return start + work_clock.seconds
+
+    async with window() as (owner, studio):
+        studio.wall_time = wall
+        await _action(owner, "choose_cover")
+        await _action(owner, "reserve")
+        work_clock.day += NEXT
+        work_clock.seconds += 86400
+        names = (await _action(owner, "sync"))["choices"]
+        await _action(owner, "choose", choice=1 - names.index(studio.work.title))
+        # Earn fatigue through ordinary work. Leave a newer, unrelated cover
+        # on the shelf, so reopening cannot just pick the most recent cover.
+        for kind, seconds in (("cover", 2700), ("cover", 2700), ("cover", 1470), ("journal", 1200)):
+            await _action(owner, "choose_" + kind)
+            assert (await _action(owner, "work"))["working"]
+            work_clock.seconds += seconds
+            await _action(owner, "leisure")
+        book = HobbyLedger(*studio.identity, create=False)
+        draft = book.read()
+        cover = book.read(book.read_agenda().latest_named.id)
+        assert draft.seconds == 1200 and draft.source.work_id == cover.id
+        assert draft.source.title == cover.title and cover.complete
+        work_clock.day += NEXT
+        work_clock.seconds = 2 * 86400
+        assert (await _action(owner, "work"))["activity"]["state"] == "resting"
+        due = book.read_life()[0].rest_until
+        assert due > wall() and not studio.working
+
+    work_clock.seconds += due - wall() - 60
+    async with window() as (owner, studio):
+        studio.wall_time = wall
+        assert (await _action(owner, "work"))["activity"]["state"] == "resting"
+        assert book.read_life()[0].rest_until == due
+        work_clock.seconds += 60
+        studio._rest_wake._run()
+        await wait_until(lambda: _frames(owner)[-1]["working"])
+        assert studio._rest_wake is None
+        resumed = book.read()
+        assert resumed.id == draft.id and resumed.source == draft.source
+        assert resumed.content == draft.content and resumed.seconds == 1200
+        work_clock.seconds += 600
+        view = await _action(owner, "leisure")
+        current = book.read()
+        assert current.id == draft.id and current.seconds == 1800 and current.stage == draft.stage + 1
+        assert current.source == draft.source and book.read_life()[0].journal_seconds == 1800
+        with book._db() as db:
+            pair, = db.execute("SELECT story_id,cover_id FROM hobby_memories")
+            assert tuple(pair) == (draft.id, cover.id)
+        reply = await _action(owner, "show_source", memory_request="reopened", work_key=view["work"]["key"])
+        article = reply["article"]
+        assert article["text"] == current.content != draft.content
+        assert article["source_title"] == cover.title
+        assert base64.b64decode(article["source_image"].split(",")[1]).decode() == cover.content
+        owner.manager.session.stream_text.assert_not_awaited()
