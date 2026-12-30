@@ -10,10 +10,11 @@ const base = { gameType: source, sessionId: 'day-one', options: [option] };
 const question = { ...base, seatStage: 'question' };
 const waiting = { ...base, options: [], seatStage: 'waiting' };
 
-function createHost() {
+function createHost(pathname = '/') {
     const send = vi.fn();
     const typed = vi.fn();
     const page = {
+        location: { pathname }, appState: { isSwitchingCatgirl: false },
         setTimeout, clearTimeout, dispatchEvent: vi.fn(),
         appInterpage: { postIcebreakerFreeTextSubmitted: typed },
     };
@@ -25,7 +26,7 @@ function createHost() {
     const state = requireBinding(host, 'state');
     state.onComposerSubmit = send;
     return {
-        send, typed, state, host,
+        send, typed, state, host, dispatch: page.dispatchEvent, appState: page.appState,
         ask: requireBinding(host, 'setIcebreakerChoicePrompt'),
         clear: requireBinding(host, 'clearIcebreakerChoicePrompt'),
         reveal: requireBinding(host, 'getRevealedChoicePrompt'),
@@ -40,6 +41,75 @@ afterEach(() => {
 });
 
 describe('Day one seat input across the pet/compact IPC boundary', () => {
+    it.each(['/', '/chat', '/chat_full'])('keeps an attachment-only answer out of waiting on %s', path => {
+        const c = createHost(path);
+        c.ask(question);
+        const current = c.reveal();
+        expect(current?.options).toEqual([option]);
+        const submit = requireBinding(c.host, 'handleComposerSubmit');
+        const attach = requireBinding(c.host, 'setComposerAttachments');
+        const image = { id: 'local', url: 'blob:fixture', alt: 'preview' };
+        attach([image]);
+        c.dispatch.mockClear();
+        for (const text of ['', '  \n\t']) {
+            const result = submit({ text, submitMethod: 'button' });
+            expect(c.reveal()).toBe(current);
+            expect(result).toBe(false);
+            expect(c.state.composerAttachments).toEqual([image]);
+            expect(c.state.pendingRollbackDrafts).toEqual({});
+            expect(c.typed).not.toHaveBeenCalled();
+            expect(c.dispatch).not.toHaveBeenCalled();
+            expect(c.send).not.toHaveBeenCalled();
+        }
+        attach([]);
+        c.submit();
+        expect(c.typed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '小云朵' }));
+        expect(c.reveal()).toBeNull();
+    });
+
+    it.each(['/', '/chat', '/chat_full'])('returns a typed seat answer to the draft during a local switch on %s', path => {
+        vi.useFakeTimers();
+        const c = createHost(path);
+        c.ask(question);
+        const current = c.reveal();
+        c.appState.isSwitchingCatgirl = true;
+        c.dispatch.mockClear();
+        const text = '  小云朵  ';
+        const result = requireBinding(c.host, 'handleComposerSubmit')({ text, submitMethod: 'enter' });
+        expect(c.reveal()).toBe(current);
+        expect(result).toBe(false);
+        expect(c.typed).not.toHaveBeenCalled();
+        expect(c.dispatch).not.toHaveBeenCalled();
+        expect(c.send).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(0);
+        expect(c.state.rollbackDraft).toBe(text);
+        expect(c.state.pendingRollbackDrafts).toEqual({});
+        c.appState.isSwitchingCatgirl = false;
+        c.submit();
+        expect(c.typed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '小云朵' }));
+    });
+
+    it('does not apply the seat switch guard to a legacy icebreaker or ordinary chat', () => {
+        const c = createHost();
+        c.appState.isSwitchingCatgirl = true;
+        c.ask(base);
+        c.submit();
+        expect(c.typed).toHaveBeenCalledOnce();
+        expect(c.state.choicePrompt).toBeNull();
+        c.submit();
+        expect(c.send).toHaveBeenCalledOnce();
+    });
+
+    it('still accepts an attachment-only ordinary chat after the seat closes', () => {
+        const c = createHost();
+        c.ask(question);
+        requireBinding(c.host, 'setComposerAttachments')([{ id: 'local', url: 'blob:fixture', alt: '' }]);
+        expect(c.clear(question.sessionId)).toBe(true);
+        requireBinding(c.host, 'handleComposerSubmit')({ text: '', submitMethod: 'button' });
+        expect(c.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '', submitMethod: 'button' }));
+        expect(c.typed).not.toHaveBeenCalled();
+    });
+
     it.each(['option', 'typed', 'rebuilt'])('keeps an early answer as a draft after %s', mode => {
         vi.useFakeTimers();
         const chat = createHost();

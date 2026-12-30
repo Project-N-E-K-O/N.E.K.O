@@ -1684,9 +1684,11 @@
         // Bind text input now. Audio can still be loading or playing, and
         // an early answer owns the next prompt even if it revisits this node.
         var deadline = Date.now() + prompt.revealDelayMs;
+        if (owner) owner.playingQuestion = playback && { playback, deadline };
         var bound = publish(prompt);
         if (playback && owner) {
             Promise.all([bound, playback]).then(function ([ready, finished]) {
+                if (owner.prompt === prompt) owner.playingQuestion = null;
                 if (ready && finished && current() && Date.now() < deadline) {
                     return publish({ ...prompt, revealDelayMs: 0 });
                 }
@@ -1954,7 +1956,9 @@
         const ended = await endIcebreakerRouteForCompletion(session, reason);
         if (activeSession !== session) return false;
         if (!ended) {
+            recordSeatExit(session, false);
             deactivateInactiveIcebreakerSession(session);
+            dispatchIcebreakerEnded('interrupted');
             return false;
         }
         if (owner) {
@@ -3058,7 +3062,20 @@
     });
     window.addEventListener('neko-character-switch-settled', function () {
         invalidateTrayWait();
-        if (activeSession && !seatCurrent(activeSession)) interruptSeat();
+        var session = activeSession;
+        if (!session) return;
+        if (!seatCurrent(session)) return interruptSeat();
+        // A failed switch can restore a composer snapshot taken after it
+        // consumed an answer but before the question could be rebound.
+        if (seatScene?.session !== session || !seatScene.prompt || seatScene.returning || seatScene.responding
+            || session.choiceInFlight || session.freeTextInFlight) return;
+        var node = session.dayConfig.nodes[session.nodeId];
+        if (node?.clip === 1601 || node?.clip === 1604) {
+            // A question may still be speaking. Reuse its original reveal clock.
+            var playing = seatScene.playingQuestion;
+            var delay = playing ? playing.deadline - Date.now() : 0;
+            void setChoicePrompt(node, session.localeData, delay, false, playing?.playback);
+        }
     });
     window.addEventListener('neko-assistant-turn-start', function (event) {
         // Each displayed icebreaker line also announces its own compact caption.

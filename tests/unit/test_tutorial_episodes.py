@@ -15,7 +15,7 @@ from tests.unit.test_core_game_route_memory_contract import _FakeAliveThread
 from tests.unit.test_icebreaker_router import _FakeConfigManager, _FakeLlm
 from tests.unit.test_turn_context_request_view import _client, _saved, _text_step, _view
 from tests.unit.test_tutorial_chat_handoff import _complete, _payload, _reserve
-from tests.unit.test_tutorial_theater_handoff import _URL, _pending, _request, _take, host
+from tests.unit.test_tutorial_theater_handoff import _PAGE, _URL, _pending, _request, _take, host
 from utils.icebreaker_route_state import (
     _get_active_icebreaker_route_state, activate_icebreaker_route, finalize_icebreaker_route,
 )
@@ -436,6 +436,36 @@ async def test_one_view_of_the_last_exchange_only_with_no_provider_memory(host, 
     script = _pack(tutorial_chat._EPISODES, 14)["zh-CN"]["default"]
     for item in (script["AB"]["replies"][0], script["ABA"]["line"]):
         assert item in first and item not in second and item not in _saved(client)
+
+
+_GATEWAY_SETTINGS = ("NEKO_BEHIND_PROXY", "NEKO_TRUSTED_ORIGINS", "NEKO_INSTANCE_PUBLIC_ORIGIN")
+
+
+@pytest.mark.parametrize("setting", _GATEWAY_SETTINGS)
+@pytest.mark.parametrize("day,branch,scene", [(14, "default", "tutorial-chat"), (15, "A", "tutorial-theater")])
+async def test_tutorial_handoff_behind_https_gateway(host, monkeypatch, setting, day, branch, scene):
+    origin = "https://neko.example.com"
+    for key in _GATEWAY_SETTINGS:
+        monkeypatch.delenv(key, raising=False)
+    app = FastAPI()
+    app.include_router(api.router)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 52216))
+    headers = {"origin": origin, "x-csrf-token": AUTOSTART_CSRF_TOKEN, "sec-fetch-site": "same-origin"}
+    base = "http://neko.example.com/api/icebreaker/"
+    async with httpx.AsyncClient(transport=transport, base_url=base, headers=headers) as browser:
+        data = dict(_PAGE) if day == 15 else _payload(host, day, branch)
+        denied = (await browser.post(scene + "/begin", json=data)).json()
+        assert not denied["ok"] and denied["reason"] == "csrf_validation_failed"
+        monkeypatch.setenv(setting, "1" if setting == "NEKO_BEHIND_PROXY" else origin)
+        started = (await browser.post(scene + "/begin", json=data)).json()
+        assert started["ok"], started
+        finish = {**data, "character_uid": started["character_uid"], "ticket": started["ticket"], "completed": True}
+        if day == 15:
+            finish["choice"] = branch.lower()
+        assert (await browser.post(scene + "/finish", json=finish)).json()["status"] == "pending"
+        page = _page(host, day, branch)
+        assert (await browser.post("route/start", json=page)).json()["ok"]
+        assert (await browser.post("route/end", json=page)).json()["ok"]
 
 
 async def test_real_routes_from_theater_confirmation_to_ordinary_chat(host):

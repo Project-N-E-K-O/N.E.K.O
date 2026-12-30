@@ -1391,7 +1391,12 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         const locked = I.state.homeTutorialInteractionLocked || I.state.homeTutorialInputLocked
             || requireBinding(I, 'isHomeTutorialInteractionLocked')() || requireBinding(I, 'getEffectiveComposerHidden')();
         const waitingForEnd = storyEndPending();
-        if (locked && !waitingForEnd && !I.state.choicePrompt?.story && payload?.storyNode === undefined) return false;
+        const selected: IcebreakerPrompt | null = I.state.choicePrompt;
+        // A seat answer cannot reach its owner while this window is switching.
+        // Use the same deferred draft restore as a late story submission.
+        const switchingSeat = selected?.source === 'new_user_icebreaker' && !selected.story
+            && selected.seatStage === 'question' && guideHost.appState?.isSwitchingCatgirl === true;
+        if (locked && !switchingSeat && !waitingForEnd && !selected?.story && payload?.storyNode === undefined) return false;
         var requestId = payload && typeof payload.requestId === 'string' && payload.requestId
             ? payload.requestId
             : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
@@ -1403,10 +1408,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
                 : 'button'
         };
 
-        const selected = I.state.choicePrompt;
         const lostSurface = selected?.story && (locked || !visibleStorySurface());
         if (lostSurface) dismissStory();
-        if (locked || waitingForEnd || (payload?.storyNode !== undefined && (lostSurface || !selected?.story
+        if (locked || switchingSeat || waitingForEnd || (payload?.storyNode !== undefined && (lostSurface || !selected?.story
             || payload.sessionId !== selected.sessionId || payload.storyNode !== selected.story.node
             || (payload.storyTurn !== undefined && selected.story.turn !== undefined && payload.storyTurn !== selected.story.turn)))) {
             // React can still be submitting the previous paint after a clear
@@ -1428,7 +1432,11 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }
 
         var hasAttachments = I.state.composerAttachments && I.state.composerAttachments.length > 0;
-        if (!detail.text.trim() && !hasAttachments) return;
+        const hasText = !!detail.text.trim();
+        // Icebreakers only accept text. An attachment can enable Send even
+        // when no answer would reach the controller. Keep the question live.
+        if (!hasText && selected?.source === 'new_user_icebreaker') return false;
+        if (!hasText && !hasAttachments) return;
 
         // Clear stale GalGame options as soon as the user sends anything; the
         // next turn-end will trigger a fresh fetch if the mode is still on.
@@ -1442,7 +1450,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
 
         // Store last submitted text for rollback on RESPONSE_TOO_LONG
         // Preserve original whitespace so rollback restores exactly what the user typed
-        if (detail.text.trim()) {
+        if (hasText) {
             I.state.pendingRollbackDrafts[detail.requestId] = detail.text;
         } else {
             delete I.state.pendingRollbackDrafts[detail.requestId];

@@ -707,7 +707,7 @@ function assertCandyChat(f, branch, claimed = false) {
 // Day 1 in the live fifteen-day tutorial. Old numbered snapshots above keep
 // exercising the original graph. The fixture below shares their real chat bridge.
 async function shortMeeting({ lang = 'zh-CN', decisions = [], restore, desktop = false, play, request, now, boolAck,
-  prior = 'icebreaker-day1-candy-prior', owner, expectPrompt = true, replay = false, prepareSeat, prepareAfterChat } = {}) {
+  prior = 'icebreaker-day1-candy-prior', owner, expectPrompt = true, replay = false, prepareSeat, prepareAfterChat, stateUnavailable } = {}) {
   const lines = require('../../static/tutorial/yui15/dialogue/' + lang + '.json');
   const locale = require('../../static/tutorial/icebreaker/locales/' + lang + '.json');
   const messages = [], prompts = [], calls = [], clips = [], attempts = [], bridge = [];
@@ -745,7 +745,10 @@ async function shortMeeting({ lang = 'zh-CN', decisions = [], restore, desktop =
       const ok = data => ({ok: true, json: async () => data});
       if (url.endsWith('icebreaker_scripts.json')) return ok(require('../../static/tutorial/icebreaker/icebreaker_scripts.json'));
       if (url.includes('/locales/')) return ok(locale);
-      if (url.includes('/route/state')) return ok({ok: true, state: {icebreaker_active: !!owner, session_id: owner}});
+      if (url.includes('/route/state')) {
+        if (stateUnavailable) throw new Error('offline');
+        return ok({ok: true, state: {icebreaker_active: !!owner, session_id: owner}});
+      }
       const route = url.replace('/api/icebreaker/', '');
       calls.push({route, body: JSON.parse(req.body)});
       const response = await request?.(route, calls.at(-1).body, req);
@@ -818,6 +821,19 @@ test('both questions bind immediately; only the media end reveals the choices af
   }
   assert.ok(await waitFor(() => !f.session()));
   assert.deepEqual(f.clips, [1601, 1602, 1604, 1605]);
+});
+
+test('a failed switch during the question preserves the remaining delay and the original audio', async () => {
+  let now = Date.now(), finish;
+  const f = await shortMeeting({now: () => now, play: () => new Promise(resolve => { finish = resolve; })});
+  const first = f.prompts.at(-1);
+  now += 500;
+  f.emit('neko-character-switch-settled');
+  assert.equal(f.prompts.at(-1).revealDelayMs, first.revealDelayMs - 500);
+  finish(true);
+  assert.ok(await waitFor(() => f.setPromptCalls.at(-1)?.revealDelayMs === 0));
+  assert.deepEqual(f.clips, [1601]);
+  assert.equal(currentSkip(f)(), true);
 });
 
 test('an early written reply interrupts either question and stale playback cannot restore it', async () => {
@@ -1267,6 +1283,25 @@ test('replay, forced previews and restored previews do not start ordinary candy 
   }
 });
 
+test('an unconfirmed seat exit releases the local wait without a completion or handoff', async () => {
+  const f = await shortMeeting({stateUnavailable:true, request(route) {
+    if (route === 'route/end') return {ok:false};
+  }});
+  const scene = onlyScene(f);
+  f.submit('A');
+  assert.ok(await f.hiding());
+  f.submit('B');
+  assert.ok(await waitFor(() => !f.session()));
+  endedOnce(f, scene);
+  const record = f.page.NekoNewUserIcebreakerState.readStore().days['1'];
+  assert.equal(record.completed, false);
+  assert.equal(record.seatInterrupted, true);
+  assert.equal(f.calls.filter(c => c.route === 'route/end').length, 1);
+  assert.deepEqual(f.events.filter(e => e.type === 'neko:new-user-icebreaker-ended').map(e => e.detail.reason), ['interrupted']);
+  assert.equal(f.events.some(e => e.type === 'neko:icebreaker-galgame-handoff'), false);
+  assert.deepEqual(offers(f), []);
+});
+
 test('an inactive state alone cannot replace a failed end receipt for ordinary chat', async () => {
   for (const result of [{ok:false}, {ok:true, skipped:'stale_session'}]) {
     const f = await shortMeeting({restore:'seat-1604',
@@ -1701,6 +1736,58 @@ for (const pending of ['free-text/interpret', 'context']) {
       pending === 'context' ? ['user'] : []);
     assert.deepEqual(offers(f), []);
     assert.equal(f.page.NekoNewUserIcebreakerState.isPeriodActive(), false);
+  });
+}
+
+test('a failed switch restores the local seat question when the answer was acknowledged during the switch', async () => {
+  let acknowledge;
+  const f = await shortMeeting({request(route, body) {
+    if (!acknowledge && route === 'context' && body.role === 'user') {
+      return new Promise(resolve => { acknowledge = resolve; });
+    }
+  }});
+  const id = f.session().sessionId;
+  f.submit('A');
+  assert.ok(await waitFor(() => acknowledge));
+  f.page.appState = {isSwitchingCatgirl: true};
+  acknowledge({ok:true});
+  assert.ok(await waitFor(() => !f.session()?.choiceInFlight));
+  assert.equal(f.setPromptCalls.at(-1).seatStage, 'waiting');
+  f.page.appState.isSwitchingCatgirl = false;
+  f.emit('neko-character-switch-settled');
+  assert.ok(await waitFor(() => f.setPromptCalls.at(-1)?.seatStage === 'question'));
+  assert.equal(f.setPromptCalls.at(-1).sessionId, id);
+  assert.equal(f.setPromptCalls.at(-1).options.length, 2);
+  assert.deepEqual(f.clips, [1601]);
+  f.submit('B');
+  assert.ok(await f.hiding());
+  assert.equal(currentSkip(f)(), true);
+});
+
+for (const free of [false, true]) {
+  test('switch rollback rebinds a seat ' + (free ? 'typed reply' : 'choice') + ' submitted during the switch', async () => {
+    const f = await shortMeeting();
+    if (free) {
+      f.submit('A');
+      assert.ok(await f.hiding());
+    }
+    const id = f.session().sessionId;
+    const before = f.setPromptCalls.length;
+    const requests = f.calls.length;
+    const clips = f.clips.slice();
+    f.page.appState = {isSwitchingCatgirl:true};
+    f.submit(free ? '你好' : 'A', free);
+    f.page.appState.isSwitchingCatgirl = false;
+    f.emit('neko-character-switch-settled');
+    assert.ok(await waitFor(() => f.setPromptCalls.length > before));
+    const prompt = f.setPromptCalls.at(-1);
+    assert.equal(prompt.sessionId, id);
+    assert.equal(prompt.seatStage, 'question');
+    assert.equal(prompt.options.length, 2);
+    if (free) assert.equal(prompt.day1SeatHint, 'hide');
+    assert.equal(f.calls.length, requests);
+    assert.deepEqual(f.clips, clips);
+    assert.equal(currentSkip(f)(), true);
   });
 }
 

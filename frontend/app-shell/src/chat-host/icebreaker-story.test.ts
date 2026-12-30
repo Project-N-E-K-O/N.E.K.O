@@ -221,13 +221,36 @@ describe('story prompt on the ordinary composer', () => {
         expect(c.ordinary).toHaveBeenCalledOnce();
     });
 
-    it('lets an attachment stay with the ordinary composer', () => {
-        const c = setup();
+    it.each(['/', '/chat', '/chat_full'])('keeps blank text from consuming a story on %s', path => {
+        const c = setup(path);
+        c.ask(prompt());
+        const current = c.reveal();
+        expect(current?.options).toHaveLength(2);
+        for (const text of ['', '  \n\t']) {
+            expect(requireBinding(c.host, 'handleComposerSubmit')({
+                text, sessionId, storyNode: 'root', submitMethod: 'enter',
+            })).toBe(false);
+            expect(c.reveal()).toBe(current);
+            expect(c.localText).not.toHaveBeenCalled();
+            expect(c.typed).not.toHaveBeenCalled();
+            expect(c.ordinary).not.toHaveBeenCalled();
+        }
+        c.choose(current!.options[0]);
+        expect(c.localChoice).toHaveBeenCalledOnce();
+        expect(c.chosen.mock.calls).toEqual(c.localChoice.mock.calls);
+    });
+
+    it.each(['/', '/chat', '/chat_full'])('lets an attachment stay with the ordinary composer on %s', path => {
+        const c = setup(path);
         c.ask(prompt());
         requireBinding(c.host, 'setComposerAttachments')([{ id: 'local', url: 'blob:fixture', alt: '' }]);
         expect(c.state.choicePrompt).toBeNull();
         expect(c.state.composerAttachments).toHaveLength(1);
         expect(c.chosen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ choice: 'dismiss' }));
+        expect(requireBinding(c.host, 'handleComposerSubmit')({ text: '', submitMethod: 'button' })).toBe(false);
+        expect(c.localText).not.toHaveBeenCalled();
+        expect(c.ordinary).not.toHaveBeenCalled();
+        expect(c.state.composerAttachments).toHaveLength(1);
         expect(c.submit()).toBe(false);
         vi.advanceTimersByTime(0);
         expect(c.state.rollbackDraft).toBe(' test ');

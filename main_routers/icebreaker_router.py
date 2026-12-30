@@ -303,7 +303,8 @@ async def _speak_icebreaker_line_via_project_tts(
 def _tutorial_origin(request: Request):
     from .local_access import validate_local_browser_request
 
-    return (request.headers.getlist("origin") == [f"{request.url.scheme}://{request.url.netloc}"]
+    # The shared validator also knows the public HTTPS origin when TLS ends upstream.
+    return (len(request.headers.getlist("origin")) == 1
             and request.headers.get("sec-fetch-site", "same-origin") == "same-origin"
             and not validate_local_browser_request(request, require_json=True))
 
