@@ -38,6 +38,17 @@ class _ArchiveCursor:
     more: bool
 
 
+@dataclass(frozen=True, slots=True)
+class _AlbumCursor:
+    """Keep just the two verified references behind the current page's buttons."""
+
+    key: str
+    work_id: str
+    related_id: str | None
+    position: int
+    total: int
+
+
 def _request_tag(tag):
     if (isinstance(tag, str) and 1 <= len(tag) <= 64 and tag.isascii()
             and all(char.isalnum() or char in "_-" for char in tag)):
@@ -57,10 +68,34 @@ def _article(identity, story_id, source):
     pair = hobby_memories.read_pair(identity, story_id, source)
     if not pair:
         return None
-    story, cover = pair
-    image, = install_life.blocks(cover.kind, cover.title, cover.content)
-    return dict(title=story.title, text=story.content, created=story.created.isoformat(),
-                source_title=cover.title, original_title=story.source.original_title, source_image=image["url"])
+    return _print_article(*pair)
+
+
+def _print_article(work, cover):
+    article = dict(title=work.title, created=work.created.isoformat())
+    if work.kind == "journal":
+        article["text"] = work.content
+        if cover:
+            image, = install_life.blocks(cover.kind, cover.title, cover.content)
+            article.update(source_title=cover.title, original_title=work.source.original_title, source_image=image["url"])
+    else:
+        image, = install_life.blocks(work.kind, work.title, work.content)
+        article["image"] = image["url"]
+    return article
+
+
+def _album_page(identity, direction, work_id):
+    from main_logic import hobby_folio
+
+    page = hobby_folio.read_page(identity, direction=direction, work_id=work_id)
+    if not page:
+        return None, None
+    cursor = _AlbumCursor(uuid4().hex, page.work.id, page.related_id, page.position, page.total)
+    article = _print_article(page.work, page.cover)
+    article.update(key=cursor.key, kind=page.work.kind, position=page.position, total=page.total)
+    if page.related_id:
+        article["related_title"] = page.related_title
+    return cursor, article
 
 
 def _archived_blocks(identity, work_id, language):
@@ -202,6 +237,7 @@ class _Page:
         self.plan_requested = False
         self.discovery = self.card = None
         self.archive: _ArchiveCursor | None = None
+        self.album: _AlbumCursor | None = None
 
     def current(self):
         return (self.surface.page is self and self.owner.current()
@@ -311,7 +347,7 @@ class _Page:
             if self.opening is None:
                 self.stop_from = None
             self.revision, self.version = uuid4().hex, version
-            self.card = self.archive = None
+            self.card = self.archive = self.album = None
         feedback, settings = version[-2:]
         enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
         work = studio.work if enabled else None
@@ -353,7 +389,7 @@ class _Page:
             lanlan_name=self.owner.manager.lanlan_name, revision=self.revision,
             mode=studio.desk.mode, working=bool(studio.working and work and not work.complete),
             work=view, activity=activity, discover=False, can_compare=can_compare, plan=plan,
-            can_browse_archive=enabled, can_read_memory=enabled,
+            can_browse_archive=enabled, can_read_memory=enabled, can_browse_album=enabled,
             **settings, **_naming(agenda, studio.today()),
         )
         status = studio.opening_status(self.opening)
@@ -420,6 +456,22 @@ class _Page:
             created=work.created.isoformat(), seconds=work.seconds,
         )
 
+    def _album_request(self, message):
+        direction = message["album"]
+        if "work_key" in message:
+            return None
+        if direction in ("first", "last") and "article_key" not in message:
+            return direction, None
+        cursor = self.album
+        if not cursor or cursor.key != message.get("article_key"):
+            return None
+        if direction == "related" and cursor.related_id:
+            return direction, cursor.related_id
+        if ((direction == "prev" and cursor.position > 1)
+                or (direction == "next" and cursor.position < cursor.total)):
+            return direction, cursor.work_id
+        return None
+
     async def _read_memory(self, message):
         """Only an explicit panel read can return originals. No chat card or feedback anchor."""
         revision = message.get("revision")
@@ -429,18 +481,31 @@ class _Page:
             return "unavailable", None
         # Only the button actually shown may wake a stalled chat choice.
         # Recheck its revision after settlement before resolving the source.
-        shown = self.last["work"]
-        key = shown["key"] if shown and shown.get("source_title") else None
-        if message.get("work_key") != key:
-            return "stale", None
+        if "album" in message:
+            request = self._album_request(message)
+            if not request:
+                return "stale", None
+        else:
+            request = None
+            shown = self.last["work"]
+            key = shown["key"] if shown and shown.get("source_title") else None
+            if "article_key" in message or message.get("work_key") != key:
+                return "stale", None
         failure = await self._check_action("show_source", revision, None)
         if failure:
             return failure, None
+        if request:
+            cursor, article = await asyncio.to_thread(_album_page, self.studio.identity, *request)
+            if not self._fresh(revision) or (not article and request[1] is not None):
+                return "stale", None
+            self.album = cursor
+            return "ok", article
         work = self.studio.work
         source = work and work.source
         article = await asyncio.to_thread(_article, self.studio.identity, work.id if source else None, source)
         if not self._fresh(revision):
             return "stale", None
+        self.album = None
         return ("unavailable" if source and not article else "ok"), article
 
     async def _show(self, op):
