@@ -176,6 +176,7 @@ class Studio:
         self._working = False
         self._visit = None
         self._failed_opening = None
+        self._confirmed_opening = None
         self._visit_renewed = False
         self._since = self._deadline = None
         # Draft ID, selection and expected seconds including already queued work.
@@ -347,6 +348,7 @@ class Studio:
     def _confirm_clock(self, change, work: Work | None, *, reenabled=False):
         # Start at confirmation, even if displaying a card takes much longer.
         if change is self._visit:
+            self._confirmed_opening = change.event_id
             self._visit = None
         if work is not None and self._in_work():
             # A read can update a seat it already owns, never claim a newly
@@ -400,6 +402,7 @@ class Studio:
         if (entering or self.work is None or not self.session.active()) and not any(
             item is self._visit or item.command in _CHOOSE and not item.disabled() for item in self._queue
         ):
+            self._confirmed_opening = None
             self._visit = self._change("visit", event_id=uuid4().hex, disposition=self.desk.disposition())
             self._submit(self._visit)
         elif self._queue:
@@ -423,6 +426,9 @@ class Studio:
                 if item.command != "visit":
                     break
         return None
+
+    def confirmed_opening(self, opening: str | None) -> bool:
+        return bool(opening and opening == self._confirmed_opening and not self.writing and self._in_work())
 
     def opening_status(self, opening: str | None) -> str | None:
         """Only follow the visit this page acknowledged. An intentional rest is not a failure."""
@@ -648,6 +654,7 @@ class Studio:
         return self.owner.current() and self.settled_draft() is not None
 
     def _changing_draft(self):
+        self._confirmed_opening = None
         self._visit = None
         self._accrue(self.desk.clock())
         self._pause_clock()

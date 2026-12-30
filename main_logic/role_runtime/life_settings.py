@@ -140,6 +140,11 @@ async def apply_saved(snapshot) -> None:
             return
 
 
+def edit_revision(owner) -> int | None:
+    view = _view(owner)
+    return view.edit_revision if view else None
+
+
 def fields(owner) -> dict:
     view = _view(owner)
     locked = install_work.locked("hobbies")
