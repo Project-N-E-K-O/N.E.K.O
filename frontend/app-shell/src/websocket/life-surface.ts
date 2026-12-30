@@ -7,7 +7,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     let owner: ChatSocket | null = null;
     let current: LifeSnapshot | null = null;
     let undisplayed: string | null = null;
-    let memoryRequest: { id: string; closed: boolean } | null = null;
+    let memoryRequest: { id: string; wire: string; closed: boolean } | null = null;
     const pendingHandback = new WeakMap<ChatSocket, string>();
     const lastHandback = new WeakMap<ChatSocket, string>();
 
@@ -83,7 +83,8 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
         // role snapshot, including on a late reply to a previous request.
         const { article, ...snapshot } = frame as LifeSnapshot & { article?: LifeMemoryArticle | null };
         if (snapshot.op === 'show_source') {
-            if (!memoryRequest || snapshot.memory_request !== memoryRequest.id || socket !== owner) return;
+            if (!memoryRequest || snapshot.memory_request !== memoryRequest.wire || socket !== owner) return;
+            snapshot.memory_request = memoryRequest.id;
             const { closed } = memoryRequest;
             memoryRequest = null;
             if (S.isSwitchingCatgirl || window.nekoVisitChat?.isActive?.()) return;
@@ -113,16 +114,26 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     mod.syncLifeSurface = () => sync(S.socket);
     mod.sendLifeAction = (snapshot, action) => {
         if (action.op === 'displayed' && !undisplayed) return false;
-        if (action.op === 'show_source' && (!snapshot?.can_read_memory || window.nekoVisitChat?.isActive?.())) return false;
         if (snapshot !== current || !snapshot || !active(owner) || S.isSwitchingCatgirl
             || window.nekoTerminalControl?.isHandoverPending?.()
             || character() !== snapshot.lanlan_name) return false;
         try {
+            if (action.op === 'show_source') {
+                if (!snapshot.can_read_memory || (action.album && !snapshot.can_browse_album)
+                    || window.nekoVisitChat?.isActive?.()) return false;
+                // Both chat windows start at story_1 and share the pet socket.
+                // Only the initiating window can map a reply to its local reader.
+                const wire = crypto.getRandomValues(new Uint32Array(4)).join('-');
+                memoryRequest = { id: action.memory_request, wire, closed: false };
+                action = { ...action, memory_request: wire };
+            }
             owner.send(JSON.stringify({ ...action, action: 'life_surface', revision: snapshot.revision }));
-            if (action.op === 'show_source') memoryRequest = { id: action.memory_request, closed: false };
             if (action.op === 'displayed') undisplayed = null;
             return true;
-        } catch { return false; }
+        } catch {
+            if (action.op === 'show_source') memoryRequest = null;
+            return false;
+        }
     };
 
     return { reset, receive, sync, handback };

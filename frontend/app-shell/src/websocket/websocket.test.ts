@@ -90,7 +90,7 @@ function renderer(pathname: string, initSrc?: string, hostDoc?: Document) {
             addEventListener() {},
         },
         console: { log() {}, warn() {}, error: errors },
-        fetch, Blob, URL, loadInspection, WebSocket: Socket,
+        fetch, Blob, URL, crypto, loadInspection, WebSocket: Socket,
         CustomEvent: class {
             type: string;
             constructor(type: string, init: object) { this.type = type; Object.assign(this, init); }
@@ -303,6 +303,69 @@ describe('WebSocket app-shell registration', () => {
             expect(host.__NEKO_APP_SHELL__?.hasDomain('websocket')).toBe(false);
         }
     });
+});
+
+it('keeps simultaneous album reads separate when chat windows share the pet socket', () => {
+    const frame = { type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'leisure',
+        work: null, working: false, discover: false, can_read_memory: true, can_browse_album: true };
+    const open = (path: string) => {
+        const doc = hostDocument('chat.html', path);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate } = renderer(path, '', doc);
+        const receive = vi.fn();
+        host.addEventListener('neko:life-memory', receive);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        socket.deliver(frame);
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const read = (album: string, article_key?: string) => {
+            const action = { op: 'show_source', memory_request: 'story_1', album, article_key };
+            expect(host.appWebSocket.sendLifeAction(snapshot(), action)).toBe(true);
+            const payload = JSON.parse(socket.sent.at(-1)!);
+            expect(payload).toEqual({ ...action, action: 'life_surface', revision: 'a',
+                memory_request: expect.stringMatching(/^[a-zA-Z0-9_-]{1,64}$/) });
+            return payload.memory_request;
+        };
+        return { socket, receive, snapshot, read };
+    };
+    const compact = open('/chat');
+    const full = open('/chat_full');
+    const first = compact.read('first');
+    const last = full.read('last');
+    // Both renderers start their local sequence at story_1. The pet forwards
+    // each response to both, including the renderer that did not request it.
+    const respond = (memory_request: string, article: object | null) => {
+        for (const window of [compact, full]) {
+            window.socket.deliver({ ...frame, op: 'show_source', result: 'ok', memory_request, article });
+        }
+    };
+    const journal = { key: 'jr', kind: 'journal', position: 1, total: 2, title: '第一篇', created: '2026-12-01', text: '故事' };
+    const cover = { key: 'cv', kind: 'cover', position: 2, total: 2, title: '封面', created: '2026-12-02', image: 'print' };
+    respond(last, cover);
+    expect(compact.receive).not.toHaveBeenCalled();
+    expect(compact.snapshot()).toEqual(frame);
+    respond(first, journal);
+    for (const [reader, article] of [[compact, journal], [full, cover]] as const) {
+        expect(reader.receive).toHaveBeenCalledTimes(1);
+        expect(reader.receive.mock.calls[0][0].detail).toMatchObject({ memory_request: 'story_1', article });
+        expect(reader.snapshot()).toMatchObject({ memory_request: 'story_1', result: 'ok' });
+        expect(reader.snapshot()).not.toHaveProperty('article');
+    }
+    const next = compact.read('next', journal.key);
+    const previous = full.read('prev', cover.key);
+    respond(first, journal); // Local request ID reused after a renderer remount.
+    respond(previous, journal);
+    respond(next, cover);
+    expect(compact.receive.mock.calls[1][0].detail.article).toEqual(cover);
+    expect(full.receive.mock.calls[1][0].detail.article).toEqual(journal);
+    respond(compact.read('related', cover.key), journal);
+    respond(full.read('first'), null);
+    expect(compact.receive.mock.calls[2][0].detail.article).toEqual(journal);
+    expect(full.receive.mock.calls[2][0].detail.article).toBeNull();
+    expect(compact.receive).toHaveBeenCalledTimes(3);
+    expect(full.receive).toHaveBeenCalledTimes(3);
 });
 
 describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
@@ -678,13 +741,20 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         const frame = { type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'leisure',
             work: null, working: false, discover: false };
         const article = { text: 'a print', source_image: 'data:image/svg+xml;base64,QQ==' };
-        const read = (memory_request: string) =>
-            host.appWebSocket.sendLifeAction(snapshot(), { op: 'show_source', memory_request });
-        const reply = (memory_request: string) =>
-            socket.deliver({ ...frame, can_read_memory: true, op: 'show_source', memory_request, result: 'ok', article });
+        const sent = new Map<string, string>();
+        const read = (memory_request: string) => {
+            const ok = host.appWebSocket.sendLifeAction(snapshot(), { op: 'show_source', memory_request });
+            if (ok) sent.set(memory_request, JSON.parse(socket.sent.at(-1)!).memory_request);
+            return ok;
+        };
+        const reply = (local: string) => socket.deliver({ ...frame, can_read_memory: true, op: 'show_source',
+            memory_request: sent.get(local), result: 'ok', article });
         socket.deliver(frame);
         expect(read('older-server')).toBe(false);
         socket.deliver({ ...frame, can_read_memory: true });
+        expect(host.appWebSocket.sendLifeAction(snapshot(), {
+            op: 'show_source', memory_request: 'unsupported', album: 'last',
+        })).toBe(false);
         expect(read('first')).toBe(true);
         host.dispatchEvent({ type: 'neko:life-memory-closed', detail: { memory_request: 'first' } });
         reply('first');
