@@ -314,7 +314,7 @@ export default function CompactExportHistoryPanel({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollContentRef = useRef<HTMLDivElement | null>(null);
   const autoScrollToBottomRef = useRef(autoScrollToBottom);
-  const pinnedViewportRef = useRef<{ top: number; height: number } | null>(null);
+  const pinnedViewportRef = useRef<{ top: number; scrollHeight: number } | null>(null);
   const scrollbarDragRef = useRef<ScrollbarDragState | null>(null);
   const desktopHistoryHoverActiveRef = useRef(false);
   const scrollbarVisibleTimerRef = useRef<number | null>(null);
@@ -542,18 +542,19 @@ export default function CompactExportHistoryPanel({
   }, [autoScrollToBottom, previewOpen, scrollToBottomRequestId]);
 
   function rememberPinnedViewport(node: HTMLDivElement | null) {
-    pinnedViewportRef.current = node ? { top: node.scrollTop, height: node.clientHeight } : null;
+    pinnedViewportRef.current = node ? { top: node.scrollTop, scrollHeight: node.scrollHeight } : null;
   }
 
   function getScrollDeltaFromPin(node: HTMLDivElement) {
     const previous = pinnedViewportRef.current;
     if (!previous) return null;
-    const delta = node.scrollTop - previous.top;
+    const top = node.scrollTop;
+    const delta = top - previous.top;
     if (delta >= 0) return delta;
-    // 工具弹层收起时 CSS 过渡会增高视口，浏览器随之压低 scrollTop，期间可能没有布局事件。
-    // 只有超出视口增高量的部分才算用户上翻。
-    const growth = Math.max(0, node.clientHeight - previous.height);
-    return Math.min(0, delta + growth);
+    // 工具弹层收起时，浏览器可能先把 scrollTop 限制在旧内容的新底边，随后才有消息进来。
+    // 只认这个底边。若内容和视口同次增高，不能用视口增高量抵消用户的上翻。
+    const clampedTop = Math.max(0, previous.scrollHeight - node.clientHeight);
+    return Math.abs(top - clampedTop) <= 1 ? 0 : delta;
   }
 
   function pinHistoryBottom(node: HTMLDivElement, bottom = node.scrollHeight) {

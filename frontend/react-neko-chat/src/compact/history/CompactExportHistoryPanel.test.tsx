@@ -445,12 +445,14 @@ describe('CompactExportHistoryPanel', () => {
   });
 
   it.each([
-    { growth: 'resize', next: 'shrink' },
-    { growth: 'resize', next: 'message' },
-    { growth: 'transition', next: 'message' },
-    { growth: 'transition', next: 'scroll' },
-    { growth: 'transition', next: 'manual' },
-  ])('handles $next after viewport growth during a $growth', ({ growth, next }) => {
+    { growth: 'resize', next: 'shrink', expectedTop: 440 },
+    { growth: 'resize', next: 'message', expectedTop: 460 },
+    { growth: 'transition', next: 'message', expectedTop: 460 },
+    { growth: 'transition', next: 'scroll', expectedTop: 460 },
+    { growth: 'transition', next: 'manual', expectedTop: 300 },
+    { growth: 'simultaneous', next: 'message', expectedTop: 380 },
+    { growth: 'simultaneous', next: 'scroll', expectedTop: 380 },
+  ])('handles $next after viewport growth ($growth)', ({ growth, next, expectedTop }) => {
     const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
     const { container, rerender } = render(<CompactExportHistoryPanel {...props} />);
     const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
@@ -465,9 +467,11 @@ describe('CompactExportHistoryPanel', () => {
     const refresh = () => act(() => { window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh')); });
     refresh();
     fireEvent.scroll(scroll);
-    // 视口增高时内容高度没变，浏览器自动把 scrollTop 限制在新底边，scroll 还没送达。
+    // 同次布局中内容也增高时，用户上翻到 380 后不会被浏览器限制到 360。
+    const simultaneous = growth === 'simultaneous';
+    if (simultaneous) top -= 60;
     height = 280;
-    top = 360;
+    if (!simultaneous) top = 360; // 视口先增高，浏览器已收紧到旧内容的底边。
     // 工具弹层收起时，CSS 过渡逐帧增高视口，不会逐帧派发布局事件。
     if (growth === 'resize') refresh();
     if (next === 'shrink') {
@@ -479,9 +483,9 @@ describe('CompactExportHistoryPanel', () => {
       if (next === 'scroll') fireEvent.scroll(scroll);
       rerender(<CompactExportHistoryPanel {...props} messages={[message, { ...message, id: 'new' }]} />);
     }
-    expect(scroll.scrollTop).toBe(next === 'manual' ? 300 : content - height);
+    expect(scroll.scrollTop).toBe(expectedTop);
     fireEvent.scroll(scroll);
-    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(next !== 'manual');
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(expectedTop === content - height);
   });
 
   it('re-pins the history list to the bottom on geometry refresh only while shrinking and auto-following', () => {
