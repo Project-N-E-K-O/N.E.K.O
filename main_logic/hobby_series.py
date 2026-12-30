@@ -83,7 +83,9 @@ def active_join(store: Store | None) -> tuple[str, str]:
 
 
 def _checked(row: sqlite3.Row | None) -> Link | None:
-    if not row or not row["story_body"]:
+    # A failed optional join can leave only the v1 work. Keep that print
+    # and cache the absence instead of issuing the same failing query.
+    if not row or "story_body" not in row.keys() or not row["story_body"]:
         return None
     from . import hobby_ledger as ledger, hobby_series_art
 
