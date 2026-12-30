@@ -154,6 +154,30 @@ def _read(db: sqlite3.Connection, work_id: str, *, store: Store | None = None) -
     return _checked(row)
 
 
+def _candidates(db: sqlite3.Connection, store: Store, work_id: str, edition: int) -> list[sqlite3.Row]:
+    """Read the bounded optional history before any series write."""
+    from . import hobby_ledger as ledger, hobby_series_choice
+
+    exists = "hobby_series" in store._schemas
+    # Cover editions advance only on completion. Keep the previous plate
+    # independent, even if a shelved draft is displaced in the same slot.
+    if exists and db.execute(
+        "SELECT 1 FROM hobby_series WHERE cover_id=? OR rowid=("
+        "SELECT max(rowid) FROM hobby_series) AND cover_edition>=?", (work_id, edition - 1),
+    ).fetchone():
+        return []
+    claimed = "s.story_id" if exists else "NULL"
+    series = " LEFT JOIN hobby_series s ON s.story_id=j.id" if exists else ""
+    origin, extra = _origin(store._schemas)
+    return db.execute(
+        "SELECT j.id,j.kind,j.created,j.seconds,j.edition,j.title,"
+        "CASE WHEN j.kind='journal' THEN j.content END AS story_body,"
+        + claimed + " AS claimed" + ("," + origin if origin else "") + " FROM works j"
+        + series + extra + " WHERE j.seconds=? ORDER BY j.rowid DESC LIMIT ?",
+        (ledger.WORK_SECONDS, hobby_series_choice.RECENT_WORKS),
+    ).fetchall()
+
+
 def consider(
     db: sqlite3.Connection, work_id: str, *, owner: str, day: date, store: Store,
 ) -> Link | None:
@@ -171,24 +195,17 @@ def consider(
     if not cover or not store.entry(work_id).autonomous:
         return None
     title, edition = cover
-    exists = "hobby_series" in store._schemas
-    # Cover editions advance only on completion. Keep the previous plate
-    # independent, even if a shelved draft is displaced in the same slot.
-    if exists and db.execute(
-        "SELECT 1 FROM hobby_series WHERE cover_id=? OR rowid=("
-        "SELECT max(rowid) FROM hobby_series) AND cover_edition>=?", (work_id, edition - 1),
-    ).fetchone():
+    try:
+        recent = _candidates(db, store, work_id, edition)
+    except sqlite3.Error as exc:
+        # A missing or inaccessible link can leave a plain cover. Busy,
+        # storage and transaction failures still belong to the writer.
+        if not db.in_transaction or getattr(exc, "sqlite_errorcode", None) not in (
+            sqlite3.SQLITE_AUTH, sqlite3.SQLITE_ERROR, sqlite3.SQLITE_SCHEMA,
+        ):
+            raise
+        store.active_series = work_id, None
         return None
-    claimed = "s.story_id" if exists else "NULL"
-    series = " LEFT JOIN hobby_series s ON s.story_id=j.id" if exists else ""
-    origin, extra = _origin(store._schemas)
-    recent = db.execute(
-        "SELECT j.id,j.kind,j.created,j.seconds,j.edition,j.title,"
-        "CASE WHEN j.kind='journal' THEN j.content END AS story_body,"
-        + claimed + " AS claimed" + ("," + origin if origin else "") + " FROM works j"
-        + series + extra + " WHERE j.seconds=? ORDER BY j.rowid DESC LIMIT ?",
-        (ledger.WORK_SECONDS, hobby_series_choice.RECENT_WORKS),
-    )
     for gap, row in enumerate(recent):
         if row["kind"] != "journal" or row["claimed"] is not None:
             continue
@@ -196,14 +213,13 @@ def consider(
             story = hobby_preview._displayed_work(db, row[:7], None, 0)
         except (TypeError, ValueError):
             continue
-        if origin and row["origin_cover_id"] is not None and story.source is None:
+        if "origin_cover_id" in row.keys() and row["origin_cover_id"] is not None and story.source is None:
             continue  # A damaged shared printing is not an independent earlier story.
         subject = hobby_series_art.subject(story)
         if subject is not None:
             break
     else:
         return None
-    recent.close()
     if not hobby_series_choice.choose(
         owner=owner, day=day, state=store.read(), edition=edition, gap=gap,
         feedback=store.entry(story.id).feedback,
@@ -211,7 +227,7 @@ def consider(
         return None
     link = Link(story.id, story.title, row["edition"], work_id, title, edition, subject,
                 story.source.motif if story.source else None)
-    if not exists:
+    if "hobby_series" not in store._schemas:
         db.execute(_SCHEMA)
         store._schemas["hobby_series"] = _SCHEMA
     db.execute("INSERT INTO hobby_series VALUES(?,?,?,?,?,?,?,?,?,?)", (*astuple(link), _witness(link, row)))

@@ -44,6 +44,80 @@ def _draw(book, **kwargs):
     return book.visit(NEXT, disposition="playful", life=True, music="calm", **kwargs)
 
 
+@contextmanager
+def _deny(book, monkeypatch, operation, unavailable):
+    connect = book._db
+
+    @contextmanager
+    def blocked(**kwargs):
+        with connect(**kwargs) as db:
+            def authorize(action, table, *_):
+                if action == operation and table == unavailable:
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            db.set_authorizer(authorize)
+            yield db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(book, "_db", blocked)
+        yield
+
+
+@pytest.mark.parametrize("unavailable", ["hobby_memories", "hobby_series"])
+def test_optional_candidate_read_failure_keeps_the_new_cover_independent(tmp_path, monkeypatch, unavailable):
+    book = ledger.HobbyLedger(tmp_path, ROLE)
+    story = _story(book)
+    prior = _finish(book, _draw(book)) if unavailable == "hobby_series" else None
+    day = NEXT + timedelta(days=int(prior is not None))
+    with _deny(book, monkeypatch, sqlite3.SQLITE_READ, unavailable):
+        draft = book.visit(day, disposition="playful", life=True, music="calm")
+    assert draft.kind == "cover" and draft.series is None and draft.seconds == 0
+    reopened = ledger.HobbyLedger(tmp_path, ROLE, create=False)
+    assert reopened.read() == draft and reopened.read().series is None
+    assert _finish(reopened, draft).series is None
+    assert reopened.read(story.id).content == story.content
+    with reopened._db() as db:
+        assert hobby_series.read_pair(db, draft.id) is None
+        if prior:
+            assert hobby_series.read_pair(db, story.id)[1].content == prior.content
+            assert db.execute("SELECT count(*) FROM hobby_series").fetchone()[0] == 1
+        else:
+            assert not hobby_series.present(db)
+
+
+def test_failed_link_insert_rolls_back_the_whole_visit(tmp_path, monkeypatch):
+    book = ledger.HobbyLedger(tmp_path, ROLE)
+    story = _story(book)
+    before = book.read_life()
+    with _deny(book, monkeypatch, sqlite3.SQLITE_INSERT, "hobby_series"):
+        with pytest.raises(sqlite3.Error):
+            _draw(book)
+    assert book.read() == story and book.read_life() == before
+    with book._db() as db:
+        assert not hobby_series.present(db)
+    assert _draw(book).series.story_id == story.id
+
+
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_AUTH])
+def test_candidate_failure_cannot_hide_a_busy_broken_or_lost_transaction(tmp_path, monkeypatch, code):
+    book = ledger.HobbyLedger(tmp_path, ROLE)
+    story = _story(book)
+    failure = sqlite3.OperationalError("candidate query failed")
+    failure.sqlite_errorcode = code
+
+    def fail(db, *_):
+        if code == sqlite3.SQLITE_AUTH:
+            db.rollback()  # Even an optional read cannot continue a lost visit.
+        raise failure
+
+    monkeypatch.setattr(hobby_series, "_candidates", fail)
+    with pytest.raises(sqlite3.OperationalError) as caught:
+        _draw(book)
+    assert caught.value is failure and book.read() == story
+    assert len(book.shelf()) == 2
+
+
 @pytest.mark.parametrize("cause", ["choice", "favorite", "next_palette", "legacy"])
 def test_a_request_or_existing_draft_never_starts_a_series(tmp_path, monkeypatch, cause):
     book = ledger.HobbyLedger(tmp_path, ROLE)
@@ -123,22 +197,9 @@ def test_optional_read_failure_keeps_the_credit_and_reopens_the_same_picture(
     cover = _draw(book)
     assert cover.series
     initial = book.read_life()[0].cover_seconds
-    connect = book._db
-
-    @contextmanager
-    def blocked(**kwargs):
-        with connect(**kwargs) as db:
-            def authorize(action, table, *_):
-                if action == sqlite3.SQLITE_READ and table == unavailable:
-                    return sqlite3.SQLITE_DENY
-                return sqlite3.SQLITE_OK
-
-            db.set_authorizer(authorize)
-            yield db
 
     interval = dict(seconds=90, event_id="credit", selection=cover.selection, credit_day=NEXT, life=True)
-    with monkeypatch.context() as patch:
-        patch.setattr(book, "_db", blocked)
+    with _deny(book, monkeypatch, sqlite3.SQLITE_READ, unavailable):
         settled, earned = book.advance_interval(cover.id, **interval)
         current = book.snapshot(include_life=True, include_draft=True)[0]
         assert settled.id == current.id == cover.id
