@@ -277,7 +277,8 @@ class _Page:
         version, _, agenda, _ = self._snapshot()
         return version == self.version and self._same_priority(agenda)
 
-    async def publish(self, op=None, result=None, request_id=None, *, archive_request=None, archive=None,
+    async def publish(self, op=None, result=None, request_id=None, *, work_request=None,
+                      archive_request=None, archive=None,
                       memory_request=None, article=None,
                       requested_at=None):
         if not self.current():
@@ -367,6 +368,8 @@ class _Page:
         payload = {**frame, "discover": discover}
         if op:
             payload.update(op=op, result=result)
+        if op == "work" and work_request is not None:
+            payload["work_request"] = work_request
         if request_id:
             payload["request_id"] = request_id
         if archive_request:
@@ -559,7 +562,7 @@ class _Page:
             return "stale"
         return None
 
-    async def act(self, op, message, *, requested_at=None, prior=None):
+    async def act(self, op, message, *, work_request=None, requested_at=None, prior=None):
         studio = self.studio
         revision = message.get("revision")
         if op in ("opened", "displayed"):
@@ -574,7 +577,7 @@ class _Page:
             if context != self._stop_context():
                 await self.publish(op, "stale")
                 return
-            if studio.confirmed_opening(opening) and (self.opening == opening or self._fresh(self.revision)):
+            if studio.can_stop_opening(opening) and (self.opening == opening or self._fresh(self.revision)):
                 revision = self.revision
                 crossed = True
         if op == "show_source":
@@ -587,7 +590,7 @@ class _Page:
         if op in _EXPLICIT:
             failure = None if crossed else await self._check_action(op, revision, prior)
             if failure:
-                await self.publish(op, failure, archive_request=archive_request)
+                await self.publish(op, failure, work_request=work_request, archive_request=archive_request)
                 return
             if op in ("archive", "show_archive"):
                 offset = self._archive_offset(message)
@@ -621,7 +624,7 @@ class _Page:
                 # The settings writer checks once more after its own disable has taken effect.
                 return (self.current() and self.revision == revision and (
                     not crossed or studio.disabled
-                    or (context == self._stop_context() and studio.confirmed_opening(opening))
+                    or (context == self._stop_context() and studio.can_stop_opening(opening))
                 ))
 
             ok = await life_settings.change(self.owner, op == "enable", current=current)
@@ -652,7 +655,7 @@ class _Page:
         else:
             return
         await self.publish(op, "ok" if ok else "unavailable", request_id,
-                           archive_request=archive_request, requested_at=requested_at)
+                           work_request=work_request, archive_request=archive_request, requested_at=requested_at)
 
 
 def visible(studio) -> bool:
@@ -693,6 +696,7 @@ async def handle(manager, websocket, message, *, available=lambda: True):
         surface.page = page = _Page(surface, controller, available)
     # Capture what the button offered before waiting on the page or the
     # writer. A duplicate can read a pending/ready review, never repurchase it.
+    work_request = _request_tag(message.get("work_request")) if op == "work" else None
     requested_at = prior = None
     if op == "review":
         prior = page.last and page.last["plan"]
@@ -702,7 +706,7 @@ async def handle(manager, websocket, message, *, available=lambda: True):
         if not page.current():
             return
         try:
-            await page.act(op, message, requested_at=requested_at, prior=prior)
+            await page.act(op, message, work_request=work_request, requested_at=requested_at, prior=prior)
         except TimeoutError:
             pass  # Wait for the next explicit sync. Never resend a card or a discovery.
         except Exception:
@@ -710,4 +714,5 @@ async def handle(manager, websocket, message, *, available=lambda: True):
             # The socket may already be gone. Attempt one failure notice, never replay the action.
             with suppress(Exception):
                 tag = _request_tag(message.get("memory_request")) if op == "show_source" else None
-                await page.publish(op, "unavailable", archive_request=_archive_request(message), memory_request=tag)
+                await page.publish(op, "unavailable", work_request=work_request,
+                                   archive_request=_archive_request(message), memory_request=tag)

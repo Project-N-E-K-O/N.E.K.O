@@ -269,6 +269,113 @@ it.each(['leisure', 'disable'] as const)('honors early %s if work was entered bu
   expect(ops()).toEqual(['work', op]);
 });
 
+it.each(['disable', 'leisure'] as const)('keeps a queued %s across a late original receipt', stop => {
+  vi.useFakeTimers();
+  try {
+    const idle = { mode: 'leisure', working: false } as const;
+    const history = vi.fn();
+    push(idle);
+    render(<LifeSurface messages={[]} openHistory={history} />);
+    click('toggle');
+    click('show_work');
+    act(() => vi.advanceTimersByTime(15_001));
+    click('work');
+    click(stop);
+    push({ ...idle, op: 'show_work', request_id: 'expired', result: 'ok' });
+    expect(history).not.toHaveBeenCalled();
+    expect(ops()).toEqual(['show_work', 'work']);
+    expect(button('toggle')).toHaveTextContent('Preparing');
+    const entered = { revision: 'r2', op: 'work', result: 'ok' } as const;
+    push(entered);
+    push(entered);
+    expect(ops()).toEqual(['show_work', 'work', stop]);
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: stop });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('waits for the retried work receipt instead of interrupting on the expired one', () => {
+  vi.useFakeTimers();
+  try {
+    push({ mode: 'leisure', working: false });
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('work');
+    act(() => vi.advanceTimersByTime(15_001));
+    click('work');
+    click('disable');
+    const workIds = send.mock.calls.map(([, action]) => action.op === 'work' ? action.work_request : undefined);
+    push({ revision: 'expired', op: 'work', result: 'ok', work_request: workIds[0] });
+    push({ revision: 'expired', op: 'work', result: 'stale', work_request: workIds[0] });
+    push({ revision: 'other', op: 'leisure', mode: 'leisure', result: 'ok' });
+    expect(ops()).toEqual(['work', 'work']);
+    expect(workIds[0]).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    expect(workIds[1]).not.toEqual(workIds[0]);
+    push({ revision: 'current', op: 'work', result: 'ok', work_request: workIds[1] });
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'current' }), { op: 'disable' });
+    expect(ops()).toEqual(['work', 'work', 'disable']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rejects the current stale receipt and never reuses a work id on a new page', () => {
+  render(<LifeSurface messages={[]} />);
+  const start = () => {
+    push({ mode: 'leisure', working: false });
+    click('toggle');
+    click('work');
+    click('disable');
+    const action = send.mock.calls[send.mock.calls.length - 1][1];
+    return action.op === 'work' ? action.work_request : undefined;
+  };
+  const first = start();
+  push(null);
+  const second = start();
+  expect(first).not.toEqual(second);
+  push({ revision: 'old', op: 'work', result: 'ok', work_request: first });
+  push({ revision: 'new', op: 'work', result: 'stale', work_request: second });
+  expect(screen.getByRole('status')).toHaveTextContent(/The work changed/);
+  expect(ops()).toEqual(['work', 'work']);
+});
+
+it('allows manual exit but never guesses which untagged work attempt succeeded after timeout', () => {
+  vi.useFakeTimers();
+  try {
+    push({ mode: 'leisure', working: false });
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('work');
+    act(() => vi.advanceTimersByTime(15_001));
+    click('work');
+    click('disable');
+    push({ op: 'work', result: 'ok', revision: 'unknown' });
+    expect(ops()).toEqual(['work', 'work']);
+    click('leisure');
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'unknown' }), { op: 'leisure' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not replay an expired work interruption when its own receipt arrives late', () => {
+  vi.useFakeTimers();
+  try {
+    push({ mode: 'leisure', working: false });
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('work');
+    click('disable');
+    act(() => vi.advanceTimersByTime(15_001));
+    push({ op: 'work', result: 'ok', revision: 'late' });
+    expect(ops()).toEqual(['work']);
+    expect(button('leisure')).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('uses the actual opening outcome, including failure and a pause with no creation', () => {
   push({ mode: 'leisure', working: false, work: null });
   render(<LifeSurface messages={[]} />);
