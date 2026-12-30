@@ -29,10 +29,15 @@
 }
 .life-studio .afternoon-page > header .nk-icon { color: #db8833; }
 .afternoon-story {
-  padding: 12px 14px;
-  max-height: min(225px, 28vh);
+  box-sizing: border-box;
+  padding: 12px 14px 18px;
+  max-height: min(256px, 31vh);
   overflow-y: auto;
   scrollbar-width: thin;
+  scrollbar-color: var(--life-accent) transparent;
+  /* Soften a line that continues below the fold. End padding keeps the
+     final line fully opaque when the reader reaches it. */
+  mask-image: linear-gradient(#000 calc(100% - 14px), transparent);
   overscroll-behavior: contain;
   font-size: 14px;
   line-height: 1.75;
