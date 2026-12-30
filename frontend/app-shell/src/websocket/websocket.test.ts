@@ -631,6 +631,39 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(errors).not.toHaveBeenCalled();
     });
 
+    it('keeps the latest work state when an album read is dismissed before its reply', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate } = renderer(pathname, '', doc);
+        const received = vi.fn();
+        host.addEventListener('neko:life-memory', received);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const frame = { type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'leisure',
+            work: null, working: false, discover: false, can_read_memory: true };
+        socket.deliver(frame);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'show_source', memory_request: 'closed' })).toBe(true);
+        const request = JSON.parse(socket.sent.at(-1)!);
+        host.dispatchEvent({ type: 'neko:life-memory-closed', detail: { memory_request: 'closed' } });
+        const latest = { ...frame, revision: 'b', mode: 'work', working: true,
+            work: { key: 'work-b', kind: 'journal', stage: 2, title: '新稿', complete: false } };
+        const reply = { ...latest, op: 'show_source', result: 'ok', memory_request: request.memory_request,
+            article: { text: 'dismissed text', source_image: 'dismissed image' } };
+        socket.deliver({ ...reply, memory_request: 'other-window' });
+        expect(snapshot()).toEqual(frame);
+        socket.deliver(reply);
+        expect(snapshot()).toEqual(latest);
+        expect(received).not.toHaveBeenCalled();
+        expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'leisure' })).toBe(true);
+        expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ op: 'leisure', revision: 'b' });
+        socket.deliver({ ...reply, revision: 'a' });
+        expect(snapshot()).toEqual(latest);
+    });
+
     it('delivers one requested pair only to the open studio, without caching the article', () => {
         const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
         doc.documentElement.setAttribute('data-neko-role-runtime', '1');
