@@ -63,7 +63,9 @@ describe('react-neko-chat i18n locale keys (C12-001)', () => {
     for (const [key, label] of Object.entries(labels)) {
       expect(label.trim(), `${lang} lifeSurface.${key}`).not.toBe('');
     }
-    expect(new Set([labels.working, labels.paused, labels.ready]).size).toBe(3);
+    const preparing = i18n('lifeSurface.preparing', '').trim();
+    expect(preparing).not.toBe('');
+    expect(new Set([preparing, labels.working, labels.paused, labels.ready]).size).toBe(4);
     expect(labels.originalName).not.toBe(labels.sharedName);
     expect(labels.postpone).not.toBe(labels.tomorrow);
 
