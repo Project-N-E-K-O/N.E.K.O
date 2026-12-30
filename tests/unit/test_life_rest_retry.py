@@ -185,8 +185,8 @@ async def test_a_committed_switch_without_a_view_must_not_restore_the_old_rest(d
         await owner.aclose()
 
 
-@pytest.mark.parametrize("failures", [1, 2])
-async def test_committed_longer_rest_recovers_a_failed_read_without_repeating_the_visit(desk, monkeypatch, failures):
+@pytest.mark.parametrize("failure", ["snapshot", "twice", "projection"])
+async def test_committed_longer_rest_recovers_a_failed_read_without_repeating_the_visit(desk, monkeypatch, failure):
     open_role, _, now, day = desk
     owner, studio = open_role()
     try:
@@ -203,7 +203,11 @@ async def test_committed_longer_rest_recovers_a_failed_read_without_repeating_th
 
         def recover(self, **kwargs):
             calls.append("read")
-            if calls.count("read") <= failures:
+            if failure == "projection" and calls.count("read") == 1:
+                with monkeypatch.context() as patch:
+                    patch.setattr(HobbyLedger, "_life_view", Mock(side_effect=OSError("decision unavailable")))
+                    return snapshot(self, **kwargs)
+            if calls.count("read") <= (2 if failure == "twice" else 1):
                 raise OSError("transient failure after commit")
             return snapshot(self, **kwargs)
 
@@ -212,7 +216,7 @@ async def test_committed_longer_rest_recovers_a_failed_read_without_repeating_th
         studio._rest_due(old)
         await studio.wait_active_save()
         assert calls == ["visit", "read", "read"]
-        if failures == 2:
+        if failure == "twice":
             assert not studio.writing and not studio.working and studio._rest_wake is None
             assert await studio.refresh()
             assert calls == ["visit", "read", "read", "read"]

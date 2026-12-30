@@ -922,6 +922,9 @@ class Studio:
             work, skills, prefs, _, motivation = ledger.snapshot(
                 include_draft=True, include_stage_result=True, include_life=True,
             )
+            if outcome == "resting" and motivation is None:
+                # A partial snapshot has the draft but not the new deadline.
+                return _CommittedWithoutView(None)
             return work, skills, prefs, ledger.latest_stage_result(), outcome, changed, motivation
         except Exception:
             if committed is None and outcome != "resting":
