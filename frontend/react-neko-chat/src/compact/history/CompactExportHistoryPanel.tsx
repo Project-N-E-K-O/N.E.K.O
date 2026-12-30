@@ -314,7 +314,7 @@ export default function CompactExportHistoryPanel({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollContentRef = useRef<HTMLDivElement | null>(null);
   const autoScrollToBottomRef = useRef(autoScrollToBottom);
-  const pinnedScrollTopRef = useRef<number | null>(null);
+  const pinnedViewportRef = useRef<{ top: number; height: number } | null>(null);
   const scrollbarDragRef = useRef<ScrollbarDragState | null>(null);
   const desktopHistoryHoverActiveRef = useRef(false);
   const scrollbarVisibleTimerRef = useRef<number | null>(null);
@@ -538,17 +538,32 @@ export default function CompactExportHistoryPanel({
   useLayoutEffect(() => {
     autoScrollToBottomRef.current = autoScrollToBottom;
     // 切换预览会替换容器，打开历史或主动发送则要回到底部，都不能沿用之前的滚动位置。
-    pinnedScrollTopRef.current = null;
+    pinnedViewportRef.current = null;
   }, [autoScrollToBottom, previewOpen, scrollToBottomRequestId]);
+
+  function rememberPinnedViewport(node: HTMLDivElement | null) {
+    pinnedViewportRef.current = node ? { top: node.scrollTop, height: node.clientHeight } : null;
+  }
+
+  function getScrollDeltaFromPin(node: HTMLDivElement) {
+    const previous = pinnedViewportRef.current;
+    if (!previous) return null;
+    const delta = node.scrollTop - previous.top;
+    if (delta >= 0) return delta;
+    // 工具弹层收起时 CSS 过渡会增高视口，浏览器随之压低 scrollTop，期间可能没有布局事件。
+    // 只有超出视口增高量的部分才算用户上翻。
+    const growth = Math.max(0, node.clientHeight - previous.height);
+    return Math.min(0, delta + growth);
+  }
 
   function pinHistoryBottom(node: HTMLDivElement, bottom = node.scrollHeight) {
     // 上翻已经移动了视口，但 scroll 事件可能晚于图片加载。内容缩短时浏览器也会
     // 减小 scrollTop，此时仍在新底边，继续跟随。
-    const previous = pinnedScrollTopRef.current;
-    if (previous !== null && previous - node.scrollTop > COMPACT_EXPORT_BOTTOM_THRESHOLD
+    const delta = getScrollDeltaFromPin(node);
+    if (delta !== null && delta < -COMPACT_EXPORT_BOTTOM_THRESHOLD
       && node.scrollHeight - node.clientHeight - node.scrollTop > COMPACT_EXPORT_BOTTOM_THRESHOLD) return;
     node.scrollTop = bottom;
-    pinnedScrollTopRef.current = node.scrollTop;
+    rememberPinnedViewport(node);
   }
 
   useLayoutEffect(() => {
@@ -594,7 +609,7 @@ export default function CompactExportHistoryPanel({
           pinHistoryBottom(scrollNode, bottom);
         } else {
           // 变宽时浏览器会自动把 scrollTop 限制在新底边。记下它，避免迟到的 scroll 被当成上翻。
-          pinnedScrollTopRef.current = scrollNode.scrollTop;
+          rememberPinnedViewport(scrollNode);
         }
       }
       if (frameId !== null) return;
@@ -659,7 +674,7 @@ export default function CompactExportHistoryPanel({
       if (previousClientHeight === null || nextClientHeight >= previousClientHeight) {
         // 视口增高时内容尺寸可能不变，ResizeObserver 不会更新浏览器自动调整后的底部位置。
         // 只记录已到达的底边，不写 scrollTop，避免展开抖动或覆盖用户上翻的位置。
-        if (bottom - scrollNode.scrollTop <= 1) pinnedScrollTopRef.current = scrollNode.scrollTop;
+        if (bottom - scrollNode.scrollTop <= 1) rememberPinnedViewport(scrollNode);
         return;
       }
       // 缩小：同步钉底，把下端重新锚回可视窗口底部。
@@ -734,11 +749,12 @@ export default function CompactExportHistoryPanel({
     const scrollNode = scrollRef.current;
     if (!scrollNode) return;
     // 钉底触发的 scroll 可能在下一次换行后才送达，此时离新底边变远不代表用户上翻。
-    const pinned = pinnedScrollTopRef.current === scrollNode.scrollTop;
+    const delta = getScrollDeltaFromPin(scrollNode);
+    const pinned = delta !== null && Math.abs(delta) <= 1;
     const distanceToBottom = scrollNode.scrollHeight - scrollNode.scrollTop - scrollNode.clientHeight;
     // 同帧的尺寸监听和已排队的钉底可能早于父组件提交，先让它们看到本次滚动的结果。
     const follow = distanceToBottom <= COMPACT_EXPORT_BOTTOM_THRESHOLD || (pinned && autoScrollToBottomRef.current);
-    pinnedScrollTopRef.current = follow ? scrollNode.scrollTop : null;
+    rememberPinnedViewport(follow ? scrollNode : null);
     autoScrollToBottomRef.current = follow;
     onAutoScrollToBottomChange(follow);
     updateScrollbarThumbState();

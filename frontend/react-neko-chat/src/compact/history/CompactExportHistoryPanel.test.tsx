@@ -444,7 +444,13 @@ describe('CompactExportHistoryPanel', () => {
     expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(source === 'auto');
   });
 
-  it.each(['shrink', 'message'])('keeps following when the viewport grows and %s precedes its scroll event', event => {
+  it.each([
+    { growth: 'resize', next: 'shrink' },
+    { growth: 'resize', next: 'message' },
+    { growth: 'transition', next: 'message' },
+    { growth: 'transition', next: 'scroll' },
+    { growth: 'transition', next: 'manual' },
+  ])('handles $next after viewport growth during a $growth', ({ growth, next }) => {
     const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
     const { container, rerender } = render(<CompactExportHistoryPanel {...props} />);
     const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
@@ -462,17 +468,20 @@ describe('CompactExportHistoryPanel', () => {
     // 视口增高时内容高度没变，浏览器自动把 scrollTop 限制在新底边，scroll 还没送达。
     height = 280;
     top = 360;
-    refresh();
-    if (event === 'shrink') {
+    // 工具弹层收起时，CSS 过渡逐帧增高视口，不会逐帧派发布局事件。
+    if (growth === 'resize') refresh();
+    if (next === 'shrink') {
       height = 200;
       refresh();
     } else {
+      if (next === 'manual') top -= 60;
       content += 100;
+      if (next === 'scroll') fireEvent.scroll(scroll);
       rerender(<CompactExportHistoryPanel {...props} messages={[message, { ...message, id: 'new' }]} />);
     }
-    expect(scroll.scrollTop).toBe(content - height);
+    expect(scroll.scrollTop).toBe(next === 'manual' ? 300 : content - height);
     fireEvent.scroll(scroll);
-    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(true);
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(next !== 'manual');
   });
 
   it('re-pins the history list to the bottom on geometry refresh only while shrinking and auto-following', () => {
