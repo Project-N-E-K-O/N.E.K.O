@@ -838,6 +838,90 @@ def test_voice_identity_preserves_560px_readiness_breakpoint(page: Page) -> None
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize(
+    "width,height,lang", [(700, 900, "zh-CN"), (700, 750, "ru"), (1180, 780, "en"), (1440, 900, "zh-CN")]
+)
+def test_voice_clone_prefix_blur_preserves_button_click(page: Page, width: int, height: int, lang: str) -> None:
+    _mount_page(
+        page, "voice_clone", viewport=(width, height), lang=lang,
+        api_key_api={"/api/config/steam_language": {"success": False}},
+    )
+    for selector in ("#importExistingVoice", ".register-voice-btn"):
+        button = page.locator(selector)
+        page.locator("#prefix").fill("demo")
+        button.scroll_into_view_if_needed()
+        button.evaluate("""btn => {
+            btn.addEventListener('click', event => {
+                event.stopImmediatePropagation();
+                btn.dataset.clicked = 'yes';
+            }, {capture: true, once: true});
+        }""")
+        rect = button.bounding_box()
+        hint = page.locator("#prefixHint").bounding_box()
+        assert rect and hint and hint["y"] + hint["height"] <= rect["y"]
+        page.mouse.click(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] - 4)
+        assert button.get_attribute("data-clicked") == "yes", selector
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(700, 750), (800, 600)])
+def test_voice_clone_result_visible_in_single_column(page: Page, viewport: tuple[int, int]) -> None:
+    _mount_page(page, "voice_clone", viewport=viewport)
+    page.locator(".register-voice-btn").evaluate("btn => btn.scrollIntoView({block:'end'})")
+    page.locator(".register-voice-btn").click()
+    page.wait_for_selector("#result.error:not(:empty)", timeout=3000)
+    rect = page.locator("#result").bounding_box()
+    assert rect and rect["y"] + rect["height"] <= viewport[1] + 1
+    assert abs(rect["x"] + rect["width"] / 2 - viewport[0] / 2) < 3
+
+
+@pytest.mark.frontend
+def test_voice_clone_more_closes_on_page_scroll_and_resize(page: Page) -> None:
+    _mount_page(page, "voice_clone", viewport=(700, 750))
+    more = page.locator(".voice-more").first
+    panel = page.locator(".voice-options:popover-open")
+    more.scroll_into_view_if_needed()
+    more.click()
+    assert panel.count() == 1
+    page.locator(".container-content").evaluate("el => el.scrollTop -= 70")
+    panel.wait_for(state="detached", timeout=1500)
+    more.click()
+    assert panel.count() == 1
+    page.set_viewport_size({"width": 720, "height": 780})
+    panel.wait_for(state="detached", timeout=1500)
+
+
+@pytest.mark.frontend
+def test_voice_clone_playback_errors_and_registration_pause(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    page.emulate_media(reduced_motion="reduce")
+    page.evaluate("""() => {
+        HTMLMediaElement.prototype.pause = function() {
+            if (this.src.startsWith('blob:')) window.localPaused = true;
+        };
+        HTMLMediaElement.prototype.play = async () => { throw new Error('test playback failure'); };
+    }""")
+    audio = page.locator("#audioFile")
+    play = page.locator("#local-play")
+    audio.set_input_files({"name": "bad.wav", "mimeType": "audio/wav", "buffer": b"demo"})
+    play.click()
+    page.wait_for_selector("#result.error:not(:empty)", timeout=2000)
+    audio.set_input_files({"name": "next.wav", "mimeType": "audio/wav", "buffer": b"next"})
+    assert page.locator("#result").text_content() == ""
+    play.click()
+    page.wait_for_selector("#result.error:not(:empty)", timeout=2000)
+    page.evaluate("""() => {
+        document.getElementById('result').textContent = 'registration message';
+        HTMLMediaElement.prototype.play = async () => { window.localPaused = false; };
+    }""")
+    play.click()
+    assert page.locator("#result").text_content() == "registration message"
+    assert page.evaluate("window.localPaused") is False
+    page.evaluate("setFormDisabled(true)")
+    assert page.evaluate("window.localPaused") is True
+
+
+@pytest.mark.frontend
 def test_voice_clone_syncs_theme_icon_and_clears_scene_on_external_theme_change(page: Page) -> None:
     _mount_page(page, "voice_clone")
     icon = page.locator("#voice-theme svg")
@@ -914,6 +998,16 @@ def test_voice_clone_workshop_file_name_after_preload(page: Page) -> None:
     assert name.is_visible()
     assert page.locator("#local-play").is_hidden()
     assert page.locator("#workshopVoicePreview").is_visible()
+
+    # On a single-column screen the direct-link hint overlaps the workshop card.
+    page.set_viewport_size({"width": 700, "height": 750})
+    page.locator("#btnDirectLinkClone").click()
+    page.locator("#directLinkUrl").focus()
+    page.wait_for_function("""() => {
+        const tip = document.querySelector('#directLinkCloneSection .voice-entry-help');
+        const rect = tip.getBoundingClientRect();
+        return tip.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + 12));
+    }""", timeout=3000)
 
 
 @pytest.mark.frontend

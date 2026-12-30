@@ -262,6 +262,14 @@
         const section = $('fileCloneSection');
         const label = $('fileInputLabel');
         const text = label.querySelector('.file-text');
+        const result = $('result');
+        // 结果区也承载注册和应用音色的消息，只移除本播放器写入的错误。
+        const playError = document.createTextNode('');
+        function clearPlayError() {
+            if (playError.parentNode !== result) return;
+            playError.remove();
+            if (!result.hasChildNodes()) result.classList.remove('error');
+        }
         const play = document.createElement('button');
         play.type = 'button';
         play.id = 'local-play';
@@ -297,6 +305,7 @@
             $('fileNameDisplay').hidden = !hasFile;
             if (file === currentFile) return;
             currentFile = file;
+            clearPlayError();
             pauseLocal();
             if (local.src) URL.revokeObjectURL(local.src);
             if (file) local.src = URL.createObjectURL(file);
@@ -312,6 +321,7 @@
         play.addEventListener('click', async () => {
             if (!local.paused) return pauseLocal();
             if (section.inert || !currentFile) return;
+            clearPlayError();
             const request = ++playRequest;
             const file = currentFile;
             for (const session of activeVoicePreviewSessions.values()) finishVoicePreviewSession(session);
@@ -335,8 +345,9 @@
                 await local.play();
             } catch (err) {
                 if (request !== playRequest || err.name === 'AbortError') return;
-                $('result').className = 'result error';
-                $('result').textContent = window.t ? window.t('voice.playFailed', { error: err.message }) : err.message;
+                playError.data = window.t ? window.t('voice.playFailed', { error: err.message }) : err.message;
+                result.className = 'result error';
+                result.replaceChildren(playError);
             }
         });
         local.addEventListener('play', syncButton);
@@ -356,16 +367,27 @@
         syncFile();
     }
 
-    window.VoiceStage = { decorateList, watchPreview, pulseWave };
+    window.VoiceStage = { decorateList, watchPreview, pulseWave, pauseLocal };
     document.addEventListener('DOMContentLoaded', () => {
         const ui = window.NekoUI;
         drawWave(wave);
         initScene(ui);
         initWarningTips();
         initPlayer(ui);
+        const content = document.querySelector('.container-content');
+        const result = $('result');
+        new MutationObserver(() => {
+            // 单列布局中结果在按钮下方，更新时仅滚动必要距离，不转移焦点。
+            if (result.hasChildNodes() && getComputedStyle(content).display === 'flex') {
+                result.scrollIntoView({ block: 'nearest' });
+            }
+        }).observe(result, { childList: true });
         const list = $('voice-list-container');
+        const closeMenu = () => list.querySelector('.voice-options:popover-open')?.hidePopover();
+        content.addEventListener('scroll', closeMenu, { passive: true });
+        window.addEventListener('resize', closeMenu);
         list.addEventListener('scroll', () => {
-            list.querySelector('.voice-options:popover-open')?.hidePopover();
+            closeMenu();
             if ('onscrollend' in list) list.classList.add('is-scrolling');
         }, { passive: true });
         list.addEventListener('scrollend', () => list.classList.remove('is-scrolling'));

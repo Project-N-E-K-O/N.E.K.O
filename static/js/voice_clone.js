@@ -1985,6 +1985,7 @@ async function initWorkshopVoiceReference() {
 }
 
 function setFormDisabled(disabled) {
+    if (disabled) window.VoiceStage?.pauseLocal?.();
     const audioFile = document.getElementById('audioFile');
     const directLinkUrl = document.getElementById('directLinkUrl');
     const voiceDesignPrompt = document.getElementById('voiceDesignPrompt');

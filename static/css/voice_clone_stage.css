@@ -222,6 +222,8 @@
 .voice-settings .field-label-line { gap: 4px; }
 .voice-settings .field-required-star { margin: 0; }
 .voice-settings .field-hint-line { grid-area: 2/1/3/-1; margin: 0; }
+/* 预留译文实际行高，输入框失焦时不移动正在按下的按钮。 */
+.voice-prefix-row:not(:focus-within) #prefixHint:not(.is-error) { visibility: hidden; }
 .voice-settings .voice-vllm-row { display: flex; }
 .voice-settings .api-provider-dropdown, .voice-settings .remote-voice-provider-controls { min-width: 0; width: 100%; }
 .voice-settings .api-provider-dropdown-trigger, .voice-settings #prefix {
@@ -566,7 +568,6 @@
 .voice-options .voice-id { color: var(--nk-ink); }
 .voice-options > span { justify-self: start; }
 .vc-sr, .voice-mode-grid .field-row > label, #refLanguageHint,
-.voice-prefix-row:not(:focus-within) #prefixHint:not(.is-error),
 #fileCloneSection.has-file #file-hint, .voice-actions > .voice-preview-btn > span {
   position: absolute;
   width: 1px;
@@ -607,8 +608,14 @@
   }
   .voice-settings { order: 2; gap: 16px; }
   .voice-scene, #workshopVoiceSource { order: 1; width: min(100%, 440px); }
-  .clone-input-container { order: 1; padding: 8px; }
+  .clone-input-container { order: 1; padding: 8px; z-index: 2; }
   .register-voice-btn, .container-content .result { order: 3; }
+  .container-content .result:not(:empty) {
+    align-self: center;
+    max-width: min(100%, 510px);
+    max-height: 35vh;
+    scroll-margin-block: var(--nk-s-3);
+  }
   .voice-list-section { order: 4; }
   .voice-list-bg { --bar-space: 14px; }
   .voice-sky { --art-height: 410px; --art-left: 1vw; --art-right: 1vw; }
