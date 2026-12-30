@@ -63,8 +63,10 @@ const WORKSHOP_AVATAR_CONCURRENCY = 3;
 const workshopAvatarQueue = [];
 let activeWorkshopAvatars = 0;
 
-function loadWorkshopAuthorAvatars(root) {
-    workshopAvatarQueue.push(...root.querySelectorAll('.author-avatar[data-steam-id]'));
+function loadWorkshopAuthorAvatars(root, { priority = false } = {}) {
+    const avatars = root.querySelectorAll('.author-avatar[data-steam-id]');
+    if (priority) workshopAvatarQueue.unshift(...avatars);
+    else workshopAvatarQueue.push(...avatars);
     drainWorkshopAvatarQueue();
 }
 
@@ -763,7 +765,7 @@ function viewItemDetails(itemId) {
             </div>
         `;
 
-            loadWorkshopAuthorAvatars(detailContent);
+            loadWorkshopAuthorAvatars(detailContent, { priority: true });
             // 打开模态框
             openModal();
         })

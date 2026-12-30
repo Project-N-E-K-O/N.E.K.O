@@ -83,6 +83,20 @@ async def test_workshop_avatar_does_not_cache_a_placeholder_while_steam_is_loadi
     assert steam.run_callbacks.call_count >= 2
 
 
+@pytest.mark.parametrize("available", [True, False])
+async def test_workshop_avatar_rechecks_a_missing_cold_image_once(steam, monkeypatch, available):
+    request = Mock(side_effect=[True, False])
+    rgba = bytes((12, 34, 56, 255)) * (64 * 64) if available else None
+    read = Mock(side_effect=[None, rgba])
+    monkeypatch.setattr(_native_avatar, "request_avatar", request)
+    monkeypatch.setattr(_native_avatar, "read_medium_avatar", read)
+
+    response = await author_avatar.get_workshop_author_avatar(OWNER)
+    assert response.status_code == (200 if available else 204)
+    assert read.call_count == 2
+    assert steam.run_callbacks.call_count == 3
+
+
 @pytest.mark.parametrize("owner", ["invalid", "76561198000000002"])
 async def test_workshop_avatar_skips_invalid_or_unknown_owners(steam, owner):
     response = await author_avatar.get_workshop_author_avatar(owner)

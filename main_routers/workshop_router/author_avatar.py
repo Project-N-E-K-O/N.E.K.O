@@ -61,15 +61,23 @@ async def _load_avatar(owner: int) -> bytes | None:
             return None
         steam.run_callbacks()
 
-    if waited:
-        # On a cold lookup Steam can briefly expose a valid 64x64 placeholder
-        # even after the persona arrives. Allow the image to catch up.
+    if not waited:
+        if get_steamworks() is not steam:
+            return None
+        return await asyncio.to_thread(_read_avatar_png, owner)
+
+    # Steam can expose a 64x64 placeholder just after the persona arrives.
+    # Give the image time to load, then retry once if empty. A missing image
+    # can also mean the author has no avatar.
+    for _ in range(2):
         await asyncio.sleep(0.5)
-    if get_steamworks() is not steam:
-        return None
-    if waited:
+        if get_steamworks() is not steam:
+            return None
         steam.run_callbacks()
-    return await asyncio.to_thread(_read_avatar_png, owner)
+        png = await asyncio.to_thread(_read_avatar_png, owner)
+        if png:
+            return png
+    return None
 
 
 @router.get("/author/{steam_id}/avatar")

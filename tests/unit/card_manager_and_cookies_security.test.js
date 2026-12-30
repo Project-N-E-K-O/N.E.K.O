@@ -314,7 +314,7 @@ test('F0450: requestQR renders upstream error detail via DOM textContent without
   assert.equal(context.sanitizeQrImageSrc('javascript:alert(1)'), '');
 });
 
-test('workshop avatars share a request limit and skip cards removed during loading', () => {
+test('workshop avatars prioritize details within the shared limit and skip removed cards', () => {
   const images = [];
   const context = {
     window: { addEventListener() {} },
@@ -329,14 +329,15 @@ test('workshop avatars share a request limit and skip cards removed during loadi
     replaceChildren: () => assert.fail('a removed card received an image'),
   }));
   context.loadWorkshopAuthorAvatars({ querySelectorAll: () => avatars.slice(0, 9) });
-  context.loadWorkshopAuthorAvatars({ querySelectorAll: () => avatars.slice(9) });
+  context.loadWorkshopAuthorAvatars({ querySelectorAll: () => avatars.slice(9) }, { priority: true });
   assert.equal(images.length, 3);
   images[0].onerror();
   assert.equal(images.length, 4);
-  for (const card of avatars.slice(0, 9)) card.isConnected = false;
+  assert.ok(images[3].src.includes(avatars[9].dataset.steamId));
+  for (const card of avatars.slice(0, 8)) card.isConnected = false;
   images[1].onload();
   assert.equal(images.length, 5);
-  assert.ok(images[4].src.includes(avatars[9].dataset.steamId));
+  assert.ok(images[4].src.includes(avatars[8].dataset.steamId));
 });
 
 test('R1111-P3-06: subscriptions-and-scan escapes errors, tags, status, and preview URLs', async () => {
