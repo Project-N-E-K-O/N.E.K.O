@@ -55,7 +55,10 @@ def read_page(
     """Resolve a server-held ID, never a client offset or a title."""
     if direction not in ("first", "last", "prev", "next", "related"):
         return None
-    if direction not in ("first", "last") and not hobby_preview._valid_id(work_id):
+    if direction in ("first", "last"):
+        if work_id is not None:
+            return None
+    elif not hobby_preview._valid_id(work_id):
         return None
     book = HobbyLedger(*identity, create=False)
     try:
@@ -91,6 +94,11 @@ def read_page(
                 if attachment is None:
                     raise hobby_memories.ReadUnavailable
                 cover = attachment[1]
+            elif (kind == "journal" and hobby_memories._present(db, strict=True)
+                    and db.execute("SELECT 1 FROM hobby_memories WHERE story_id=?", (key,)).fetchone()):
+                # A v1 base is safe for saving progress. On an explicit read it
+                # cannot stand in for a linked story that failed verification.
+                raise hobby_memories.ReadUnavailable
             return Page(work, position, total, cover, related and related.id, related and related.title)
     except (sqlite3.Error, TypeError, ValueError, OSError):
         raise hobby_memories.ReadUnavailable from None
