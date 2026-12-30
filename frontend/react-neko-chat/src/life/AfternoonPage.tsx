@@ -11,13 +11,38 @@ type Props = {
   cover: boolean;
   turn: () => void;
   busy: boolean;
+  zoom: boolean;
+  toggleZoom: () => void;
   navigate?: (direction: AlbumTurn) => void;
 };
 
 const storyElements = ['h1', 'h2', 'p', 'em', 'strong', 'hr', 'br'];
 const imageUrl = (url?: string) => url?.startsWith('data:image/svg+xml;base64,') ? url : undefined;
 
-export function AfternoonPage({ article, cover, turn, busy, navigate }: Props) {
+/** Keep the same print inside the page. Keyboard movement stays in the enlarged image. */
+function Print({ url, title, zoom, toggleZoom }: Pick<Props, 'zoom' | 'toggleZoom'> & { url: string; title: string }) {
+  const pane = useRef<HTMLSpanElement>(null);
+  const label = zoom ? i18n('chat.pinZoomOut', 'Zoom out') : i18n('chat.pinZoomIn', 'Zoom in');
+  return <button type="button" className="afternoon-zoom" data-life-action="album_zoom" title={label}
+    aria-label={label} aria-expanded={zoom} onClick={toggleZoom}
+    onKeyDown={event => {
+      if (!zoom || !pane.current) return;
+      switch (event.key) {
+        case 'ArrowLeft': pane.current.scrollLeft -= 56; break;
+        case 'ArrowRight': pane.current.scrollLeft += 56; break;
+        case 'ArrowUp': pane.current.scrollTop -= 56; break;
+        case 'ArrowDown': pane.current.scrollTop += 56; break;
+        default: return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+    }}>
+    <span ref={pane}><img src={url} alt={title} draggable={false} /></span>
+    <NekoIcon name={zoom ? 'zoom-out' : 'zoom-in'} />
+  </button>;
+}
+
+export function AfternoonPage({ article, cover, turn, busy, navigate, zoom, toggleZoom }: Props) {
   const album = i18n('lifeSurface.afternoons', 'Those Strange Afternoons We Spent Together');
   const inspiration = i18n('lifeSurface.inspiration', 'Inspiration');
   const shared = i18n('lifeSurface.sharedName', 'Our title');
@@ -47,9 +72,10 @@ export function AfternoonPage({ article, cover, turn, busy, navigate }: Props) {
       data-life-action={'album_' + direction} onClick={() => navigate?.(direction)}><NekoIcon name={icon} /></button>;
   }
 
-  return <article className={'afternoon-page' + (paged ? ' is-paged' : '')} data-life-afternoons="" aria-label={album}
+  return <article className={'afternoon-page' + (paged ? ' is-paged' : '') + (zoom ? ' is-zoomed' : '')}
+    data-life-afternoons="" aria-label={album}
     onKeyDown={event => {
-      if (!paged || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (!paged || zoom || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       const earlier = event.key === 'ArrowLeft';
       if (!earlier && event.key !== 'ArrowRight') return;
       event.preventDefault();
@@ -64,17 +90,19 @@ export function AfternoonPage({ article, cover, turn, busy, navigate }: Props) {
           <time dateTime={article.created}>{article.created}</time>
           {paged && <small>{picture ? i18n('lifeSurface.continuation', 'Follow-up illustration')
             : sourceImage ? i18n('lifeSurface.story', 'Short story') : i18n('lifeSurface.soloStory', 'Original story')}</small>}
+          {picture && <strong>{article.title}</strong>}
         </div>
         {picture ? <figure>
-          <figcaption><strong>{article.title}</strong></figcaption>
-          {image && <img src={image} alt={article.title} />}
+          {image && <Print url={image} title={article.title} zoom={zoom} toggleZoom={toggleZoom} />}
+          {article.text && <figcaption>{article.text}</figcaption>}
         </figure> : <>
           {!article.text?.trimStart().startsWith('# ') && <h1>{article.title}</h1>}
           <ReactMarkdown allowedElements={storyElements} skipHtml unwrapDisallowed>{article.text}</ReactMarkdown>
         </>}
       </div>
       {cover && <figure className="afternoon-original" ref={originalCover} tabIndex={0}>
-        {sourceImage && <img src={sourceImage} alt={article.original_title} />}
+        {sourceImage && <Print url={sourceImage} title={article.original_title ?? article.title}
+          zoom={zoom} toggleZoom={toggleZoom} />}
         <figcaption>
           <small>{article.original_title === article.source_title ? shared + ' · ' + original : shared}</small>
           <strong>{article.source_title}</strong>

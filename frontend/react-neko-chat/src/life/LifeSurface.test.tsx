@@ -142,7 +142,7 @@ const solo = { kind: 'journal', key: 'a1', title: 'Rain', text: 'A quiet morning
   position: 1, total: 3 } as const;
 const linked = { ...article, kind: 'journal', key: 'b2', position: 2, total: 3, related_title: 'Tomorrow' } as const;
 const painting = { kind: 'cover', key: 'c3', position: 3, total: 3, title: 'Tomorrow', created: '2026-12-26',
-  image: article.source_image, related_title: 'Rain' } as const;
+  image: article.source_image, related_title: 'Rain', text: 'The train made it home.' } as const;
 function acceptPage(item: LifeMemoryArticle | null, memory_request = lastMemoryId()) {
   deliver(memory_request, item);
   push({ ...desk, op: 'show_source', result: 'ok', memory_request });
@@ -212,6 +212,35 @@ it.each(['compact', 'full'] as const)('pages through finished %s works without l
   expect(button('album_next')).toBeNull();
   expect(screen.getByText('One quiet afternoon.')).toBeVisible();
   expect(document.querySelector('[data-message-id], [data-compact-export-history-message-id]')).toBeNull();
+});
+
+it('reads the illustration ending and magnifies the same artwork locally without turning a page', () => {
+  push(desk);
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('album');
+  acceptPage(painting);
+  expect(screen.getByText(painting.text)).toBeVisible();
+  const print = screen.getByAltText(painting.title);
+  fireEvent.click(print);
+  const zoom = button('album_zoom');
+  expect(zoom).toHaveAccessibleName('Zoom out');
+  expect(zoom).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.keyDown(zoom, { key: 'ArrowLeft' });
+  fireEvent.keyDown(zoom, { key: 'Escape' });
+  expect(button('toggle')).toHaveAttribute('aria-expanded', 'true');
+  expect(zoom).toHaveAccessibleName('Zoom in');
+  expect(screen.getByAltText(painting.title)).toBe(print);
+  expect(ops()).toEqual(['show_source']);
+  click('album_related');
+  acceptPage(linked);
+  click('view_source');
+  fireEvent.click(screen.getByAltText(article.original_title));
+  expect(button('album_zoom')).toHaveAttribute('aria-expanded', 'true');
+  click('album_zoom');
+  click('back_to_story');
+  expect(screen.getByText('One quiet afternoon.')).toBeVisible();
+  expect(ops()).toEqual(['show_source', 'show_source']);
 });
 
 it('rejects late page turns after returning, closing or losing the album, even with the same work', () => {

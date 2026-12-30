@@ -17,7 +17,8 @@ type Props = {
 };
 type ArchivePage = { revision: string; entry: NonNullable<LifeSnapshot['archive']> | null };
 type Reading = {
-  revision: string; workKey?: string; source?: string; article: LifeMemoryArticle | null; cover: boolean; album: boolean;
+  revision: string; workKey?: string; source?: string; article: LifeMemoryArticle | null;
+  cover: boolean; album: boolean; zoom: boolean;
 };
 type MemoryResponse = { lanlan_name: string; revision: string; memory_request: string; article: LifeMemoryArticle | null };
 let memorySequence = 0;
@@ -214,6 +215,11 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
+      if (issue?.zoom) {
+        setReading({ ...issue, zoom: false });
+        root.current?.querySelector<HTMLButtonElement>('[data-life-action="album_zoom"]')?.focus({ preventScroll: true });
+        return;
+      }
       setOpen(false);
       toggle.current?.focus();
     };
@@ -223,7 +229,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       document.removeEventListener('pointerdown', dismiss, true);
       document.removeEventListener('keydown', escape, true);
     };
-  }, [open]);
+  }, [open, issue]);
 
   useEffect(() => {
     if (!busy) return;
@@ -291,7 +297,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       // A collection page has its own provenance, independent of the draft on the desk.
       if (view.result !== 'ok' || article === undefined || (!album && source && article?.source_title !== source)) {
         setError(view.result === 'stale' ? 'stale' : 'unavailable');
-      } else setReading({ revision, workKey: work?.key, source, article, album, cover: false });
+      } else setReading({ revision, workKey: work?.key, source, article, album, cover: false, zoom: false });
     } else if (view.result !== 'ok' && !unavailableWork) {
       setError(view.result === 'stale' ? 'stale' : 'unavailable');
     } else if (busy === 'archive') {
@@ -377,6 +383,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
         </div>
         {issue ? <AfternoonPage key={issue.article?.key} article={issue.article} cover={issue.cover}
           navigate={issue.album ? readAlbum : undefined} busy={!!busy}
+          zoom={issue.zoom} toggleZoom={() => setReading({ ...issue, zoom: !issue.zoom })}
           turn={() => setReading({ ...issue, cover: !issue.cover })} />
           : page ? <Archive entry={page.entry} read={readArchive} busy={!!busy} /> : enabled && <>
           <div className="life-draft">
