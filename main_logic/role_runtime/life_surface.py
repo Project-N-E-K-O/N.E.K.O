@@ -345,14 +345,17 @@ class _Page:
         if studio.writing:
             # Let the desk renew or cancel its own visit synchronously.
             # A settings write can yield, so withdraw before waiting on it.
-            if op in ("work", "leisure", "disable") and studio.has_queued_visit:
+            if studio.has_queued_visit:
+                if op not in ("work", "leisure", "disable"):
+                    return "unavailable"
                 if op == "disable":
                     studio.withdraw_opening()
                     if studio.pending_seconds() and not await self._wait_for_save():
                         return "unavailable"
                 return None if self.current() else "stale"
-            # A draft action may only follow elapsed time on that selection.
-            if not studio.credit_only or not await self._wait_for_save():
+            # A typed choice can be stuck behind earned time. Give the
+            # stalled writer one attempt, then recheck the displayed draft.
+            if not await self._wait_for_save():
                 return "unavailable"
         if not self._fresh(revision):
             return "stale"
