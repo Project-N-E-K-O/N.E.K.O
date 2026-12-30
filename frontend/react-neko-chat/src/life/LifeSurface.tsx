@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import type { LifeAction, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
+import type { LifeAction, LifeMemoryArticle, LifePlan, LifeSnapshot } from '@neko/shared-contracts';
+import { AfternoonPage } from './AfternoonPage';
 import { i18n } from '../i18n';
 import type { ChatMessage } from '../message-schema';
 import { NekoIcon } from '../ui/NekoIcon';
@@ -15,6 +16,9 @@ type Props = {
   historyOpen?: boolean;
 };
 type ArchivePage = { revision: string; entry: NonNullable<LifeSnapshot['archive']> | null };
+type Reading = { revision: string; workKey?: string; source?: string; article: LifeMemoryArticle | null; cover: boolean };
+type MemoryResponse = { lanlan_name: string; revision: string; memory_request: string; article: LifeMemoryArticle | null };
+let memorySequence = 0;
 let archiveSequence = 0;
 const tr = (key: string, fallback: string, vars?: Record<string, string>) => i18n('lifeSurface.' + key, fallback, vars);
 const snapshot = () => (window as LifeHost).__nekoLifeSurface ?? null;
@@ -71,6 +75,8 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   const [feedbackFor, setFeedbackFor] = useState<string | null>(null);
   const [request, setRequest] = useState<{ action: LifeAction; from: LifeSnapshot } | null>(null);
   const [archive, setArchive] = useState<ArchivePage | null>(null);
+  const [reading, setReading] = useState<Reading | null>(null);
+  const inbox = useRef<{ id: string; article?: LifeMemoryArticle | null } | null>(null);
   const busy = request?.action.op;
   const [error, setError] = useState<'stale' | 'unavailable' | null>(null);
   const [card, setCard] = useState<{ id: string; revision: string } | null>(null);
@@ -79,6 +85,10 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   const { work, working, revision } = view;
   const discover = view.discover && view.mode === 'leisure' && work?.complete;
   const enabled = view.creation_enabled === true;
+  const canRead = open && enabled && view.can_read_memory === true;
+  const source = work?.kind === 'journal' ? work.source_title : undefined;
+  const issue = canRead && reading?.revision === revision && reading.workKey === work?.key
+    && reading.source === source ? reading : null;
   const canBrowse = enabled && view.can_browse_archive === true;
   const page = canBrowse && archive?.revision === revision ? archive : null;
   const activity = enabled ? view.activity : null;
@@ -105,7 +115,42 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       // replacement studio in the same commit will report its own geometry.
       if (!root.current && !document.querySelector('.life-studio.is-compact')) refresh();
     };
-  }, [compact, open, view, error, feedbackOpen, page]);
+  }, [compact, open, view, error, feedbackOpen, page, issue]);
+
+  useEffect(() => {
+    if (reading && !issue) setReading(null);
+    if (!canRead) return;
+    // The host emits the article once, immediately before its matching
+    // snapshot. Keep it off the window, transcript and persistent state.
+    const receive = (event: Event) => {
+      const detail = (event as CustomEvent<MemoryResponse>).detail;
+      const pending = inbox.current;
+      if (pending && pending.article === undefined && detail?.memory_request === pending.id
+        && detail.lanlan_name === view.lanlan_name && detail.revision === revision) {
+        pending.article = detail.article;
+      }
+    };
+    const visit = (event: Event) => {
+      const status = (event as CustomEvent).detail;
+      if ((issue || inbox.current) && status?.active && status.phase !== 'ending') setOpen(false);
+    };
+    window.addEventListener('neko:life-memory', receive);
+    window.addEventListener('neko-visit-status-change', visit);
+    return () => {
+      window.removeEventListener('neko:life-memory', receive);
+      window.removeEventListener('neko-visit-status-change', visit);
+    };
+  }, [canRead, issue, reading, revision, view.lanlan_name]);
+
+  useEffect(() => {
+    const action = request?.action;
+    if (action?.op !== 'show_source') return;
+    return () => {
+      if (inbox.current?.id !== action.memory_request) return;
+      inbox.current = null;
+      window.dispatchEvent(new CustomEvent('neko:life-memory-closed', { detail: { memory_request: action.memory_request } }));
+    };
+  }, [request]);
 
   useEffect(() => {
     if (!view.reserved_for) return;
@@ -172,6 +217,14 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
 
   useEffect(() => {
     if (!request) return;
+    if (request.action.op === 'show_source') {
+      if (!canRead || request.from.revision !== revision || request.from.work?.key !== work?.key
+        || request.from.work?.source_title !== work?.source_title) {
+        setRequest(null);
+        return;
+      }
+      if (view.memory_request !== request.action.memory_request) return;
+    }
     if ('archive_request' in request.action) {
       // A dismissed read must not move a new cursor or reopen chat history.
       if (!open || !canBrowse || request.from.revision !== revision) {
@@ -182,7 +235,13 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
     }
     if (request.from === view || view.op !== busy) return;
     setRequest(null);
-    if (view.result !== 'ok') {
+    if (busy === 'show_source') {
+      const article = inbox.current?.article;
+      inbox.current = null;
+      if (view.result !== 'ok' || article === undefined || (source && article?.source_title !== source)) {
+        setError(view.result === 'stale' ? 'stale' : 'unavailable');
+      } else setReading({ revision, workKey: work?.key, source, article, cover: false });
+    } else if (view.result !== 'ok') {
       setError(view.result === 'stale' ? 'stale' : 'unavailable');
     } else if (busy === 'archive') {
       if (view.archive === undefined) setError('unavailable');
@@ -192,13 +251,16 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       openHistory?.({ persist: false });
       setOpen(false);
     }
-  }, [busy, request, view, openHistory, open, canBrowse, revision]);
+  }, [busy, request, view, openHistory, open, canBrowse, revision, canRead, work?.key, source]);
 
   function act(action: LifeAction) {
     if (busy) return;
     setError(null);
-    if (!send(view, action)) setError('unavailable');
-    else setRequest({ action, from: view });
+    if (action.op === 'show_source') inbox.current = { id: action.memory_request };
+    if (!send(view, action)) {
+      inbox.current = null;
+      setError('unavailable');
+    } else setRequest({ action, from: view });
   }
   function readArchive(direction?: 'older' | 'newer' | 'show') {
     const archive_request = 'archive_' + ++archiveSequence;
@@ -208,7 +270,9 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       act(direction === 'show' ? { op: 'show_archive', ...ref } : { op: 'archive', direction, ...ref });
     }
   }
-  const button = (op: Exclude<LifeAction['op'], 'opened' | 'choose' | 'feedback' | 'archive' | 'show_archive'>, text: React.ReactNode) =>
+  const readStory = () => act({ op: 'show_source', memory_request: 'story_' + ++memorySequence,
+    ...(source && work ? { work_key: work.key } : {}) });
+  const button = (op: Exclude<LifeAction['op'], 'opened' | 'choose' | 'feedback' | 'archive' | 'show_archive' | 'show_source'>, text: React.ReactNode) =>
     <button type="button" disabled={!!busy} data-life-action={op} onClick={() => act({ op })}>{text}</button>;
 
   return (
@@ -226,11 +290,13 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
         <NekoIcon name={resting ? 'cup' : !working ? 'book' : work?.kind === 'cover' ? 'palette' : 'pen'} entry />
         <span>{label}</span>
       </button>
-      {open && <section id={panelId} aria-label={shelf} data-life-panel="" aria-busy={!!busy}
+      {open && <section key={issue ? 'reading' : 'desk'} id={panelId} aria-label={shelf} data-life-panel="" aria-busy={!!busy}
         data-compact-geometry-owner="surface" data-compact-geometry-item="lifePanel">
-        <div className="life-row life-heading">
-          <strong>{page?.entry ? tr('archiveNumber', 'Draft {{number}}', { number: String(page.entry.position) }) : shelf}</strong>
-          {page ? <button type="button" data-life-action="archive_back" onClick={() => {
+        <div className={'life-row life-heading' + (issue ? ' is-reading' : '')}>
+          {!issue && <strong>{page?.entry ? tr('archiveNumber', 'Draft {{number}}', { number: String(page.entry.position) }) : shelf}</strong>}
+          {issue ? <button type="button" data-life-action="afternoons_back" onClick={() => setReading(null)}>
+            <NekoIcon name="chev-left" />{tr('backToDesk', 'Back to studio')}</button>
+            : page ? <button type="button" data-life-action="archive_back" onClick={() => {
             setArchive(null);
             setRequest(null);
             setError(null);
@@ -240,7 +306,9 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
           <button type="button" data-life-action="close" aria-label={tr('close', 'Close')}
             onClick={() => { setOpen(false); toggle.current?.focus(); }}><NekoIcon name="x" /></button>
         </div>
-        {page ? <Archive entry={page.entry} read={readArchive} busy={!!busy} /> : enabled && <>
+        {issue ? <AfternoonPage article={issue.article} cover={issue.cover}
+          turn={() => setReading({ ...issue, cover: !issue.cover })} />
+          : page ? <Archive entry={page.entry} read={readArchive} busy={!!busy} /> : enabled && <>
           <div className="life-draft">
             <NekoIcon name={resting ? 'cup' : !work ? 'book' : work.kind === 'cover' ? 'palette' : 'pen'} entry />
             <div>
@@ -253,9 +321,17 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
                   toggle={() => setFeedbackFor(feedbackOpen ? null : work.key)} act={act} />}
             </div>
           </div>
+          {canRead && source && <button type="button" className="life-inspiration" data-life-action="afternoons"
+            disabled={!!busy} onClick={readStory}>
+            <NekoIcon name="book" entry />
+            <span><small>{tr('inspiration', 'Inspiration')}</small>{source}</span>
+            <NekoIcon name="chev-right" />
+          </button>}
           <div className="life-row">
             {work && button('show_work', tr('open', 'View original'))}
             {button('show_book', tr('book', 'Sketchbook'))}
+            {canRead && !source && <button type="button" data-life-action="afternoons" disabled={!!busy}
+              onClick={readStory}>{tr('afternoonsLabel', 'Afternoon album')}</button>}
             {canBrowse && <button type="button" data-life-action="archive" disabled={!!busy}
               onClick={() => readArchive()}>{tr('viewDraft', 'View earlier drafts')}</button>}
             {canResume('cover') ? button('choose_cover', tr('resumeCover', 'Reopen cover draft'))
@@ -300,7 +376,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
         </>}
         {error && <span role="status">{error === 'stale' ? tr('stale', 'The work changed. Choose again.')
           : tr('unavailable', 'Unavailable. Please try again later.')}</span>}
-        {!page && <div className="life-row life-setting">
+        {!page && !issue && <div className="life-row life-setting">
           <span>{tr('creation', 'Creative projects for all characters')}</span>
           {locked ? <small>{view.creation_locked ? tr('locked', 'Disabled by the system')
             : tr('unavailable', 'Unavailable. Please try again later.')}</small> :

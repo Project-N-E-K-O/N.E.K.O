@@ -22,6 +22,23 @@ function push(patch: Partial<LifeSnapshot> | null) {
   });
 }
 
+const story = { ...base, can_read_memory: true, work: { ...base.work!, kind: 'journal' as const,
+  source_title: 'Blue hour', title: 'Rain', stage: 4, complete: true } };
+const article = { title: 'Rain', created: '2026-12-25', text: '# Rain\n\n*Scene 01*\n\nOne quiet afternoon.\n\n## Another ending\n\nA different ending.',
+  source_title: 'Blue hour', original_title: 'Dusk', source_image: 'data:image/svg+xml;base64,PHN2Zy8+' };
+function lastMemoryId() {
+  const action = send.mock.calls[send.mock.calls.length - 1][1];
+  if (!('memory_request' in action)) throw new Error('Expected a correlated album read');
+  return action.memory_request;
+}
+function deliver(memory_request: string, item: typeof article | null, role = 'A') {
+  act(() => {
+    window.dispatchEvent(new CustomEvent('neko:life-memory', {
+      detail: { lanlan_name: role, revision: 'r1', memory_request, article: item },
+    }));
+  });
+}
+
 const watched = new Map<Element, (visible: boolean) => void>();
 beforeEach(() => {
   send.mockClear();
@@ -76,6 +93,107 @@ it.each(['compact', 'full'] as const)('mounts in %s only for the connected role,
   expect(button('toggle')).toHaveFocus();
   push(null);
   expect(button('toggle')).toBeNull();
+});
+
+it.each(['compact', 'full'] as const)('reads a story and its original cover inside the %s studio, without a chat card', mode => {
+  push(story);
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  expect(send).not.toHaveBeenCalled();
+  click('toggle');
+  expect(button('afternoons')).toHaveTextContent('Blue hour');
+  expect(send).not.toHaveBeenCalled();
+  click('afternoons');
+  const tag = lastMemoryId();
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r1' }),
+    { op: 'show_source', work_key: 'a', memory_request: tag });
+  deliver(tag, article);
+  push({ ...story, op: 'show_source', result: 'ok', memory_request: tag });
+  expect(screen.getByText('One quiet afternoon.')).toBeVisible();
+  expect(screen.getByText('A different ending.')).toBeVisible();
+  expect(button('show_work')).toBeNull();
+  click('view_source');
+  expect(screen.getByAltText('Dusk')).toHaveAttribute('src', article.source_image);
+  expect(screen.getByText('Blue hour')).toBeVisible();
+  click('back_to_story');
+  expect(screen.getByText('One quiet afternoon.')).toBeVisible();
+  click('afternoons_back');
+  expect(button('show_work')).toBeVisible();
+  expect(ops()).toEqual(['show_source']);
+  expect(document.querySelector('[data-message-id], [data-compact-export-history-message-id]')).toBeNull();
+});
+
+it('only requests the latest linked story on demand, with an explicit empty result', () => {
+  push({});
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  expect(button('afternoons')).toBeNull();
+  push({ can_read_memory: true });
+  click('afternoons');
+  const tag = lastMemoryId();
+  expect(send).toHaveBeenCalledWith(expect.anything(), { op: 'show_source', memory_request: tag });
+  deliver(tag, null);
+  push({ can_read_memory: true, op: 'show_source', result: 'ok', memory_request: tag });
+  expect(screen.getByText('No stories in this collection yet.')).toBeVisible();
+  expect(button('view_source')).toBeNull();
+});
+
+it('discards a previous album request on close, visit, role change or revision change', () => {
+  push(story);
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('afternoons');
+  const first = lastMemoryId();
+  click('close');
+  click('toggle');
+  click('afternoons');
+  const second = lastMemoryId();
+  expect(first).not.toBe(second);
+  deliver(first, article);
+  push({ ...story, op: 'show_source', result: 'ok', memory_request: first });
+  expect(screen.queryByText('One quiet afternoon.')).toBeNull();
+  deliver(second, article, 'B');
+  push({ ...story, op: 'show_source', result: 'ok', memory_request: second });
+  expect(screen.queryByText('One quiet afternoon.')).toBeNull();
+  click('afternoons');
+  const third = lastMemoryId();
+  deliver(third, article);
+  push({ ...story, op: 'show_source', result: 'ok', memory_request: third });
+  expect(screen.getByText('One quiet afternoon.')).toBeVisible();
+  push({ ...story, revision: 'r2' });
+  expect(screen.queryByText('One quiet afternoon.')).toBeNull();
+  push(story);
+  click('afternoons');
+  const fourth = lastMemoryId();
+  act(() => { window.dispatchEvent(new CustomEvent('neko-visit-status-change', { detail: { active: true } })); });
+  deliver(fourth, article);
+  push({ ...story, op: 'show_source', result: 'ok', memory_request: fourth });
+  expect(screen.queryByText('One quiet afternoon.')).toBeNull();
+  expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
+});
+
+it('returns a cancelled request to the host and drops withdrawn or replaced sources', () => {
+  const cancel = vi.fn();
+  window.addEventListener('neko:life-memory-closed', cancel);
+  try {
+    push(story);
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('afternoons');
+    const pending = lastMemoryId();
+    click('close');
+    expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ detail: { memory_request: pending } }));
+    click('toggle');
+    click('afternoons');
+    const active = lastMemoryId();
+    deliver(active, article);
+    push({ ...story, op: 'show_source', result: 'ok', memory_request: active });
+    expect(screen.getByText('One quiet afternoon.')).toBeVisible();
+    push({ ...story, work: { ...story.work, source_title: undefined } });
+    expect(screen.queryByText('One quiet afternoon.')).toBeNull();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener('neko:life-memory-closed', cancel);
+  }
 });
 
 it('retires compact hit regions after the studio disappears without clearing a replacement', () => {
