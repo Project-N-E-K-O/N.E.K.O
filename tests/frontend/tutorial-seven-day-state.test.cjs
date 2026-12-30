@@ -769,6 +769,84 @@ test('only a new full reset enables reminders across clients, without undoing le
     assert.equal(store.state.autoStopped, true, 'an already observed reset cannot enable reminders twice');
 });
 
+test('twenty offline replays cannot make the same full reset override a later stop', async () => {
+    const {client, store} = reminderClients();
+    const storage = createMemoryStorage();
+    const online = client({storage});
+    await online.ready();
+    online.resetAll();
+    await online.flush();
+    const resetMs = Date.parse(store.state.resetHistory[0].resetAt);
+    // Only the server still has the original history row. Use the standalone
+    // API for the offline mutations, without any server writes.
+    const local = client({storage, fetch: undefined});
+    await local.ready();
+    local.markAutoStartReservation(1, {reservationId:'offline'});
+    assert.ok(local.rollbackAutoStartReservation(1, {reservationId:'offline', stopAuto:true}));
+    local.markRoundOutcome(2, 'complete');
+    for (let i = 0; i < 20; ++i) local.requestReplay(3);
+    const offline = local.loadState();
+    assert.equal(offline.resetHistory.length, 20);
+    assert.ok(offline.resetHistory.every(entry => entry.day === 3));
+    assert.equal(store.state.autoStopped, false);
+    const reconnected = client({storage});
+    const state = await reconnected.ready();
+    assert.equal(state.autoStopped, true);
+    assert.equal(state.lastFullResetMs, resetMs);
+    assert.equal(store.state.autoStopped, true);
+    assert.deepEqual(store.state.completedRounds, [2]);
+    assert.equal((await client().ready()).autoStopped, true);
+
+    reconnected.resetAll();
+    await reconnected.flush();
+    assert.equal(store.state.autoStopped, false);
+    assert.ok(store.state.lastFullResetMs > resetMs);
+});
+
+test('a 409 recognizes a reset omitted from one capped history in both directions', async () => {
+    const stamp = '2026-06-29T12:00:00.000Z';
+    for (const trimServer of [true, false]) {
+        const {client, store, conflicts} = reminderClients({
+            resetHistory:[{day:'all', resetAt:stamp, source:'manual'}],
+        });
+        const a = client(), b = client();
+        await Promise.all([a.ready(), b.ready()]);
+        await stopReminders(a);
+        const replay = trimServer ? a : b;
+        for (let i = 0; i < 20; ++i) replay.requestReplay(3);
+        await replay.flush();
+        if (trimServer) {
+            b.markRoundOutcome(2, 'complete');
+            await b.flush();
+            assert.deepEqual(store.state.completedRounds, [2]);
+        }
+        assert.ok(conflicts() > 0);
+        assert.equal(store.state.autoStopped, true);
+        assert.equal(store.state.lastFullResetMs, Date.parse(stamp));
+        assert.ok(!store.state.resetHistory.some(entry => entry.day === 'all'));
+    }
+});
+
+test('a newer full reset survives twenty replays and wins over a later edit to the old schedule', async () => {
+    const {client, store} = reminderClients({autoStopped:true, completedRounds:[2]});
+    const stale = createMemoryStorage();
+    await client({storage:stale}).ready();
+    const fresh = client();
+    await fresh.ready();
+    fresh.resetAll();
+    for (let i = 0; i < 20; ++i) fresh.requestReplay(5);
+    await fresh.flush();
+    const revision = store.revision;
+    const local = client({storage:stale, fetch:undefined});
+    await local.ready();
+    local.markRoundOutcome(4, 'skip');
+    const restored = await client({storage:stale}).ready();
+    assert.equal(restored.autoStopped, false);
+    assert.equal(restored.completedRounds.length + restored.skippedRounds.length, 0);
+    assert.ok(restored.lastFullResetMs > 0);
+    assert.equal(store.revision, revision, 'stale progress must not be written back');
+});
+
 test('a local full reset may override an unseen remote opt-out', async () => {
     const {client, store} = reminderClients();
     const a = client(), b = client();

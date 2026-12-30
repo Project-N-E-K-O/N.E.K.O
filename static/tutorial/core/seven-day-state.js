@@ -17,6 +17,7 @@
     const ROUND_COUNT = 15;
     const REPLAY_SOURCE = 'yui15_replay';
     const RESET_HISTORY_LIMIT = 20;
+    const MAX_RESET_MS = Date.parse('9999-12-31T23:59:59.999Z');
     let authoritativeReady = false;
     let authoritativeRevision = 0;
     let authoritativeState = null;
@@ -177,6 +178,7 @@
         return {
             version: 3,
             autoStopped: parsed.autoStopped === true || legacyFinished,
+            lastFullResetMs: readFullResetMs(parsed),
             // A current opt-out only silences reminders. Migration survives replay and reset.
             legacyTutorialSettled: parsed.legacyTutorialSettled === true || legacyFinished,
             firstSeenDate: parseCalendarDayNumber(parsed.firstSeenDate) === null
@@ -318,12 +320,8 @@
             if (!key || knownKeys.has(key) || entry.source === REPLAY_SOURCE) {
                 return;
             }
-            if (entry.day === 'all') {
-                for (let round = 1; round <= ROUND_COUNT; round += 1) {
-                    resetRounds.add(round);
-                }
-                return;
-            }
+            // Full resets are compared independently before merging individual rounds.
+            if (entry.day === 'all') return;
             const round = normalizeRound(entry.day);
             if (round) {
                 resetRounds.add(round);
@@ -349,25 +347,28 @@
             .slice(-RESET_HISTORY_LIMIT);
     }
 
-    function lastFullReset(state) {
+    function readFullResetMs(state) {
+        const saved = state.lastFullResetMs;
+        const known = Number.isSafeInteger(saved) && saved > 0 && saved <= MAX_RESET_MS ? saved : 0;
+        // Migrate older snapshots before trimming the history. A replay or a
+        // single-day reset must not displace the last explicit full reset.
+        if (!Array.isArray(state.resetHistory)) return known;
         return state.resetHistory.reduce((time, entry) => {
             if (entry?.day !== 'all' || entry.source === REPLAY_SOURCE || typeof entry.resetAt !== 'string') {
                 return time;
             }
-            return Math.max(time, Date.parse(entry.resetAt) || 0);
-        }, 0);
-    }
-
-    // Regular progress is not a reminder preference. Only a new full reset
-    // starts another schedule, and it never undoes an earlier migration.
-    function autoStoppedAfterMerge(left, right) {
-        const localReset = lastFullReset(left);
-        const remoteReset = lastFullReset(right);
-        if (localReset === remoteReset) return left.autoStopped || right.autoStopped;
-        return localReset > remoteReset ? left.autoStopped : right.autoStopped;
+            const at = Date.parse(entry.resetAt);
+            return at > time && at <= MAX_RESET_MS ? at : time;
+        }, known);
     }
 
     function mergeConflictState(localState, serverState) {
+        const legacyTutorialSettled = localState.legacyTutorialSettled || serverState.legacyTutorialSettled;
+        if (localState.lastFullResetMs !== serverState.lastFullResetMs) {
+            // Old outcomes, preferences and pending replays belong to the previous schedule.
+            const latest = localState.lastFullResetMs > serverState.lastFullResetMs ? localState : serverState;
+            return { ...latest, legacyTutorialSettled };
+        }
         const serverOnlyResetRounds = getUnseenResetRounds(
             serverState.resetHistory,
             localState.resetHistory
@@ -391,8 +392,8 @@
         return normalizeState(Object.assign({}, baseState, {
             completedRounds,
             skippedRounds,
-            autoStopped: autoStoppedAfterMerge(localState, serverState),
-            legacyTutorialSettled: localState.legacyTutorialSettled || serverState.legacyTutorialSettled,
+            autoStopped: localState.autoStopped || serverState.autoStopped,
+            legacyTutorialSettled,
             resetHistory: mergeResetHistory(localState.resetHistory, serverState.resetHistory),
         }), {
             storage: null,
@@ -438,11 +439,13 @@
     }
 
     function preserveReminderChoice(state, other) {
-        if (!other || (autoStoppedAfterMerge(state, other) === state.autoStopped
-                && (!other.legacyTutorialSettled || state.legacyTutorialSettled))) {
-            return state;
+        if (!other) return state;
+        const missingStop = other.lastFullResetMs === state.lastFullResetMs && other.autoStopped && !state.autoStopped;
+        if (other.lastFullResetMs > state.lastFullResetMs || missingStop ||
+            (other.legacyTutorialSettled && !state.legacyTutorialSettled)) {
+            return mergeConflictState(state, other);
         }
-        return mergeConflictState(state, other);
+        return state;
     }
 
     function acceptServerState(payload, fallback) {
@@ -536,6 +539,7 @@
         const state = normalizeState(rawState, Object.assign({}, options, { storage }));
         const needsMigration = rawState.version !== state.version
             || rawState.legacyMigrationCompleted !== true
+            || (state.lastFullResetMs > 0 && rawState.lastFullResetMs !== state.lastFullResetMs)
             || JSON.stringify(normalizeRoundList(rawState.completedRounds)) !== JSON.stringify(state.completedRounds)
             || JSON.stringify(normalizeRoundList(rawState.skippedRounds)) !== JSON.stringify(state.skippedRounds);
         if (needsMigration && (!options || options.persistMigration !== false)) {
@@ -610,7 +614,9 @@
                     // An offline stop may predate newer progress in another
                     // window. A legacy home marker alone is not such a stop.
                     let candidate = authoritativeState;
-                    if (getStateUpdatedAtMs(localState) > getStateUpdatedAtMs(authoritativeState)) {
+                    const sameSchedule = localState.lastFullResetMs === authoritativeState.lastFullResetMs;
+                    if (localState.lastFullResetMs > authoritativeState.lastFullResetMs ||
+                        (sameSchedule && getStateUpdatedAtMs(localState) > getStateUpdatedAtMs(authoritativeState))) {
                         candidate = localState;
                     } else if (Number(stored.version) >= 3 && stored.autoStopped === true
                             && getStateUpdatedAtMs(stored) > 0 && !authoritativeState.autoStopped) {
@@ -778,6 +784,7 @@
     function resetAll(options) {
         const state = loadState(options);
         const resetAt = new Date().toISOString();
+        state.lastFullResetMs = Math.max(Date.parse(resetAt), state.lastFullResetMs + 1);
         state.firstSeenDate = resolveToday(options);
         state.autoStopped = false;
         state.completedRounds = [];

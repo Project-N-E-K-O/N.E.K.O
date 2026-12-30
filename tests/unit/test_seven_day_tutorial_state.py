@@ -286,6 +286,33 @@ def test_stopping_new_tutorial_is_not_legacy_migration(tmp_path):
 
 
 @pytest.mark.unit
+def test_full_reset_time_survives_capped_history_and_older_writers(tmp_path):
+    manager = _ConfigManager(tmp_path)
+    history = [{"day": "all", "resetAt": "2026-01-01T00:00:00.123Z"}]
+    history.extend({"day": 2, "source": "yui15_replay"} for _ in range(20))
+    first = replace_seven_day_tutorial_state(
+        {"version": 3, "resetHistory": history, "autoStopped": True},
+        expected_revision=0, config_manager=manager,
+    )
+    assert len(first["state"]["resetHistory"]) == 20
+    assert first["state"]["lastFullResetMs"] == 1767225600123
+
+    old = {**first["state"], "autoStopped": False}
+    del old["lastFullResetMs"]
+    replace_seven_day_tutorial_state(old, expected_revision=1, config_manager=manager)
+    saved = get_seven_day_tutorial_state_response(config_manager=manager)["state"]
+    assert saved["lastFullResetMs"] == 1767225600123
+    assert saved["autoStopped"] is True
+
+    reset = replace_seven_day_tutorial_state(
+        {**saved, "autoStopped": False, "lastFullResetMs": 1767225600456},
+        expected_revision=2, config_manager=manager,
+    )
+    assert reset["state"]["lastFullResetMs"] == 1767225600456
+    assert reset["state"]["autoStopped"] is False
+
+
+@pytest.mark.unit
 def test_new_seventh_day_continues_and_late_round_fields_survive_a_reload(tmp_path):
     manager = _ConfigManager(tmp_path)
     first = replace_seven_day_tutorial_state(

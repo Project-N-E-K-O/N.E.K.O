@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 import threading
 from copy import deepcopy
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,7 @@ SEVEN_DAY_TUTORIAL_STORE_VERSION = 1
 LEGACY_ROUND_COUNT = 7
 ROUND_COUNT = 15
 RESET_HISTORY_LIMIT = 20
+_MAX_RESET_MS = 253_402_300_799_999  # 9999-12-31T23:59:59.999Z
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _STATE_LOCK = threading.RLock()
@@ -78,6 +79,29 @@ def _normalize_date(value: Any, *, default: str = "") -> str:
     except ValueError:
         return default
     return raw
+
+
+def _last_full_reset_ms(raw: dict[str, Any]) -> int:
+    """Backfill older stores before truncating the replay history."""
+    latest = raw.get("lastFullResetMs")
+    if isinstance(latest, bool) or not isinstance(latest, int) or not 0 < latest <= _MAX_RESET_MS:
+        latest = 0
+    history = raw.get("resetHistory")
+    if not isinstance(history, list):
+        return latest
+    for entry in history:
+        if not isinstance(entry, dict) or entry.get("day") != "all" or entry.get("source") == "yui15_replay":
+            continue
+        stamp = _clean_string(entry.get("resetAt"), limit=64)
+        try:
+            reset = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if reset.tzinfo is not None:
+                timestamp = (reset - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(milliseconds=1)
+                if latest < timestamp <= _MAX_RESET_MS:
+                    latest = timestamp
+        except ValueError:
+            continue
+    return latest
 
 
 def _normalize_reset_history(value: Any) -> list[dict[str, Any]]:
@@ -155,6 +179,7 @@ def normalize_seven_day_tutorial_state(
     return {
         "version": SEVEN_DAY_TUTORIAL_SCHEMA_VERSION,
         "autoStopped": auto_stopped,
+        "lastFullResetMs": _last_full_reset_ms(raw),
         "legacyTutorialSettled": legacy_settled,
         "firstSeenDate": _normalize_date(raw.get("firstSeenDate"), default=date.today().isoformat()),
         "completedRounds": completed_rounds,
@@ -319,8 +344,14 @@ def replace_seven_day_tutorial_state(
             "state": normalize_seven_day_tutorial_state(raw_state),
         }
         # An older client may omit the marker on a write or send a stale local snapshot.
-        if current["state"] and current["state"]["legacyTutorialSettled"]:
-            store["state"]["legacyTutorialSettled"] = True
+        previous = current["state"]
+        if previous:
+            if previous["legacyTutorialSettled"]:
+                store["state"]["legacyTutorialSettled"] = True
+            if previous["lastFullResetMs"] and previous["lastFullResetMs"] >= store["state"]["lastFullResetMs"]:
+                store["state"]["lastFullResetMs"] = previous["lastFullResetMs"]
+                if previous["autoStopped"]:
+                    store["state"]["autoStopped"] = True
         if current.get("settledByLegacyMigration") is True:
             store["settledByLegacyMigration"] = True
         atomic_write_json(
