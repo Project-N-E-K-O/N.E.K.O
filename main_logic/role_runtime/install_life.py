@@ -556,13 +556,13 @@ class Studio:
         # Let the ordinary writer check it again without duplicating a pending choice.
         if not self._in_work():
             return
-        needs_visit = entering or self.work is None or not self.session.active()
-        if needs_visit and self._visit is None and self._waiting_for_pick():
-            # The mode request can arrive after a pick has already entered the writer.
+        if self._visit is None and self._waiting_for_pick():
+            # A pick pauses the clock even when the old draft is visible.
+            # Only its outcome tells us whether we still need this opening.
             if rest_generation is None and self._rest_deadline() is None and self._deferred_id() is None:
                 self._deferred_opening = self.owner.reload_generation, uuid4().hex
             self._start_writer()
-        elif needs_visit and self._visit is None:
+        elif self._visit is None and (entering or self.work is None or not self.session.active()):
             self._cancel_rest()
             self._opening_result = None
             opening = self._deferred_id() if rest_generation is None else None

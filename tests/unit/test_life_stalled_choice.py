@@ -63,6 +63,46 @@ async def test_refused_pick_restores_the_visible_draft_without_restarting_its_cl
         assert book.read().id == original.id and book.read().seconds == 10
 
 
+@pytest.mark.parametrize("action", ["work", "withdraw", "retry_only"])
+async def test_only_an_explicit_work_request_reopens_after_a_busy_pick_and_failed_save(
+    window, work_clock, monkeypatch, action,
+):
+    async with window() as (owner, studio):
+        await _action(owner, "choose_cover")
+        await _action(owner, "work")
+        book = HobbyLedger(*studio.identity, create=False)
+        original = book.read()
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60,))
+        work_clock.seconds += 10
+        with _locked_book(book, monkeypatch):
+            assert (await _action(owner, "choose_journal"))["result"] == "unavailable"
+            await studio.wait_active_save()
+            assert studio.work == original and not studio.working
+
+        # The old draft is visible but its paused clock cannot survive a failed save.
+        failed_save = Mock(side_effect=OSError("write failed"))
+        with monkeypatch.context() as fault:
+            fault.setattr(HobbyLedger, "advance_interval", failed_save)
+            if action == "retry_only":
+                studio._retry._run()
+            else:
+                _say(owner, "/neko work")
+                if action == "withdraw":
+                    _say(owner, "/neko leisure")
+            await studio.wait_active_save()
+        failed_save.assert_called_once()
+        assert studio.last_credit_failure and not studio.has_pending_opening
+        assert studio.working is (action == "work")
+        if action == "work":
+            assert studio.work.id == original.id
+            await wait_until(lambda: owner.component("life_surface").page.worker is None, 2)
+            assert _frames(owner)[-1]["working"]
+        work_clock.seconds += 5
+        await _action(owner, "leisure")
+        assert book.read().id == original.id
+        assert book.read().seconds == (5 if action == "work" else 0)
+
+
 @pytest.mark.parametrize("stalled", [True, False])
 async def test_work_waiting_on_an_unstarted_pick_does_not_block_the_next_button(
     window, work_clock, monkeypatch, stalled,
