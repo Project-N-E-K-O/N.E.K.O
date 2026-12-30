@@ -188,6 +188,68 @@ async def test_settings_endpoint_resumes_and_stops_an_installed_desk_without_rec
     assert broadcast.await_count == 3
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_first_save_after_restoring_a_lower_revision_reaches_the_desk(desks, monkeypatch, enabled):
+    from main_routers.config_router import preferences as router
+    from tests.unit.test_preferences_concurrency import _Request
+    from utils import config_manager
+
+    a, b, path, broadcast = desks
+    monkeypatch.setattr(config_manager, "peek_app_docs_dir", lambda: a.manager._config_manager.app_docs_dir)
+    save = preferences.asave_global_conversation_settings_versioned
+    assert (await save({"companionHobbies": not enabled})).success
+    backup = path.read_bytes()
+    same = (await save({"companionHobbies": not enabled, "companionFocus": False})).snapshot
+    old = (await save({"companionHobbies": not enabled, "userLanguage": "en"})).snapshot
+    await life_settings.load(a)
+    studio = b.component("life")
+    _say(b, "/neko work")
+    await studio.settle()
+    assert studio.working is not enabled
+    path.write_text("[", encoding="utf-8")
+    await life_settings.load(a)
+    assert life_settings.fields(a)["creation_enabled"] is None
+    path.write_bytes(backup)
+
+    result = await router.save_conversation_settings(_Request({"companionHobbies": enabled}))
+    assert result.status_code == 200
+    restored = preferences.load_global_conversation_settings_snapshot(strict=True)
+    assert restored.settings["companionHobbies"] is enabled and restored.revision == same.revision < old.revision
+    await studio.settle()
+    assert life_settings.fields(a)["creation_enabled"] is enabled and studio.working is enabled
+
+    # Neither a reused number nor a higher one establishes which file a notice came from.
+    await life_settings.apply_saved(same)
+    await life_settings.apply_saved(old)
+    await studio.settle()
+    assert life_settings.fields(b)["creation_enabled"] is enabled and studio.working is enabled
+    broadcast.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failure", ["missing", "unreadable", "locked"])
+async def test_failed_recovery_never_enables_from_a_notice_or_install_default(desks, monkeypatch, failure):
+    from utils import config_manager
+
+    a, b, path, broadcast = desks
+    monkeypatch.setattr(config_manager, "peek_app_docs_dir", lambda: a.manager._config_manager.app_docs_dir)
+    path.with_name(FIRST_WORK_MARKER).touch()
+    on = await preferences.asave_global_conversation_settings_versioned({"companionHobbies": True})
+    backup = path.read_bytes()
+    assert (await preferences.asave_global_conversation_settings_versioned({"companionHobbies": False})).success
+    await life_settings.load(a)
+    path.write_text("[", encoding="utf-8")
+    await life_settings.load(a)
+    if failure == "missing":
+        path.unlink()
+    elif failure == "locked":
+        path.write_bytes(backup)
+        monkeypatch.setattr(preferences, "_locked_preferences_store", Mock(side_effect=OSError("busy")))
+    await life_settings.apply_saved(on.snapshot)
+    assert life_settings.fields(a)["creation_enabled"] is None
+    assert b.component("life").disabled and not await life_settings.change(b, True, current=b.current)
+    broadcast.assert_not_awaited()
+
+
 @pytest.mark.parametrize("reopen", [True, False])
 async def test_delayed_disable_after_the_studio_already_read_the_setting(desks, monkeypatch, reopen):
     from utils import config_manager

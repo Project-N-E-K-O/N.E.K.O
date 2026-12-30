@@ -78,6 +78,116 @@ it.each(['compact', 'full'] as const)('mounts in %s only for the connected role,
   expect(button('toggle')).toBeNull();
 });
 
+it.each(['compact', 'full'] as const)('keeps %s interruptible before and after a slow work receipt', mode => {
+  push({ mode: 'leisure', working: false, work: null });
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('work');
+  expect(button('toggle')).toHaveTextContent('Preparing');
+  expect(screen.getByText('Preparing', { selector: '[role="status"]' })).toBeVisible();
+  expect(button('leisure')).toBeEnabled();
+  expect(button('disable')).toBeEnabled();
+  click('leisure');
+  push({ op: 'sync', result: 'ok', revision: 'other', working: false });
+  expect(ops()).toEqual(['work']);
+  const preparing = { revision: 'r2', working: false, opening: 'pending', op: 'work', result: 'ok' } as const;
+  push(preparing);
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: 'leisure' });
+  push(preparing);
+  push({ revision: 'started' });
+  expect(screen.queryByText(/Creating/)).toBeNull();
+  push({ revision: 'r3', mode: 'leisure', working: false, op: 'leisure', result: 'ok' });
+  expect(button('work')).toBeEnabled();
+  expect(screen.queryByText(/Preparing/)).toBeNull();
+  expect(ops()).toEqual(['work', 'leisure']);
+
+  click('work');
+  push({ ...preparing, revision: 'r4' });
+  expect(screen.getByText('Preparing', { selector: '[role="status"]' })).toBeVisible();
+  expect(button('leisure')).toBeEnabled();
+  expect(button('disable')).toBeEnabled();
+  click('disable');
+  expect(button('disable')).toHaveAttribute('aria-checked', 'true');
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r4' }), { op: 'disable' });
+  push({ revision: 'r5', working: false, op: 'disable', result: 'ok', creation_enabled: false });
+  expect(button('enable')).toBeEnabled();
+  expect(screen.queryByText(/Preparing/)).toBeNull();
+  expect(ops()).toEqual(['work', 'leisure', 'work', 'disable']);
+});
+
+it.each(['leisure', 'disable'] as const)('honors early %s if work was entered but opening needs a retry', op => {
+  push({ mode: 'leisure', working: false });
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('work');
+  click(op);
+  push({ revision: 'r2', working: false, op: 'work', result: 'unavailable' });
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op });
+  push({ revision: 'r3' });
+  expect(screen.queryByText(/Creating|Unavailable/)).toBeNull();
+  push({ revision: 'r4', op, result: 'ok', working: false, mode: op === 'leisure' ? 'leisure' : 'work',
+    creation_enabled: op !== 'disable' });
+  expect(screen.queryByText(/Preparing|Unavailable/)).toBeNull();
+  expect(ops()).toEqual(['work', op]);
+});
+
+it('uses the actual opening outcome, including failure and a pause with no creation', () => {
+  push({ mode: 'leisure', working: false, work: null });
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('work');
+  push({ working: false, work: null, revision: 'r2', op: 'work', result: 'unavailable' });
+  expect(screen.getByRole('status')).toHaveTextContent(/Unavailable/);
+  push({ working: false, opening: 'pending', work: null });
+  expect(screen.getByRole('status')).toHaveTextContent('Preparing');
+  expect(screen.queryByText(/No draft yet/)).toBeNull();
+  push({ working: false, opening: 'failed' });
+  expect(screen.getByRole('status')).toHaveTextContent(/Unavailable/);
+  expect(button('leisure')).toBeEnabled();
+  push({ working: false });
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.getByText(/Paused/)).toBeVisible();
+  push({ working: false, opening: 'pending' });
+  push({ revision: 'started' });
+  expect(screen.getByText(/Creating/)).toBeVisible();
+  expect(screen.queryByText(/Preparing/)).toBeNull();
+  expect(ops()).toEqual(['work']);
+});
+
+it('only forwards an early disable on a matching work receipt for the same mounted role', () => {
+  render(<LifeSurface messages={[]} />);
+  const start = () => {
+    push({ mode: 'leisure', working: false });
+    if (button('toggle').getAttribute('aria-expanded') === 'false') click('toggle');
+    click('work');
+    click('disable');
+  };
+  const opened = { op: 'work', result: 'ok', revision: 'r2' } as const;
+  start();
+  push({ ...opened, result: 'stale' });
+  push(opened);
+  start();
+  push({ ...opened, revision: 'r1', result: 'unavailable' });
+  start();
+  push({ ...opened, mode: 'leisure', result: 'unavailable' });
+  start();
+  push({ creation_enabled: false, working: false });
+  push(opened);
+  start();
+  push({ ...opened, op: 'leisure', mode: 'leisure' });
+  push(opened);
+  start();
+  push({ ...opened, lanlan_name: 'B' });
+  start();
+  push(null);
+  push(opened);
+  start();
+  push(opened);
+  push(opened);
+  expect(ops().filter(op => op !== 'work')).toEqual(['disable']);
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op: 'disable' });
+});
+
 it('retires compact hit regions after the studio disappears without clearing a replacement', () => {
   const event = 'neko:compact-interaction-geometry-refresh';
   const samples: string[][] = [];
@@ -114,6 +224,28 @@ it('retires compact hit regions after the studio disappears without clearing a r
     window.removeEventListener(event, collect);
     vi.useRealTimers();
   }
+});
+
+it.each(['compact', 'full'] as const)('waits for the actual %s draft or rest before offering draft actions', mode => {
+  const rest = { ...archived, working: false, activity: {
+    state: 'resting', mood: 'tired', next: 'journal', resumable: [],
+  } } satisfies Partial<LifeSnapshot>;
+  push({ ...rest, mode: 'leisure' });
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('work');
+  push({ ...rest, revision: 'r2', op: 'work', result: 'ok', opening: 'pending' });
+  expect(button('toggle')).toHaveTextContent('Preparing');
+  expect(button('leisure')).toBeEnabled();
+  expect(button('feedback_options')).toBeNull();
+  expect(button('archive')).toBeNull();
+  expect(screen.queryByText(/tired/i)).toBeNull();
+  push({ ...rest, revision: 'r3' });
+  expect(button('toggle')).toHaveTextContent('On a break');
+  expect(button('choose_cover')).toHaveTextContent('Reopen cover draft');
+  expect(button('feedback_options')).toBeEnabled();
+  expect(button('archive')).toBeEnabled();
+  expect(ops()).toEqual(['work']);
 });
 
 it('shows rest quietly and lets the user resume a current draft even when nothing was shelved', () => {
