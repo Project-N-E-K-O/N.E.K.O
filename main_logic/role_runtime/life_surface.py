@@ -98,7 +98,7 @@ class _Surface:
     def changed(self, *, review_changed=False):
         if not self.studio.writing:
             self.observe()
-        elif not review_changed:
+        elif not review_changed and not (self.page and self.page.opening_finished()):
             return
         if self.page and self.page.current():
             self.page.changed(review_changed=review_changed)
@@ -118,6 +118,7 @@ class _Page:
         self.dirty = False
         self.withdrawn = False
         self.restore_pending = False
+        self.opening = None
         self.plan_requested = False
         self.discovery = self.card = None
 
@@ -125,6 +126,9 @@ class _Page:
         return (self.surface.page is self and self.owner.current()
                 and self.owner.reload_generation == self.generation
                 and self.controller.current(self.owner.manager) and self.available())
+
+    def opening_finished(self):
+        return self.opening is not None and self.studio.opening_status(self.opening) != "pending"
 
     def changed(self, *, review_changed=False):
         if review_changed:
@@ -177,13 +181,20 @@ class _Page:
             return
         studio, surface = self.studio, self.surface
         if op and result == "ok":
-            if not await self._wait_for_save(op=op):
-                result = "unavailable"
+            opening = studio.active_opening if op == "work" else None
+            settled = await self._wait_for_save(op=op)
             if not self.current():
                 return
+            if op == "work" and studio.desk.mode != "work":
+                result = "stale"
+            elif opening and studio.active_opening == opening:
+                # The mode changed. The writer is still opening a draft; keep stop controls usable.
+                self.opening = opening
+            elif not settled or studio.opening_status(opening) == "failed":
+                result = "unavailable"
             if op == "sync" and not studio.writing:
                 surface.observe()
-        elif studio.writing and not op:
+        elif studio.writing and not op and not self.opening_finished():
             # Exhausted retries may leave a save queued past the review's deadline.
             shown = self.last and self.last.get("plan")
             if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
@@ -239,6 +250,11 @@ class _Page:
             work=view, discover=False, can_compare=can_compare, plan=plan,
             **settings, **_naming(agenda, studio.today()),
         )
+        status = studio.opening_status(self.opening)
+        if status:
+            frame["opening"] = status
+        if status != "pending":
+            self.opening = None
         if not op and not discover and frame == self.last:
             return
         payload = {**frame, "discover": discover}

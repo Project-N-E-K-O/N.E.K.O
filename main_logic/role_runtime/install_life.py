@@ -175,6 +175,7 @@ class Studio:
         self._worker = self._timer = self._retry = None
         self._working = False
         self._visit = None
+        self._failed_opening = None
         self._visit_renewed = False
         self._since = self._deadline = None
         # Draft ID, selection and expected seconds including already queued work.
@@ -399,7 +400,7 @@ class Studio:
         if (entering or self.work is None or not self.session.active()) and not any(
             item is self._visit or item.command in _CHOOSE and not item.disabled() for item in self._queue
         ):
-            self._visit = self._change("visit", disposition=self.desk.disposition())
+            self._visit = self._change("visit", event_id=uuid4().hex, disposition=self.desk.disposition())
             self._submit(self._visit)
         elif self._queue:
             self._visit_renewed = self._visit is not None
@@ -409,6 +410,30 @@ class Studio:
     def has_queued_visit(self) -> bool:
         # An already cancelled visit may still sit behind an earned interval.
         return any(job.command == "visit" and not job.disabled() for job in self._queue)
+
+    @property
+    def active_opening(self) -> str | None:
+        """Only a live opening, never a withdrawn visit or a scheduled retry."""
+        visit = self._visit
+        if visit is not None and self._worker is not None and not visit.disabled() and self._can_open(visit):
+            # A quick stop and restart leaves withdrawn visits ahead of this one.
+            for item in self._queue:
+                if item is visit:
+                    return visit.event_id
+                if item.command != "visit":
+                    break
+        return None
+
+    def opening_status(self, opening: str | None) -> str | None:
+        """Only follow the visit this page acknowledged. An intentional rest is not a failure."""
+        if not opening or not self._in_work() or self.working:
+            return None
+        if self._visit is not None:
+            if self._visit.event_id != opening or self._visit.disabled():
+                return None
+            # The queue survives an exhausted retry, but no writer will wake on its own.
+            return "pending" if self._worker is not None or self._retry is not None else "failed"
+        return "failed" if self._failed_opening == opening else None
 
     def withdraw_opening(self) -> None:
         """Invalidate a queued visit without discarding previously earned time."""
@@ -926,6 +951,8 @@ class Studio:
     def _write_failed(self, change, *, refused=False):
         if change.disabled():
             return
+        if change is self._visit:
+            self._failed_opening = change.event_id
         # Preferences, stage edits and views cannot replace the running draft.
         # A selection known not to have committed can resume the previous one
         # from this instant, never including the unconfirmed wait.
