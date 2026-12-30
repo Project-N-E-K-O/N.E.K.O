@@ -19,6 +19,23 @@ from tests.support.loop_waits import wait_until
 from tests.unit.test_installed_work import _role, _say
 
 
+def _studio_wall_time(today, seconds):
+    """Start at noon. A calendar jump advances at least to the next midnight.
+
+    A 20-hour gap can already cross that boundary. Do not add another day
+    to the gap or turn the calendar jump into earned desk seconds.
+    """
+    origin = datetime.combine(today(), time(12)).timestamp()
+
+    def read():
+        nonlocal origin
+        elapsed = seconds()
+        origin = max(origin, datetime.combine(today(), time.min).timestamp() - elapsed)
+        return origin + elapsed
+
+    return read
+
+
 @pytest.fixture
 def desk(tmp_path, monkeypatch):
     from utils import preferences
@@ -30,6 +47,7 @@ def desk(tmp_path, monkeypatch):
     monkeypatch.delenv("NEKO_FOCUS_TIMER", raising=False)
     now = [0.0]
     day = [date(2026, 12, 14)]
+    wall_time = _studio_wall_time(lambda: day[0], lambda: now[0])
     original = install_work.WorkDesk
     monkeypatch.setattr(install_work, "WorkDesk", lambda owner: original(owner, clock=lambda: now[0]))
 
@@ -42,7 +60,7 @@ def desk(tmp_path, monkeypatch):
         install_life.install(owner)
         life = owner.component("life")
         life.today = lambda: day[0]
-        life.wall_time = lambda: datetime.combine(day[0], time.min).timestamp() + now[0]
+        life.wall_time = wall_time
         return owner, life
 
     return open_role, settings, now, day
