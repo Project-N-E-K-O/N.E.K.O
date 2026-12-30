@@ -66,7 +66,10 @@ def _article(identity, story_id, source):
     """One verified print and its own cover. Never substitute the latest cover."""
     from main_logic import hobby_memories
 
-    pair = hobby_memories.read_pair(identity, story_id, source)
+    if source is None:
+        pair = hobby_memories.read_pair(identity, story_id, source, strict=True)
+    else:
+        pair = hobby_memories.read_pair(identity, story_id, source)
     if not pair:
         return None
     return _print_article(*pair)
@@ -82,6 +85,12 @@ def _print_article(work, cover):
     else:
         image, = install_life.blocks(work.kind, work.title, work.content)
         article["image"] = image["url"]
+        if work.complete and work.series:
+            from main_logic import hobby_series_art
+
+            ending = hobby_series_art.ending(work.series)
+            if ending:
+                article["text"] = ending
     return article
 
 
@@ -344,7 +353,11 @@ class _Page:
             shown = self.last and self.last.get("plan")
             if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
                 return
-        self.dirty = self.withdrawn = False
+        # A source reply cannot carry a discovery. Let the queued push
+        # reconsider that completion after this read releases the page lock.
+        if op != "show_source" or not surface.pending:
+            self.dirty = False
+        self.withdrawn = False
         version, activity, agenda, confirmed = self._snapshot()
         if version != self.version or not self._same_priority(agenda):
             if self.opening is None:
@@ -478,6 +491,8 @@ class _Page:
 
     async def _read_memory(self, message):
         """Only an explicit panel read can return originals. No chat card or feedback anchor."""
+        from main_logic.hobby_memories import ReadUnavailable
+
         revision = message.get("revision")
         if not self.current() or not self.last or self.last["revision"] != revision or revision != self.revision:
             return "stale", None
@@ -498,23 +513,27 @@ class _Page:
         failure = await self._check_action("show_source", revision, None)
         if failure:
             return failure, None
-        if request:
-            direction, anchor = request
-            target = anchor.related_id if direction == "related" else anchor and anchor.work_id
-            cursor, article = await asyncio.to_thread(_album_page, self.studio.identity, direction, target)
-            if not self._fresh(revision) or (not article and anchor is not None):
-                return "stale", None
-            if anchor:
-                self.album.remove(anchor)
-            if cursor:
-                self.album.append(cursor)
-            return "ok", article
-        work = self.studio.work
-        source = work and work.source
-        article = await asyncio.to_thread(_article, self.studio.identity, work.id if source else None, source)
+        anchor = cursor = None
+        try:
+            if request:
+                direction, anchor = request
+                target = anchor.related_id if direction == "related" else anchor and anchor.work_id
+                cursor, article = await asyncio.to_thread(_album_page, self.studio.identity, direction, target)
+                result = "stale" if anchor and not article else "ok"
+            else:
+                work = self.studio.work
+                source = work and work.source
+                article = await asyncio.to_thread(_article, self.studio.identity, work.id if source else None, source)
+                result = "unavailable" if source and not article else "ok"
+        except ReadUnavailable:
+            result, article = "unavailable", None
         if not self._fresh(revision):
             return "stale", None
-        return ("unavailable" if source and not article else "ok"), article
+        if cursor:
+            if anchor:
+                self.album.remove(anchor)
+            self.album.append(cursor)
+        return result, article
 
     async def _show(self, op):
         """Read verified originals off-loop and recheck the same page before rendering."""
@@ -658,6 +677,11 @@ class _Page:
             if tag:
                 result, article = await self._read_memory(message)
                 await self.publish(op, result, memory_request=tag, article=article)
+                if result == "ok" and article and self.current():
+                    # A different print ends both an open cover and its late
+                    # receipt. The album itself never becomes a feedback card.
+                    self.card = None
+                    studio.end_reference()
             return
         archive_request = _archive_request(message)
         if op in _EXPLICIT:

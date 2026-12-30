@@ -2,12 +2,15 @@
 
 import asyncio
 import base64
+import sqlite3
+from contextlib import closing
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from main_logic import hobby_folio
+from main_logic import hobby_folio, hobby_series_art
 from main_logic.hobby_ledger import HobbyLedger, WORK_SECONDS
 from tests.support.loop_waits import wait_until
 from tests.unit.test_hobby_story_preview import DAY, _advance, _named_cover
@@ -123,6 +126,57 @@ async def test_two_windows_sharing_a_controller_can_turn_their_own_pages(pages):
         for _ in range(4):
             await _page(owner, "last")
         assert (await _page(owner, "next", back["article"]["key"]))["result"] == "stale"
+    finally:
+        await owner.aclose()
+
+
+async def test_only_the_finished_illustration_has_a_readable_ending(pages):
+    open_role, _, now, day = pages
+    day[0] = date(2026, 12, 31)
+    owner, studio = open_role()
+    try:
+        await _act(owner, "sync")
+        await _act(owner, "work")
+        now[0] += WORK_SECONDS
+        await _act(owner, "leisure")
+        story = studio.work
+        assert story.complete and story.kind == "journal"
+        day[0] += timedelta(days=1)
+        await _act(owner, "work")
+        assert not studio.work.complete and studio.work.series.story_id == story.id
+        single = (await _page(owner, "last"))["article"]
+        assert single["text"] == story.content and "related_title" not in single
+        now[0] += WORK_SECONDS
+        finished = await _act(owner, "leisure")
+        illustration = studio.work
+        ending = hobby_series_art.ending(illustration.series)
+        assert ending and ending not in repr(finished)
+        first = (await _page(owner, "first"))["article"]
+        assert first["text"] == story.content and first["related_title"] == illustration.title
+        second = (await _page(owner, "related", first["key"]))["article"]
+        assert second["text"] == ending and second["kind"] == "cover"
+        assert base64.b64decode(second["image"].split(",")[1]).decode() == illustration.content
+        assert second["related_title"] == story.title
+        assert "article" not in await _act(owner, "sync")
+    finally:
+        await owner.aclose()
+
+
+async def test_unavailable_album_is_not_empty_and_does_not_spend_the_page_key(pages):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        book = HobbyLedger(*studio.identity)
+        _standalone(book)
+        last = _standalone(book)
+        await _act(owner, "sync")
+        key = (await _page(owner, "first"))["article"]["key"]
+        with closing(sqlite3.connect(book.path)) as writer:
+            writer.execute("BEGIN EXCLUSIVE")
+            for direction, anchor in (("last", None), ("next", key)):
+                refused = await _page(owner, direction, anchor)
+                assert refused["result"] == "unavailable" and "article" not in refused
+        assert (await _page(owner, "next", key))["article"]["text"] == last.content
     finally:
         await owner.aclose()
 

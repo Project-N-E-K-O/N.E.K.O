@@ -7,7 +7,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     let owner: ChatSocket | null = null;
     let current: LifeSnapshot | null = null;
     let undisplayed: string | null = null;
-    let memoryRequest: string | null = null;
+    let memoryRequest: { id: string; closed: boolean } | null = null;
     const pendingHandback = new WeakMap<ChatSocket, string>();
     const lastHandback = new WeakMap<ChatSocket, string>();
 
@@ -70,7 +70,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
         if (window.nekoVisitChat?.isActive?.()) memoryRequest = null;
     });
     window.addEventListener('neko:life-memory-closed', (event: CustomEvent) => {
-        if (event.detail?.memory_request === memoryRequest) memoryRequest = null;
+        if (memoryRequest && event.detail?.memory_request === memoryRequest.id) memoryRequest.closed = true;
     });
 
     function receive(frame: WsFrame<'life_surface'>, socket: ChatSocket) {
@@ -83,11 +83,17 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
         // role snapshot, including on a late reply to a previous request.
         const { article, ...snapshot } = frame as LifeSnapshot & { article?: LifeMemoryArticle | null };
         if (snapshot.op === 'show_source') {
-            if (!memoryRequest || snapshot.memory_request !== memoryRequest || socket !== owner) return;
+            if (!memoryRequest || snapshot.memory_request !== memoryRequest.id || socket !== owner) return;
+            const { closed } = memoryRequest;
             memoryRequest = null;
             if (S.isSwitchingCatgirl || window.nekoVisitChat?.isActive?.()) return;
-            if (snapshot.result === 'ok') {
-                if (snapshot.revision !== current?.revision || article === undefined) return;
+            // This reply may also be the only update for a changed draft.
+            // Dismissing the reader cancels its receipt, not that update.
+            if (closed || snapshot.revision !== current?.revision) {
+                delete snapshot.op;
+                delete snapshot.result;
+                delete snapshot.memory_request;
+            } else if (snapshot.result === 'ok' && article !== undefined) {
                 const { memory_request, revision, lanlan_name } = snapshot;
                 window.dispatchEvent(new CustomEvent('neko:life-memory', {
                     detail: { memory_request, revision, lanlan_name, article },
@@ -113,7 +119,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
             || character() !== snapshot.lanlan_name) return false;
         try {
             owner.send(JSON.stringify({ ...action, action: 'life_surface', revision: snapshot.revision }));
-            if (action.op === 'show_source') memoryRequest = action.memory_request;
+            if (action.op === 'show_source') memoryRequest = { id: action.memory_request, closed: false };
             if (action.op === 'displayed') undisplayed = null;
             return true;
         } catch { return false; }
