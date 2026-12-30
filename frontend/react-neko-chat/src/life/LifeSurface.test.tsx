@@ -135,23 +135,39 @@ function stoppedBy(op: 'leisure' | 'disable'): Partial<LifeSnapshot> {
   return { working: false, mode: op === 'leisure' ? 'leisure' : 'work', creation_enabled: op !== 'disable' };
 }
 
-it.each([
+describe.each([
   ['leisure', 'queued'], ['disable', 'queued'], ['leisure', 'direct'], ['disable', 'direct'],
-] as const)('honors %s (%s) when only the withdrawn opening is slow to settle', (op, timing) => {
-  push({ mode: 'leisure', working: false, work: null });
-  render(<LifeSurface messages={[]} />);
-  click('toggle');
-  click('work');
-  if (timing === 'queued') click(op);
-  push({ op: 'work', result: 'ok', revision: 'r2', working: false, work: null, opening: 'pending' });
-  if (timing === 'direct') click(op);
-  const stopped = { ...stoppedBy(op), revision: 'r3', work: null };
-  push({ ...stopped, op, result: 'unavailable' });
-  expect(button(op === 'leisure' ? 'work' : 'enable')).toBeEnabled();
-  expect(screen.queryByText(/Preparing|Unavailable/)).toBeNull();
-  push(stopped);
-  expect(screen.queryByText(/Unavailable/)).toBeNull();
-  expect(ops()).toEqual(['work', op]);
+] as const)('%s during opening (%s)', (op, timing) => {
+  const stopped = { ...stoppedBy(op), revision: 'stopped', work: null };
+  beforeEach(() => {
+    push({ mode: 'leisure', working: false, work: null });
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('work');
+    if (timing === 'queued') click(op);
+    push({ op: 'work', result: 'ok', revision: 'r2', working: false, work: null, opening: 'pending' });
+    if (timing === 'direct') click(op);
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r2' }), { op });
+  });
+
+  it('accepts the confirmed stop when only the withdrawn opening is slow to settle', () => {
+    push({ ...stopped, op, result: 'ok' });
+    expect(button(op === 'leisure' ? 'work' : 'enable')).toBeEnabled();
+    expect(screen.queryByText(/Preparing|Unavailable/)).toBeNull();
+    push(stopped);
+    expect(screen.queryByText(/Unavailable/)).toBeNull();
+    expect(ops()).toEqual(['work', op]);
+  });
+
+  it.each([true, false])('reports unsaved work even after the mode changed (start update delivered: %s)', delivered => {
+    // The clock can start before the host receives the stop. Its progress
+    // push may arrive separately or be coalesced into the stop receipt.
+    if (delivered) push({ revision: 'started', working: true });
+    push({ ...stopped, op, result: 'unavailable' });
+    expect(screen.getByText(/Unavailable/)).toBeVisible();
+    expect(button(op === 'leisure' ? 'work' : 'enable')).toBeEnabled();
+    expect(ops()).toEqual(['work', op]);
+  });
 });
 
 it.each(['leisure', 'disable'] as const)('keeps real %s errors, including credit after a confirmed start', op => {

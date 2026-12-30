@@ -223,11 +223,6 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       if (send(view, { op })) setRequest({ action: { op }, from: view, interrupt: op });
       else setError('unavailable');
     } else if (view.result !== 'ok' && !unavailableWork) {
-      // A withdrawn opening can still be draining after the stop took effect.
-      // A stop sent during active work can instead have unsaved time.
-      if (view.result === 'unavailable' && request.from.opening === 'pending' && !view.working && !view.opening
-        && ((request.interrupt === 'leisure' && view.mode === 'leisure')
-          || (request.interrupt === 'disable' && view.creation_enabled === false))) return;
       setError(view.result === 'stale' ? 'stale' : 'unavailable');
     } else if (busy === 'archive') {
       if (view.archive === undefined) setError('unavailable');

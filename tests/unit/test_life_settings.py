@@ -272,6 +272,61 @@ async def test_saved_disable_stops_immediately_when_the_confirmation_read_fails(
         assert studio.working
 
 
+@pytest.mark.parametrize("overlap", ["before_write", "after_read", "repeat_disable"])
+async def test_opt_out_uses_the_commit_order_when_confirmation_fails(desks, monkeypatch, overlap):
+    from main_routers.config_router import preferences as router
+    from tests.unit.test_preferences_concurrency import _Request
+    from utils import config_manager
+
+    a, b, path, _ = desks
+    monkeypatch.setattr(config_manager, "peek_app_docs_dir", lambda: a.manager._config_manager.app_docs_dir)
+    save = preferences.save_global_conversation_settings_versioned
+    assert (await asyncio.to_thread(save, {"companionHobbies": True})).success
+    await life_settings.load(a)
+    studio = b.component("life")
+    _say(b, "/neko work")
+    await studio.settle()
+    assert studio.working
+    with monkeypatch.context() as failed:
+        failed.setattr(preferences, "aload_global_conversation_settings_snapshot", AsyncMock(side_effect=OSError))
+        await life_settings.load(a)
+
+    request = _Request({"companionHobbies": False})
+    if overlap == "after_read":
+        read = preferences.aload_global_conversation_settings_snapshot
+        # Save after the reader released the file lock, before it publishes the old value.
+        async def read_then_save(**kwargs):
+            snapshot = await read(**kwargs)
+            assert snapshot.settings["companionHobbies"] is True
+            response = await router.save_conversation_settings(request)
+            assert response.status_code == 200
+            return snapshot
+        delayed = AsyncMock()
+        with monkeypatch.context() as pause:
+            pause.setattr(life_settings, "apply_saved", delayed)
+            pause.setattr(preferences, "aload_global_conversation_settings_snapshot", read_then_save)
+            await life_settings.load(b)
+        delayed.assert_awaited_once()
+    else:
+        def competing_writer(data, **kwargs):
+            # Another page wins the lock just before this route enters the store.
+            assert save({"userLanguage": "en"}).success
+            return save(data, **kwargs)
+        monkeypatch.setattr(router, "save_global_conversation_settings_versioned", competing_writer)
+        if overlap == "repeat_disable":
+            assert (await asyncio.to_thread(save, {"companionHobbies": False})).success
+
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings_snapshot", AsyncMock(side_effect=OSError))
+    if overlap == "after_read":
+        await life_settings.apply_saved(*delayed.await_args.args, **delayed.await_args.kwargs)
+    else:
+        response = await router.save_conversation_settings(request)
+        assert response.status_code == 200 and b"write_generation" not in response.body
+    assert preferences.load_global_conversation_settings_snapshot(strict=True).settings["companionHobbies"] is False
+    assert not studio.working and studio._timer is None and studio.disabled
+    assert life_settings.edit_revision(a) is None and b"write_generation" not in path.read_bytes()
+
+
 @pytest.mark.parametrize("case", ["seen", "delayed", "unrelated_write"])
 async def test_unverifiable_pre_restore_disable_cannot_interrupt_a_newer_session(desks, monkeypatch, case):
     from main_routers.config_router import preferences as router
@@ -291,7 +346,7 @@ async def test_unverifiable_pre_restore_disable_cannot_interrupt_a_newer_session
             result = await router.save_conversation_settings(_Request({"companionHobbies": False, **changes}))
             assert result.status_code == 200
     old, higher = (call.args[0] for call in delayed.await_args_list)
-    assert all(type(call.kwargs["disable_generation"]) is int for call in delayed.await_args_list)
+    assert old.write_generation < higher.write_generation
     if case == "seen":
         await life_settings.load(a)
     else:
