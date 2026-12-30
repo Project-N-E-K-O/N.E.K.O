@@ -535,20 +535,18 @@ class Studio:
         return None
 
     def _after_pick(self, change: _Change) -> None:
-        if change.disabled() or self._deferred_opening is None:
+        if change.disabled():
             return
-        # Only a queue of definite refusals can resume the original request.
-        # A committed selection already went through _confirm_clock.
-        if (change.pick.refused and self._in_work() and self._deferred_id()
-                and self._rest_deadline() is None):
+        if change.pick.refused and self._in_work() and self._rest_deadline() is None:
             if self._waiting_for_pick():
                 return
-            if not self.working:
+            # A running clock already owns the draft. Restoring its view
+            # needs no work request. Only a deferred opening can start work.
+            if self.working:
+                if self.work is None:
+                    self.request_refresh()
+            elif self._deferred_id():
                 self.ensure_work()
-            elif self.work is None:
-                # A refused pick can hide the draft without losing its clock.
-                # Republish the original without making a second work decision.
-                self.request_refresh()
         # The last pick consumes the receipt even if settling an earlier
         # credit has already restarted the clock without another visit.
         self._deferred_opening = None

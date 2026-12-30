@@ -1,5 +1,7 @@
 """An earned interval can be blocked with a typed draft choice queued behind it."""
 
+from unittest.mock import Mock
+
 import pytest
 
 from main_logic.hobby_ledger import HobbyLedger
@@ -18,27 +20,43 @@ async def _switch_in_chat(owner, studio):
     await studio.wait_active_save()  # Do not give the stalled queue an extra attempt.
 
 
-async def test_repeated_work_restores_the_hidden_draft_without_restarting_its_clock(window, work_clock, monkeypatch):
+async def _refuse_pick_and_reread(owner, studio, monkeypatch):
+    """Keep the prior hidden-draft cases by also failing the one recovery read."""
+    failed_read = Mock(side_effect=OSError("snapshot unavailable"))
+    with monkeypatch.context() as fault:
+        fault.setattr(HobbyLedger, "snapshot", failed_read)
+        _say(owner, "/neko journal")
+        await studio.wait_active_save()
+    failed_read.assert_called_once()
+    assert studio.working and studio.work is None and not studio.writing
+
+
+@pytest.mark.parametrize("repeat_work", [False, True], ids=["single_pick", "repeat_work"])
+async def test_refused_pick_restores_the_visible_draft_without_restarting_its_clock(
+    window, work_clock, monkeypatch, repeat_work,
+):
     async with window() as (owner, studio):
         await _action(owner, "choose_cover")
         await _action(owner, "work")
         book = HobbyLedger(*studio.identity, create=False)
         original = book.read()
         with _locked_book(book, monkeypatch):
+            if repeat_work:
+                await _refuse_pick_and_reread(owner, studio, monkeypatch)
+                await wait_until(lambda: _frames(owner)[-1]["work"] is None)
             _say(owner, "/neko journal")
-            await studio.wait_active_save()
-            assert studio.working
-            await wait_until(lambda: _frames(owner)[-1]["work"] is None)
-            # The work request arrives before the writer can resolve the second pick.
-            _say(owner, "/neko journal")
-            _say(owner, "/neko work")
+            if repeat_work:
+                # The work request arrives before the writer can resolve the second pick.
+                _say(owner, "/neko work")
             await studio.wait_active_save()
             # Reads can finish under this lock. A second visit would still be queued.
-            assert studio.working and not studio.writing and studio.work.id == original.id
+            assert studio.working and not studio.writing
+            assert studio.work is not None and studio.work.id == original.id
 
         # Neither a sync nor the next automatic checkpoint should be needed.
-        await wait_until(lambda: _frames(owner)[-1]["working"], 2)
-        assert _frames(owner)[-1]["work"]["title"] == original.title
+        await wait_until(lambda: owner.component("life_surface").page.worker is None, 2)
+        frame = _frames(owner)[-1]
+        assert frame["working"] and frame["work"]["title"] == original.title
         assert studio.working and not studio.has_pending_opening and book.read() == original
         work_clock.seconds += 10
         await _action(owner, "leisure")
@@ -56,9 +74,7 @@ async def test_work_waiting_on_an_unstarted_pick_does_not_block_the_next_button(
         cover = studio.work
         monkeypatch.setattr(install_life, "_BUSY_RETRIES", () if stalled else (60,))
         with _locked_book(ledger, monkeypatch):
-            _say(owner, "/neko journal")
-            await studio.wait_active_save()
-            assert studio.working and studio.work is None
+            await _refuse_pick_and_reread(owner, studio, monkeypatch)
             work_clock.seconds += 10
             assert not await studio.choose("journal", authorized=owner.current)
             await studio.wait_active_save()
