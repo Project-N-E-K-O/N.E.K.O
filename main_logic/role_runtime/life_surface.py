@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -237,7 +238,9 @@ class _Page:
         self.plan_requested = False
         self.discovery = self.card = None
         self.archive: _ArchiveCursor | None = None
-        self.album: _AlbumCursor | None = None
+        # Compact and full chat windows can share this controller. Retain
+        # a few independent handles, never the article text or its image.
+        self.album: deque[_AlbumCursor] = deque(maxlen=4)
 
     def current(self):
         return (self.surface.page is self and self.owner.current()
@@ -347,7 +350,8 @@ class _Page:
             if self.opening is None:
                 self.stop_from = None
             self.revision, self.version = uuid4().hex, version
-            self.card = self.archive = self.album = None
+            self.card = self.archive = None
+            self.album.clear()
         feedback, settings = version[-2:]
         enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
         work = studio.work if enabled else None
@@ -462,14 +466,14 @@ class _Page:
             return None
         if direction in ("first", "last") and "article_key" not in message:
             return direction, None
-        cursor = self.album
-        if not cursor or cursor.key != message.get("article_key"):
+        cursor = next((item for item in self.album if item.key == message.get("article_key")), None)
+        if not cursor:
             return None
         if direction == "related" and cursor.related_id:
-            return direction, cursor.related_id
+            return direction, cursor
         if ((direction == "prev" and cursor.position > 1)
                 or (direction == "next" and cursor.position < cursor.total)):
-            return direction, cursor.work_id
+            return direction, cursor
         return None
 
     async def _read_memory(self, message):
@@ -495,17 +499,21 @@ class _Page:
         if failure:
             return failure, None
         if request:
-            cursor, article = await asyncio.to_thread(_album_page, self.studio.identity, *request)
-            if not self._fresh(revision) or (not article and request[1] is not None):
+            direction, anchor = request
+            target = anchor.related_id if direction == "related" else anchor and anchor.work_id
+            cursor, article = await asyncio.to_thread(_album_page, self.studio.identity, direction, target)
+            if not self._fresh(revision) or (not article and anchor is not None):
                 return "stale", None
-            self.album = cursor
+            if anchor:
+                self.album.remove(anchor)
+            if cursor:
+                self.album.append(cursor)
             return "ok", article
         work = self.studio.work
         source = work and work.source
         article = await asyncio.to_thread(_article, self.studio.identity, work.id if source else None, source)
         if not self._fresh(revision):
             return "stale", None
-        self.album = None
         return ("unavailable" if source and not article else "ok"), article
 
     async def _show(self, op):

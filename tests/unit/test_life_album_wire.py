@@ -1,0 +1,180 @@
+"""An album click returns one original to the requesting studio and never enters chat."""
+
+import asyncio
+import base64
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from main_logic import hobby_folio
+from main_logic.hobby_ledger import HobbyLedger, WORK_SECONDS
+from tests.support.loop_waits import wait_until
+from tests.unit.test_hobby_story_preview import DAY, _advance, _named_cover
+from tests.unit.test_installed_life import desk  # noqa: F401
+from tests.unit.test_life_earned_energy import _earn
+from tests.unit.test_life_surface import _act, _frames, pages  # noqa: F401
+
+
+def _standalone(book):
+    draft = book.visit(DAY, choice="journal")
+    return book.advance(draft.id, selection=draft.selection, seconds=WORK_SECONDS, event_id=draft.id)
+
+
+async def _page(owner, direction, key=None):
+    fields = {"article_key": key} if key is not None else {}
+    tag = "read_" + str(len(_frames(owner.manager.websocket)))
+    reply = await _act(owner, "show_source", memory_request=tag, album=direction, **fields)
+    assert reply["memory_request"] == tag and not reply["discover"]
+    return reply
+
+
+async def test_album_turns_through_completed_stories_without_replacing_the_desk(pages, monkeypatch):
+    open_role, _, _, day = pages
+    day[0] = DAY
+    owner, studio = open_role()
+    try:
+        book = HobbyLedger(*studio.identity)
+        first = _standalone(book)
+        cover = _named_cover(book)
+        last = _advance(book, book.visit(DAY, choice="journal", life=True), WORK_SECONDS)
+        before = book.path.read_bytes()
+        read = Mock(wraps=hobby_folio.read_page)
+        monkeypatch.setattr(hobby_folio, "read_page", read)
+        initial = await _act(owner, "sync")
+        assert initial["can_browse_album"] and initial["work"]["source_title"] == cover.title
+        assert "article" not in initial and first.content not in repr(initial)
+        read.assert_not_called()
+        old = await _page(owner, "first")
+        assert old["work"] == initial["work"] and old["result"] == "ok"
+        plain = old["article"]
+        assert plain == dict(key=plain["key"], kind="journal", title=first.title,
+                             created=first.created.isoformat(), text=first.content, position=1, total=2)
+        assert first.id not in repr(old) and last.content not in repr(old)
+        newer = (await _page(owner, "next", plain["key"]))["article"]
+        assert newer["position"] == newer["total"] == 2 and newer["text"] == last.content
+        assert newer["source_title"] == cover.title and newer["original_title"] == last.source.original_title
+        assert base64.b64decode(newer["source_image"].split(",")[1]).decode() == cover.content
+        assert cover.id not in repr(newer) and newer["key"] != plain["key"]
+        assert (await _page(owner, "prev", newer["key"]))["article"]["text"] == first.content
+        assert (await _page(owner, "last"))["article"]["text"] == last.content
+        assert read.call_count == 4
+        source = await _act(owner, "show_source", work_key=initial["work"]["key"], memory_request="legacy")
+        assert source["article"]["text"] == last.content and "key" not in source["article"]
+        assert "article" not in owner.component("life_surface").page.last
+        assert "article" not in await _act(owner, "sync") and read.call_count == 4
+        assert book.path.read_bytes() == before and studio.work.id == last.id and not studio.working
+        assert owner.input_revision == 0
+        owner.manager.render_chat_blocks.assert_not_awaited()
+        owner.manager.send_status.assert_not_awaited()
+    finally:
+        await owner.aclose()
+
+
+async def test_only_the_displayed_article_can_supply_an_anchor(pages, monkeypatch):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    other, empty = open_role("b")
+    try:
+        book = HobbyLedger(*studio.identity)
+        first = _standalone(book)
+        second = _standalone(book)
+        await _act(owner, "sync")
+        await _act(other, "sync")
+        start = (await _page(owner, "first"))["article"]["key"]
+        none = await _page(other, "last")
+        assert none["result"] == "ok" and none["article"] is None
+        assert not HobbyLedger(*empty.identity, create=False).path.exists()
+        read = Mock(wraps=hobby_folio.read_page)
+        monkeypatch.setattr(hobby_folio, "read_page", read)
+        for target, direction, key in (
+            (other, "next", start), (owner, "prev", start), (owner, "related", start),
+            (owner, "next", first.id), (owner, "next", None), (owner, "unknown", start),
+        ):
+            stale = await _page(target, direction, key)
+            assert stale["result"] == "stale" and "article" not in stale
+        read.assert_not_called()
+        shown = (await _page(owner, "next", start))["article"]
+        read.assert_called_once_with(studio.identity, direction="next", work_id=first.id)
+        assert shown["text"] == second.content
+        assert (await _page(owner, "next", start))["result"] == "stale"
+        await _act(owner, "choose_cover")
+        assert (await _page(owner, "prev", shown["key"]))["result"] == "stale"
+        read.assert_called_once()
+    finally:
+        await asyncio.gather(owner.aclose(), other.aclose())
+
+
+async def test_two_windows_sharing_a_controller_can_turn_their_own_pages(pages):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        book = HobbyLedger(*studio.identity)
+        first, last = _standalone(book), _standalone(book)
+        await _act(owner, "sync")
+        left = (await _page(owner, "first"))["article"]["key"]
+        right = (await _page(owner, "last"))["article"]["key"]
+        onward = await _page(owner, "next", left)
+        back = await _page(owner, "prev", right)
+        assert onward["result"] == back["result"] == "ok"
+        assert onward["article"]["text"] == last.content and back["article"]["text"] == first.content
+        assert (await _page(owner, "next", left))["result"] == "stale"
+        assert (await _page(owner, "prev", right))["result"] == "stale"
+        for _ in range(4):
+            await _page(owner, "last")
+        assert (await _page(owner, "next", back["article"]["key"]))["result"] == "stale"
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("change", ["disable", "handover"])
+async def test_an_album_read_cannot_follow_a_change_of_controller_or_setting(pages, monkeypatch, change):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        _standalone(HobbyLedger(*studio.identity))
+        await _act(owner, "sync")
+        read_page = hobby_folio.read_page
+        loop = asyncio.get_running_loop()
+
+        def changed():
+            if change == "disable":
+                studio.creation_changed(False)
+            else:
+                owner.manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="next")
+
+        def read(*args, **kwargs):
+            page = read_page(*args, **kwargs)
+            assert page
+            loop.call_soon_threadsafe(changed)
+            return page
+
+        monkeypatch.setattr(hobby_folio, "read_page", read)
+        old = owner.manager.websocket
+        result = await _act(owner, "show_source", memory_request="in_flight", album="last")
+        assert not any("article" in frame for frame in _frames(old))
+        if change == "disable":
+            assert result["result"] == "stale" and not result["can_browse_album"]
+        else:
+            assert result is None and not _frames(owner.manager.websocket)
+    finally:
+        await owner.aclose()
+
+
+async def test_reading_the_finished_story_preserves_the_one_leisure_discovery(pages):
+    open_role, _, now, _ = pages
+    owner, studio = open_role()
+    try:
+        await _act(owner, "sync")
+        await _act(owner, "choose_journal")
+        await _act(owner, "work")
+        await _earn(studio, now, WORK_SECONDS)
+        await wait_until(lambda: (_frames(owner.manager.websocket)[-1].get("work") or {}).get("complete"))
+        surface = owner.component("life_surface")
+        assert surface.pending == studio.work.id
+        assert (await _page(owner, "last"))["article"]["text"] == studio.work.content
+        assert surface.pending == studio.work.id and surface.sent is None
+        assert (await _act(owner, "leisure"))["discover"]
+        assert not (await _act(owner, "sync"))["discover"]
+    finally:
+        await owner.aclose()
