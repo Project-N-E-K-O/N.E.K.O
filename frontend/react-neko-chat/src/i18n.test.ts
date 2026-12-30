@@ -66,6 +66,8 @@ describe('react-neko-chat i18n locale keys (C12-001)', () => {
       ['archivedDraft', 'archiveEmpty', 'viewOnly', 'ready'],
       ['archiveOlder', 'archiveNewer', 'backToDesk'],
       ['book', 'afternoonsLabel', 'afternoons', 'afternoonsEmpty'],
+      ['firstPage', 'previousPage', 'nextPage', 'lastPage', 'previousStory'],
+      ['currentDraft', 'soloStory', 'continuation', 'sharedName'],
       ['inspiration', 'viewSource', 'backToStory', 'backToDesk'],
       ['feedback', 'encourage', 'redirect', 'undoFeedback'],
       ['moodSteady', 'moodHopeful', 'moodDiscouraged', 'moodTired'],
@@ -77,6 +79,14 @@ describe('react-neko-chat i18n locale keys (C12-001)', () => {
       expect(texts, `${lang} ${keys.join(', ')}`).not.toContain('');
       expect(new Set(texts).size, `${lang} ${keys.join(', ')}`).toBe(keys.length);
     }
+  });
+
+  it.each(Object.entries(LOCALES))('%s renders both numbers in the album page label', (_, payload) => {
+    setTestLocale(payload);
+    const position = i18n('lifeSurface.readingPosition', '', { current: '3', total: '17' });
+    expect(position).toContain('3');
+    expect(position).toContain('17');
+    expect(position).not.toMatch(/[{}]/);
   });
 
   it.each(Object.entries(LOCALES))('%s distinguishes drafts and finished work and renders progress', (lang, payload) => {
