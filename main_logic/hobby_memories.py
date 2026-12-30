@@ -150,6 +150,28 @@ def read(db: sqlite3.Connection, story_id: str, *, store: Store | None = None) -
     return None
 
 
+def attachment(
+    db: sqlite3.Connection, story_id: str, source: Source | None, active: str | None, selection: int,
+) -> tuple[Source, Work] | None:
+    """Check the bound original and its lettering inside the caller's read transaction."""
+    from . import hobby_ledger as ledger, hobby_preview
+
+    saved = _record(db, story_id)
+    if not saved or (source is not None and source != saved[0]):
+        return None
+    frozen, digest = saved
+    art = db.execute(f"SELECT {_FIELDS} FROM works WHERE id=? AND kind='cover'", (frozen.work_id,)).fetchone()
+    if not art or art["seconds"] != ledger.WORK_SECONDS or art["title"] != frozen.original_title:
+        return None
+    cover = hobby_preview._checked_work(art, active, selection)
+    title, content = ledger.cover_print(
+        db, cover.id, cover.title, cover.content, cover.stage, art["edition"], lettering=frozen.title,
+    )
+    if title != frozen.title or ledger._digest(content) != digest:
+        return None
+    return frozen, replace(cover, title=title, content=content)
+
+
 def read_pair(
     identity: tuple[Path, str], story_id: str | None, source: Source | None,
 ) -> tuple[Work, Work] | None:
@@ -172,27 +194,18 @@ def read_pair(
                 if not latest:
                     return None
                 story_id = latest[0]
-            saved = _record(db, story_id)
-            if not saved or (source is not None and source != saved[0]):
-                return None
-            frozen, digest = saved
             active, selection = db.execute("SELECT active,selection FROM book").fetchone()
             if source is not None and story_id != active:
                 return None
             story = db.execute(f"SELECT {_FIELDS} FROM works WHERE id=? AND kind='journal'", (story_id,)).fetchone()
-            art = db.execute(f"SELECT {_FIELDS} FROM works WHERE id=? AND kind='cover'", (frozen.work_id,)).fetchone()
-            if not story or not art or art["seconds"] != ledger.WORK_SECONDS or art["title"] != frozen.original_title:
+            pair = attachment(db, story_id, source, active, selection)
+            if not story or not pair:
                 return None
+            frozen, cover = pair
             journal = hobby_preview._checked_work(story, active, selection)
-            cover = hobby_preview._checked_work(art, active, selection)
-            title, content = ledger.cover_print(
-                db, cover.id, cover.title, cover.content, cover.stage, art["edition"], lettering=frozen.title,
-            )
-            if title != frozen.title or ledger._digest(content) != digest:
-                return None
             printed = ledger.journal_print(db, replace(journal, source=frozen), story["edition"])
             if printed.source == frozen:
-                return printed, replace(cover, title=title, content=content)
+                return printed, cover
     except (sqlite3.Error, TypeError, ValueError, OSError):
         pass
     return None

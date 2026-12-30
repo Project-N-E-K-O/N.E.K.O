@@ -1,0 +1,92 @@
+"""Read exactly one finished work from a role's book without changing its active draft."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import hobby_memories, hobby_preview, hobby_series
+from .hobby_ledger import WORK_SECONDS, HobbyLedger, Work
+
+
+@dataclass(frozen=True, slots=True)
+class Page:
+    work: Work
+    position: int
+    total: int
+    cover: Work | None = None
+    related_id: str | None = None
+    related_title: str | None = None
+
+
+def _locate(db, direction, work_id, series):
+    # Book insertion order is durable across reopens. Older works have no
+    # completion timestamps. Locate the anchor again in this snapshot.
+    if direction in ("first", "last"):
+        where = "position=1" if direction == "first" else "position=total"
+        args = ()
+    else:
+        where = "position=(SELECT position FROM pages WHERE id=?)+?"
+        args = (work_id, {"prev": -1, "next": 1, "related": 0}[direction])
+    # Rank IDs inside SQLite. Only a finished illustration of a finished
+    # story adds a page. A standalone cover or an attachment never does.
+    joins = extra = ""
+    if series:
+        joins = (
+            " LEFT JOIN hobby_series s ON w.kind='cover' AND s.cover_id=w.id AND s.version=1"
+            " AND s.cover_title=w.title AND s.cover_edition=w.edition"
+            " LEFT JOIN works j ON j.id=s.story_id AND j.kind='journal' AND j.seconds=w.seconds"
+            " AND s.story_title=j.title AND s.story_edition=j.edition AND j.rowid<w.rowid"
+        )
+        extra = " OR j.id IS NOT NULL"
+    return db.execute(
+        "WITH pages AS ("
+        "SELECT w.id,w.kind,row_number() OVER (ORDER BY w.rowid) AS position,count(*) OVER () AS total "
+        f"FROM works w{joins} WHERE w.seconds=? AND (w.kind='journal'{extra})) "
+        f"SELECT id,kind,position,total FROM pages WHERE {where}",
+        (WORK_SECONDS, *args),
+    ).fetchone()
+
+
+def read_page(
+    identity: tuple[Path, str], *, direction: str, work_id: str | None = None,
+) -> Page | None:
+    """Resolve a server-held ID, never a client offset or a title."""
+    if direction not in ("first", "last", "prev", "next", "related"):
+        return None
+    if direction not in ("first", "last") and not hobby_preview._valid_id(work_id):
+        return None
+    book = HobbyLedger(*identity, create=False)
+    try:
+        with book._db(timeout=0.25) as db:
+            series = hobby_series.present(db)
+            target = _locate(db, direction, work_id, series)
+            if target is None:
+                return None
+            key, kind, position, total = target
+            active, selection = db.execute("SELECT active,selection FROM book").fetchone()
+            pair = hobby_series.read_pair(db, key) if series else None
+            related = None
+            if pair:
+                work, related = pair if kind == "journal" else pair[::-1]
+                if work.id != key:
+                    return None
+            elif kind == "cover" or direction == "related":
+                return None
+            else:
+                row = db.execute(
+                    "SELECT id,kind,created,seconds,edition,title,content FROM works WHERE id=?", (key,),
+                ).fetchone()
+                work = hobby_preview._displayed_work(db, row, active, selection)
+            cover = None
+            if work.source is not None:
+                try:
+                    attachment = hobby_memories.attachment(db, key, work.source, active, selection)
+                    cover = attachment[1] if attachment else None
+                except (sqlite3.Error, TypeError, ValueError):
+                    # The immutable story remains readable if its optional attachment was lost.
+                    pass
+            return Page(work, position, total, cover, related and related.id, related and related.title)
+    except (sqlite3.Error, TypeError, ValueError, OSError):
+        return None
