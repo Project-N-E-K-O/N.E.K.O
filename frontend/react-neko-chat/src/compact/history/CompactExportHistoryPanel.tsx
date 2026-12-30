@@ -750,8 +750,8 @@ export default function CompactExportHistoryPanel({
     const scrollNode = scrollRef.current;
     if (!scrollNode) return;
     // 钉底触发的 scroll 可能在下一次换行后才送达，此时离新底边变远不代表用户上翻。
-    const delta = getScrollDeltaFromPin(scrollNode);
-    const pinned = delta !== null && Math.abs(delta) <= 1;
+    // 底边取整已在 getScrollDeltaFromPin 中处理，逐次滚动再容许 1px 会忽略连续的慢速上翻。
+    const pinned = getScrollDeltaFromPin(scrollNode) === 0;
     const distanceToBottom = scrollNode.scrollHeight - scrollNode.scrollTop - scrollNode.clientHeight;
     // 同帧的尺寸监听和已排队的钉底可能早于父组件提交，先让它们看到本次滚动的结果。
     const follow = distanceToBottom <= COMPACT_EXPORT_BOTTOM_THRESHOLD || (pinned && autoScrollToBottomRef.current);

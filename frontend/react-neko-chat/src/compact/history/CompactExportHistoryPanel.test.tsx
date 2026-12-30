@@ -384,6 +384,28 @@ describe('CompactExportHistoryPanel', () => {
     }
   });
 
+  it.each([1, 0.5])('stops following after scrolling up %s px at a time past the bottom threshold', step => {
+    const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
+    const { container, rerender } = render(<CompactExportHistoryPanel {...props} />);
+    const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+    let height = 640;
+    Object.defineProperties(scroll, { scrollHeight: { get: () => height }, clientHeight: { value: 200 } });
+    scroll.scrollTop = 440;
+    fireEvent.scroll(scroll);
+    for (let distance = step; distance <= 30; distance += step) {
+      scroll.scrollTop = 440 - distance;
+      fireEvent.scroll(scroll);
+    }
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(true);
+    scroll.scrollTop -= step;
+    fireEvent.scroll(scroll);
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(false);
+
+    height += 100;
+    rerender(<CompactExportHistoryPanel {...props} messages={[message, { ...message, id: 'new' }]} />);
+    expect(scroll.scrollTop).toBe(410 - step);
+  });
+
   it.each(['send', 'open'])('resumes following when the parent batches scrolling up and %s', action => {
     const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
     const { result } = renderHook(() => useCompactHistory({
