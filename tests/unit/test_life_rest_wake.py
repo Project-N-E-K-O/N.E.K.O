@@ -59,6 +59,31 @@ async def test_each_deadline_reconsiders_once_and_only_confirmed_work_earns_time
         await owner.aclose()
 
 
+async def test_running_timer_reschedules_after_the_wall_clock_is_corrected(desk):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        ledger = await _rest(studio, now, day, deeper=True)
+        draft, before = ledger.read(), ledger.read_life()[0]
+        key = studio._rest_key
+        # The monotonic timer fires on schedule, but the wall clock was a month fast.
+        now[0] += before.rest_until - studio.wall_time()
+        day[0] -= timedelta(days=30)
+        corrected = before.rest_until - timedelta(days=30).total_seconds()
+        studio.wall_time = lambda: corrected
+        studio._rest_due(key)
+        await studio.settle()
+        after = ledger.read_life()[0]
+        assert 45 * 60 <= after.rest_until - corrected <= 120 * 60
+        assert (after.energy, after.rest_round) == (before.energy, before.rest_round)
+        assert ledger.read() == draft and studio.pending_seconds() == 0
+        assert studio._rest_wake.when() - asyncio.get_running_loop().time() == pytest.approx(
+            after.rest_until - corrected, abs=2,
+        )
+    finally:
+        await owner.aclose()
+
+
 async def test_legacy_reenable_reconsiders_yesterdays_rest_without_crediting_the_gap(desk):
     open_role, settings, now, day = desk
     owner, studio = open_role()
