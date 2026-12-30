@@ -20,7 +20,7 @@ from time import time
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from . import hobby_chapters, hobby_life, hobby_memories, hobby_motivation, hobby_neighbours, hobby_titles
+from . import hobby_chapters, hobby_life, hobby_memories, hobby_motivation, hobby_neighbours, hobby_series, hobby_titles
 
 _KINDS = ("cover", "journal")
 _INCLINATIONS = {"restful": "journal", "playful": "cover"}
@@ -153,11 +153,14 @@ class CoverSample:
         return replace(self, requested=color, requested_title=title, ticket=object())
 
     @classmethod
-    def capture(cls, work_id, title, content, edition, draft, previous, *, previous_title=None):
-        palette = _match("cover", title, content, 4, edition, displayed=True)
+    def capture(cls, work_id, title, content, edition, draft, previous, *, previous_title=None, shown=None):
+        # The verified original supplies the paint. Name changes and a series
+        # illustration belong to the exact print that earned the receipt.
+        palette = _match("cover", title, content, 4, edition, displayed=shown is None)
         if palette not in _PALETTES or not valid_preference("next_palette", previous):
             return None
-        return cls(work_id, _digest(content), palette, draft, previous, previous_title=previous_title)
+        return cls(work_id, _digest(content if shown is None else shown), palette, draft, previous,
+                   previous_title=previous_title)
 
     def current(self, db: sqlite3.Connection) -> bool:
         if self.requested is not None and self.draft is not None:
@@ -541,6 +544,7 @@ class Work(WorkInfo):
     content: str
     selection: int
     source: hobby_memories.Source | None = field(default=None, compare=False, repr=False, kw_only=True)
+    series: hobby_series.Link | None = field(default=None, compare=False, repr=False, kw_only=True)
     agenda: Agenda | None = field(default=None, compare=False, repr=False, kw_only=True)
     goal: StageGoal | None = field(default=None, compare=False, repr=False, kw_only=True)
     budget: StageBudget | None = field(default=None, compare=False, repr=False, kw_only=True)
@@ -690,9 +694,10 @@ def _display_title(db, row):
 
 @dataclass(slots=True, repr=False)
 class _LastPrint:
-    """One role writer's last verified story. Holds no chat or connection."""
+    """One role writer's last story and cover recipe. No chat or connection."""
 
     entry: tuple[tuple, str] | None = None
+    cover: tuple[tuple, _Composition] | None = None
 
 
 def _work(
@@ -704,20 +709,19 @@ def _work(
     if selection is None:
         selection = row["selection"]
     goal = _goal(db, row, selection) if selection is not None else None
-    title, content = _display_print(db, row)
     work = Work(
         row["id"],
         row["kind"],
-        title,
+        row["title"],
         row["seconds"],
         date.fromisoformat(row["created"]),
-        content,
+        row["content"],
         selection if selection is not None else 0,
         goal=goal, budget=_budget(db, goal, row["seconds"]), source=source,
     )
     if work.kind == "journal":
         return journal_print(db, work, row["edition"], store=store, previous=previous)
-    return work
+    return project_cover(db, work, row["edition"], store=store, previous=previous)
 
 
 def _skill_level(completed: int) -> int:
@@ -772,11 +776,15 @@ def _cover_draft(db: sqlite3.Connection) -> str | None:
 
 def _active(db: sqlite3.Connection, *, store: hobby_life.Store | None = None) -> sqlite3.Row | None:
     columns, join = hobby_memories.active_join(store)
+    series_columns, series_join = hobby_series.active_join(store)
     row = db.execute(
-        f"SELECT works.*, book.selection{columns} FROM works JOIN book ON works.id = book.active{join}"
+        f"SELECT works.*, book.selection{columns}{series_columns} FROM works "
+        f"JOIN book ON works.id = book.active{join}{series_join}"
     ).fetchone()
     if columns:
         hobby_memories.remember(store, row)
+    if series_columns:
+        hobby_series.remember(store, row)
     return row
 
 
@@ -1539,7 +1547,7 @@ class HobbyLedger:
             active = _active(db, store=store)
             today = day.isoformat()
             last = db.execute("SELECT visited FROM book").fetchone()[0]
-            planned = displaced = memory = None
+            planned = displaced = memory = series = None
             manual = choice is not None
             if life:
                 prefs = _preferences(db)
@@ -1626,7 +1634,14 @@ class HobbyLedger:
                             and shown == (active["id"], _display_digest(db, active))):
                         paired = source
                 row = _render(db, row, prefs, variant, album)
-                if (displaced or memory) and authorized is not None and authorized() is not True:
+                # Only an uncommitted new cover can become an illustration.
+                # Keep its ordinary v1 print intact for earlier readers.
+                if (life and kind == "cover" and not manual and displaced is None
+                        and requested is None and prefs.get("favorite") != kind):
+                    series = hobby_series.consider(
+                        db, work_id, owner=self._owner, day=day, store=store, interest=interest,
+                    )
+                if (displaced or memory or series) and authorized is not None and authorized() is not True:
                     raise VisitWithdrawn
             elif manual:
                 # Picking an existing draft is a takeover, never a new origin.
@@ -1643,6 +1658,8 @@ class HobbyLedger:
             work = _work(db, row, selection=selection, store=store, source=memory, previous=self._last_print)
             if memory is not None and work.source != memory:
                 raise ValueError("unable to render the claimed cover")
+            if series is not None and work.series != series:
+                raise ValueError("unable to render the illustration")
         if changed:
             self._insert_source = (
                 _InsertSource(work.id, work.selection, album, active["edition"], paired, shown) if paired else None
@@ -1877,6 +1894,9 @@ def _cover_reprint(db: sqlite3.Connection, row: sqlite3.Row) -> tuple[str, int] 
     cycle = _prior_cycle("cover", row["title"], edition) or _COVER_CYCLE
     if edition <= cycle:
         return None
+    # Even an exact base match cannot establish the same illustrated work.
+    if hobby_series.read(db, row["id"]) is not None:
+        return None
     # Only the printed issue number varies freely. Keep all SVG bytes,
     # including the reverse, palette, and any musical ornament.
     label = "WINDOW SEAT  /  "
@@ -1886,7 +1906,8 @@ def _cover_reprint(db: sqlite3.Connection, row: sqlite3.Row) -> tuple[str, int] 
     candidates = _earlier_editions(db, row, front + label, "%03d", "</text>" + rest)
     # A separately chosen name can distinguish two otherwise identical originals.
     title = _display_title(db, row)
-    matches = (item for item in candidates if (alias(db, item[0], row["title"]) or row["title"]) == title)
+    matches = (item for item in candidates if (alias(db, item[0], row["title"]) or row["title"]) == title
+               and hobby_series.read(db, item[0]) is None)
     chapter = _chapter(edition, False, cycle)
     if chapter is None:
         match = next(matches, None)  # These first three drawings have fixed faces.
@@ -2235,26 +2256,65 @@ def journal_print(db, work: Work, edition: int, *, store=None, previous: _LastPr
     return replace(work, source=None) if work.source is not None else work
 
 
-def cover_print(db, work_id, title, base, stage, edition, *, lettering: str | None = None) -> tuple[str, str]:
-    """Project both local choices on the verified v1 print. Never edit the original."""
+def _cover_projection(
+    db, work_id, title, base, stage, edition, *, lettering=None, store=None, previous=None, checked=False,
+    include_series=True,
+) -> tuple[str, str, hobby_series.Link | None]:
+    """Apply the lettering and the illustration to the same verified print."""
     if lettering is None:
         lettering = alias(db, work_id, title) or title
     elif lettering not in (cover_title_pair(title) or ()):
         raise ValueError("unknown lettering for this cover")
     expression = hobby_titles.expression(db, work_id, base)
-    if lettering == title and expression is None:
-        return title, base
-    template = _template("cover", title, base, stage, edition)
-    if template is None or (lettering == title and template.playful == expression):
-        return title, base
-    # Each design has two titles. Switching lettering alone keeps the face,
-    # even when the prior edition had no separate expression setting.
-    playful = template.playful if lettering == title else not template.playful
-    return _cover(
-        edition, stage, playful, template.key, template.motif,
-        cycle=_prior_cycle("cover", title, edition),
-        expression=template.playful if expression is None else expression,
+    link = hobby_series.read(db, work_id, store=store) if include_series else None
+    image = base
+    if lettering != title or expression is not None or (link and not checked):
+        if type(base) is not str or not base.strip():
+            return title, base, None
+        # An ordinary settlement only changes seconds. Reuse the verified
+        # recipe for this exact stage without retaining a drawing or a story.
+        key = (work_id, title, stage, edition, _digest(base)) if previous is not None else None
+        saved = previous.cover if previous is not None else None
+        template = saved[1] if saved and key == saved[0] else _template("cover", title, base, stage, edition)
+        if template is None:
+            return title, base, None
+        if previous is not None:
+            previous.cover = key, template
+        if lettering != title or (expression is not None and expression != template.playful):
+            # Switching lettering alone keeps the face, including older
+            # editions without a separate expression setting.
+            playful = template.playful if lettering == title else not template.playful
+            _, image = _cover(
+                edition, stage, playful, template.key, template.motif,
+                cycle=_prior_cycle("cover", title, edition),
+                expression=template.playful if expression is None else expression,
+            )
+    if link is not None:
+        from . import hobby_series_art
+
+        illustrated = hobby_series_art.render(image, stage, link)
+        if illustrated != image:
+            return lettering, illustrated, link
+    return lettering, image, None
+
+
+def project_cover(db, work: Work, edition: int, *, store=None, previous=None, checked=False) -> Work:
+    title, content, series = _cover_projection(
+        db, work.id, work.title, work.content, work.stage, edition,
+        store=store, previous=previous, checked=checked,
     )
+    if series is None and title == work.title and content == work.content:
+        return work
+    return replace(work, title=title, content=content, series=series)
+
+
+def cover_print(
+    db, work_id, title, base, stage, edition, *, lettering: str | None = None, include_series: bool = True,
+) -> tuple[str, str]:
+    """Reproduce the same visible print for a frozen source or display receipt."""
+    return _cover_projection(
+        db, work_id, title, base, stage, edition, lettering=lettering, include_series=include_series,
+    )[:2]
 
 
 def display_cover(db, work_id, title, base, stage, edition):

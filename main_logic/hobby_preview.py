@@ -11,7 +11,7 @@ from pathlib import Path
 from . import hobby_titles
 from .hobby_ledger import (
     FIRST_EXPANDED_EDITION, CoverSample, Work, _FINISH, _KINDS, _digest, _match, _reprint, _skills,
-    book_view, cover_print, journal_print, matches_template, valid_preference,
+    book_view, journal_print, matches_template, project_cover, valid_preference,
 )
 
 _MAX_DATABASE = 64 * 1024 * 1024
@@ -68,10 +68,7 @@ def _displayed_work(db, row, active, selection):
     work = _checked_work(row, active, selection)
     if work.kind == "journal":
         return journal_print(db, work, row[4])
-    title, content = cover_print(db, work.id, work.title, work.content, work.stage, row[4])
-    if content != work.content:
-        return replace(work, title=title, content=content)
-    return work
+    return project_cover(db, work, row[4], checked=True)
 
 
 def _preferences(db):
@@ -175,7 +172,7 @@ def _read(
                     # Never create reuse authority or read a pending color for a comparison.
                     item = {"title": work.title}
                     if recent_field == "palette":
-                        color = _match(work.kind, work.title, work.content, 4, edition, displayed=True)
+                        color = _match(work.kind, row[5], row[6], 4, edition)
                         if not color or not valid_preference("palette", color):
                             raise ValueError
                         item["palette"] = color
@@ -197,8 +194,8 @@ def _read(
                     except (ValueError, sqlite3.Error):
                         title = None  # A broken optional preference cannot hide the original.
                     sample = CoverSample.capture(
-                        work.id, work.title, work.content, row[4], draft, value[0] if value else None,
-                        previous_title=title,
+                        work.id, row[5], row[6], row[4], draft, value[0] if value else None,
+                        previous_title=title, shown=work.content,
                     )
                     work = replace(work, sample=sample)
                 return (work,)
