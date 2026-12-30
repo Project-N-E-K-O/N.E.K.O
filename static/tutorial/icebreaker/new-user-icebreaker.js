@@ -181,13 +181,18 @@
             session_id: String(session.sessionId || '')
         }, conversationLanguagePayload(session), session.storyFields, extraBody || {});
 
+        let sentAt;
         function parseRouteResponse(response) {
             if (!response.ok) throw new Error('HTTP ' + response.status);
             return response.json().then(function (data) {
                 if (session.storyFields && path === '/route/start') {
                     const state = data?.state;
-                    return data?.ok === true && !data.skipped && state?.icebreaker_active === true &&
+                    const accepted = data?.ok === true && !data.skipped && state?.icebreaker_active === true &&
                         state.session_id === session.sessionId && state.lanlan_name === session.lanlanName;
+                    if (accepted && Number.isSafeInteger(data.remaining_ms)) {
+                        session.storyDeadline = sentAt + data.remaining_ms;
+                    }
+                    return accepted;
                 }
                 if (session.storyFields && path === '/route/end') {
                     return data?.ok === true && !data.skipped && data.state?.icebreaker_active === false;
@@ -203,6 +208,7 @@
         }
 
         return getLocalMutationHeaders().then(function (headers) {
+            sentAt = Date.now();
             return fetch(ICEBREAKER_API_BASE + path, {
                 method: 'POST',
                 headers: headers,
@@ -248,7 +254,8 @@
                 day1TrayWait?.framing?.abort();
                 day1TrayWait = null;
                 if (dayKey === '1' && endState === window.avatarFloatingGuideEndState
-                    && endState.source === 'auto' && endState.endedAt > 0) {
+                    && (endState.source === 'auto' || endState.source === 'manual_reset')
+                    && endState.endedAt > 0) {
                     day1TrayWait = {
                         endState: endState,
                         character: resolveCharacterName(),
@@ -2156,9 +2163,10 @@
             day: fields.day, sessionId: fields.session_id, lanlanName: fields.lanlan_name,
             storyFields: fields, nodeId: 'root', dayConfig: {nodes: {}}, localeData: {}
         };
-        let ready = false, receipt, timer, speech, submitting, retry, ended = false;
+        let ready = false, receipt, timer, expiryTimer, speech, submitting, retry, ended = false;
         let mounting, queued, turn = 0, edited = false;
-        const current = () => !ended && !signal.aborted && activeSession === session && config.current();
+        const current = () => !ended && !signal.aborted && activeSession === session && config.current()
+            && (session.storyDeadline === undefined || Date.now() < session.storyDeadline);
         const stamp = () => {
             clearTimeout(timer);
             timer = window.setTimeout(() => finish('icebreaker_story_idle'), 45000);
@@ -2181,6 +2189,7 @@
             window.removeEventListener('neko:yui15-story-activity', onStoryActivity);
             signal.removeEventListener('abort', cancel);
             clearTimeout(timer);
+            clearTimeout(expiryTimer);
             quiet();
             const owned = activeSession === session;
             if (owned) activeSession = null;
@@ -2201,7 +2210,7 @@
             }
             if (!receipt || session.routeEnded) return release();
             const closing = endIcebreakerRouteForCompletion(session, reason);
-            if (signal.aborted || !owned) return release();
+            if (signal.aborted || !owned || reason === 'icebreaker_story_expired') return release();
             signal.addEventListener('abort', release, {once:true});
             timer = window.setTimeout(release, 2500);
             closing.then(release, release);
@@ -2358,6 +2367,15 @@
             return false;
         }
         activeSession = session;
+        // A late receipt or a suspended window must not re-enable expired choices.
+        if (session.storyDeadline !== undefined) {
+            const remaining = session.storyDeadline - Date.now();
+            if (remaining <= 0) {
+                finish('icebreaker_story_expired');
+                return false;
+            }
+            expiryTimer = window.setTimeout(() => finish('icebreaker_story_expired'), remaining);
+        }
         window.addEventListener('neko:yui15-story-activity', onStoryActivity);
         await present('root', rows.root);
         return ready;
@@ -2425,7 +2443,7 @@
         });
     }
 
-    function applyFreeTextInterpretation(session, interpretation, snapshot) {
+    async function applyFreeTextInterpretation(session, interpretation, snapshot) {
         if (!session || activeSession !== session) return Promise.resolve(null);
         var info = snapshot && typeof snapshot === 'object' ? snapshot : {};
         var day = String(info.day || session.day || '');
@@ -2492,6 +2510,15 @@
         }
 
         if (decision.action === 'release') {
+            // Only the final decision can release a local hiding reply, including
+            // the second failed clarification. Preserve user → assistant order.
+            if (currentNode?.clip === 1604) {
+                if (!seatCurrent(session)) return null;
+                await appendLlmContext('user', info.userText, {
+                    day, nodeId, freeText: true, requestId: info.requestId
+                });
+                if (!seatCurrent(session) || session.nodeId !== nodeId) return null;
+            }
             // A different hiding place can still be part of the game. Let the
             // existing reply tell it, without choosing a recorded discovery.
             const responseScene = currentNode?.clip === 1604 && decision.topicState === FREE_TEXT_TOPIC_ON_TOPIC &&
@@ -2662,11 +2689,8 @@
                     localeData: localeData,
                     fallback: fallback
                 });
-            }).then(async function (interpretation) {
+            }).then(function (interpretation) {
                 if (activeSession !== session || session.nodeId !== nodeId) return null;
-                if (hiding && interpretation.action === 'release') {
-                    await appendLlmContext('user', text, { day, nodeId, freeText: true, requestId });
-                }
                 return applyFreeTextInterpretation(session, interpretation, {
                     day: day,
                     nodeId: nodeId,

@@ -503,6 +503,51 @@ for (const waiting of [start, step, interpret]) {
   });
 }
 
+test('ongoing edits cannot keep the story open past its server deadline', async () => {
+  for (const desktop of [false, true]) {
+    const f = fixture({desktop, intercept: ({route,body}) => route === start ? {
+      ok:true, remaining_ms:90000,
+      state:{icebreaker_active:true,session_id:body.session_id,lanlan_name:body.lanlan_name},
+    } : undefined});
+    const c = f.config();
+    assert.ok(await f.run(c));
+    for (let n=0; n<2; n++) {
+      await f.advance(40000);
+      f.page.dispatchEvent(new CustomEvent('neko:yui15-story-activity', {
+        detail:{sessionId:c.fields.session_id,storyNode:'root',storyTurn:1},
+      }));
+    }
+    await f.advance(9999);
+    assert.equal(f.take()?.nodeId, 'root');
+    await f.advance(1);
+    assert.equal(f.take(), null);
+    assert.deepEqual(f.endings, ['icebreaker_story_expired']);
+    assert.equal(f.clears.length, desktop ? 0 : 1);
+    if (desktop) assert.equal(f.bridge.at(-1).action, 'icebreaker_clear_choice_prompt');
+    await f.choice('A');
+    assert.deepEqual(f.routes(), [start, end]);
+    f.verify(c.fields);
+  }
+});
+
+test('a story start received after expiry never mounts its prompt', async () => {
+  let acknowledge;
+  const f = fixture({intercept: ({route,body}) => {
+    if (route === start) return new Promise(resolve => {
+      acknowledge = () => resolve({ok:true, remaining_ms:80,
+        state:{icebreaker_active:true, session_id:body.session_id, lanlan_name:body.lanlan_name}});
+    });
+  }});
+  const opening = f.run(f.config());
+  await f.advance(100);
+  acknowledge();
+  assert.equal(await opening, false);
+  await pump();
+  assert.equal(f.take(), null);
+  assert.deepEqual(f.prompts, []);
+  assert.deepEqual(f.routes(), [start, end]);
+});
+
 test('a paused edit expires the options but marks this turn for a late ordinary reply', async () => {
   const f = fixture(), c = f.config();
   let closed;

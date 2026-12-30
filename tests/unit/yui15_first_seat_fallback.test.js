@@ -108,6 +108,30 @@ for (const [lang, reason, input] of [
     });
 }
 
+for (const kind of ['unavailable', 'soft_derail', 'release']) {
+    test('the last hiding reply reaches ordinary chat once and before the farewell on ' + kind, async () => {
+        const f = await firstMeeting('zh-CN', () => {
+            if (kind === 'unavailable') return { ok: false, reason: 'llm_api_not_configured' };
+            if (kind === 'release') return { ok: true, action: 'release', topic_state: 'hard_exit' };
+            return { ok: true, action: 'respond_and_keep_options', topic_state: 'soft_derail', reply: '再说一次？' };
+        });
+        await f.send({ choice: 'A' });
+        const hidden = '再猜一次。';
+        if (kind !== 'release') await f.send({ text: hidden, requestId: 'first' });
+        const last = '我今天有点难过，能聊聊吗？';
+        await f.send({ text: last, requestId: 'last' });
+        const context = f.bodies('context');
+        assert.equal(context.some(b => b.text === hidden), false);
+        assert.equal(context.filter(b => b.role === 'user' && b.text === last).length, 1);
+        assert.deepEqual(context.slice(-2).map(b => [b.role, b.text, b.request_id]), [
+            ['user', last, 'last'],
+            ['assistant', locale('zh-CN')[scripts.firstSeat.fallback.releaseKey], 'last'],
+        ]);
+        assert.equal(f.session(), null);
+        assert.deepEqual(f.offers, []);
+    });
+}
+
 test('an explicit exit without a generated reply uses the release line immediately', async () => {
     const f = await firstMeeting('en', () => ({ ok: true, action: 'release', topic_state: 'hard_exit', reply: '' }));
     await f.send({ text: 'Can we talk about something else?' });

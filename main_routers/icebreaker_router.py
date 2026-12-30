@@ -585,7 +585,12 @@ async def icebreaker_route_start(request: Request):
             state = activate_icebreaker_route(character_name, session_id)
             state["_tutorial_owner"] = _episode_owner(request, data)
             ticket.route, ticket.episode_id = state, session_id
-            return {"ok": True, "state": _public_icebreaker_route_state(state)}
+            # The composer can renew its idle timer, never the scene's original deadline.
+            return {
+                "ok": True,
+                "state": _public_icebreaker_route_state(state),
+                "remaining_ms": max(0, int((ticket.deadline - time.monotonic()) * 1000)),
+            }
         if slot_taken and not is_icebreaker_route_active(character_name):
             logger.info(
                 "icebreaker route/start refused: external route owns lanlan=%s",

@@ -166,9 +166,16 @@ test('a long tray introduction pauses the live first-day deadline exactly once',
   }
 });
 
+test('a full restart still offers the first meeting after a long tray introduction', async () => {
+  const { calls, prompts } = await trayScenario({ source: 'manual_reset', waitMs: 180000 });
+  assert.equal(prompts.length, 1);
+  assert.equal(calls.filter(url => url.endsWith('/route/start')).length, 1);
+});
+
 test('the tray cannot renew stale, replayed or superseded first-day prompts', async () => {
   for (const [reason, options] of Object.entries({
     replay: { source: 'manual' },
+    supersededRestart: { source: 'manual_reset', change: (_, detail, emit) => emit('neko:tutorial-started') },
     expiredBeforeOpen: { openedAfter: 121000 },
     copiedState: { change: (_, detail) => { detail.endState = { ...detail.endState }; } },
     newerGuide: { change: page => { page.avatarFloatingGuideEndState = { ...page.avatarFloatingGuideEndState }; } },
@@ -1666,6 +1673,28 @@ test('skip never overwrites a completed or replaced seat record, another day, or
     interrupted.emit('neko:voice-session-started');
     assert.deepEqual(interrupted.page.NekoNewUserIcebreakerState.readStore(), store);
   }
+});
+
+test('a late release context receipt cannot deliver a farewell into a replacement seat', async () => {
+  let finishContext;
+  const f = await shortMeeting({restore:'seat-1604', decisions:[{action:'release',reply:'好，我们聊聊。'}],
+    request(route, body) {
+      if (route === 'context' && body.role === 'user') return new Promise(resolve => { finishContext = resolve; });
+    }});
+  const previous = f.session().sessionId;
+  f.submit('可以聊聊吗？', true);
+  assert.ok(await waitFor(() => finishContext));
+  assert.equal(currentSkip(f)(), true);
+  const replacement = f.page.newUserIcebreaker.start(1);
+  assert.ok(await waitFor(() => f.session()?.nodeId === 'seat-1601'));
+  finishContext({ok:true});
+  assert.ok(await replacement);
+  const contexts = f.calls.filter(c => c.route === 'context').map(c => c.body);
+  assert.deepEqual(contexts.map(b => [b.session_id, b.role]), [
+    [previous, 'user'], [f.session().sessionId, 'assistant'],
+  ]);
+  assert.ok(!f.messages.some(m => m.blocks?.[0]?.text === '好，我们聊聊。'));
+  assert.equal(currentSkip(f)(), true);
 });
 
 test('a late action interpretation cannot play a reveal or reopen options after skip', async () => {

@@ -44,7 +44,19 @@ async def _start(host, day=14, branch="default"):
     started = await api.icebreaker_route_start(_request(data))
     assert started["ok"] and started["state"]["session_id"] == data["session_id"]
     assert "_tutorial_owner" not in started["state"]
+    assert 0 < started["remaining_ms"] <= 300_000
     return data
+
+
+async def test_route_start_reports_only_the_time_left_on_the_confirmed_scene(host):
+    await _complete(host, 14, "default")
+    ticket = host._tutorial_theater
+    ticket.deadline -= 90
+    deadline = ticket.deadline
+    started = await api.icebreaker_route_start(_request(_page(host)))
+    assert started["ok"]
+    assert 0 < started["remaining_ms"] <= 210_000
+    assert ticket.deadline == deadline
 
 
 async def _step(data, path):
