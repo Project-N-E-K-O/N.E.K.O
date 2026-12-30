@@ -1,8 +1,9 @@
 /** One role's view of the ledger. All changes use the revision rendered by the caller. */
 export type LifeAction =
   | { op: 'sync' | 'show_work' | 'show_book' | 'show_reserved' | 'show_named' | 'displayed' | 'enable' | 'disable'
-      | 'work' | 'leisure' | 'choose_cover' | 'choose_journal' | 'postpone'
+      | 'leisure' | 'choose_cover' | 'choose_journal' | 'postpone'
       | 'reserve' | 'reschedule' | 'cancel' | 'compare' | 'review' | 'restore' }
+  | { op: 'work'; work_request?: string }
   | { op: 'opened'; request_id: string }
   | { op: 'feedback'; work_key: string; value: Direction | 'clear' }
   | { op: 'archive'; archive_request: string }
@@ -82,6 +83,7 @@ export interface LifeSnapshot {
   latest_title: string | null;
   plan: LifePlan | null;
   op?: LifeAction['op'];
+  work_request?: string;
   result?: 'ok' | 'stale' | 'unavailable';
   request_id?: string;
 }

@@ -16,6 +16,7 @@ type Props = {
 };
 type ArchivePage = { revision: string; entry: NonNullable<LifeSnapshot['archive']> | null };
 let archiveSequence = 0;
+let workSequence = 0;
 const tr = (key: string, fallback: string, vars?: Record<string, string>) => i18n('lifeSurface.' + key, fallback, vars);
 const snapshot = () => (window as LifeHost).__nekoLifeSurface ?? null;
 const send = (view: LifeSnapshot, action: LifeAction) =>
@@ -74,6 +75,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   } | null>(null);
   const [archive, setArchive] = useState<ArchivePage | null>(null);
   const busy = request?.action.op;
+  const ambiguousWork = useRef(false);
   const [error, setError] = useState<'stale' | 'unavailable' | null>(null);
   const [card, setCard] = useState<{ id: string; revision: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -173,6 +175,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   useEffect(() => {
     if (!busy) return;
     const timer = window.setTimeout(() => {
+      if (busy === 'work') ambiguousWork.current = true;
       setRequest(null);
       setError('unavailable');
     }, 15000);
@@ -184,6 +187,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   }, [archive, open, canBrowse, revision]);
 
   useEffect(() => {
+    if (!request && view.op === 'work') ambiguousWork.current = false;
     if (!request) return;
     if ('archive_request' in request.action) {
       // A dismissed read must not move a new cursor or reopen chat history.
@@ -195,13 +199,22 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
     }
     if (request.from === view) return;
     if (entering && (request.from.creation_enabled !== view.creation_enabled
-      || request.from.creation_locked !== view.creation_locked
-      || (view.op && view.op !== 'work' && view.op !== 'sync'))) {
+      || request.from.creation_locked !== view.creation_locked)) {
       setRequest(null);
       return;
     }
+    // Older hosts do not echo an id. A timeout or a confirmed mode change
+    // makes the next untagged receipt ambiguous for a queued interruption.
+    if (entering && view.op === 'leisure' && view.result === 'ok' && view.mode === 'leisure'
+      && view.revision !== request.from.revision) ambiguousWork.current = true;
     if (view.op !== busy) return;
+    if (request.action.op === 'work' && view.work_request !== undefined
+      && view.work_request !== request.action.work_request) return;
     setRequest(null);
+    if (entering && request.interrupt && !view.work_request && ambiguousWork.current) {
+      setError('stale');
+      return;
+    }
     // Work mode can take effect even if opening the draft needs a retry.
     // Interrupt once on the mode receipt, never on a stale or unrelated update.
     if (entering && request.interrupt && view.mode === 'work' && view.revision !== request.from.revision
@@ -229,6 +242,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       return;
     }
     setError(null);
+    if (action.op === 'work') action = { op: 'work', work_request: 'work_' + ++workSequence };
     if (!send(view, action)) setError('unavailable');
     else setRequest({ action, from: view, interrupt: preparing ? interrupt : undefined });
   }

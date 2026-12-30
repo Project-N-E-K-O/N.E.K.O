@@ -198,8 +198,7 @@ class Studio:
         self._rest_key: tuple[int, float] | None = None
         self._working = False
         self._visit = None
-        self._failed_opening = None
-        self._confirmed_opening = None
+        self._opening_result: tuple[str | None, str] | None = None
         self._visit_renewed = False
         self._since = self._deadline = None
         # Draft ID, selection and expected seconds including already queued work.
@@ -254,6 +253,7 @@ class Studio:
                 self.request_refresh()
         else:
             self._off.set()
+            self._opening_result = None
             self._visit = None
             self._clear("off")
             self._start_writer()  # Release pending receipts even after a stalled retry.
@@ -419,7 +419,7 @@ class Studio:
     def _confirm_clock(self, change, work: Work | None, *, reenabled=False):
         # Start at confirmation, even if displaying a card takes much longer.
         if change is self._visit:
-            self._confirmed_opening = change.event_id
+            self._opening_result = change.event_id, "confirmed"
             self._visit = None
         # Refreshing the view or reloading settings is not a new choice.
         # Honor a rest already committed by the same visit or another window.
@@ -473,6 +473,7 @@ class Studio:
         self._deadline = deadline
         if not working:
             self._cancel_rest()
+            self._opening_result = None
             self._visit = None
             self._leave()
         else:
@@ -493,7 +494,7 @@ class Studio:
             item is self._visit or item.command in _CHOOSE and not item.disabled() for item in self._queue
         ):
             self._cancel_rest()
-            self._confirmed_opening = None
+            self._opening_result = None
             self._visit = self._change(
                 "visit", event_id=uuid4().hex, disposition=self.desk.disposition(), rest_generation=rest_generation,
             )
@@ -520,8 +521,13 @@ class Studio:
                     break
         return None
 
+    def can_stop_opening(self, opening: str | None) -> bool:
+        """A stop may cross either terminal result of this visit, never a queued retry."""
+        return bool(opening and self._opening_result and self._opening_result[0] == opening
+                    and not self.writing and self._in_work())
+
     def confirmed_opening(self, opening: str | None) -> bool:
-        return bool(opening and opening == self._confirmed_opening and not self.writing and self._in_work())
+        return self._opening_result == (opening, "confirmed") and self.can_stop_opening(opening)
 
     def opening_status(self, opening: str | None) -> str | None:
         """Only follow the visit this page acknowledged. An intentional rest is not a failure."""
@@ -532,7 +538,7 @@ class Studio:
                 return None
             # The queue survives an exhausted retry, but no writer will wake on its own.
             return "pending" if self._worker is not None or self._retry is not None else "failed"
-        return "failed" if self._failed_opening == opening else None
+        return "failed" if self._opening_result == (opening, "failed") else None
 
     def withdraw_opening(self) -> None:
         """Invalidate a queued visit without discarding previously earned time."""
@@ -777,7 +783,7 @@ class Studio:
 
     def _changing_draft(self):
         self._cancel_rest()
-        self._confirmed_opening = None
+        self._opening_result = None
         self._visit = None
         self._accrue(self.desk.clock())
         self._pause_clock()
@@ -1089,7 +1095,7 @@ class Studio:
         if change.disabled():
             return
         if change is self._visit:
-            self._failed_opening = change.event_id
+            self._opening_result = change.event_id, "failed"
         # Preferences, stage edits and views cannot replace the running draft.
         # A selection known not to have committed can resume the previous one
         # from this instant, never including the unconfirmed wait.
