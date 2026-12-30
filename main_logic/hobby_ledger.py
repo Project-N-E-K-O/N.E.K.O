@@ -692,8 +692,7 @@ def _display_title(db, row):
 class _LastPrint:
     """One role writer's last verified story. Holds no chat or connection."""
 
-    key: tuple | None = None
-    content: str = ""
+    entry: tuple[tuple, str] | None = None
 
 
 def _work(
@@ -2217,8 +2216,9 @@ def journal_print(db, work: Work, edition: int, *, store=None, previous: _LastPr
     # Credit changes the clock, not this stage's text. Compare the actual
     # source from this transaction as well as the selection and exact base.
     key = (work.id, work.selection, edition, work.stage, work.title, work.content, source)
-    if previous is not None and key == previous.key:
-        return replace(work, content=previous.content, source=source)
+    saved = previous.entry if previous is not None else None
+    if saved is not None and key == saved[0]:
+        return replace(work, content=saved[1], source=source)
     from . import hobby_story
 
     composition = _template(work.kind, work.title, work.content, work.stage, edition)
@@ -2228,7 +2228,7 @@ def journal_print(db, work: Work, edition: int, *, store=None, previous: _LastPr
         )
         if content != work.content:
             if previous is not None:
-                previous.key, previous.content = key, content
+                previous.entry = key, content
             return replace(work, content=content, source=source)
     return replace(work, source=None) if work.source is not None else work
 
