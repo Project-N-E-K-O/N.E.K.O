@@ -314,7 +314,7 @@ export default function CompactExportHistoryPanel({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollContentRef = useRef<HTMLDivElement | null>(null);
   const autoScrollToBottomRef = useRef(autoScrollToBottom);
-  const pinnedViewportRef = useRef<{ top: number; scrollHeight: number } | null>(null);
+  const pinnedViewportRef = useRef<{ top: number; bottom: number; scrollHeight: number } | null>(null);
   const scrollbarDragRef = useRef<ScrollbarDragState | null>(null);
   const desktopHistoryHoverActiveRef = useRef(false);
   const scrollbarVisibleTimerRef = useRef<number | null>(null);
@@ -541,8 +541,10 @@ export default function CompactExportHistoryPanel({
     pinnedViewportRef.current = null;
   }, [autoScrollToBottom, previewOpen, scrollToBottomRequestId]);
 
-  function rememberPinnedViewport(node: HTMLDivElement | null) {
-    pinnedViewportRef.current = node ? { top: node.scrollTop, scrollHeight: node.scrollHeight } : null;
+  function rememberPinnedViewport(node: HTMLDivElement | null, bottom?: number) {
+    pinnedViewportRef.current = node
+      ? { top: node.scrollTop, bottom: bottom ?? node.scrollTop, scrollHeight: node.scrollHeight }
+      : null;
   }
 
   function getScrollDeltaFromPin(node: HTMLDivElement) {
@@ -554,7 +556,7 @@ export default function CompactExportHistoryPanel({
     // 工具弹层收起时，浏览器可能先把 scrollTop 限制在旧内容的新底边，随后才有消息进来。
     // 只认这个底边。若内容和视口同次增高，不能用视口增高量抵消用户的上翻。
     const clampedTop = Math.max(0, previous.scrollHeight - node.clientHeight);
-    return Math.abs(top - clampedTop) <= 1 ? 0 : delta;
+    return Math.abs(top - clampedTop) <= 1 ? 0 : top - previous.bottom;
   }
 
   function pinHistoryBottom(node: HTMLDivElement, bottom = node.scrollHeight) {
@@ -752,10 +754,12 @@ export default function CompactExportHistoryPanel({
     // 钉底触发的 scroll 可能在下一次换行后才送达，此时离新底边变远不代表用户上翻。
     // 底边取整已在 getScrollDeltaFromPin 中处理，逐次滚动再容许 1px 会忽略连续的慢速上翻。
     const pinned = getScrollDeltaFromPin(scrollNode) === 0;
-    const distanceToBottom = scrollNode.scrollHeight - scrollNode.scrollTop - scrollNode.clientHeight;
+    const bottom = scrollNode.scrollHeight - scrollNode.clientHeight;
+    const nearBottom = bottom - scrollNode.scrollTop <= COMPACT_EXPORT_BOTTOM_THRESHOLD;
     // 同帧的尺寸监听和已排队的钉底可能早于父组件提交，先让它们看到本次滚动的结果。
-    const follow = distanceToBottom <= COMPACT_EXPORT_BOTTOM_THRESHOLD || (pinned && autoScrollToBottomRef.current);
-    rememberPinnedViewport(follow ? scrollNode : null);
+    const follow = nearBottom || (pinned && autoScrollToBottomRef.current);
+    // 记录最近位置用于识别迟到的 scroll，另存底边用于累计上翻。迟到时新内容的底边尚未到达。
+    rememberPinnedViewport(follow ? scrollNode : null, nearBottom ? bottom : undefined);
     autoScrollToBottomRef.current = follow;
     onAutoScrollToBottomChange(follow);
     updateScrollbarThumbState();

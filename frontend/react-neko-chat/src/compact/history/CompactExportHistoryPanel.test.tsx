@@ -430,7 +430,13 @@ describe('CompactExportHistoryPanel', () => {
     expect(scroll.scrollTop).toBeGreaterThanOrEqual(440);
   });
 
-  it.each(['manual', 'pending', 'auto'])('respects %s scrolling while an image loads', async source => {
+  it.each([
+    { source: 'manual', topBeforeLoad: 310, follow: false },
+    { source: 'pending', topBeforeLoad: 310, follow: false },
+    { source: 'cumulative', topBeforeLoad: 409, follow: false },
+    { source: 'within threshold', topBeforeLoad: 410, follow: true },
+    { source: 'auto', topBeforeLoad: 440, follow: true },
+  ])('respects $source scrolling while an image loads', async ({ source, topBeforeLoad, follow }) => {
     const props = createPanelProps({ previewOpen: false, visibilityState: 'open', autoScrollToBottom: true });
     const { container } = render(<CompactExportHistoryPanel {...props} />);
     const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
@@ -449,21 +455,27 @@ describe('CompactExportHistoryPanel', () => {
     // 图片可能在用户上翻后、浏览器派发 scroll 前加载，也可能在父组件回传新状态前加载。
     if (source !== 'auto') {
       fireEvent.scroll(scroll);
-      scroll.scrollTop = 310;
+      // 上翻 29px 仍跟随，下一次滚动是否跨过阈值要按累计距离判断。
+      if (source === 'cumulative' || source === 'within threshold') {
+        scroll.scrollTop = 411;
+        fireEvent.scroll(scroll);
+        expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(true);
+      }
+      scroll.scrollTop = topBeforeLoad;
       if (source === 'manual') fireEvent.scroll(scroll);
     }
-    height += 90;
+    height += 100;
     // 对照组只有前一次钉底产生的 scroll 事件晚到，仍应跟随新底边。
     if (source === 'auto') fireEvent.scroll(scroll);
     fireEvent.load(image);
-    const expected = source === 'auto' ? 530 : 310;
+    const expected = follow ? 540 : topBeforeLoad;
     expect(scroll.scrollTop).toBe(expected);
     await act(async () => {
       await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
     });
     expect(scroll.scrollTop).toBe(expected);
-    if (source === 'pending') fireEvent.scroll(scroll);
-    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(source === 'auto');
+    fireEvent.scroll(scroll);
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(follow);
   });
 
   it.each([
