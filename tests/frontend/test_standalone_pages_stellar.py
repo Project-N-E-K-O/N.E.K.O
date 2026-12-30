@@ -838,6 +838,46 @@ def test_voice_identity_preserves_560px_readiness_breakpoint(page: Page) -> None
 
 
 @pytest.mark.frontend
+def test_voice_clone_syncs_theme_icon_and_clears_scene_on_external_theme_change(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    icon = page.locator("#voice-theme svg")
+    assert icon.get_attribute("data-nk-icon") == "moon"
+    page.evaluate("""() => {
+        document.querySelector('.voice-constellation > *').classList.add('is-lit');
+        document.getElementById('voice-wave').classList.add('is-pulsing');
+        document.documentElement.dataset.theme = 'dark';
+    }""")
+    assert icon.get_attribute("data-nk-icon") == "sun"
+    assert page.locator(".voice-constellation .is-lit, #voice-wave.is-pulsing").count() == 0
+    page.evaluate("document.documentElement.removeAttribute('data-theme')")
+    assert icon.get_attribute("data-nk-icon") == "moon"
+
+
+@pytest.mark.frontend
+def test_voice_clone_player_labels_follow_language_changes(page: Page) -> None:
+    _mount_page(page, "voice_clone", lang="en", api_key_api={"/api/config/steam_language": {"success": False}})
+    assert page.evaluate("window.t('voice.seek')") == "Playback position"
+    seek = page.locator("#fileCloneSection input[type=range]")
+    play = page.locator("#local-play")
+    assert seek.get_attribute("aria-label") == "Playback position"
+    page.locator("#audioFile").set_input_files({"name": "demo.wav", "mimeType": "audio/wav", "buffer": b"test"})
+    assert play.get_attribute("aria-label") == play.get_attribute("title") == "Play"
+    page.evaluate("window.changeLanguage('es')")
+    page.wait_for_function("() => window.t('voice.seek') === 'Posición de reproducción'", timeout=3000)
+    assert seek.get_attribute("aria-label") == "Posición de reproducción"
+    assert play.get_attribute("aria-label") == play.get_attribute("title") == "Reproducir"
+
+
+@pytest.mark.frontend
+def test_voice_clone_maximizing_preserves_stage_padding(page: Page) -> None:
+    _mount_page(page, "voice_clone", viewport=(1920, 1040))
+    content = page.locator(".container-content")
+    padding = content.evaluate("el => getComputedStyle(el).padding")
+    page.evaluate("document.documentElement.classList.add('neko-window-maximized')")
+    assert content.evaluate("el => getComputedStyle(el).padding") == padding
+
+
+@pytest.mark.frontend
 def test_voice_clone_more_closes_before_overwrite_without_selecting_row(page: Page) -> None:
     voice = {**VOICE_CLONE_VOICES["voices"]["voice-stellar-1"], "can_overwrite": True, "availability": "available"}
     _mount_page(page, "voice_clone", api_key_api={"/api/characters/voices": {"voices": {"voice-stellar-1": voice}}})
@@ -2974,7 +3014,11 @@ def test_async_list_refresh_uses_smooth_swap_in_both_themes(page: Page, theme: s
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("lang", ["zh-CN", "es"])
 def test_voice_preview_button_and_wave_stay_aligned_across_states(page: Page, theme: str, lang: str) -> None:
-    _mount_page(page, "voice_clone", theme=theme, viewport=(1180, 820), lang=lang)
+    _mount_page(
+        page, "voice_clone", theme=theme, viewport=(1180, 820), lang=lang,
+        api_key_api={"/api/config/steam_language": {"success": False}},
+    )
+    assert page.evaluate("window.i18next.language") == lang
     states = page.locator(".voice-actions > .voice-preview-btn").first.evaluate(
         """async btn => {
             const wave = btn.parentElement.querySelector('.voice-mini-wave');

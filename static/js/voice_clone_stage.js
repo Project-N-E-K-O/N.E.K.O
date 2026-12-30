@@ -53,15 +53,25 @@
         wave.classList.add('is-pulsing');
     }
 
-    function initScene() {
+    function initScene(ui) {
         const stars = document.querySelector('.voice-constellation');
+        const theme = $('voice-theme');
         let lastCheck = -Infinity;
         function clearScene() {
             for (const star of stars.children) star.classList.remove('is-lit');
             wave.classList.remove('is-pulsing');
         }
+        function syncTheme() {
+            theme.replaceChildren(ui.icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'));
+            clearScene();
+        }
+        theme.addEventListener('click', () => window.nekoTheme.toggle());
+        // 桌面端初始化、跨窗口和系统主题同步都会直接更新根元素。
+        new MutationObserver(syncTheme).observe(document.documentElement, {
+            attributes: true, attributeFilter: ['data-theme']
+        });
+        syncTheme();
         document.addEventListener('visibilitychange', clearScene);
-        window.addEventListener('neko-theme-changed', clearScene);
         reduced.addEventListener('change', clearScene);
         stars.addEventListener('animationend', event => event.target.classList.remove('is-lit'));
         document.querySelector('.container').addEventListener('pointermove', event => {
@@ -258,7 +268,7 @@
         play.className = 'nk-iconbtn';
         const clock = document.createElement('time');
         const seek = ui.createSlider({
-            min: 0, max: 1000, step: 1, value: 0, ariaLabel: tr('voice.seek', '播放进度'),
+            min: 0, max: 1000, step: 1, value: 0, ariaLabelKey: 'voice.seek', ariaLabel: '播放进度',
             onInput(value) {
                 if (Number.isFinite(local.duration)) local.currentTime = local.duration * value / 1000;
             }
@@ -267,7 +277,9 @@
         $('fileNameDisplay').after(seek.element, clock);
         function syncButton() {
             play.replaceChildren(ui.icon(local.paused ? 'media-play' : 'media-pause'));
-            play.title = local.paused ? tr('common.play', '播放') : tr('common.pause', '暂停');
+            const key = local.paused ? 'common.play' : 'common.pause';
+            play.dataset.i18nTitle = play.dataset.i18nAria = key;
+            play.title = tr(key, local.paused ? '播放' : '暂停');
             play.setAttribute('aria-label', play.title);
         }
         function syncClock() {
@@ -347,13 +359,8 @@
     window.VoiceStage = { decorateList, watchPreview, pulseWave };
     document.addEventListener('DOMContentLoaded', () => {
         const ui = window.NekoUI;
-        const theme = $('voice-theme');
-        const updateTheme = () => theme.replaceChildren(ui.icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'));
-        theme.addEventListener('click', () => window.nekoTheme.toggle());
-        window.addEventListener('neko-theme-changed', updateTheme);
-        updateTheme();
         drawWave(wave);
-        initScene();
+        initScene(ui);
         initWarningTips();
         initPlayer(ui);
         const list = $('voice-list-container');

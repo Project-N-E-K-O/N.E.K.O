@@ -1155,13 +1155,6 @@ body {
   }
 }
 
-@media (min-width: 980px) {
-  html.neko-window-maximized .container-content {
-    max-width: none;
-    padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-8);
-  }
-}
-
 /* ---------- 弹窗 1 & 2：API 未设置弹窗 (#noApiModal) 与智能静音移除弹窗 (#silenceModal) ---------- */
 .no-api-modal-overlay,
 .silence-modal-overlay {
