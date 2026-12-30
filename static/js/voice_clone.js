@@ -507,6 +507,7 @@ async function applyVoiceToCurrentCharacter(voiceId, displayName, item) {
         if (item) {
             item.classList.remove('applying');
             markSelectedVoiceItem(item, true);
+            window.VoiceStage?.pulseWave();
         }
         if (resultDiv) {
             resultDiv.className = 'result';
@@ -851,7 +852,8 @@ function getVoiceCloneDropdownPlaceholder(select) {
     const fallbackText = window.t ? window.t('api.providerSelectPlaceholder', defaultText) : defaultText;
     if (!select) return fallbackText;
 
-    const label = select.id ? document.querySelector(`label[for="${select.id}"]`) : null;
+    const field = voiceCloneSelectControls.get(select)?.trigger ?? select;
+    const label = field.labels?.[0];
     const labelText = label ? label.textContent?.trim() : '';
     return labelText || fallbackText;
 }
@@ -1011,6 +1013,16 @@ function initVoiceCloneSelectDropdown(select) {
     }
 
     wrapper.appendChild(trigger);
+    // Route label activation to the visible button, never the 1px native select.
+    if (trigger.id) {
+        for (const label of Array.from(select.labels)) {
+            label.htmlFor = trigger.id;
+        }
+    }
+    const description = select.getAttribute('aria-describedby');
+    if (description) trigger.setAttribute('aria-describedby', description);
+    select.tabIndex = -1;
+    select.setAttribute('aria-hidden', 'true');
     select.classList.add('is-enhanced');
     select.dataset.dropdownEnhanced = 'true';
 
@@ -1282,7 +1294,7 @@ function updatePrefixFieldForProvider(provider) {
     const row = prefixInput.closest('.field-row');
     const registerText = document.querySelector('.register-voice-btn .register-text');
     const prefixLabel = document.getElementById('prefixLabel')
-        || (row ? row.querySelector('label[data-i18n="voice.customPrefix"], label[data-i18n="voice.doubaoSpeakerIdLabel"]') : null);
+        || (row ? row.querySelector('label[data-i18n="voice.stagePrefix"], label[data-i18n="voice.doubaoSpeakerIdLabel"]') : null);
     let prefixHint = document.getElementById('prefixHint');
     if (!prefixHint && row) {
         prefixHint = document.createElement('label');
@@ -1305,7 +1317,7 @@ function updatePrefixFieldForProvider(provider) {
     }
 
     if (doubaoGuideBtn) doubaoGuideBtn.hidden = true;
-    setI18nText(prefixLabel, 'voice.customPrefix', '自定义前缀（必填）');
+    setI18nText(prefixLabel, 'voice.stagePrefix', '音色前缀');
     setI18nText(prefixHint, 'voice.customPrefixNote', '只能包含英文字母和数字，不能包含空格等符号');
     setI18nPlaceholder(prefixInput, 'voice.voiceIdPlaceholder', '1-10 个字符，仅限英文字母和数字');
     setI18nText(registerText, 'voice.register', 'Register Voice');
@@ -1691,7 +1703,7 @@ function updateRefLanguageForVoiceSource(provider) {
             syncVoiceCloneSelectDropdowns(select, { rebuild: true });
         }
     } else {
-        setVoiceCloneI18nText(label, 'voice.refLanguage', '参考音频语言');
+        setVoiceCloneI18nText(label, 'voice.remote.ref_language', '参考语言');
         setVoiceCloneI18nText(hint, 'voice.refLanguageNote', '选择上传音频的语种');
         if (warnTip) warnTip.hidden = false;
         Array.from(select.options).forEach(option => {
@@ -1873,7 +1885,7 @@ function switchCloneMethod(method) {
         btnDirectLinkClone.classList.remove('active');
         btnDirectLinkClone.setAttribute('aria-selected', 'false');
         btnDirectLinkClone.setAttribute('tabindex', '-1');
-        fileCloneSection.style.display = 'block';
+        fileCloneSection.style.display = '';
         fileCloneSection.inert = false;
         directLinkCloneSection.style.display = 'none';
         directLinkCloneSection.inert = true;
@@ -2810,6 +2822,7 @@ async function playPreview(voiceId, btn, options = {}) {
         if (audioSrc && activeVoicePreviewSessions.get(voiceIdKey) === session) {
             const audio = new Audio(audioSrc);
             session.audio = audio;
+            window.VoiceStage?.watchPreview(audio, session.buttons);
             let playbackFinished = false;
             const restorePreviewButton = () => {
                 if (playbackFinished) return;
@@ -2883,7 +2896,11 @@ async function loadVoices() {
         }
     };
 
-    const applyVoiceListSwap = (mutate) => {
+    const applyVoiceListSwap = (buildList) => {
+        const mutate = () => {
+            buildList();
+            window.VoiceStage?.decorateList(container);
+        };
         if (window.NekoUI && typeof window.NekoUI.smoothSwap === 'function') {
             window.NekoUI.smoothSwap(container, mutate, { content: container });
         } else {
@@ -3014,7 +3031,7 @@ async function loadVoices() {
                 previewBtn.className = 'voice-preview-btn';
                 previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
-                fillVoiceActionButton(previewBtn, 'volume', previewText);
+                fillVoiceActionButton(previewBtn, 'media-play', previewText);
                 attachVoicePreviewButton(voiceId, previewBtn);
                 previewBtn.onclick = (event) => {
                     event.stopPropagation();
@@ -3092,7 +3109,7 @@ async function loadVoices() {
             previewBtn.className = 'voice-preview-btn';
             previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
             const previewText = window.t ? window.t('voice.preview') : '预览';
-            fillVoiceActionButton(previewBtn, 'volume', previewText);
+            fillVoiceActionButton(previewBtn, 'media-play', previewText);
             const previewOptions = { source, provider, origin, overwrite_status, overwrite_operation_id, remote_revision };
             const previousPreview = activeVoicePreviewSessions.get(String(voiceId));
             if (previousPreview && previousPreview.cacheIdentity !== voicePreviewCacheIdentity(previewOptions)) {
@@ -3193,7 +3210,7 @@ async function loadVoices() {
             // 用户注册音色与预设音色之间的分隔线
             if (voicesArray.length > 0) {
                 const divider = document.createElement('div');
-                divider.style.cssText = 'border-top: 1px dashed #b0d4f1; margin: 12px 0; padding-top: 8px; color: #90b8d8; font-size: 12px; text-align: center;';
+                divider.className = 'voice-list-divider';
                 const freeLabel = window.t ? window.t('voice.freePresetLabel') : '免费预设音色';
                 divider.textContent = freeLabel;
                 container.appendChild(divider);
@@ -3235,7 +3252,7 @@ async function loadVoices() {
                 previewBtn.className = 'voice-preview-btn';
                 previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
-                fillVoiceActionButton(previewBtn, 'volume', previewText);
+                fillVoiceActionButton(previewBtn, 'media-play', previewText);
                 attachVoicePreviewButton(voiceId, previewBtn);
                 previewBtn.onclick = (event) => {
                     event.stopPropagation();
@@ -3279,7 +3296,7 @@ async function loadVoices() {
                     || (data.free_voices && Object.keys(data.free_voices).length > 0);
                 if (hasPriorContent) {
                     const divider = document.createElement('div');
-                    divider.style.cssText = 'border-top: 1px dashed #b0d4f1; margin: 12px 0; padding-top: 8px; color: #90b8d8; font-size: 12px; text-align: center;';
+                    divider.className = 'voice-list-divider';
                     divider.textContent = formatNativeVoiceLabel(nativeEntries);
                     container.appendChild(divider);
                 }
@@ -3318,7 +3335,7 @@ async function loadVoices() {
                     previewBtn.className = 'voice-preview-btn';
                     previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                     const previewText = window.t ? window.t('voice.preview') : '预览';
-                    fillVoiceActionButton(previewBtn, 'volume', previewText);
+                    fillVoiceActionButton(previewBtn, 'media-play', previewText);
                     attachVoicePreviewButton(voiceId, previewBtn);
                     previewBtn.onclick = (event) => {
                         event.stopPropagation();

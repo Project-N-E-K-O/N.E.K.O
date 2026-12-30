@@ -60,7 +60,6 @@ body {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 
 /* ---------- 表单主卡与音色列表卡：标准 .nk-card 材质 ---------- */
@@ -212,9 +211,8 @@ body {
   display: none;
 }
 
-/* 参考音频语言：紧凑警示角标 + 悬停/聚焦浮层 */
+/* 两个警示图标共用 .voice-settings 作为定位基准，避免遮住相邻的下拉框。 */
 .vc-warn-tip {
-  position: relative;
   display: inline-flex;
   align-items: center;
 }
@@ -235,14 +233,12 @@ body {
   background: transparent;
   color: var(--nk-warn);
   cursor: help;
-  transition: border-color var(--nk-t-fast) ease, background-color var(--nk-t-fast) ease,
-    transform var(--nk-t-fast) var(--nk-ease);
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
 }
 
 .vc-warn-tip-btn:hover,
 .vc-warn-tip-btn:focus-visible {
   background: var(--nk-warn-soft);
-  transform: scale(1.06);
 }
 
 .vc-warn-tip-btn > .nk-icon {
@@ -253,30 +249,47 @@ body {
 
 .vc-warn-tip-pop {
   position: absolute;
-  left: 0;
-  bottom: calc(100% + 8px);
+  inset-inline-start: 0;
+  bottom: calc(100% + 14px);
   z-index: var(--nk-z-popover);
-  width: max-content;
-  max-width: min(260px, 70vw);
-  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 8px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 12px 16px;
   border-radius: var(--nk-r-ctl);
-  border: 1px solid color-mix(in srgb, var(--nk-warn) 35%, var(--nk-line-strong));
-  background: var(--nk-surface-solid);
-  color: var(--nk-ink);
-  box-shadow: var(--nk-shadow-2);
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
-  line-height: 1.5;
+  border: 1px solid color-mix(in srgb, var(--nk-warn) 35%, transparent);
+  background: linear-gradient(var(--nk-warn-soft), var(--nk-warn-soft)), var(--nk-surface-solid);
+  color: var(--nk-warn);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--nk-warn) 10%, transparent);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+  text-align: start;
+  overflow-wrap: anywhere;
   white-space: normal;
   pointer-events: none;
+  visibility: hidden;
   opacity: 0;
   translate: 0 4px;
   transition: opacity var(--nk-t-fast) var(--nk-ease),
     translate var(--nk-t-fast) var(--nk-ease);
 }
 
-.vc-warn-tip:hover .vc-warn-tip-pop,
-.vc-warn-tip:focus-within .vc-warn-tip-pop {
+.vc-warn-tip-pop > .nk-icon { width: 18px; height: 18px; }
+.vc-warn-tip-pop > strong {
+  font: var(--nk-type-row);
+  font-weight: 600;
+  letter-spacing: var(--nk-type-row-track);
+}
+.vc-warn-tip-pop > span {
+  grid-column: 1 / -1;
+  text-wrap: balance;
+}
+.vc-warn-tip-pop.is-visible {
+  visibility: visible;
   opacity: 1;
   translate: 0 0;
 }
@@ -911,11 +924,8 @@ body {
 .voice-list-bg {
   max-height: 440px;
   overflow-y: auto;
-  padding: 10px 6px 4px 2px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  scrollbar-gutter: stable;
 }
 
 .voice-list-loading,
@@ -927,17 +937,8 @@ body {
   letter-spacing: var(--nk-type-hint-track);
 }
 
-/* 接管 JS 注入的虚线分割条与「预设/原生」徽章内联样式 */
-#voice-list-container > div[style*="border-top"] {
-  border-top: 1px dashed var(--nk-line) !important;
-  color: var(--nk-ink-3) !important;
-  font: var(--nk-type-group) !important;
-  letter-spacing: var(--nk-type-group-track) !important;
-  margin: 8px 0 2px !important;
-  padding: 10px 4px 2px !important;
-}
-
-#voice-list-container .voice-name > span[style] {
+/* 接管 JS 注入的「预设/原生」徽章内联样式 */
+#voice-list-container .voice-options > span[style] {
   display: inline-flex !important;
   align-items: center !important;
   background: var(--nk-primary-soft) !important;
@@ -2063,6 +2064,134 @@ body {
 .remote-voice-dialog :focus-visible {
   outline: 2px solid var(--nk-primary-ink-base);
   outline-offset: 2px;
+}
+
+/* 与角色卡列表共用冰晶折光层，退场时保留同一材质。 */
+.remote-voice-import.nk-glass--ice {
+  background: var(--nk-glass-ice);
+  border-color: var(--nk-card-edge);
+  box-shadow: var(--nk-card-shadow);
+}
+
+.remote-voice-import .remote-voice-header {
+  padding-bottom: 0;
+  border: 0;
+}
+
+.remote-voice-identity,
+.remote-voice-identity h3,
+.remote-voice-list-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2) var(--nk-s-3);
+  overflow-wrap: anywhere;
+}
+
+.remote-voice-identity h3 {
+  flex-wrap: nowrap;
+  color: var(--nk-ink-ice);
+}
+
+.remote-voice-identity .nk-icon {
+  flex: none;
+  color: var(--nk-icon);
+  width: var(--nk-s-6);
+  height: var(--nk-s-6);
+}
+
+.remote-voice-identity .remote-voice-provider {
+  margin: 0;
+  padding: var(--nk-s-1) var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+.remote-voice-import .remote-voice-toolbar {
+  position: relative;
+  margin: var(--nk-s-5) 0 0;
+}
+
+.remote-voice-toolbar > .nk-icon {
+  position: absolute;
+  inset-inline-start: var(--nk-s-4);
+  width: 18px;
+  height: 18px;
+  color: var(--nk-icon);
+  pointer-events: none;
+}
+
+.remote-voice-import input:is([type="search"], [type="text"]) {
+  height: 40px;
+  padding-inline: var(--nk-s-4);
+  background: var(--nk-glass-raise);
+}
+
+.remote-voice-import .remote-voice-toolbar > .nk-icon + input {
+  padding-inline-start: 44px;
+}
+
+.remote-voice-import .remote-voice-toolbar .nk-btn {
+  min-height: 40px;
+  --nk-btn-r: var(--nk-r-pill);
+}
+
+.remote-voice-import :is(.remote-voice-list-actions, .remote-voice-footer) .nk-btn {
+  height: auto;
+  min-height: 40px;
+  max-width: 100%;
+  padding-block: var(--nk-s-2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.remote-voice-import .remote-voice-table-scroll {
+  margin-top: var(--nk-s-4);
+  background: var(--nk-glass-raise);
+}
+
+.remote-voice-import .remote-voice-table-scroll:has(tbody:empty) { display: none; }
+.remote-voice-import .remote-voice-table-scroll th { background: var(--nk-sky-a); }
+
+.remote-voice-list-actions {
+  margin-top: var(--nk-s-4);
+  gap: var(--nk-s-2);
+}
+
+.remote-voice-list-actions .nk-btn:is(.remote-voice-link, .remote-voice-more) {
+  margin: 0;
+  min-height: 36px;
+  --nk-btn-r: var(--nk-r-pill);
+}
+
+.remote-voice-import:has(tbody:empty) .remote-voice-list-actions {
+  justify-content: center;
+  margin-bottom: var(--nk-s-6);
+}
+
+.remote-voice-import:has(tbody:empty) :is(.remote-voice-hint, [role="status"]:not(:empty)) {
+  text-align: center;
+  text-wrap: balance;
+  margin: var(--nk-s-6) auto 0;
+}
+
+.remote-voice-import :is(.remote-voice-setup, .remote-voice-error):not(:empty) {
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--nk-s-2) var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-danger-soft);
+}
+
+.remote-voice-import .remote-voice-setup:not(:empty) {
+  color: var(--nk-warn);
+  background: var(--nk-warn-soft);
+}
+
+.remote-voice-import .remote-voice-footer {
+  margin-top: var(--nk-s-5);
 }
 
 /* ---------- 响应式断点（780px 紧凑弹窗边距；保留 420×820 窄视口远程弹窗表格横滚契约） ---------- */

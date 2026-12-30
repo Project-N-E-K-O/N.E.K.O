@@ -838,9 +838,8 @@ def test_voice_identity_preserves_560px_readiness_breakpoint(page: Page) -> None
 
 
 @pytest.mark.frontend
-def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Page) -> None:
+def test_voice_clone_desktop_stage_and_import_button_alignment(page: Page) -> None:
     _mount_page(page, "voice_clone", theme="light", viewport=(1180, 780))
-    # Wide desktop viewport (>= 960px) shows dual-column studio by default without needing maximize.
     page.evaluate(
         """() => {
             const select = document.getElementById('voiceProvider');
@@ -852,7 +851,8 @@ def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Pag
     page.wait_for_timeout(80)
     layout = page.evaluate(
         """() => {
-            const form = document.querySelector('.voice-register-main').getBoundingClientRect();
+            const form = document.querySelector('.voice-settings').getBoundingClientRect();
+            const scene = document.querySelector('.voice-scene').getBoundingClientRect();
             const list = document.querySelector('.voice-list-section').getBoundingClientRect();
             const dropdown = document.querySelector('.remote-voice-provider-controls .api-provider-dropdown');
             const btn = document.getElementById('importExistingVoice');
@@ -860,20 +860,21 @@ def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Pag
             const btnRect = btn ? btn.getBoundingClientRect() : null;
             const registerBtn = document.querySelector('.register-voice-btn').getBoundingClientRect();
             return {
-                dualColumn: list.left > form.left + 100 && Math.abs(list.top - form.top) < 40,
-                columnsBottomAligned: Math.abs(list.bottom - form.bottom) <= 2,
+                threeColumns: form.width > 0 && scene.width > 0 && list.width > 0
+                    && form.right <= scene.left && scene.right <= list.left,
+                sidesAligned: Math.abs((form.top + form.bottom - list.top - list.bottom) / 2) < 20,
                 importAligned: Boolean(
                     dropRect && btnRect && btnRect.width > 0
-                    && btnRect.left >= dropRect.right - 1
-                    && Math.abs(btnRect.top - dropRect.top) < 12
+                    && btnRect.top >= form.bottom
+                    && Math.abs(btnRect.right - dropRect.right) <= 2
                 ),
                 submitAboveFold: registerBtn.bottom <= 780,
             };
         }"""
     )
     assert layout == {
-        "dualColumn": True,
-        "columnsBottomAligned": True,
+        "threeColumns": True,
+        "sidesAligned": True,
         "importAligned": True,
         "submitAboveFold": True,
     }
@@ -983,7 +984,7 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
 
 
 @pytest.mark.frontend
-def test_voice_clone_narrow_420px_keeps_provider_and_import_on_same_row(page: Page) -> None:
+def test_voice_clone_narrow_420px_aligns_import_below_settings(page: Page) -> None:
     _mount_page(page, "voice_clone", theme="light", viewport=(420, 820))
     page.evaluate(
         """() => {
@@ -1001,13 +1002,14 @@ def test_voice_clone_narrow_420px_keeps_provider_and_import_on_same_row(page: Pa
             const dropRect = dropdown.getBoundingClientRect();
             const btnRect = btn.getBoundingClientRect();
             return {
-                sameRow: btnRect.left >= dropRect.right - 1 && Math.abs(btnRect.top - dropRect.top) < 12,
+                aligned: btnRect.top >= document.getElementById('prefix').getBoundingClientRect().bottom
+                    && Math.abs(btnRect.right - dropRect.right) <= 2,
                 dropdownWideEnough: dropRect.width >= 160,
                 fitsViewport: btnRect.right <= 420.5,
             };
         }"""
     )
-    assert layout == {"sameRow": True, "dropdownWideEnough": True, "fitsViewport": True}
+    assert layout == {"aligned": True, "dropdownWideEnough": True, "fitsViewport": True}
 
 
 @pytest.mark.frontend
@@ -1459,6 +1461,8 @@ def test_small_buttons_follow_canonical_neko_ui_variants_and_hover_feedback(page
             page.locator("#voice-identity-profile-manage > summary").click()
         assert page.evaluate("() => document.querySelectorAll('.nk-btn--danger-quiet').length") == 0
         for sel, expected_variant in items:
+            if page_key == "voice_clone" and sel == ".voice-delete-btn":
+                page.locator(".voice-list-item:has(.voice-delete-btn) .voice-more").first.click()
             loc = page.locator(sel).first
             loc.wait_for(state="visible", timeout=5000)
             page.mouse.move(4, 4)
@@ -1495,6 +1499,8 @@ def test_small_buttons_follow_canonical_neko_ui_variants_and_hover_feedback(page
     # Starlight (dark) tonal & danger buttons must also change backgroundColor on hover (brightening over dark glass).
     _mount_page(page, "voice_clone", theme="dark", viewport=(1180, 780))
     for sel, expected_variant in ((".voice-preview-btn", "tonal"), (".voice-delete-btn", "danger")):
+        if sel == ".voice-delete-btn":
+            page.locator(".voice-list-item:has(.voice-delete-btn) .voice-more").first.click()
         loc = page.locator(sel).first
         loc.wait_for(state="visible", timeout=5000)
         page.mouse.move(4, 4)
@@ -2342,7 +2348,7 @@ def test_voice_clone_preview_button_motion_and_remote_voice_modal_styling(page: 
             const playingOpacity = parseFloat(getComputedStyle(btn).opacity);
             const playingFlashed = btn.classList.contains('is-just-lit');
             const playingAnim = getComputedStyle(btn).animationName;
-            const playingWaveAnim = getComputedStyle(btn, '::before').animationName;
+            const playingWaveAnim = getComputedStyle(btn.parentElement.querySelector('.voice-mini-wave line')).animationName;
             setVoicePreviewButtonState(btn, 'idle');
             const idleCs = getComputedStyle(btn);
             return {
@@ -2362,7 +2368,7 @@ def test_voice_clone_preview_button_motion_and_remote_voice_modal_styling(page: 
     assert preview_motion["playingOpacity"] >= 0.99
     assert preview_motion["playingFlashed"] is True
     assert preview_motion["playingAnim"] == "nk-wash"
-    assert preview_motion["playingWaveAnim"] == "vc-preview-pulse"
+    assert preview_motion["playingWaveAnim"] == "voice-preview-wave"
     assert preview_motion["idleRestored"] is True
 
     # Open the "导入已有音色" modal and verify zero naked buttons, non-wrapping headers, and ghost fade-out on close.
@@ -2890,106 +2896,32 @@ def test_async_list_refresh_uses_smooth_swap_in_both_themes(page: Page, theme: s
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_voice_preview_button_no_morph_in_zh_and_smooth_inline_size_for_long_locales(
-    page: Page,
-    theme: str,
-) -> None:
-    """Preview button must keep a settled rock-steady width in zh-CN across idle/loading/playing/idle,
-    and smoothly animate inline-size via WAAPI without stretching sibling buttons in long locales."""
-    _mount_page(page, "voice_clone", theme=theme, viewport=(1180, 820))
-    zh_check = page.evaluate(
-        """async () => {
-            document.documentElement.lang = 'zh-CN';
-            const origT = window.t;
-            window.t = (k) => ({
-                'voice.loading': '加载中...',
-                'voice.previewing': '正在预览',
-            }[k] || (origT ? origT(k) : k));
-            const btn = document.querySelector('.voice-preview-btn');
-            const del = btn.parentElement.querySelector('.voice-delete-btn');
-            const widthAnims = () => (btn.getAnimations ? btn.getAnimations() : []).filter(
-                (a) => a.effect && a.effect.getKeyframes().some((kf) => 'width' in kf),
-            );
-            const settleAndMeasure = async () => {
-                const startedWidthAnims = widthAnims().length;
-                const anims = btn.getAnimations ? btn.getAnimations({ subtree: false }) : [];
-                const finite = anims.filter((a) => {
-                    const t = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
-                    return !t || t.iterations !== Infinity;
+@pytest.mark.parametrize("lang", ["zh-CN", "es"])
+def test_voice_preview_button_and_wave_stay_aligned_across_states(page: Page, theme: str, lang: str) -> None:
+    _mount_page(page, "voice_clone", theme=theme, viewport=(1180, 820), lang=lang)
+    states = page.locator(".voice-actions > .voice-preview-btn").first.evaluate(
+        """async btn => {
+            const wave = btn.parentElement.querySelector('.voice-mini-wave');
+            const more = btn.parentElement.querySelector('.voice-more');
+            const snapshots = [];
+            for (const state of ['idle', 'loading', 'playing', 'idle']) {
+                setVoicePreviewButtonState(btn, state);
+                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                snapshots.push({
+                    label: btn.textContent.trim(),
+                    width: btn.getBoundingClientRect().width,
+                    wave: wave.getBoundingClientRect().width,
+                    more: more.getBoundingClientRect().x,
+                    stable: !btn.style.width && !btn.getAnimations().some(a =>
+                        a.effect.getKeyframes().some(frame => 'width' in frame || 'inlineSize' in frame)),
                 });
-                await Promise.allSettled(finite.map((a) => a.finished));
-                if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
-                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-                return {
-                    w: Math.round(btn.getBoundingClientRect().width * 10) / 10,
-                    delW: del ? Math.round(del.getBoundingClientRect().width * 10) / 10 : 0,
-                    inlineWidthCleared: btn.style.width === '',
-                    startedWidthAnims,
-                };
-            };
-            const idle = await settleAndMeasure();
-            setVoicePreviewButtonState(btn, 'loading');
-            const loading = await settleAndMeasure();
-            setVoicePreviewButtonState(btn, 'playing');
-            const playing = await settleAndMeasure();
-            setVoicePreviewButtonState(btn, 'idle');
-            const back = await settleAndMeasure();
-            window.t = origT;
-            return { idle, loading, playing, back };
+            }
+            return snapshots;
         }"""
     )
-    for phase_name in ("idle", "loading", "playing", "back"):
-        phase = zh_check[phase_name]
-        assert phase["inlineWidthCleared"] is True, f"{phase_name} kept inline width: {phase}"
-        assert abs(phase["w"] - zh_check["idle"]["w"]) <= 0.5, f"zh-CN width drifted on {phase_name}: {zh_check}"
-        assert abs(phase["delW"] - zh_check["idle"]["delW"]) <= 0.5, f"sibling delete drifted: {zh_check}"
-        if phase_name != "idle":
-            assert phase["startedWidthAnims"] == 0, f"zh-CN {phase_name} started width tween: {phase}"
-
-    long_locale_check = page.evaluate(
-        """() => {
-            document.documentElement.lang = 'es';
-            const origT = window.t;
-            window.t = (k) => ({
-                'voice.loading': 'Cargando...',
-                'voice.previewing': 'Reproduciendo vista previa',
-            }[k] || (origT ? origT(k) : k));
-            const btn = document.querySelector('.voice-preview-btn');
-            const del = btn.parentElement.querySelector('.voice-delete-btn');
-            const btnBefore = Math.round(btn.getBoundingClientRect().width);
-            const delBefore = del ? Math.round(del.getBoundingClientRect().width) : 0;
-            setVoicePreviewButtonState(btn, 'playing');
-            const expandAnims = btn.getAnimations().filter(a => a.effect && a.effect.getKeyframes().some(kf => 'width' in kf));
-            expandAnims.forEach((a) => {
-                a.pause();
-                const dur = Number(a.effect && a.effect.getComputedTiming().duration) || 360;
-                a.currentTime = dur * 0.9;
-            });
-            const btnDuring = Math.round(btn.getBoundingClientRect().width);
-            const delDuring = del ? Math.round(del.getBoundingClientRect().width) : 0;
-            if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
-            const btnAfter = Math.round(btn.getBoundingClientRect().width);
-            const delAfter = del ? Math.round(del.getBoundingClientRect().width) : 0;
-            setVoicePreviewButtonState(btn, 'idle');
-            const retractAnims = btn.getAnimations().filter(a => a.effect && a.effect.getKeyframes().some(kf => 'width' in kf));
-            if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
-            window.t = origT;
-            return {
-                expandHasWidthAnim: expandAnims.length > 0,
-                retractHasWidthAnim: retractAnims.length > 0,
-                btnExpandedNearPeak: btnDuring > btnBefore && btnAfter >= btnDuring,
-                delStayedConstantDuring: delBefore > 0 && delBefore === delDuring,
-                delStayedConstantAfter: delBefore > 0 && delBefore === delAfter,
-            };
-        }"""
-    )
-    assert long_locale_check == {
-        "expandHasWidthAnim": True,
-        "retractHasWidthAnim": True,
-        "btnExpandedNearPeak": True,
-        "delStayedConstantDuring": True,
-        "delStayedConstantAfter": True,
-    }
+    assert all(s["label"] and s["stable"] and s["width"] == 32 for s in states), states
+    assert len({s["label"] for s in states}) == 3 and states[0] == states[-1]
+    assert states[0]["wave"] > 0 and len({(s["wave"], s["more"]) for s in states}) == 1
 
 
 @pytest.mark.frontend
@@ -4976,9 +4908,10 @@ def test_voice_clone_import_table_no_overflow_single_line_seg_star_radio_and_dar
             seg_audit = page.evaluate(
                 """() => {
                     const segs = Array.from(document.querySelectorAll('.clone-method-toggle.nk-seg'));
-                    const segTops = segs.map((s) => Math.round(s.getBoundingClientRect().top));
+                    const [source, method] = segs.map(s => s.getBoundingClientRect());
                     return {
-                        alignedAcrossGrid: segTops.length >= 2 && Math.max(...segTops) - Math.min(...segTops) <= 2,
+                        alignedAcrossGrid: segs.length === 2 && method.top >= source.bottom
+                            && Math.abs((source.left + source.right - method.left - method.right) / 2) <= 2,
                         items: segs.map((seg) => {
                             const rect = seg.getBoundingClientRect();
                             const btns = Array.from(seg.querySelectorAll('button')).filter((b) => !b.hidden && b.getBoundingClientRect().width > 0);

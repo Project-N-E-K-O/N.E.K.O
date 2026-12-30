@@ -1,0 +1,654 @@
+/* 音色注册 • 星空舞台。背景单独分层，控件沿用 Neko UI 主题。 */
+.voice-sky {
+  --art-height: 80.5%;
+  --art-left: 13.2vw;
+  --art-right: 12.2vw;
+  position: fixed;
+  inset: 58px 0 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse 70% 47% at 38% 78%, color-mix(in srgb, var(--nk-primary) 34%, transparent), transparent),
+    linear-gradient(145deg, var(--nk-bg) 5%, var(--nk-surface-sunken) 77%, var(--nk-bg)), var(--nk-glass-sky);
+}
+.voice-sky::before, .voice-sky::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.voice-sky::before {
+  height: var(--art-height);
+  box-sizing: border-box;
+  /* 仅拉伸两翼的云层，保持星轨与中列对齐 */
+  border-inline: solid transparent;
+  border-inline-width: var(--art-left) var(--art-right);
+  border-image: url(../assets/voice/orbit-day.png) 0 5% fill stretch;
+  filter: saturate(.77);
+  opacity: .92;
+  mask-image: linear-gradient(black 88%, transparent);
+}
+.voice-sky::after {
+  --mist: var(--nk-surface-solid);
+  background: radial-gradient(ellipse 24% 37% at 12% 49%, var(--mist), transparent),
+    radial-gradient(ellipse 24% 37% at 88% 49%, var(--mist), transparent),
+    radial-gradient(ellipse 25% 20% at 50% 21%, color-mix(in srgb, var(--mist) 60%, transparent), transparent);
+  opacity: .83;
+}
+:root[data-theme="dark"] .voice-sky {
+  top: 0;
+  --art-height: 100%;
+  --art-left: 0px;
+  --art-right: 0px;
+  /* 夜景原画 1507 × 1044。上方 26% 随宽度缩放以保持月牙比例，下方 48% 锚定湖面。 */
+  --star-band: clamp(22vh, 18.01vw, 32vh);
+}
+:root[data-theme="dark"] .voice-sky::before {
+  border-block: solid transparent;
+  border-block-width: var(--star-band) 48vh;
+  border-image: url(../assets/voice/orbit-night.png?v=2) 26% 0 48% fill stretch;
+  filter: saturate(.9);
+  mask-image: none;
+}
+:root[data-theme="dark"] .voice-sky::after { opacity: .46; }
+/* 星点跟随原画中间未拉伸的区域。 */
+.voice-constellation {
+  position: absolute;
+  inset: 0 var(--art-right) auto var(--art-left);
+  height: var(--art-height);
+}
+.voice-constellation i {
+  position: absolute;
+  translate: -50% -50%;
+  width: clamp(16px, 2vw, 32px);
+  aspect-ratio: 1;
+  opacity: 0;
+  background: var(--nk-star);
+  mask: var(--nk-star-mask) center/contain no-repeat;
+}
+.voice-constellation i:nth-child(1) { left: 3.35%; top: 5.5%; }
+.voice-constellation i:nth-child(2) { left: 7.25%; top: 12.9%; }
+.voice-constellation i:nth-child(3) { left: 12.95%; top: 14.1%; }
+.voice-constellation i:nth-child(4) { left: 13.85%; top: 16%; }
+.voice-constellation i:nth-child(5) { left: 25.4%; top: 15.6%; }
+.voice-constellation i:nth-child(n+6) { display: none; }
+[data-theme="dark"] .voice-constellation { height: var(--star-band); }
+[data-theme="dark"] .voice-constellation i { display: block; }
+[data-theme="dark"] .voice-constellation i:nth-child(1) { left: 10.22%; top: 44.2%; }
+[data-theme="dark"] .voice-constellation i:nth-child(2) { left: 5.97%; top: 58.6%; }
+[data-theme="dark"] .voice-constellation i:nth-child(3) { left: 5.84%; top: 72.2%; }
+[data-theme="dark"] .voice-constellation i:nth-child(4) { left: 11.81%; top: 84.4%; }
+[data-theme="dark"] .voice-constellation i:nth-child(5) { left: 13.87%; top: 79.6%; }
+[data-theme="dark"] .voice-constellation i:nth-child(6) { left: 16.59%; top: 96.2%; }
+[data-theme="dark"] .voice-constellation i:nth-child(7) { left: 31.85%; top: 84.4%; }
+@keyframes voice-starlight {
+  0%, 100% { opacity: 0; scale: .25; }
+  35% { opacity: .9; scale: 1.12; }
+}
+.voice-clone-page .container-content {
+  display: grid;
+  width: min(100%, 1620px);
+  max-width: none;
+  padding: 0 4.6%;
+  margin: auto;
+  grid-template-columns: 24% 52% 24%;
+  grid-template-rows: 28% 43% 13% 16%;
+  gap: 0;
+  place-items: center;
+}
+.voice-register-main, .voice-meta-grid { display: contents; }
+.voice-scene {
+  grid-area: 2/2;
+  width: min(47vw, 73vh, 784px);
+  aspect-ratio: 2;
+  pointer-events: none;
+  translate: 0 -12%;
+}
+#voice-wave {
+  display: block;
+  width: 100%;
+  color: var(--nk-star);
+  filter: drop-shadow(0 0 3px currentColor) drop-shadow(0 0 9px currentColor);
+}
+#voice-wave line {
+  stroke-width: clamp(2.6px, min(.35vw, .56vh), 5.6px);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #voice-wave line { transition: scale var(--nk-t-fast) var(--nk-ease); }
+  #voice-wave.is-pulsing line {
+    animation: voice-response var(--nk-t-glow) var(--nk-ease) var(--pulse-delay);
+  }
+  .voice-constellation .is-lit { animation: voice-starlight var(--nk-t-glow) var(--nk-ease); }
+}
+@keyframes voice-response {
+  0%, 100% { transform: scaleY(1); }
+  16% { transform: scaleY(.68); }
+  38% { transform: scaleY(var(--pulse-height)); }
+  70% { transform: scaleY(.88); }
+}
+.voice-mode-grid {
+  grid-area: 1/2;
+  align-self: end;
+  /* 设计模式收起克隆方式时仍保留第二行，保持主切换栏位置不变。 */
+  display: grid;
+  grid-template-rows: auto minmax(28px, auto);
+  width: min(100%, 340px);
+  margin: 0;
+  padding-bottom: clamp(8px, 2vh, 24px);
+  gap: 16px;
+  align-items: stretch;
+}
+#cloneMethodRow { grid-row: 2; }
+.voice-mode-grid .voice-source-toggle { max-width: 100%; background: var(--nk-surface-1); }
+.voice-mode-grid .clone-method-btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+}
+#cloneMethodRow .clone-method-toggle,
+#cloneMethodRow .clone-method-btn {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--nk-ink);
+  flex: none;
+  width: auto;
+  padding: 0;
+  min-height: 28px;
+  height: auto;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+}
+#cloneMethodRow .clone-method-toggle {
+  margin: auto;
+  gap: 30px;
+  min-width: min(240px, 100%);
+  max-width: 100%;
+  justify-content: center;
+}
+#cloneMethodRow .clone-method-btn { min-width: 0; flex-shrink: 1; }
+#cloneMethodRow:lang(ru) .clone-method-toggle { gap: 16px; }
+#cloneMethodRow:lang(ru) .clone-method-btn { font: var(--nk-type-value); letter-spacing: 0; }
+#cloneMethodRow .clone-method-btn::before {
+  content: "";
+  display: block;
+  position: static;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+  border: 1px solid var(--nk-line-strong);
+}
+#cloneMethodRow [aria-selected="true"]::before {
+  background: var(--nk-lit);
+  border-color: transparent;
+}
+#cloneMethodRow [aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 10px;
+  translate: -50% -50%;
+  width: 12px;
+  height: 12px;
+  mask: var(--nk-star-mask) center/contain no-repeat;
+  background: var(--nk-star);
+}
+.voice-settings, .voice-list-section {
+  grid-row: 2;
+  width: 100%;
+  min-width: 0;
+  position: relative;
+  translate: 0 -7%;
+}
+.voice-settings {
+  grid-column: 1;
+  justify-self: start;
+  display: grid;
+  gap: clamp(14px, 3vh, 34px);
+  max-width: 295px;
+  z-index: 2;
+}
+.voice-settings .field-row {
+  display: grid;
+  grid-template-columns: 36% 64%;
+  min-width: 0;
+  align-items: center;
+  margin: 0;
+}
+.voice-settings .field-row > label:not(.hint),
+.voice-settings .field-label-line { margin: 0; }
+.voice-settings .field-label-line { gap: 4px; }
+.voice-settings .field-required-star { margin: 0; }
+.voice-settings .field-hint-line { grid-area: 2/1/3/-1; margin: 0; }
+.voice-settings .voice-vllm-row { display: flex; }
+.voice-settings .api-provider-dropdown, .voice-settings .remote-voice-provider-controls { min-width: 0; width: 100%; }
+.voice-settings .api-provider-dropdown-trigger, .voice-settings #prefix {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 14px;
+  background: var(--nk-surface-1);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  text-overflow: ellipsis;
+}
+.voice-settings #importExistingVoice { justify-self: end; margin-top: -8px; }
+@media (min-width: 901px) and (min-height: 571px) {
+  .voice-settings #importExistingVoice { position: absolute; top: calc(100% + 22px); right: 0; }
+}
+#workshopVoiceSource { grid-area: 2/2; width: 94%; z-index: 1; }
+.container-content:has(#workshopVoiceSource:not([style*="display: none"])) .voice-scene { display: none; }
+
+/* 三种输入共用一个外框，提示浮在上方，不改变声波和主按钮的位置。 */
+.clone-input-container {
+  grid-area: 3/2;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 64px;
+  width: min(96%, 640px);
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-1);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--nk-shadow-2);
+  align-items: center;
+  overflow: visible;
+}
+.voice-entry {
+  position: relative;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.voice-entry .section-label {
+  margin: 0;
+  padding: var(--nk-s-2);
+  border-radius: 50%;
+  cursor: help;
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+.voice-entry:focus-within .section-label,
+.voice-entry .section-label:hover { background: var(--nk-primary-soft); }
+.voice-entry .field-row { flex: 1; min-width: 0; margin: 0; }
+.voice-entry .field-row :is(input[type="url"], textarea) {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  min-height: 0;
+  height: 44px;
+  padding: 2px 4px;
+  font: var(--nk-type-row);
+  line-height: 20px;
+  resize: none;
+}
+.voice-entry #voiceDesignPrompt {
+  field-sizing: content;
+  height: auto;
+  min-height: 24px;
+  max-height: 44px;
+}
+.clone-input-container:has(.voice-entry :focus) { border-color: var(--nk-primary); }
+.voice-entry-help {
+  position: absolute;
+  z-index: var(--nk-z-popover);
+  inset-inline-start: -8px;
+  bottom: calc(100% + 26px);
+  width: max-content;
+  max-width: min(510px, 100% + 16px);
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: var(--nk-s-1) 14px;
+  padding: 14px 18px 14px 15px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  cursor: auto;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  translate: 0 4px;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    translate var(--nk-t-fast) var(--nk-ease), visibility var(--nk-t-fast);
+}
+.voice-entry-help > .nk-icon {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  color: var(--nk-primary-ink-base);
+}
+.voice-entry-help .hint {
+  grid-column: 2;
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+/* 小尖角指向信息图标，透明区域让鼠标可以从图标移入提示。 */
+.voice-entry-help::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 18px;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
+  background: inherit;
+  border-right: inherit;
+  border-bottom: inherit;
+  rotate: 45deg;
+}
+.voice-entry .section-label:hover::before,
+.voice-entry:focus-within .section-label::before {
+  content: "";
+  position: absolute;
+  bottom: calc(50% + 16px);
+  inset-inline-start: 0;
+  width: 34px;
+  height: calc(50% + 12px);
+}
+.voice-entry:focus-within .voice-entry-help,
+.voice-entry .section-label:hover .voice-entry-help {
+  pointer-events: auto;
+  visibility: visible;
+  opacity: 1;
+  translate: none;
+}
+#fileCloneSection, .file-input-wrapper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  flex-wrap: nowrap;
+}
+#fileCloneSection .section-label { width: auto; margin: 0; }
+#fileCloneSection .file-input-wrapper { flex: none; }
+#fileCloneSection.has-file .file-input-wrapper { width: 100%; }
+#fileInputLabel { order: 1; }
+#audioFile:focus-visible + label { outline: 2px solid var(--nk-primary); }
+#fileNameDisplay {
+  max-width: 24%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
+}
+.file-input-wrapper .nk-slider { min-width: 32px; width: auto; flex: 1; }
+.file-input-wrapper time {
+  font: var(--nk-type-value);
+  color: var(--nk-ink-2);
+  font-variant-numeric: tabular-nums;
+  border-inline-end: 1px solid var(--nk-line);
+  padding: 3px 16px 3px 0;
+}
+.file-input-wrapper [hidden], .file-input-wrapper:not(:has(#local-play:not([hidden]))) .nk-slider { display: none; }
+.register-voice-btn {
+  grid-area: 4/2;
+  align-self: start;
+  margin-top: 1.2vh;
+  width: min(54%, 304px);
+}
+.container-content .result:not(:empty) {
+  grid-area: 4/2;
+  align-self: end;
+  max-height: calc(100% - 62px);
+  overflow: auto;
+  border-radius: var(--nk-r-ctl);
+  padding: 6px 12px;
+  background: var(--nk-surface-solid);
+  margin: 0;
+}
+.voice-list-section {
+  grid-column: 3;
+  justify-self: end;
+  max-width: 308px;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+.voice-list-header { gap: 6px; margin: 0 0 4px; }
+.voice-list-header-label { flex: 1; }
+.voice-list-header-label::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: var(--nk-line);
+  margin-left: 5px;
+}
+#refresh-voices-btn, .voice-actions .voice-more { min-width: 32px; width: 32px; padding: 0; }
+.voice-list-bg {
+  --entry: clamp(46px, 6.9vh, 72px);
+  --edge-fade: clamp(7px, 1.3vh, 14px);
+  /* Neko UI 的浮动滚动条从滚动区读取颜色，给它留出独立的拖动区域。 */
+  --nk-ink-2: var(--nk-icon);
+  --bar-space: 18px;
+  max-height: calc(3 * var(--entry));
+  flex: none;
+  margin-inline-end: calc(-1 * var(--bar-space));
+  padding: 0;
+  padding-inline-end: var(--bar-space);
+  overflow-x: hidden;
+  scroll-snap-type: y mandatory;
+  mask-image: linear-gradient(to bottom, transparent, black var(--edge-fade),
+    black calc(100% - var(--edge-fade)), transparent);
+  gap: 0;
+}
+.voice-list-bg > :is(.voice-list-item, .voice-list-divider) {
+  flex: none;
+  min-height: var(--entry);
+  scroll-snap-align: start;
+}
+/* 拖动期间跟手移动，松开后再按行吸附。 */
+.voice-clone-page:has(.nk-floatbar--y.is-dragging) .voice-list-bg {
+  scroll-snap-type: none;
+}
+.voice-list-bg .voice-list-item {
+  gap: 10px;
+  flex-direction: row;
+  align-items: center;
+  padding: 2px 6px;
+  border: 0;
+  background: none;
+  border-radius: var(--nk-r-ctl);
+  box-shadow: none;
+}
+.voice-list-item + .voice-list-item::before {
+  content: "";
+  position: absolute;
+  inset: 0 3% auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--nk-line) 18% 82%, transparent);
+  opacity: .46;
+  pointer-events: none;
+}
+.voice-list-bg:not(.is-scrolling) .voice-list-item:hover,
+.voice-list-bg .voice-list-item:focus-visible {
+  background: color-mix(in srgb, var(--nk-surface-solid) 44%, transparent);
+}
+.voice-list-bg .voice-list-item.selected {
+  background: linear-gradient(100deg, var(--nk-primary-soft), transparent),
+    color-mix(in srgb, var(--nk-surface-solid) 55%, transparent);
+}
+.voice-list-item.selected::after {
+  right: 6px;
+  top: 2px;
+  width: 14px;
+  height: 14px;
+}
+.voice-list-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--nk-primary-ink-base);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  text-align: center;
+}
+.voice-list-divider::before, .voice-list-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--nk-line);
+}
+.voice-list-item .voice-info { flex: 0 1 auto; max-width: 47%; }
+.voice-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.voice-actions { display: contents; }
+.voice-mini-wave { flex: 1; min-width: 20px; height: 30px; color: var(--nk-icon); pointer-events: none; }
+.voice-preview-btn[data-preview-state="playing"]::before { animation: none; }
+.voice-preview-btn[data-preview-state="playing"] + .voice-mini-wave line {
+  opacity: .48;
+}
+.voice-preview-btn[data-preview-state="playing"] + .voice-mini-wave .is-played {
+  opacity: 1;
+  stroke: var(--nk-primary-ink-base);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .voice-preview-btn[data-preview-state="playing"] + .voice-mini-wave line {
+    transform-box: fill-box;
+    transform-origin: center;
+    transition: opacity var(--nk-t-fast) var(--nk-ease);
+    animation: voice-preview-wave 920ms ease-in-out var(--wave-delay) infinite paused;
+  }
+  .voice-preview-btn[data-preview-state="playing"] + .voice-mini-wave.is-running line {
+    animation-play-state: running;
+  }
+}
+@keyframes voice-preview-wave {
+  0%, 100% { scale: 1 .56; }
+  24% { scale: 1 1.22; }
+  48% { scale: 1 .42; }
+  70% { scale: 1 1.04; }
+}
+.voice-actions > .voice-preview-btn {
+  order: -1;
+  flex: none;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--nk-surface-1);
+  border: 1px solid var(--nk-line);
+  box-shadow: var(--nk-shadow-1);
+}
+.voice-options {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(280px, 90vw);
+  max-height: 46vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 14px;
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-2);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+}
+.voice-options:popover-open { display: grid; gap: 6px; }
+.voice-options .voice-id { color: var(--nk-ink); }
+.voice-options > span { justify-self: start; }
+.vc-sr, .voice-mode-grid .field-row > label, #refLanguageHint,
+.voice-prefix-row:not(:focus-within) #prefixHint:not(.is-error),
+#fileCloneSection.has-file #file-hint, .voice-actions > .voice-preview-btn > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (max-width: 1150px) {
+  .voice-clone-page .container-content { padding-inline: 3%; grid-template-columns: 26% 48% 26%; }
+  .voice-settings .field-row { grid-template-columns: 39% 61%; }
+  .voice-list-bg .voice-list-item, .file-input-wrapper { gap: 6px; }
+}
+@media (min-width: 901px) and (max-height: 720px) {
+  .voice-settings { gap: 14px; }
+  .voice-mode-grid { gap: 8px; }
+  .container-content .result:not(:empty) {
+    grid-area: 4/3;
+    align-self: center;
+    max-height: 95%;
+  }
+}
+@media (max-width: 900px), (max-height: 570px) {
+  .voice-clone-page .container-content {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 18px;
+    padding: 30px 5%;
+  }
+  .container-content > *, .voice-register-main > * { flex: none; }
+  .voice-mode-grid { padding: 0; align-self: center; }
+  .voice-settings, .voice-list-section, .voice-scene, .clone-input-container, .register-voice-btn {
+    align-self: center;
+    width: min(100%, 510px);
+    translate: none;
+    margin: 0;
+    max-width: 100%;
+  }
+  .voice-settings { order: 2; gap: 16px; }
+  .voice-scene, #workshopVoiceSource { order: 1; width: min(100%, 440px); }
+  .clone-input-container { order: 1; padding: 8px; }
+  .register-voice-btn, .container-content .result { order: 3; }
+  .voice-list-section { order: 4; }
+  .voice-list-bg { --bar-space: 14px; }
+  .voice-sky { --art-height: 410px; --art-left: 1vw; --art-right: 1vw; }
+  :root[data-theme="dark"] .voice-sky {
+    top: 58px;
+    --art-height: clamp(340px, 69.28vw, 100%);
+    --star-band: calc(var(--art-height) * .26);
+    background: var(--nk-bg);
+  }
+  :root[data-theme="dark"] .voice-sky::before {
+    border: none;
+    border-image: none;
+    background: url(../assets/voice/orbit-night.png?v=2) center/100% 100%;
+    mask-image: linear-gradient(black 80%, transparent);
+  }
+  .voice-sky::after { background: linear-gradient(transparent 16%, var(--mist) 54%); }
+  .file-input-wrapper time { padding: 0; border: 0; }
+  .voice-settings .field-row { grid-template-columns: 36% 64%; }
+  .voice-clone-page .nk-page-header { padding-inline: 12px; gap: 4px; }
+}
+@media (max-width: 640px) {
+  /* 单列下让月牙和星点落在两排切换按钮下方。 */
+  :root[data-theme="dark"] .voice-sky {
+    --art-height: clamp(260px, 69.28vw, 364px);
+  }
+  :root[data-theme="dark"] .voice-sky::before,
+  :root[data-theme="dark"] .voice-constellation {
+    top: 100px;
+  }
+  :root[data-theme="dark"] .voice-sky::before {
+    mask-image: linear-gradient(transparent, black 10% 80%, transparent);
+  }
+}
+@media (max-width: 520px) {
+  #fileCloneSection { flex-wrap: wrap; gap: 4px; }
+  #fileInputLabel { padding: 0 6px; }
+  .clone-input-container { min-height: 100px; border-radius: var(--nk-r-card); }
+  .voice-entry { min-height: 82px; }
+  .voice-entry #voiceDesignPrompt { max-height: 80px; }
+  #local-play { width: 32px; height: 32px; }
+  #fileNameDisplay { max-width: 19%; }
+  #fileInputLabel svg { display: none; }
+}

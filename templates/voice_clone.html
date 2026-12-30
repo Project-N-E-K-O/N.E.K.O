@@ -4,6 +4,7 @@
 <head>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title data-i18n="voice.title">音色注册 - Project N.E.K.O.</title>
     <!-- i18next 加载器（统一处理 CDN 加载和初始化） -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version|default('0', true) }}"></script>
@@ -11,7 +12,8 @@
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version|default('0', true) }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version|default('0', true) }}">
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version|default('0', true) }}">
-    <link rel="stylesheet" href="/static/css/voice_clone.css?v={{ static_asset_version|default('0', true) }}">
+    <link rel="stylesheet" href="/static/css/voice_clone.css?v={{ static_asset_version|default('0', true) }}-5">
+    <link rel="stylesheet" href="/static/css/voice_clone_stage.css?v={{ static_asset_version|default('0', true) }}-11">
     <script src="/static/theme-manager.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version|default('0', true) }}" defer></script>
@@ -21,11 +23,15 @@
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body class="nk nk-standalone-page voice-clone-page">
+    <div class="voice-sky" aria-hidden="true">
+        <div class="voice-constellation"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    </div>
     <div class="container">
         <div class="container-header page-title-bar nk-page-header">
             <h2 class="nk-page-header__title" data-i18n="voice.title" data-text="Voice Registration">音色注册</h2>
             <div class="neko-window-actions">
-                <a href="javascript:void(0)" onclick="openApiSettingsKeyBook()" class="goto-api-settings-btn nk-btn nk-btn--ghost nk-btn--sm" data-i18n="voice.gotoApiSettings">前往API设置</a>
+                <button type="button" id="voice-theme" class="nk-btn nk-btn--ghost nk-btn--sm" data-i18n-aria="badminton.theme.next" aria-label="切换主题"></button>
+                <a href="javascript:void(0)" onclick="openApiSettingsKeyBook()" class="goto-api-settings-btn nk-btn nk-btn--ghost nk-btn--sm" data-i18n="voice.remote.apiSettings">API 设置</a>
                 <div class="neko-window-controls">
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
                         <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
@@ -43,9 +49,20 @@
             </div>
         </div>
         <div class="container-content">
-            <div class="voice-register-main">
+            <div class="voice-settings">
                 <div class="field-row">
-                    <label for="voiceProvider" data-i18n="voice.providerLabel">语音克隆服务商</label>
+                    <div class="field-label-line">
+                        <label for="voiceProvider" data-i18n="api.providerLabel">服务商</label>
+                        <div id="provider-notice" class="vc-warn-tip vc-warn-tip-btn" style="display: none;"
+                            aria-describedby="providerTooltip" data-i18n-aria="voice.gotoApiSettings" aria-label="前往API设置">
+                            <svg class="nk-icon" data-nk-icon="warning" aria-hidden="true"></svg>
+                            <div class="vc-warn-tip-pop" id="providerTooltip" role="tooltip">
+                                <svg class="nk-icon" data-nk-icon="warning" aria-hidden="true"></svg>
+                                <strong data-i18n="voice.remote.apiSettings">API 设置</strong>
+                                <span data-i18n="voice.alibabaApiRequired">此功能只支持特定语音模型，请在API密钥设置页中保存对应API Key（不需要把通用模型供应商选成对应服务商）或配置本地语音服务器</span>
+                            </div>
+                        </div>
+                    </div>
                     <div class="remote-voice-provider-controls">
                     <select id="voiceProvider" class="api-provider-select">
                         <option value="cosyvoice" data-i18n="voice.provider.cosyvoice">阿里百炼</option>
@@ -58,105 +75,26 @@
                         <option value="glm_tts" data-i18n="voice.provider.glm_tts">智谱</option>
                         <option value="vllm_omni" data-i18n="voice.provider.vllm_omni">vLLM-Omni</option>
                     </select>
-                    <button type="button" id="importExistingVoice" class="btn remote-voice-entry nk-btn nk-btn--secondary" hidden data-i18n="voice.remote.title">导入已有音色</button>
                     </div>
                 </div>
-                <div id="provider-notice" class="alibaba-api-notice" style="display: none;">
-                    <span data-i18n="voice.alibabaApiRequired">此功能只支持特定语音模型，请在API密钥设置页中保存对应API Key（不需要把通用模型供应商选成对应服务商）或配置本地语音服务器</span>
-                </div>
-                <div id="workshopVoiceSource" class="workshop-source-card" style="display: none;">
-                    <div class="workshop-source-header">
-                        <span class="workshop-source-badge" data-i18n="voice.workshopSourceBadge">创意工坊参考语音</span>
-                        <span id="workshopVoiceSourceTitle" class="workshop-source-title" data-i18n="voice.workshopSourceTitle">创意工坊参考语音</span>
-                    </div>
-                    <div id="workshopVoiceSourceMeta" class="workshop-source-meta"></div>
-                    <audio id="workshopVoicePreview" class="workshop-source-audio" controls style="display: none;"></audio>
-                    <div id="workshopVoiceSourceStatus" class="workshop-source-status"></div>
-                </div>
-                <div class="voice-mode-grid">
-                    <div class="field-row" id="voiceSourceRow">
-                        <label data-i18n="voice.voiceSource">Voice Source</label>
-                        <div class="clone-method-toggle voice-source-toggle nk-seg" role="tablist" data-i18n-aria="voice.voiceSource" aria-label="声音来源选择">
-                            <button type="button" class="clone-method-btn active" id="btnVoiceSourceClone" onclick="switchVoiceSource('clone')"
-                                role="tab" aria-selected="true" aria-controls="cloneInputContainer" tabindex="0">
-                                <span data-i18n="voice.sourceClone">声音克隆</span>
-                            </button>
-                            <button type="button" class="clone-method-btn" id="btnVoiceSourceDesign" onclick="switchVoiceSource('design')"
-                                role="tab" aria-selected="false" aria-controls="voiceDesignSection" tabindex="-1">
-                                <span data-i18n="voice.sourceDesign">声音设计</span>
-                            </button>
-                        </div>
-                    </div>
-                    <!-- 克隆方式切换 -->
-                    <div class="field-row" id="cloneMethodRow">
-                        <label data-i18n="voice.cloneMethod">克隆方式</label>
-                        <div class="clone-method-toggle nk-seg" role="tablist" data-i18n-aria="voice.cloneMethod" aria-label="克隆方式选择">
-                            <button type="button" class="clone-method-btn active" id="btnFileClone" onclick="switchCloneMethod('file')"
-                                role="tab" aria-selected="true" aria-controls="fileCloneSection" tabindex="0">
-                                <span data-i18n="voice.cloneMethodFile">本地文件</span>
-                            </button>
-                            <button type="button" class="clone-method-btn" id="btnDirectLinkClone" onclick="switchCloneMethod('directlink')"
-                                role="tab" aria-selected="false" aria-controls="directLinkCloneSection" tabindex="-1">
-                                <span data-i18n="voice.cloneMethodDirectLink">直链克隆</span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 克隆输入区域容器（固定高度防止切换时页面跳动） -->
-                <div class="clone-input-container" id="cloneInputContainer">
-                    <!-- 本地文件克隆区域 -->
-                    <div id="fileCloneSection" class="clone-section">
-                        <label class="section-label">
-                            <svg class="nk-icon section-icon" data-nk-icon="info"></svg>
-                            <span data-i18n="voice.selectFile">选择本地音频文件（8秒最佳，请勿超过20秒，wav/mp3格式）</span>
-                        </label>
-                        <div class="file-input-wrapper">
-                            <input type="file" id="audioFile" accept="audio/*">
-                            <label for="audioFile" class="file-input-label nk-btn nk-btn--secondary nk-btn--sm" id="fileInputLabel">
-                                <svg class="nk-icon nk-icon--sm file-icon" data-nk-icon="folder"></svg>
-                                <span class="file-text" data-i18n="voice.chooseFile" data-text="Choose File">选择文件</span>
-                            </label>
-                            <div id="fileNameDisplay" class="file-name-display"></div>
-                        </div>
-                    </div>
-
-                    <!-- 直链克隆区域 -->
-                    <div id="directLinkCloneSection" class="clone-section" style="display: none;" inert>
-                        <label class="section-label">
-                            <svg class="nk-icon section-icon" data-nk-icon="info"></svg>
-                            <span data-i18n="voice.directLinkUrl">音频直链URL（8秒最佳，请勿超过20秒，wav/mp3格式）</span>
-                        </label>
-                        <div class="field-row">
-                            <input type="url" id="directLinkUrl" data-i18n-placeholder="voice.directLinkPlaceholder"
-                                placeholder="https://example.com/audio.wav">
-                        </div>
-                        <label class="hint" data-i18n="voice.directLinkHint">输入可公网访问的音频文件直链，系统将跳过上传步骤直接使用该链接注册音色</label>
-                    </div>
-                    <div id="voiceDesignSection" class="clone-section voice-design-section" style="display: none;" inert>
-                        <label class="section-label">
-                            <svg class="nk-icon section-icon" data-nk-icon="info"></svg>
-                            <span data-i18n="voice.designPromptLabel">Describe the voice you want to design</span>
-                        </label>
-                        <div class="field-row">
-                            <textarea id="voiceDesignPrompt" rows="4" data-i18n-placeholder="voice.designPromptPlaceholder"
-                                placeholder="A calm young woman with a warm, clear voice and gentle speaking style"></textarea>
-                        </div>
-                        <label id="voiceDesignHint" class="hint" data-i18n="voice.designHint">只描述音色，不要描述角色设定。试听使用与声音克隆相同的模板。</label>
-                    </div>
-                </div>
-
                 <div class="voice-meta-grid">
                     <div class="field-row" id="refLanguageRow">
                         <div class="field-label-line">
-                            <label id="refLanguageLabel" for="refLanguage" data-i18n="voice.refLanguage">参考音频语言</label>
+                            <label id="refLanguageLabel" for="refLanguage" data-i18n="voice.remote.ref_language">参考语言</label>
                             <span class="vc-warn-tip" id="refLanguageWarnTip">
-                                <button type="button" class="vc-warn-tip-btn" id="refLanguageWarnBtn" aria-describedby="refLanguageTooltip" data-i18n-aria="voice.refLanguageTooltip" aria-label="注意：这里选的是上传的参考音频本身的语言，不是生成后的目标语言。"><svg class="nk-icon" data-nk-icon="warning"></svg></button>
-                                <span class="vc-warn-tip-pop" id="refLanguageTooltip" role="tooltip" data-i18n="voice.refLanguageTooltip">注意：这里选的是上传的参考音频本身的语言，不是生成后的目标语言。</span>
+                                <button type="button" class="vc-warn-tip-btn" id="refLanguageWarnBtn" aria-describedby="refLanguageTooltip"
+                                    data-i18n-aria="voice.remote.ref_language" aria-label="参考语言">
+                                    <svg class="nk-icon" data-nk-icon="warning" aria-hidden="true"></svg>
+                                </button>
+                                <span class="vc-warn-tip-pop" id="refLanguageTooltip" role="tooltip">
+                                    <svg class="nk-icon" data-nk-icon="warning" aria-hidden="true"></svg>
+                                    <strong data-i18n="voice.remote.ref_language">参考语言</strong>
+                                    <span data-i18n="voice.refLanguageTooltip">注意：这里选的是上传的参考音频本身的语言，不是生成后的目标语言。</span>
+                                </span>
                             </span>
                         </div>
                         <label id="refLanguageHint" class="hint" data-i18n="voice.refLanguageNote">选择上传音频的语种</label>
-                        <select id="refLanguage" class="api-provider-select">
+                        <select id="refLanguage" aria-describedby="refLanguageHint" class="api-provider-select">
                             <option value="ch" data-i18n="voice.lang.ch">中文</option>
                             <option value="en" data-i18n="voice.lang.en">英语</option>
                             <option value="fr" data-i18n="voice.lang.fr">法语</option>
@@ -169,7 +107,7 @@
 
                     <div class="field-row voice-prefix-row">
                         <div class="field-label-line">
-                            <label id="prefixLabel" for="prefix" data-i18n="voice.customPrefix">自定义前缀（必填）</label>
+                            <label id="prefixLabel" for="prefix" data-i18n="voice.stagePrefix">音色前缀</label>
                             <span class="field-required-star" aria-hidden="true">*</span>
                         </div>
                         <div class="field-hint-line">
@@ -189,26 +127,126 @@
                         <textarea id="vllmRefText" rows="3" aria-describedby="vllmRefTextHint" data-i18n-placeholder="voice.vllmRefTextPlaceholder" placeholder="例如：希望你以后能够做的比我还好呦"></textarea>
                     </div>
                 </div>
+                <button type="button" id="importExistingVoice" class="btn remote-voice-entry nk-btn nk-btn--secondary nk-btn--sm" hidden data-i18n="voice.remote.title">导入已有音色</button>
+            </div>
+            <div class="voice-register-main">
+                <div class="voice-scene" aria-hidden="true">
+                    <svg viewBox="0 -178 800 400" id="voice-wave"></svg>
+                </div>
+                <div id="workshopVoiceSource" class="workshop-source-card" style="display: none;">
+                    <div class="workshop-source-header">
+                        <span class="workshop-source-badge" data-i18n="voice.workshopSourceBadge">创意工坊参考语音</span>
+                        <span id="workshopVoiceSourceTitle" class="workshop-source-title" data-i18n="voice.workshopSourceTitle">创意工坊参考语音</span>
+                    </div>
+                    <div id="workshopVoiceSourceMeta" class="workshop-source-meta"></div>
+                    <audio id="workshopVoicePreview" class="workshop-source-audio" controls style="display: none;"></audio>
+                    <div id="workshopVoiceSourceStatus" class="workshop-source-status"></div>
+                </div>
+                <div class="voice-mode-grid">
+                    <div class="field-row" id="voiceSourceRow">
+                        <label data-i18n="voice.voiceSource">Voice Source</label>
+                        <div class="clone-method-toggle voice-source-toggle nk-seg" role="tablist" data-i18n-aria="voice.voiceSource" aria-label="声音来源选择">
+                            <button type="button" class="clone-method-btn active" id="btnVoiceSourceClone" onclick="switchVoiceSource('clone')"
+                                role="tab" aria-selected="true" aria-controls="cloneInputContainer" tabindex="0">
+                                <svg class="nk-icon" data-nk-icon="wave" aria-hidden="true"></svg>
+                                <span data-i18n="voice.sourceClone">声音克隆</span>
+                            </button>
+                            <button type="button" class="clone-method-btn" id="btnVoiceSourceDesign" onclick="switchVoiceSource('design')"
+                                role="tab" aria-selected="false" aria-controls="voiceDesignSection" tabindex="-1">
+                                <svg class="nk-icon" data-nk-icon="sliders" aria-hidden="true"></svg>
+                                <span data-i18n="voice.sourceDesign">声音设计</span>
+                            </button>
+                        </div>
+                    </div>
+                    <!-- 克隆方式切换 -->
+                    <div class="field-row" id="cloneMethodRow">
+                        <label data-i18n="voice.cloneMethod">克隆方式</label>
+                        <div class="clone-method-toggle nk-seg" role="tablist" data-i18n-aria="voice.cloneMethod" aria-label="克隆方式选择">
+                            <button type="button" class="clone-method-btn active" id="btnFileClone" onclick="switchCloneMethod('file')"
+                                role="tab" aria-selected="true" aria-controls="fileCloneSection" tabindex="0">
+                                <span data-i18n="voice.cloneMethodFile">本地文件</span>
+                            </button>
+                            <button type="button" class="clone-method-btn" id="btnDirectLinkClone" onclick="switchCloneMethod('directlink')"
+                                role="tab" aria-selected="false" aria-controls="directLinkCloneSection" tabindex="-1">
+                                <span data-i18n="voice.audioLink">音频直链</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 克隆输入区域容器（固定高度防止切换时页面跳动） -->
+                <div class="clone-input-container" id="cloneInputContainer">
+                    <!-- 本地文件克隆区域 -->
+                    <div id="fileCloneSection" class="clone-section">
+                        <label class="section-label" id="file-hint" for="audioFile">
+                            <svg class="nk-icon section-icon" data-nk-icon="info"></svg>
+                            <span data-i18n="voice.selectFile">选择本地音频文件（8秒最佳，请勿超过20秒，wav/mp3格式）</span>
+                        </label>
+                        <div class="file-input-wrapper">
+                            <input type="file" id="audioFile" aria-describedby="file-hint" accept="audio/*">
+                            <label for="audioFile" class="file-input-label nk-btn nk-btn--secondary nk-btn--sm" id="fileInputLabel">
+                                <svg class="nk-icon nk-icon--sm file-icon" data-nk-icon="folder"></svg>
+                                <span class="file-text" data-i18n="voice.chooseFile" data-text="Choose File">选择文件</span>
+                            </label>
+                            <div id="fileNameDisplay" class="file-name-display"></div>
+                        </div>
+                    </div>
+
+                    <!-- 直链克隆区域 -->
+                    <div id="directLinkCloneSection" class="clone-section" style="display: none;" inert>
+                        <div class="voice-entry">
+                            <label class="section-label" for="directLinkUrl">
+                                <svg class="nk-icon section-icon" data-nk-icon="info" aria-hidden="true"></svg>
+                                <span class="voice-entry-help" role="tooltip">
+                                    <svg class="nk-icon" data-nk-icon="link" aria-hidden="true"></svg>
+                                    <span id="directLinkLabel" data-i18n="voice.directLinkUrl">音频直链URL（8秒最佳，请勿超过20秒，wav/mp3格式）</span>
+                                    <span class="hint" id="directLinkHint" data-i18n="voice.directLinkHint">输入可公网访问的音频文件直链，系统将跳过上传步骤直接使用该链接注册音色</span>
+                                </span>
+                            </label>
+                            <div class="field-row">
+                                <input type="url" id="directLinkUrl" aria-labelledby="directLinkLabel" aria-describedby="directLinkHint"
+                                    data-i18n-placeholder="voice.directLinkPlaceholder" placeholder="https://example.com/audio.wav">
+                            </div>
+                        </div>
+                    </div>
+                    <div id="voiceDesignSection" class="clone-section voice-design-section" style="display: none;" inert>
+                        <div class="voice-entry">
+                            <label class="section-label" for="voiceDesignPrompt">
+                                <svg class="nk-icon section-icon" data-nk-icon="info" aria-hidden="true"></svg>
+                                <span class="voice-entry-help" role="tooltip">
+                                    <svg class="nk-icon" data-nk-icon="sliders" aria-hidden="true"></svg>
+                                    <span id="voiceDesignLabel" data-i18n="voice.designPromptLabel">Describe the voice you want to design</span>
+                                    <span class="hint" id="voiceDesignHint" data-i18n="voice.designHint">只描述音色，不要描述角色设定。试听使用与声音克隆相同的模板。</span>
+                                </span>
+                            </label>
+                            <div class="field-row">
+                                <textarea id="voiceDesignPrompt" rows="2" aria-labelledby="voiceDesignLabel" aria-describedby="voiceDesignHint"
+                                    data-i18n-placeholder="voice.designPromptPlaceholder"
+                                    placeholder="A calm young woman with a warm, clear voice and gentle speaking style"></textarea>
+                            </div>
+                        </div>
+                    </div>
+                </div>
 
                 <input type="hidden" id="lanlan_name" value="">
 
-                <button class="register-voice-btn nk-btn nk-btn--primary" onclick="registerVoice()">
-                    <svg class="nk-icon register-icon" data-nk-icon="wave"></svg>
+                <button class="register-voice-btn nk-btn nk-btn--primary nk-btn--lg" onclick="registerVoice()">
                     <span class="register-text" data-i18n="voice.register" data-text="Register Voice">注册音色</span>
                 </button>
 
-                <div class="result" id="result"></div>
+                <div class="result" id="result" role="status"></div>
             </div>
 
             <!-- 已注册音色列表 -->
             <div class="voice-list-section">
                 <div class="voice-list-header">
                     <label class="voice-list-header-label">
-                        <svg class="nk-icon section-icon" data-nk-icon="wave"></svg>
+                        <svg class="nk-icon section-icon" data-nk-icon="stack"></svg>
                         <span id="voice-list-heading" data-i18n="voice.registeredVoices" class="voice-list-header-title" tabindex="-1">已注册音色</span>
                     </label>
-                    <button class="btn sm nk-btn nk-btn--secondary nk-btn--sm" onclick="loadVoices()" id="refresh-voices-btn">
-                        <span data-i18n="voice.refresh">刷新</span>
+                    <button class="nk-btn nk-btn--secondary nk-btn--sm" onclick="loadVoices()" data-i18n-title="voice.refresh" id="refresh-voices-btn">
+                        <svg class="nk-icon" data-nk-icon="refresh" aria-hidden="true"></svg>
+                        <span class="vc-sr" data-i18n="voice.refresh">刷新</span>
                     </button>
                 </div>
                 <div id="voice-list-refresh-status" class="voice-list-refresh-status" role="status" aria-live="polite" hidden>
@@ -223,9 +261,10 @@
         </div>
     </div>
     <script src="/static/js/voice_display_utils.js?v={{ static_asset_version|default('0', true) }}"></script>
-    <script src="/static/js/voice_clone.js?v={{ static_asset_version|default('0', true) }}"></script>
-    <script src="/static/js/remote_voice_manager.js?v={{ static_asset_version|default('0', true) }}"></script>
+    <script src="/static/js/voice_clone.js?v={{ static_asset_version|default('0', true) }}-5"></script>
+    <script src="/static/js/remote_voice_manager.js?v={{ static_asset_version|default('0', true) }}-3"></script>
     <script src="/static/js/voice_silence_remover.js?v={{ static_asset_version|default('0', true) }}"></script>
+    <script src="/static/js/voice_clone_stage.js?v={{ static_asset_version|default('0', true) }}-8"></script>
 
     <!-- 豆包 Speaker ID 获取教学弹窗 -->
     <dialog class="doubao-guide-dialog" id="doubaoGuideModal" aria-labelledby="doubaoGuideTitle">
