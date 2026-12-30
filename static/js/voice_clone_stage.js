@@ -264,7 +264,8 @@
         const text = label.querySelector('.file-text');
         const result = $('result');
         // 结果区也承载注册和应用音色的消息，只移除本播放器写入的错误。
-        const playError = document.createTextNode('');
+        const playError = document.createElement('div');
+        playError.className = 'error';
         function clearPlayError() {
             if (playError.parentNode !== result) return;
             playError.remove();
@@ -345,9 +346,9 @@
                 await local.play();
             } catch (err) {
                 if (request !== playRequest || err.name === 'AbortError') return;
-                playError.data = window.t ? window.t('voice.playFailed', { error: err.message }) : err.message;
-                result.className = 'result error';
-                result.replaceChildren(playError);
+                playError.textContent = window.t ? window.t('voice.playFailed', { error: err.message }) : err.message;
+                if (!result.hasChildNodes()) result.classList.add('error');
+                result.append(playError);
             }
         });
         local.addEventListener('play', syncButton);
@@ -377,11 +378,13 @@
         const content = document.querySelector('.container-content');
         const result = $('result');
         new MutationObserver(() => {
-            // 本地保存失败时优先显示首行，否则显示末尾的配置警告或角色保存结果。
-            const latest = result.lastElementChild;
-            if (latest && !result.firstElementChild.classList.contains('voice-local-save-failed')) {
+            // 优先显示新错误。角色保存成功后仍需看到本地保存或 TTS 配置警告。
+            const target = result.querySelector(':scope > .error:last-child')
+                ?? result.querySelector('.voice-local-save-failed, .vllm-omni-clone-configuration-warning')
+                ?? result.lastElementChild;
+            if (target && target !== result.firstChild) {
                 // 最多滚到提示首行，避免窄窗中多行警告的开头被裁掉。
-                result.scrollTop += latest.getBoundingClientRect().top - result.getBoundingClientRect().top;
+                result.scrollTop += target.getBoundingClientRect().top - result.getBoundingClientRect().top;
             } else {
                 result.scrollTop = 0;
             }

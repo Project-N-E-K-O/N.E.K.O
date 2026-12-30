@@ -1044,20 +1044,30 @@ def test_voice_clone_desktop_shows_save_outcome(page: Page, viewport: tuple[int,
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("viewport,local_failure", [
-    ((1180, 780), False), ((1000, 600), False), ((1000, 600), True),
+@pytest.mark.parametrize("viewport,outcome", [
+    ((1180, 780), "no_character"), ((1000, 600), "no_character"), ((1000, 600), "local_failure"),
+    ((1180, 780), "saved"), ((1000, 600), "saved"), ((1000, 600), "character_failure"),
 ])
-def test_voice_clone_desktop_shows_vllm_warning(page: Page, viewport: tuple[int, int], local_failure: bool) -> None:
+def test_voice_clone_desktop_shows_vllm_warning(page: Page, viewport: tuple[int, int], outcome: str) -> None:
+    character = "demo" if outcome in ("saved", "character_failure") else ""
     _mount_page(page, "voice_clone", viewport=viewport, api_key_api={
-        "/api/config/page_config": {"success": True, "lanlan_name": ""},
+        "/api/config/page_config": {"success": True, "lanlan_name": character},
         "/api/config/core_api": {
             "success": True, "enableCustomApi": True, "ttsModelProvider": "cosyvoice",
             "assistApiKeyQwen": "sk-stellar-test",
         },
     })
     voice_id = "vllm-omni-demo-" + "x" * 37
-    registration = {"voice_id": voice_id, "local_save_failed": local_failure}
+    registration = {"voice_id": voice_id, "local_save_failed": outcome == "local_failure"}
     page.route("**/api/characters/voice_clone", lambda route: route.fulfill(json=registration))
+    if character:
+        page.route(
+            "**/api/characters/catgirl/voice_id/*",
+            lambda route: route.fulfill(
+                status=200 if outcome == "saved" else 500,
+                json={"success": True} if outcome == "saved" else {"error": "save failed"},
+            ),
+        )
     page.locator("#voiceProvider").select_option("vllm_omni", force=True)
     page.locator("#vllmRefText").fill("这是一段参考音频。", timeout=3000)
     page.locator("#prefix").fill("demo")
@@ -1066,10 +1076,43 @@ def test_voice_clone_desktop_shows_vllm_warning(page: Page, viewport: tuple[int,
     result = page.locator("#result").filter(has_text=voice_id)
     warning = result.locator(".vllm-omni-clone-configuration-warning")
     warning.wait_for(state="attached", timeout=3000)
-    message = result.locator("span:first-child") if local_failure else warning
-    if local_failure:
+    message = warning
+    if outcome == "saved":
+        result.get_by_text(page.evaluate("window.t('voice.voiceWillTakeEffect')")).wait_for(timeout=3000)
+    elif outcome == "character_failure":
+        message = result.locator(".error").filter(has_text="save failed")
+        message.wait_for(timeout=3000)
+    elif outcome == "local_failure":
+        message = result.locator("span:first-child")
         assert page.evaluate("window.t('voice.registerSuccessButSaveFailed')") in message.text_content()
     _assert_voice_result_visible(message)
+
+
+@pytest.mark.frontend
+def test_voice_clone_playback_error_preserves_unsaved_voice_id(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    page.emulate_media(reduced_motion="reduce")
+    page.evaluate("""() => {
+        HTMLMediaElement.prototype.play = async () => { throw new Error('decode failed'); };
+    }""")
+    registration = {"voice_id": "unsaved-demo-id", "local_save_failed": True}
+    page.route("**/api/characters/voice_clone", lambda route: route.fulfill(json=registration))
+    page.locator("#prefix").fill("demo")
+    audio = page.locator("#audioFile")
+    audio.set_input_files({"name": "bad.wav", "mimeType": "audio/wav", "buffer": b"demo"})
+    page.locator(".register-voice-btn").click()
+    result = page.locator("#result")
+    code = result.locator("code")
+    code.wait_for(timeout=3000)
+    original = result.text_content()
+    page.locator("#local-play").click()
+    result.filter(has_text="decode failed").wait_for(timeout=3000)
+    assert registration["voice_id"] in result.text_content()
+    _assert_voice_result_visible(result.locator(".error"))
+    audio.set_input_files({"name": "next.wav", "mimeType": "audio/wav", "buffer": b"next"})
+    assert result.text_content() == original
+    assert code.text_content() == registration["voice_id"]
+    _assert_voice_result_visible(result.locator(".voice-local-save-failed"))
 
 
 def _assert_voice_result_visible(message: Locator) -> None:
