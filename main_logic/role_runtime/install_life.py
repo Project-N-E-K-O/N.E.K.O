@@ -143,6 +143,14 @@ class _CommittedWithoutView:
     work: Work | None
 
 
+@dataclass(slots=True)
+class _InterruptedOpening:
+    """A manual pick interrupted entry to work. Its own refusal survives a successful reopen."""
+
+    generation: int
+    refused: bool = False
+
+
 @dataclass(frozen=True)
 class _Change:
     command: str
@@ -161,6 +169,7 @@ class _Change:
     disabled: Callable[[], bool] = field(default=lambda: False, repr=False)
     at: float | None = None
     rest_generation: int | None = None
+    interrupted: _InterruptedOpening | None = None
 
     def card_current(self) -> bool:
         # Turn already scopes a read to this input, chat instance and reload.
@@ -320,6 +329,8 @@ class Studio:
             self.resume_rest()
 
     def _change(self, command, *, ended_at=None, **kwargs):
+        if command in _CHOOSE:
+            kwargs["interrupted"] = self._changing_draft()
         # Capture only the desk's own live playback. A queued write must not
         # pick up a different song by the time it acquires the ledger lock.
         seat = at = None
@@ -671,8 +682,6 @@ class Studio:
             self._read_receipt = asyncio.get_running_loop().create_future()
         elif command not in desk_intent.STUDIO_INTENTS and command != "read":
             return None
-        if command in _CHOOSE:
-            self._changing_draft()
         self._recent = None
         # Classify the exact write once. Never reinterpret user text after approval.
         preference = desk_intent.PREFERENCE_INTENTS.get(command)
@@ -703,6 +712,8 @@ class Studio:
         def read():
             if not turn.current() or self._closed:
                 return None
+            if change.interrupted and change.interrupted.refused:
+                return '{"studio":"unavailable"}'
             active = self._worker is not None or self._retry is not None
             if scope:
                 if not typed and self._recent is None:
@@ -808,7 +819,11 @@ class Studio:
         await self.settle()
         return self.owner.current() and self.settled_draft() is not None
 
-    def _changing_draft(self):
+    def _changing_draft(self) -> _InterruptedOpening | None:
+        interrupted = None
+        if (self._visit is not None and self._visit.rest_generation is None and self._can_open(self._visit)
+                and self._since is None and self._target is not None and self._rest_deadline() is None):
+            interrupted = _InterruptedOpening(self.owner.reload_generation)
         self._cancel_rest()
         self._opening_result = None
         # Release an unconfirmed visit's seat before a refused selection
@@ -816,13 +831,13 @@ class Studio:
         self.withdraw_opening()
         self._accrue(self.desk.clock())
         self._pause_clock()
+        return interrupted
 
     async def choose(self, kind: str, *, authorized: Callable[[], bool]) -> bool:
         """Use the typed selection transaction for a controller's explicit button click."""
         if (self._closed or not self.owner.current() or kind not in _CHOOSE.values()
                 or self._off.is_set() or not authorized()):
             return False
-        self._changing_draft()
         receipt = asyncio.get_running_loop().create_future()
         self._submit(self._change("choose_" + kind, authorized=authorized, receipt=receipt))
         return await receipt
@@ -1145,6 +1160,8 @@ class Studio:
         resume = refused and change.command in _CHOOSE
         self._clear("unavailable", keep_clock=resume or change.command not in _CLOCK_WRITES)
         if resume:
+            if change.interrupted:
+                change.interrupted.refused = True
             self._resume_clock(resolved=change)
 
     def _clear(self, status, *, keep_clock=False):
@@ -1228,6 +1245,11 @@ class Studio:
                         and not change.disabled()):
                     # Rearm only after releasing the visit and any uncommitted choice.
                     self.resume_rest(after_attempt=True)
+                elif (change.interrupted and change.interrupted.refused
+                      and change.interrupted.generation == self.owner.reload_generation and not change.disabled()):
+                    # Recheck the ledger through normal admission, never retry the pick
+                    # or let a withdrawn visit's seat count the wait as work.
+                    self.ensure_work()
                 if change.receipt is not None and not change.receipt.done():
                     change.receipt.set_result(change.edit is not None and change.edit.committed)
         finally:
