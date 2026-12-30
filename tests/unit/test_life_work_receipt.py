@@ -1,6 +1,7 @@
 """A studio click has one receipt even when the associated local save is slow."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -8,8 +9,112 @@ from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import install_life
 from tests.support.loop_waits import wait_until
 from tests.unit.test_installed_life import _locked_book, desk  # noqa: F401
+from tests.unit.test_installed_stage import work_clock  # noqa: F401
 from tests.unit.test_installed_work import _say
+from tests.unit.test_life_journey import _action, window  # noqa: F401
 from tests.unit.test_life_surface import _act, _frames, pages  # noqa: F401
+
+
+@pytest.mark.parametrize("order", ["two_picks", "pick_then_work"])
+@pytest.mark.parametrize("loaded", [True, False])
+async def test_work_survives_the_whole_queue_of_refused_picks(desk, monkeypatch, order, loaded):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    entered, release = asyncio.Event(), asyncio.Event()
+    perform, picks = studio._perform, []
+
+    async def hold(change):
+        if change.command == "choose_journal":
+            picks.append(change)
+            entered.set()
+            await release.wait()
+        await perform(change)
+
+    try:
+        book = HobbyLedger(*studio.identity)
+        if loaded:
+            _say(owner, "/neko cover")
+            await studio.settle()
+        else:
+            book.visit(day[0], choice="cover")  # Previous run, not yet loaded into this session.
+        original = book.read()
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (0.2, 0.4))
+        monkeypatch.setattr(studio, "_perform", hold)
+        with _locked_book(book, monkeypatch):
+            if order == "two_picks":
+                _say(owner, "/neko work")
+                await studio.wait_active_save()
+                assert studio._retry is not None
+            _say(owner, "/neko journal")
+            await wait_until(entered.is_set)
+            if order == "two_picks":
+                result = _say(owner, "/neko journal")
+            else:
+                _say(owner, "/neko work")
+            now[0] += 30
+            release.set()
+            await studio.wait_active_save()
+            assert not studio.working and studio.pending_seconds() == 0
+            now[0] += 90
+        await wait_until(lambda: not studio.writing, 2)
+        assert studio.working and book.read().id == original.id
+        assert len(picks) == (2 if order == "two_picks" else 1)
+        if order == "two_picks":
+            assert json.loads(result())["studio"] == "unavailable"
+        now[0] += 10
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert book.read().seconds == 10
+    finally:
+        release.set()
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("outcome", ["failed", "leisure", "disable", "journal"])
+async def test_failed_pick_keeps_the_original_page_receipt_until_settled(window, monkeypatch, outcome):
+    async with window() as (owner, studio):
+        release = asyncio.Event()
+        perform = studio._perform
+
+        async def hold(change):
+            if change.command == "visit":
+                await release.wait()
+            await perform(change)
+
+        _say(owner, "/neko cover")
+        await studio.settle()
+        book = HobbyLedger(*studio.identity, create=False)
+        await _action(owner, "sync")
+        monkeypatch.setattr(studio, "_perform", hold)
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60,))
+        with _locked_book(book, monkeypatch):
+            try:
+                pending = await _action(owner, "work")
+                assert pending["opening"] == "pending"
+                opening = studio.active_opening
+            finally:
+                release.set()
+            await studio.wait_active_save()
+            _say(owner, "/neko journal")
+            await studio.wait_active_save()
+            assert studio._retry is not None
+            assert studio.opening_status(opening) == "pending"
+            if outcome == "failed":
+                studio._retry._run()
+                await studio.wait_active_save()
+                await wait_until(lambda: _frames(owner.manager.websocket)[-1].get("opening") == "failed")
+                assert studio.opening_status(opening) == "failed"
+            assert not studio.working and not studio.pending_seconds()
+        if outcome in ("leisure", "disable"):
+            stopped = await _action(owner, outcome, revision=pending["revision"])
+            assert stopped["result"] == "ok" and "opening" not in stopped
+            assert not studio.working and studio._retry is None
+        elif outcome == "journal":
+            _say(owner, "/neko journal")
+            await studio.settle()
+            assert studio.working and studio.work.kind == "journal"
+            assert studio.opening_status(opening) is None
+            assert not studio.can_stop_opening(opening)
 
 
 async def test_work_receipt_does_not_misreport_a_slow_successful_opening(pages, monkeypatch):
