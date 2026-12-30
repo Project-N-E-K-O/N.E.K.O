@@ -295,9 +295,9 @@ class _Page:
         agenda = studio.settled_agenda(allow_credit=credit)
         settings = life_settings.fields(self.owner)
         pending = self.opening if studio.opening_status(self.opening) == "pending" else None
+        draft = (work.id, work.selection, work.kind, work.title, work.source, work.series) if work else None
         subject = (studio.today() if agenda and agenda.naming_day else None, pending,
-                   (work.id, work.selection, work.stage, work.title, work.source) if work else None,
-                   agenda and agenda.revision)
+                   draft, agenda and agenda.revision, work.stage if work else None)
         mode = studio.desk.mode, studio.working
         # Leaving work can precede the last save. Keep the same confirmed
         # draft and hint, but project its activity in the new mode immediately.
@@ -325,6 +325,16 @@ class _Page:
             return False
         version, _, agenda, _ = self._snapshot()
         return version == self.version and self._same_priority(agenda)
+
+    def _draft_advanced(self, version, work):
+        """Only an unfinished draft's progress is independent of the finished album."""
+        if (not self.album or not self.last or self.last["revision"] != self.revision
+                or not self.last["can_browse_album"] or not self.last["work"] or not work or work.complete):
+            return False
+        before, old_mode, _, old_feedback, old_settings = self.version
+        after, mode, _, feedback, settings = version
+        return (old_mode == mode == ("work", True) and old_settings == settings and old_feedback == feedback
+                and before[:-1] == after[:-1] and before[-1] < after[-1])
 
     async def publish(self, op=None, result=None, request_id=None, *, work_request=None,
                       archive_request=None, archive=None,
@@ -360,15 +370,18 @@ class _Page:
             self.dirty = False
         self.withdrawn = False
         version, activity, agenda, confirmed = self._snapshot()
+        feedback, settings = version[-2:]
+        enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
+        work = studio.work if enabled else None
+        continues = False
         if version != self.version or not self._same_priority(agenda):
+            continues = op in (None, "sync", "show_source") and self._draft_advanced(version, work)
             if self.opening is None:
                 self.stop_from = None
             self.revision, self.version = uuid4().hex, version
             self.card = self.archive = None
-            self.album.clear()
-        feedback, settings = version[-2:]
-        enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
-        work = studio.work if enabled else None
+            if not continues:
+                self.album.clear()
         agenda = agenda if enabled else None
         can_compare = bool(agenda and agenda.journal and agenda.cover and agenda.naming_cover == agenda.cover)
         # Restore the local comparison after settlement. A withdrawal never
@@ -420,6 +433,8 @@ class _Page:
         if not op and not discover and frame == self.last:
             return
         payload = {**frame, "discover": discover}
+        if continues and op != "show_source":
+            payload["album_continues"] = True
         if op:
             payload.update(op=op, result=result)
         if op == "work" and work_request is not None:
@@ -435,6 +450,11 @@ class _Page:
             if result == "ok":
                 payload["article"] = article
         async with asyncio.timeout(_SEND_TIMEOUT):
+            if continues and op == "show_source":
+                # Other readers on this socket ignore the directed, stale reply.
+                await self.controller.socket.send_json({**frame, "album_continues": True})
+                if not self.current():
+                    return
             await self.controller.socket.send_json(payload)
         self.last = frame
         if discover and self.current():

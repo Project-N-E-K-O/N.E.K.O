@@ -182,6 +182,77 @@ async def test_reader_cannot_reuse_a_replaced_key_or_another_windows_page(pages,
         await owner.aclose()
 
 
+async def test_finished_album_stays_open_when_an_unrelated_draft_advances(pages):
+    open_role, _, now, day = pages
+    day[0] = date(2027, 1, 10)
+    owner, studio = open_role()
+    try:
+        book = HobbyLedger(*studio.identity)
+        for _ in range(5):
+            _standalone(book)
+        await _act(owner, "sync")
+        await _act(owner, "choose_cover")
+        await _act(owner, "work")
+        await _earn(studio, now, 810)
+        start = (await _page(owner, "first", reader="A"))["article"]
+        reading = await _page(owner, "next", start["key"], reader="A")
+        assert reading["article"]["position"] == 2 and reading["article"]["total"] == 5
+        for stage, seconds in ((2, 90), (3, 900)):
+            previous = reading
+            await _earn(studio, now, seconds)
+            await wait_until(lambda: _frames(owner.manager.websocket)[-1]["work"]["stage"] == stage)
+            advanced = _frames(owner.manager.websocket)[-1]
+            assert advanced["revision"] != previous["revision"] and advanced["work"]["key"] == previous["work"]["key"]
+            assert advanced.get("album_continues") and "article" not in advanced
+            assert "album_continues" not in owner.component("life_surface").page.last
+            assert "album_continues" not in await _act(owner, "sync")
+            stale = await _act(owner, "show_source", album="next", memory_request="late", album_reader="A",
+                               revision=previous["revision"], article_key=previous["article"]["key"])
+            assert stale["result"] == "stale" and "article" not in stale
+            reading = await _page(owner, "next", previous["article"]["key"], reader="A")
+            assert reading["result"] == "ok" and reading["article"]["position"] == stage + 1
+        await _earn(studio, now, 900)
+        await wait_until(lambda: _frames(owner.manager.websocket)[-1]["work"]["complete"])
+        assert "album_continues" not in _frames(owner.manager.websocket)[-1]
+        assert (await _page(owner, "prev", reading["article"]["key"], reader="A"))["result"] == "stale"
+    finally:
+        await owner.aclose()
+
+
+async def test_shared_stage_notice_does_not_validate_an_in_flight_read(pages, monkeypatch):
+    open_role, _, now, _ = pages
+    owner, studio = open_role()
+    try:
+        book = HobbyLedger(*studio.identity)
+        _standalone(book)
+        _standalone(book)
+        await _act(owner, "sync")
+        await _act(owner, "choose_cover")
+        await _act(owner, "work")
+        left = (await _page(owner, "first", reader="A"))["article"]["key"]
+        right = (await _page(owner, "last", reader="B"))["article"]["key"]
+        loop = asyncio.get_running_loop()
+        read = hobby_folio.read_page
+
+        def read_during_progress(*args, **kwargs):
+            page = read(*args, **kwargs)
+            asyncio.run_coroutine_threadsafe(_earn(studio, now, 900), loop).result(timeout=5)
+            return page
+
+        socket = owner.manager.websocket
+        before = len(_frames(socket))
+        with monkeypatch.context() as patch:
+            patch.setattr(hobby_folio, "read_page", read_during_progress)
+            late = await _page(owner, "prev", right, reader="B")
+        assert late["result"] == "stale" and "article" not in late and "album_continues" not in late
+        update, receipt = _frames(socket)[before:]
+        assert "memory_request" not in update and "op" not in update and update["album_continues"]
+        assert update["revision"] == receipt["revision"] == late["revision"]
+        assert (await _page(owner, "next", left, reader="A"))["result"] == "ok"
+    finally:
+        await owner.aclose()
+
+
 async def test_only_the_finished_illustration_has_a_readable_ending(pages):
     open_role, _, now, day = pages
     day[0] = date(2026, 12, 31)
