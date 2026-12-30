@@ -539,11 +539,15 @@ class Studio:
             return
         # Only a queue of definite refusals can resume the original request.
         # A committed selection already went through _confirm_clock.
-        if (not change.pick.refused or not self._in_work() or not self._deferred_id()
-                or self._rest_deadline() is not None):
-            self._deferred_opening = None
-        elif not self._waiting_for_pick():
-            self.ensure_work()
+        if (change.pick.refused and self._in_work() and self._deferred_id()
+                and self._rest_deadline() is None):
+            if self._waiting_for_pick():
+                return
+            if not self.working:
+                self.ensure_work()
+        # The last pick consumes the receipt even if settling an earlier
+        # credit has already restarted the clock without another visit.
+        self._deferred_opening = None
 
     def ensure_work(self, *, entering=False, rest_generation=None):
         # A mode or focus request can outlive the previous creation setting.
@@ -572,10 +576,18 @@ class Studio:
 
     @property
     def has_queued_visit(self) -> bool:
-        # An already cancelled visit may still sit behind an earned interval.
-        return self._opening_id() is not None or any(
-            job.command == "visit" and not job.disabled() for job in self._queue
-        )
+        """Only an actual visit requires an explicit work request to restart."""
+        return any(job.command == "visit" and not job.disabled() for job in self._queue)
+
+    @property
+    def has_pending_opening(self) -> bool:
+        """Mode controls also apply while a pick holds the opening receipt."""
+        return self._opening_id() is not None or self.has_queued_visit
+
+    @property
+    def selection_pending(self) -> bool:
+        """Either operation can leave a temporarily hidden draft behind."""
+        return self.has_queued_visit or self._waiting_for_pick()
 
     def only_stop_cleanup(self, *, opening: str | None = None) -> bool:
         """A stop receipt covers the mode and earned time, never the result of a manual pick."""
@@ -1197,6 +1209,9 @@ class Studio:
             self.last_credit_failure = change.event_id
         if change is self._visit:
             self._opening_result = change.event_id, "failed"
+        elif change.pick is not None and not refused and (opening := self._deferred_id()):
+            # An uncertain write cannot be replayed. Finish the original page receipt.
+            self._opening_result = opening, "failed"
         refused_pick = refused and change.pick is not None
         if refused_pick:
             change.pick.refused = True

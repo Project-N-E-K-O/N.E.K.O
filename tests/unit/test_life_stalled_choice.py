@@ -6,6 +6,7 @@ from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import install_life
 from tests.unit.test_installed_life import _locked_book
 from tests.unit.test_installed_stage import work_clock as work_clock
+from tests.unit.test_installed_work import _say
 from tests.unit.test_life_journey import _action, _frames, window as window
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -14,6 +15,42 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 async def _switch_in_chat(owner, studio):
     await owner.manager._process_stream_data_internal({"input_type": "text", "data": "/neko journal"})
     await studio.wait_active_save()  # Do not give the stalled queue an extra attempt.
+
+
+@pytest.mark.parametrize("stalled", [True, False])
+async def test_work_waiting_on_an_unstarted_pick_does_not_block_the_next_button(
+    window, work_clock, monkeypatch, stalled,
+):
+    async with window() as (owner, studio):
+        await _action(owner, "choose_cover")
+        await _action(owner, "work")
+        ledger = HobbyLedger(*studio.identity, create=False)
+        cover = studio.work
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", () if stalled else (60,))
+        with _locked_book(ledger, monkeypatch):
+            _say(owner, "/neko journal")
+            await studio.wait_active_save()
+            assert studio.working and studio.work is None
+            work_clock.seconds += 10
+            assert not await studio.choose("journal", authorized=owner.current)
+            await studio.wait_active_save()
+            _say(owner, "/neko work")
+            await studio.wait_active_save()
+            assert studio.pending_seconds() == 10 and studio.has_pending_opening
+        if not stalled:
+            studio._retry._run()
+            await studio.wait_active_save()
+            assert studio.working and studio.work.id == cover.id
+            await _action(owner, "sync")
+            work_clock.seconds += 5
+            studio._checkpoint()
+        reply = await _action(owner, "choose_journal")
+        assert not studio.writing and not studio.pending_seconds()
+        assert ledger.read(cover.id).seconds == (10 if stalled else 15)
+        if stalled:
+            assert reply["result"] == "stale" and reply["work"]["kind"] == "cover"
+            reply = await _action(owner, "choose_journal")
+        assert reply["result"] == "ok" and reply["work"]["kind"] == "journal"
 
 
 @pytest.mark.parametrize("op", ["leisure", "show_work", "choose_cover", "disable"])

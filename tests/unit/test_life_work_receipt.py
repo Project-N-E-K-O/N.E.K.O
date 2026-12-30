@@ -70,7 +70,7 @@ async def test_work_survives_the_whole_queue_of_refused_picks(desk, monkeypatch,
         await owner.aclose()
 
 
-@pytest.mark.parametrize("outcome", ["failed", "leisure", "disable", "journal"])
+@pytest.mark.parametrize("outcome", ["failed", "leisure", "disable", "journal", "io_error"])
 async def test_failed_pick_keeps_the_original_page_receipt_until_settled(window, monkeypatch, outcome):
     async with window() as (owner, studio):
         release = asyncio.Event()
@@ -95,8 +95,19 @@ async def test_failed_pick_keeps_the_original_page_receipt_until_settled(window,
             finally:
                 release.set()
             await studio.wait_active_save()
+            if outcome == "io_error":
+                def fail_pick(change):
+                    assert change.command == "choose_journal"
+                    raise OSError("cannot save the new draft")
+
+                monkeypatch.setattr(studio, "_apply", fail_pick)
             _say(owner, "/neko journal")
             await studio.wait_active_save()
+            if outcome == "io_error":
+                assert not studio.writing and not studio.working
+                assert studio.opening_status(opening) == "failed"
+                await wait_until(lambda: _frames(owner.manager.websocket)[-1].get("opening") == "failed")
+                return
             assert studio._retry is not None
             assert studio.opening_status(opening) == "pending"
             if outcome == "failed":
@@ -159,6 +170,11 @@ async def test_preparing_controls_still_target_the_opening_while_a_pick_is_waiti
                 assert "opening" not in reply
                 assert reply["mode"] == "leisure" if op == "leisure" else not reply["creation_enabled"]
                 assert studio._retry is None
+        if op == "leisure":
+            # The failed pick finished after the stop reply. No sync or new click.
+            await wait_until(lambda: _frames(owner.manager.websocket)[-1]["work"] is not None)
+            restored = _frames(owner.manager.websocket)[-1]
+            assert restored["work"]["title"] == original.title and "op" not in restored
         await studio.settle()
         assert studio.working is (op == "work")
         assert book.read() == original and studio.pending_seconds() == 0

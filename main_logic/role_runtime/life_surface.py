@@ -458,16 +458,16 @@ class _Page:
                     self.surface.pending = None
 
     def _restore_original(self) -> bool:
-        """Request one reread for this page once a withdrawn visit has drained."""
+        """Read once if a visit or pick drains without restoring the draft."""
         studio = self.studio
         self.restore_pending = False
-        if (not self.current() or studio.disabled or studio.work is not None
+        if (not self.current() or studio.disabled
                 or life_settings.fields(self.owner)["creation_enabled"] is not True):
             return False
         if studio.writing:
-            self.restore_pending = studio.has_queued_visit
+            self.restore_pending = studio.selection_pending
             return False
-        return studio.request_refresh()
+        return studio.work is None and studio.request_refresh()
 
     async def _wait_for_save(self, *, op=None, before_stop=False):
         """Bound the page's wait, including any reread. The writer is shielded."""
@@ -514,14 +514,14 @@ class _Page:
         if studio.writing:
             # Let the desk renew or cancel its own visit synchronously.
             # A settings write can yield, so withdraw before waiting on it.
-            if studio.has_queued_visit:
-                if op not in ("work", "leisure", "disable"):
-                    return "unavailable"
+            if op in ("work", "leisure", "disable") and studio.has_pending_opening:
                 if op == "disable":
                     studio.withdraw_opening()
                     if studio.pending_seconds() and not await self._wait_for_save(before_stop=True):
                         return "unavailable"
                 return None if self.current() else "stale"
+            if studio.has_queued_visit:
+                return "unavailable"
             # A typed choice can be stuck behind earned time. Give the
             # stalled writer one attempt, then recheck the displayed draft.
             if not await self._wait_for_save(before_stop=op in ("leisure", "disable")):
