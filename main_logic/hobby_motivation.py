@@ -153,9 +153,12 @@ def _today(state: Motivation, day: date, at: float | None = None) -> Motivation:
         return replace(state, overnight_end=None, energy=min(100, state.energy + _RECOVERY_PER_DAY))
     # A gap can restore energy. It cannot earn work, weaken a preference or create a debt.
     elapsed = today - state.last_day if state.last_day else 0
-    # Settle an actual day off once, only after leaving that day. Starting a
-    # requested work instead clears the rest and grants no instant refill.
-    recovery = _RECOVERY_PER_DAY * (elapsed + int(state.next == "rest"))
+    # A rest starting just before midnight has not earned the extra day-off
+    # recovery yet. Untimed records retain the original calendar behaviour.
+    rested = state.next == "rest" and (
+        state.rest_until is None or state.rest_round > 0 or (_number(at) and at >= state.rest_until)
+    )
+    recovery = _RECOVERY_PER_DAY * (elapsed + int(rested))
     return replace(state, last_day=today, overnight_end=None, energy=min(100, state.energy + recovery))
 
 
