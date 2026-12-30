@@ -317,8 +317,9 @@ class Studio:
         day = self.today()
         if command in _CLOCK_WRITES and self._in_work():
             self._seat = seat = work_music.seat(self.owner.manager, self._seat)
-            if command != "credit":
-                at = self.wall_time()
+        # Picking a draft in leisure also settles any elapsed rest, even without a music seat.
+        if command in _CHOOSE or command == "visit":
+            at = self.wall_time()
         if ended_at is not None:
             # A late timer or a delayed writer cannot shorten a real break.
             # Capture the earned endpoint once, including on role retirement.
