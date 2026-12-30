@@ -320,25 +320,32 @@ it('keeps simultaneous album reads separate when chat windows share the pet sock
         socket.open();
         socket.deliver(frame);
         const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        let reader: string | undefined;
         const read = (album: string, article_key?: string) => {
             const action = { op: 'show_source', memory_request: 'story_1', album, article_key };
             expect(host.appWebSocket.sendLifeAction(snapshot(), action)).toBe(true);
             const payload = JSON.parse(socket.sent.at(-1)!);
+            reader ??= payload.album_reader;
             expect(payload).toEqual({ ...action, action: 'life_surface', revision: 'a',
+                album_reader: reader,
                 memory_request: expect.stringMatching(/^[a-zA-Z0-9_-]{1,64}$/) });
             return payload.memory_request;
         };
-        return { socket, receive, snapshot, read };
+        return { socket, receive, snapshot, read, reader: () => reader };
     };
     const compact = open('/chat');
     const full = open('/chat_full');
     const first = compact.read('first');
     const last = full.read('last');
+    expect(compact.reader()).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    expect(full.reader()).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    expect(full.reader()).not.toBe(compact.reader());
     // Both renderers start their local sequence at story_1. The pet forwards
     // each response to both, including the renderer that did not request it.
     const respond = (memory_request: string, article: object | null) => {
         for (const window of [compact, full]) {
-            window.socket.deliver({ ...frame, op: 'show_source', result: 'ok', memory_request, article });
+            window.socket.deliver({ ...frame, op: 'show_source', result: 'ok', memory_request, article,
+                album_reader: 'unexpected-echo' });
         }
     };
     const journal = { key: 'jr', kind: 'journal', position: 1, total: 2, title: '第一篇', created: '2026-12-01', text: '故事' };
@@ -352,6 +359,8 @@ it('keeps simultaneous album reads separate when chat windows share the pet sock
         expect(reader.receive.mock.calls[0][0].detail).toMatchObject({ memory_request: 'story_1', article });
         expect(reader.snapshot()).toMatchObject({ memory_request: 'story_1', result: 'ok' });
         expect(reader.snapshot()).not.toHaveProperty('article');
+        expect(reader.snapshot()).not.toHaveProperty('album_reader');
+        expect(reader.receive.mock.calls[0][0].detail).not.toHaveProperty('album_reader');
     }
     const next = compact.read('next', journal.key);
     const previous = full.read('prev', cover.key);
@@ -366,6 +375,42 @@ it('keeps simultaneous album reads separate when chat windows share the pet sock
     expect(full.receive.mock.calls[2][0].detail.article).toBeNull();
     expect(compact.receive).toHaveBeenCalledTimes(3);
     expect(full.receive).toHaveBeenCalledTimes(3);
+});
+
+it('retains one album reader through repeated panel closes but starts fresh on reconnect', () => {
+    const doc = hostDocument('chat.html', '/chat');
+    doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+    const { host, state, activate } = renderer('/chat', '', doc);
+    activate();
+    const connect = () => {
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        socket.deliver({ type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'leisure',
+            work: null, working: false, discover: false, can_read_memory: true, can_browse_album: true });
+        return socket;
+    };
+    function send(action: object) {
+        expect(host.appWebSocket.sendLifeAction(Reflect.get(host, '__nekoLifeSurface'), action)).toBe(true);
+        return JSON.parse(state.socket!.sent.at(-1)!);
+    }
+    const socket = connect();
+    const requests = new Set<string>();
+    const readers = new Set<string>();
+    for (let i = 0; i < 10; ++i) {
+        const request = send({ op: 'show_source', memory_request: 'story_1', album: i % 2 ? 'first' : 'last' });
+        requests.add(request.memory_request);
+        readers.add(request.album_reader);
+        host.dispatchEvent({ type: 'neko:life-memory-closed', detail: { memory_request: 'story_1' } });
+    }
+    expect(requests.size).toBe(10);
+    expect(readers.size).toBe(1);
+    expect(send({ op: 'show_source', memory_request: 'old', work_key: 'draft' })).not.toHaveProperty('album_reader');
+    expect(send({ op: 'show_book' })).not.toHaveProperty('album_reader');
+    socket.readyState = 3;
+    expect(connect()).not.toBe(socket);
+    const fresh = send({ op: 'show_source', memory_request: 'story_1', album: 'last' });
+    expect(readers.has(fresh.album_reader)).toBe(false);
 });
 
 describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
@@ -692,6 +737,46 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'displayed' })).toBe(false);
         expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
         expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('forwards an album transition once without reviving an in-flight read', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate } = renderer(pathname, '', doc);
+        const received = vi.fn();
+        const updates = vi.fn();
+        host.addEventListener('neko:life-memory', received);
+        host.addEventListener('neko:life-surface', updates);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const frame = { type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'work',
+            work: { key: 'w', kind: 'journal', stage: 1 }, working: true, discover: false,
+            can_read_memory: true, can_browse_album: true };
+        socket.deliver(frame);
+        const read = () => {
+            const action = { op: 'show_source', memory_request: 'read', album: 'last' };
+            expect(host.appWebSocket.sendLifeAction(snapshot(), action)).toBe(true);
+            return JSON.parse(socket.sent.at(-1)!).memory_request;
+        };
+        const reply = (memory_request: string) => socket.deliver({
+            ...frame, op: 'show_source', result: 'ok', memory_request, article: null,
+        });
+        const first = read();
+        socket.deliver({ ...frame, op: 'sync', result: 'ok' });
+        reply('other-window');
+        reply(first);
+        expect(received).toHaveBeenCalledTimes(1);
+        const old = read();
+        const changed = { ...frame, revision: 'b', work: { ...frame.work, stage: 2 } };
+        socket.deliver({ ...changed, album_continues: true });
+        socket.deliver({ ...changed, op: 'sync', result: 'ok' });
+        reply(old);
+        expect(updates.mock.calls.filter(([event]) => event.detail?.album_continues)).toHaveLength(1);
+        expect(received).toHaveBeenCalledTimes(1);
+        expect(snapshot()).toEqual({ ...changed, op: 'sync', result: 'ok' });
     });
 
     it('keeps the latest work state when an album read is dismissed before its reply', () => {

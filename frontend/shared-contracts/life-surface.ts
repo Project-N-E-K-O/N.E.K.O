@@ -92,6 +92,8 @@ export interface LifeSnapshot {
   can_browse_archive?: boolean;
   can_read_memory?: boolean;
   can_browse_album?: boolean;
+  /** An open album may keep its current page across this progress update only. */
+  album_continues?: boolean;
   memory_request?: string;
   archive_request?: string;
   /** Only returned on an explicit page read, independent of the active work. */
