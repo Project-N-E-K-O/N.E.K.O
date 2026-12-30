@@ -3,6 +3,8 @@
   "seat.no": "Close your eyes and count to three.",
   "seat.cushion": "(Slip the candy under her cushion.)",
   "seat.ear": "(Hide the candy behind one of her cat ears.)",
+  "seat.fallback.redirect": "Hmm, I didn’t quite get that. Could you say it another way?",
+  "seat.fallback.release": "The candy can wait. Let’s sit here and chat for a bit.",
   "day1.1.line": "Um… so this is going to be my new home from now on? Could I sit on the rug a little closer to you? But if that feels too close, I can stay in the corner and observe for now… nya.",
   "day1.1.options.A": "Of course. Come sit on the sofa; it’s more comfortable here.",
   "day1.1.options.B": "You can sit anywhere, but no clawing up my sofa, okay?",

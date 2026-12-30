@@ -71,7 +71,6 @@
 
     function open(run) {
         const { manager, day, source, replay } = run;
-        manager.clearStartupGreetingRelease('yui15-start');
         // The original theater must be allowed to open ordinary chat on its own.
         // Keep only the scheduler's reservation during this last episode.
         if (day !== 15) {
@@ -81,6 +80,9 @@
         }
         run.started = true;
         run.generation = ++generation;
+        // Clearing pending synchronously republishes the home interaction lock.
+        // The running flags must already own it, even during that notification.
+        manager.clearStartupGreetingRelease('yui15-start');
         emit(day === 15 ? 'neko:yui15-finale-started' : 'neko:tutorial-started',
             { page: 'home', source, day, yui15: true, replay });
     }

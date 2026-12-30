@@ -2,6 +2,10 @@
   "version": 1,
   "firstSeat": {
     "root": "seat-1601",
+    "fallback": {
+      "redirectKey": "seat.fallback.redirect",
+      "releaseKey": "seat.fallback.release"
+    },
     "nodes": {
       "seat-1601": {
         "clip": 1601,

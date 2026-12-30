@@ -683,6 +683,17 @@ test('only mounted stories can use project TTS and the mute preference survives 
     }
 });
 
+test('an idle draft closes without withdrawing the confirmed story from the next turn', async () => {
+    const f = fixture();
+    await f.run(2);
+    await f.tick();
+    f.stories[0].end('icebreaker_story_idle', true);
+    await f.tick(45001);
+    assert.ok(f.stories[0].signal.aborted);
+    assert.deepEqual(f.actions(), ['begin', true]);
+    assert.equal(f.closed.length, 1);
+});
+
 test('a completed conversation or an X preserves its last confirmed context for one ordinary reply', async () => {
     for (const reason of ['icebreaker_handoff','icebreaker_free_text_release','icebreaker_story_dismissed']) {
         const f = fixture();

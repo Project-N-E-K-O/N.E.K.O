@@ -503,6 +503,51 @@ for (const waiting of [start, step, interpret]) {
   });
 }
 
+test('a paused edit expires the options but marks this turn for a late ordinary reply', async () => {
+  const f = fixture(), c = f.config();
+  let closed;
+  c.end = (reason, edited) => { closed = {reason, edited}; };
+  await f.run(c);
+  await f.advance(35000);
+  f.page.dispatchEvent(new CustomEvent('neko:yui15-story-activity', {
+    detail: {sessionId:c.fields.session_id, storyNode:'root', storyTurn:1},
+  }));
+  await f.advance(44999);
+  assert.equal(f.take()?.nodeId, 'root');
+  await f.advance(2);
+  assert.deepEqual(closed, {reason:'icebreaker_story_idle', edited:true});
+  assert.deepEqual(f.routes(), [start, end]);
+});
+
+test('only edits for the mounted story turn renew idle time, without submitting a draft', async () => {
+  for (const desktop of [false, true]) {
+    const f = fixture({desktop, intercept: ({route}) => route === interpret
+      ? {ok:true, action:'choose', choice:'A'} : undefined});
+    const c = f.config();
+    c.end = (reason, edited) => f.endings.push([reason, edited]);
+    await f.run(c);
+    const edit = detail => f.page.dispatchEvent(new CustomEvent('neko:yui15-story-activity', {detail}));
+    const first = {sessionId:c.fields.session_id, storyNode:'root', storyTurn:1};
+    await f.advance(40000);
+    edit(first);
+    await f.advance(40000);
+    assert.equal(f.take()?.sessionId, first.sessionId);
+    assert.deepEqual(f.routes(), [start]);
+    await f.type('我刚想好了。');
+    assert.equal(f.take()?.nodeId, 'A');
+    assert.deepEqual(f.routes(), [start, interpret, step]);
+    await f.advance(44000);
+    edit(first);
+    edit({...first, storyNode:'A'});
+    edit({...first, storyTurn:2});
+    edit({sessionId:'another', storyNode:'A', storyTurn:2});
+    await f.advance(1001);
+    assert.equal(f.take(), null);
+    assert.deepEqual(f.endings, [['icebreaker_story_idle', false]]);
+    f.verify(c.fields);
+  }
+});
+
 test('a desktop story goes to the independent chat bridge, with no local twin or stored classic turn', async () => {
   const f = fixture({desktop: true});
   const c = f.config(13, 'one');

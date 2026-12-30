@@ -3432,11 +3432,56 @@ export function init(): void {
     window.markVoiceSettingsPending = markVoiceSettingsPending;
     window.settleVoiceSettingsPending = settleVoiceSettingsPending;
 
+    type MicPopup = HTMLElement & { _showToken?: number };
+    const micHost = window as CaptureWindow & {
+        NekoYui15?: { active: boolean };
+        [key: `${string}Manager`]: { closePopupById?(button: 'mic'): boolean } | undefined;
+    };
+    // The native trigger defers rendering by two frames. Take ownership on
+    // opening, not during a later device refresh of a user's existing menu.
+    const previews = new Map<MicPopup, { token?: number; column?: HTMLElement }>();
+    function trackMicPreview(event: Event) {
+        const {buttonId, popupId: id} = (event as CustomEvent).detail || {};
+        if (buttonId !== 'mic' || !MIC_POPUP_IDS.includes(id)) return;
+        const popup = document.getElementById(id) as MicPopup | null;
+        if (!popup) return;
+        if (event.type === 'neko-avatar-popup-closing') {
+            // Remove the examples before the same element can reopen.
+            const column = previews.get(popup)?.column;
+            if (column?.parentNode === popup) column.remove();
+            previews.delete(popup);
+        } else if (micHost.NekoYui15?.active) {
+            previews.set(popup, {token: popup._showToken});
+        }
+    }
+    window.addEventListener('neko-avatar-popup-opening', trackMicPreview);
+    window.addEventListener('neko-avatar-popup-closing', trackMicPreview);
+
+    function finishMicPreview(event: Event) {
+        if ((event as CustomEvent).detail?.yui15 !== true || micHost.NekoYui15?.active) return;
+        for (const [popup, {token, column}] of previews) {
+            previews.delete(popup);
+            if (popup._showToken !== token || !MIC_POPUP_IDS.includes(popup.id) ||
+                document.getElementById(popup.id) !== popup || (column && column.parentNode !== popup)) continue;
+            column?.remove();
+            if (popup.style.display !== 'flex') continue;
+            const prefix = popup.id.split('-')[0];
+            micHost[`${prefix}Manager`]?.closePopupById?.('mic');
+        }
+    }
+    for (const name of ['neko:tutorial-skipped', 'neko:tutorial-ended-without-completion', 'neko:tutorial-completed']) {
+        window.addEventListener(name, finishMicPreview);
+    }
+
     /** 为浮动弹出框渲染麦克风列表 */
     window.renderFloatingMicList = async function (popupArg) {
         const targetPopup = popupArg || findDisplayedMicPopup();
         if (!targetPopup) return false;
-        const micPopup = targetPopup;
+        const micPopup = targetPopup as MicPopup;
+        const preview = micHost.NekoYui15?.active === true;
+        const owned = previews.get(micPopup);
+        if (preview && (micPopup._showToken !== owned?.token || (!owned && micPopup.childElementCount))) return false;
+        if (!preview) previews.delete(micPopup);
         var renderGeneration = ++voiceRecognitionPopoverRenderGeneration;
         if (disposeVoiceRecognitionPopover) {
             var previousDispose = disposeVoiceRecognitionPopover;
@@ -3464,7 +3509,6 @@ export function init(): void {
             var speakerButtonLabel = window.t ? window.t('speaker.title') : '选择播放设备';
             // The tutorial opens this same menu to identify the controls. Stop
             // before any permission prompt, device probe, or settings reconciliation.
-            const preview = (window as CaptureWindow & { NekoYui15?: { active: boolean } }).NekoYui15?.active === true;
             if (preview) {
                 const rows = [
                     createMainActionButton(null, screenButtonLabel, null, 'screen', openScreenSourceSubwindow),
@@ -3476,6 +3520,7 @@ export function init(): void {
                 column.style.width = '100%';
                 column.append(...rows.map(createMainActionRow));
                 micPopup.replaceChildren(column);
+                previews.set(micPopup, {token: micPopup._showToken, column});
                 return true;
             }
             if (typeof window.refreshCoreApiCapability === 'function') {

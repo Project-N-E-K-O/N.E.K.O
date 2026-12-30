@@ -4539,11 +4539,7 @@ class UniversalTutorialManager {
      * 重置所有页面的引导状态 
      */ 
     async resetAllTutorials() {
-        const stateApi = getSevenDayTutorialStateApi();
-        stateApi.resetAll({ source: 'manual_all_tutorial_reset' });
-        if (typeof stateApi.flush === 'function') {
-            await stateApi.flush();
-        }
+        await resetAllHomeTutorialProgress();
         TUTORIAL_PAGES.forEach(page => {
             this.getResetStorageKeysForPage(page).forEach(key => localStorage.removeItem(key));
         });
@@ -4823,16 +4819,24 @@ async function showTutorialResetMessage(message, options = {}) {
     console.log('[TutorialReset]', message);
 }
 
+async function resetAllHomeTutorialProgress() {
+    const source = 'manual_all_tutorial_reset';
+    const reset = window.AvatarFloatingGuideReset?.resetAllAvatarFloatingGuideDays;
+    if (typeof reset === 'function') return reset({ source });
+
+    // Standalone pages can load the manager without the home reset script.
+    const stateApi = getSevenDayTutorialStateApi();
+    stateApi.resetAll({ source });
+    await stateApi.flush?.();
+    localStorage.removeItem('neko.new_user_icebreaker.v1');
+    window.dispatchEvent(new CustomEvent('neko:new-user-icebreaker-reset', { detail: { day: 'all' } }));
+}
+
 async function resetAllTutorials() {
     if (window.universalTutorialManager) {
         await window.universalTutorialManager.resetAllTutorials();
     } else {
-        // 如果管理器未初始化，直接清除 localStorage
-        const stateApi = getSevenDayTutorialStateApi();
-        stateApi.resetAll({ source: 'manual_all_tutorial_reset' });
-        if (typeof stateApi.flush === 'function') {
-            await stateApi.flush();
-        }
+        await resetAllHomeTutorialProgress();
         TUTORIAL_PAGES.forEach(page => {
             getTutorialStorageKeysForPageFallback(page).forEach(key => localStorage.removeItem(key));
         });

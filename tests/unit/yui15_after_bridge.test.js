@@ -194,6 +194,86 @@ for (const web of [true,false]) for (const mode of ['compact','full']) {
     });
 }
 
+for (const web of [true,false]) for (const mode of ['compact','full']) {
+    test((web ? 'web ' : 'desktop ') + mode + ' forwards only the mounted story turn on a real edit signal', async t => {
+        const f = fixture(t,mode,web);
+        const {api,pet,chat,traffic} = f;
+        const host = web ? pet : chat;
+        const offer = story(), {sessionId,id} = offer;
+        const events = [];
+        pet.w.addEventListener('neko:yui15-story-activity', e => events.push(structuredClone(e.detail)));
+        const edit = (patch={}) => host.emit('neko:yui15-story-edit',
+            {sessionId, storyNode:'root', storyTurn:1, text:'private typed words', ...patch});
+        assert.equal(await api.offer(offer),true);
+        edit();
+        const first = api.mounted(id,'root',undefined,1);
+        await flush();
+        edit();
+        assert.deepEqual(events,[]);
+        host.emit(mountEvent,{sessionId,storyNode:'root',turn:1,ok:true});
+        assert.equal(await first,true);
+        edit();
+        await flush();
+        assert.deepEqual(events,[{sessionId,storyNode:'root',storyTurn:1}]);
+        for (const patch of [{sessionId:'different'}, {storyNode:'B'}, {storyTurn:0}, {storyTurn:'1'}]) edit(patch);
+        host.w.document.getElementById('react-chat-window-overlay').hidden = true;
+        edit();
+        host.w.document.getElementById('react-chat-window-overlay').hidden = false;
+        const again = api.mounted(id,'root',undefined,2);
+        await flush();
+        edit({storyTurn:2});
+        edit();
+        await flush();
+        assert.equal(events.length,1);
+        host.emit(mountEvent,{sessionId,storyNode:'root',turn:2,ok:true});
+        assert.equal(await again,true);
+        edit();
+        edit({storyTurn:2});
+        await flush();
+        assert.deepEqual(events,[{sessionId,storyNode:'root',storyTurn:1},{sessionId,storyNode:'root',storyTurn:2}]);
+        api.close(id);
+        await flush();
+        edit({storyTurn:2});
+        await flush();
+        assert.equal(events.length,2);
+        assert.equal(f.packets('activity').length,web ? 0 : 2);
+        assert.doesNotMatch(JSON.stringify(traffic),/private typed words/);
+    });
+}
+
+test('a delayed or unbound activity packet cannot extend a different visit or a repeated question', async t => {
+    const f = fixture(t,'full');
+    const {api,pet,chat} = f;
+    const offer = story(), {id,sessionId} = offer;
+    const events = [];
+    pet.w.addEventListener('neko:yui15-story-activity', e => events.push(structuredClone(e.detail)));
+    assert.equal(await api.offer(offer),true);
+    const mounted = async turn => {
+        const result = api.mounted(id,'A',undefined,turn);
+        await flush();
+        chat.emit(mountEvent,{sessionId,storyNode:'A',turn,ok:true});
+        assert.equal(await result,true);
+    };
+    await mounted(1);
+    f.hold.add('activity');
+    const edit = {sessionId,storyNode:'A',storyTurn:1};
+    pet.emit('neko:yui15-story-edit',edit);
+    f.compact.emit('neko:yui15-story-edit',edit);
+    assert.equal(f.packets('activity').length,0);
+    chat.emit('neko:yui15-story-edit',edit);
+    const packet = f.last('activity');
+    for (const meta of [{senderId:42},{senderRole:'compact-chat'}]) f.deliver(pet,packet,{},meta);
+    for (const patch of [{ticket:'stale'},{uid:'other'},{sessionId:story(2).sessionId},
+        {id:data(2).id},{storyNode:'AB'},{storyTurn:2}]) f.deliver(pet,packet,patch);
+    assert.deepEqual(events,[]);
+    f.deliver(pet,packet,{text:'not for the pet'});
+    assert.deepEqual(events,[edit]);
+    await mounted(2);
+    f.deliver(pet,packet);
+    assert.equal(events.length,1);
+    api.close(id);
+});
+
 test('only the selected bound host can report a story mount, including a negative receipt', async t => {
     const f = fixture(t,'full');
     const {api,chat,compact,pet} = f;

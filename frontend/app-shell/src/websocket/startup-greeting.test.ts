@@ -45,6 +45,31 @@ afterEach(() => {
 });
 
 describe('startup greeting after the desktop lesson', () => {
+    it.each(['seatSkipped', 'seatInterrupted'])('does not keep a released seat blocking the greeting (%s)', flag => {
+        const f = setup();
+        const entry: Record<string, unknown> = { started: true, completed: false, updatedAt: Date.now() };
+        const days: Record<string, unknown> = { 1: entry };
+        vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ days }) });
+        delete f.host.Yui15AfterChat;
+        f.start();
+        f.release();
+        expect(f.sent).toHaveLength(0);
+        entry[flag] = true;
+        expect(f.greeting.isNewUserIcebreakerPeriodActive()).toBe(false);
+        // Skip stays silent. Already pending greeting checks have their own retry.
+        vi.advanceTimersByTime(800);
+        expect(f.sent.map(item => item.reason)).toEqual(['tutorial-completed']);
+        expect(vi.getTimerCount()).toBe(0);
+        f.host.newUserIcebreaker = { getActiveSession: () => ({}) };
+        expect(f.greeting.isNewUserIcebreakerPeriodActive()).toBe(true);
+        delete f.host.newUserIcebreaker;
+        days[2] = { triggeredAt: Date.now() };
+        expect(f.greeting.isNewUserIcebreakerPeriodActive()).toBe(true);
+        delete days[2];
+        entry[flag] = 'true';
+        expect(f.greeting.isNewUserIcebreakerPeriodActive()).toBe(true);
+    });
+
     it('uses the same language and session handshake once after chat appears, with no delayed greeting', () => {
         const f = setup();
         f.start();

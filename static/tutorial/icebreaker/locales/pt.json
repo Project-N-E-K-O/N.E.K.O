@@ -3,6 +3,8 @@
   "seat.no": "Fecha os olhos e conta até três.",
   "seat.cushion": "(Coloco a bala debaixo da almofada dela.)",
   "seat.ear": "(Escondo a bala atrás de uma das orelhinhas de gato dela.)",
+  "seat.fallback.redirect": "Hum, não entendi direito. Pode dizer de outro jeito?",
+  "seat.fallback.release": "A bala pode esperar. Vamos ficar aqui batendo um papo?",
   "day1.1.line": "É… então este vai ser o meu novo lar daqui pra frente? Posso sentar no tapete um pouquinho mais perto de você? Mas, se parecer perto demais, eu também posso ficar no cantinho observando por enquanto… miau.",
   "day1.1.options.A": "Claro. Vem sentar no sofá, aqui é mais confortável.",
   "day1.1.options.B": "Pode sentar onde quiser, mas nada de arranhar o meu sofá, hein?",

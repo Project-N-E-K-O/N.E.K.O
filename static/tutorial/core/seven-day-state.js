@@ -19,6 +19,7 @@
     const RESET_HISTORY_LIMIT = 20;
     let authoritativeReady = false;
     let authoritativeRevision = 0;
+    let authoritativeState = null;
     let readyPromise = null;
     let serverWriteQueue = Promise.resolve();
     let localMutationSequence = 0;
@@ -348,6 +349,24 @@
             .slice(-RESET_HISTORY_LIMIT);
     }
 
+    function lastFullReset(state) {
+        return state.resetHistory.reduce((time, entry) => {
+            if (entry?.day !== 'all' || entry.source === REPLAY_SOURCE || typeof entry.resetAt !== 'string') {
+                return time;
+            }
+            return Math.max(time, Date.parse(entry.resetAt) || 0);
+        }, 0);
+    }
+
+    // Regular progress is not a reminder preference. Only a new full reset
+    // starts another schedule, and it never undoes an earlier migration.
+    function autoStoppedAfterMerge(left, right) {
+        const localReset = lastFullReset(left);
+        const remoteReset = lastFullReset(right);
+        if (localReset === remoteReset) return left.autoStopped || right.autoStopped;
+        return localReset > remoteReset ? left.autoStopped : right.autoStopped;
+    }
+
     function mergeConflictState(localState, serverState) {
         const serverOnlyResetRounds = getUnseenResetRounds(
             serverState.resetHistory,
@@ -372,6 +391,7 @@
         return normalizeState(Object.assign({}, baseState, {
             completedRounds,
             skippedRounds,
+            autoStopped: autoStoppedAfterMerge(localState, serverState),
             legacyTutorialSettled: localState.legacyTutorialSettled || serverState.legacyTutorialSettled,
             resetHistory: mergeResetHistory(localState.resetHistory, serverState.resetHistory),
         }), {
@@ -417,29 +437,46 @@
         return payload || {};
     }
 
+    function preserveReminderChoice(state, other) {
+        if (!other || (autoStoppedAfterMerge(state, other) === state.autoStopped
+                && (!other.legacyTutorialSettled || state.legacyTutorialSettled))) {
+            return state;
+        }
+        return mergeConflictState(state, other);
+    }
+
+    function acceptServerState(payload, fallback) {
+        authoritativeRevision = Math.max(0, Number(payload?.revision) || 0);
+        authoritativeState = normalizeServerPayloadState(payload, fallback);
+        return authoritativeState;
+    }
+
     async function syncServerSnapshot(state) {
         let snapshot = normalizeState(state, {
             storage: null,
             today: state && state.firstSeenDate,
         });
+        // A GET or a preceding queued PUT may have learned of a stop while
+        // this snapshot was being edited. Its revision alone would allow
+        // the stale preference to pass the server's compare-and-swap.
+        snapshot = preserveReminderChoice(snapshot, authoritativeState);
         for (let attempt = 0; attempt < 3; attempt += 1) {
             try {
                 const payload = await writeServerState(snapshot, authoritativeRevision);
-                authoritativeRevision = Math.max(0, Number(payload.revision) || 0);
-                return normalizeServerPayloadState(payload, snapshot);
+                return acceptServerState(payload, snapshot);
             } catch (error) {
                 if (!error || error.code !== 'seven_day_tutorial_revision_conflict' || !error.store) {
                     throw error;
                 }
-                const currentStore = error.store;
-                authoritativeRevision = Math.max(0, Number(currentStore.revision) || 0);
-                const serverState = normalizeServerPayloadState(currentStore, snapshot);
+                const serverState = acceptServerState(error.store, snapshot);
                 const currentLocalState = loadState({ persistMigration: false });
                 const newestLocalState = selectNewestLocalState(snapshot, currentLocalState);
                 if (getStateUpdatedAtMs(newestLocalState) <= getStateUpdatedAtMs(serverState)) {
-                    return serverState;
+                    snapshot = preserveReminderChoice(serverState, newestLocalState);
+                    if (snapshot === serverState) return serverState;
+                } else {
+                    snapshot = mergeConflictState(newestLocalState, serverState);
                 }
-                snapshot = mergeConflictState(newestLocalState, serverState);
             }
         }
         throw new Error('seven-day tutorial state conflict retry limit reached');
@@ -533,7 +570,8 @@
             lastServerSyncError = null;
             return synchronizedState;
         }
-        const latestLocalState = loadState();
+        const latestLocalState = preserveReminderChoice(loadState(), synchronizedState);
+        writeLocalState(latestLocalState);
         enqueueServerWrite(latestLocalState);
         return latestLocalState;
     }
@@ -544,8 +582,8 @@
         }
         readyPromise = (async () => {
             const storage = resolveStorage();
-            const localWasStored = Object.keys(readRawState(storage)).length > 0
-                || hasLegacyHomeTutorialCompletion(storage);
+            const stored = readRawState(storage);
+            const localWasStored = Object.keys(stored).length > 0 || hasLegacyHomeTutorialCompletion(storage);
             const localState = loadState();
             const initialMutationSequence = localMutationSequence;
             if (!canUseServerState() || !await waitForStorageBarrier()) {
@@ -558,7 +596,7 @@
                     throw new Error(`seven-day tutorial state read failed: ${response.status}`);
                 }
                 const payload = await response.json();
-                authoritativeRevision = Math.max(0, Number(payload && payload.revision) || 0);
+                acceptServerState(payload, localState);
                 if (localMutationSequence !== initialMutationSequence) {
                     const synchronizedMutationSequence = localMutationSequence;
                     const mutatedLocalState = loadState();
@@ -569,18 +607,18 @@
                     );
                 }
                 if (payload && payload.initialized === true && payload.state) {
-                    const authoritativeState = normalizeState(payload.state, {
-                        storage: null,
-                        today: localState.firstSeenDate,
-                    });
-                    const settledByLegacyMigration = payload.settledByLegacyMigration === true;
-                    if (
-                        !settledByLegacyMigration
-                        && localWasStored
-                        && getStateUpdatedAtMs(localState) > getStateUpdatedAtMs(authoritativeState)
-                    ) {
+                    // An offline stop may predate newer progress in another
+                    // window. A legacy home marker alone is not such a stop.
+                    let candidate = authoritativeState;
+                    if (getStateUpdatedAtMs(localState) > getStateUpdatedAtMs(authoritativeState)) {
+                        candidate = localState;
+                    } else if (Number(stored.version) >= 3 && stored.autoStopped === true
+                            && getStateUpdatedAtMs(stored) > 0 && !authoritativeState.autoStopped) {
+                        candidate = preserveReminderChoice(authoritativeState, localState);
+                    }
+                    if (payload.settledByLegacyMigration !== true && localWasStored && candidate !== authoritativeState) {
                         const synchronizedMutationSequence = localMutationSequence;
-                        const synchronizedState = await syncServerSnapshot(localState);
+                        const synchronizedState = await syncServerSnapshot(candidate);
                         return finishInitialServerSynchronization(
                             synchronizedState,
                             synchronizedMutationSequence

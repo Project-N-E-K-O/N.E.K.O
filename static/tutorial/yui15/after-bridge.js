@@ -146,7 +146,10 @@
         const {sessionId,storyNode,ok,turn} = receipt;
         if (home) {
             if (s.waiter?.node !== storyNode || s.waiter.turn !== turn) return;
-            if (ok) s.mountedNode = storyNode;
+            if (ok) {
+                s.mountedNode = storyNode;
+                s.mountedTurn = turn;
+            }
             return s.waiter.finish(ok);
         }
         if (turn > (s.turn || 0)) {
@@ -161,7 +164,10 @@
         }
         if (s.watch?.turn !== turn || s.watch.node !== storyNode || Date.now() > s.watch.until) return;
         s.watch = null;
-        if (ok) s.mountedNode = storyNode;
+        if (ok) {
+            s.mountedNode = storyNode;
+            s.mountedTurn = turn;
+        }
         if (!publish(s,'mounted',{sessionId,storyNode,ok,turn})) stop(s,'hidden');
     }
     function advanceTurn(s,turn) {
@@ -173,6 +179,15 @@
     function storySubmit(detail) {
         return current?.shown && current.sessionId && current.sessionId === detail?.sessionId &&
             current.mountedNode && current.mountedNode === detail?.storyNode;
+    }
+    // A reopened question can reuse the same node. Only the visible owner's
+    // last acknowledged turn may extend the idle timer. Never forward input.
+    function storyActivity(s, detail) {
+        if (current !== s || !storySubmit(detail) || s.mountedTurn !== s.turn ||
+            detail.storyTurn !== s.turn || !ordinary(s) || s.api && surface() !== s.api) return;
+        const fields = {sessionId:s.sessionId, storyNode:s.mountedNode, storyTurn:s.mountedTurn};
+        if (home) window.dispatchEvent(new CustomEvent('neko:yui15-story-activity', {detail:fields}));
+        else publish(s,'activity',fields);
     }
     function stop(s, reason, fromReact = false) {
         if (!s || current !== s) return;
@@ -314,6 +329,7 @@
         if (p.kind === 'closed' && reasons.has(p.reason)) return stop(s, p.reason);
         if (!ordinary(s)) return stop(s, 'busy');
         if (p.kind === 'mounted') return acknowledge(s,p);
+        if (p.kind === 'activity') return storyActivity(s,p);
         if (p.kind === 'alive' && s.shown) s.last = Date.now();
         if (p.kind === 'visible' && s.offered && !s.shown) {
             if (p.ok === true && Date.now() < s.until) activate(s);
@@ -364,6 +380,9 @@
         });
     }
     function close(id) { if (current?.id === id) stop(current); }
+    window.addEventListener('neko:yui15-story-edit', ({detail}) => {
+        if (current?.api) storyActivity(current,detail);
+    });
     window.addEventListener(closed, ({detail:d}) => {
         if (current?.api && d?.id === current.id && reasons.has(d.reason)) stop(current, d.reason, true);
     });

@@ -26,12 +26,10 @@ declare global {
     }
 }
 
-// Shared with the single-window face bridge. Chromium can finish an IME
-// phrase without a separate insertText. Observe edits only, never their text.
+// The story timer counts all real edits, including paste, undo and deletion.
+// The face bridge only reacts to entering new text. Neither reads the draft.
 function isComposerEdit(event: Event): event is Event & { target: HTMLTextAreaElement } {
     if (event.type !== 'input' || event.isTrusted !== true) return false;
-    const { inputType } = event as InputEvent;
-    if (inputType !== 'insertText' && inputType !== 'insertCompositionText') return false;
     const node = event.target as HTMLTextAreaElement | null;
     if (!node?.matches?.('#react-chat-window-root textarea.composer-input:enabled')
         || node.readOnly || node.closest('[data-yui15-practice], [data-yui15-step], [data-theater-active="true"]')) return false;
@@ -39,11 +37,29 @@ function isComposerEdit(event: Event): event is Event & { target: HTMLTextAreaEl
     return true;
 }
 
+function isTyping(event: Event): event is Event & { target: HTMLTextAreaElement } {
+    const { inputType } = event as InputEvent;
+    return (inputType === 'insertText' || inputType === 'insertCompositionText') && isComposerEdit(event);
+}
+
+function signalStoryEdit(event: Event): void {
+    const host = getChatHostContext(window);
+    if (!host.state?.choicePrompt?.story || !isComposerEdit(event) || event.target.closest('[hidden], [inert]')) return;
+    const prompt = host.getRevealedChoicePrompt?.();
+    const story = prompt?.story;
+    if (!story || story.ending || prompt.source !== 'new_user_icebreaker' ||
+        !prompt.sessionId.startsWith('icebreaker-yui15-') || prompt.options.length !== 2 ||
+        !Number.isSafeInteger(story.turn) || !story.turn || story.turn < 1) return;
+    window.dispatchEvent(new CustomEvent('neko:yui15-story-edit', {
+        detail: { sessionId: prompt.sessionId, storyNode: story.node, storyTurn: story.turn },
+    }));
+}
+
 // A question in the first meeting owns its own composer. The pet decides
 // whether she is still waiting with her eyes closed. CSS is enough to exclude
 // an IME cancellation, without looking at the draft or the input event data.
 function isNekoFaceSeatInput(event: Event): boolean {
-    if (!isComposerEdit(event)) return false;
+    if (!isTyping(event)) return false;
     const prompt = getChatHostContext(window).state?.choicePrompt;
     return prompt?.source === 'new_user_icebreaker' && prompt.gameType === 'new_user_icebreaker'
         && prompt.sessionId.startsWith('icebreaker-day1-candy-')
@@ -52,7 +68,7 @@ function isNekoFaceSeatInput(event: Event): boolean {
 }
 
 export function isNekoFaceComposerInput(event: Event): boolean {
-    if (!isComposerEdit(event)) return false;
+    if (!isTyping(event)) return false;
     const host = getChatHostContext(window);
     const state = host.state;
     return !!state && !state.homeTutorialInteractionLocked && !state.homeTutorialInputLocked
@@ -68,6 +84,9 @@ export function initFaceTypingRelay(): void {
     window.isNekoFaceSeatInput = isNekoFaceSeatInput;
     let last = 0;
     window.document.addEventListener('input', (event) => {
+        // Also runs on the single-window home page, before the optional
+        // face relay's pet exclusion and its animation-specific rate limit.
+        signalStoryEdit(event);
         const bus = (window as unknown as { nekoCrossWindowBus?: TypingBus }).nekoCrossWindowBus;
         if (!bus || typeof bus.publish !== 'function') return;
         if (typeof bus.getRole === 'function' && bus.getRole() === 'pet') return;   // 主窗口自己的输入框由表情层直接听

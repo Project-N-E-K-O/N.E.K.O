@@ -82,8 +82,9 @@
         if (!store.days || typeof store.days !== 'object') store.days = {};
         var previous = store.days[key];
         store.days[key] = Object.assign({}, previous || {}, patch || {});
-        if (previous?.seatSkipped && patch?.sessionId && previous.sessionId !== patch.sessionId) {
+        if (previous && patch?.sessionId && previous.sessionId !== patch.sessionId) {
             delete store.days[key].seatSkipped;
+            delete store.days[key].seatInterrupted;
         }
         writeStore(store);
     }
@@ -636,7 +637,8 @@
             if (day === '1' && scripts?.firstSeat?.nodes[nodeId]?.clip) dayConfig = scripts.firstSeat;
             var entryCharacterName = String((entry && entry.lanlanName) || '');
             var updatedAt = Number((entry && entry.updatedAt) || 0);
-            if (!entry || entry.started !== true || entry.completed === true || entry.seatSkipped === true) return;
+            if (!entry || entry.started !== true || entry.completed === true || entry.seatSkipped === true
+                || entry.seatInterrupted === true) return;
             if (!dayConfig || !dayConfig.nodes || !dayConfig.nodes[nodeId]) return;
             if (entryCharacterName && entryCharacterName !== currentCharacterName) return;
             var matchesActiveRoute = routeActive
@@ -680,7 +682,7 @@
                 entry
                 && entry.started === true
                 && entry.completed !== true
-                && entry.seatSkipped !== true
+                && entry.seatSkipped !== true && entry.seatInterrupted !== true
                 && entry.sessionId
                 && entry.nodeId
                 && (!expectedCharacterName || !entry.lanlanName || String(entry.lanlanName) === expectedCharacterName)
@@ -1608,7 +1610,7 @@
                 throw makeIcebreakerApiError((data && data.reason) || 'free_text_interpreter_failed', data);
             }
             // An old interpreter can still return a seat label on a mixed-version install.
-            if (node?.clip === 1604 && data.seat_name) return normalizeFreeTextInterpretation(null);
+            if (node?.clip === 1604 && data.seat_name) return fallbackFreeTextInterpretation(info);
             return normalizeFreeTextInterpretation(data);
         });
     }
@@ -1829,6 +1831,18 @@
         return activeSession === session;
     }
 
+    // A deliberate exit releases the persisted wait without inventing a completion.
+    // A window rebuild goes through endIcebreakerRouteOnPageExit and stays resumable.
+    function recordSeatExit(session, skipped) {
+        var store = readStore();
+        var entry = store?.days?.['1'];
+        if (entry?.sessionId !== session.sessionId || entry.lanlanName !== session.lanlanName
+            || entry.started !== true || entry.completed === true || !session.dayConfig.nodes[entry.nodeId]?.clip) return;
+        if (skipped) entry.seatSkipped = true;
+        else entry.seatInterrupted = true;
+        writeStore(store);
+    }
+
     function skipSeat(signal) {
         var session = activeSession;
         if (!session || seatScene?.session !== session || seatScene.controller.signal !== signal
@@ -1841,13 +1855,7 @@
         session.seatSkipped = true;
         clearPendingGuideEndStateDay(session.day);
         clearPendingStartDay(session.day);
-        var store = readStore();
-        var entry = store?.days?.['1'];
-        if (entry?.sessionId === session.sessionId && entry.lanlanName === session.lanlanName
-            && entry.started === true && entry.completed !== true && session.dayConfig.nodes[entry.nodeId]?.clip) {
-            entry.seatSkipped = true;
-            writeStore(store);
-        }
+        recordSeatExit(session, true);
         clearChoicePrompt(session);
         // The local abort also stops the current clip. No reply, handoff, or
         // greeting trigger: skipping this scene isn't a conversation turn.
@@ -1860,6 +1868,7 @@
         seatRevision++;
         var session = activeSession;
         if (!session?.dayConfig?.nodes[session.nodeId]?.clip) return;
+        recordSeatExit(session, false);
         stopSeat(session);
         clearChoicePrompt();
         activeSession = null;
@@ -2148,12 +2157,19 @@
             storyFields: fields, nodeId: 'root', dayConfig: {nodes: {}}, localeData: {}
         };
         let ready = false, receipt, timer, speech, submitting, retry, ended = false;
-        let mounting, queued, turn = 0;
+        let mounting, queued, turn = 0, edited = false;
         const current = () => !ended && !signal.aborted && activeSession === session && config.current();
         const stamp = () => {
             clearTimeout(timer);
             timer = window.setTimeout(() => finish('icebreaker_story_idle'), 45000);
         };
+        function onStoryActivity({detail}) {
+            if (!ready || submitting || !current() || detail?.sessionId !== session.sessionId) return;
+            const story = session.dayConfig.nodes[session.nodeId]?.story;
+            if (!story || story.ending || detail.storyNode !== story.node || detail.storyTurn !== story.turn) return;
+            edited = true;
+            stamp();
+        }
         function quiet() {
             speech?.abort();
             speech = null;
@@ -2162,6 +2178,7 @@
         function finish(reason = 'icebreaker_story_interrupted') {
             if (ended) return;
             ended = true;
+            window.removeEventListener('neko:yui15-story-activity', onStoryActivity);
             signal.removeEventListener('abort', cancel);
             clearTimeout(timer);
             quiet();
@@ -2179,7 +2196,7 @@
                 signal.removeEventListener('abort', release);
                 clearTimeout(timer);
                 if (owned) clearChoicePrompt(session, retry);
-                config.end(reason);
+                config.end(reason, edited);
                 if (ready) dispatchIcebreakerEnded(reason);
             }
             if (!receipt || session.routeEnded) return release();
@@ -2300,6 +2317,7 @@
             }
             if (!ready || submitting) return;
             submitting = detail;
+            edited = false;
             quiet();
             stamp();
             let decision;
@@ -2340,6 +2358,7 @@
             return false;
         }
         activeSession = session;
+        window.addEventListener('neko:yui15-story-activity', onStoryActivity);
         await present('root', rows.root);
         return ready;
     }

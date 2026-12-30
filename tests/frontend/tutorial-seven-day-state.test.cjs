@@ -39,6 +39,7 @@ function loadBrowserStateApi({
     fetch,
     storageBarrier = Promise.resolve(),
     mutationSecurity = null,
+    clock = Date,
 }) {
     const window = {
         document: {},
@@ -54,7 +55,7 @@ function loadBrowserStateApi({
         globalThis: window,
         console,
         Promise,
-        Date,
+        Date: clock,
         JSON,
         Set,
         Object,
@@ -610,6 +611,173 @@ test('a mutation made during the initial server write is not overwritten', async
 
     assert.deepEqual(Array.from(authoritativeState.completedRounds), [1]);
     assert.deepEqual(Array.from(browserApi.loadState().completedRounds), [1]);
+});
+
+function reminderClients(initial = {}) {
+    const store = {
+        initialized: true, revision: 5,
+        state: {version: 3, firstSeenDate: '2026-07-01', updatedAt: '2026-07-01T00:00:00.000Z',
+            legacyMigrationCompleted: true, ...initial},
+    };
+    let now = Date.parse('2026-07-02T00:00:00.000Z');
+    class Clock extends Date {
+        constructor(...args) { super(...(args.length ? args : [now++])); }
+    }
+    let conflicts = 0;
+    const fetch = async (url, options = {}) => {
+        if (url === '/api/config/page_config') return createJsonResponse({ autostart_csrf_token: 'test' });
+        assert.equal(url, stateApi.SERVER_STATE_ENDPOINT);
+        if (options.method !== 'PUT') return createJsonResponse({ ok: true, ...store });
+        const response = applyAuthoritativePut(store, options);
+        if (response.status === 409) conflicts++;
+        return response;
+    };
+    const client = (options = {}) => loadBrowserStateApi({
+        storage: createMemoryStorage(), fetch, clock: Clock, ...options,
+    });
+    return {store, fetch, client, conflicts: () => conflicts};
+}
+
+async function stopReminders(api) {
+    api.markAutoStartReservation(1, {reservationId: 'first'});
+    await api.flush();
+    assert.equal(api.rollbackAutoStartReservation(1, {reservationId: 'first', stopAuto: true}), true);
+    await api.flush();
+}
+
+test('later progress in a stale window keeps the opt-out after a 409', async () => {
+    const {client, store, conflicts} = reminderClients();
+    const a = client(), b = client();
+    await Promise.all([a.ready(), b.ready()]);
+    await stopReminders(a);
+    assert.equal(store.revision, 7);
+    assert.equal(store.state.autoStopped, true);
+    b.markRoundOutcome(2, 'complete');
+    await b.flush();
+    assert.equal(conflicts(), 1);
+    assert.equal(store.revision, 8);
+    assert.equal(store.state.autoStopped, true);
+    assert.deepEqual(store.state.completedRounds, [2]);
+    assert.equal(b.getNextAutoRound(b.loadState(), '2099-12-31'), null);
+    const fresh = client();
+    assert.equal((await fresh.ready()).autoStopped, true);
+    assert.equal(store.state.legacyTutorialSettled, false);
+});
+
+test('an in-flight read and subsequent queued writes cannot clear a concurrently learned stop', async () => {
+    const {client, store, fetch} = reminderClients({legacyTutorialSettled: true, autoStopped: true});
+    let releaseRead, releaseWrite, writing;
+    const read = new Promise(resolve => { releaseRead = resolve; });
+    const write = new Promise(resolve => { releaseWrite = resolve; });
+    const started = new Promise(resolve => { writing = resolve; });
+    const b = client({fetch: async (url, options = {}) => {
+        if (url === stateApi.SERVER_STATE_ENDPOINT) {
+            if (options.method === 'PUT') { writing(); await write; }
+            else await read;
+        }
+        return fetch(url, options);
+    }});
+    b.markRoundOutcome(2, 'complete');
+    releaseRead();
+    await started;
+    b.markRoundOutcome(3, 'skip');
+    releaseWrite();
+    assert.equal((await b.ready()).autoStopped, true, 'the startup scheduler must see the opt-out before flush');
+    await b.flush();
+    assert.equal(store.state.autoStopped, true);
+    assert.equal(b.loadState().autoStopped, true);
+    assert.equal(store.state.legacyTutorialSettled, true);
+    assert.deepEqual(store.state.completedRounds, [2]);
+    assert.deepEqual(store.state.skippedRounds, [3]);
+});
+
+test('a delayed stop survives a newer ordinary write and preserves its progress', async () => {
+    const {client, store, fetch, conflicts} = reminderClients();
+    let release, waiting;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { waiting = resolve; });
+    const stopping = client({fetch: async (url, options = {}) => {
+        if (options.method === 'PUT' && JSON.parse(options.body).state.autoStopped) {
+            waiting();
+            await gate;
+        }
+        return fetch(url, options);
+    }});
+    const other = client();
+    await Promise.all([stopping.ready(), other.ready()]);
+    const pending = stopReminders(stopping);
+    await started;
+    other.markRoundOutcome(2, 'complete');
+    await other.flush();
+    release();
+    await pending;
+    assert.ok(conflicts() > 0);
+    assert.equal(store.state.autoStopped, true);
+    assert.deepEqual(store.state.completedRounds, [2]);
+});
+
+test('a newer saved local outcome cannot replace the opt-out during startup', async () => {
+    const {client, store} = reminderClients({autoStopped: true, legacyTutorialSettled: true});
+    const storage = createMemoryStorage({[stateApi.STORAGE_KEY]: JSON.stringify({
+        ...store.state, autoStopped: false, legacyTutorialSettled: false,
+        completedRounds: [3], updatedAt: '2026-08-01T00:00:00.000Z',
+    })});
+    const state = await client({storage}).ready();
+    assert.equal(state.autoStopped, true);
+    assert.equal(store.state.legacyTutorialSettled, true);
+    assert.deepEqual(store.state.completedRounds, [3]);
+});
+
+test('newer server progress supersedes an offline stop only after a full reset', async () => {
+    for (const reset of [false, true]) {
+        const {client, store} = reminderClients({
+            completedRounds: [3], autoStopped: false,
+            resetHistory: reset ? [{day: 'all', source: 'manual', resetAt: '2026-06-30T18:00:00Z'}] : [],
+        });
+        const storage = createMemoryStorage({[stateApi.STORAGE_KEY]: JSON.stringify({
+            version: 3, autoStopped: true, updatedAt: '2026-06-30T00:00:00Z',
+        })});
+        const state = await client({storage}).ready();
+        assert.equal(state.autoStopped, !reset);
+        assert.equal(store.state.autoStopped, !reset);
+        assert.deepEqual(store.state.completedRounds, [3]);
+    }
+});
+
+test('only a new full reset enables reminders across clients, without undoing legacy settlement', async () => {
+    const {client, store} = reminderClients({autoStopped: true, legacyTutorialSettled: true});
+    const a = client(), b = client();
+    await Promise.all([a.ready(), b.ready()]);
+    a.resetRound(7);
+    await a.flush();
+    b.requestReplay(9);
+    await b.flush();
+    assert.equal(store.state.autoStopped, true);
+    b.resetAll();
+    await b.flush();
+    assert.equal(store.state.autoStopped, false);
+    a.markRoundOutcome(4, 'skip');
+    await a.flush();
+    assert.equal(store.state.autoStopped, false);
+    assert.equal(store.state.legacyTutorialSettled, true);
+    assert.equal(a.getNextAutoRound(a.loadState(), '2099-12-31'), 1);
+    const c = client();
+    await c.ready();
+    await stopReminders(a);
+    c.markRoundOutcome(2, 'complete');
+    await c.flush();
+    assert.equal(store.state.autoStopped, true, 'an already observed reset cannot enable reminders twice');
+});
+
+test('a local full reset may override an unseen remote opt-out', async () => {
+    const {client, store} = reminderClients();
+    const a = client(), b = client();
+    await Promise.all([a.ready(), b.ready()]);
+    await stopReminders(a);
+    b.resetAll({source: 'manual_all_tutorial_reset'});
+    await b.flush();
+    assert.equal(store.state.autoStopped, false);
+    assert.equal(store.state.resetHistory.at(-1).day, 'all');
 });
 
 test('revision conflicts preserve settled rounds from concurrent windows', async () => {

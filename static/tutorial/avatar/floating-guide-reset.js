@@ -67,6 +67,23 @@
         }
     }
 
+    // The memory browser shares progress with Home, but not its live seat.
+    // A delayed notification must never interrupt a newer visit.
+    window.addEventListener('storage', event => {
+        if (event.key !== RESET_BROADCAST_KEY || !event.newValue) return;
+        try {
+            if (event.storageArea !== window.localStorage) return;
+            const reset = JSON.parse(event.newValue);
+            const latest = JSON.parse(localStorage.getItem(RESET_BROADCAST_KEY));
+            if (reset?.day !== 'all' || latest?.day !== 'all' || reset.resetAt !== latest.resetAt ||
+                !Number.isFinite(Date.parse(reset.resetAt))) return;
+            const store = JSON.parse(localStorage.getItem(ICEBREAKER_STORAGE_KEY));
+            if (!store?.days || Object.keys(store.days).length ||
+                window.avatarFloatingGuideEndState?.endedAt > Date.parse(reset.resetAt)) return;
+            window.dispatchEvent(new CustomEvent(ICEBREAKER_RESET_EVENT, { detail: { day: 'all' } }));
+        } catch { /* Unreadable or obsolete notifications have no effect. */ }
+    });
+
     function dispatchGuideResetEvent(detail) {
         window.dispatchEvent(new CustomEvent(RESET_EVENT, { detail }));
 
@@ -95,7 +112,9 @@
     function resetAllGuideRoundState(options = {}) {
         const source = options.source || 'all_tutorial_reset';
 
-        if (!window.NekoYui15Schedule) resetAllIcebreakerDays();
+        // Full resets restart day one's sofa even after a previous skip.
+        // A one-day replay returns through requestReplay above and keeps it.
+        resetAllIcebreakerDays();
         const state = STATE_API.resetAll({ source });
         dispatchGuideResetEvent({ day: 'all', source, resetAt: state.updatedAt, state });
         return state;

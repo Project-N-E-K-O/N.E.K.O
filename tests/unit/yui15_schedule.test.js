@@ -46,6 +46,70 @@ function browser(t, progress, pathname = '/', createManager = true) {
         read: () => JSON.parse(w.localStorage.getItem(stateKey)), calls, events, load };
 }
 
+// Observe the cached lock events used by the chat host as well as the live
+// predicate. A true predicate alone cannot detect an early unlock broadcast.
+function watchHomeLock({w, manager, load}) {
+    load('tutorial/core/home-tutorial-runtime');
+    const trace = [];
+    w.addEventListener('neko:home-tutorial-lock-changed', ({detail}) => {
+        trace.push(detail.locked ? 'lock' : 'unlock');
+    });
+    for (const type of ['tutorial-started', 'yui15-finale-started']) {
+        w.addEventListener('neko:' + type, () => trace.push({
+            type, pending:w.isNekoHomeTutorialPending, locked:w.isNekoHomeTutorialInteractionLocked(),
+            running:manager.isTutorialRunning, active:!!w.isInTutorial,
+            round:manager.activeAvatarFloatingGuideRound ?? null,
+        }));
+    }
+    return trace;
+}
+
+test('pending hands the interaction lock directly to days 1–14, but releases before the finale', async t => {
+    const page = browser(t);
+    const trace = watchHomeLock(page);
+    const {w, manager, schedule} = page;
+    for (const day of allDays) {
+        trace.length = 0;
+        let during;
+        w.NekoYui15.run = async () => {
+            during = trace.slice();
+            return {status:'completed'};
+        };
+        assert.equal(await schedule.replay(day),true);
+        const locked = day !== 15;
+        const start = {type:locked ? 'tutorial-started' : 'yui15-finale-started', pending:false,
+            locked, running:locked, active:locked, round:locked ? day : null};
+        assert.deepEqual(during,locked ? ['lock',start] : ['lock','unlock',start], 'day ' + day);
+        assert.deepEqual(trace,locked ? ['lock',start,'unlock'] : during, 'day ' + day);
+        assert.equal(w.isNekoHomeTutorialInteractionLocked(),false);
+        assert.equal(manager.isTutorialRunning,false);
+    }
+});
+
+test('a skip, cancellation or start failure returns the home lock exactly once', async t => {
+    for (const why of ['skipped','cancelled','failed']) {
+        const page = browser(t);
+        const trace = watchHomeLock(page);
+        const {w, manager, schedule} = page;
+        if (why === 'failed') {
+            const clear = manager.clearStartupGreetingRelease.bind(manager);
+            manager.clearStartupGreetingRelease = reason => {
+                clear(reason);
+                throw new Error('interrupted startup');
+            };
+        }
+        w.NekoYui15.run = async () => ({status:why});
+        await manager.checkAndStartTutorial();
+        assert.deepEqual(trace.filter(event => typeof event === 'string'),['lock','unlock'],why);
+        assert.equal(w.isNekoHomeTutorialInteractionLocked(),false);
+        assert.equal(w.isNekoHomeTutorialPending,false);
+        assert.equal(manager.isTutorialRunning,false);
+        assert.equal(manager.activeAvatarFloatingGuideRound,null);
+        assert.equal(w.isInTutorial,false);
+        assert.equal(schedule.active,false);
+    }
+});
+
 test('first launch waits for language and the mounted model, then hands the same completion to the tray', async t => {
     const { w, manager, calls, read, events, schedule } = browser(t);
     const model = w.live2dManager.currentModel;

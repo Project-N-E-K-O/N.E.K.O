@@ -3,6 +3,8 @@
   "seat.no": "Cierra los ojos y cuenta hasta tres.",
   "seat.cushion": "(Meto el dulce debajo de su cojín.)",
   "seat.ear": "(Escondo el dulce detrás de una de sus orejitas de gato.)",
+  "seat.fallback.redirect": "Mmm, no te entendí del todo. ¿Me lo dices de otra manera?",
+  "seat.fallback.release": "El dulce puede esperar. Quedémonos aquí charlando un ratito.",
   "day1.1.line": "Este… ¿entonces este será mi nuevo hogar de ahora en adelante? ¿Puedo sentarme en la alfombra un poquito más cerca de ti? Aunque, si te parece demasiado cerca, puedo quedarme en la esquina observando por ahora… miau.",
   "day1.1.options.A": "Claro que sí. Ven a sentarte al sofá, aquí estarás más cómoda.",
   "day1.1.options.B": "Puedes sentarte donde quieras, pero nada de arañar mi sofá, ¿eh?",

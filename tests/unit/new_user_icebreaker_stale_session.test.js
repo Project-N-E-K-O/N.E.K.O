@@ -1588,7 +1588,12 @@ test('stale option labels and a legacy name result cannot select a hiding place'
   assert.ok(await waitFor(() => !f.session()?.freeTextInFlight));
   assert.deepEqual(f.clips, []);
   assert.equal(f.prompts.at(-1).seatStage, 'question');
-  assert.deepEqual(f.calls.map(c => c.route), ['route/start', 'free-text/interpret']);
+  // The invalid legacy choice can only trigger the local clarification.
+  const fallback = require('../../static/tutorial/icebreaker/locales/zh-CN.json')['seat.fallback.redirect'];
+  assert.deepEqual(f.calls.map(c => c.route), ['route/start', 'free-text/interpret', 'context', 'speak']);
+  assert.equal(f.calls[2].body.text, fallback);
+  assert.equal(f.calls[3].body.line, fallback);
+  assert.equal(f.messages.at(-1).blocks[0].text, fallback);
   assert.equal(currentSkip(f)(), true);
 });
 
@@ -1619,6 +1624,33 @@ test('skipping an idle question blocks automatic restoration but an explicit new
   assert.equal(sceneSignals(f, 'end').length, 2);
 });
 
+test('an explicit seat interruption releases the stored wait, while a page rebuild can resume', async () => {
+  for (const type of ['neko:voice-session-started', 'neko:theater-before-draft', 'pagehide']) {
+    const f = await shortMeeting({desktop: true});
+    f.emit(type);
+    const record = () => f.page.NekoNewUserIcebreakerState.readStore().days['1'];
+    assert.equal(record().seatInterrupted, type === 'pagehide' ? undefined : true);
+    assert.equal(record().completed, false);
+    assert.equal(record().seatSkipped, undefined);
+    if (type === 'pagehide') continue;
+    const stored = f.page.localStorage.getItem('neko.new_user_icebreaker.v1');
+    const calls = [];
+    const reload = loadIcebreaker({
+      setup(page) {
+        page.__NEKO_MULTI_WINDOW__ = page.__NEKO_MANAGED_WINDOW_REBUILD__ = true;
+        page.localStorage.setItem('neko.new_user_icebreaker.v1', stored);
+      },
+      fetchImpl: async url => { calls.push(url); return {ok: false}; },
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(reload.windowObj.newUserIcebreaker.getActiveSession(), null);
+    assert.deepEqual(calls, []);
+    assert.ok(await f.page.newUserIcebreaker.start(1));
+    assert.equal(record().seatInterrupted, undefined);
+    assert.equal(currentSkip(f)(), true);
+  }
+});
+
 test('skip never overwrites a completed or replaced seat record, another day, or preferences', async () => {
   for (const patch of [{sessionId: 'newer'}, {completed: true}, {lanlanName: 'Other'}, {nodeId: '1A'}]) {
     const f = await shortMeeting();
@@ -1629,6 +1661,10 @@ test('skip never overwrites a completed or replaced seat record, another day, or
     f.page.localStorage.setItem('neko.new_user_icebreaker.v1', JSON.stringify(store));
     assert.equal(currentSkip(f)(), true);
     assert.deepEqual(f.page.NekoNewUserIcebreakerState.readStore(), store);
+    const interrupted = await shortMeeting();
+    interrupted.page.localStorage.setItem('neko.new_user_icebreaker.v1', JSON.stringify(store));
+    interrupted.emit('neko:voice-session-started');
+    assert.deepEqual(interrupted.page.NekoNewUserIcebreakerState.readStore(), store);
   }
 });
 

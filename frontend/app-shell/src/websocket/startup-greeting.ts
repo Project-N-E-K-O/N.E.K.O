@@ -63,6 +63,9 @@ export function createStartupGreeting(
         if (hasCompletedNewUserIcebreaker()) return false;
         for (var day = 1; day <= 7; day += 1) {
             var entry = days[String(day)];
+            // Leaving the seat does not complete the lesson, but it does
+            // release the greeting when no live session owns it.
+            if (day === 1 && (entry?.seatSkipped === true || entry?.seatInterrupted === true)) continue;
             if (isNewUserIcebreakerEntryBlocking(entry)) {
                 return true;
             }

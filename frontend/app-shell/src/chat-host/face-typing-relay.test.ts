@@ -12,7 +12,9 @@ function setup(role = 'chat') {
     root.append(editor);
     const listen = vi.fn();
     const publish = vi.fn();
+    const dispatchEvent = vi.fn();
     const page = {
+        dispatchEvent,
         document: { addEventListener: listen },
         nekoCrossWindowBus: { getRole: () => role, publish },
     };
@@ -29,7 +31,7 @@ function setup(role = 'chat') {
         input(event);
         return event;
     }
-    return { root, editor, state, host, publish, edit };
+    return { root, editor, state, host, publish, edit, dispatchEvent };
 }
 
 afterEach(() => {
@@ -147,6 +149,71 @@ describe('face typing relay', () => {
         state.choicePrompt = prompt;
         expect(eligible(edit())).toBe(false);
         expect(publish.mock.calls.slice(3).every(([, payload]) => Object.keys(payload).join() === 'at')).toBe(true);
+    });
+
+    it.each(['pet', 'compact-chat', 'full-chat'])('reports only story routing fields for %s edits, independent of face typing', role => {
+        const { editor, state, host, edit, dispatchEvent, publish } = setup(role);
+        const sessionId = 'icebreaker-yui15-10-default-' + 'a'.repeat(32);
+        state.choicePrompt = {
+            source: 'new_user_icebreaker', gameType: 'new_user_icebreaker', sessionId,
+            options: [{ choice: 'A', label: 'First' }, { choice: 'B', label: 'Second' }],
+            story: { day: 10, node: 'AB', turn: 3, mode: 'open', line: 'Question' },
+        };
+        host.getRevealedChoicePrompt = () => state.choicePrompt;
+        for (const key of ['value', 'textLength', 'selectionStart', 'selectionEnd']) {
+            Object.defineProperty(editor, key, { get() { throw Error('must not inspect the draft'); } });
+        }
+        vi.spyOn(Date, 'now').mockReturnValue(1000);
+        for (const type of ['insertText', 'insertCompositionText', 'insertFromPaste', 'deleteContentBackward', 'historyUndo']) {
+            edit(type);
+        }
+        expect(dispatchEvent).toHaveBeenCalledTimes(5);
+        for (const [event] of dispatchEvent.mock.calls) {
+            expect(event.type).toBe('neko:yui15-story-edit');
+            expect(event.detail).toEqual({ sessionId, storyNode: 'AB', storyTurn: 3 });
+        }
+        // The regular 200ms face relay remains anonymous and independently throttled.
+        if (role === 'pet') expect(publish).not.toHaveBeenCalled();
+        else expect(publish).toHaveBeenCalledExactlyOnceWith(FACE_TYPING_TOPIC, { at: 1000 }, { targetScope: 'pet' });
+    });
+
+    it('works without any face engine or bus and ignores hidden, synthetic, non-story and ending edits', () => {
+        const { root, editor, state, host, edit, dispatchEvent } = setup('pet');
+        Reflect.deleteProperty(window, 'nekoCrossWindowBus');
+        const sessionId = 'icebreaker-yui15-2-default-' + 'b'.repeat(32);
+        const question = {
+            source: 'new_user_icebreaker', sessionId, gameType: 'new_user_icebreaker',
+            story: { day: 2, node: 'root', turn: 1, mode: 'open', line: 'Question' },
+            options: [{ choice: 'A', label: 'First' }, { choice: 'B', label: 'Second' }],
+        } as const;
+        const prompt = { ...question, options: [...question.options] };
+        state.choicePrompt = prompt;
+        host.getRevealedChoicePrompt = () => null;
+        edit();
+        host.getRevealedChoicePrompt = () => state.choicePrompt;
+        edit('insertText', editor, false);
+        edit('insertText', document.createElement('textarea'));
+        for (const attr of ['hidden', 'inert', 'data-yui15-practice', 'data-theater-active']) {
+            root.setAttribute(attr, 'true');
+            edit();
+            root.removeAttribute(attr);
+        }
+        editor.readOnly = true;
+        edit();
+        editor.readOnly = false;
+        for (const patch of [
+            { sessionId: 'icebreaker-day1-candy-test' }, { source: 'galgame' },
+            { story: { ...prompt.story, ending: true } }, { story: { ...prompt.story, turn: 0 } },
+            { story: undefined }, { options: [] },
+        ]) {
+            state.choicePrompt = { ...prompt, ...patch };
+            edit();
+        }
+        expect(dispatchEvent).not.toHaveBeenCalled();
+        state.choicePrompt = prompt;
+        edit();
+        expect(dispatchEvent).toHaveBeenCalledTimes(1);
+        expect(dispatchEvent.mock.calls[0][0].detail).toEqual({ sessionId, storyNode: 'root', storyTurn: 1 });
     });
 
     it('does not echo pet input across the bus', () => {

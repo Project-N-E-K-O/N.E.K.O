@@ -157,9 +157,12 @@
                 settle();
             },
             voicing(active) { s.speaking = active; },
-            end(reason) {
-                stop(s, s.confirmed && ['icebreaker_handoff','icebreaker_free_text_release',
-                    'icebreaker_story_dismissed','icebreaker_story_unavailable'].includes(reason));
+            end(reason, edited) {
+                // An unfinished reply may outlive the options. Keep its original
+                // one-turn expiry, but withdraw unattended offers as before.
+                const draftIdle = reason === 'icebreaker_story_idle' && edited === true;
+                stop(s, s.confirmed && (draftIdle || ['icebreaker_handoff','icebreaker_free_text_release',
+                    'icebreaker_story_dismissed','icebreaker_story_unavailable'].includes(reason)));
             }
         });
         if (!opened) stop(s);
