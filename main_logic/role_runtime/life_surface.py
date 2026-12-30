@@ -589,6 +589,11 @@ class _Page:
             if tag:
                 result, article = await self._read_memory(message)
                 await self.publish(op, result, memory_request=tag, article=article)
+                if result == "ok" and article and self.current():
+                    # A different print ends both an open cover and its late
+                    # receipt. The album itself never becomes a feedback card.
+                    self.card = None
+                    studio.end_reference()
             return
         archive_request = _archive_request(message)
         if op in _EXPLICIT:
