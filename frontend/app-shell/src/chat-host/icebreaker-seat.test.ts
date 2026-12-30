@@ -3,6 +3,8 @@ import { initBootstrapStateAndGeometry } from './bootstrap-state-and-geometry';
 import { requireBinding } from './context';
 import { initGeometryAndMessages } from './geometry-and-messages';
 import { initMessageBundleActionsAndPrompts } from './message-bundle-actions-and-prompts';
+import { initCrossWindowBroadcastAndBridge } from '../interpage/cross-window-broadcast-and-bridge';
+import type { InterpageRuntime } from '../interpage/bootstrap-resources-and-model-reload';
 
 const source = 'new_user_icebreaker';
 const option = { choice: 'B', label: '可以坐', sessionId: 'day-one' };
@@ -26,7 +28,7 @@ function createHost(pathname = '/') {
     const state = requireBinding(host, 'state');
     state.onComposerSubmit = send;
     return {
-        send, typed, state, host, dispatch: page.dispatchEvent, appState: page.appState,
+        send, typed, state, host, page, dispatch: page.dispatchEvent, appState: page.appState,
         ask: requireBinding(host, 'setIcebreakerChoicePrompt'),
         clear: requireBinding(host, 'clearIcebreakerChoicePrompt'),
         reveal: requireBinding(host, 'getRevealedChoicePrompt'),
@@ -133,6 +135,52 @@ describe('Day one seat input across the pet/compact IPC boundary', () => {
         expect(chat.typed).toHaveBeenCalledOnce();
         expect(chat.state.rollbackDraft).toBe('');
         expect(chat.send).not.toHaveBeenCalled();
+    });
+
+    it.each(['/chat', '/chat_full'])('only restores the matching draft rejected by the pet on %s', path => {
+        vi.useFakeTimers();
+        const c = createHost(path);
+        const send = vi.fn();
+        Object.assign(c.page, {
+            reactChatWindowHost: { appendMessage: vi.fn(), setIcebreakerChoicePrompt: c.ask, openWindow: vi.fn() },
+            nekoElectronIcebreakerBridge: { send },
+        });
+        const rt = {
+            yuiGuideInterpageResources: { setTimeout, clearTimeout }, isStandaloneChatPage: () => true,
+            isDuplicateMessage: () => false, getCurrentCharacterName: () => 'fixture',
+        } as unknown as InterpageRuntime;
+        initCrossWindowBroadcastAndBridge(rt);
+        c.page.appInterpage.postIcebreakerFreeTextSubmitted.mockImplementation(rt.postIcebreakerFreeTextSubmitted);
+        c.ask(question);
+        c.submit();
+        expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            action: 'icebreaker_free_text_submitted', sessionId: question.sessionId, text: '小云朵',
+        }));
+        const retryRequestId = send.mock.calls[0][0].requestId;
+        expect(c.reveal()).toBeNull();
+        rt.handleIcebreakerBridgeData({ action: 'icebreaker_set_choice_prompt', lanlan_name: 'fixture',
+            prompt: { ...question, retryRequestId } });
+        vi.runOnlyPendingTimers();
+        expect(c.state.rollbackDraft).toBe('小云朵');
+        expect(c.reveal()?.options).toEqual([option]);
+        expect(c.state.pendingRollbackDrafts).toEqual({});
+        expect(c.typed).toHaveBeenCalledOnce();
+        expect(c.send).not.toHaveBeenCalled();
+    });
+
+    it.each(['other', 'stale', 'accepted', 'clear', 'newer'])('drops an obsolete draft on %s', mode => {
+        const c = createHost('/chat');
+        c.ask(question);
+        c.submit();
+        const id = c.typed.mock.calls[0][0].requestId;
+        if (mode === 'accepted') c.ask(waiting);
+        if (mode === 'clear') c.clear(question.sessionId);
+        if (mode === 'newer') c.state.rollbackDraft = '别的内容';
+        c.ask({ ...question, sessionId: mode === 'other' ? 'next' : question.sessionId,
+            retryRequestId: mode === 'stale' ? 'wrong' : id });
+        expect(c.state.rollbackDraft).toBe(mode === 'newer' ? '别的内容' : '');
+        expect(c.state.pendingRollbackDrafts).toEqual({});
+        expect(c.send).not.toHaveBeenCalled();
     });
 
     it('does not restore a retired seat when a switch fails after clearing the chat', () => {

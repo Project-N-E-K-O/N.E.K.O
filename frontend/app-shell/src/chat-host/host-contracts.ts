@@ -277,6 +277,7 @@ export interface IcebreakerStory {
 }
 export interface ChoicePrompt {
     sessionId: string;
+    retryRequestId?: string;
     gameType?: string;
     source?: string;
     day1SeatHint?: 'seat' | 'reply' | 'hide';

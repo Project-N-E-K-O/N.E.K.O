@@ -1248,10 +1248,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
     }
     // Retain the original submit in this composer's ordinary rollback map
     // until the controller accepts it or explicitly asks to restore it.
-    let storyRequestId = '';
-    function forgetStoryDraft() {
-        if (storyRequestId && I.state) delete I.state.pendingRollbackDrafts[storyRequestId];
-        storyRequestId = '';
+    let icebreakerRequestId = '';
+    function forgetIcebreakerDraft() {
+        if (icebreakerRequestId && I.state) delete I.state.pendingRollbackDrafts[icebreakerRequestId];
+        icebreakerRequestId = '';
     }
     function retireStory(sessionId: string) {
         retiredStories.add(sessionId);
@@ -1259,7 +1259,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
     }
 
     function releaseStory() {
-        forgetStoryDraft();
+        forgetIcebreakerDraft();
         const prompt = I.state?.choicePrompt;
         if (prompt?.story) retireStory(prompt.sessionId);
         storyWatch?.abort();
@@ -1475,6 +1475,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         if (I.state.choicePrompt && I.state.choicePrompt.source === 'new_user_icebreaker') {
             var prompt: IcebreakerPrompt = I.state.choicePrompt;
             if (prompt.seatStage === 'waiting') {
+                if (!prompt.story) forgetIcebreakerDraft();
                 // React clears its draft even on a rejected submit. Restore it
                 // after that render, without queueing or sending on their behalf.
                 window.setTimeout(() => requireBinding(I, 'rollbackLastDraft')(detail.requestId), 0);
@@ -1488,7 +1489,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
                 requestId: detail.requestId
             };
             I.state.choicePrompt = consumeIcebreakerPrompt(prompt);
-            if (prompt.story) storyRequestId = detail.requestId;
+            if (prompt.story || prompt.seatStage === 'question') icebreakerRequestId = detail.requestId;
             else delete I.state.pendingRollbackDrafts[detail.requestId];
             requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['composer', 'extensions'] });
             window.dispatchEvent(new CustomEvent('neko:icebreaker-free-text-submitted', { detail: icebreakerDetail }));
@@ -3181,9 +3182,21 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         if (story) {
             if (!waiting && (cleanedOptions.length !== 2
                 || !cleanedOptions.some(o => o.choice === 'A') || !cleanedOptions.some(o => o.choice === 'B'))) return;
-            if (!waiting || story.ending) forgetStoryDraft();
+            if (!waiting || story.ending) forgetIcebreakerDraft();
             watchStory();
-        } else dismissStory();
+        } else {
+            dismissStory();
+            // A standalone chat may have submitted before learning the pet
+            // was switching. Only that same unanswered draft can be restored.
+            const current: IcebreakerPrompt | null = I.state.choicePrompt;
+            if (seatStage === 'question' && current?.sessionId === sessionId && !current.story
+                && current.seatStage === 'waiting' && icebreakerRequestId && payload.retryRequestId === icebreakerRequestId
+                && !I.state.rollbackDraft) {
+                requireBinding(I, 'rollbackLastDraft')(icebreakerRequestId);
+            }
+            // A waiting echo from the pet acknowledges a normal submission.
+            forgetIcebreakerDraft();
+        }
         releaseClosingStory();
         var revealDelayMs = Number(payload.revealDelayMs) || 0;
         I.state.choicePrompt = {
@@ -3265,10 +3278,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         if (sessionId && prompt.sessionId !== String(sessionId)) return false;
         if (options?.retryRequestId) {
             if (!prompt.story || sessionId !== prompt.sessionId || prompt.seatStage !== 'waiting'
-                || storyRequestId !== options.retryRequestId) return false;
+                || icebreakerRequestId !== options.retryRequestId) return false;
             // An early second Enter may already have restored a newer draft.
             // React additionally checks live edits before applying a rollback.
-            if (!I.state.rollbackDraft && visibleStorySurface()) requireBinding(I, 'rollbackLastDraft')(storyRequestId);
+            if (!I.state.rollbackDraft && visibleStorySurface()) requireBinding(I, 'rollbackLastDraft')(icebreakerRequestId);
         }
         releaseStory();
         I.state.choicePrompt = null;
@@ -4338,6 +4351,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         // 会按新 lanlan_name 查旧 session_id 直接 expired。dedupe set 也清，防止
         // 上一会话的 launched 标记错误地阻断新会话同 session_id 的 launch（虽然
         // session_id 是 uuid 实际撞概率几乎 0，对偶清理更干净）。codex P2 指出。
+        forgetIcebreakerDraft();
         I.state.choicePrompt = null;
         releaseClosingStory();
         I.state._launchedMiniGameSessionIds = Object.create(null);

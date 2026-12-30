@@ -707,13 +707,14 @@ function assertCandyChat(f, branch, claimed = false) {
 // Day 1 in the live fifteen-day tutorial. Old numbered snapshots above keep
 // exercising the original graph. The fixture below shares their real chat bridge.
 async function shortMeeting({ lang = 'zh-CN', decisions = [], restore, desktop = false, play, request, now, boolAck,
-  prior = 'icebreaker-day1-candy-prior', owner, expectPrompt = true, replay = false, prepareSeat, prepareAfterChat, stateUnavailable } = {}) {
+  prior = 'icebreaker-day1-candy-prior', owner, expectPrompt = true, replay = false, prepareSeat, prepareAfterChat, stateUnavailable, appState } = {}) {
   const lines = require('../../static/tutorial/yui15/dialogue/' + lang + '.json');
   const locale = require('../../static/tutorial/icebreaker/locales/' + lang + '.json');
   const messages = [], prompts = [], calls = [], clips = [], attempts = [], bridge = [];
   const { windowObj: page, setPromptCalls, clearPromptCalls: cleared, dispatchedEvents: events } = loadIcebreaker({
     now,
     setup(win) {
+      if (appState) win.appState = appState;
       if (boolAck) win.reactChatWindowHost.appendMessage = async () => true;
       win.i18next = { language: lang };
       win.__NEKO_MULTI_WINDOW__ = desktop || !!restore;
@@ -1296,7 +1297,11 @@ test('an unconfirmed seat exit releases the local wait without a completion or h
   const record = f.page.NekoNewUserIcebreakerState.readStore().days['1'];
   assert.equal(record.completed, false);
   assert.equal(record.seatInterrupted, true);
-  assert.equal(f.calls.filter(c => c.route === 'route/end').length, 1);
+  const ends = () => f.calls.filter(c => c.route === 'route/end').map(c => c.body);
+  assert.ok(await waitFor(() => ends().length === 2));
+  assert.deepEqual(ends().map(e => [e.session_id, e.reason]), [
+    [record.sessionId, 'icebreaker_handoff'], [record.sessionId, 'icebreaker_seat_interrupted'],
+  ]);
   assert.deepEqual(f.events.filter(e => e.type === 'neko:new-user-icebreaker-ended').map(e => e.detail.reason), ['interrupted']);
   assert.equal(f.events.some(e => e.type === 'neko:icebreaker-galgame-handoff'), false);
   assert.deepEqual(offers(f), []);
@@ -1710,6 +1715,91 @@ test('skip never overwrites a completed or replaced seat record, another day, or
   }
 });
 
+test('a switch during the opening message retires its stored seat without completing the day', async () => {
+  const appState = {};
+  const f = await shortMeeting({appState, expectPrompt:false, request(route, body) {
+    if (route === 'context' && body.role === 'assistant') appState.isSwitchingCatgirl = true;
+  }});
+  assert.ok(await waitFor(() => f.calls.some(c => c.route === 'route/end')));
+  const record = f.page.NekoNewUserIcebreakerState.readStore().days['1'];
+  assert.equal(record.seatInterrupted, true);
+  assert.equal(record.completed, false);
+  assert.equal(f.session(), null);
+  assert.deepEqual(f.clips, []);
+  assert.equal(f.page.NekoNewUserIcebreakerState.isPeriodActive(), false);
+});
+
+function startPetSwitch(f) {
+  f.page.appState = {isSwitchingCatgirl:true};
+  f.page.appCharacter = {waitForSwitchSettlement: () => new Promise(resolve => {
+    f.page.addEventListener('neko-character-switch-settled', () => resolve(true));
+  })};
+  return (commit = false) => {
+    if (commit) f.page.lanlan_config.lanlan_name = 'Other';
+    f.page.appState.isSwitchingCatgirl = false;
+    f.emit('neko-character-switch-settled');
+  };
+}
+
+for (const action of ['choose', 'release']) {
+  for (const commit of [false, true]) {
+    test('seat decision ' + action + ' waits for a switch ' + (commit ? 'commit' : 'rollback'), async () => {
+      let respond;
+      const f = await shortMeeting({restore:'seat-1604', request(route) {
+        if (route === 'free-text/interpret') return new Promise(resolve => { respond = resolve; });
+      }});
+      f.submit('我藏好啦', true);
+      assert.ok(await waitFor(() => respond));
+      const settle = startPetSwitch(f);
+      respond({ok:true, action, choice:action === 'choose' ? 'B' : '', reply:'找到了！'});
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.session()?.freeTextInFlight, true);
+      assert.deepEqual(f.clips, []);
+      assert.equal(f.messages.some(m => m.role === 'assistant'), false);
+      settle(commit);
+      assert.ok(await waitFor(() => !f.session() && f.calls.some(c => c.route === 'route/end')));
+      const expected = action === 'choose' ? 'icebreaker_handoff' : 'icebreaker_free_text_release';
+      assert.deepEqual(f.calls.filter(c => c.route === 'route/end').map(c => [c.body.lanlan_name, c.body.reason]),
+        [['Neko', commit ? 'icebreaker_seat_interrupted' : expected]]);
+      assert.deepEqual(f.clips, !commit && action === 'choose' ? [1606] : []);
+      assert.equal(f.messages.filter(m => m.role === 'assistant').length, commit ? 0 : 1);
+    });
+  }
+}
+
+test('a recorded seat choice survives switch rollback without asking for a second choice', async () => {
+  let respond;
+  const f = await shortMeeting({request(route) {
+    if (route === 'choice') return new Promise(resolve => { respond = resolve; });
+  }});
+  f.submit('A');
+  assert.ok(await waitFor(() => respond));
+  const settle = startPetSwitch(f);
+  respond({ok:true});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.session()?.choiceInFlight, true);
+  settle();
+  assert.ok(await f.hiding());
+  assert.deepEqual(f.clips, [1601, 1602, 1604]);
+  assert.deepEqual(f.calls.filter(c => c.route === 'choice').map(c => c.body.choice), ['A']);
+  assert.equal(currentSkip(f)(), true);
+});
+
+test('only the original chat gets its rejected seat draft id back after a pet switch rollback', async () => {
+  for (const commit of [true, false]) {
+    const f = await shortMeeting({restore:'seat-1604'});
+    const settle = startPetSwitch(f);
+    const count = f.prompts.length;
+    f.emit('neko:icebreaker-free-text-submitted', {sessionId:f.session().sessionId, text:'藏好了', requestId:'r1'});
+    assert.equal(f.prompts.length, count);
+    settle(commit);
+    assert.deepEqual(f.prompts.filter(p => p.retryRequestId).map(p => p.retryRequestId), commit ? [] : ['r1']);
+    assert.equal(JSON.stringify(f.prompts).includes('藏好了'), false);
+    assert.equal(f.calls.some(c => c.route === 'free-text/interpret'), false);
+    if (!commit) assert.equal(currentSkip(f)(), true);
+  }
+});
+
 for (const pending of ['free-text/interpret', 'context']) {
   test('a rolled-back character switch during ' + pending + ' releases the waiting seat', async () => {
     let respond;
@@ -1761,6 +1851,7 @@ test('a failed switch restores the local seat question when the answer was ackno
   assert.deepEqual(f.clips, [1601]);
   f.submit('B');
   assert.ok(await f.hiding());
+  assert.deepEqual(f.calls.filter(c => c.route === 'choice').map(c => c.body.choice), ['B']);
   assert.equal(currentSkip(f)(), true);
 });
 
@@ -1799,20 +1890,15 @@ for (const switched of [false, true]) {
     }});
     const id = f.session().sessionId;
     const reply = '我往边上挪一点？';
-    f.page.appCharacter = {waitForSwitchSettlement: () => new Promise(resolve => {
-      f.page.addEventListener('neko-character-switch-settled', () => resolve(true));
-    })};
     f.submit('沙发上还有空位吗？', true);
     assert.ok(await waitFor(() => respond));
-    f.page.appState = {isSwitchingCatgirl:true};
+    const settle = startPetSwitch(f);
     respond({ok:true, action:'respond_and_keep_options', reply});
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.session()?.sessionId, id);
     assert.equal(f.prompts.at(-1).seatStage, 'waiting');
     assert.equal(f.messages.some(m => m.role === 'assistant'), false);
-    if (switched) f.page.lanlan_config.lanlan_name = 'Other';
-    f.page.appState.isSwitchingCatgirl = false;
-    f.emit('neko-character-switch-settled');
+    settle(switched);
     await new Promise(resolve => setImmediate(resolve));
     if (switched) {
       assert.equal(f.session(), null);

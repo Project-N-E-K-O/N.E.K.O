@@ -360,6 +360,16 @@
                 && String(state.session_id || '') === String(session.sessionId || '')
             );
             if (result && result.loaded && state && state.icebreaker_active !== true) return true;
+            if (!result?.loaded && canRetry && activeSession === session && seatScene?.session === session && seatScene.returning) {
+                // Release the UI now. One delayed cleanup uses only the original
+                // route identity, so a late success cannot hand off or end a successor.
+                var owner = { sessionId: session.sessionId, lanlanName: session.lanlanName };
+                window.setTimeout(function () {
+                    void postIcebreakerRoute('/route/end', owner, {
+                        reason: 'icebreaker_seat_interrupted', postgameProactive: { enabled: false }
+                    });
+                }, 1500);
+            }
             if (!stillActive || !canRetry) return false;
             return endIcebreakerRoute(session, reason).then(function (ended) {
                 return ended || reconcileIcebreakerRouteEnd(session, reason, false);
@@ -1661,6 +1671,10 @@
             } catch (_) { /* A missing presentation layer must not block the prompt. */ }
         }
         var owner = node.clip && seatScene;
+        if (owner?.retryRequestId && prompt.seatStage === 'question') {
+            prompt.retryRequestId = owner.retryRequestId;
+            delete owner.retryRequestId;
+        }
         if (owner) owner.prompt = prompt;
         function current() {
             if (node.story) return activeSession?.sessionId === prompt.sessionId &&
@@ -1940,13 +1954,18 @@
     }
 
     async function seatLine(session, clip) {
-        if (!seatCurrent(session)) return null;
+        // The answer is already recorded. A rollback resumes its reaction
+        // instead of prompting for another choice at the same node.
+        var nodeId = session.nodeId;
+        if (window.appState?.isSwitchingCatgirl) await window.appCharacter?.waitForSwitchSettlement?.();
+        if (!continueSeatReply(session, nodeId)) return null;
         var line = window.NekoYui15.getLine(clip);
         var message = await appendChatMessage('assistant', line.text, {
             day: '1', nodeId: 'seat-' + clip, voiceKey: '0-' + clip, seatClip: clip,
             handoff: clip === 1605 || clip === 1606
         });
-        if (!message || !seatCurrent(session)) return null;
+        if (window.appState?.isSwitchingCatgirl) await window.appCharacter?.waitForSwitchSettlement?.();
+        if (!message || !continueSeatReply(session, nodeId)) return null;
         return await playSeat(session, clip, message.id) ? message : null;
     }
 
@@ -2055,7 +2074,10 @@
                 updatedAt: Date.now()
             });
             if (line) {
-                if (!seatCurrent(session)) return false;
+                if (!seatCurrent(session)) {
+                    interruptSeat();
+                    return false;
+                }
                 // Normally playSeat resolves on media ended (or the silent
                 // clock). Leave room for its two-second watchdog and one IPC hop
                 // if the player disappears before it can release the options.
@@ -2124,7 +2146,11 @@
         if (!session || activeSession !== session || !option) return Promise.resolve(null);
         // Both the localized button and an interpreted action select exactly
         // one recorded ending. Neither is a persistent preference.
-        if (session.dayConfig.nodes[choiceNodeId]?.clip === 1604) return finishSeat(session, option.ending);
+        var clip = session.dayConfig.nodes[choiceNodeId]?.clip;
+        // The user-message receipt may have arrived during a switch. Do not
+        // persist a choice that the restored question would let them replace.
+        if (clip && !seatCurrent(session)) return Promise.resolve(false);
+        if (clip === 1604) return finishSeat(session, option.ending);
         var isHandoffChoice = !!option.handoffKey;
         setFreeTextDerailStreak(session, choiceNodeId, 0);
         // seq 是 session 内自增步序，让消费侧按点击顺序还原路径，不受 fire-and-forget
@@ -2468,9 +2494,9 @@
             ? session.dayConfig.nodes[nodeId]
             : null;
         var decision = normalizeFreeTextInterpretation(interpretation);
-        // A clarification still belongs to the open question. Let a rollback
-        // restore its composer before publishing the answer and options.
-        if (currentNode?.clip && decision.action === 'respond_and_keep_options' && window.appState?.isSwitchingCatgirl) {
+        // A typed choice, release or clarification belongs to the original
+        // question. Let a rollback restore its composer before continuing.
+        if (currentNode?.clip && window.appState?.isSwitchingCatgirl) {
             await window.appCharacter?.waitForSwitchSettlement?.();
         }
         if (currentNode?.clip && !continueSeatReply(session, nodeId)) return null;
@@ -2535,6 +2561,7 @@
                 await appendLlmContext('user', info.userText, {
                     day, nodeId, freeText: true, requestId: info.requestId
                 });
+                if (window.appState?.isSwitchingCatgirl) await window.appCharacter?.waitForSwitchSettlement?.();
                 if (!continueSeatReply(session, nodeId)) return null;
             }
             // A different hiding place can still be part of the game. Let the
@@ -2658,7 +2685,15 @@
         if (!text) return;
         if (session.releasedByFreeText) return;
         if (session.freeTextInFlight || session.choiceInFlight) return;
-        if (session.dayConfig.nodes[session.nodeId]?.clip && !seatCurrent(session)) return;
+        if (session.dayConfig.nodes[session.nodeId]?.clip && !seatCurrent(session)) {
+            // Only the pet may know about the switch. On rollback the sending
+            // composer can recover its own draft using just this request id.
+            if (seatScene?.session === session && window.appState?.isSwitchingCatgirl
+                && detail.sessionId === session.sessionId && typeof detail.requestId === 'string') {
+                seatScene.retryRequestId = detail.requestId;
+            }
+            return;
+        }
         stopSeat(session);
         session.freeTextInFlight = true;
         var day = session.day;
