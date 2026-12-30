@@ -772,9 +772,16 @@ def _cover_draft(db: sqlite3.Connection) -> str | None:
 
 def _active(db: sqlite3.Connection, *, store: hobby_life.Store | None = None) -> sqlite3.Row | None:
     columns, join = hobby_memories.active_join(store)
-    row = db.execute(
-        f"SELECT works.*, book.selection{columns} FROM works JOIN book ON works.id = book.active{join}"
-    ).fetchone()
+    try:
+        row = db.execute(
+            f"SELECT works.*, book.selection{columns} FROM works JOIN book ON works.id = book.active{join}"
+        ).fetchone()
+    except sqlite3.Error:
+        # An optional link cannot cost earned time. Never retry a base read
+        # or continue a write after SQLite has rolled back its transaction.
+        if not join or not db.in_transaction:
+            raise
+        row = _active(db)
     if columns:
         hobby_memories.remember(store, row)
     return row
