@@ -13,6 +13,7 @@ def test_the_same_picture_can_leave_two_different_stories():
     journey = render(base, title="月台以南", stage=4)
     call = render(base, title="猫爪星球来电", stage=4)
     assert "薄荷叶擦过窗框" in journey and "薄荷叶擦过窗框" in call
+    assert "贴在枕木" in journey and "听筒" in call.split("\n\n")[5]
     assert "星环缺了一截" in journey and "长出一根枕木" in journey
     assert "缠住了六颗星" in call and "一齐松了手" in call
     assert "电话" not in journey and "企鹅" not in call
@@ -26,10 +27,27 @@ def test_the_marks_carry_this_story_and_a_change_of_direction_changes_the_outcom
     echo = render(base, **options, motif="waves", feedback="encourage")
     turned = render(base, **options, motif="waves", feedback="redirect")
     assert "旧铁盒" in beat and "九根竖线" in beat and "花苞" in beat
-    assert "第一道波纹" in echo and "回声" in echo and "花苞" in echo
+    assert "两道波纹" in echo and "回声" in echo and "花苞" in echo
     assert "两道波纹" in turned and "种子" in turned and "花苞" not in turned
     assert "薄荷叶" not in echo and "九根竖线" not in turned
     assert echo == render(base, **options, motif="waves", feedback="encourage")
+
+
+@pytest.mark.parametrize("feedback", [None, "encourage", "redirect"])
+def test_the_picture_itself_drives_the_encounter_even_without_an_ornament(feedback):
+    # Hold the entire journal, its style and the response fixed. Each named
+    # sleeve should do something different with precisely the same sound.
+    _, base = hobby_ledger._journal(6, 2, True)
+    endings = set()
+    for titles, _ in hobby_ledger._ALBUMS + hobby_chapters.ALBUMS:
+        for title in titles:
+            story = render(base, title=title, stage=2, feedback=feedback)
+            meeting = story.strip().split("\n\n")[-1]
+            assert "白绒毛" in meeting
+            assert "九根竖线" not in meeting and "两道波纹" not in meeting
+            last = meeting.removesuffix("。").split("。")[-1]
+            assert last not in endings, (title, last)
+            endings.add(last)
 
 
 def test_all_named_sleeves_advance_with_their_story_and_preserve_the_original_print():
