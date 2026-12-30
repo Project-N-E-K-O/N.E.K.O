@@ -46,6 +46,13 @@ def test_rendered_shell_script_budget_and_sync_boundaries(template, host, limit,
     assert sum(bool(src) for src in sources) <= limit + int(with_theme)
     scripts = [urlsplit(src).path for src in sources]
     assert scripts.count("/static/tutorial/encounter-host.js") == int(with_encounter)
+    cover = "/static/tutorial/yui15/cover.js"
+    assert scripts.count(cover) == int(with_encounter and host == "pet-all")
+    if with_encounter:
+        curtain = scripts.index("/static/tutorial/encounter-host.js")
+        assert ("defer" in parser.tags[curtain]) == (host == "chat-all")
+        if host == "pet-all":
+            assert scripts.index(cover) < curtain
     assert scripts.count("/static/tutorial/yui15/chat.js") == 1
     assert scripts.count("/static/tutorial/click-guide/home.js") == 1
     for name in ("yui15/relay", "click-guide/state", "click-guide/opened-window"):

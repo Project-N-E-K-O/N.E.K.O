@@ -306,11 +306,7 @@
     <script src="/static/avatar/avatar-popup-common.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/avatar/avatar-ui-popup.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-popup-config.js?v={{ static_asset_version }}" data-shell-dependency></script>
-    {% if tutorial_encounter|default(false) %}
-    <link rel="stylesheet" href="/static/tutorial/encounter-host.css?v={{ static_asset_version }}">
-    <script src="/static/tutorial/yui15/cover.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/encounter-host.js?v={{ static_asset_version }}"></script>
-    {% endif %}
+    {% include 'templates/partials/tutorial_encounter.html' %}
     <script src="/static/avatar/avatar-ui-menu.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-app.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-power.js?v={{ static_asset_version }}"></script>
