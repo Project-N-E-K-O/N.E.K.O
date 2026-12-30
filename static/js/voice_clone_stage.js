@@ -131,7 +131,7 @@
             more.className = 'voice-more nk-iconbtn nk-iconbtn--sm';
             more.title = tr('wardrobe.more', '更多') + ' · ' + title.textContent;
             more.setAttribute('aria-label', more.title);
-            more.append(window.NekoUI.icon('more'));
+            more.append(window.NekoIcons?.create?.('more') ?? '…');
             more.popoverTargetElement = panel;
             panel.addEventListener('beforetoggle', event => {
                 if (event.newState !== 'open') return;
@@ -376,9 +376,9 @@
         initPlayer(ui);
         const content = document.querySelector('.container-content');
         const result = $('result');
-        new MutationObserver(() => {
-            // 角色保存结果异步追加在注册信息之后，长音色 ID 可能已占满结果区。
-            if (result.lastElementChild) result.scrollTop = result.scrollHeight;
+        new MutationObserver(([firstChange]) => {
+            // 整段更新时显示首行警告，仅在已有注册信息后追加角色保存结果时滚到底。
+            result.scrollTop = firstChange.previousSibling ? result.scrollHeight : 0;
             // 单列布局中结果在按钮下方，更新时仅滚动必要距离，不转移焦点。
             if (result.hasChildNodes() && getComputedStyle(content).display === 'flex') {
                 result.scrollIntoView({ block: 'nearest' });

@@ -962,6 +962,21 @@ def test_voice_clone_maximizing_preserves_stage_padding(page: Page) -> None:
 
 
 @pytest.mark.frontend
+def test_voice_clone_more_icon_before_deferred_ui_loads(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    page.evaluate("""async () => {
+        const ui = window.NekoUI;
+        try {
+            window.NekoUI = undefined;
+            await loadVoices();
+        } finally {
+            window.NekoUI = ui;
+        }
+    }""")
+    assert page.locator('.voice-more svg[data-nk-icon="more"]').count() == len(VOICE_CLONE_VOICES["voices"])
+
+
+@pytest.mark.frontend
 def test_voice_clone_more_closes_before_overwrite_without_selecting_row(page: Page) -> None:
     voice = {**VOICE_CLONE_VOICES["voices"]["voice-stellar-1"], "can_overwrite": True, "availability": "available"}
     _mount_page(page, "voice_clone", api_key_api={"/api/characters/voices": {"voices": {"voice-stellar-1": voice}}})
@@ -992,14 +1007,18 @@ def test_voice_clone_dropdown_above_audio_input(page: Page, viewport: tuple[int,
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("viewport,saved", [((1180, 780), False), ((1000, 600), True)])
-def test_voice_clone_desktop_shows_save_outcome(page: Page, viewport: tuple[int, int], saved: bool) -> None:
+@pytest.mark.parametrize("viewport,outcome", [
+    ((1180, 780), "local_failure"), ((1180, 780), "character_failure"), ((1000, 600), "saved"),
+])
+def test_voice_clone_desktop_shows_save_outcome(page: Page, viewport: tuple[int, int], outcome: str) -> None:
     _mount_page(
         page, "voice_clone", viewport=viewport,
         api_key_api={"/api/config/page_config": {"success": True, "lanlan_name": "demo"}},
     )
     voice_id = "cosyvoice-v2-demo-" + "x" * 37
-    page.route("**/api/characters/voice_clone", lambda route: route.fulfill(json={"voice_id": voice_id}))
+    registration = {"voice_id": voice_id, "local_save_failed": outcome == "local_failure"}
+    page.route("**/api/characters/voice_clone", lambda route: route.fulfill(json=registration))
+    saved = outcome == "saved"
     page.route(
         "**/api/characters/catgirl/voice_id/*",
         lambda route: route.fulfill(
@@ -1009,10 +1028,17 @@ def test_voice_clone_desktop_shows_save_outcome(page: Page, viewport: tuple[int,
     page.locator("#prefix").fill("demo")
     page.locator("#audioFile").set_input_files({"name": "sample.wav", "mimeType": "audio/wav", "buffer": b"RIFFtest"})
     page.locator(".register-voice-btn").click()
-    message = page.locator("#result > span:last-child" if saved else "#result > span.error")
+    if outcome == "local_failure":
+        message = page.locator("#result > span:first-child")
+        expected = page.evaluate("window.t('voice.registerSuccessButSaveFailed')")
+    elif saved:
+        message = page.locator("#result > span:last-child")
+        expected = page.evaluate("window.t('voice.voiceWillTakeEffect')")
+    else:
+        message = page.locator("#result > span.error")
+        expected = "save failed"
     message.wait_for(state="visible", timeout=3000)
     assert voice_id in page.locator("#result").text_content()
-    expected = page.evaluate("window.t('voice.voiceWillTakeEffect')") if saved else "save failed"
     assert expected in message.text_content()
     assert message.evaluate("""line => {
         const box = line.parentElement.getBoundingClientRect();
