@@ -1646,7 +1646,7 @@ class HobbyLedger:
                 if (life and kind == "cover" and not manual and displaced is None
                         and requested is None and prefs.get("favorite") != kind):
                     series = hobby_series.consider(
-                        db, work_id, owner=self._owner, day=day, store=store, interest=interest,
+                        db, work_id, owner=self._owner, day=day, store=store,
                     )
                 if (displaced or memory or series) and authorized is not None and authorized() is not True:
                     raise VisitWithdrawn

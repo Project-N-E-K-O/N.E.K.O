@@ -79,5 +79,6 @@ def test_a_reaction_affects_close_choices_once_and_can_be_replaced_or_cleared():
     assert _accepted(liked, feedback="encourage") == _accepted(state, feedback="encourage")
     assert not _accepted(changed, feedback="redirect")
     assert _accepted(cleared) == quiet
-    assert quiet < _accepted(state, interest="journal")
-    assert len(_accepted(liked, gap=1, feedback="encourage", interest="journal")) < 100
+    # Even at the best interval, a positive reaction leaves some roles
+    # inclined to make a stand-alone drawing.
+    assert 0 < len(quiet) < len(_accepted(liked, gap=1, feedback="encourage")) < 100

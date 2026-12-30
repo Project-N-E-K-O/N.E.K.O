@@ -155,7 +155,7 @@ def _read(db: sqlite3.Connection, work_id: str, *, store: Store | None = None) -
 
 
 def consider(
-    db: sqlite3.Connection, work_id: str, *, owner: str, day: date, store: Store, interest: str | None = None,
+    db: sqlite3.Connection, work_id: str, *, owner: str, day: date, store: Store,
 ) -> Link | None:
     """Decide once, only between the new v1 cover insert and its selection."""
     from . import hobby_ledger as ledger, hobby_preview, hobby_series_art, hobby_series_choice
@@ -206,7 +206,7 @@ def consider(
     recent.close()
     if not hobby_series_choice.choose(
         owner=owner, day=day, state=store.read(), edition=edition, gap=gap,
-        feedback=store.entry(story.id).feedback, interest=interest,
+        feedback=store.entry(story.id).feedback,
     ):
         return None
     link = Link(story.id, story.title, row["edition"], work_id, title, edition, subject,

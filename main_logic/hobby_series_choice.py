@@ -14,7 +14,7 @@ _MOOD = {"tired": -2, "discouraged": -1, "steady": 0, "hopeful": 1}
 
 def choose(
     *, owner: str, day: date, state: Motivation, edition: int, gap: int,
-    feedback: str | None, interest: str | None = None,
+    feedback: str | None,
 ) -> bool:
     """Consider one unpaired story at insertion, after the desk chose a cover.
 
@@ -27,11 +27,9 @@ def choose(
             or not 0 <= gap < RECENT_WORKS or feedback not in (None, "encourage")):
         return False
 
-    # On a drawing day, an author fond of writing may still want to return
-    # to a character. Count an encouraging vote and its immediate mood once.
-    inclination = _RECENCY[gap] + (interest == "journal")
+    # Count an encouraging vote and its immediate mood once.
     mood = _MOOD[state.mood_on(day)]
-    inclination += mood
+    inclination = _RECENCY[gap] + mood
     if feedback == "encourage" and mood <= 0:
         inclination += 1
 
