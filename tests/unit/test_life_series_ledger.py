@@ -1,5 +1,6 @@
 """One studio transaction owns both the new drawing and its story reference."""
 
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date, timedelta
@@ -106,6 +107,49 @@ def test_ordinary_credit_never_reselects_or_queries_another_candidate(tmp_path, 
     assert saved.series == snapshot.series == cover.series
     assert not any("FROM hobby_series" in query for query in queries)
     assert sum("JOIN hobby_series" in query for query in queries) == 2
+
+
+@pytest.mark.parametrize(("named", "unavailable"), [
+    (False, "hobby_series"), (True, "hobby_series"), (True, "hobby_memories"),
+])
+def test_optional_read_failure_keeps_the_credit_and_reopens_the_same_picture(
+    tmp_path, monkeypatch, named, unavailable,
+):
+    book = ledger.HobbyLedger(tmp_path, ROLE if named else "2" * 32)
+    if named:
+        _story(book)
+    else:
+        _finish(book, book.visit(DAY, life=True, disposition="restful"))
+    cover = _draw(book)
+    assert cover.series
+    initial = book.read_life()[0].cover_seconds
+    connect = book._db
+
+    @contextmanager
+    def blocked(**kwargs):
+        with connect(**kwargs) as db:
+            def authorize(action, table, *_):
+                if action == sqlite3.SQLITE_READ and table == unavailable:
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            db.set_authorizer(authorize)
+            yield db
+
+    interval = dict(seconds=90, event_id="credit", selection=cover.selection, credit_day=NEXT, life=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(book, "_db", blocked)
+        settled, earned = book.advance_interval(cover.id, **interval)
+        current = book.snapshot(include_life=True, include_draft=True)[0]
+        assert settled.id == current.id == cover.id
+        assert earned == settled.seconds == current.seconds == 90
+        assert settled.series is current.series is None
+        assert settled.content == current.content != cover.content
+
+    restored, replay = book.advance_interval(cover.id, **interval)
+    assert replay == 0 and restored.seconds == 90
+    assert restored.series == cover.series and restored.content == cover.content
+    assert book.read_life()[0].cover_seconds == initial + 90
 
 
 def test_new_print_preserves_the_v1_original_palette_receipt_and_joint_naming(tmp_path):
