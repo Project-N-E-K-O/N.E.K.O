@@ -1,0 +1,224 @@
+"""Only a committed break can rearm the studio after a refused operation."""
+
+import asyncio
+from functools import partial
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from main_logic.hobby_ledger import HobbyLedger
+from main_logic.role_runtime import install_life, install_work, runtime
+from main_logic.role_runtime.install_game import _GAME
+from main_logic.role_runtime.sessions import SessionKernel
+from tests.unit.test_installed_life import _locked_book, _waiting_writer, desk  # noqa: F401
+from tests.unit.test_life_earned_energy import _earn
+from tests.unit.test_life_rest_wake import _rest
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize("failure", ["settings", "capacity", "busy"])
+async def test_due_rest_recovers_without_a_second_user_action(desk, monkeypatch, failure):
+    open_role, _, now, day = desk
+    monkeypatch.setattr(runtime, "SessionKernel", partial(SessionKernel, max_active=2, clock=lambda: now[0]))
+    owner, studio = open_role()
+    try:
+        book = await _rest(studio, now, day)
+        original = book.read()
+        deadline = book.read_life()[0].rest_until
+        now[0] += deadline - studio.wall_time()
+
+        async def wake():
+            studio._rest_due(studio._rest_key)
+            await studio.wait_active_save()
+
+        if failure == "settings":
+            with monkeypatch.context() as patch:
+                patch.setattr(install_work, "selected", AsyncMock(return_value=None))
+                await wake()
+        elif failure == "capacity":
+            with _GAME.work(owner, preemptible=True):
+                await wake()
+        else:
+            with _locked_book(book, monkeypatch):
+                await wake()
+                for _ in install_life._BUSY_RETRIES:
+                    assert studio._retry is not None
+                    studio._retry._run()
+                    await studio.wait_active_save()
+
+        retry = studio._rest_wake
+        assert retry and retry.when() - asyncio.get_running_loop().time() >= 1
+        assert not studio.writing and not studio.session.active() and studio.work == original
+        assert book.read_life()[0].rest_until == deadline and studio.pending_seconds() == 0
+        studio.resume_rest()
+        assert retry is studio._rest_wake and not studio.writing
+        now[0] += 150
+        key = studio._rest_key
+        studio._rest_due(key)
+        studio._rest_due(key)
+        await studio.wait_active_save()
+        assert studio.working and studio._rest_wake is None and studio.pending_seconds() == 0
+        assert book.read().id == original.id and book.read().seconds == original.seconds
+        await _earn(studio, now, 10)
+        assert book.read().seconds == original.seconds + 10
+        owner.manager.send_status.assert_not_awaited()
+        owner.manager.render_chat_blocks.assert_not_awaited()
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("reason", ["busy", "withdrawn"])
+async def test_refused_pick_preserves_the_rest_not_the_request(desk, monkeypatch, reason):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        book = await _rest(studio, now, day)
+        original, old_key = book.read(), studio._rest_key
+        if reason == "busy":
+            with _locked_book(book, monkeypatch):
+                assert not await studio.choose("journal", authorized=owner.current)
+        else:
+            allowed = Mock(side_effect=[True, False])
+            assert not await studio.choose("journal", authorized=allowed)
+            assert allowed.call_count == 2
+        assert studio._rest_wake and studio._rest_key == old_key
+        assert studio.work == original and not studio.working and not studio.writing
+        studio._rest_due(old_key)
+        assert not studio.writing  # A cancelled callback cannot start a visit.
+        now[0] += old_key[1] - studio.wall_time()
+        studio._rest_due(studio._rest_key)
+        await studio.wait_active_save()
+        assert studio.working and studio._rest_wake is None and studio.work.id == original.id
+        assert studio.work.seconds == original.seconds and studio.pending_seconds() == 0
+        assert all(work.kind != "journal" for work in book.shelf())
+    finally:
+        await owner.aclose()
+
+
+async def test_reconnected_controller_can_reclaim_a_break_while_an_old_pick_waits(desk, monkeypatch):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        book = await _rest(studio, now, day)
+        original, old = book.read(), studio._rest_key
+        manager, previous = owner.manager, owner.manager.websocket
+        with _waiting_writer(book, monkeypatch) as waiting:
+            pick = asyncio.create_task(studio.choose("journal", authorized=lambda: manager.websocket is previous))
+            await asyncio.wait_for(waiting.wait(), 2)
+            manager.websocket = AsyncMock()
+            manager._reload_generation = owner.reload_generation + 1
+            await install_work.send_action_state(manager, manager.websocket)
+            now[0] += old[1] - studio.wall_time()
+            assert studio._rest_key == (owner.reload_generation, old[1])
+            studio._rest_due(studio._rest_key)
+            assert studio._rest_wake and not studio.has_queued_visit
+        assert not await pick
+        await studio.wait_active_save()
+        assert not studio.working and studio.work == original
+        now[0] += 150
+        studio._rest_due(studio._rest_key)
+        await studio.wait_active_save()
+        assert studio.working and studio.work.id == original.id and studio.pending_seconds() == 0
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("boundary", ["leave", "off", "retire", "reload", "deadline", "switch"])
+async def test_an_unchanged_elapsed_decision_never_spins_or_follows_a_replaced_visit(desk, monkeypatch, boundary):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        book = await _rest(studio, now, day)
+        original = book.read()
+        now[0] += studio._rest_key[1] - studio.wall_time()
+        with monkeypatch.context() as patch:
+            # The store still returns the very same elapsed decision.
+            decide = Mock(side_effect=[None, AssertionError("unbounded immediate reconsideration")])
+            patch.setattr(HobbyLedger, "visit", decide)
+            studio._rest_due(studio._rest_key)
+            await studio.wait_active_save()
+            decide.assert_called_once()
+        retry, key = studio._rest_wake, studio._rest_key
+        assert retry and retry.when() - asyncio.get_running_loop().time() >= 1
+        assert not studio.writing and not studio.working
+        if boundary == "leave":
+            assert studio.desk.select("leisure")
+        elif boundary == "off":
+            studio.creation_changed(False)
+        elif boundary == "retire":
+            await owner.aclose()
+        elif boundary == "reload":
+            owner.manager._reload_generation = owner.reload_generation + 1
+        elif boundary == "deadline":
+            studio._deadline = now[0] + 1
+        else:
+            assert await studio.choose("journal", authorized=owner.current)
+        now[0] += 150
+        studio._rest_due(key)
+        assert retry.cancelled() and not studio.writing and studio._rest_wake is None
+        if boundary == "switch":
+            assert studio.working and studio.work.kind == "journal"
+        else:
+            assert not studio.working and not studio.pending_seconds() and book.read() == original
+    finally:
+        await owner.aclose()
+
+
+async def test_a_committed_switch_without_a_view_must_not_restore_the_old_rest(desk, monkeypatch):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        book = await _rest(studio, now, day)
+        original, key = book.read(), studio._rest_key
+        with monkeypatch.context() as patch:
+            patch.setattr(HobbyLedger, "snapshot", Mock(side_effect=OSError("read failed after commit")))
+            assert await studio.choose("journal", authorized=owner.current)
+        chosen = book.read()
+        assert chosen.kind == "journal" and chosen.id != original.id
+        studio._rest_due(key)
+        assert studio._rest_wake is None and studio.work is None and studio.working
+        await _earn(studio, now, 10)
+        assert book.read().id == chosen.id and book.read().seconds == 10
+        assert book.read(original.id).seconds == original.seconds
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+async def test_committed_longer_rest_recovers_a_failed_read_without_repeating_the_visit(desk, monkeypatch, failures):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        book = await _rest(studio, now, day, deeper=True)
+        old = studio._rest_key
+        original = book.read()
+        now[0] += old[1] - studio.wall_time()
+        visit, snapshot = HobbyLedger.visit, HobbyLedger.snapshot
+        calls = []
+
+        def track(self, *args, **kwargs):
+            calls.append("visit")
+            return visit(self, *args, **kwargs)
+
+        def recover(self, **kwargs):
+            calls.append("read")
+            if calls.count("read") <= failures:
+                raise OSError("transient failure after commit")
+            return snapshot(self, **kwargs)
+
+        monkeypatch.setattr(HobbyLedger, "visit", track)
+        monkeypatch.setattr(HobbyLedger, "snapshot", recover)
+        studio._rest_due(old)
+        await studio.wait_active_save()
+        assert calls == ["visit", "read", "read"]
+        if failures == 2:
+            assert not studio.writing and not studio.working and studio._rest_wake is None
+            assert await studio.refresh()
+            assert calls == ["visit", "read", "read", "read"]
+        state = book.read_life()[0]
+        assert state.rest_round == 1 and state.rest_until > old[1]
+        assert studio._rest_wake and studio._rest_key[1] == state.rest_until
+        assert studio.work == original and not studio.working and studio.pending_seconds() == 0
+    finally:
+        await owner.aclose()

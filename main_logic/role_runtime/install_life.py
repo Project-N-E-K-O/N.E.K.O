@@ -17,7 +17,7 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
-from main_logic import desk_intent, hobby_life, hobby_preview
+from main_logic import desk_intent, hobby_life, hobby_motivation, hobby_preview
 from main_logic.hobby_ledger import (
     WORK_SECONDS, CoverSample, HobbyLedger, LedgerBusy, PreferenceTarget, VisitWithdrawn, Work,
     known_title, valid_preference,
@@ -137,9 +137,9 @@ class _PreferenceEdit:
 
 @dataclass(frozen=True, slots=True)
 class _CommittedWithoutView:
-    """A committed draft still controls its clock if the display refresh fails."""
+    """A committed draft still controls its clock. A committed rest has no draft receipt."""
 
-    work: Work
+    work: Work | None
 
 
 @dataclass(frozen=True)
@@ -278,25 +278,33 @@ class Studio:
             self._rest_wake.cancel()
             self._rest_wake = self._rest_key = None
 
-    def resume_rest(self):
-        """Honor the committed deadline, including after a controller reconnects."""
+    def _rest_deadline(self):
         state = self._motivation and self._motivation[0]
-        if (not state or state.next != "rest" or state.rest_until is None
-                or not self._in_work() or self.disabled or self.session.ended()
-                or any(j.command in _CHOOSE for j in self._queue)):
+        return state.rest_until if state and state.next == "rest" else None
+
+    def resume_rest(self, *, after_attempt=False):
+        """Honor the committed deadline, including after a controller reconnects."""
+        deadline = self._rest_deadline()
+        if deadline is None or not self._in_work() or self.disabled or self.session.ended():
             return
         if self._visit is not None:
             if self._can_open(self._visit):
                 return
             self.withdraw_opening()  # The old controller lost an in-flight wake at reload.
-        key = self.owner.reload_generation, state.rest_until
+        key = self.owner.reload_generation, deadline
         if self._rest_key == key:
             return  # A reread cannot move a scheduled decision.
         self._cancel_rest()
-        remaining = state.rest_until - self.wall_time()
-        if remaining <= 0:
-            self.ensure_work(rest_generation=key[0])
-            return
+        remaining = deadline - self.wall_time()
+        if not 0 < remaining <= hobby_motivation.MAX_REST_SECONDS:
+            # A reattached controller can reclaim the timer while an old
+            # selection drains, but must not open work ahead of that choice.
+            if not after_attempt and not any(j.command in _CHOOSE for j in self._queue):
+                self.ensure_work(rest_generation=key[0])
+                return
+            # A refused visit or an unchanged, overdue decision must not
+            # append another immediate visit to the running writer.
+            remaining = _HEARTBEAT
         self._rest_key = key
         self._rest_wake = asyncio.get_running_loop().call_later(remaining, self._rest_due, key)
 
@@ -340,6 +348,8 @@ class Studio:
         return self._pending + self._elapsed(self.desk.clock())
 
     def _submit(self, change: _Change):
+        if change.command in _CHOOSE and self._rest_deadline() is not None:
+            change = replace(change, rest_generation=self.owner.reload_generation)
         self._queue.append(change)
         self._pending += change.seconds
         self._start_writer()
@@ -436,8 +446,8 @@ class Studio:
                 # A legacy settings edit can reopen yesterday's resting desk
                 # without sending the normal creation_changed notification.
                 self.ensure_work()
-            else:
-                self.resume_rest()
+            elif change.rest_generation is None:
+                self.resume_rest(after_attempt=True)
         else:
             self._cancel_rest()
         if not resting and work is not None and self._in_work():
@@ -914,7 +924,7 @@ class Studio:
             )
             return work, skills, prefs, ledger.latest_stage_result(), outcome, changed, motivation
         except Exception:
-            if committed is None:
+            if committed is None and outcome != "resting":
                 raise
             return _CommittedWithoutView(committed)
 
@@ -1048,6 +1058,9 @@ class Studio:
                 return
             if isinstance(state, _CommittedWithoutView):
                 self._clear("unavailable", keep_clock=True)
+                if state.work is None and self._can_open(change) and not self.session.ended():
+                    # Recover the committed deadline once, never replay its visit.
+                    self.request_refresh()
                 self._confirm_clock(change, state.work, reenabled=reenabled)
                 return
             if state is None:
@@ -1097,6 +1110,11 @@ class Studio:
             return
         if change is self._visit:
             self._opening_result = change.event_id, "failed"
+        if refused and change.rest_generation is not None:
+            # Nothing committed. Keep the resting work and its decision,
+            # never a refused user selection or an assumed new clock.
+            self._outcome = "unavailable"
+            return
         # Preferences, stage edits and views cannot replace the running draft.
         # A selection known not to have committed can resume the previous one
         # from this instant, never including the unconfirmed wait.
@@ -1152,13 +1170,18 @@ class Studio:
                     pass
                 except _WriteBusy:
                     if not change.disabled() and (change.command != "visit" or self._can_open(change)):
-                        if change.command == "visit":
+                        if change.command == "visit" and change.rest_generation is None:
                             self._clear("pending", keep_clock=True)
                         self._defer_write(writer)
                         self._retry_writer(attempt, recover_through)
-                        if change.command == "visit" and self._retry is None and self._since is None:
-                            self.session.pause()
-                        break
+                        if self._retry is None and change.rest_generation is not None:
+                            # No earned interval belongs to an automatic wake.
+                            # Retire it and reconsider with a fresh timestamp later.
+                            self._write_failed(change, refused=True)
+                        else:
+                            if change.command == "visit" and self._retry is None and self._since is None:
+                                self.session.pause()
+                            break
                 except (OSError, sqlite3.Error, ValueError, LedgerBusy):
                     self._write_failed(change)
                 except Exception:
@@ -1179,6 +1202,10 @@ class Studio:
                     self._visit = None
                     if self._since is None:
                         self._leave()
+                if (change.rest_generation is not None and change.rest_generation == self.owner.reload_generation
+                        and not change.disabled()):
+                    # Rearm only after releasing the visit and any uncommitted choice.
+                    self.resume_rest(after_attempt=True)
                 self._pending = max(0, self._pending - change.seconds)
                 if change.receipt is not None and not change.receipt.done():
                     change.receipt.set_result(change.edit is not None and change.edit.committed)
