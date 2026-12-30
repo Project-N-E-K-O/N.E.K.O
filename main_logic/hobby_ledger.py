@@ -1472,6 +1472,12 @@ class HobbyLedger:
         requested = choice
         if not current and not other and not choice:
             if active and active["seconds"] >= _FINISH and last and day.isoformat() <= last:
+                # A local date rollback can return us to the completion day
+                # while a later break is due. Recheck it without opening work.
+                if state.next == "rest" and state.rest_until is not None:
+                    rest = hobby_motivation.choose(state, day=day, owner=self._owner, at=at, available=())
+                    if rest.state != state:
+                        store.update(rest.state)
                 return active, None, False, None  # Keep today's finished work.
             if prefs.get("favorite") in available:
                 requested = prefs["favorite"]

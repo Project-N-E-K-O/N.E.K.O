@@ -32,6 +32,7 @@ from utils.preferences import (
     GLOBAL_CONVERSATION_KEY,
     aload_global_conversation_settings_snapshot,
     aload_user_preferences,
+    get_preferences_write_generation,
     is_valid_asr_decision,
     move_model_to_top,
     save_global_conversation_settings_versioned,
@@ -476,6 +477,10 @@ async def save_conversation_settings(request: Request):
                 content={"success": False, "error": str(exc)},
             )
 
+        # A successful explicit user save advances the in-process write counter
+        # once under the preferences lock. Any intervening writer invalidates this hint.
+        hobbies = data.get(WORK_COMPANION_KEYS["hobbies"])
+        disable_generation = get_preferences_write_generation() + 1 if hobbies is False else None
         result = await asyncio.to_thread(
             save_global_conversation_settings_versioned,
             data,
@@ -511,10 +516,10 @@ async def save_conversation_settings(request: Request):
                 },
             )
 
-        if isinstance(data.get(WORK_COMPANION_KEYS["hobbies"]), bool):
+        if isinstance(hobbies, bool):
             from main_logic.role_runtime import life_settings
 
-            await life_settings.apply_saved(result.snapshot)
+            await life_settings.apply_saved(result.snapshot, disable_generation=disable_generation)
 
         # Visit switch: end active visits only when this save changes on to off (section 3.7.6). Off is the default,
         # so saving unrelated settings must not terminate visits. Read old/new values from the same locked write

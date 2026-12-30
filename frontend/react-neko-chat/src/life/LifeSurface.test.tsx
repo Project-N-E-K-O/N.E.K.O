@@ -488,6 +488,56 @@ it.each(['leisure', 'disable'] as const)('honors early %s if work was entered bu
   expect(ops()).toEqual(['work', op]);
 });
 
+function stoppedBy(op: 'leisure' | 'disable'): Partial<LifeSnapshot> {
+  return { working: false, mode: op === 'leisure' ? 'leisure' : 'work', creation_enabled: op !== 'disable' };
+}
+
+it.each([
+  ['leisure', 'queued'], ['disable', 'queued'], ['leisure', 'direct'], ['disable', 'direct'],
+] as const)('honors %s (%s) when only the withdrawn opening is slow to settle', (op, timing) => {
+  push({ mode: 'leisure', working: false, work: null });
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('work');
+  if (timing === 'queued') click(op);
+  push({ op: 'work', result: 'ok', revision: 'r2', working: false, work: null, opening: 'pending' });
+  if (timing === 'direct') click(op);
+  const stopped = { ...stoppedBy(op), revision: 'r3', work: null };
+  push({ ...stopped, op, result: 'unavailable' });
+  expect(button(op === 'leisure' ? 'work' : 'enable')).toBeEnabled();
+  expect(screen.queryByText(/Preparing|Unavailable/)).toBeNull();
+  push(stopped);
+  expect(screen.queryByText(/Unavailable/)).toBeNull();
+  expect(ops()).toEqual(['work', op]);
+});
+
+it.each(['leisure', 'disable'] as const)('keeps real %s errors, including credit after a confirmed start', op => {
+  const opening = { working: false, work: null, opening: 'pending' } as const;
+  const stopped = { ...stoppedBy(op), op, revision: 'r2' };
+  push(opening);
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click(op);
+  push({ ...opening, op, result: 'unavailable' });
+  expect(screen.getByText(/Unavailable/)).toBeVisible();
+  click(op);
+  push({ ...stopped, result: 'stale' });
+  expect(screen.getByText(/The work changed/)).toBeVisible();
+  push({});
+  click(op);
+  push({ ...stopped, result: 'unavailable' });
+  expect(screen.getByText(/Unavailable/)).toBeVisible();
+
+  // Even a queued stop may reach a draft that has already started.
+  push({ mode: 'leisure', working: false });
+  click('work');
+  click(op);
+  push({ op: 'work', result: 'ok', revision: 'started' });
+  push({ ...stopped, result: 'unavailable' });
+  expect(screen.getByText(/Unavailable/)).toBeVisible();
+  expect(ops()).toEqual([op, op, op, 'work', op]);
+});
+
 it.each(['disable', 'leisure'] as const)('keeps a queued %s across a late original receipt', stop => {
   vi.useFakeTimers();
   try {

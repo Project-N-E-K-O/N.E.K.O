@@ -226,6 +226,98 @@ async def test_first_save_after_restoring_a_lower_revision_reaches_the_desk(desk
     broadcast.assert_awaited_once()
 
 
+@pytest.mark.parametrize("recover_between", [False, True])
+async def test_saved_disable_stops_immediately_when_the_confirmation_read_fails(desks, monkeypatch, recover_between):
+    from main_routers.config_router import preferences as router
+    from tests.unit.test_preferences_concurrency import _Request
+    from utils import config_manager
+
+    a, b, path, broadcast = desks
+    monkeypatch.setattr(config_manager, "peek_app_docs_dir", lambda: a.manager._config_manager.app_docs_dir)
+    on = await preferences.asave_global_conversation_settings_versioned({"companionHobbies": True})
+    await life_settings.load(a)
+    studios = [role.component("life") for role in (a, b)]
+    for role, studio in zip((a, b), studios, strict=True):
+        _say(role, "/neko work")
+        await studio.settle()
+        assert studio.working and studio._timer
+    with monkeypatch.context() as failed:
+        failed.setattr(preferences, "aload_global_conversation_settings_snapshot", AsyncMock(side_effect=OSError))
+        await life_settings.load(b)
+        assert all(studio.working for studio in studios)
+    if recover_between:
+        await life_settings.load(a)
+    with monkeypatch.context() as failed:
+        read = AsyncMock(side_effect=OSError)
+        failed.setattr(preferences, "aload_global_conversation_settings_snapshot", read)
+        result = await router.save_conversation_settings(_Request({"companionHobbies": False}))
+        assert result.status_code == 200
+        read.assert_awaited_once_with(strict=True, locked=True)
+        saved = preferences.load_global_conversation_settings_snapshot(strict=True)
+        assert saved.settings["companionHobbies"] is False and saved.revision == on.snapshot.revision + 1
+        assert all(not studio.working and studio._timer is None for studio in studios)
+        before = path.read_bytes()
+        await life_settings.apply_saved(on.snapshot)
+        life_settings.resume_creation(b)
+        assert life_settings.fields(b)["creation_enabled"] is None and life_settings.edit_revision(a) is None
+        assert not await life_settings.change(a, True, current=a.current)
+        assert all(not studio.working and studio.desk.mode == "work" for studio in studios)
+        assert path.read_bytes() == before
+        broadcast.assert_awaited_once()
+    await life_settings.load(a)
+    assert life_settings.fields(b)["creation_enabled"] is False
+    assert await life_settings.change(a, True, current=a.current)
+    for studio in studios:
+        await studio.settle()
+        assert studio.working
+
+
+@pytest.mark.parametrize("case", ["seen", "delayed", "unrelated_write"])
+async def test_unverifiable_pre_restore_disable_cannot_interrupt_a_newer_session(desks, monkeypatch, case):
+    from main_routers.config_router import preferences as router
+    from tests.unit.test_preferences_concurrency import _Request
+    from utils import config_manager
+
+    a, b, path, _ = desks
+    monkeypatch.setattr(config_manager, "peek_app_docs_dir", lambda: a.manager._config_manager.app_docs_dir)
+    save = preferences.asave_global_conversation_settings_versioned
+    assert (await save({"companionHobbies": True})).success
+    backup = path.read_bytes()
+    # Delay the complete notifications from the settings page, including their write receipts.
+    delayed = AsyncMock()
+    with monkeypatch.context() as patch:
+        patch.setattr(life_settings, "apply_saved", delayed)
+        for changes in ({}, {"userLanguage": "en"}):
+            result = await router.save_conversation_settings(_Request({"companionHobbies": False, **changes}))
+            assert result.status_code == 200
+    old, higher = (call.args[0] for call in delayed.await_args_list)
+    assert all(type(call.kwargs["disable_generation"]) is int for call in delayed.await_args_list)
+    if case == "seen":
+        await life_settings.load(a)
+    else:
+        # The previous window had saved, but its notices were still in flight.
+        with monkeypatch.context() as failed:
+            failed.setattr(preferences, "aload_global_conversation_settings_snapshot", AsyncMock(side_effect=OSError))
+            await life_settings.load(a)
+    path.write_bytes(backup)
+    if case != "delayed":
+        current = (await save({"companionFocus": False})).snapshot
+        assert current.revision == old.revision < higher.revision
+    await life_settings.load(b)
+    studio = b.component("life")
+    _say(b, "/neko work")
+    await studio.settle()
+    timer = studio._timer
+    if case == "unrelated_write":
+        # This advances the process-wide write counter without disabling creation.
+        unrelated = (await save({"userLanguage": "en"})).snapshot
+        assert unrelated.settings["companionHobbies"] is True and unrelated.revision == higher.revision
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings_snapshot", AsyncMock(side_effect=OSError))
+    for notice in delayed.await_args_list:
+        await life_settings.apply_saved(*notice.args, **notice.kwargs)
+        assert studio.working and studio._timer is timer and life_settings.edit_revision(a) is None
+
+
 @pytest.mark.parametrize("failure", ["missing", "unreadable", "locked"])
 async def test_failed_recovery_never_enables_from_a_notice_or_install_default(desks, monkeypatch, failure):
     from utils import config_manager
