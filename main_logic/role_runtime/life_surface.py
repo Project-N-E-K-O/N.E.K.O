@@ -54,7 +54,10 @@ def _article(identity, story_id, source):
     """One verified print and its own cover. Never substitute the latest cover."""
     from main_logic import hobby_memories
 
-    pair = hobby_memories.read_pair(identity, story_id, source)
+    if source is None:
+        pair = hobby_memories.read_pair(identity, story_id, source, strict=True)
+    else:
+        pair = hobby_memories.read_pair(identity, story_id, source)
     if not pair:
         return None
     story, cover = pair
@@ -426,6 +429,8 @@ class _Page:
 
     async def _read_memory(self, message):
         """Only an explicit panel read can return originals. No chat card or feedback anchor."""
+        from main_logic.hobby_memories import ReadUnavailable
+
         revision = message.get("revision")
         if not self.current() or not self.last or self.last["revision"] != revision or revision != self.revision:
             return "stale", None
@@ -442,10 +447,14 @@ class _Page:
             return failure, None
         work = self.studio.work
         source = work and work.source
-        article = await asyncio.to_thread(_article, self.studio.identity, work.id if source else None, source)
+        try:
+            article = await asyncio.to_thread(_article, self.studio.identity, work.id if source else None, source)
+            result = "unavailable" if source and not article else "ok"
+        except ReadUnavailable:
+            result, article = "unavailable", None
         if not self._fresh(revision):
             return "stale", None
-        return ("unavailable" if source and not article else "ok"), article
+        return result, article
 
     async def _show(self, op):
         """Read verified originals off-loop and recheck the same page before rendering."""

@@ -52,7 +52,7 @@ async def test_original_pair_is_on_demand_and_never_replaces_the_current_print(p
         assert "source_title" not in another["work"] and studio.work.id != cover.id
         assert (await _act(owner, "show_source", memory_request="late", work_key=key))["result"] == "stale"
         latest = await _act(owner, "show_source", memory_request="latest")
-        read.assert_called_with(studio.identity, None, None)
+        read.assert_called_with(studio.identity, None, None, strict=True)
         assert latest["work"] == another["work"] and latest["article"]["text"] == done.content
         assert latest["article"]["source_image"] == article["source_image"]
         assert owner.input_revision == 0 and not studio.working
