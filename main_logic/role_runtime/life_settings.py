@@ -19,6 +19,7 @@ class _View:
     def __init__(self):
         self.lock = asyncio.Lock()
         self._last_revision: int | None = None
+        self._verify_notices = False
         self.enabled: bool | None = None
         self.applied = True
 
@@ -27,16 +28,21 @@ class _View:
         """A failed read blocks edits but does not make old notices current."""
         return self._last_revision if self.enabled is not None else None
 
-    def accept_notice(self, snapshot) -> None:
-        # Only notifications can arrive out of order. A successful local
-        # reload is authoritative, including after restoring an older file.
-        if self._last_revision is None or snapshot.revision >= self._last_revision:
+    async def accept_notice(self, snapshot) -> None:
+        if self._verify_notices:
+            await self.refresh(notice=True)
+        elif self._last_revision is None or snapshot.revision >= self._last_revision:
             self.publish(snapshot)
 
     def publish(self, snapshot) -> bool:
         from . import life_surface
 
         previous = self.enabled
+        # A restored file can reuse revision numbers. After a read gap or
+        # rollback even a *higher* notification can belong to the old file.
+        # Verify subsequent settings-page saves for this view only.
+        if snapshot is None or (self._last_revision is not None and snapshot.revision < self._last_revision):
+            self._verify_notices = True
         if snapshot is not None:
             self._last_revision = snapshot.revision
         self.enabled = install_work.resolve_choice("hobbies", snapshot.settings) if snapshot else None
@@ -56,13 +62,19 @@ class _View:
                     self.applied = False
         return self.applied
 
-    async def refresh(self):
+    async def refresh(self, *, notice=False):
         from utils import preferences
 
         try:
-            snapshot = await preferences.aload_global_conversation_settings_snapshot(
-                strict=True, work_default=True,
-            )
+            if notice:
+                snapshot = await preferences.aload_global_conversation_settings_snapshot(strict=True, locked=True)
+                # A missing file or a first-install default cannot confirm an explicit edit.
+                if type(snapshot.settings.get(_KEY)) is not bool:
+                    snapshot = None
+            else:
+                snapshot = await preferences.aload_global_conversation_settings_snapshot(
+                    strict=True, work_default=True,
+                )
         except Exception:
             snapshot = None
         self.publish(snapshot)
@@ -124,7 +136,7 @@ async def apply_saved(snapshot) -> None:
     for studio, view in list(_studios.items()):
         if studio.identity[0] == root / "companion":
             async with view.lock:
-                view.accept_notice(snapshot)
+                await view.accept_notice(snapshot)
             return
 
 

@@ -797,9 +797,15 @@ async def aload_global_conversation_settings(*, strict: bool = False, work_defau
 
 
 async def aload_global_conversation_settings_snapshot(
-    *, strict: bool = False, work_default: bool = False
+    *, strict: bool = False, work_default: bool = False, locked: bool = False
 ) -> ConversationSettingsSnapshot:
     """Async wrapper for the versioned conversation-settings read."""
+    if locked:
+        def committed_snapshot():
+            with _locked_preferences_store(attribute=False):
+                return _read_conversation_snapshot(strict=strict, work_default=work_default)
+
+        return await asyncio.to_thread(committed_snapshot)
     if work_default:
         return await asyncio.to_thread(_read_conversation_snapshot, strict=strict, work_default=True)
     return await asyncio.to_thread(
