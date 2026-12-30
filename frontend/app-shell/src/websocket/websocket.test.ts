@@ -375,6 +375,13 @@ it('keeps simultaneous album reads separate when chat windows share the pet sock
     expect(full.receive.mock.calls[2][0].detail.article).toBeNull();
     expect(compact.receive).toHaveBeenCalledTimes(3);
     expect(full.receive).toHaveBeenCalledTimes(3);
+    const missing = { kind: 'unavailable', key: 'gap', position: 2, total: 3 };
+    respond(compact.read('next', journal.key), missing);
+    expect(compact.receive.mock.calls[3][0].detail.article).toEqual(missing);
+    expect(compact.snapshot()).not.toHaveProperty('article');
+    expect(full.receive).toHaveBeenCalledTimes(3);
+    respond(compact.read('prev', missing.key), journal);
+    expect(compact.receive.mock.calls[4][0].detail.article).toEqual(journal);
 });
 
 it('retains one album reader through repeated panel closes but starts fresh on reconnect', () => {

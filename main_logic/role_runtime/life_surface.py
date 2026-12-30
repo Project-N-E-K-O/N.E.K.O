@@ -111,6 +111,9 @@ def _album_page(identity, direction, work_id, reader):
     page = hobby_folio.read_page(identity, direction=direction, work_id=work_id)
     if not page:
         return None, None
+    if isinstance(page, hobby_folio.UnreadableIllustration):
+        cursor = _AlbumCursor(uuid4().hex, reader, page.work_id, None, page.position, page.total)
+        return cursor, dict(kind="unavailable", key=cursor.key, position=page.position, total=page.total)
     cursor = _AlbumCursor(uuid4().hex, reader, page.work.id, page.related_id, page.position, page.total)
     article = _print_article(page.work, page.cover)
     article.update(key=cursor.key, kind=page.work.kind, position=page.position, total=page.total)
@@ -722,6 +725,8 @@ class _Page:
                         if read.anchor:
                             self.album.remove(read.anchor)
                         self.album.append(read.cursor)
+                    if read.article.get("kind") == "unavailable":
+                        return  # A page marker did not show the reader a different original.
                     # The page lock serializes its card receipts, but chat can
                     # open another cover during either the read or the send.
                     self.card = None

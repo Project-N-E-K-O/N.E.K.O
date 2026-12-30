@@ -20,7 +20,13 @@ type Direction = 'encourage' | 'redirect';
 type WorkKind = 'cover' | 'journal';
 
 /** Sent once to the open panel, never part of the cached studio snapshot. */
-export interface LifeMemoryArticle {
+export type LifeMemoryArticle = {
+  /** A located but unreadable page carries navigation information only. */
+  kind: 'unavailable';
+  key: string;
+  position: number;
+  total: number;
+} | {
   title: string;
   created: string;
   /** Older servers only send the linked story and its original cover. */
@@ -35,7 +41,7 @@ export interface LifeMemoryArticle {
   position?: number;
   total?: number;
   related_title?: string;
-}
+};
 
 export interface LifePlan {
   next: 'cover_layout' | 'journal' | 'name_together';

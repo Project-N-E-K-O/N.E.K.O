@@ -299,7 +299,11 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       inbox.current = null;
       const album = !!request.action.album;
       // A collection page has its own provenance, independent of the draft on the desk.
-      if (view.result !== 'ok' || article === undefined || (!album && source && article?.source_title !== source)) {
+      const invalid = article?.kind === 'unavailable'
+        ? !album || !article.key || !Number.isSafeInteger(article.position) || !Number.isSafeInteger(article.total)
+          || article.position < 1 || article.position > article.total
+        : !album && source && article?.source_title !== source;
+      if (view.result !== 'ok' || article === undefined || invalid) {
         setError(view.result === 'stale' ? 'stale' : 'unavailable');
       } else setReading({ revision, workKey: work?.key, source, article, album, cover: false, zoom: false });
     } else if (view.result !== 'ok' && !unavailableWork) {

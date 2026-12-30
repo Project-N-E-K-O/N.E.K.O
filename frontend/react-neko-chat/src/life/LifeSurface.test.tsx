@@ -148,6 +148,54 @@ function acceptPage(item: LifeMemoryArticle | null, memory_request = lastMemoryI
   push({ ...desk, op: 'show_source', result: 'ok', memory_request });
 }
 
+it.each(['compact', 'full'] as const)('can turn past an unreadable %s page without rendering unverified material', mode => {
+  push(desk);
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('album');
+  acceptPage(painting);
+  click('album_prev');
+  const missing = { kind: 'unavailable', key: 'missing', position: 2, total: 3 } as const;
+  acceptPage(missing);
+  const notice = screen.getByText('This page is temporarily unavailable.');
+  expect(notice).toHaveFocus();
+  expect(screen.getByText('Page 2 of 3')).toBeInTheDocument();
+  for (const op of ['album_first', 'album_prev', 'album_next', 'album_last']) expect(button(op)).toBeEnabled();
+  expect(screen.queryByText('Original story')).toBeNull();
+  fireEvent.keyDown(notice, { key: 'ArrowLeft' });
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ album: 'prev', article_key: missing.key }));
+  acceptPage(solo);
+  expect(screen.getByText('A quiet morning.')).toBeVisible();
+  click('album_next');
+  acceptPage({ ...linked, ...missing });
+  expect(screen.queryByText('One quiet afternoon.')).toBeNull();
+  expect(document.querySelector('[data-life-afternoons] :is(img, time, h1)')).toBeNull();
+  for (const op of ['view_source', 'album_related', 'album_zoom']) expect(button(op)).toBeNull();
+  click('album_next');
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ album: 'next', article_key: missing.key }));
+  acceptPage(painting);
+  expect(screen.getByText(painting.text)).toBeVisible();
+});
+
+it('keeps the same page retryable on send failure or a temporary read error', () => {
+  push(desk);
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  click('album');
+  acceptPage(painting);
+  send.mockReturnValueOnce(false);
+  click('album_prev');
+  expect(screen.getByText(painting.text)).toBeVisible();
+  click('album_prev');
+  push({ ...desk, op: 'show_source', result: 'unavailable', memory_request: lastMemoryId() });
+  expect(screen.getByText(painting.text)).toBeVisible();
+  expect(screen.queryByText('This page is temporarily unavailable.')).toBeNull();
+  click('album_prev');
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ article_key: painting.key }));
+  acceptPage(linked);
+  expect(screen.getByText('One quiet afternoon.')).toBeVisible();
+});
+
 it.each(['compact', 'full'] as const)('pages through finished %s works without losing the current story', mode => {
   push(desk);
   render(<App chatSurfaceMode={mode} messages={[]} />);

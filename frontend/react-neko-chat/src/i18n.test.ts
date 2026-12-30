@@ -65,7 +65,7 @@ describe('react-neko-chat i18n locale keys (C12-001)', () => {
       ['resumeCover', 'resumeJournal', 'viewDraft'],
       ['archivedDraft', 'archiveEmpty', 'viewOnly', 'ready'],
       ['archiveOlder', 'archiveNewer', 'backToDesk'],
-      ['book', 'afternoonsLabel', 'afternoons', 'afternoonsEmpty'],
+      ['book', 'afternoonsLabel', 'afternoons', 'afternoonsEmpty', 'pageUnavailable', 'unavailable'],
       ['firstPage', 'previousPage', 'nextPage', 'lastPage', 'previousStory'],
       ['currentDraft', 'soloStory', 'continuation', 'sharedName'],
       ['inspiration', 'viewSource', 'backToStory', 'backToDesk'],

@@ -16,6 +16,7 @@ from tests.support.loop_waits import wait_until
 from tests.unit.test_hobby_story_preview import DAY, _advance, _named_cover
 from tests.unit.test_installed_life import desk  # noqa: F401
 from tests.unit.test_life_earned_energy import _earn
+from tests.unit.test_life_series_ledger import _finish
 from tests.unit.test_life_surface import _act, _frames, pages  # noqa: F401
 
 
@@ -283,6 +284,49 @@ async def test_only_the_finished_illustration_has_a_readable_ending(pages):
         assert base64.b64decode(second["image"].split(",")[1]).decode() == illustration.content
         assert second["related_title"] == story.title
         assert "article" not in await _act(owner, "sync")
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("late_receipt", [False, True])
+async def test_unreadable_illustration_opens_at_its_page_without_ending_cover_feedback(pages, monkeypatch, late_receipt):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        book = HobbyLedger(*studio.identity)
+        day = date(2026, 12, 16)
+        story = _finish(book, book.visit(day, life=True, disposition="restful"))
+        picture = _finish(book, book.visit(day + timedelta(days=1), life=True, disposition="playful"))
+        assert picture.series.story_id == story.id
+        await _act(owner, "sync")
+        card = await _act(owner, "show_work")
+        if not late_receipt:
+            await _act(owner, "opened", request_id=card["request_id"])
+            assert studio._shown
+        with book._db(write=True) as db:
+            db.execute("UPDATE hobby_series SET witness='damaged'")
+        before = book.path.read_bytes()
+        latest = await _page(owner, "last", reader="A")
+        assert latest["result"] == "ok"
+        page = latest["article"]
+        assert page == dict(kind="unavailable", key=page["key"], position=2, total=2)
+        assert page["key"] not in (story.id, picture.id)
+        if late_receipt:
+            await _act(owner, "opened", request_id=card["request_id"])
+        assert studio._shown
+        assert (await _page(owner, "related", page["key"], reader="A"))["result"] == "stale"
+        first = (await _page(owner, "prev", page["key"], reader="A"))["article"]
+        assert first["text"] == story.content and "related_title" not in first
+        assert studio._shown is None
+        with monkeypatch.context() as patch:
+            patch.setattr(owner.manager.websocket.send_json, "side_effect", [OSError(), None])
+            failed = await _page(owner, "next", first["key"], reader="A")
+        assert failed["result"] == "unavailable" and "article" not in failed
+        retry = (await _page(owner, "next", first["key"], reader="A"))["article"]
+        assert retry == {**page, "key": retry["key"]} and retry["key"] != page["key"]
+        assert (await _page(owner, "next", first["key"], reader="A"))["result"] == "stale"
+        assert book.path.read_bytes() == before
+        owner.manager.render_chat_blocks.assert_awaited_once()
     finally:
         await owner.aclose()
 

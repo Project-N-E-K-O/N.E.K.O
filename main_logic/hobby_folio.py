@@ -20,6 +20,15 @@ class Page:
     related_title: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class UnreadableIllustration:
+    """A position in the book, without an original or a verified link."""
+
+    work_id: str
+    position: int
+    total: int
+
+
 def _locate(db, direction, work_id, series):
     # Book insertion order is durable across reopens. Older works have no
     # completion timestamps. Locate the anchor again in this snapshot.
@@ -51,7 +60,7 @@ def _locate(db, direction, work_id, series):
 
 def read_page(
     identity: tuple[Path, str], *, direction: str, work_id: str | None = None,
-) -> Page | None:
+) -> Page | UnreadableIllustration | None:
     """Resolve a server-held ID, never a client offset or a title."""
     if direction not in ("first", "last", "prev", "next", "related"):
         return None
@@ -80,7 +89,11 @@ def read_page(
                 if work.id != key:
                     raise hobby_memories.ReadUnavailable
             elif kind == "cover":
-                raise hobby_memories.ReadUnavailable
+                # This finished illustration already occupies a numbered slot.
+                # Keep its neighbours reachable without substituting a base print.
+                if not hobby_preview._valid_id(key):
+                    raise hobby_memories.ReadUnavailable
+                return UnreadableIllustration(key, position, total)
             elif direction == "related":
                 return None
             else:

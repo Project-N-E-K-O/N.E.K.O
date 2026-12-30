@@ -42,7 +42,8 @@ function Print({ url, title, zoom, toggleZoom }: Pick<Props, 'zoom' | 'toggleZoo
   </button>;
 }
 
-export function AfternoonPage({ article, cover, turn, busy, navigate, zoom, toggleZoom }: Props) {
+export function AfternoonPage({ article: page, cover, turn, busy, navigate, zoom, toggleZoom }: Props) {
+  const article = page?.kind === 'unavailable' ? null : page;
   const album = i18n('lifeSurface.afternoons', 'Those Strange Afternoons We Spent Together');
   const inspiration = i18n('lifeSurface.inspiration', 'Inspiration');
   const shared = i18n('lifeSurface.sharedName', 'Our title');
@@ -52,9 +53,9 @@ export function AfternoonPage({ article, cover, turn, busy, navigate, zoom, togg
   const picture = article?.kind === 'cover';
   const related = picture ? i18n('lifeSurface.previousStory', 'Earlier story')
     : i18n('lifeSurface.continuation', 'Follow-up illustration');
-  const position = article?.position ?? 0;
-  const total = article?.total ?? 0;
-  const paged = !!(navigate && article?.key && position > 0 && total >= position);
+  const position = page?.position ?? 0;
+  const total = page?.total ?? 0;
+  const paged = !!(navigate && page?.key && position > 0 && total >= position);
   const first = position === 1;
   const last = position === total;
   const content = useRef<HTMLDivElement>(null);
@@ -64,7 +65,7 @@ export function AfternoonPage({ article, cover, turn, busy, navigate, zoom, togg
     // The page key resets a new work. Hiding the story for its original
     // cover preserves the reader's exact scroll position on the return trip.
     (cover ? originalCover : content).current?.focus({ preventScroll: true });
-  }, [article, cover]);
+  }, [page, cover]);
 
   function step(direction: Exclude<AlbumTurn, 'related'>, label: string, icon: NekoIconName) {
     const disabled = direction === 'first' || direction === 'prev' ? first : last;
@@ -83,7 +84,10 @@ export function AfternoonPage({ article, cover, turn, busy, navigate, zoom, togg
       if (!busy && !event.repeat && !(earlier ? first : last)) navigate?.(earlier ? 'prev' : 'next');
     }}>
     <header><NekoIcon name="sun" /><strong>{album}</strong></header>
-    {!article ? <p className="afternoon-empty">{i18n('lifeSurface.afternoonsEmpty', 'No works in this collection yet.')}</p> : <>
+    {!article ? <div className="afternoon-empty" role="status" ref={content} tabIndex={0}>
+      {page ? i18n('lifeSurface.pageUnavailable', 'This page is temporarily unavailable.')
+        : i18n('lifeSurface.afternoonsEmpty', 'No works in this collection yet.')}
+    </div> : <>
       <div ref={content} className={'afternoon-story' + (picture ? ' is-illustration' : '')}
         aria-label={article.title} role="region" tabIndex={0} hidden={cover}>
         <div className="afternoon-date">
@@ -128,17 +132,17 @@ export function AfternoonPage({ article, cover, turn, busy, navigate, zoom, togg
           </button>}
         </>}
       </div>
-      {paged && <nav aria-label={album}>
-        {step('first', i18n('lifeSurface.firstPage', 'First page'), 'chevs-left')}
-        {step('prev', i18n('lifeSurface.previousPage', 'Previous page'), 'chev-left')}
-        <span aria-live="polite" aria-atomic="true">
-          <span aria-hidden="true">{position} / {total}</span>
-          <span className="afternoon-position">{i18n('lifeSurface.readingPosition', 'Page {{current}} of {{total}}',
-            { current: String(position), total: String(total) })}</span>
-        </span>
-        {step('next', i18n('lifeSurface.nextPage', 'Next page'), 'chev-right')}
-        {step('last', i18n('lifeSurface.lastPage', 'Latest page'), 'chevs-right')}
-      </nav>}
     </>}
+    {paged && <nav aria-label={album}>
+      {step('first', i18n('lifeSurface.firstPage', 'First page'), 'chevs-left')}
+      {step('prev', i18n('lifeSurface.previousPage', 'Previous page'), 'chev-left')}
+      <span aria-live="polite" aria-atomic="true">
+        <span aria-hidden="true">{position} / {total}</span>
+        <span className="afternoon-position">{i18n('lifeSurface.readingPosition', 'Page {{current}} of {{total}}',
+          { current: String(position), total: String(total) })}</span>
+      </span>
+      {step('next', i18n('lifeSurface.nextPage', 'Next page'), 'chev-right')}
+      {step('last', i18n('lifeSurface.lastPage', 'Latest page'), 'chevs-right')}
+    </nav>}
   </article>;
 }

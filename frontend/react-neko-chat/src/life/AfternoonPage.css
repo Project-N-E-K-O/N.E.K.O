@@ -73,7 +73,7 @@
 .afternoon-story p { margin: .55em 0 0; white-space: pre-line; }
 .afternoon-story em { font-size: 12px; font-style: normal; }
 .afternoon-story hr { margin: 14px auto; width: 24%; border: 0; border-top: 1px solid var(--afternoon-rule); }
-.afternoon-page .afternoon-empty { margin: 18px 12px; text-align: center; }
+.afternoon-page .afternoon-empty { align-self: center; margin: 18px 12px; text-align: center; }
 .afternoon-page figure { margin: 10px; text-align: center; }
 .afternoon-page .afternoon-original { overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
 .afternoon-page .afternoon-story figure { margin: 8px 0 0; }

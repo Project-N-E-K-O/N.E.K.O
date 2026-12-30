@@ -7,7 +7,7 @@ from functools import partial
 
 import pytest
 
-from main_logic import hobby_archive, hobby_ledger, hobby_memories
+from main_logic import hobby_archive, hobby_ledger, hobby_memories, hobby_series
 from main_logic.hobby_folio import read_page
 from main_logic.hobby_ledger import WORK_SECONDS, HobbyLedger
 from tests.unit.test_hobby_archive import _archive_one
@@ -148,6 +148,48 @@ def test_shared_attachment_matches_the_print_seen_by_an_earlier_release(tmp_path
     assert drawing.work.content == picture.content
     assert read_page(identity, direction="first").cover.id == first.source.work_id
     assert book.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("damage", ["witness", "subject", "print"])
+def test_an_unreadable_illustration_keeps_its_place_between_intact_stories(tmp_path, damage):
+    identity = tmp_path, ROLE
+    book = HobbyLedger(*identity)
+    first = _finish(book, book.visit(DAY, life=True, disposition="restful"))
+    picture = _finish(book, book.visit(DAY + timedelta(days=1), life=True, disposition="playful"))
+    assert picture.series.story_id == first.id
+    last = _legacy(book, day=picture.created)
+    with book._db(write=True) as db:
+        if damage == "print":
+            db.execute("UPDATE works SET content='damaged' WHERE id=?", (picture.id,))
+        elif damage == "subject":
+            db.execute("UPDATE hobby_series SET subject='unknown'")
+        else:
+            db.execute("UPDATE hobby_series SET witness='damaged'")
+    before = book.path.read_bytes()
+    missing = read_page(identity, direction="next", work_id=first.id)
+    assert (missing.work_id, missing.position, missing.total) == (picture.id, 2, 3)
+    assert read_page(identity, direction="prev", work_id=last.id) == missing
+    earlier = read_page(identity, direction="prev", work_id=missing.work_id)
+    later = read_page(identity, direction="next", work_id=missing.work_id)
+    assert earlier.position == 1 and earlier.work.content == first.content and earlier.related_id is None
+    assert later.position == 3 and later.work.content == last.content
+    assert book.path.read_bytes() == before
+
+
+def test_transient_illustration_read_failure_is_not_a_damaged_page(tmp_path, monkeypatch):
+    identity = tmp_path, ROLE
+    book = HobbyLedger(*identity)
+    _finish(book, book.visit(DAY, life=True, disposition="restful"))
+    picture = _finish(book, book.visit(DAY + timedelta(days=1), life=True, disposition="playful"))
+
+    def busy(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hobby_series, "read_pair", busy)
+        with pytest.raises(hobby_memories.ReadUnavailable):
+            read_page(identity, direction="last")
+    assert read_page(identity, direction="last").work.content == picture.content
 
 
 @pytest.mark.parametrize("error", ["lock", "attachment", "story", "unreadable_binding"])
