@@ -688,7 +688,6 @@
     </aside>
     {% if yui_practice %}
     <script src="/static/js/memory_browser/recent-practice.js?v={{ static_asset_version }}"></script>
-    <script src="/static/js/memory_browser.js?v={{ static_asset_version }}"></script>
     {% else %}
     <script src="/static/dist/app-shell/neko-storage-location.iife.js?v={{ static_asset_version }}"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-storage-location" data-storage-location-auto-start="false"></script>
@@ -697,7 +696,9 @@
     <script src="/static/js/memory_browser/toggle-settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser/tutorial-settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser/import-form.js?v={{ static_asset_version }}"></script>
+    {% endif %}
     <script src="/static/js/memory_browser.js?v={{ static_asset_version }}"></script>
+    {% if not yui_practice %}
     <script src="/static/js/memory_habitual_phrases.js?v={{ static_asset_version }}"></script>
     <script src="/static/neko-stickers.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser_star_map.js?v={{ static_asset_version }}"></script>
