@@ -2443,6 +2443,15 @@
         });
     }
 
+    // The prompt has already been consumed. A failed switch can return to
+    // the same character, so the settled event alone cannot clear this wait.
+    function continueSeatReply(session, nodeId) {
+        if (activeSession !== session || session.nodeId !== nodeId) return false;
+        if (seatCurrent(session)) return true;
+        interruptSeat();
+        return false;
+    }
+
     async function applyFreeTextInterpretation(session, interpretation, snapshot) {
         if (!session || activeSession !== session) return Promise.resolve(null);
         var info = snapshot && typeof snapshot === 'object' ? snapshot : {};
@@ -2454,6 +2463,7 @@
         var currentNode = session.dayConfig && session.dayConfig.nodes
             ? session.dayConfig.nodes[nodeId]
             : null;
+        if (currentNode?.clip && !continueSeatReply(session, nodeId)) return null;
         var decision = normalizeFreeTextInterpretation(interpretation);
         if (decision.action === 'choose' && currentNode) {
             var option = findOptionByChoice(currentNode, decision.choice);
@@ -2513,11 +2523,10 @@
             // Only the final decision can release a local hiding reply, including
             // the second failed clarification. Preserve user → assistant order.
             if (currentNode?.clip === 1604) {
-                if (!seatCurrent(session)) return null;
                 await appendLlmContext('user', info.userText, {
                     day, nodeId, freeText: true, requestId: info.requestId
                 });
-                if (!seatCurrent(session) || session.nodeId !== nodeId) return null;
+                if (!continueSeatReply(session, nodeId)) return null;
             }
             // A different hiding place can still be part of the game. Let the
             // existing reply tell it, without choosing a recorded discovery.
@@ -2526,7 +2535,7 @@
             if (responseScene) {
                 seatScene.responding = true;
                 emitSeatScene('neko:yui15-seat-response', {signal: seatScene.controller.signal});
-                if (!seatCurrent(session)) return Promise.resolve(false);
+                if (!continueSeatReply(session, nodeId)) return false;
             } else {
                 endSeatScene(session);
             }

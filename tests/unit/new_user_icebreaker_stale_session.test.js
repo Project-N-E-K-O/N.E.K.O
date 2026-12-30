@@ -1675,6 +1675,35 @@ test('skip never overwrites a completed or replaced seat record, another day, or
   }
 });
 
+for (const pending of ['free-text/interpret', 'context']) {
+  test('a rolled-back character switch during ' + pending + ' releases the waiting seat', async () => {
+    let respond;
+    const release = {ok:true, action:'release', reply:'好，我们聊聊。'};
+    const f = await shortMeeting({restore:'seat-1604', decisions:[release],
+      request(route) {
+        if (route === pending) return new Promise(resolve => { respond = resolve; });
+      }});
+    const scene = onlyScene(f);
+    f.submit('我们聊点别的吧。', true);
+    assert.ok(await waitFor(() => respond));
+    assert.equal(f.prompts.at(-1).seatStage, 'waiting');
+    f.page.appState = {isSwitchingCatgirl:true};
+    respond(pending === 'context' ? {ok:true} : release);
+    assert.ok(await waitFor(() => !f.session()?.freeTextInFlight));
+    f.page.appState.isSwitchingCatgirl = false;
+    f.emit('neko-character-switch-settled');
+    assert.equal(f.session(), null);
+    endedOnce(f, scene);
+    assert.equal(f.bridge.at(-1), 'icebreaker_clear_choice_prompt');
+    assert.deepEqual(f.calls.filter(c => c.route === 'route/end').map(c => c.body.reason),
+      ['icebreaker_seat_interrupted']);
+    assert.deepEqual(f.calls.filter(c => c.route === 'context').map(c => c.body.role),
+      pending === 'context' ? ['user'] : []);
+    assert.deepEqual(offers(f), []);
+    assert.equal(f.page.NekoNewUserIcebreakerState.isPeriodActive(), false);
+  });
+}
+
 test('a late release context receipt cannot deliver a farewell into a replacement seat', async () => {
   let finishContext;
   const f = await shortMeeting({restore:'seat-1604', decisions:[{action:'release',reply:'好，我们聊聊。'}],

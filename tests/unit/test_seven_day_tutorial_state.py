@@ -286,6 +286,23 @@ def test_stopping_new_tutorial_is_not_legacy_migration(tmp_path):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("history", [[], [{"day": 1}], [{"day": "all"}]])
+def test_older_progress_cannot_clear_a_stop_without_a_new_full_reset(tmp_path, history):
+    manager = _ConfigManager(tmp_path)
+    first = replace_seven_day_tutorial_state(
+        {"version": 3, "autoStopped": True, "resetHistory": history},
+        expected_revision=0, config_manager=manager,
+    )
+    assert first["state"]["lastFullResetMs"] == 0
+    old = {"version": 2, "manualResetRound": 1, "resetHistory": history}
+    saved = replace_seven_day_tutorial_state(old, expected_revision=1, config_manager=manager)
+    assert saved["state"]["autoStopped"] is True
+    old["resetHistory"] = [{"day": "all", "resetAt": "2026-08-01T10:00:00Z"}]
+    reset = replace_seven_day_tutorial_state(old, expected_revision=2, config_manager=manager)
+    assert reset["state"]["autoStopped"] is False
+
+
+@pytest.mark.unit
 def test_full_reset_time_survives_capped_history_and_older_writers(tmp_path):
     manager = _ConfigManager(tmp_path)
     history = [{"day": "all", "resetAt": "2026-01-01T00:00:00.123Z"}]

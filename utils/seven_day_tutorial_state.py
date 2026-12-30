@@ -320,6 +320,19 @@ def load_seven_day_tutorial_store(config_manager=None) -> dict[str, Any]:
         return store
 
 
+def _is_undated_full_reset(previous: dict[str, Any], incoming: dict[str, Any]) -> bool:
+    """Recognize the old restart format without applying an existing history row twice."""
+    history = incoming["resetHistory"]
+    if previous["lastFullResetMs"] or not history or incoming["manualResetRound"] != 1:
+        return False
+    last = history[-1]
+    return (
+        last["day"] == "all" and not last["resetAt"] and last["source"] != "yui15_replay"
+        and not incoming["completedRounds"] and not incoming["skippedRounds"]
+        and last not in previous["resetHistory"]
+    )
+
+
 def replace_seven_day_tutorial_state(
     raw_state: Any,
     *,
@@ -348,10 +361,12 @@ def replace_seven_day_tutorial_state(
         if previous:
             if previous["legacyTutorialSettled"]:
                 store["state"]["legacyTutorialSettled"] = True
-            if previous["lastFullResetMs"] and previous["lastFullResetMs"] >= store["state"]["lastFullResetMs"]:
-                store["state"]["lastFullResetMs"] = previous["lastFullResetMs"]
-                if previous["autoStopped"]:
-                    store["state"]["autoStopped"] = True
+            incoming = store["state"]
+            # Zero identifies the first schedule. Progress alone cannot restart it.
+            if previous["lastFullResetMs"] >= incoming["lastFullResetMs"]:
+                incoming["lastFullResetMs"] = previous["lastFullResetMs"]
+                if previous["autoStopped"] and not _is_undated_full_reset(previous, incoming):
+                    incoming["autoStopped"] = True
         if current.get("settledByLegacyMigration") is True:
             store["settledByLegacyMigration"] = True
         atomic_write_json(
