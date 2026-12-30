@@ -31,6 +31,8 @@ _SCHEMA = """CREATE TABLE hobby_memories (
     original_title TEXT NOT NULL, print_digest TEXT NOT NULL
 )"""
 _FIELDS = "id,kind,created,seconds,edition,title,content"
+_MATERIAL = ("cover_id", "title", "revision", "feedback", "motif", "version", "original_title")
+_JOIN_COLUMNS = "".join(f", m.{field} AS memory_{field}" for field in _MATERIAL)
 
 
 def _present(db: sqlite3.Connection) -> bool:
@@ -42,7 +44,7 @@ def claim(db: sqlite3.Connection, story_id: str, *, store: Store | None = None) 
     """Claim only inside the journal insert, before rendering its first stage."""
     from . import hobby_ledger as ledger, hobby_life
 
-    if not db.in_transaction or not ledger._revision(story_id):
+    if not db.in_transaction or not ledger._revision(story_id) or (store is not None and store._db is not db):
         return None
     schemas = dict(db.execute(
         "SELECT lower(name),sql FROM sqlite_master "
@@ -94,26 +96,51 @@ def claim(db: sqlite3.Connection, story_id: str, *, store: Store | None = None) 
     return source
 
 
-def _record(db, story_id):
+def active_join(store: Store | None) -> tuple[str, str]:
+    """Use the existing active-work query. An older book needs no extra columns."""
+    if store is None or store._schemas.get("hobby_memories") != _SCHEMA:
+        return "", ""
+    return _JOIN_COLUMNS, " LEFT JOIN hobby_memories m ON m.story_id=works.id AND works.kind='journal'"
+
+
+def remember(store: Store | None, row: sqlite3.Row | None) -> None:
+    """Retain neither original. A proven absence lasts only for this transaction."""
+    if store is None:
+        return
+    store.active_story = None
+    if row and row["kind"] == "journal" and "memory_cover_id" in row.keys():
+        fields = tuple(row[f"memory_{key}"] for key in _MATERIAL)
+        store.active_story = row["id"], _source(fields) if fields[0] else None
+
+
+def _source(values) -> Source | None:
     from . import hobby_ledger as ledger
 
-    row = db.execute(
-        "SELECT cover_id,title,revision,feedback,motif,version,original_title,print_digest "
-        "FROM hobby_memories WHERE story_id=?", (story_id,),
-    ).fetchone()
-    if not row:
-        return None
-    source = Source(*row[:-1])
+    source = Source(*values)
     if (not ledger._revision(source.work_id) or type(source.revision) is not int or source.revision < 2
             or source.version != 1 or source.feedback not in (None, "encourage", "redirect")
             or source.motif not in (None, "bars", "waves")
             or source.title not in (ledger.cover_title_pair(source.original_title) or ())):
         return None
-    return source, row[-1]
+    return source
+
+
+def _record(db, story_id):
+    row = db.execute(
+        f"SELECT {','.join(_MATERIAL)},print_digest FROM hobby_memories WHERE story_id=?", (story_id,),
+    ).fetchone()
+    if row and (source := _source(row[:-1])):
+        return source, row[-1]
+    return None
 
 
 def read(db: sqlite3.Connection, story_id: str, *, store: Store | None = None) -> Source | None:
     """Project the frozen story inputs without re-opening a cover or following a live alias."""
+    if store is not None:
+        if store._db is not db:
+            return None
+        if store.active_story and store.active_story[0] == story_id:
+            return store.active_story[1]
     try:
         present = store._schemas.get("hobby_memories") == _SCHEMA if store is not None else _present(db)
         if present and (saved := _record(db, story_id)):
