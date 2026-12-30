@@ -553,6 +553,11 @@ class _Page:
         studio = self.studio
         if not revision or revision != self.revision:
             return "stale"
+        # Chat can advance while the same visit is pending. Conversely a new
+        # visit can replace it before the writer publishes a new page revision.
+        if (op in ("leisure", "disable") and self.opening is not None
+                and studio.opening_status(self.opening) != "pending"):
+            return "stale"
         if studio.writing:
             # Let the desk renew or cancel its own visit synchronously.
             # A settings write can yield, so withdraw before waiting on it.
@@ -587,10 +592,8 @@ class _Page:
         crossed = False
         if stop and op in ("leisure", "disable") and stop[0] == revision:
             _, opening, context = stop
-            if context != self._stop_context():
-                await self.publish(op, "stale")
-                return
-            if studio.can_stop_opening(opening) and (self.opening == opening or self._fresh(self.revision)):
+            if (studio.can_stop_opening(opening) and context == self._stop_context()
+                    and (self.opening == opening or self._fresh(self.revision))):
                 revision = self.revision
                 crossed = True
         if op == "show_source":

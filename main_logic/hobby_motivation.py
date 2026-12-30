@@ -11,6 +11,7 @@ _KINDS = ("cover", "journal")
 _INCLINATION = {"playful": "cover", "restful": "journal", None: None}
 _REACTION = {"encourage": 1, "redirect": -1}
 FEEDBACK_WINDOW = 6
+MAX_REST_SECONDS = 120 * 60
 _ACTIONS = ("create", "resume", "rest", "switch", "shelve")
 _REASONS = (
     "requested", "commitment", "continue", "interest", "practice", "feedback",
@@ -269,8 +270,7 @@ def _rest_deadline(owner: str, energy: float, rounds: int, at: float | None) -> 
     # Once short breaks can no longer change the choice, check less often.
     pace = int(owner[:2], 16) % 16
     fatigue = round(60 * max(0, 1 - energy / _REST_BELOW))
-    minutes = 120 if rounds == 3 else 45 + pace + fatigue
-    return at + minutes * 60
+    return at + (MAX_REST_SECONDS if rounds == 3 else (45 + pace + fatigue) * 60)
 
 
 def choose(
@@ -292,6 +292,10 @@ def choose(
     # before its first real reconsideration. An explicit pick can still end it.
     if (not requested and state.next == "rest" and state.rest_until is not None
             and (not _number(at) or at < state.rest_until)):
+        # A corrected wall clock can put an existing deadline beyond any
+        # possible break. Restart that round without spending a recovery.
+        if _number(at) and state.rest_until - at > MAX_REST_SECONDS:
+            state = replace(state, rest_until=_rest_deadline(owner, state.energy, state.rest_round, at))
         return Decision(None, "rest", "fatigue", state)
     state = _today(state, day, at)
     today = state.last_day
