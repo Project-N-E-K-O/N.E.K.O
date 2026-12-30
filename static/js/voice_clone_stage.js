@@ -376,9 +376,15 @@
         initPlayer(ui);
         const content = document.querySelector('.container-content');
         const result = $('result');
-        new MutationObserver(([firstChange]) => {
-            // 整段更新时显示首行警告，仅在已有注册信息后追加角色保存结果时滚到底。
-            result.scrollTop = firstChange.previousSibling ? result.scrollHeight : 0;
+        new MutationObserver(() => {
+            // 本地保存失败时优先显示首行，否则显示末尾的配置警告或角色保存结果。
+            const latest = result.lastElementChild;
+            if (latest && !result.firstElementChild.classList.contains('voice-local-save-failed')) {
+                // 最多滚到提示首行，避免窄窗中多行警告的开头被裁掉。
+                result.scrollTop += latest.getBoundingClientRect().top - result.getBoundingClientRect().top;
+            } else {
+                result.scrollTop = 0;
+            }
             // 单列布局中结果在按钮下方，更新时仅滚动必要距离，不转移焦点。
             if (result.hasChildNodes() && getComputedStyle(content).display === 'flex') {
                 result.scrollIntoView({ block: 'nearest' });

@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import jinja2
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Locator, Page
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = jinja2.Environment(
@@ -1040,11 +1040,45 @@ def test_voice_clone_desktop_shows_save_outcome(page: Page, viewport: tuple[int,
     message.wait_for(state="visible", timeout=3000)
     assert voice_id in page.locator("#result").text_content()
     assert expected in message.text_content()
-    assert message.evaluate("""line => {
+    _assert_voice_result_visible(message)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport,local_failure", [
+    ((1180, 780), False), ((1000, 600), False), ((1000, 600), True),
+])
+def test_voice_clone_desktop_shows_vllm_warning(page: Page, viewport: tuple[int, int], local_failure: bool) -> None:
+    _mount_page(page, "voice_clone", viewport=viewport, api_key_api={
+        "/api/config/page_config": {"success": True, "lanlan_name": ""},
+        "/api/config/core_api": {
+            "success": True, "enableCustomApi": True, "ttsModelProvider": "cosyvoice",
+            "assistApiKeyQwen": "sk-stellar-test",
+        },
+    })
+    voice_id = "vllm-omni-demo-" + "x" * 37
+    registration = {"voice_id": voice_id, "local_save_failed": local_failure}
+    page.route("**/api/characters/voice_clone", lambda route: route.fulfill(json=registration))
+    page.locator("#voiceProvider").select_option("vllm_omni", force=True)
+    page.locator("#vllmRefText").fill("这是一段参考音频。", timeout=3000)
+    page.locator("#prefix").fill("demo")
+    page.locator("#audioFile").set_input_files({"name": "sample.wav", "mimeType": "audio/wav", "buffer": b"RIFFtest"})
+    page.locator(".register-voice-btn").click(timeout=3000)
+    result = page.locator("#result").filter(has_text=voice_id)
+    warning = result.locator(".vllm-omni-clone-configuration-warning")
+    warning.wait_for(state="attached", timeout=3000)
+    message = result.locator("span:first-child") if local_failure else warning
+    if local_failure:
+        assert page.evaluate("window.t('voice.registerSuccessButSaveFailed')") in message.text_content()
+    _assert_voice_result_visible(message)
+
+
+def _assert_voice_result_visible(message: Locator) -> None:
+    bounds = message.evaluate("""line => {
         const box = line.parentElement.getBoundingClientRect();
         const rect = line.getBoundingClientRect();
-        return rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
+        return {top: rect.top - box.top, bottom: box.bottom - rect.bottom};
     }""")
+    assert bounds["top"] >= -1 and bounds["bottom"] >= -1, bounds
 
 
 @pytest.mark.frontend

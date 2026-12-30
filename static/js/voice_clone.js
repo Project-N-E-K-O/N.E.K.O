@@ -2266,6 +2266,7 @@ async function registerVoice() {
                     // 部分成功：音色注册成功但本地保存失败
                     resultDiv.innerHTML = '';
                     const partialMsg = document.createElement('span');
+                    partialMsg.className = 'voice-local-save-failed';
                     partialMsg.style.color = 'orange';
                     partialMsg.textContent = window.t ? window.t('voice.registerSuccessButSaveFailed') : '音色注册成功，但本地保存失败';
                     resultDiv.appendChild(partialMsg);
