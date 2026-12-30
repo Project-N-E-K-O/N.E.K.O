@@ -838,6 +838,82 @@ def test_voice_identity_preserves_560px_readiness_breakpoint(page: Page) -> None
 
 
 @pytest.mark.frontend
+def test_voice_clone_more_closes_before_overwrite_without_selecting_row(page: Page) -> None:
+    voice = {**VOICE_CLONE_VOICES["voices"]["voice-stellar-1"], "can_overwrite": True, "availability": "available"}
+    _mount_page(page, "voice_clone", api_key_api={"/api/characters/voices": {"voices": {"voice-stellar-1": voice}}})
+    page.locator(".voice-more").first.click()
+    page.evaluate(
+        """() => {
+            window.actions = [];
+            window.RemoteVoiceManager.openOverwrite = id =>
+                actions.push([id, !!document.querySelector('.voice-options:popover-open')]);
+            document.querySelector('.voice-list-item').addEventListener('click', () => actions.push('row'));
+        }"""
+    )
+    page.locator(".voice-options:popover-open .voice-preview-btn").click(timeout=3000)
+    assert page.evaluate("window.actions") == [["voice-stellar-1", False]]
+
+
+@pytest.mark.frontend
+def test_voice_clone_workshop_file_name_after_preload(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    name = page.locator("#fileNameDisplay")
+    assert name.is_hidden()
+    page.route(
+        "**/voice-reference/42",
+        lambda route: route.fulfill(
+            json={"available": True, "manifest": {"reference_audio": "workshop.wav", "prefix": "demo"}}
+        ),
+    )
+    page.route("**/voice-reference/42/audio", lambda route: route.fulfill(content_type="audio/wav", body=b"demo"))
+    page.evaluate("""async () => {
+        history.replaceState(null, '', '?source=workshop&workshop_item_id=42');
+        await initWorkshopVoiceReference();
+    }""")
+    assert "workshop.wav" in name.inner_text()
+    assert name.is_visible()
+    assert page.locator("#local-play").is_hidden()
+    assert page.locator("#workshopVoicePreview").is_visible()
+
+
+@pytest.mark.frontend
+def test_voice_clone_pending_play_cancels_on_mode_or_file_change(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    page.evaluate(
+        """() => {
+            window.playCount = 0;
+            HTMLMediaElement.prototype.play = async () => { window.playCount++; };
+            window.AudioContext = class {
+                createAnalyser() { return {frequencyBinCount: 256, connect() {}}; }
+                createMediaElementSource() { return {connect: node => node}; }
+                resume() { return new Promise(resolve => { window.resumeAudio = resolve; }); }
+            };
+        }"""
+    )
+    audio = page.locator("#audioFile")
+    audio.set_input_files({"name": "one.wav", "mimeType": "audio/wav", "buffer": b"one"})
+    play = page.locator("#local-play")
+    play.click()
+    page.locator("#btnDirectLinkClone").click()
+    page.evaluate("window.resumeAudio()")
+    assert page.evaluate("window.playCount") == 0
+    page.locator("#btnFileClone").click()
+    # Returning to the same file must not revive the earlier request.
+    play.click()
+    page.locator("#btnVoiceSourceDesign").click()
+    page.locator("#btnVoiceSourceClone").click()
+    page.evaluate("window.resumeAudio()")
+    assert page.evaluate("window.playCount") == 0
+    play.click()
+    audio.set_input_files({"name": "two.wav", "mimeType": "audio/wav", "buffer": b"two"})
+    page.evaluate("window.resumeAudio()")
+    assert page.evaluate("window.playCount") == 0
+    play.click()
+    page.evaluate("window.resumeAudio()")
+    assert page.evaluate("window.playCount") == 1
+
+
+@pytest.mark.frontend
 def test_voice_clone_desktop_stage_and_import_button_alignment(page: Page) -> None:
     _mount_page(page, "voice_clone", theme="light", viewport=(1180, 780))
     page.evaluate(

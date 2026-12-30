@@ -7,6 +7,7 @@
     const local = new Audio();
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     let context, analyser, bins, currentFile;
+    let playRequest = 0;
     const tr = (key, fallback) => window.t ? window.t(key, fallback) : fallback;
 
     // 空闲时保留设计稿的对称轮廓。列表里的小波形仅作装饰，不代表已经加载音频。
@@ -132,13 +133,19 @@
             });
             panel.addEventListener('click', event => {
                 if (event.target.closest('button') && panel.matches(':popover-open')) panel.hidePopover();
-            });
+            }, { capture: true });
             actions.append(mini, more, panel);
         });
     }
 
+    function pauseLocal() {
+        // pause() 无法取消仍在等待 AudioContext.resume() 的请求。
+        playRequest++;
+        local.pause();
+    }
+
     function watchPreview(audio, buttons) {
-        audio.addEventListener('play', () => local.pause());
+        audio.addEventListener('play', pauseLocal);
         if (!buttons) return; // 创意工坊的原生播放器没有列表波形。
         audio.addEventListener('playing', pulseWave, { once: true });
 
@@ -272,15 +279,17 @@
         }
         function syncFile() {
             const file = input.files[0] || null;
+            // 工坊预载音频使用独立播放器，不会填入本地文件控件。
+            const hasFile = !!getEffectiveAudioFile();
+            section.classList.toggle('has-file', hasFile);
+            $('fileNameDisplay').hidden = !hasFile;
             if (file === currentFile) return;
             currentFile = file;
-            local.pause();
+            pauseLocal();
             if (local.src) URL.revokeObjectURL(local.src);
             if (file) local.src = URL.createObjectURL(file);
             else local.removeAttribute('src');
-            section.classList.toggle('has-file', !!file);
             play.hidden = clock.hidden = !file;
-            $('fileNameDisplay').hidden = !file && !$('workshopVoiceSource').offsetHeight;
             label.querySelector('svg').replaceWith(ui.icon(file ? 'swap' : 'folder'));
             text.dataset.i18n = file ? 'voice.changeFile' : 'voice.chooseFile';
             text.textContent = tr(text.dataset.i18n, file ? '更换文件' : '选择文件');
@@ -289,7 +298,10 @@
             resetWave();
         }
         play.addEventListener('click', async () => {
-            if (!local.paused) return local.pause();
+            if (!local.paused) return pauseLocal();
+            if (section.inert || !currentFile) return;
+            const request = ++playRequest;
+            const file = currentFile;
             for (const session of activeVoicePreviewSessions.values()) finishVoicePreviewSession(session);
             $('workshopVoicePreview').pause();
             // 仅在用户主动播放时创建音频图，静态与减少动态效果模式无需采样。
@@ -307,9 +319,10 @@
             }
             try {
                 if (analyser) await context.resume();
+                if (request !== playRequest || section.inert || file !== input.files[0]) return;
                 await local.play();
             } catch (err) {
-                if (err.name === 'AbortError') return;
+                if (request !== playRequest || err.name === 'AbortError') return;
                 $('result').className = 'result error';
                 $('result').textContent = window.t ? window.t('voice.playFailed', { error: err.message }) : err.message;
             }
@@ -324,10 +337,10 @@
         // 静音裁剪及撤销会用 DataTransfer 替换文件，且不会再触发原生 change。
         new MutationObserver(syncFile).observe($('fileNameDisplay'), { childList: true });
         new MutationObserver(() => {
-            if (section.inert) local.pause();
+            if (section.inert) pauseLocal();
         }).observe(section, { attributes: true, attributeFilter: ['inert'] });
         watchPreview($('workshopVoicePreview'));
-        window.addEventListener('pagehide', () => local.pause());
+        window.addEventListener('pagehide', pauseLocal);
         syncFile();
     }
 
