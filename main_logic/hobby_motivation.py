@@ -264,6 +264,17 @@ def _preference(state: Motivation, owner: str, day: date, interest: str | None, 
     return selected, reason
 
 
+def _rest_deadline(owner: str, energy: float, rounds: int, at: float | None) -> float | None:
+    if not _number(at):
+        return None
+    # A stable pace for this role, plus up to an hour for deeper fatigue.
+    # Once short breaks can no longer change the choice, check less often.
+    pace = int(owner[:2], 16) % 16
+    fatigue = round(60 * max(0, 1 - energy / _REST_BELOW))
+    minutes = 120 if rounds == 3 else 45 + pace + fatigue
+    return at + minutes * 60
+
+
 def choose(
     state: Motivation, *, day: date, owner: str, active: str | None = None,
     seconds: float = 0, autonomous: bool = False, protected: bool = False,
@@ -279,6 +290,7 @@ def choose(
         raise ValueError("invalid studio choices")
     state = _today(state, day, at)
     today = state.last_day
+    rounds = 0
 
     def decide(kind, action, reason, *, remember=False):
         completed = state.cover_completed + state.journal_completed
@@ -293,15 +305,24 @@ def choose(
             state, decision=action, reason=reason, next=kind or "rest", decision_day=today,
             last_change=today if action in ("switch", "shelve") else state.last_change,
             completed_at_shelving=completed if action == "shelve" else state.completed_at_shelving,
-            last_rest=today if action == "rest" else state.last_rest,
+            last_rest=today if action == "rest" and state.next != "rest" else state.last_rest,
+            rest_until=_rest_deadline(owner, state.energy, rounds, at) if action == "rest" else None,
+            rest_round=rounds if action == "rest" else 0,
             **checkpoint,
         )
         return Decision(kind, action, reason, updated)
 
     if requested:
         return decide(requested, "resume" if requested in (active, other) else "create", "requested")
-    if state.decision_day == today and state.next == "rest":
-        return Decision(None, "rest", "fatigue", state)
+    if state.next == "rest":
+        if state.rest_until is not None:
+            if not _number(at) or at < state.rest_until:
+                return Decision(None, "rest", "fatigue", state)
+            # One actual reconsideration per deadline, even after a long absence.
+            rounds = min(3, state.rest_round + 1)
+        elif state.decision_day == today:
+            # Arm a legacy, untimed break on its first timed visit.
+            return decide(None, "rest", "fatigue")
     current = active or other
     if current and state.decision_day == today and state.next == current:
         return Decision(current, "resume", "continue", state)
@@ -313,7 +334,9 @@ def choose(
     if current and (protected or not autonomous):
         support = max(0, support)
     rest_below = _REST_BELOW - 2 * max(-1, min(1, support))
-    if state.energy < rest_below and (not state.last_rest or today - state.last_rest >= 4):
+    # Short breaks ease willingness to resume, never credit time or refill energy.
+    # The cooldown limits *new* breaks only, not another look at the current one.
+    if state.energy < rest_below - 2 * rounds and (rounds or not state.last_rest or today - state.last_rest >= 4):
         return decide(None, "rest", "fatigue")
 
     if current and (protected or not autonomous or not active):
