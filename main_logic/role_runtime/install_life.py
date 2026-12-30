@@ -795,7 +795,9 @@ class Studio:
     def _changing_draft(self):
         self._cancel_rest()
         self._opening_result = None
-        self._visit = None
+        # Release an unconfirmed visit's seat before a refused selection
+        # could use it to restart the previously resting draft.
+        self.withdraw_opening()
         self._accrue(self.desk.clock())
         self._pause_clock()
 
