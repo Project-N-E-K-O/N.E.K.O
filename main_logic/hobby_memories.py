@@ -62,19 +62,23 @@ def claim(db: sqlite3.Connection, story_id: str, *, store: Store | None = None) 
     # An appointment alone, a completed cover, or a display receipt is not a choice.
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
-    row = cursor.execute(
+    for row in cursor.execute(
         "SELECT w.*,a.revision,a.choice FROM cover_aliases a JOIN works w ON w.id=a.work_id "
         "JOIN cover_naming n ON n.slot=1 WHERE w.kind='cover' AND w.seconds=? "
-        "AND a.revision BETWEEN 2 AND n.revision " + available + "ORDER BY a.revision DESC LIMIT 1",
+        "AND typeof(n.revision)='integer' AND a.revision BETWEEN 2 AND n.revision "
+        + available + "ORDER BY a.revision DESC",
         (ledger.WORK_SECONDS, story_id) if available else (ledger.WORK_SECONDS,),
-    ).fetchone()
-    if (not row or not ledger._revision(row["id"]) or type(row["revision"]) is not int
-            or type(row["choice"]) is not int or row["choice"] not in (0, 1)):
+    ):
+        if (not ledger._revision(row["id"]) or type(row["revision"]) is not int
+                or type(row["choice"]) is not int or row["choice"] not in (0, 1)):
+            continue
+        template = ledger._finished_album(row)
+        titles = ledger.cover_title_pair(row["title"])
+        if template and titles:
+            break
+    else:
         return None
-    template = ledger._finished_album(row)
-    titles = ledger.cover_title_pair(row["title"])
-    if not template or not titles:
-        return None
+    cursor.close()
     entry = (store or hobby_life.Store(db)).entry(row["id"])
     source = Source(row["id"], titles[row["choice"]], row["revision"], entry.feedback, template.motif,
                     original_title=row["title"])

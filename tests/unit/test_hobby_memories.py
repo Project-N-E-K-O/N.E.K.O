@@ -119,6 +119,16 @@ def test_use_each_cover_once_latest_first_and_never_follow_a_stale_page(tmp_path
     assert pair[0].id == next_story.id and pair[1].id == a.id
 
 
+def test_an_unverifiable_newer_print_is_not_a_qualifying_source(tmp_path):
+    book = HobbyLedger(tmp_path, "a")
+    earlier, newer = named(book), named(book)
+    with book._db(write=True) as db:
+        db.execute("UPDATE works SET content='incomplete' WHERE id=?", (newer.id,))
+    story = new_story(book)
+    assert story.source is not None and story.source.work_id == earlier.id
+    assert new_story(book).source == story.source
+
+
 def test_withdrawal_rolls_back_the_link_and_two_writers_get_one_story(tmp_path):
     book = HobbyLedger(tmp_path, "a")
     cover = named(book)
