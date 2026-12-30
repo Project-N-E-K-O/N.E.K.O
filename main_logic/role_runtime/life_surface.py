@@ -177,7 +177,7 @@ class _Surface:
     def changed(self, *, review_changed=False):
         if not self.studio.writing:
             self.observe()
-        elif not review_changed:
+        elif not review_changed and not (self.page and self.page.opening_finished()):
             return
         if self.page and self.page.current():
             self.page.changed(review_changed=review_changed)
@@ -197,6 +197,8 @@ class _Page:
         self.dirty = False
         self.withdrawn = False
         self.restore_pending = False
+        self.opening = None
+        self.stop_from = None
         self.plan_requested = False
         self.discovery = self.card = None
         self.archive: _ArchiveCursor | None = None
@@ -205,6 +207,12 @@ class _Page:
         return (self.surface.page is self and self.owner.current()
                 and self.owner.reload_generation == self.generation
                 and self.controller.current(self.owner.manager) and self.available())
+
+    def opening_finished(self):
+        return self.opening is not None and self.studio.opening_status(self.opening) != "pending"
+
+    def _stop_context(self):
+        return self.owner.input_revision, self.studio.desk.revision, life_settings.edit_revision(self.owner)
 
     def changed(self, *, review_changed=False):
         if review_changed:
@@ -237,7 +245,8 @@ class _Page:
         credit = studio.credit_only
         agenda = studio.settled_agenda(allow_credit=credit)
         settings = life_settings.fields(self.owner)
-        subject = (studio.today() if agenda and agenda.naming_day else None,
+        pending = self.opening if studio.opening_status(self.opening) == "pending" else None
+        subject = (studio.today() if agenda and agenda.naming_day else None, pending,
                    (work.id, work.selection, work.stage, work.title, work.source) if work else None,
                    agenda and agenda.revision)
         mode = studio.desk.mode, studio.working
@@ -275,13 +284,22 @@ class _Page:
             return
         studio, surface = self.studio, self.surface
         if op and result == "ok":
-            if not await self._wait_for_save(op=op):
-                result = "unavailable"
+            opening = studio.active_opening if op == "work" else None
+            stop_context = self._stop_context() if opening else None
+            settled = await self._wait_for_save(op=op)
             if not self.current():
                 return
+            if op == "work" and studio.desk.mode != "work":
+                result = "stale"
+            elif opening and studio.active_opening == opening:
+                # The mode changed. The writer is still opening a draft; keep stop controls usable.
+                self.opening = opening
+            elif ((not settled and not studio.confirmed_opening(opening))
+                  or studio.opening_status(opening) == "failed"):
+                result = "unavailable"
             if op == "sync" and not studio.writing:
                 surface.observe()
-        elif studio.writing and not op:
+        elif studio.writing and not op and not self.opening_finished():
             # Exhausted retries may leave a save queued past the review's deadline.
             shown = self.last and self.last.get("plan")
             if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
@@ -289,6 +307,8 @@ class _Page:
         self.dirty = self.withdrawn = False
         version, activity, agenda, confirmed = self._snapshot()
         if version != self.version or not self._same_priority(agenda):
+            if self.opening is None:
+                self.stop_from = None
             self.revision, self.version = uuid4().hex, version
             self.card = self.archive = None
         feedback, settings = version[-2:]
@@ -335,6 +355,13 @@ class _Page:
             can_browse_archive=enabled, can_read_memory=enabled,
             **settings, **_naming(agenda, studio.today()),
         )
+        status = studio.opening_status(self.opening)
+        if status:
+            frame["opening"] = status
+        if op == "work" and status == "pending" and result == "ok":
+            self.stop_from = (self.revision, self.opening, stop_context)
+        if status != "pending":
+            self.opening = None
         if not op and not discover and frame == self.last:
             return
         payload = {**frame, "discover": discover}
@@ -506,14 +533,17 @@ class _Page:
         if studio.writing:
             # Let the desk renew or cancel its own visit synchronously.
             # A settings write can yield, so withdraw before waiting on it.
-            if op in ("work", "leisure", "disable") and studio.has_queued_visit:
+            if studio.has_queued_visit:
+                if op not in ("work", "leisure", "disable"):
+                    return "unavailable"
                 if op == "disable":
                     studio.withdraw_opening()
                     if studio.pending_seconds() and not await self._wait_for_save():
                         return "unavailable"
                 return None if self.current() else "stale"
-            # A draft action may only follow elapsed time on that selection.
-            if not studio.credit_only or not await self._wait_for_save():
+            # A typed choice can be stuck behind earned time. Give the
+            # stalled writer one attempt, then recheck the displayed draft.
+            if not await self._wait_for_save():
                 return "unavailable"
         if not self._fresh(revision):
             return "stale"
@@ -528,6 +558,18 @@ class _Page:
         if op in ("opened", "displayed"):
             self._receipt(op, message)
             return
+        # A stop sent from the preparing view can cross its own completion
+        # in transit. Only the very next request can use this page-local link.
+        stop, self.stop_from = self.stop_from, None
+        crossed = False
+        if stop and op in ("leisure", "disable") and stop[0] == revision:
+            _, opening, context = stop
+            if context != self._stop_context():
+                await self.publish(op, "stale")
+                return
+            if studio.confirmed_opening(opening) and (self.opening == opening or self._fresh(self.revision)):
+                revision = self.revision
+                crossed = True
         if op == "show_source":
             tag = _request_tag(message.get("memory_request"))
             if tag:
@@ -536,7 +578,7 @@ class _Page:
             return
         archive_request = _archive_request(message)
         if op in _EXPLICIT:
-            failure = await self._check_action(op, revision, prior)
+            failure = None if crossed else await self._check_action(op, revision, prior)
             if failure:
                 await self.publish(op, failure, archive_request=archive_request)
                 return
@@ -568,9 +610,14 @@ class _Page:
             await life_settings.load(self.owner)
             ok = True
         elif op in ("enable", "disable"):
-            ok = await life_settings.change(
-                self.owner, op == "enable", current=lambda: self.current() and self.revision == revision,
-            )
+            def current():
+                # The settings writer checks once more after its own disable has taken effect.
+                return (self.current() and self.revision == revision and (
+                    not crossed or studio.disabled
+                    or (context == self._stop_context() and studio.confirmed_opening(opening))
+                ))
+
+            ok = await life_settings.change(self.owner, op == "enable", current=current)
         elif op in ("work", "leisure"):
             ok = studio.desk.select(op)
         elif life_settings.fields(self.owner)["creation_enabled"] is not True or studio.disabled:

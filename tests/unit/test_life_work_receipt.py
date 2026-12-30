@@ -1,0 +1,188 @@
+"""A studio click has one receipt even when the associated local save is slow."""
+
+import asyncio
+
+import pytest
+
+from main_logic.hobby_ledger import HobbyLedger
+from main_logic.role_runtime import install_life
+from tests.support.loop_waits import wait_until
+from tests.unit.test_installed_life import _locked_book, desk  # noqa: F401
+from tests.unit.test_installed_work import _say
+from tests.unit.test_life_surface import _act, _frames, pages  # noqa: F401
+
+
+async def test_work_receipt_does_not_misreport_a_slow_successful_opening(pages, monkeypatch):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    perform = studio._perform
+
+    async def slow_opening(change):
+        if change.command == "visit":
+            await asyncio.sleep(0.4)
+        await perform(change)
+
+    try:
+        await _act(owner, "sync")
+        monkeypatch.setattr(studio, "_perform", slow_opening)
+        reply = await _act(owner, "work")
+        await studio.wait_active_save()
+        assert studio.working and len(HobbyLedger(*studio.identity, create=False).shelf()) == 1
+        assert reply["op"] == "work" and reply["result"] == "ok" and reply["mode"] == "work"
+        assert reply.get("opening") == "pending" and not reply["working"]
+        await wait_until(lambda: _frames(owner.manager.websocket)[-1]["working"])
+        ready = _frames(owner.manager.websocket)[-1]
+        assert ready["work"]["title"] == studio.work.title and "opening" not in ready
+        assert [frame for frame in _frames(owner.manager.websocket) if frame.get("op") == "work"] == [reply]
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_failed_opening_is_distinct_from_work_without_creation(pages, monkeypatch, enabled):
+    open_role, settings, _, _ = pages
+    settings["companionHobbies"] = enabled
+    owner, studio = open_role()
+
+    def refuse(*args, **kwargs):
+        raise OSError("local writer unavailable")
+
+    try:
+        await _act(owner, "sync")
+        monkeypatch.setattr(HobbyLedger, "visit", refuse)
+        reply = await _act(owner, "work")
+        assert reply["mode"] == "work" and not reply["working"] and not studio.writing
+        assert "opening" not in reply
+        assert reply["result"] == ("unavailable" if enabled else "ok")
+    finally:
+        await owner.aclose()
+
+
+async def test_queued_retry_has_no_running_opening_receipt(pages, monkeypatch):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        await _act(owner, "sync")
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60,))
+        with _locked_book(HobbyLedger(*studio.identity), monkeypatch):
+            reply = await _act(owner, "work")
+            assert reply["result"] == "unavailable" and not reply["working"]
+            assert "opening" not in reply
+            assert studio._retry is not None and studio.has_queued_visit
+            assert studio.active_opening is None
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("outcome", ["failure", "chat_withdrawal", "stop_after_reply"])
+async def test_an_unfinished_opening_can_be_withdrawn_and_never_claims_creation(pages, monkeypatch, outcome):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    entered, release = asyncio.Event(), asyncio.Event()
+    perform = studio._perform
+
+    async def hold(change):
+        if change.command == "visit":
+            entered.set()
+            await release.wait()
+            if outcome == "failure":
+                raise OSError("local writer unavailable")
+        await perform(change)
+
+    try:
+        await _act(owner, "sync")
+        monkeypatch.setattr(studio, "_perform", hold)
+        click = asyncio.create_task(_act(owner, "work"))
+        await wait_until(entered.is_set)
+        assert studio.active_opening is not None
+        if outcome == "chat_withdrawal":
+            _say(owner, "/neko leisure")
+            assert studio.active_opening is None
+            release.set()
+        reply = await asyncio.wait_for(click, 1)
+        assert not reply["working"] and reply["work"] is None
+        assert not owner.component("life_surface").page.lock.locked()
+        if outcome == "chat_withdrawal":
+            assert reply["mode"] == "leisure" and reply["result"] == "stale" and "opening" not in reply
+        else:
+            assert reply["result"] == "ok" and reply["opening"] == "pending"
+        if outcome == "stop_after_reply":
+            stop = await asyncio.wait_for(_act(owner, "leisure"), 1)
+            assert stop["mode"] == "leisure" and studio.active_opening is None and "opening" not in stop
+        release.set()
+        await studio.wait_active_save()
+        if outcome == "failure":
+            await wait_until(lambda: _frames(owner.manager.websocket)[-1].get("opening") == "failed")
+            assert "op" not in _frames(owner.manager.websocket)[-1]
+        else:
+            assert "opening" not in _frames(owner.manager.websocket)[-1]
+        assert not studio.working and not any(f["working"] for f in _frames(owner.manager.websocket))
+        assert not HobbyLedger(*studio.identity, create=False).path.exists()
+    finally:
+        release.set()
+        await owner.aclose()
+
+
+async def test_pending_opening_ends_when_the_last_sqlite_retry_fails(pages, monkeypatch):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    release = asyncio.Event()
+    perform = studio._perform
+
+    async def hold(change):
+        if change.command == "visit":
+            await release.wait()
+        await perform(change)
+
+    try:
+        await _act(owner, "sync")
+        monkeypatch.setattr(studio, "_perform", hold)
+        monkeypatch.setattr(install_life, "_BUSY_RETRIES", (60,))
+        book = HobbyLedger(*studio.identity)
+        with _locked_book(book, monkeypatch):
+            reply = await asyncio.wait_for(_act(owner, "work"), 1)
+            assert reply["opening"] == "pending"
+            release.set()
+            await studio.wait_active_save()
+            assert studio._retry is not None
+            studio._retry._run()
+            await studio.wait_active_save()
+            assert studio.writing and studio._worker is studio._retry is None
+            await wait_until(lambda: _frames(owner.manager.websocket)[-1].get("opening") == "failed")
+            assert not any(frame["working"] for frame in _frames(owner.manager.websocket))
+        assert book.read() is None
+        recovered = await _act(owner, "work")
+        assert recovered["working"] and "opening" not in recovered and len(book.shelf()) == 1
+    finally:
+        release.set()
+        await owner.aclose()
+
+
+async def test_a_new_work_request_can_follow_a_withdrawn_opening(pages, monkeypatch):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    release = asyncio.Event()
+    perform = studio._perform
+
+    async def hold(change):
+        if change.command == "visit" and not release.is_set():
+            await release.wait()
+            raise OSError("withdrawn writer failed")
+        await perform(change)
+
+    try:
+        await _act(owner, "sync")
+        monkeypatch.setattr(studio, "_perform", hold)
+        first = await _act(owner, "work")
+        assert first["opening"] == "pending"
+        stopped = await _act(owner, "leisure")
+        assert stopped["mode"] == "leisure" and "opening" not in stopped
+        again = await _act(owner, "work")
+        assert again["opening"] == "pending" and again["revision"] != first["revision"]
+        release.set()
+        await wait_until(lambda: _frames(owner.manager.websocket)[-1]["working"])
+        assert not any(f.get("opening") == "failed" for f in _frames(owner.manager.websocket))
+        assert len(HobbyLedger(*studio.identity, create=False).shelf()) == 1
+    finally:
+        release.set()
+        await owner.aclose()

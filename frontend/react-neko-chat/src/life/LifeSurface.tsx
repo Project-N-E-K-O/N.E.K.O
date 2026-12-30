@@ -73,7 +73,9 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [feedbackFor, setFeedbackFor] = useState<string | null>(null);
-  const [request, setRequest] = useState<{ action: LifeAction; from: LifeSnapshot } | null>(null);
+  const [request, setRequest] = useState<{
+    action: LifeAction; from: LifeSnapshot; interrupt?: 'leisure' | 'disable';
+  } | null>(null);
   const [archive, setArchive] = useState<ArchivePage | null>(null);
   const [reading, setReading] = useState<Reading | null>(null);
   const inbox = useRef<{ id: string; article?: LifeMemoryArticle | null } | null>(null);
@@ -82,16 +84,26 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   const [card, setCard] = useState<{ id: string; revision: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
-  const { work, working, revision } = view;
-  const discover = view.discover && view.mode === 'leisure' && work?.complete;
+  const { revision } = view;
   const enabled = view.creation_enabled === true;
-  const canRead = open && enabled && view.can_read_memory === true;
+  const entering = busy === 'work';
+  const opening = enabled && view.mode === 'work' ? view.opening : undefined;
+  // A retry can succeed. Scope this failure to the snapshot reporting it.
+  const unavailableWork = view.mode === 'work' && view.op === 'work' && view.result === 'unavailable';
+  const preparing = enabled && (entering || opening === 'pending' || !!request?.interrupt);
+  const failed = !preparing && (opening === 'failed' || unavailableWork);
+  const blocked = !!busy || preparing;
+  const canInterrupt = !busy || (entering && !request?.interrupt);
+  const work = preparing ? null : view.work;
+  const working = !preparing && view.working;
+  const discover = view.discover && view.mode === 'leisure' && work?.complete;
+  const canRead = open && enabled && !preparing && view.can_read_memory === true;
   const source = work?.kind === 'journal' ? work.source_title : undefined;
   const issue = canRead && reading?.revision === revision && reading.workKey === work?.key
     && reading.source === source ? reading : null;
-  const canBrowse = enabled && view.can_browse_archive === true;
+  const canBrowse = enabled && !preparing && view.can_browse_archive === true;
   const page = canBrowse && archive?.revision === revision ? archive : null;
-  const activity = enabled ? view.activity : null;
+  const activity = enabled && !preparing ? view.activity : null;
   const resting = activity?.state === 'resting' && !working;
   const canResume = (kind: NonNullable<LifeSnapshot['work']>['kind']) =>
     activity?.resumable.includes(kind) || (resting && work?.kind === kind && !work.complete);
@@ -99,11 +111,12 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   const locked = view.creation_locked !== false || typeof view.creation_enabled !== 'boolean';
   const shelf = tr('shelf', 'Studio');
   const kind = work?.kind === 'cover' ? tr('cover', 'Playlist cover') : tr('story', 'Short story');
-  const status = resting ? tr('resting', 'On a break')
+  const status = preparing ? tr('preparing', 'Preparing')
+    : resting ? tr('resting', 'On a break')
     : !work ? tr('idle', 'No draft yet.') : work.complete ? tr('ready', 'Finished')
     : working ? tr('working', 'Creating') : tr('paused', 'Paused');
   const activeLabel = work?.kind === 'cover' ? tr('coverShort', 'Cover') : kind;
-  const label = discover ? tr('discover', 'New work') : resting ? status : working && work ? activeLabel : shelf;
+  const label = discover ? tr('discover', 'New work') : preparing || resting ? status : working && work ? activeLabel : shelf;
 
   const compact = !!openHistory;
   useEffect(() => {
@@ -115,7 +128,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       // replacement studio in the same commit will report its own geometry.
       if (!root.current && !document.querySelector('.life-studio.is-compact')) refresh();
     };
-  }, [compact, open, view, error, feedbackOpen, page, issue]);
+  }, [compact, open, view, error, entering, feedbackOpen, page, issue]);
 
   useEffect(() => {
     if (reading && !issue) setReading(null);
@@ -155,11 +168,11 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   useEffect(() => {
     if (!view.reserved_for) return;
     const resume = () => {
-      if (!document.hidden && !busy) send(view, { op: 'sync' });
+      if (!document.hidden && !blocked) send(view, { op: 'sync' });
     };
     document.addEventListener('visibilitychange', resume);
     return () => document.removeEventListener('visibilitychange', resume);
-  }, [view, busy]);
+  }, [view, blocked]);
 
   useEffect(() => {
     if (!discover) return;
@@ -209,7 +222,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       setError('unavailable');
     }, 15000);
     return () => window.clearTimeout(timer);
-  }, [request]);
+  }, [request?.action]);
 
   useEffect(() => {
     if (archive && (!open || !canBrowse || archive.revision !== revision)) setArchive(null);
@@ -233,15 +246,29 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       }
       if (view.archive_request !== request.action.archive_request) return;
     }
-    if (request.from === view || view.op !== busy) return;
+    if (request.from === view) return;
+    if (entering && (request.from.creation_enabled !== view.creation_enabled
+      || request.from.creation_locked !== view.creation_locked
+      || (view.op && view.op !== 'work' && view.op !== 'sync'))) {
+      setRequest(null);
+      return;
+    }
+    if (view.op !== busy) return;
     setRequest(null);
-    if (busy === 'show_source') {
+    // Work mode can take effect even if opening the draft needs a retry.
+    // Interrupt once on the mode receipt, never on a stale or unrelated update.
+    if (entering && request.interrupt && view.mode === 'work' && view.revision !== request.from.revision
+      && (view.result === 'ok' || view.result === 'unavailable')) {
+      const op = request.interrupt;
+      if (send(view, { op })) setRequest({ action: { op }, from: view, interrupt: op });
+      else setError('unavailable');
+    } else if (busy === 'show_source') {
       const article = inbox.current?.article;
       inbox.current = null;
       if (view.result !== 'ok' || article === undefined || (source && article?.source_title !== source)) {
         setError(view.result === 'stale' ? 'stale' : 'unavailable');
       } else setReading({ revision, workKey: work?.key, source, article, cover: false });
-    } else if (view.result !== 'ok') {
+    } else if (view.result !== 'ok' && !unavailableWork) {
       setError(view.result === 'stale' ? 'stale' : 'unavailable');
     } else if (busy === 'archive') {
       if (view.archive === undefined) setError('unavailable');
@@ -251,16 +278,21 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
       openHistory?.({ persist: false });
       setOpen(false);
     }
-  }, [busy, request, view, openHistory, open, canBrowse, revision, canRead, work?.key, source]);
+  }, [busy, request, view, openHistory, open, canBrowse, revision, entering, unavailableWork, canRead, work?.key, source]);
 
   function act(action: LifeAction) {
-    if (busy) return;
+    const interrupt = action.op === 'leisure' || action.op === 'disable' ? action.op : undefined;
+    if (blocked && !(canInterrupt && interrupt)) return;
+    if (request) {
+      setRequest({ ...request, interrupt });
+      return;
+    }
     setError(null);
     if (action.op === 'show_source') inbox.current = { id: action.memory_request };
     if (!send(view, action)) {
       inbox.current = null;
       setError('unavailable');
-    } else setRequest({ action, from: view });
+    } else setRequest({ action, from: view, interrupt: preparing ? interrupt : undefined });
   }
   function readArchive(direction?: 'older' | 'newer' | 'show') {
     const archive_request = 'archive_' + ++archiveSequence;
@@ -273,7 +305,8 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
   const readStory = () => act({ op: 'show_source', memory_request: 'story_' + ++memorySequence,
     ...(source && work ? { work_key: work.key } : {}) });
   const button = (op: Exclude<LifeAction['op'], 'opened' | 'choose' | 'feedback' | 'archive' | 'show_archive' | 'show_source'>, text: React.ReactNode) =>
-    <button type="button" disabled={!!busy} data-life-action={op} onClick={() => act({ op })}>{text}</button>;
+    <button type="button" disabled={op === 'leisure' ? !canInterrupt : blocked}
+      data-life-action={op} onClick={() => act({ op })}>{text}</button>;
 
   return (
     <div ref={root} className={'life-studio' + (compact ? ' is-compact' : '')} data-compact-no-drag="true"
@@ -301,7 +334,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
             setRequest(null);
             setError(null);
           }}>{tr('backToDesk', 'Back to studio')}</button>
-            : view.mode === 'work' ? button('leisure', tr('leisure', 'Back to leisure'))
+            : entering || view.mode === 'work' ? button('leisure', tr('leisure', 'Back to leisure'))
             : button('work', tr('work', 'Work together'))}
           <button type="button" data-life-action="close" aria-label={tr('close', 'Close')}
             onClick={() => { setOpen(false); toggle.current?.focus(); }}><NekoIcon name="x" /></button>
@@ -313,7 +346,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
             <NekoIcon name={resting ? 'cup' : !work ? 'book' : work.kind === 'cover' ? 'palette' : 'pen'} entry />
             <div>
               {work && <b>{work.title}</b>}
-              <span>{[work && kind, status, work && !work.complete &&
+              <span role={preparing ? 'status' : undefined}>{[work && kind, status, work && !work.complete &&
                 tr('stage', 'Stage {{stage}}', { stage: String(work.stage) })].filter(Boolean).join(' · ')}</span>
               {activity && <Activity activity={activity} />}
               {work?.key && work.feedback !== undefined &&
@@ -345,7 +378,7 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
             <span>{view.reserved_title}</span>
             {view.choices && <div className="life-row" role="group" aria-label={tr('choose', 'Choose a title')}>
               <span>{tr('choose', 'Choose a title')}</span>
-              {view.choices.map((name, index) => <button type="button" key={index} disabled={!!busy}
+              {view.choices.map((name, index) => <button type="button" key={index} disabled={blocked}
                 data-life-action="choose" data-life-choice={index}
                 onClick={() => act({ op: 'choose', choice: index === 0 ? 0 : 1 })}>{name}</button>)}
             </div>}
@@ -374,13 +407,13 @@ function Studio({ view, messages, openHistory, historyOpen = true }: Props & { v
               </>)} />}
           </div>}
         </>}
-        {error && <span role="status">{error === 'stale' ? tr('stale', 'The work changed. Choose again.')
+        {(error || failed) && <span role="status">{error === 'stale' ? tr('stale', 'The work changed. Choose again.')
           : tr('unavailable', 'Unavailable. Please try again later.')}</span>}
         {!page && !issue && <div className="life-row life-setting">
           <span>{tr('creation', 'Creative projects for all characters')}</span>
           {locked ? <small>{view.creation_locked ? tr('locked', 'Disabled by the system')
             : tr('unavailable', 'Unavailable. Please try again later.')}</small> :
-            <button type="button" role="switch" aria-checked={enabled} disabled={!!busy}
+            <button type="button" role="switch" aria-checked={enabled} disabled={enabled ? !canInterrupt : blocked}
               aria-label={tr('creation', 'Creative projects for all characters')}
               data-life-action={enabled ? 'disable' : 'enable'}
               onClick={() => act({ op: enabled ? 'disable' : 'enable' })} />}
