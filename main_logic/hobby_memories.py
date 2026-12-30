@@ -12,6 +12,10 @@ if TYPE_CHECKING:
     from .hobby_life import Store
 
 
+class ReadUnavailable(RuntimeError):
+    """An album read failed, so the caller cannot report an empty collection."""
+
+
 @dataclass(frozen=True, slots=True)
 class Source:
     work_id: str
@@ -35,8 +39,10 @@ _MATERIAL = ("cover_id", "title", "revision", "feedback", "motif", "version", "o
 _JOIN_COLUMNS = "".join(f", m.{field} AS memory_{field}" for field in _MATERIAL)
 
 
-def _present(db: sqlite3.Connection) -> bool:
+def _present(db: sqlite3.Connection, *, strict: bool = False) -> bool:
     row = db.execute("SELECT sql FROM sqlite_master WHERE name='hobby_memories' COLLATE NOCASE").fetchone()
+    if strict and row and row[0] != _SCHEMA:
+        raise ReadUnavailable
     return bool(row and row[0] == _SCHEMA)
 
 
@@ -164,26 +170,40 @@ def attachment(
     if not art or art["seconds"] != ledger.WORK_SECONDS or art["title"] != frozen.original_title:
         return None
     cover = hobby_preview._checked_work(art, active, selection)
-    title, content = ledger.cover_print(
-        db, cover.id, cover.title, cover.content, cover.stage, art["edition"], lettering=frozen.title,
-    )
-    if title != frozen.title or ledger._digest(content) != digest:
-        return None
-    return frozen, replace(cover, title=title, content=content)
+    # A story written by an earlier release saw this same cover without
+    # its series illustration. Only the exact print recorded then can match.
+    for include_series in (True, False):
+        title, content = ledger.cover_print(
+            db, cover.id, cover.title, cover.content, cover.stage, art["edition"],
+            lettering=frozen.title, include_series=include_series,
+        )
+        if title == frozen.title and ledger._digest(content) == digest:
+            return frozen, replace(cover, title=title, content=content)
+    return None
 
 
 def read_pair(
-    identity: tuple[Path, str], story_id: str | None, source: Source | None,
+    identity: tuple[Path, str], story_id: str | None, source: Source | None, *, strict: bool = False,
 ) -> tuple[Work, Work] | None:
-    """Read one matching pair on demand. Never substitute a newer cover of the same name."""
+    """In strict mode reserve None for a missing book, table or completed story."""
     from . import hobby_ledger as ledger, hobby_preview
 
-    if (story_id is None) != (source is None):
+    def unavailable():
+        if strict:
+            raise ReadUnavailable from None
         return None
+
+    if (story_id is None) != (source is None):
+        return unavailable()
     book = ledger.HobbyLedger(*identity, create=False)
     try:
+        if strict:
+            try:
+                book.path.stat()
+            except FileNotFoundError:
+                return None
         with book._db(timeout=0.25) as db:
-            if not _present(db):
+            if not _present(db, strict=strict):
                 return None
             if story_id is None:
                 latest = db.execute(
@@ -196,11 +216,11 @@ def read_pair(
                 story_id = latest[0]
             active, selection = db.execute("SELECT active,selection FROM book").fetchone()
             if source is not None and story_id != active:
-                return None
+                return unavailable()
             story = db.execute(f"SELECT {_FIELDS} FROM works WHERE id=? AND kind='journal'", (story_id,)).fetchone()
             pair = attachment(db, story_id, source, active, selection)
             if not story or not pair:
-                return None
+                return unavailable()
             frozen, cover = pair
             journal = hobby_preview._checked_work(story, active, selection)
             printed = ledger.journal_print(db, replace(journal, source=frozen), story["edition"])
@@ -208,4 +228,4 @@ def read_pair(
                 return printed, cover
     except (sqlite3.Error, TypeError, ValueError, OSError):
         pass
-    return None
+    return unavailable()

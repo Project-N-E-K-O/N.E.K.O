@@ -35,7 +35,7 @@ def _locate(db, direction, work_id, series):
     if series:
         joins = (
             " LEFT JOIN hobby_series s ON w.kind='cover' AND s.cover_id=w.id AND s.version=1"
-            " AND s.cover_title=w.title AND s.cover_edition=w.edition"
+            " AND s.cover_edition=w.edition"
             " LEFT JOIN works j ON j.id=s.story_id AND j.kind='journal' AND j.seconds=w.seconds"
             " AND s.story_title=j.title AND s.story_edition=j.edition AND j.rowid<w.rowid"
         )
@@ -59,6 +59,10 @@ def read_page(
         return None
     book = HobbyLedger(*identity, create=False)
     try:
+        try:
+            book.path.stat()
+        except FileNotFoundError:
+            return None
         with book._db(timeout=0.25) as db:
             series = hobby_series.present(db)
             target = _locate(db, direction, work_id, series)
@@ -71,8 +75,10 @@ def read_page(
             if pair:
                 work, related = pair if kind == "journal" else pair[::-1]
                 if work.id != key:
-                    return None
-            elif kind == "cover" or direction == "related":
+                    raise hobby_memories.ReadUnavailable
+            elif kind == "cover":
+                raise hobby_memories.ReadUnavailable
+            elif direction == "related":
                 return None
             else:
                 row = db.execute(
@@ -81,12 +87,10 @@ def read_page(
                 work = hobby_preview._displayed_work(db, row, active, selection)
             cover = None
             if work.source is not None:
-                try:
-                    attachment = hobby_memories.attachment(db, key, work.source, active, selection)
-                    cover = attachment[1] if attachment else None
-                except (sqlite3.Error, TypeError, ValueError):
-                    # The immutable story remains readable if its optional attachment was lost.
-                    pass
+                attachment = hobby_memories.attachment(db, key, work.source, active, selection)
+                if attachment is None:
+                    raise hobby_memories.ReadUnavailable
+                cover = attachment[1]
             return Page(work, position, total, cover, related and related.id, related and related.title)
     except (sqlite3.Error, TypeError, ValueError, OSError):
-        return None
+        raise hobby_memories.ReadUnavailable from None
