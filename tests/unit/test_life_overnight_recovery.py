@@ -145,12 +145,18 @@ def test_rollback_never_advances_a_break_and_untimed_work_drops_uncertain_eviden
 
 
 def test_an_older_record_has_no_proof_of_an_eight_hour_break(tmp_path):
-    book, draft = stayed_late(tmp_path)
-    with book._db(write=True) as db:
+    book = HobbyLedger(tmp_path, "late")
+    # Use only the older writer's arguments. No trustworthy end time can
+    # be inferred from a date or the presence of two finished works.
+    for i, seconds in enumerate((2700, 2700, 90)):
+        opened = book.visit(START.date(), life=True, choice="cover")
+        draft, _ = book.advance_interval(
+            opened.id, life=True, seconds=seconds, event_id=str(i),
+            credit_day=START.date() if i < 2 else END.date(),
+        )
+    with book._db() as db:
         data = json.loads(db.execute("SELECT state FROM hobby_life").fetchone()[0])
-        data.pop("overnight_end")
-        assert "rest_until" not in data and "rest_round" not in data
-        db.execute("UPDATE hobby_life SET state=?", (json.dumps(data),))
+        assert {"overnight_end", "rest_until", "rest_round"}.isdisjoint(data)
     loaded = HobbyLedger(tmp_path, "late", create=False)
     assert visit(loaded, END + EIGHT) == draft
     state = loaded.read_life()[0]
