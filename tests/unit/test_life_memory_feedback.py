@@ -124,3 +124,69 @@ async def test_a_late_album_reply_preserves_the_newer_chat_cover(window, work_cl
         assert not book.preferences()
         await _send_text(owner, "下一张封面也用这个配色")
         assert book.preferences() == {"next_palette": "orange"}
+
+
+@pytest.mark.parametrize("case", ["earlier", "failed", "reopened"])
+async def test_album_waiting_for_a_chat_cover_only_supersedes_earlier_requests(window, work_clock, monkeypatch, case):
+    work_clock.day = DAY
+    async with window() as (owner, studio):
+        manager = owner.manager
+        manager._focus_inline_decision = AsyncMock(return_value=False)
+        manager._send_turn_end_to_frontend = AsyncMock()
+        book = HobbyLedger(*studio.identity)
+        source = _named_cover(book)
+        story = _advance(book, book.visit(DAY, choice="journal", life=True), WORK_SECONDS)
+        assert book.prefer("next_palette", "orange")
+        current = _advance(book, book.visit(DAY, choice="cover", life=True), WORK_SECONDS)
+        await _action(owner, "sync")
+
+        # The earlier chat request is still in the writer when the album is clicked.
+        sending, release = asyncio.Event(), asyncio.Event()
+        render = manager.render_chat_blocks
+        wait_for_writer = studio.wait_active_save
+        reopened = None
+
+        async def delayed_cover(*args, **kwargs):
+            sending.set()
+            await release.wait()
+            return await render(*args, **kwargs)
+
+        async def wait_for_cover():
+            nonlocal reopened
+            if case == "reopened":
+                # A second chat request joins the writer after the album click.
+                first = studio._read_receipt
+                reopened = asyncio.create_task(manager._process_stream_input(_input(data="/neko show", request_id="again")))
+                await wait_until(lambda: studio._read_receipt is not first)
+            release.set()
+            await wait_for_writer()
+            assert studio._shown is not None
+
+        monkeypatch.setattr(manager, "render_chat_blocks", delayed_cover)
+        monkeypatch.setattr(studio, "wait_active_save", wait_for_cover)
+        if case == "failed":
+            monkeypatch.setattr(hobby_memories, "read_pair", Mock(side_effect=OSError("album unavailable")))
+        try:
+            await manager._process_stream_input(_input(data="/neko show"))
+            await wait_until(sending.is_set)
+            assert studio.writing and not _frames(owner, "chat_blocks")
+            reply = await _action(owner, "show_source", memory_request="story_1")
+            assert release.is_set()
+        finally:
+            release.set()
+            if reopened is not None:
+                await reopened
+            await studio.settle()
+
+        cards = _frames(owner, "chat_blocks")
+        assert len(cards) == (2 if case == "reopened" else 1)
+        image, = cards[-1]["blocks"]
+        assert base64.b64decode(image["url"].split(",")[1]).decode() == current.content
+        if case == "failed":
+            assert reply["result"] == "unavailable" and "article" not in reply
+        else:
+            assert reply["result"] == "ok" and reply["article"]["text"] == story.content
+            assert reply["article"]["source_title"] == source.title != current.title
+        assert not book.preferences()
+        await _send_text(owner, "下一张封面也用这个配色")
+        assert book.preferences() == ({} if case == "earlier" else {"next_palette": "orange"})

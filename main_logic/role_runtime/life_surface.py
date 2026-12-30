@@ -640,10 +640,13 @@ class _Page:
             return False
         return studio.request_refresh()
 
-    async def _wait_for_save(self, *, op=None):
+    async def _wait_for_save(self, *, op=None, before_stop=False):
         """Bound the page's wait, including any reread. The writer is shielded."""
         studio = self.studio
         restore = op in ("sync", "leisure")
+        stopping = op in ("leisure", "disable")
+        failure = studio.last_credit_failure
+        withdrawn = stopping and self.opening is not None and studio.only_stop_cleanup(opening=self.opening)
         try:
             async with asyncio.timeout(_SAVE_WAIT):
                 if studio.writing:
@@ -658,11 +661,16 @@ class _Page:
                     restore = False  # A slow reread is already shielded. Never queue it twice.
                     if self._restore_original():
                         await studio.wait_active_save()
+            settled = not studio.writing
         except TimeoutError:
             if restore:
                 self._restore_original()
+            settled = False
+        if (stopping or before_stop) and studio.last_credit_failure != failure:
             return False
-        return not studio.writing
+        # Check both ends of the wait: the cancelled visit can drain into
+        # a slow read, or a new write can arrive before this reply.
+        return settled or (withdrawn and studio.only_stop_cleanup())
 
     async def _check_action(self, op, revision, prior):
         """Recheck the user's choice after saving time on the displayed draft."""
@@ -682,12 +690,12 @@ class _Page:
                     return "unavailable"
                 if op == "disable":
                     studio.withdraw_opening()
-                    if studio.pending_seconds() and not await self._wait_for_save():
+                    if studio.pending_seconds() and not await self._wait_for_save(before_stop=True):
                         return "unavailable"
                 return None if self.current() else "stale"
             # A typed choice can be stuck behind earned time. Give the
             # stalled writer one attempt, then recheck the displayed draft.
-            if not await self._wait_for_save():
+            if not await self._wait_for_save(before_stop=op in ("leisure", "disable")):
                 return "unavailable"
         if not self._fresh(revision):
             return "stale"
