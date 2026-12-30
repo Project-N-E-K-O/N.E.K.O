@@ -377,6 +377,8 @@
         const content = document.querySelector('.container-content');
         const result = $('result');
         new MutationObserver(() => {
+            // 角色保存结果异步追加在注册信息之后，长音色 ID 可能已占满结果区。
+            if (result.lastElementChild) result.scrollTop = result.scrollHeight;
             // 单列布局中结果在按钮下方，更新时仅滚动必要距离，不转移焦点。
             if (result.hasChildNodes() && getComputedStyle(content).display === 'flex') {
                 result.scrollIntoView({ block: 'nearest' });

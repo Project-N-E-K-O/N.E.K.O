@@ -238,6 +238,12 @@
 .voice-settings #importExistingVoice { justify-self: end; margin-top: -8px; }
 @media (min-width: 901px) and (min-height: 571px) {
   .voice-settings #importExistingVoice { position: absolute; top: calc(100% + 22px); right: 0; }
+  #workshopVoiceSource {
+    max-height: 100%;
+    margin: 0;
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
 }
 #workshopVoiceSource { grid-area: 2/2; width: 94%; z-index: 1; }
 .container-content:has(#workshopVoiceSource:not([style*="display: none"])) .voice-scene { display: none; }
@@ -606,7 +612,8 @@
     margin: 0;
     max-width: 100%;
   }
-  .voice-settings { order: 2; gap: 16px; }
+  /* 向上展开的选择菜单在输入栏上方，输入栏的帮助提示在工坊卡片上方。 */
+  .voice-settings { order: 2; gap: 16px; z-index: 3; }
   .voice-scene, #workshopVoiceSource { order: 1; width: min(100%, 440px); }
   .clone-input-container { order: 1; padding: 8px; z-index: 2; }
   .register-voice-btn, .container-content .result { order: 3; }

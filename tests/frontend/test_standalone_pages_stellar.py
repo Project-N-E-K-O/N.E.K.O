@@ -979,6 +979,49 @@ def test_voice_clone_more_closes_before_overwrite_without_selecting_row(page: Pa
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("viewport,control", [((800, 600), "voiceProvider"), ((700, 750), "refLanguage")])
+def test_voice_clone_dropdown_above_audio_input(page: Page, viewport: tuple[int, int], control: str) -> None:
+    _mount_page(page, "voice_clone", viewport=viewport)
+    page.locator(f"#{control}-dropdown-trigger").click()
+    options = page.locator(".api-provider-dropdown.open .api-provider-dropdown-option:visible")
+    assert options.count() > 0
+    assert options.evaluate_all("""items => items.every(item => {
+        const rect = item.getBoundingClientRect();
+        return item.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    })""")
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport,saved", [((1180, 780), False), ((1000, 600), True)])
+def test_voice_clone_desktop_shows_save_outcome(page: Page, viewport: tuple[int, int], saved: bool) -> None:
+    _mount_page(
+        page, "voice_clone", viewport=viewport,
+        api_key_api={"/api/config/page_config": {"success": True, "lanlan_name": "demo"}},
+    )
+    voice_id = "cosyvoice-v2-demo-" + "x" * 37
+    page.route("**/api/characters/voice_clone", lambda route: route.fulfill(json={"voice_id": voice_id}))
+    page.route(
+        "**/api/characters/catgirl/voice_id/*",
+        lambda route: route.fulfill(
+            status=200 if saved else 500, json={"success": True} if saved else {"error": "save failed"}
+        ),
+    )
+    page.locator("#prefix").fill("demo")
+    page.locator("#audioFile").set_input_files({"name": "sample.wav", "mimeType": "audio/wav", "buffer": b"RIFFtest"})
+    page.locator(".register-voice-btn").click()
+    message = page.locator("#result > span:last-child" if saved else "#result > span.error")
+    message.wait_for(state="visible", timeout=3000)
+    assert voice_id in page.locator("#result").text_content()
+    expected = page.evaluate("window.t('voice.voiceWillTakeEffect')") if saved else "save failed"
+    assert expected in message.text_content()
+    assert message.evaluate("""line => {
+        const box = line.parentElement.getBoundingClientRect();
+        const rect = line.getBoundingClientRect();
+        return rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
+    }""")
+
+
+@pytest.mark.frontend
 def test_voice_clone_workshop_file_name_after_preload(page: Page) -> None:
     _mount_page(page, "voice_clone")
     name = page.locator("#fileNameDisplay")
@@ -998,6 +1041,11 @@ def test_voice_clone_workshop_file_name_after_preload(page: Page) -> None:
     assert name.is_visible()
     assert page.locator("#local-play").is_hidden()
     assert page.locator("#workshopVoicePreview").is_visible()
+
+    page.set_viewport_size({"width": 1000, "height": 600})
+    page.locator("#workshopVoiceSourceTitle").evaluate("el => el.textContent = '参考音色'.repeat(32)")
+    for selector in ("#btnFileClone", "#btnDirectLinkClone"):
+        page.locator(selector).click(trial=True, timeout=1500)
 
     # On a single-column screen the direct-link hint overlaps the workshop card.
     page.set_viewport_size({"width": 700, "height": 750})
