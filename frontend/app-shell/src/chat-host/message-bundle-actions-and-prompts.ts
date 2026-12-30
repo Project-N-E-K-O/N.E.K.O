@@ -1329,8 +1329,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             || (story.turn !== undefined && (!Number.isSafeInteger(story.turn) || story.turn < 1))
             || !sessionId.startsWith('icebreaker-yui15-' + story.day + '-')
             || !['root', 'A', 'B', 'AA', 'AB', 'BA', 'BB'].includes(story.node)
-            || !['open', 'one', 'fold'].includes(story.mode) || typeof story.line !== 'string'
-            || retiredStories.has(sessionId)) return false;
+            || !['open', 'one', 'fold'].includes(story.mode) || typeof story.line !== 'string') return false;
         const current: IcebreakerPrompt | null | undefined = I.state?.choicePrompt;
         if (current && (!current.story || current.sessionId !== sessionId)) return false;
         // A free reply can revisit the same node. In that case the path
@@ -3150,7 +3149,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         requireHostFields(I, 'state');
         if (!payload) return;
         var sessionId = String(payload.sessionId || '');
-        if (!sessionId) return;
+        if (!sessionId || retiredStories.has(sessionId)) return;
         var rawOptions = Array.isArray(payload.options) ? payload.options : [];
         var seatStage = payload.gameType === 'new_user_icebreaker' ? payload.seatStage : undefined;
         var waiting = seatStage === 'waiting' && Array.isArray(payload.options) && !rawOptions.length;
@@ -3246,6 +3245,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
 
     I.clearIcebreakerChoicePrompt = function clearIcebreakerChoicePrompt(sessionId, options) {
         requireHostFields(I, 'state');
+        // The character switch may have cleared the live prompt while its
+        // rollback snapshot still holds this seat. Remember the exact exit.
+        if (sessionId?.startsWith('icebreaker-day1-candy-') && !options?.retryRequestId) retireStory(sessionId);
         if (closingStory && closingStory.sessionId === sessionId) {
             releaseClosingStory();
             return true;
@@ -4511,8 +4513,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
 
         // Story prompts belong to a live renderer. A character-switch rollback
         // may restore history, but cannot resurrect an already dismissed route.
-        if (!I.state.choicePrompt && snapshot.choicePrompt && (!snapshot.choicePrompt.story
-            || (storyWatch && !retiredStories.has(snapshot.choicePrompt.sessionId) && visibleStorySurface()))) {
+        if (!I.state.choicePrompt && snapshot.choicePrompt && !retiredStories.has(snapshot.choicePrompt.sessionId)
+            && (!snapshot.choicePrompt.story || (storyWatch && visibleStorySurface()))) {
             I.state.choicePrompt = cloneChoicePrompt(snapshot.choicePrompt);
             // Restoring a draft can bring back the options, not the first-use hint.
             if (I.state.choicePrompt) delete I.state.choicePrompt.day1SeatHint;

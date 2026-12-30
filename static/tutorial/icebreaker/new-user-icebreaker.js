@@ -2463,8 +2463,13 @@
         var currentNode = session.dayConfig && session.dayConfig.nodes
             ? session.dayConfig.nodes[nodeId]
             : null;
-        if (currentNode?.clip && !continueSeatReply(session, nodeId)) return null;
         var decision = normalizeFreeTextInterpretation(interpretation);
+        // A clarification still belongs to the open question. Let a rollback
+        // restore its composer before publishing the answer and options.
+        if (currentNode?.clip && decision.action === 'respond_and_keep_options' && window.appState?.isSwitchingCatgirl) {
+            await window.appCharacter?.waitForSwitchSettlement?.();
+        }
+        if (currentNode?.clip && !continueSeatReply(session, nodeId)) return null;
         if (decision.action === 'choose' && currentNode) {
             var option = findOptionByChoice(currentNode, decision.choice);
             if (option) {

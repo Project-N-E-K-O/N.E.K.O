@@ -1704,6 +1704,43 @@ for (const pending of ['free-text/interpret', 'context']) {
   });
 }
 
+for (const switched of [false, true]) {
+  test('a pending seat clarification follows the original character on switch ' + (switched ? 'commit' : 'rollback'), async () => {
+    let respond;
+    const f = await shortMeeting({restore:'seat-1601', request(route) {
+      if (route === 'free-text/interpret') return new Promise(resolve => { respond = resolve; });
+    }});
+    const id = f.session().sessionId;
+    const reply = '我往边上挪一点？';
+    f.page.appCharacter = {waitForSwitchSettlement: () => new Promise(resolve => {
+      f.page.addEventListener('neko-character-switch-settled', () => resolve(true));
+    })};
+    f.submit('沙发上还有空位吗？', true);
+    assert.ok(await waitFor(() => respond));
+    f.page.appState = {isSwitchingCatgirl:true};
+    respond({ok:true, action:'respond_and_keep_options', reply});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.session()?.sessionId, id);
+    assert.equal(f.prompts.at(-1).seatStage, 'waiting');
+    assert.equal(f.messages.some(m => m.role === 'assistant'), false);
+    if (switched) f.page.lanlan_config.lanlan_name = 'Other';
+    f.page.appState.isSwitchingCatgirl = false;
+    f.emit('neko-character-switch-settled');
+    await new Promise(resolve => setImmediate(resolve));
+    if (switched) {
+      assert.equal(f.session(), null);
+      assert.equal(f.messages.some(m => m.role === 'assistant'), false);
+      assert.equal(f.bridge.at(-1), 'icebreaker_clear_choice_prompt');
+    } else {
+      assert.equal(f.session()?.sessionId, id);
+      assert.equal(f.prompts.at(-1).seatStage, 'question');
+      assert.equal(f.prompts.at(-1).options.length, 2);
+      assert.equal(f.messages.at(-1).blocks[0].text, reply);
+      assert.equal(currentSkip(f)(), true);
+    }
+  });
+}
+
 test('a late release context receipt cannot deliver a farewell into a replacement seat', async () => {
   let finishContext;
   const f = await shortMeeting({restore:'seat-1604', decisions:[{action:'release',reply:'好，我们聊聊。'}],

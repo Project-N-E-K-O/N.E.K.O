@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { initBootstrapStateAndGeometry } from './bootstrap-state-and-geometry';
 import { requireBinding } from './context';
+import { initGeometryAndMessages } from './geometry-and-messages';
 import { initMessageBundleActionsAndPrompts } from './message-bundle-actions-and-prompts';
 
 const source = 'new_user_icebreaker';
@@ -18,12 +19,13 @@ function createHost() {
     };
     vi.stubGlobal('window', page);
     const host = initBootstrapStateAndGeometry();
+    initGeometryAndMessages(page);
     initMessageBundleActionsAndPrompts(page);
     host.renderWindow = vi.fn();
     const state = requireBinding(host, 'state');
     state.onComposerSubmit = send;
     return {
-        send, typed, state,
+        send, typed, state, host,
         ask: requireBinding(host, 'setIcebreakerChoicePrompt'),
         clear: requireBinding(host, 'clearIcebreakerChoicePrompt'),
         reveal: requireBinding(host, 'getRevealedChoicePrompt'),
@@ -60,6 +62,38 @@ describe('Day one seat input across the pet/compact IPC boundary', () => {
         chat.submit();
         expect(chat.typed).toHaveBeenCalledOnce();
         expect(chat.state.rollbackDraft).toBe('');
+        expect(chat.send).not.toHaveBeenCalled();
+    });
+
+    it('does not restore a retired seat when a switch fails after clearing the chat', () => {
+        const chat = createHost();
+        const sessionId = 'icebreaker-day1-candy-previous';
+        const stale = { ...waiting, sessionId };
+        chat.ask(stale);
+        const snapshot = requireBinding(chat.host, 'captureSwitchSnapshot')();
+        expect(snapshot.choicePrompt).toMatchObject({ sessionId, seatStage: 'waiting' });
+        requireBinding(chat.host, 'clearMessages')();
+        expect(chat.state.choicePrompt).toBeNull();
+        chat.clear(sessionId);
+        requireBinding(chat.host, 'restoreSwitchSnapshot')(snapshot);
+        expect(chat.state.choicePrompt).toBeNull();
+        chat.ask(stale);
+        chat.submit();
+        expect(chat.send).toHaveBeenCalledOnce();
+        expect(chat.typed).not.toHaveBeenCalled();
+    });
+
+    it('keeps a live seat when only a different session was cleared during rollback', () => {
+        const chat = createHost();
+        const sessionId = 'icebreaker-day1-candy-live';
+        chat.ask({ ...question, sessionId });
+        const snapshot = requireBinding(chat.host, 'captureSwitchSnapshot')();
+        requireBinding(chat.host, 'clearMessages')();
+        chat.clear('icebreaker-day1-candy-previous');
+        requireBinding(chat.host, 'restoreSwitchSnapshot')(snapshot);
+        expect(chat.reveal()?.sessionId).toBe(sessionId);
+        chat.submit();
+        expect(chat.typed).toHaveBeenCalledOnce();
         expect(chat.send).not.toHaveBeenCalled();
     });
 
