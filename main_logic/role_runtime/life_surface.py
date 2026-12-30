@@ -26,6 +26,13 @@ _EXPLICIT = (*_READS, *_EDITS, "enable", "disable", "work", "leisure",
              "choose_cover", "choose_journal", "compare", "review")
 
 
+def _request_tag(tag):
+    if (isinstance(tag, str) and 1 <= len(tag) <= 64 and tag.isascii()
+            and all(char.isalnum() or char in "_-" for char in tag)):
+        return tag
+    return None
+
+
 def _edit(studio, op, message):
     """Resolve actions against the committed agenda. Never accept a title, date or ID from the page."""
     agenda = studio.settled_agenda()
@@ -181,7 +188,7 @@ class _Page:
         agenda = self.studio.settled_agenda()
         return self._same_view(self._version(agenda), agenda)
 
-    async def publish(self, op=None, result=None, request_id=None, *, requested_at=None):
+    async def publish(self, op=None, result=None, request_id=None, *, work_request=None, requested_at=None):
         if not self.current():
             return
         studio, surface = self.studio, self.surface
@@ -271,6 +278,8 @@ class _Page:
         payload = {**frame, "discover": discover}
         if op:
             payload.update(op=op, result=result)
+        if op == "work" and work_request is not None:
+            payload["work_request"] = work_request
         if request_id:
             payload["request_id"] = request_id
         async with asyncio.timeout(_SEND_TIMEOUT):
@@ -391,7 +400,7 @@ class _Page:
             return "stale"
         return None
 
-    async def act(self, op, message, *, requested_at=None, prior=None):
+    async def act(self, op, message, *, work_request=None, requested_at=None, prior=None):
         studio = self.studio
         revision = message.get("revision")
         if op in ("opened", "displayed"):
@@ -412,7 +421,7 @@ class _Page:
         if op in _EXPLICIT:
             failure = None if crossed else await self._check_action(op, revision, prior)
             if failure:
-                await self.publish(op, failure)
+                await self.publish(op, failure, work_request=work_request)
                 return
             # A fresh explicit action replaces the subject of the next follow-up.
             # End both an opened cover and a card still waiting for its receipt.
@@ -448,7 +457,8 @@ class _Page:
             ok = True
         else:
             return
-        await self.publish(op, "ok" if ok else "unavailable", request_id, requested_at=requested_at)
+        await self.publish(op, "ok" if ok else "unavailable", request_id,
+                           work_request=work_request, requested_at=requested_at)
 
 
 def visible(studio) -> bool:
@@ -489,6 +499,7 @@ async def handle(manager, websocket, message, *, available=lambda: True):
         surface.page = page = _Page(surface, controller, available)
     # Capture what the button offered before waiting on the page or the
     # writer. A duplicate can read a pending/ready review, never repurchase it.
+    work_request = _request_tag(message.get("work_request")) if op == "work" else None
     requested_at = prior = None
     if op == "review":
         prior = page.last and page.last["plan"]
@@ -498,11 +509,11 @@ async def handle(manager, websocket, message, *, available=lambda: True):
         if not page.current():
             return
         try:
-            await page.act(op, message, requested_at=requested_at, prior=prior)
+            await page.act(op, message, work_request=work_request, requested_at=requested_at, prior=prior)
         except TimeoutError:
             pass  # Wait for the next explicit sync. Never resend a card or a discovery.
         except Exception:
             _log.warning("Local studio action unavailable")
             # The socket may already be gone. Attempt one failure notice, never replay the action.
             with suppress(Exception):
-                await page.publish(op, "unavailable")
+                await page.publish(op, "unavailable", work_request=work_request)
