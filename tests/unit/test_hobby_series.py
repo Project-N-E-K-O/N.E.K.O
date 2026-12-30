@@ -1,5 +1,7 @@
 """Verify one illustration per story through the real role ledger and v1 rows."""
 
+import sqlite3
+from contextlib import contextmanager
 from datetime import date, timedelta
 
 import pytest
@@ -61,6 +63,50 @@ def test_unknown_layout_never_blocks_a_draft_or_rewrites_the_book(tmp_path):
     with book._db() as db:
         assert not hobby_series.present(db)
         assert db.execute("SELECT future FROM hobby_series").fetchone()[0] == 7
+
+
+def test_changing_the_cover_style_retains_the_series_only_for_a_verified_print(tmp_path):
+    book = HobbyLedger(tmp_path, ROLE)
+    story = _story(book)
+    first = _illustrate(book)
+    assert book.prefer("cover_style", "gentle")
+    revised = book.snapshot(include_life=True)[0]
+    assert revised.title != first.title and revised.id == first.id
+    assert revised.series == first.series and revised.series.story_id == story.id
+    done = _finish(book, revised, NEXT)
+    with book._db(write=True) as db:
+        assert hobby_series.read_pair(db, story.id)[1] == done
+        # A title in the same pair cannot authorize an inconsistent SVG.
+        db.execute("UPDATE works SET title=? WHERE id=?", (first.title, done.id))
+        assert hobby_series.read_pair(db, story.id) is None
+    assert book.read().series is None
+
+
+def test_unavailable_optional_link_keeps_a_legacy_credit_but_cannot_certify_an_album(tmp_path, monkeypatch):
+    book = HobbyLedger(tmp_path, ROLE)
+    _story(book)
+    cover = _illustrate(book)
+    connect = book._db
+
+    @contextmanager
+    def unavailable(**kwargs):
+        with connect(**kwargs) as db:
+            def access(action, table, *_):
+                if action == sqlite3.SQLITE_READ and table == "hobby_series":
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            db.set_authorizer(access)
+            yield db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(book, "_db", unavailable)
+        saved = book.advance(cover.id, seconds=90, event_id="first")
+        assert saved.seconds == 90 and saved.series is None
+        with book._db() as db, pytest.raises(sqlite3.Error):
+            hobby_series.read_pair(db, cover.id)
+    replay = book.advance(cover.id, seconds=90, event_id="first")
+    assert replay.seconds == 90 and replay.series == cover.series
 
 
 @pytest.mark.parametrize("change", ["same_title", "body", "edition", "plate"])

@@ -68,7 +68,7 @@ def _join(schemas):
     columns = _COLUMNS + ",j.content AS story_body" + ("," + origin if origin else "")
     join = (
         " LEFT JOIN hobby_series s ON s.cover_id=works.id AND works.kind='cover'"
-        " AND s.cover_edition=works.edition AND s.cover_title=works.title"
+        " AND s.cover_edition=works.edition"
         " LEFT JOIN works j ON j.id=s.story_id AND j.kind='journal'"
         f" AND j.seconds={WORK_SECONDS} AND j.edition=s.story_edition AND j.title=s.story_title"
     )
@@ -90,8 +90,11 @@ def _checked(row: sqlite3.Row | None) -> Link | None:
     from . import hobby_ledger as ledger, hobby_series_art
 
     link = Link(*(row[f"series_{key}"] for key in _FIELDS))
+    # A legacy style edit can swap the two titles on this exact edition.
+    # The renderer still validates the whole print before adding a plate.
     if (link.version != 1 or link.subject not in hobby_series_art.SUBJECTS
             or not ledger._revision(link.story_id) or not ledger._revision(link.cover_id)
+            or row["title"] not in (ledger.cover_title_pair(link.cover_title) or ())
             or link.motif not in (None, "bars", "waves")):
         return None
     try:
@@ -106,6 +109,16 @@ def remember(store: Store, row: sqlite3.Row | None) -> None:
 
 
 def read(db: sqlite3.Connection, work_id: str, *, store: Store | None = None) -> Link | None:
+    """A missing optional projection cannot cancel an otherwise valid credit."""
+    try:
+        return _read(db, work_id, store=store)
+    except sqlite3.Error:
+        if not db.in_transaction:
+            raise
+        return None
+
+
+def _read(db: sqlite3.Connection, work_id: str, *, store: Store | None = None) -> Link | None:
     """Resolve either end by ID. Only a direct archive read can recover a sealed sketch."""
     if store is not None:
         if store._db is not db:
@@ -124,7 +137,7 @@ def read(db: sqlite3.Connection, work_id: str, *, store: Store | None = None) ->
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
     row = cursor.execute(
-        "SELECT works.id" + columns + " FROM works" + join
+        "SELECT works.title" + columns + " FROM works" + join
         + " WHERE works.id=COALESCE((SELECT cover_id FROM hobby_series WHERE story_id=?),?)",
         (work_id, work_id),
     ).fetchone()
@@ -135,7 +148,7 @@ def read(db: sqlite3.Connection, work_id: str, *, store: Store | None = None) ->
 
         if schemas["hobby_archive"] == hobby_archive._SCHEMA:
             row = cursor.execute(
-                "SELECT works.id" + columns + " FROM hobby_archive works" + join + " WHERE works.id=?",
+                "SELECT works.title" + columns + " FROM hobby_archive works" + join + " WHERE works.id=?",
                 (work_id,),
             ).fetchone()
     return _checked(row)
@@ -210,7 +223,7 @@ def read_pair(db: sqlite3.Connection, work_id: str) -> tuple[Work, Work] | None:
     """The album opens only the two finished originals, in story then illustration order."""
     from . import hobby_ledger as ledger, hobby_preview, hobby_series_art
 
-    link = read(db, work_id)
+    link = _read(db, work_id)  # An explicit page request must report an unreadable link.
     if not link:
         return None
     active, selection = db.execute("SELECT active,selection FROM book").fetchone()
