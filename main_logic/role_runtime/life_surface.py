@@ -704,7 +704,7 @@ class _Page:
             return "stale"
         return None
 
-    async def act(self, op, message, *, work_request=None, requested_at=None, prior=None):
+    async def act(self, op, message, *, chat_through, work_request=None, requested_at=None, prior=None):
         studio = self.studio
         revision = message.get("revision")
         if op in ("opened", "displayed"):
@@ -738,7 +738,7 @@ class _Page:
                     # The page lock serializes its card receipts, but chat can
                     # open another cover during either the read or the send.
                     self.card = None
-                    end_previous_cover()
+                    end_previous_cover(chat_through)
             return
         archive_request = _archive_request(message)
         if op in _EXPLICIT:
@@ -856,11 +856,14 @@ async def handle(manager, websocket, message, *, available=lambda: True):
         prior = page.last and page.last["plan"]
         if not prior or prior["status"] == "available":
             requested_at = issues.monotonic()
+    # Order the album against chat at receipt, before a slow page operation can delay it.
+    chat_through = owner.input_revision
     async with page.lock:
         if not page.current():
             return
         try:
-            await page.act(op, message, work_request=work_request, requested_at=requested_at, prior=prior)
+            await page.act(op, message, chat_through=chat_through, work_request=work_request,
+                           requested_at=requested_at, prior=prior)
         except TimeoutError:
             pass  # Wait for the next explicit sync. Never resend a card or a discovery.
         except Exception:

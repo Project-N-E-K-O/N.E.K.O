@@ -126,7 +126,7 @@ async def test_a_late_album_reply_preserves_the_newer_chat_cover(window, work_cl
         assert book.preferences() == {"next_palette": "orange"}
 
 
-@pytest.mark.parametrize("case", ["earlier", "failed", "reopened"])
+@pytest.mark.parametrize("case", ["earlier", "failed", "reopened", "queued_visible", "queued_pending"])
 async def test_album_waiting_for_a_chat_cover_only_supersedes_earlier_requests(window, work_clock, monkeypatch, case):
     work_clock.day = DAY
     async with window() as (owner, studio):
@@ -140,7 +140,6 @@ async def test_album_waiting_for_a_chat_cover_only_supersedes_earlier_requests(w
         current = _advance(book, book.visit(DAY, choice="cover", life=True), WORK_SECONDS)
         await _action(owner, "sync")
 
-        # The earlier chat request is still in the writer when the album is clicked.
         sending, release = asyncio.Event(), asyncio.Event()
         render = manager.render_chat_blocks
         wait_for_writer = studio.wait_active_save
@@ -166,11 +165,27 @@ async def test_album_waiting_for_a_chat_cover_only_supersedes_earlier_requests(w
         monkeypatch.setattr(studio, "wait_active_save", wait_for_cover)
         if case == "failed":
             monkeypatch.setattr(hobby_memories, "read_pair", Mock(side_effect=OSError("album unavailable")))
-        try:
+
+        async def request_cover():
             await manager._process_stream_input(_input(data="/neko show"))
             await wait_until(sending.is_set)
             assert studio.writing and not _frames(owner, "chat_blocks")
-            reply = await _action(owner, "show_source", memory_request="story_1")
+
+        try:
+            if case in ("queued_visible", "queued_pending"):
+                # The album arrives first but a previous page operation still owns the lock.
+                async with owner.component("life_surface").page.lock:
+                    album = asyncio.create_task(_action(owner, "show_source", memory_request="story_1"))
+                    await asyncio.sleep(0)  # Run handle() up to its lock acquisition.
+                    await request_cover()
+                    if case == "queued_visible":
+                        release.set()
+                        await studio.settle()
+                        assert studio._shown is not None
+                reply = await album
+            else:
+                await request_cover()
+                reply = await _action(owner, "show_source", memory_request="story_1")
             assert release.is_set()
         finally:
             release.set()
