@@ -380,6 +380,51 @@ def test_switching_scrollers_fades_in_without_animating_thumb_length(spage: Page
 
 
 @pytest.mark.frontend
+def test_returning_to_the_same_scroller_resumes_the_fade(spage: Page) -> None:
+    spage.emulate_media(reduced_motion="no-preference")
+    _install(spage, BOX)
+    spage.mouse.move(150, 120)
+    spage.wait_for_function("""() => {
+        const bar = document.querySelector('.nk-floatbar--y.is-on');
+        return bar && getComputedStyle(bar).opacity === '1';
+    }""")
+    # Freeze the fade-out partway through so even a slow runner returns at the same opacity.
+    spage.mouse.move(500, 120)
+    before = spage.wait_for_function("""() => {
+        const bar = document.querySelector('.nk-floatbar--y:not(.is-on)');
+        const fade = bar?.getAnimations().find(a => a.transitionProperty === 'opacity');
+        if (!fade) return false;
+        fade.pause();
+        fade.currentTime = fade.effect.getTiming().duration / 4;
+        return Number(getComputedStyle(bar).opacity);
+    }""").json_value()
+    assert 0 < before < 1
+    spage.mouse.move(150, 120)
+    after = spage.wait_for_function("""() => {
+        const bar = document.querySelector('.nk-floatbar--y.is-on');
+        return bar && {opacity: Number(getComputedStyle(bar).opacity)};
+    }""").json_value()
+    assert after["opacity"] >= before - 0.01
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("used_mouse", [False, True])
+def test_tapping_the_thumb_does_not_keep_it_visible(visible_scrollbars, used_mouse: bool) -> None:
+    with visible_scrollbars.new_context(has_touch=True, viewport={"width": 900, "height": 600}) as context:
+        page = context.new_page()
+        _install(page, BOX)
+        if used_mouse:
+            page.mouse.move(500, 120)
+        # Scroll without hovering the box, then tap the thumb without dragging it.
+        page.evaluate("""() => {
+            window.dispatchEvent(new Event('touchmove'));
+            document.getElementById('box').scrollTop = 100;
+        }""")
+        page.locator(".nk-floatbar--y.is-active .nk-floatbar__thumb").tap(timeout=2500)
+        page.locator(".nk-floatbar--y").wait_for(state="hidden", timeout=2500)
+
+
+@pytest.mark.frontend
 def test_wheel_on_a_thumb_at_its_limit_moves_on_to_the_outer_scroller(spage: Page) -> None:
     # The wheel over a thumb is handed to the scroller under it, which scrolls by script, and a
     # scroll by script never chains outward by itself. What the inner one cannot take goes on to

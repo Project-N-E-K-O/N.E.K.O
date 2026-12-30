@@ -1797,8 +1797,8 @@
         const bar = { axis, root, thumb, hover: null, active: null, drag: null, target: null, geo: null, host: null, idle: 0, unmount: 0, shown: false, meta: null };
         // 在滑块上滚滚轮：滑块不在那一块里面，浏览器不会把这一下交给它，这里转过去（只在滑块上，别处的滚轮不经过这里）
         root.addEventListener('wheel', (event) => {
+            if (!bar.shown || event.ctrlKey) return;
             const target = bar.target;
-            if (!target || event.ctrlKey) return;
             event.preventDefault();
             const unit = event.deltaMode === 1 ? 20 : (event.deltaMode === 2 ? (axis === 'y' ? target.clientHeight : target.clientWidth) : 1);
             let dx = event.deltaX * unit;
@@ -1866,7 +1866,8 @@
 
     function floatbarTarget(bar) {
         // 指针从内容区直接移到滑块上时，hover 仍记着原来的内容。滚动结束后保持指针下的滑块。
-        const onThumb = bar.target && bar.thumb.matches(':hover');
+        // 触屏轻点也可能留下 :hover，只有记录过非触屏指针的位置才采信它。
+        const onThumb = bar.shown && floatbars.pointerAt && bar.thumb.matches(':hover');
         return bar.drag || bar.active || (onThumb ? bar.target : bar.hover);
     }
 
@@ -1912,7 +1913,6 @@
     function floatbarApply(bar, m) {
         const root = bar.root;
         if (!m) {
-            bar.target = null;
             bar.geo = null;
             bar.meta = null;
             bar.lastCss = null;
@@ -1921,7 +1921,11 @@
                 root.classList.remove('is-on', 'is-active', 'is-dragging');
                 // 淡出播完再从那一层里摘下来，平时不留在别人的元素里
                 clearTimeout(bar.unmount);
-                bar.unmount = setTimeout(() => { if (!bar.shown) root.remove(); }, 800);
+                bar.unmount = setTimeout(() => {
+                    if (bar.shown) return;
+                    bar.target = null;
+                    root.remove();
+                }, 800);
             }
             return '';
         }
@@ -1982,10 +1986,14 @@
         bar.thumb.style.transform = y ? `translateY(${css(offset)}px)` : `translateX(${css(offset)}px)`;
         root.classList.toggle('is-active', !!bar.active && bar.active === m.target);
         root.classList.toggle('is-dragging', !!bar.drag);
-        if (targetChanged) {
+        // 淡出期间记住原来的滚动区，指针移回来时从当前透明度接着淡入。
+        if (!bar.shown) {
             bar.shown = true;
-            // 滑块复用到另一块时从透明开始，哪怕上一块还在淡出。同一块内滚动不重播。
-            root.classList.add('is-on', 'is-entering');
+            root.classList.add('is-on');
+        }
+        if (targetChanged) {
+            // 只有换到另一块时才从透明开始。
+            root.classList.add('is-entering');
             void getComputedStyle(root).opacity;
             root.classList.remove('is-entering');
         }
