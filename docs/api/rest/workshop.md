@@ -26,6 +26,7 @@ Path-containment checks reject traversal. Missing paths use `404`, oversized rea
 |---|---|
 | `GET /api/steam/workshop/status` | Report whether Steamworks is initialized. |
 | `GET /api/steam/workshop/subscribed-items` | Return cached/refreshed metadata for subscribed UGC items. |
+| `GET /api/steam/workshop/author/{steam_id}/avatar` | Return a 64×64 PNG for a Workshop author. Use the `steamIDOwner` string from the item. Returns `204` if the image is unavailable or `404` if the author is unknown. |
 | `GET /api/steam/workshop/item/{item_id}` | Return metadata for one item. |
 | `GET /api/steam/workshop/item/{item_id}/path` | Resolve an installed item's local path. |
 | `POST /api/steam/workshop/item/{item_id}/download` | Trigger download. Optional body: `high_priority`, `wait`, and `timeout` (1–600 seconds). |
@@ -96,6 +97,7 @@ GET  /api/steam/workshop/read-file
 GET  /api/steam/workshop/list-chara-files
 GET  /api/steam/workshop/list-audio-files
 GET  /api/steam/workshop/status
+GET  /api/steam/workshop/author/{steam_id}/avatar
 POST /api/steam/workshop/item/{item_id}/download
 GET  /api/steam/workshop/item/{item_id}/download-status
 GET  /api/steam/workshop/item/{item_id}/path

@@ -1668,6 +1668,15 @@
         return value === 'auto' || value === 'scroll' || value === 'overlay';
     }
 
+    // 只有指定的子元素在当前方向确实能滚时，才阻止悬停查找越过这组元素。实际滚动不受限制。
+    function floatbarStopsHover(el, axis) {
+        const selector = el.getAttribute('data-nk-scrollbar-boundary');
+        if (!selector) return false;
+        let candidates;
+        try { candidates = el.querySelectorAll(selector); } catch (_) { return false; }
+        return Array.prototype.some.call(candidates, (child) => floatbarCanScroll(child, axis));
+    }
+
     // 从指针下面的元素往外找最近的能滚的。碰到 position: fixed 的一层就停：在浮层上面不显示它底下整页的滚动条
     // node 是指针底下的那个节点（调用处已排除空值），文字节点就从它所在的元素开始
     function floatbarTargetFrom(node, axis) {
@@ -1675,6 +1684,7 @@
         if (!el || !el.closest('[data-nk-scrollbar="float"]')) return null;
         for (; el; el = el.parentElement) {
             if (floatbarCanScroll(el, axis)) return floatbarServes(el) ? el : null;
+            if (floatbarStopsHover(el, axis)) return null;
             if (el !== document.documentElement && el !== document.body && getComputedStyle(el).position === 'fixed') return null;
         }
         return null;
@@ -1787,8 +1797,8 @@
         const bar = { axis, root, thumb, hover: null, active: null, drag: null, target: null, geo: null, host: null, idle: 0, unmount: 0, shown: false, meta: null };
         // 在滑块上滚滚轮：滑块不在那一块里面，浏览器不会把这一下交给它，这里转过去（只在滑块上，别处的滚轮不经过这里）
         root.addEventListener('wheel', (event) => {
+            if (!bar.shown || event.ctrlKey) return;
             const target = bar.target;
-            if (!target || event.ctrlKey) return;
             event.preventDefault();
             const unit = event.deltaMode === 1 ? 20 : (event.deltaMode === 2 ? (axis === 'y' ? target.clientHeight : target.clientWidth) : 1);
             let dx = event.deltaX * unit;
@@ -1854,9 +1864,15 @@
         floatbarKick();
     }
 
+    function floatbarTarget(bar) {
+        // 指针从内容区直接移到滑块上时，hover 仍记着原来的内容。滚动结束后保持指针下的滑块。
+        // 触屏轻点也可能留下 :hover，只有记录过非触屏指针的位置才采信它。
+        const onThumb = bar.shown && floatbars.pointerAt && bar.thumb.matches(':hover');
+        return bar.drag || bar.active || (onThumb ? bar.target : bar.hover);
+    }
+
     // 量一条：返回要画的样子，不画就返回 null。只读不写（两条都量完再一起写，一帧只排一次版）
-    function floatbarMeasure(bar) {
-        const target = bar.drag || bar.active || bar.hover;
+    function floatbarMeasure(bar, target) {
         if (!target || !target.isConnected || !floatbarCanScroll(target, bar.axis)) return null;
         // 挂在哪一层、压过谁、被谁裁，每次量都重算：祖先的定位、变换随时会变（面板进场、页面切换），
         // 只在换了目标时算一次的话，裁切和层叠会停在旧的样子上。祖先链很短、样式都是现成的，一帧算一次不费事
@@ -1897,7 +1913,6 @@
     function floatbarApply(bar, m) {
         const root = bar.root;
         if (!m) {
-            bar.target = null;
             bar.geo = null;
             bar.meta = null;
             bar.lastCss = null;
@@ -1906,7 +1921,11 @@
                 root.classList.remove('is-on', 'is-active', 'is-dragging');
                 // 淡出播完再从那一层里摘下来，平时不留在别人的元素里
                 clearTimeout(bar.unmount);
-                bar.unmount = setTimeout(() => { if (!bar.shown) root.remove(); }, 800);
+                bar.unmount = setTimeout(() => {
+                    if (bar.shown) return;
+                    bar.target = null;
+                    root.remove();
+                }, 800);
             }
             return '';
         }
@@ -1917,6 +1936,7 @@
         const span = track - size;
         const range = m.full - m.view;
         const offset = range > 0 ? Math.round(span * Math.min(1, Math.max(0, m.pos / range))) : 0;
+        const targetChanged = bar.target !== m.target;
         bar.target = m.target;
         bar.geo = { span, range };
         const meta = bar.meta;
@@ -1964,12 +1984,20 @@
         bar.thumb.style[y ? 'height' : 'width'] = `${css(size)}px`;
         bar.thumb.style[y ? 'width' : 'height'] = '';
         bar.thumb.style.transform = y ? `translateY(${css(offset)}px)` : `translateX(${css(offset)}px)`;
-        root.classList.toggle('is-active', !!bar.active && bar.active === m.target);
+        // 内外两层交替滚动时，保持滑块的透明度，避免每次换目标都从透明开始。
+        const active = bar.active === m.target;
+        const continuingScroll = active && root.classList.contains('is-active');
+        root.classList.toggle('is-active', active);
         root.classList.toggle('is-dragging', !!bar.drag);
+        // 淡出期间记住原来的滚动区，指针移回来时从当前透明度接着淡入。
         if (!bar.shown) {
             bar.shown = true;
-            void root.offsetWidth;   // 先按「没显示」排一次，再亮出来：这样有淡入
             root.classList.add('is-on');
+        }
+        if (targetChanged && !continuingScroll) {
+            root.classList.add('is-entering');
+            void getComputedStyle(root).opacity;
+            root.classList.remove('is-entering');
         }
         return `${bar.lastCss.left},${bar.lastCss.top},${track},${size},${offset},${cut.join(',')}`;
     }
@@ -1977,7 +2005,8 @@
     function floatbarFrame() {
         floatbars.frame = 0;
         const bars = FLOATBAR_AXES.map((axis) => floatbars[axis]).filter(Boolean);
-        const measured = bars.map((bar) => floatbarMeasure(bar));
+        const targets = bars.map(floatbarTarget);
+        const measured = bars.map((bar, i) => floatbarMeasure(bar, targets[i]));
         // 同一块里两条都有：竖的那条在底下让开横的那一溜
         if (measured.length === 2 && measured[0] && measured[1] && measured[0].target === measured[1].target) {
             measured[0].end -= FLOATBAR.strip - FLOATBAR.edge;
@@ -1985,7 +2014,7 @@
         }
         const sig = bars.map((bar, i) => floatbarApply(bar, measured[i])).join('|');
         // 指针所在的那一块就算现在放得下也盯着：内容一变长，马上画出来
-        floatbarWatch(bars.map((bar) => bar.drag || bar.active || bar.hover));
+        floatbarWatch(targets);
         floatbarPolling();
         if (!bars.some((bar) => bar.shown)) return;
         floatbars.still = sig === floatbars.sig ? floatbars.still + 1 : 0;

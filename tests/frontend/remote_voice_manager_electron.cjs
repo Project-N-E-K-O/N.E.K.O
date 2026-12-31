@@ -77,12 +77,21 @@ app.whenReady().then(async () => {
     await win.loadURL(origin + '/voice_clone?lanlan_name=Test');
     await runtimeCapture;
     await waitFor("typeof window.t==='function' && document.getElementById('voiceProvider').value==='cosyvoice' && !document.getElementById('importExistingVoice').hidden && !document.getElementById('importExistingVoice').disabled");
-    const entryPlacement = await run("(()=>{const button=document.getElementById('importExistingVoice').getBoundingClientRect();const select=document.querySelector('.remote-voice-provider-controls .api-provider-dropdown').getBoundingClientRect();return button.left>=select.right-1 && Math.abs(button.top-select.top)<12;})()");
-    if (!entryPlacement) {
-        console.log(await run("(()=>{const button=document.getElementById('importExistingVoice').getBoundingClientRect();const select=document.querySelector('.remote-voice-provider-controls .api-provider-dropdown').getBoundingClientRect();return JSON.stringify({button:button.toJSON(),select:select.toJSON()});})()"));
+    const entryPlacement = await run(`(() => {
+        const button = document.getElementById('importExistingVoice').getBoundingClientRect();
+        const select = document.querySelector('.remote-voice-provider-controls .api-provider-dropdown').getBoundingClientRect();
+        const form = document.querySelector('.voice-settings').getBoundingClientRect();
+        return {
+            aligned: button.width > 0 && select.width > 0 && form.height > 0
+                && button.top >= form.bottom && Math.abs(button.right - select.right) <= 2,
+            button: button.toJSON(), select: select.toJSON(), form: form.toJSON()
+        };
+    })()`);
+    if (!entryPlacement.aligned) {
+        console.log(entryPlacement);
         console.log(await screenshot('entry-placement'));
     }
-    assert.equal(entryPlacement, true);
+    assert.equal(entryPlacement.aligned, true);
     await run("document.getElementById('importExistingVoice').click();true;");
     await waitFor("document.querySelectorAll('.remote-voice-table tbody tr').length===2");
     await run("new Promise((resolve,reject)=>{let frame;const deadline=performance.now()+5000;const check=()=>{if(window.pageTutorialManager._modalTutorialWaitCleanup)return resolve(true);if(performance.now()>deadline)return reject(Error('Tutorial was not deferred'));frame=requestAnimationFrame(check);};check();})");

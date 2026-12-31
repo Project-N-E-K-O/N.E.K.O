@@ -15,8 +15,22 @@ body:has(#sidebar.mode-live2d) .holo-rail .touch-icon {display:block}
         background:var(--nk-bg);
     }
     body.model-manager-page:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber))::before {
-        background:linear-gradient(var(--salon-tint),var(--salon-tint)),url('../assets/wardrobe/salon.webp') 0 0/108% 100%;
+        background:linear-gradient(var(--salon-tint),var(--salon-tint)),
+            var(--salon-room, url('../assets/wardrobe/salon.webp') 0 0/108% 100%);
         opacity:1;mix-blend-mode:normal;animation:none;filter:blur(1.6px);
+    }
+    [data-theme="dark"] body.model-manager-page {
+        /* Align the night scene's windows and floor ring with the daytime artwork. */
+        --salon-room:url('../assets/wardrobe/salon-night.webp') 13% 25.5%/119.8% 110.4%;
+    }
+    [data-theme="dark"] body.model-manager-page:has(#sidebar:is(.mode-live2d,.mode-vrm,.mode-pngtuber))::after {
+        /* Keep the extra soft focus behind the model and fade it out above the ring. */
+        content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+        backdrop-filter:blur(2.35px) saturate(.93);
+        background:
+            radial-gradient(ellipse 33% 58% at 35% 36%,color-mix(in srgb,var(--nk-icon) 11%,transparent),transparent 80%),
+            radial-gradient(ellipse 66% 78% at 42% 43%,color-mix(in srgb,var(--nk-surface-solid) 6%,transparent),color-mix(in srgb,var(--nk-bg) 26%,transparent));
+        mask-image:linear-gradient(black 56%,rgb(0 0 0 / .58) 72%,transparent 87%);
     }
     body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .mm-page-header {
         position:fixed;inset:0 0 auto;height:7vh;background:none;box-shadow:none;border:none;

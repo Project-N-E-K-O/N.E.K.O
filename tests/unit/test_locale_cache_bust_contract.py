@@ -65,6 +65,19 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-31-afternoons-choices-merge",
+        "2026-12-30-afternoon-page-unavailable",
+        "2026-12-30-afternoon-series",
+        "2026-12-31-studio-choices-voice-clone-merge",
+        "2026-12-30-afternoons-preparing",
+        "2026-12-30-afternoon-album",
+        "2026-12-31-studio-voice-clone-merge",
+        "2026-12-30-studio-choices-preparing",
+        "2026-12-30-studio-preparing",
+        "2026-12-30-voice-clone-wardrobe-merge",
+        "2026-12-29-voice-clone-stage-upstream",
+        "2026-12-29-wardrobe-upstream-merge",
+        "2026-12-28-wardrobe-expression-merge",
         "2026-12-26-settings-search",
         "2026-12-26-wardrobe-settings-search-merge",
         "2026-12-26-hopscotch-assist-provider",
@@ -1060,7 +1073,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-28-wardrobe-settings",
         "2026-12-28-expression-match-image-hint",
         "2026-12-27-memory-nebula-visit-merge",
-        "2026-12-28-wardrobe-expression-merge",
         "2026-12-29-life-studio",
         "2026-12-29-life-studio-actions",
         "2026-12-29-life-studio-title",
@@ -1070,11 +1082,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-29-life-fresh-draft",
         "2026-12-29-studio-wardrobe",
         "2026-12-29-studio-drafts-wardrobe",
-        "2026-12-30-studio-preparing",
-        "2026-12-30-studio-choices-preparing",
-        "2026-12-30-afternoon-album",
-        "2026-12-30-afternoons-preparing",
-        "2026-12-30-afternoon-series",
     }
 )
 
@@ -1087,7 +1094,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "c7a95978f618f3c4af695add318f4d2194c6ce73e6a0c7aef0deadcf9dd70efd"
+LOCALE_KEY_SIGNATURE = "2d0b574d3f2416da6c7b0d6eaa5fadcaf26639a3577476cbac402dc24822c2ac"
 
 
 _BUMP_INSTRUCTIONS = (

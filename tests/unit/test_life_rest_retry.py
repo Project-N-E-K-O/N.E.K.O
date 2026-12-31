@@ -136,6 +136,60 @@ async def test_pick_replaces_a_busy_wake_without_inheriting_its_provisional_seat
         await owner.aclose()
 
 
+async def test_work_behind_a_refused_rest_pick_recovers_the_deadline_after_a_failed_refresh(desk, monkeypatch):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    reading, fail_read = asyncio.Event(), asyncio.Event()
+    picking, release = asyncio.Event(), asyncio.Event()
+    unlocked = asyncio.Event()
+    perform = studio._perform
+
+    async def hold(change):
+        if change.command == "refresh":
+            reading.set()
+            await fail_read.wait()
+            raise OSError("transient read failure")
+        if change.command == "choose_journal":
+            picking.set()
+            await release.wait()
+        if change.command == "visit":
+            await unlocked.wait()
+        await perform(change)
+
+    try:
+        book = await _rest(studio, now, day)
+        original, key = book.read(), studio._rest_key
+        monkeypatch.setattr(studio, "_perform", hold)
+        assert studio.request_refresh()
+        await asyncio.wait_for(reading.wait(), 2)
+        pick = asyncio.create_task(studio.choose("journal", authorized=owner.current))
+        try:
+            await asyncio.sleep(0)  # The pick was made while the break was still visible.
+            fail_read.set()
+            await asyncio.wait_for(picking.wait(), 2)
+            assert studio.work is None
+            assert studio.desk.select("work")
+            with _locked_book(book, monkeypatch):
+                release.set()
+                assert not await pick
+        finally:
+            release.set()
+            fail_read.set()
+            unlocked.set()
+            await pick
+        await studio.wait_active_save()
+        assert studio._rest_key == key and studio._rest_wake is not None
+        assert not studio.working and not studio.pending_seconds() and book.read() == original
+        now[0] += key[1] - studio.wall_time()
+        studio._rest_due(studio._rest_key)
+        await studio.wait_active_save()
+        assert studio.working and studio.work.id == original.id and not studio.pending_seconds()
+    finally:
+        fail_read.set()
+        release.set()
+        await owner.aclose()
+
+
 async def test_reconnected_controller_can_reclaim_a_break_while_an_old_pick_waits(desk, monkeypatch):
     open_role, _, now, day = desk
     owner, studio = open_role()
