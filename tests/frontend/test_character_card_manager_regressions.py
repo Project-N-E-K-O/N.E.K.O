@@ -1,4 +1,5 @@
 import copy
+from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
@@ -356,6 +357,31 @@ def test_character_card_manager_renders_subscribed_preview_image_url_fallback(
 
     assert state["imageSrc"] == "/api/steam/proxy-image?image_path=preview.png"
     assert "Workshop Asset" in state["titleText"]
+
+
+@pytest.mark.frontend
+def test_workshop_author_avatar_in_list_and_details(mock_page: Page, running_server: str):
+    owner = "76561198000000001"
+    item = {"publishedFileId": "42", "title": "Card", "authorName": "Alice", "steamIDOwner": owner}
+    missing = {**item, "publishedFileId": "43", "authorName": "白猫", "steamIDOwner": "76561198000000002"}
+    avatar_path = f"/api/steam/workshop/author/{owner}/avatar"
+    icon = Path(__file__).resolve().parents[2] / "static/icons/Steam_icon_logo.png"
+    mock_page.route("**/api/steam/workshop/subscribed-items", lambda route: route.fulfill(
+        json={"success": True, "items": [item, missing]},
+    ))
+    mock_page.route("**/api/steam/workshop/item/42", lambda route: route.fulfill(
+        json={"success": True, "item": item},
+    ))
+    mock_page.route("**/api/steam/workshop/author/*/avatar", lambda route: (
+        route.fulfill(path=icon) if route.request.url.endswith(avatar_path) else route.fulfill(status=204)
+    ))
+    _open_character_card_manager(mock_page, running_server)
+
+    avatars = mock_page.locator("#subscriptions-list .author-avatar")
+    expect(avatars.locator("img")).to_have_attribute("src", avatar_path)
+    expect(avatars.filter(has_text="白")).to_have_text("白")
+    mock_page.evaluate("viewItemDetails('42')")
+    expect(mock_page.locator("#itemDetailContent .author-avatar img")).to_have_attribute("src", avatar_path)
 
 
 @pytest.mark.frontend

@@ -1795,6 +1795,7 @@ body.nk-standalone-page.character-card-manager-page {
   width: 24px;
   height: 24px;
   border-radius: 50%;
+  overflow: hidden;
   background: var(--nk-primary-soft);
   color: var(--nk-primary-ink);
   display: inline-flex;
@@ -1803,6 +1804,12 @@ body.nk-standalone-page.character-card-manager-page {
   font-size: var(--nk-fs-xs);
   font-weight: 500;
   flex-shrink: 0;
+}
+
+.author-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .card-info-grid {

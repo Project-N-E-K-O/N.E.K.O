@@ -46,6 +46,52 @@ function safeAuthorName(item) {
     return raw || (window.t ? window.t('steam.unknownAuthor') : '未知作者');
 }
 
+const authorInitialSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null;
+
+function workshopAuthorAvatar(item, rawAuthor) {
+    // SteamID64 exceeds Number.MAX_SAFE_INTEGER. Keep the original decimal string.
+    const owner = item?.steamIDOwner;
+    const attr = typeof owner === 'string' && /^[1-9][0-9]{16}$/.test(owner)
+        ? ` data-steam-id="${owner}"` : '';
+    const name = rawAuthor.toUpperCase();
+    const initial = authorInitialSegmenter?.segment(name).containing(0)?.segment ?? Array.from(name)[0] ?? '';
+    return `<div class="author-avatar" aria-hidden="true"${attr}>${escapeHtml(initial)}</div>`;
+}
+
+// Leave connections available for item details and other user actions.
+const WORKSHOP_AVATAR_CONCURRENCY = 3;
+const workshopAvatarQueue = [];
+let activeWorkshopAvatars = 0;
+
+function loadWorkshopAuthorAvatars(root, { priority = false } = {}) {
+    const avatars = root.querySelectorAll('.author-avatar[data-steam-id]');
+    if (priority) workshopAvatarQueue.unshift(...avatars);
+    else workshopAvatarQueue.push(...avatars);
+    drainWorkshopAvatarQueue();
+}
+
+function drainWorkshopAvatarQueue() {
+    while (activeWorkshopAvatars < WORKSHOP_AVATAR_CONCURRENCY && workshopAvatarQueue.length) {
+        const avatar = workshopAvatarQueue.shift();
+        if (!avatar.isConnected) continue;
+        activeWorkshopAvatars++;
+        const image = new Image();
+        image.alt = '';
+        image.decoding = 'async';
+        image.onerror = finishWorkshopAvatar;
+        image.onload = () => {
+            if (avatar.isConnected) avatar.replaceChildren(image);
+            finishWorkshopAvatar();
+        };
+        image.src = `/api/steam/workshop/author/${avatar.dataset.steamId}/avatar`;
+    }
+}
+
+function finishWorkshopAvatar() {
+    activeWorkshopAvatars--;
+    drainWorkshopAvatarQueue();
+}
+
 function renderSubscriptionsEmptyState(subscriptionsList, text) {
     const wrapper = document.createElement('div');
     wrapper.className = 'empty-state';
@@ -222,7 +268,7 @@ function renderSubscriptionsPage() {
             rawName: rawTitle,
             name: escapeHtml(rawTitle),
             author: escapeHtml(rawAuthor),
-            rawAuthor: rawAuthor,
+            avatar: workshopAuthorAvatar(item, rawAuthor),
             subscribedDate: item?.timeAdded ? new Date(item.timeAdded * 1000).toLocaleDateString() : (window.t ? window.t('steam.unknownDate') : '未知日期'),
             lastUpdated: item?.timeUpdated ? new Date(item.timeUpdated * 1000).toLocaleDateString() : (window.t ? window.t('steam.unknownDate') : '未知日期'),
             size: formatFileSize(item?.fileSizeOnDisk || item?.fileSize || 0),
@@ -269,7 +315,7 @@ function renderSubscriptionsPage() {
                 <div class="card-content">
                     <h3 class="card-title">${formattedItem.name}</h3>
                     <div class="author-info">
-                        <div class="author-avatar">${escapeHtml(String(formattedItem.rawAuthor).substring(0, 2).toUpperCase())}</div>
+                        ${formattedItem.avatar}
                         <span>${window.t ? window.t('steam.author') : '作者:'} ${formattedItem.author}</span>
                     </div>
                     <div class="card-info-grid">
@@ -298,6 +344,7 @@ function renderSubscriptionsPage() {
             </div>
         `;
     }).join('');
+    loadWorkshopAuthorAvatars(subscriptionsList);
 }
 
 function formatWorkshopCharacterNameList(names) {
@@ -637,7 +684,7 @@ function viewItemDetails(itemId) {
                 rawName: rawTitle,
                 name: escapeHtml(rawTitle),
                 author: escapeHtml(rawAuthor),
-                rawAuthor: rawAuthor,
+                avatar: workshopAuthorAvatar(item, rawAuthor),
                 subscribedDate: item.timeAdded ? new Date(item.timeAdded * 1000).toLocaleDateString() : (window.t ? window.t('steam.unknownDate') : '未知日期'),
                 lastUpdated: item.timeUpdated ? new Date(item.timeUpdated * 1000).toLocaleDateString() : (window.t ? window.t('steam.unknownDate') : '未知日期'),
                 size: formatFileSize(item.fileSize),
@@ -667,9 +714,6 @@ function viewItemDetails(itemId) {
                 statusClass = 'status-installed';
             }
 
-            // 获取作者头像（使用首字母作为占位符）
-            const authorInitial = escapeHtml(String(formattedItem.rawAuthor).substring(0, 2).toUpperCase());
-
             // 更新模态框内容
             document.getElementById('modalTitle').textContent = formattedItem.rawName;
 
@@ -681,7 +725,7 @@ function viewItemDetails(itemId) {
                 <p class="item-info-item">
                     <span class="item-info-label">${window.t ? window.t('steam.author') : '作者:'}</span>
                     <div class="author-info">
-                        <div class="author-avatar">${authorInitial}</div>
+                        ${formattedItem.avatar}
                         <span>${formattedItem.author}</span>
                     </div>
                 </p>
@@ -721,6 +765,7 @@ function viewItemDetails(itemId) {
             </div>
         `;
 
+            loadWorkshopAuthorAvatars(detailContent, { priority: true });
             // 打开模态框
             openModal();
         })
