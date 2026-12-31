@@ -10,6 +10,12 @@ from starlette.templating import Jinja2Templates
 from main_routers import pages_router
 
 
+@pytest.mark.parametrize("asset", ["live2d/live2d-presence-motion.js", "tutorial/encounter-host.css"])
+def test_late_loaded_tutorial_assets_participate_in_page_version(asset):
+    path = pages_router._PROJECT_ROOT / "static" / asset
+    assert path.is_file() and path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
+
+
 @pytest.mark.parametrize("bundled", [False, True])
 def test_optional_encounter_templates(monkeypatch, tmp_path, bundled):
     root = Path(__file__).resolve().parents[2]

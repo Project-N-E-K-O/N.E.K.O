@@ -69,19 +69,23 @@
         host.dispatchEvent(new host.CustomEvent(name, { detail }));
     }
 
+    function suppressFinaleInterruptions(active) {
+        emit('neko:home-tutorial-features-suppressed', { active, source: 'yui15-finale' });
+    }
+
     function open(run) {
         const { manager, day, source, replay } = run;
-        // The original theater must be allowed to open ordinary chat on its own.
-        // Keep only the scheduler's reservation during this last episode.
-        if (day !== 15) {
+        run.started = true;
+        run.generation = ++generation;
+        if (day === 15) {
+            // The theater needs ordinary chat unlocked. Pause proactive chat
+            // before releasing pending, which synchronously rearms its timer.
+            suppressFinaleInterruptions(true);
+        } else {
             manager.isTutorialRunning = true;
             host.isInTutorial = true;
             manager.activeAvatarFloatingGuideRound = day;
         }
-        run.started = true;
-        run.generation = ++generation;
-        // Clearing pending synchronously republishes the home interaction lock.
-        // The running flags must already own it, even during that notification.
         manager.clearStartupGreetingRelease('yui15-start');
         emit(day === 15 ? 'neko:yui15-finale-started' : 'neko:tutorial-started',
             { page: 'home', source, day, yui15: true, replay });
@@ -193,6 +197,7 @@
                 if (status === 'cancelled') releaseReservation(run, stopAuto);
                 if (run.started) finish(run, status, result?.afterChat);
             } finally {
+                if (run.started && run.day === 15) suppressFinaleInterruptions(false);
                 current = null;
                 manager.dispatchStartupGreetingRelease(run.started ? 'tutorial-' + EVENTS[status] : 'no-avatar-floating-round', {
                     day: run.day || undefined, source: run.source, rawReason: REASONS[status],

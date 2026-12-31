@@ -1661,6 +1661,8 @@
             if (node.story.ending) prompt.seatStage = 'waiting';
         }
         if (node.clip === 1601 || node.clip === 1604) {
+            // A failed append can give the question back to the same player.
+            if (!waitingForSeat && !activeSession.releasedByFreeText) delete activeSession.seatReleaseDecided;
             prompt.seatStage = waitingForSeat ? 'waiting' : 'question';
         }
         // Keep the invitation hint one-shot. The hiding question also needs
@@ -2020,6 +2022,9 @@
 
     async function finishSeat(session, clip) {
         if (clip !== 1605 && clip !== 1606) return false;
+        // Both buttons and interpreted choices have committed to an ending.
+        // Do not restore the question during playback or the end receipt.
+        session.seatReleaseDecided = true;
         const message = await seatLine(session, clip);
         if (!message || !await finishSeatRoute(session, 'icebreaker_handoff')) return false;
         if (activeSession !== session) return false;
@@ -2794,7 +2799,6 @@
                     return null;
                 }
                 session.freeTextInFlight = false;
-                if (!session.releasedByFreeText) delete session.seatReleaseDecided;
                 var currentNode = session.dayConfig && session.dayConfig.nodes
                     ? session.dayConfig.nodes[nodeId]
                     : null;

@@ -86,6 +86,40 @@ test('pending hands the interaction lock directly to days 1–14, but releases b
     }
 });
 
+test('the finale pauses proactive chat before unlocking the theater and resumes it on every exit', async t => {
+    const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
+    const source = flatDomainScript('static/app/app-proactive.js');
+    for (const status of ['completed', 'skipped', 'cancelled', 'failed']) {
+        const page = browser(t, {version:3, firstSeenDate:'2020-01-01', completedRounds:allDays.slice(0,14)});
+        const {w, manager, schedule} = page;
+        watchHomeLock(page);
+        const state = w.appState = {proactiveChatEnabled:true, proactiveNewsChatEnabled:true,
+            proactiveChatInterval:15, proactiveChatBackoffLevel:0, _proactiveSchedulerInitialized:true};
+        w.appConst = {};
+        w.eval(source);
+        w.scheduleProactiveChat();
+        assert.ok(state.proactiveChatTimer);
+        const trace = [];
+        function snapshot() {
+            trace.push([w.isNekoHomeTutorialInteractionLocked(), w.appProactive.canTriggerProactively(),
+                !!state.proactiveChatTimer]);
+        }
+        w.addEventListener('neko:home-tutorial-lock-changed', ({detail}) => {
+            if (!detail.locked) snapshot();
+        });
+        w.NekoYui15.run = async () => {
+            snapshot();
+            if (status === 'failed') throw new Error('theater unavailable');
+            return {status};
+        };
+        if (status === 'completed') await manager.checkAndStartTutorial();
+        else await schedule.replay(15);
+        snapshot();
+        assert.deepEqual(trace, [[false,false,false], [false,false,false], [false,true,true]], status);
+        w.stopProactiveChatSchedule();
+    }
+});
+
 test('a skip, cancellation or start failure returns the home lock exactly once', async t => {
     for (const why of ['skipped','cancelled','failed']) {
         const page = browser(t);

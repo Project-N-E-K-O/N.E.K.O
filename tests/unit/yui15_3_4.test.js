@@ -326,7 +326,7 @@ test('goodbye can hide the composer only while day four is at rest or calling ba
         assert.equal(root.NekoYui15.holdingRecall, false);
         return result.status;
     }
-    for (const cue of [{ step: 'rest' }, { line: '1-404' }, { step: 'kitty' }]) {
+    for (const cue of [{ step: 'rest' }, { line: '1-404' }, { step: 'kitty' }, { step: 'outro' }, { step: '' }, {}]) {
         assert.equal(await run(4, cue), 'completed');
         for (const key of ['mic', 'live', 'screen', 'recording', 'pending', 'leaving', 'readOnly', 'initial', 'awake']) {
             assert.equal(await run(4, cue, { [key]: true }), 'cancelled', key);
@@ -340,4 +340,6 @@ test('goodbye can hide the composer only while day four is at rest or calling ba
     }
     assert.equal(await run(3, { step: 'rest' }), 'cancelled');
     assert.equal(await run(4, { step: 'choice' }), 'cancelled');
+    assert.equal(await run(4, { step: '', line: '1-405' }), 'cancelled');
+    assert.equal(await run(3, { step: 'outro' }), 'cancelled');
 });

@@ -493,14 +493,16 @@
                 return Promise.reject(new TypeError('Invalid line duration'));
             }
             return new Promise((resolve, reject) => {
-                let audio, closeActor, unsubscribe, cancelFrame, deadline;
+                let audio, closeActor, unsubscribe, unsubscribeSettings, cancelFrame, deadline;
                 let seconds = 0, baseline, progress, generation = 0, warming;
                 const voice = window.appVolume?.voice;
+                const settings = window.NekoSettingsStore;
                 const slot = active = {finish, volume, suspend, run};
 
                 function volume() {
                     if (!audio) return;
-                    audio.muted = muted || !!voice?.isSilent?.() || !!window.appState?.speakerMuted;
+                    audio.muted = muted || !!voice?.isSilent?.() || !!window.appState?.speakerMuted
+                        || settings?.get?.('disableTts') === true;
                     audio.volume = clamp(voice?.gain?.() ?? 1);
                 }
                 function suspend() {
@@ -525,6 +527,7 @@
                     active = null;
                     suspend();
                     unsubscribe?.();
+                    unsubscribeSettings?.();
                     releaseAudio();
                     if (error) reject(error);
                     else resolve();
@@ -604,6 +607,9 @@
                                 audio.lang = lang || '';
                                 volume();
                                 unsubscribe = voice?.subscribe?.(volume);
+                                unsubscribeSettings = settings?.subscribe?.(change => {
+                                    if (change?.key === 'disableTts') volume();
+                                });
                                 audio.onended = ended;
                                 audio.onerror = silent;
                                 audio.src = url.href;

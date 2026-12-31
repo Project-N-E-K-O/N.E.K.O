@@ -95,6 +95,32 @@ test('the media playhead controls subtitles, #5286 and real Cubism mouth channel
     assert.equal(poses.length, count);
 });
 
+test('disableTts applies to recorded lessons and live setting changes without losing the cue clock', async t => {
+    const f = await fixture(t);
+    let disabled = true, listener;
+    f.ctx.NekoSettingsStore = {
+        get: key => key === 'disableTts' && disabled,
+        subscribe(fn) { listener = fn; return () => { listener = null; }; }
+    };
+    const times = [];
+    const done = f.player.play({...clip, onTime: time => times.push(time)});
+    const track = f.tracks[0];
+    assert.equal(track.muted, true);
+    await f.advance(100, .3);
+    assert.equal(times.at(-1), .3);
+    disabled = false;
+    listener({key:'disableTts'});
+    assert.equal(track.muted, false);
+    disabled = true;
+    listener({key:'disableTts'});
+    f.player.setMuted(false);
+    assert.equal(track.muted, true);
+    track.onended();
+    await done;
+    assert.equal(listener, null);
+    assert.equal(f.subscribers.size, 0);
+});
+
 test('muting is local, follows the volume channel and keeps the original performance clock', async t => {
     const f = await fixture(t);
     const done = f.player.play(clip);

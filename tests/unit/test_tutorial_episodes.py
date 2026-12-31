@@ -81,6 +81,66 @@ async def test_episode_step_waits_for_an_in_progress_character_read(host, monkey
         assert result["ok"] and result["path"] == "A"
 
 
+@pytest.mark.parametrize("operation", ["start", "interpret", "recognizing", "speak", "end"])
+@pytest.mark.parametrize("switched", [False, True])
+async def test_episode_requests_wait_for_character_read_and_recheck_owner(host, monkeypatch, operation, switched):
+    from main_routers.characters_router import crud
+
+    if operation == "start":
+        await _complete(host, 14, "default")
+        data = _page(host)
+    else:
+        data = await _start(host)
+    ticket = host._tutorial_theater
+    started, resume = asyncio.Event(), asyncio.Event()
+    if operation == "start":
+        call = api.icebreaker_route_start(_request(data))
+    elif operation == "speak":
+        host.tts_thread = _FakeAliveThread()
+        host.tts_ready = True
+        host.send_user_activity = AsyncMock()
+        call = api.icebreaker_speak(_speech(data))
+    elif operation == "end":
+        call = _end(data)
+    else:
+        llm = _FakeLlm('{"action":"release","reply":"好呀。"}')
+
+        async def recognize(messages):
+            started.set()
+            await resume.wait()
+            return await _FakeLlm.ainvoke(llm, messages)
+
+        llm.ainvoke = recognize
+        monkeypatch.setattr(api, "get_config_manager", _FakeConfigManager)
+        monkeypatch.setattr(api, "create_chat_llm_async", AsyncMock(return_value=llm))
+        call = api.icebreaker_free_text_interpret(_free(data))
+
+    if operation == "recognizing":
+        pending = asyncio.create_task(call)
+        await asyncio.wait_for(started.wait(), 2)
+    async with crud.character_config_mutation_lock:
+        if operation != "recognizing":
+            pending = asyncio.create_task(call)
+        resume.set()
+        await asyncio.sleep(0)
+        if switched:
+            crud.ensure_current_catgirl_switch_revision("another")
+            crud.ensure_current_catgirl_switch_revision(host.lanlan_name)
+    result = await asyncio.wait_for(pending, 2)
+    if operation == "start":
+        assert result["ok"] is not switched
+        assert (ticket.route is None) is switched
+    elif operation == "end":
+        assert ticket.route is None
+        assert host._tutorial_theater is (None if switched else ticket)
+    elif switched:
+        assert result["reason"] == "session_id_mismatch" and not result["ok"]
+    elif operation == "speak":
+        assert result["ok"] and result["audio_queued"]
+    else:
+        assert result["ok"] and result["reply"] == "好呀。"
+
+
 async def test_route_start_reports_only_the_time_left_on_the_confirmed_scene(host):
     await _complete(host, 14, "default")
     ticket = host._tutorial_theater

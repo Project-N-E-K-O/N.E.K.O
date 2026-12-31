@@ -1490,6 +1490,26 @@ test('an inactive state alone cannot replace a failed end receipt for ordinary c
   }
 });
 
+test('rebuilding while a chosen hiding ending awaits its receipt never reopens the question', async () => {
+  for (const typed of [false, true]) {
+    let ack;
+    const f = await shortMeeting({restore:'seat-1604', decisions:[{action:'choose', choice:'B'}],
+      request(route) { if (route === 'route/end') return new Promise(resolve => { ack = resolve; }); }});
+    f.submit(typed ? '藏在耳朵后面' : 'A', typed);
+    assert.ok(await waitFor(() => ack));
+    assert.equal(f.session().nodeId, 'seat-1604');
+    f.emit('pagehide');
+    ack({ok:true});
+    await assertSeatDoesNotResume(f);
+    const record = f.page.NekoNewUserIcebreakerState.readStore().days['1'];
+    assert.equal(record.seatInterrupted, true);
+    assert.equal(record.completed, false);
+    assert.equal(f.calls.filter(c => c.route === 'route/end').length, 1);
+    assert.deepEqual(offers(f), []);
+    assert.ok(!f.bridge.includes('icebreaker_galgame_handoff'));
+  }
+});
+
 test('reset, voice and a character switch retire pending candy handoffs before a late end receipt', async () => {
   for (const type of ['neko:new-user-icebreaker-reset', 'neko:voice-session-started', 'neko-character-switch-settled']) {
     let ack;

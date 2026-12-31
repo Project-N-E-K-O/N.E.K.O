@@ -384,6 +384,13 @@ async def _settle_episode_switch(name: str) -> None:
         pass
 
 
+async def _episode_still_playing(host, ticket, action: int) -> bool:
+    # Recheck the same action after a config read, including when the player
+    # switched away and back during an asynchronous operation.
+    await _settle_episode_switch(ticket.name)
+    return ticket.playing(host, action)
+
+
 @router.post("/tutorial-chat/step")
 async def tutorial_chat_step(request: Request):
     """Advance one edge of the confirmed episode, retaining only that exchange."""
@@ -410,8 +417,7 @@ async def tutorial_chat_step(request: Request):
         return {"ok": False, "reason": "invalid_path"}
     action = await _next_action(host, ticket)
     exchanges = await asyncio.to_thread(load_exchange, data["day"], data["branch"], path)
-    await _settle_episode_switch(data["lanlan_name"])
-    if not ticket.playing(host, action):
+    if not await _episode_still_playing(host, ticket, action):
         return {"ok": False, "reason": "stale_ticket"}
     from config.prompts.prompts_sys import normalize_sys_prompt_locale
 
@@ -586,6 +592,13 @@ async def icebreaker_route_start(request: Request):
     if not session_id:
         return {"ok": False, "reason": "missing_session_id"}
 
+    episode = (session_id.strip().lower().startswith(EPISODE_PREFIX)
+               or {"branch", "character_uid", "tid", "pid"} <= data.keys())
+    if episode:
+        # Do not wait for the character registry inside the route lock or
+        # consume a different confirmation published while we waited.
+        opening = getattr(get_session_manager().get(character_name), "_tutorial_theater", None)
+        await _settle_episode_switch(character_name)
     async with _get_icebreaker_route_lock(character_name):
         # Another kind of external route occupies this character (until its
         # exit flow finishes). The icebreaker is not a registered kind itself,
@@ -599,12 +612,11 @@ async def icebreaker_route_start(request: Request):
         active = _get_active_icebreaker_route_state(character_name)
         if _episode_active(active):
             return {"ok": False, "reason": "route_busy"}
-        if (session_id.strip().lower().startswith(EPISODE_PREFIX)
-                or {"branch", "character_uid", "tid", "pid"} <= data.keys()):
+        if episode:
             if active or slot_taken:
                 return {"ok": False, "reason": "route_busy"}
             target = _episode_ticket(request, data)
-            if not target:
+            if not target or target[1] is not opening:
                 return {"ok": False, "reason": "stale_ticket"}
             _, ticket = target
             _absorb_request_language(data, character_name)
@@ -647,6 +659,10 @@ async def icebreaker_route_end(request: Request):
     session_id = str(data.get("session_id") or "")
     reason = str(data.get("reason") or "icebreaker_end")
     interrupted = None
+    ending = None
+    if session_id.startswith(EPISODE_PREFIX):
+        ending = _get_active_icebreaker_route_state(character_name)
+        await _settle_episode_switch(character_name)
     async with _get_icebreaker_route_lock(character_name):
         active_state = _get_active_icebreaker_route_state(character_name)
         if active_state and session_id and session_id != str(active_state.get("session_id") or ""):
@@ -662,7 +678,7 @@ async def icebreaker_route_end(request: Request):
             # A departing page can release its own route even after a switch.
             # A generic cleanup without its exact identity cannot end it.
             owner = _episode_owner(request, data)
-            if not owner or active_state.get("_tutorial_owner") != owner:
+            if not owner or active_state is not ending or active_state.get("_tutorial_owner") != owner:
                 return {"ok": False, "reason": "session_id_mismatch"}
             host = get_session_manager().get(character_name)
             ticket = getattr(host, "_tutorial_theater", None)
@@ -897,6 +913,7 @@ async def icebreaker_free_text_interpret(request: Request):
 
     episode = _episode_active(state)
     if episode:
+        await _settle_episode_switch(character_name)
         target = _current_question(request, data, state)
         if not target or len(target[1].path) == 3:
             return {"ok": False, "reason": "session_id_mismatch", "handled": False}
@@ -918,7 +935,7 @@ async def icebreaker_free_text_interpret(request: Request):
 
     if episode:
         action = await _next_action(host, ticket)
-        if not ticket.playing(host, action):
+        if not await _episode_still_playing(host, ticket, action):
             return {"ok": False, "reason": "session_id_mismatch", "handled": False}
 
     try:
@@ -926,7 +943,7 @@ async def icebreaker_free_text_interpret(request: Request):
     except Exception as exc:
         logger.warning("icebreaker free-text: failed to read emotion API config: %s", exc)
         return {"ok": False, "reason": "llm_api_not_configured", "error": str(exc)}
-    if episode and not ticket.playing(host, action):
+    if episode and not await _episode_still_playing(host, ticket, action):
         return {"ok": False, "reason": "session_id_mismatch", "handled": False}
     model = (api_config or {}).get("model")
     if not model:
@@ -944,7 +961,7 @@ async def icebreaker_free_text_interpret(request: Request):
             max_retries=1,
             max_completion_tokens=ICEBREAKER_FREE_TEXT_OUTPUT_MAX_TOKENS,
         )
-        if episode and not ticket.playing(host, action):
+        if episode and not await _episode_still_playing(host, ticket, action):
             return {"ok": False, "reason": "session_id_mismatch", "handled": False}
         prompt_data = dict(data)
         # Only the confirmed ticket can supply scene facts. Never copy an
@@ -988,7 +1005,7 @@ async def icebreaker_free_text_interpret(request: Request):
 
     # A skip or reload can retire the scene during recognition. Even a
     # restored session with the same public ID has a new owner.
-    if episode and not ticket.playing(host, action):
+    if episode and not await _episode_still_playing(host, ticket, action):
         return {"ok": False, "reason": "session_id_mismatch", "handled": False}
     if requested_session_id.startswith(CANDY_SESSION_PREFIX):
         stale_response = _stale_icebreaker_session_response(
@@ -1165,6 +1182,7 @@ async def icebreaker_speak(request: Request):
         return stale_response
     target = None
     if _episode_active(state):
+        await _settle_episode_switch(character_name)
         target = _current_question(request, data, state)
         if not target:
             return {"ok": False, "reason": "session_id_mismatch", "audio_sent": False}
@@ -1223,7 +1241,7 @@ async def icebreaker_speak(request: Request):
         }
     if guard:
         speech_id = result.get("speech_id") or ""
-        if not guard():
+        if not await _episode_still_playing(mgr, ticket, action):
             from main_logic.tutorial_theater import interrupt
 
             await interrupt(mgr, speech_id)

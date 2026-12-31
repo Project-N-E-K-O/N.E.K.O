@@ -78,11 +78,15 @@
     const voice = (lang, key) => '/static/assets/tutorial/yui15/' + lang + '/' + key + '.mp3' + version;
     function canceled() { return {status: 'cancelled'}; }
     // Goodbye hides the composer through the voice bridge even with no call.
-    // Only the fourth lesson's cat and recall steps can own that hidden state.
-    function catHidesComposer() {
+    // Only the recall steps reserve the return button. Skipping recall can
+    // leave the cat asleep through the transition and final card.
+    function catHidesComposer(includeClosing = false) {
         if (current?.day !== 4) return false;
         const cue = current.view?.layer.dataset;
-        if (cue?.step !== 'rest' && cue?.step !== 'kitty' && cue?.line !== '1-404') return false;
+        if (!cue) return false;
+        const recall = cue.step === 'rest' || cue.step === 'kitty' || cue.line === '1-404';
+        const closing = cue.step === 'outro' || (!cue.step && !cue.line);
+        if (!recall && !(includeClosing && closing)) return false;
         const session = root.nekoSessionControl;
         return !root.isMicStarting && !root.appState?.voiceStartPending
             && session?.isMicActive?.() === false && session.isMicRecording?.() === false
@@ -95,7 +99,7 @@
             || root.nekoTerminalControl?.isReadonly?.() || root.nekoTerminalControl?.isHandoverPending?.()
             || (current?.day !== 15 && (root.nekoTheaterRuntime?.isActive?.()
                 || root.nekoTheaterRuntime?.blocksOrdinaryChat?.()))
-            || root.appState?.isRecording || (root.appState?.voiceChatActive && !catHidesComposer());
+            || root.appState?.isRecording || (root.appState?.voiceChatActive && !catHidesComposer(true));
     }
     function lifetime(cancel, signal) {
         root.addEventListener('pagehide', cancel, { once: true, signal });
