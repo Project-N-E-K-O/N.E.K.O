@@ -104,6 +104,22 @@ async def test_truncated_wav_never_reaches_asr(metadata):
     media.transcribe.assert_not_awaited()
 
 
+async def test_truncated_stereo_wav_above_download_cap_never_reaches_asr():
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as stream:
+        stream.setnchannels(2)
+        stream.setsampwidth(2)
+        stream.setframerate(48000)
+        stream.writeframes(bytes(192_000))  # Only one second of a declared minute.
+    data = bytearray(buf.getvalue())
+    data[4:8] = (11_520_036).to_bytes(4, "little")
+    data[40:44] = (11_520_000).to_bytes(4, "little")
+    media = engine(bytes(data))
+    item, = records(await media.prepare("cat", "", [attachment("audio")], check=AsyncMock()))
+    assert item["status"] == "unavailable" and item["reason"] == "audio_truncated"
+    media.transcribe.assert_not_awaited()
+
+
 async def test_invalid_or_silk_audio_never_claims_transcription():
     media = engine(b"#!SILK_V3invalid")
     text = await media.prepare("cat", "", [attachment("audio")], check=AsyncMock())

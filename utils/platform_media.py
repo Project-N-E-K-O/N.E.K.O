@@ -6,13 +6,20 @@ import base64
 import io
 import ipaddress
 import socket
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin
 
 from yarl import URL
 
 from config import platform_settings as settings
 from utils.public_dns import is_public_address, is_public_hostname, public_dns_addresses
+
+_MEDIA_DNS_POOL = ThreadPoolExecutor(
+    max_workers=settings.PLATFORM_MEDIA_CONCURRENCY, thread_name_prefix="platform-media-dns",
+)
+_MEDIA_DNS_SLOTS = threading.BoundedSemaphore(settings.PLATFORM_MEDIA_CONCURRENCY)
 
 
 class MediaError(ValueError):
@@ -21,6 +28,23 @@ class MediaError(ValueError):
 
 class MediaNotReadError(MediaError):
     """Preflight or headers rejected before reading any response body."""
+
+
+async def _bounded_getaddrinfo(host: str, port: int, family: int) -> list:
+    """Limit outstanding target lookups across event loops, including cancelled downloads."""
+    # Wait inside the download deadline, never in the executor's unbounded queue.
+    while not _MEDIA_DNS_SLOTS.acquire(blocking=False):
+        await asyncio.sleep(0.01)
+    try:
+        lookup = _MEDIA_DNS_POOL.submit(
+            socket.getaddrinfo, host, port, type=socket.SOCK_STREAM, family=family,
+        )
+    except RuntimeError:  # Executor shutdown.
+        _MEDIA_DNS_SLOTS.release()
+        raise MediaNotReadError("media_dns_failed") from None
+    # Cancelling the asyncio wrapper cannot stop a running native lookup.
+    lookup.add_done_callback(lambda _: _MEDIA_DNS_SLOTS.release())
+    return await asyncio.wrap_future(lookup)
 
 
 async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
@@ -34,9 +58,7 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
     class PublicResolver(aiohttp.abc.AbstractResolver):
         async def resolve(self, host, port=0, family=socket.AF_INET):
             try:
-                rows = await asyncio.get_running_loop().getaddrinfo(
-                    host, port, type=socket.SOCK_STREAM, family=family,
-                )
+                rows = await _bounded_getaddrinfo(host, port, family)
             except (OSError, UnicodeError):
                 raise MediaNotReadError("media_dns_failed") from None
             try:
@@ -195,8 +217,8 @@ def _check_wav_length(data: bytes) -> None:
     while offset + 8 <= len(data):
         size = int.from_bytes(data[offset + 4:offset + 8], "little")
         if data[offset:offset + 4] == b"data":
-            # Streaming encoders use zero or oversized placeholders (e.g. SoX's 0x7FFFF000).
-            if len(data) - offset - 8 < size <= settings.PLATFORM_MEDIA_MAX_BYTES:
+            # Streaming encoders use zero or placeholders near or above 2 GiB (e.g. SoX's 0x7FFFF000).
+            if len(data) - offset - 8 < size < 0x7FFF0000:
                 raise MediaError("audio_truncated")
             return
         offset += 8 + size + (size & 1)  # RIFF chunks are word-aligned.
