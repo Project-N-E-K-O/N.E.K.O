@@ -621,6 +621,10 @@ async def test_chat_video_only(monkeypatch, mime) -> None:
         assert response.headers["content-type"] == mime
         assert b"".join([chunk async for chunk in response.body_iterator]) == expected
     assert _video_response(4, "bytes=5-", fetch).status_code == 416
+    assert _video_response(4, "bytes=-0", fetch).status_code == 416
+    full = _video_response(4, "bytes=0-0,3-3", fetch, mime)
+    assert full.status_code == 200
+    assert b"".join([chunk async for chunk in full.body_iterator]) == b"1234"
     for header in ("bytes=0-9223372036854775807", "bytes=-" + "9" * 5000):
         response = _video_response(4, header, fetch, mime)
         assert response.status_code == 206

@@ -333,6 +333,8 @@ else:
 | 文件大小 | `MAX_SOURCE_IMAGE_BYTES` = 33554432（32 MiB） | `ValueError` |
 | 宽 × 高 | `MAX_SOURCE_IMAGE_PIXELS` = 16777216 | `ValueError` |
 | 转成 JPEG 之后的大小 | `MAX_UPLOADED_IMAGE_BYTES` = 8388608（8 MiB） | `ValueError` |
+| 滚动 60 秒内的上传请求 | 每个插件 120 次，每个插件服务器 480 次 | `RuntimeError` |
+| 上传并发和排队 | 每个插件并发 1 个，每个服务器并发 4 个，最多 8 个排队，等待上限 1 秒 | `RuntimeError` |
 | 最长边 | `MAX_IMAGE_EDGE` = 2048 | 缩小，不报错 |
 | `timeout` | 3 秒，最多 30 | `TimeoutError` |
 

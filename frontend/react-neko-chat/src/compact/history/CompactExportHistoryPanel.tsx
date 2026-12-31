@@ -225,7 +225,8 @@ function getStableCompactHistoryHash(seed: string) {
 
 function hasRichCompactHistoryContent(message: ChatMessage) {
   return message.blocks.some(
-    block => block.type === 'image' || block.type === 'video' || block.type === 'sticker' || block.type === 'buttons' || block.type === 'html_card',
+    block => block.type === 'image' || block.type === 'video' || block.type === 'sticker'
+      || block.type === 'buttons' || block.type === 'html_card' || block.type === 'task_outcome',
   );
 }
 

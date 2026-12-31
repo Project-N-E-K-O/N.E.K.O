@@ -347,6 +347,9 @@ class PluginCommunicationResourceManager:
             current_loop = asyncio.get_running_loop()
             task_loop = consumer_task.get_loop()
             if task_loop is current_loop:
+                if consumer_task is self._video_consumer_task:
+                    await _cancel_and_wait(consumer_task)
+                    continue
                 if consumer_task in self._polling_tasks:
                     # Parked in poll: wake it now rather than waiting up to
                     # QUEUE_GET_TIMEOUT. _poll_transport turns this into one
@@ -902,7 +905,7 @@ class PluginCommunicationResourceManager:
                         "request_id": request_id,
                         "error": {
                             "code": "image_upload_failed",
-                            "message": str(exc),
+                            "message": str(exc) or "media queue timeout",
                         },
                     }
                 await self.transport.send_response(response)

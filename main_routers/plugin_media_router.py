@@ -114,7 +114,7 @@ async def get_plugin_media(image_id: str) -> Response:
 
 @router.get("/media/video/{token}")
 async def get_plugin_video(token: str, request: Request) -> Response:
-    from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_TYPES
+    from config.video_media import MAX_VIDEO_BYTES, VIDEO_TYPES
 
     if not re.fullmatch("[a-f0-9]{64}", token):
         raise HTTPException(status_code=404)
@@ -150,7 +150,8 @@ async def get_plugin_video(token: str, request: Request) -> Response:
     size, _ = await fetch(0, 0)
     if not 0 < size <= MAX_VIDEO_BYTES:
         raise HTTPException(status_code=502)
-    return _video_response(size, request.headers.get("range"), fetch, mime)
+    byte_range = None if "if-range" in request.headers else request.headers.get("range")
+    return _video_response(size, byte_range, fetch, mime)
 
 
 def _video_response(size: int, byte_range: str | None, fetch, mime: str = "video/mp4") -> Response:
@@ -159,7 +160,9 @@ def _video_response(size: int, byte_range: str | None, fetch, mime: str = "video
         "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
     }
     match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", byte_range or "bytes=0-")
-    left, right = match.groups() if match else ("", "")
+    if not match or not any(match.groups()):
+        byte_range = None
+    left, right = match.groups() if byte_range and match else ("0", "")
     # Saturate oversized values before int() while retaining leading-zero semantics.
     if left:
         left = (left.lstrip("0") or "0")[:len(str(size)) + 1]

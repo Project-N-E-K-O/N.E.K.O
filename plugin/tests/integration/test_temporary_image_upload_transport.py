@@ -82,9 +82,9 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
                 out.mux(stream.encode())
             import os
             sample = os.environ.get("NEKO_TEST_VIDEO_PATH")
-            payload = Path(sample).read_bytes() if sample else buf.getvalue()
+            payload = await asyncio.to_thread(Path(sample).read_bytes) if sample else buf.getvalue()
             assert host.video_endpoint != host.image_uplink_endpoint
-            with Path(sample).open("rb") if sample else BytesIO(payload) as stream:
+            with BytesIO(payload) as stream:
                 video, image = await asyncio.gather(
                     ctx.media.upload(stream, mime="video/mp4"),
                     ctx.images.upload(_png_bytes(), mime="image/png"),
@@ -128,9 +128,11 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
         finally:
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
-            await manager.shutdown()
-            child.close()
-            host.close()
+            try:
+                await asyncio.wait_for(manager.shutdown(), timeout=0.4)
+            finally:
+                child.close()
+                host.close()
 
     asyncio.run(_run())
 

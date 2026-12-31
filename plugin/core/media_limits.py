@@ -53,5 +53,5 @@ class UploadGate:
             self._owners.discard(owner)
 
 
-IMAGES = UploadGate(active=4, waiting=8, per_plugin=30, total=120, wait_seconds=1)
+IMAGES = UploadGate(active=4, waiting=8, per_plugin=120, total=480, wait_seconds=1)
 VIDEOS = UploadGate(active=2, waiting=4, per_plugin=4, total=16, wait_seconds=5)

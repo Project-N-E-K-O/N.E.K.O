@@ -29,6 +29,8 @@ def test_reject_other_containers(data, mime, error):
 
 @pytest.mark.parametrize(("fmt", "mime", "codec", "target"), [
     ("mov", "quicktime", "libx264", "mp4"),
+    ("mov", "quicktime", "libx265", "mp4"),
+    ("matroska", "x-matroska", "libaom-av1", "webm"),
     ("matroska", "x-matroska", "libx264", "mp4"),
     ("matroska", "x-matroska", "libvpx-vp9", "webm"),
     ("ipod", "x-m4v", "libx264", "mp4"),
@@ -39,8 +41,12 @@ def test_remux(fmt, mime, codec, target):
     import av
 
     data = BytesIO()
+    options = {"timecode": "00:00:00:00"} if fmt == "mov" and codec == "libx264" else {}
     with av.open(data, "w", format=fmt) as out:
         stream = out.add_stream(codec, rate=10)
+        stream.metadata.update(options)
+        if codec == "libx265":
+            stream.codec_context.codec_tag = "hvc1"
         stream.width = stream.height = 64
         frame = av.VideoFrame(64, 64, "yuv420p")
         for plane in frame.planes:
@@ -48,9 +54,16 @@ def test_remux(fmt, mime, codec, target):
         out.mux(stream.encode(frame))
         out.mux(stream.encode())
     result = BytesIO()
+    if options:
+        data.seek(0)
+        with av.open(data) as source:
+            assert source.streams.data
     assert _validate(data, "video/" + mime, result) == "video/" + target
     result.seek(0)
     with av.open(result) as clip:
+        assert not clip.streams.data
+        if codec == "libx265":
+            assert clip.streams.video[0].codec_context.codec_tag == "hvc1"
         assert next(clip.decode(video=0)).width == 64
 
 
@@ -63,8 +76,9 @@ async def test_new_first_chunk_replaces_interrupted_upload(monkeypatch):
     chunk = video_store.VIDEO_CHUNK
     packet = bytes(4) + (chunk + 1).to_bytes(4) + bytes(1 + chunk)
     socket = AsyncMock()
-    socket.poll.side_effect = [True, True, asyncio.CancelledError()]
-    socket.recv.side_effect = [b"secret:" + key * 16 + packet for key in (b"a", b"b")]
+    socket.getsockopt = Mock(side_effect=[1, 1, 0, 0, 0])
+    socket.poll.side_effect = [True, True, True, asyncio.CancelledError()]
+    socket.recv.side_effect = [b"bad", b"extra"] + [b"secret:" + key * 16 + packet for key in (b"a", b"b")]
     limits = Mock()
     limits.acquire = AsyncMock()
     monkeypatch.setattr(video_store, "VIDEOS", limits)
@@ -72,6 +86,6 @@ async def test_new_first_chunk_replaces_interrupted_upload(monkeypatch):
     monkeypatch.setattr(video_store.tempfile, "TemporaryFile", Mock(side_effect=files))
     with pytest.raises(asyncio.CancelledError):
         await video_store.receive_videos(socket, "secret", "demo")
-    assert socket.send.await_args_list == [call(b"next"), call(b"next")]
+    assert socket.send.await_args_list == [call(b"error"), call(b"next"), call(b"next")]
     assert limits.release.call_count == limits.acquire.await_count == 2
     assert all(f.closed for f in files)

@@ -6,6 +6,8 @@ import secrets
 import threading
 import time
 
+import zmq
+
 from plugin.core.media_limits import VIDEOS
 from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_INPUTS, VIDEO_TYPES
 
@@ -84,7 +86,7 @@ def _validate(
         "enable_drefs": "0", "use_absolute_path": "0", "protocol_whitelist": "pipe",
     }) as clip:
         if len(clip.streams.video) != 1 or len(clip.streams.audio) > 1 or (
-            len(clip.streams) != 1 + len(clip.streams.audio)
+            any(s.type not in ("video", "audio", "data") for s in clip.streams)
         ):
             raise ValueError("expected one video and optional audio")
         video = clip.streams.video[0]
@@ -108,8 +110,11 @@ def _validate(
             raise ValueError("incompatible tracks")
         target = "webm" if webm else "mp4"
         with av.open(output, "w", format=target) as dest:
-            streams = {s.index: dest.add_stream_from_template(s) for s in clip.streams}
-            for packet in clip.demux():
+            tracks = [video, *clip.streams.audio]
+            streams = {s.index: dest.add_stream_from_template(s, opaque=True) for s in tracks}
+            if codec == "hevc" and target == "mp4":
+                streams[video.index].codec_context.codec_tag = "hvc1"
+            for packet in clip.demux(tracks):
                 if not packet.size:
                     continue
                 if output.tell() + packet.size > MAX_VIDEO_BYTES:
@@ -183,6 +188,10 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
             frame = await socket.recv()
             reply = b"error"
             try:
+                if socket.getsockopt(zmq.RCVMORE):
+                    while socket.getsockopt(zmq.RCVMORE):
+                        await socket.recv()
+                    continue
                 if not secrets.compare_digest(frame[:len(prefix)], prefix):
                     continue
                 packet = memoryview(frame)[len(prefix):]

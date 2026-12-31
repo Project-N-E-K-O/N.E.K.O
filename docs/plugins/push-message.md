@@ -333,6 +333,8 @@ The upload alone shows nothing and tells her nothing. Push the part soon and do 
 | File size | `MAX_SOURCE_IMAGE_BYTES` = 33554432 (32 MiB) | `ValueError` |
 | Width × height | `MAX_SOURCE_IMAGE_PIXELS` = 16777216 | `ValueError` |
 | Size after the conversion to JPEG | `MAX_UPLOADED_IMAGE_BYTES` = 8388608 (8 MiB) | `ValueError` |
+| Upload requests per rolling 60 seconds | 120 per plugin, 480 per plugin server | `RuntimeError` |
+| Concurrent uploads and queue | 1 active per plugin, 4 active per server, 8 waiting up to 1 s | `RuntimeError` |
 | Longest edge | `MAX_IMAGE_EDGE` = 2048 | Scaled down, no error |
 | `timeout` | 3 seconds, at most 30 | `TimeoutError` |
 
