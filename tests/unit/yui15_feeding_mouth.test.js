@@ -43,12 +43,16 @@ async function feeding(reduced = false) {
             return true;
         }
     };
+    const bites = [];
     const window = Object.assign(new EventTarget(), {
         live2dManager: manager, innerWidth: 600, innerHeight: 450, performance: {now: () => ms}, appState: {}
     });
     const document = {createElement: element, elementFromPoint: () => covering ? null : canvas};
     script.runInNewContext({
-        window, document, AbortController, Audio: class { pause() {} },
+        window, document, AbortController, Audio: class {
+            async play() { bites.push(this.volume); }
+            pause() {}
+        },
         requestAnimationFrame(f) { frames.add(f); return f; }, cancelAnimationFrame(f) { frames.delete(f); }
     });
     const t = {
@@ -82,9 +86,23 @@ async function feeding(reduced = false) {
         assert.equal(frames.size, 0);
         return count;
     }
-    return { window, manager, model, frame, input, hit, writes, spoken, bounces, close,
+    return { window, manager, model, frame, input, hit, writes, spoken, bounces, close, bites, t,
         cover(v) { covering = v; }, voice(v) { speaking = v !== null; manager.mouthValue = v ?? 0; } };
 }
+
+test('each bite uses the current system effects gain without changing the feed count', async () => {
+    for (const muted of [false, true]) {
+        const f = await feeding();
+        f.t.muted = muted;
+        f.hit();
+        f.window.getSfxGain = () => 0;
+        f.hit();
+        f.window.getSfxGain = () => .5;
+        f.hit();
+        assert.deepEqual(f.bites, muted ? [] : [.35, .175]);
+        assert.equal(await f.close(), 3);
+    }
+});
 
 test('only an exposed hit target opens the mouth, smoothly and proportionally', async () => {
     const f = await feeding();

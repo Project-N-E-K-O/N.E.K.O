@@ -819,21 +819,25 @@
                 }
                 broadcastIcebreakerClearChoicePromptSource(SOURCE, 'icebreaker_session_restore', characterName);
                 clearPendingGuideEndStateDay(String(session.day || ''));
+                // A saved answer can outlive its reaction. Only present the
+                // next line if it had not reached chat before the rebuild.
+                var pendingSeatLine = snapshot.dayConfig === scripts.firstSeat &&
+                    session.dayConfig.nodes[session.nodeId].clip === 1604 &&
+                    snapshot.entry.pendingNodeId === session.nodeId;
                 markDay(session.day, {
                     started: true,
                     completed: false,
                     lanlanName: session.lanlanName,
                     sessionId: session.sessionId,
                     nodeId: session.nodeId,
-                    pendingNodeId: '',
+                    pendingNodeId: pendingSeatLine ? session.nodeId : '',
                     updatedAt: Date.now()
                 });
-                var presentationPromise = setChoicePrompt(
-                    session.dayConfig.nodes[session.nodeId],
-                    session.localeData,
-                    0
-                );
+                var presentationPromise = pendingSeatLine
+                    ? deliverNode(session.nodeId)
+                    : setChoicePrompt(session.dayConfig.nodes[session.nodeId], session.localeData, 0);
                 return presentationPromise.then(function (presented) {
+                    if (activeSession !== session) return false;
                     if (presented) return true;
                     clearChoicePrompt();
                     if (activeSession === session) activeSession = null;
@@ -1863,16 +1867,19 @@
         return activeSession === session;
     }
 
-    // A deliberate exit releases the persisted wait without inventing a completion.
-    // A rebuild only keeps unanswered questions resumable.
-    function recordSeatExit(session, skipped) {
+    // A late choice or exit must not overwrite another character's session.
+    function updateStoredSeat(session, patch) {
         var store = readStore();
         var entry = store?.days?.['1'];
         if (entry?.sessionId !== session.sessionId || entry.lanlanName !== session.lanlanName
             || entry.started !== true || entry.completed === true || !session.dayConfig.nodes[entry.nodeId]?.clip) return;
-        if (skipped) entry.seatSkipped = true;
-        else entry.seatInterrupted = true;
+        Object.assign(entry, patch);
         writeStore(store);
+    }
+
+    // A deliberate exit releases the persisted wait without inventing a completion.
+    function recordSeatExit(session, skipped) {
+        updateStoredSeat(session, skipped ? {seatSkipped: true} : {seatInterrupted: true});
     }
 
     function skipSeat(signal) {
@@ -2202,9 +2209,17 @@
         });
         return Promise.resolve(choiceWritePromise).then(function (recorded) {
             if (recorded !== true || activeSession !== session) return false;
-            if (option.reaction) return seatLine(session, option.reaction).then(function (message) {
-                return message ? deliverNode(option.next) : false;
-            });
+            if (option.reaction) {
+                // Advance just the durable cursor after the choice receipt.
+                // The live node still owns its reaction until playback ends.
+                if (clip === 1601 && session.dayConfig.nodes[option.next]?.clip === 1604) {
+                    const next = option.next;
+                    updateStoredSeat(session, {nodeId: next, pendingNodeId: next, updatedAt: Date.now()});
+                }
+                return seatLine(session, option.reaction).then(function (message) {
+                    return message && activeSession === session ? deliverNode(option.next) : false;
+                });
+            }
             if (option.next) return deliverNode(option.next);
             if (option.handoffKey) return completeWithHandoff(option);
             return false;

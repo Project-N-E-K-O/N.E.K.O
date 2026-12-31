@@ -27,7 +27,7 @@ import re
 import time
 from collections import deque
 from datetime import datetime  # noqa: F401 - late-bound by reply_turn
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 from fastapi import WebSocketDisconnect
 from config import (
     SESSION_ARCHIVE_TRIGGER_TOKENS,  # noqa: F401 - read by reply_turn at wrap-up
@@ -3628,6 +3628,7 @@ class TurnMixin:
         audio_completion_timeout: float = 45.0,
         speech_correlation_id: str = "",
         speech_guard: Callable[[], bool] | None = None,
+        settle_speech_guard: Callable[[], Awaitable[None]] | None = None,
         proactive_guard: Callable[[], bool] | None = None,
         on_published: Callable[[float], None] | None = None,
     ) -> dict:
@@ -3723,7 +3724,17 @@ class TurnMixin:
                 result["turn_end_emitted"] = await finish_turn("interrupted mirror speech")
             return result
 
-        if guarded and not may_publish():
+        async def still_publishable():
+            if may_publish():
+                return True
+            # A short config read can temporarily block a tutorial voice.
+            # Only wait outside locks, then recheck the exact turn and owner.
+            if settle_speech_guard is None or self.current_speech_id != turn_id:
+                return False
+            await settle_speech_guard()
+            return may_publish()
+
+        if guarded and not await still_publishable():
             return preempted()
         if mirror_text:
             sent = await self.send_character_response(
@@ -3791,7 +3802,7 @@ class TurnMixin:
             }
 
         await self.ensure_tts_pipeline_alive()
-        if guarded and not may_publish():
+        if guarded and not await still_publishable():
             return await stop_delivery(mirror_text)
         self._remember_game_speech_correlation(turn_id, speech_correlation_id)
         audio_queued = False

@@ -708,7 +708,7 @@ function assertCandyChat(f, branch, claimed = false) {
 // exercising the original graph. The fixture below shares their real chat bridge.
 async function shortMeeting({ lang = 'zh-CN', decisions = [], restore, desktop = false, play, request, now, boolAck,
   prior = 'icebreaker-day1-candy-prior', owner, expectPrompt = true, replay = false, prepareSeat, prepareAfterChat, stateUnavailable, appState,
-  waitForOpening = true } = {}) {
+  waitForOpening = true, stored } = {}) {
   const lines = require('../../static/tutorial/yui15/dialogue/' + lang + '.json');
   const locale = require('../../static/tutorial/icebreaker/locales/' + lang + '.json');
   const messages = [], prompts = [], calls = [], clips = [], attempts = [], bridge = [];
@@ -737,7 +737,7 @@ async function shortMeeting({ lang = 'zh-CN', decisions = [], restore, desktop =
       };
       if (restore) {
         win.__NEKO_MANAGED_WINDOW_REBUILD__ = true;
-        win.localStorage.setItem('neko.new_user_icebreaker.v1', JSON.stringify({
+        win.localStorage.setItem('neko.new_user_icebreaker.v1', stored || JSON.stringify({
           version: 1, days: { 1: { nodeId: restore, sessionId: prior, lanlanName: 'Neko',
             started: true, completed: false, updatedAt: Date.now() } },
         }));
@@ -1576,6 +1576,50 @@ test('a takeover reported by the player leaves the next line unspoken', async ()
   assert.deepEqual(f.prompts.map(p => p.seatStage), ['question', 'question', 'waiting']);
   assert.equal(f.calls.filter(c => c.route === 'route/end').length, 1);
   assert.equal(f.page.NekoNewUserIcebreakerState.hasCompletedDay('1'), false);
+});
+
+test('a rebuild before the first choice receipt keeps the original seat question', async () => {
+  let confirm;
+  const f = await shortMeeting({desktop:true, request(route) {
+    if (route === 'choice') return new Promise(resolve => { confirm = resolve; });
+  }});
+  f.submit('A');
+  assert.ok(await waitFor(() => confirm));
+  f.emit('pagehide');
+  confirm({ok:true});
+  await new Promise(resolve => setImmediate(resolve));
+  const stored = f.page.localStorage.getItem('neko.new_user_icebreaker.v1');
+  const next = await shortMeeting({restore:true, stored});
+  assert.equal(next.session().nodeId, 'seat-1601');
+  assert.deepEqual(next.clips, []);
+  assert.equal(currentSkip(next)(), true);
+});
+
+test('a rebuild during the first recorded reaction delivers only the unanswered hiding question', async () => {
+  for (const typed of [false, true]) {
+    let reaction;
+    const f = await shortMeeting({desktop:true, decisions:[{action:'choose', choice:'B'}], play(id, {signal}) {
+      if (id !== 1602 && id !== 1603) return true;
+      reaction = signal;
+      return new Promise(resolve => signal.addEventListener('abort', () => resolve(false)));
+    }});
+    f.submit(typed ? '你先坐吧' : 'A', typed);
+    assert.ok(await waitFor(() => reaction));
+    f.emit('pagehide');
+    assert.ok(reaction.aborted);
+    const saved = () => f.page.localStorage.getItem('neko.new_user_icebreaker.v1');
+    const next = await shortMeeting({restore:true, stored:saved()});
+    assert.equal(next.session().nodeId, 'seat-1604');
+    assert.deepEqual(next.clips, [1604]);
+    assert.equal(next.messages.filter(m => m.icebreaker?.seatClip === 1604).length, 1);
+    assert.equal(next.prompts.at(-1).day1SeatHint, 'hide');
+    assert.ok(!next.calls.some(c => c.route === 'choice'));
+    next.emit('pagehide');
+    const last = await shortMeeting({restore:true, stored:next.page.localStorage.getItem('neko.new_user_icebreaker.v1')});
+    assert.equal(last.session().nodeId, 'seat-1604');
+    assert.deepEqual(last.clips, []);
+    assert.equal(currentSkip(last)(), true);
+  }
 });
 
 test('reset during the reaction aborts playback before the hiding question', async () => {

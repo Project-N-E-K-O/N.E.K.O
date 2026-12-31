@@ -216,6 +216,12 @@
         return new Promise(resolve => launch({ signal, lang, runId, muted, resolve }));
     }
 
+    function suppressInterruptions(active) {
+        window.dispatchEvent(new CustomEvent('neko:home-tutorial-features-suppressed', {
+            detail: { active, source: 'tutorial-encounter' }
+        }));
+    }
+
     function launch(finale) {
         if (current || window.isInTutorial || window.isNekoHomeTutorialPending || !window.t
             || (finale && (finale.signal?.aborted || !ordinary()))) {
@@ -340,9 +346,13 @@
             finale?.signal?.removeEventListener('abort', interrupt);
             window.removeEventListener('pagehide', interrupt);
             frame?.remove();
-            dialog.close();
-            dialog.remove();
-            finale?.resolve(chat ? { status:outcome, chat:true } : { status:outcome });
+            try {
+                dialog.close();
+                dialog.remove();
+            } finally {
+                if (!current) suppressInterruptions(false);
+                finale?.resolve(chat ? { status:outcome, chat:true } : { status:outcome });
+            }
         }
         function interrupt() { dispose('cancelled'); }
         function leave() {
@@ -536,6 +546,10 @@
             window.addEventListener('neko:gal-stage', yieldToTheater, { signal });
             window.addEventListener('focus', yieldToTheater, { signal });
         }
+        // Manual menu and query launches have no scheduler. Keep this
+        // dialog's lifetime independent of the scheduled finale's own hold.
+        suppressInterruptions(true);
+        if (current !== run) return;
         try { dialog.showModal(); }
         catch (_) { interrupt(); return; }
         if (finale) void begin();

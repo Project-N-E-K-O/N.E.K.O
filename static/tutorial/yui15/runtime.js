@@ -80,19 +80,22 @@
     // Goodbye hides the composer through the voice bridge even with no call.
     // Only the recall steps reserve the return button. Skipping recall can
     // leave the cat asleep through the transition and final card.
-    function catHidesComposer(includeClosing = false) {
+    function catHidesComposer(includeTransitions = false) {
         if (current?.day !== 4) return false;
         const cue = current.view?.layer.dataset;
         if (!cue) return false;
         const recall = cue.step === 'rest' || cue.step === 'kitty' || cue.line === '1-404';
         const closing = cue.step === 'outro' || (!cue.step && !cue.line);
-        if (!recall && !(includeClosing && closing)) return false;
+        // A tap during 404 can advance the lesson before the avatar returns.
+        // Keep the committed return until its completion or abort event.
+        const returning = current.recalling === true;
+        if (!recall && !(includeTransitions && (closing || returning))) return false;
         const session = root.nekoSessionControl;
         return !root.isMicStarting && !root.appState?.voiceStartPending
             && session?.isMicActive?.() === false && session.isMicRecording?.() === false
             && session.isScreenSharing?.() === false
             && (root.isNekoGoodbyeModeActive?.() === true || root.pngtuberManager?._goodbyeClicked === true
-                || (cue.step === 'kitty' && current.recalling === true));
+                || returning);
     }
     function forbidden() {
         return root.nekoWindowRole?.leaving || root.appState?.isSwitchingCatgirl
@@ -108,7 +111,7 @@
         const run = current;
         if (run?.day === 4) {
             root.addEventListener('neko:cat-return-commit', () => {
-                if (run.view?.layer.dataset.step === 'kitty' && catHidesComposer()) run.recalling = true;
+                if (catHidesComposer(true)) run.recalling = true;
             }, { signal });
             const settled = () => { run.recalling = false; };
             root.addEventListener('neko:cat-return-complete', settled, { signal });

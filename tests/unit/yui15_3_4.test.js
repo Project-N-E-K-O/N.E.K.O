@@ -316,6 +316,7 @@ test('goodbye can hide the composer only while day four is at rest or calling ba
             if (options.returning) {
                 events.get('neko:cat-return-commit')?.();
                 asleep = false;
+                if (options.nextLine) cue.line = options.nextLine;
                 if (options.settle) events.get('neko:cat-return-' + options.settle)?.();
             }
             poll();
@@ -328,17 +329,23 @@ test('goodbye can hide the composer only while day four is at rest or calling ba
     }
     for (const cue of [{ step: 'rest' }, { line: '1-404' }, { step: 'kitty' }, { step: 'outro' }, { step: '' }, {}]) {
         assert.equal(await run(4, cue), 'completed');
+        assert.equal(await run(4, cue, { returning: true }), 'completed', JSON.stringify(cue));
+        for (const extra of [{ awake: true }, { mic: true }, { live: true }, { screen: true },
+            { pending: true }, { recording: true }, { settle: 'abort' }, { settle: 'complete' }]) {
+            assert.equal(await run(4, cue, { returning: true, ...extra }), 'cancelled');
+        }
         for (const key of ['mic', 'live', 'screen', 'recording', 'pending', 'leaving', 'readOnly', 'initial', 'awake']) {
             assert.equal(await run(4, cue, { [key]: true }), 'cancelled', key);
         }
     }
     assert.equal(await run(4, { step: 'kitty' }, { basic: true }), 'completed');
     assert.equal(await run(4, { step: 'kitty' }, { theater: true }), 'cancelled');
-    assert.equal(await run(4, { step: 'kitty' }, { returning: true }), 'completed');
-    for (const extra of [{ awake: true }, { mic: true }, { live: true }, { settle: 'abort' }, { settle: 'complete' }]) {
-        assert.equal(await run(4, { step: 'kitty' }, { returning: true, ...extra }), 'cancelled');
-    }
     assert.equal(await run(3, { step: 'rest' }), 'cancelled');
+    // The return ball is hidden before the avatar and composer finish restoring.
+    assert.equal(await run(4, { line: '1-404' }, { returning: true, nextLine: '1-405' }), 'completed');
+    assert.equal(await run(4, { line: '1-404' }, {
+        returning: true, nextLine: '1-405', settle: 'abort'
+    }), 'cancelled');
     assert.equal(await run(4, { step: 'choice' }), 'cancelled');
     assert.equal(await run(4, { step: '', line: '1-405' }), 'cancelled');
     assert.equal(await run(3, { step: 'outro' }), 'cancelled');

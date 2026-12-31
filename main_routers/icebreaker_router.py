@@ -296,7 +296,10 @@ async def _speak_icebreaker_line_via_project_tts(
         mirror_text=mirror_text,
         emit_turn_end_after=emit_turn_end,
         interrupt_audio=interrupt_audio,
-        **({"speech_guard": speech_guard} if speech_guard else {}),
+        **({
+            "speech_guard": speech_guard,
+            "settle_speech_guard": lambda: _settle_episode_switch(mgr.lanlan_name),
+        } if speech_guard else {}),
     )
 
 
@@ -464,6 +467,10 @@ async def _tutorial_request(request: Request, *, finish: bool, daily: bool = Fal
         return None, error
     from .terminal_control import current_viewing_controller, read_identity
 
+    if finish:
+        # Both finale and daily confirmations (including withdrawals) must
+        # check the controller and the ticket after the same config read.
+        await _settle_episode_switch(data["lanlan_name"])
     manager = get_session_manager().get(data["lanlan_name"])
     holder = current_viewing_controller(manager) if manager else None
     if (not holder or (daily and manager.lanlan_name != data["lanlan_name"])

@@ -184,7 +184,9 @@
             spark.style.top = p.y + 'px';
             spark.addEventListener('animationend', () => spark.remove(), { once: true });
             if (sound && !t.muted && !window.appState?.speakerMuted) {
-                sound.volume = 0.35;
+                const gain = Number(window.getSfxGain?.() ?? 1);
+                if (gain <= 0) return;
+                sound.volume = 0.35 * (Number.isFinite(gain) ? Math.min(gain, 1) : 1);
                 sound.currentTime = 0;
                 sound.play().catch(() => {});
             }

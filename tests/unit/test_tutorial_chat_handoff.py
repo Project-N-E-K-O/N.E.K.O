@@ -46,6 +46,27 @@ async def _complete(host, day=14, branch="default"):
     return data
 
 
+@pytest.mark.parametrize("kind", ["daily", "withdraw", "theater"])
+@pytest.mark.parametrize("switched", [False, True])
+async def test_finish_waits_for_config_read_but_rejects_a_switch_back(host, kind, switched):
+    if kind == "theater":
+        data, finish = await _begin(), api.tutorial_theater_finish
+    else:
+        data, finish = await _reserve(host), api.tutorial_chat_finish
+        data["completed"] = kind != "withdraw"
+    async with crud.character_config_mutation_lock:
+        pending = asyncio.create_task(finish(_request(data)))
+        await asyncio.sleep(0)
+        if switched:
+            crud.ensure_current_catgirl_switch_revision("another")
+            crud.ensure_current_catgirl_switch_revision(host.lanlan_name)
+    result = await asyncio.wait_for(pending, 2)
+    if switched:
+        assert not result["ok"] and result["reason"] == "stale_ticket"
+    else:
+        assert result["ok"] and result["status"] == ("cancelled" if kind == "withdraw" else "pending")
+
+
 @pytest.mark.parametrize("locale", ["zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
 async def test_all_scenes_follow_the_server_locale_and_never_include_player_drafts(host, locale):
     for day in range(1, 15):

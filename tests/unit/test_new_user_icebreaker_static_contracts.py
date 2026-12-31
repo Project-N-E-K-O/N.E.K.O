@@ -1152,7 +1152,9 @@ def test_icebreaker_bootstrap_restores_only_an_incomplete_session_and_rebinds_it
         < restore.index("if (!activateSession(session, revision))")
         < restore.index("return endIcebreakerRoute(session, 'icebreaker_start_cancelled')")
         < restore.index("broadcastIcebreakerClearChoicePromptSource")
-        < restore.index("var presentationPromise = setChoicePrompt(")
+        < restore.index("var presentationPromise = pendingSeatLine")
+        < restore.index("deliverNode(session.nodeId)")
+        < restore.index("setChoicePrompt(session.dayConfig.nodes[session.nodeId]")
     )
     # Both first delivery and restoration must use the same guarded owner switch.
     activate = runtime.split("function activateSession(session, revision)", 1)[1].split("\n    }", 1)[0]
@@ -1171,8 +1173,8 @@ def test_icebreaker_bootstrap_restores_only_an_incomplete_session_and_rebinds_it
     assert "session.dayConfig.nodes[session.nodeId]" in restore
     assert "sessionId: activeSession.sessionId" in runtime.split("function setChoicePrompt(", 1)[1].split("\n    }", 1)[0]
     assert "clearPendingGuideEndStateDay(String(session.day || ''));" in restore
-    assert "var presentationPromise" in restore
-    assert "var presentationPromise = setChoicePrompt(" in restore
+    assert "snapshot.entry.pendingNodeId === session.nodeId" in restore
+    assert "if (activeSession !== session) return false;" in restore
     assert "icebreaker_restore_presentation_failed" in restore
 
     snapshot_matcher = runtime.split("function findRestorableDaySnapshot", 1)[1].split(

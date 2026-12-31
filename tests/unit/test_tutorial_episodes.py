@@ -486,6 +486,39 @@ async def test_timer_releases_exactly_the_live_route_and_its_audio(host, monkeyp
     host.interrupt_mirror_speech.assert_awaited_once()
 
 
+@pytest.mark.parametrize("switched", [False, True])
+async def test_config_read_during_voice_preparation_rechecks_the_original_action(host, switched):
+    from main_routers.characters_router import crud
+
+    data = await _start(host)
+    ready, release = asyncio.Event(), asyncio.Event()
+
+    async def prepare():
+        ready.set()
+        await release.wait()
+
+    host.send_user_activity = AsyncMock()
+    host.tts_thread = _FakeAliveThread()
+    host.tts_ready = True
+    host.ensure_tts_pipeline_alive = prepare
+    host._enqueue_tts_text_chunk = Mock()
+    speaking = asyncio.create_task(api.icebreaker_speak(_speech(data)))
+    await asyncio.wait_for(ready.wait(), 2)
+    async with crud.character_config_mutation_lock:
+        release.set()
+        await asyncio.sleep(0)
+        if switched:
+            crud.ensure_current_catgirl_switch_revision("another")
+            crud.ensure_current_catgirl_switch_revision(host.lanlan_name)
+    result = await asyncio.wait_for(speaking, 2)
+    if switched:
+        assert not result["ok"] and not result["audio_sent"]
+        host._enqueue_tts_text_chunk.assert_not_called()
+    else:
+        assert result["ok"] and result["audio_queued"]
+        host._enqueue_tts_text_chunk.assert_called_once()
+
+
 @pytest.mark.parametrize("replacement", ["close", "new_message"])
 async def test_preparing_a_voice_line_must_yield_to_the_next_action(host, replacement):
     data = await _start(host)

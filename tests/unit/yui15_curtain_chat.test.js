@@ -120,6 +120,46 @@ async function scene({ desktop = false, manual = false, finish = {}, enabled = t
         close:()=>dialog.children.find(n=>n.className==='encounter-close').onclick(), reveal:async()=>{uncover(); await flush();}};
 }
 
+test('manual rehearsal pauses proactive chat for the lifetime of the dialog without releasing other owners', t => {
+    const { JSDOM } = require('jsdom');
+    const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
+    const sourceText = flatDomainScript('static/app/app-proactive.js');
+    for (const exit of ['close', 'pagehide', 'failed', 'overlap']) {
+        const dom = new JSDOM('<body></body>', {url:'https://example.invalid/', runScripts:'outside-only'});
+        t.after(() => dom.window.close());
+        const w = dom.window;
+        w.t = key => key;
+        w.appConst = {};
+        const state = w.appState = {proactiveChatEnabled:true, proactiveNewsChatEnabled:true,
+            proactiveChatInterval:15, proactiveChatBackoffLevel:0, _proactiveSchedulerInitialized:true};
+        w.HTMLDialogElement.prototype.showModal = () => { if (exit === 'failed') throw Error('unavailable'); };
+        w.HTMLDialogElement.prototype.close = () => {};
+        w.eval(sourceText);
+        source.runInContext(dom.getInternalVMContext());
+        w.scheduleProactiveChat();
+        const other = active => w.dispatchEvent(new w.CustomEvent('neko:home-tutorial-features-suppressed',
+            {detail:{source:'yui15-finale',active}}));
+        assert.ok(state.proactiveChatTimer);
+        w.NekoTutorialEncounter.open();
+        if (exit !== 'failed') {
+            assert.ok(w.document.getElementById('neko-encounter'));
+            assert.equal(w.appProactive.canTriggerProactively(), false);
+            assert.equal(state.proactiveChatTimer, null);
+            if (exit === 'overlap') other(true);
+            if (exit === 'pagehide') w.dispatchEvent(new w.Event('pagehide'));
+            else w.document.querySelector('#neko-encounter .nk-btn--ghost').click();
+            if (exit === 'overlap') {
+                assert.equal(state.proactiveChatTimer, null);
+                other(false);
+            }
+        }
+        assert.equal(w.document.getElementById('neko-encounter'), null);
+        assert.ok(state.proactiveChatTimer);
+        assert.equal(w.appProactive.canTriggerProactively(), true);
+        w.stopProactiveChatSchedule();
+    }
+});
+
 test('explicit Web carry follows the cover and actual input focus, only once', async () => {
     const s = await scene();
     await s.carry('a');
