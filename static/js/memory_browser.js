@@ -4130,6 +4130,7 @@
 
         const list = document.getElementById('memory-file-list');
         if (list) {
+            memoryRoleNameResizeObserver?.disconnect();
             list.innerHTML = '';
             const item = document.createElement('li');
             item.className = 'memory-role-note is-limited';
@@ -4337,6 +4338,14 @@
         molili: 'character.cardOriginMolili'
     };
 
+    // 在同一按钮内移到来源图标时不会再次触发 pointerenter，提示的显隐却会改变名字可用的宽度。
+    const memoryRoleNameResizeObserver = window.ResizeObserver ? new ResizeObserver(function (entries) {
+        for (const { target } of entries) {
+            const button = target.closest('.cat-btn');
+            if (button?.matches(':hover, :focus-visible')) syncMemoryRoleNameOverflow(button);
+        }
+    }) : null;
+
     function syncMemoryRoleNameOverflow(button) {
         const viewport = button?.querySelector('.memory-role-name-viewport');
         const roleName = viewport?.querySelector('.memory-role-name');
@@ -4447,6 +4456,7 @@
     async function loadMemoryFileList() {
         const roleListRequestId = ++memoryRoleListRequestId;
         const ul = document.getElementById('memory-file-list');
+        memoryRoleNameResizeObserver?.disconnect();
         ul.innerHTML = `<li class="memory-role-note">${window.t ? window.t('memory.loading') : '加载中...'}</li>`;
         try {
             const resp = await fetch('/api/memory/recent_files');
@@ -4496,6 +4506,7 @@
                     roleName.title = catName;
                     roleNameViewport.appendChild(roleName);
                     btn.appendChild(roleNameViewport);
+                    memoryRoleNameResizeObserver?.observe(roleNameViewport);
 
                     const syncNameOverflow = () => syncMemoryRoleNameOverflow(btn);
                     btn.addEventListener('pointerenter', syncNameOverflow);

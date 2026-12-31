@@ -4474,6 +4474,34 @@ def test_memory_browser_short_role_list_fits_with_source_tooltip(
 
 
 @pytest.mark.frontend
+def test_memory_browser_role_name_scrolls_only_while_source_takes_its_space(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    name = "测试来源提示前后名字宽度变化"
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=[f"recent_{name}.json"], current_catgirl=name,
+    )
+    mock_page.goto(f"{running_server}/memory_browser")
+    role = mock_page.locator('#memory-file-list .cat-btn[aria-current="true"]')
+    expect(role.locator(".memory-role-source")).to_have_count(1, timeout=10000)
+    _open_role_list(mock_page)
+    _settle_animations(mock_page.locator("#memory-role-panel"))
+
+    # Moving between the name and its source never leaves the button.
+    overflow = re.compile(r"\bis-name-overflowing\b")
+    role.hover()
+    expect(role).not_to_have_class(overflow)
+    role.locator(".memory-role-source").hover()
+    expect(role).to_have_class(overflow)
+    assert role.locator(".memory-role-name").evaluate(
+        """name => parseFloat(name.style.getPropertyValue('--memory-role-name-shift'))
+            === name.parentElement.clientWidth - name.scrollWidth"""
+    )
+    role.hover()
+    expect(role).not_to_have_class(overflow)
+
+
+@pytest.mark.frontend
 def test_memory_browser_compact_role_panel_stays_inside_low_viewport(
     mock_page: Page,
     running_server: str,
