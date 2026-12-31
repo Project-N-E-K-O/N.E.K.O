@@ -715,6 +715,24 @@ _HOPSCOTCH_REASONING = RouterReasoningConfig(
     },
     efforts=HOPSCOTCH_REASONING_EFFORT,
 )
+# QuickSilver Pro (api.quicksilverpro.io/v1). Ids are bare. Observed (2026-12-31, reasoning tokens
+# on a short arithmetic prompt):
+#   - deepseek-v4.1-flash-1214 thinks by default (37-54). thinking:{type:disabled} and
+#     enable_thinking:false are ignored (38-71); top-level reasoning_effort=none gives 0 and low
+#     keeps thinking on (43-51), so the effort table replaces the native DeepSeek form.
+#   - Gemini ids reject Google's extra_body.google form with 400 "Unsupported request field(s)"
+#     and take a top-level reasoning_effort, placed on the upstream floor.
+#   - GLM-5.3 / 5.4, Kimi K3.1 Pro, Qwen4-Max and GPT-6 Luna accept their registered forms.
+QUICKSILVERPRO_REASONING_EFFORT: dict[str, tuple[str, str]] = {
+    "deepseek-v4.1-flash-1214": ("none", "low"),
+    "gemini-3.5-flash-lite": ("minimal", "low"),
+    "gemini-4-hydrogen": ("low", "low"),
+}
+_QUICKSILVERPRO_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={"deepseek-v4.1-flash-1214": "deepseek-v4.1-flash"},
+    efforts=QUICKSILVERPRO_REASONING_EFFORT,
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -746,6 +764,7 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "martllm": _MARTLLM_REASONING,
     "worldrouter": _WORLDROUTER_REASONING,
     "hopscotch": _HOPSCOTCH_REASONING,
+    "quicksilverpro": _QUICKSILVERPRO_REASONING,
     "tencent_token_plan": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama_cloud": _LOWERCASE_MINIMAX_REASONING,
     "opencode_go": _LOWERCASE_MINIMAX_REASONING,
@@ -1004,6 +1023,11 @@ EXTRA_BODY_KIMI_MEMORY_THINKING = {"reasoning_effort": "low"}
 # otherwise; plan requests take low as low (docs read 2026-12-27, not tested with a real key).
 # https://docs.bigmodel.cn/cn/guide/capabilities/thinking.md
 EXTRA_BODY_GLM_PLAN_MEMORY_THINKING = {"reasoning_effort": "low"}
+# QuickSilver Pro (observed 2026-12-31, history review of 6-150 turns, cap 8192): gpt-6-luna, the
+# memory default, uses 226-662 reasoning tokens at low against 2129 unset, and all 9 replies were
+# whole JSON. deepseek-v4.1-flash-1214 and qwen4-35b-a3b think 1.9k-8k there at any effort above
+# none and sometimes run into the cap, so neither is the memory default.
+EXTRA_BODY_QUICKSILVERPRO_MEMORY_THINKING = {"reasoning_effort": "low"}
 
 
 def memory_thinking_extra_body(dialect: str | None, output_cap: int) -> dict | None:
@@ -1490,11 +1514,12 @@ DIALECT_CACHE_PROVIDER: dict[str, str] = {
 # (relays never got the body flag before, and an unknown gateway may reject it).
 DIALECTS_WITHOUT_BODY_CACHE: frozenset[str] = frozenset({API_PROTOCOL_DASHSCOPE})
 
-# Dialects whose memory-thinking body differs from their row's. The GLM Coding Plan shares the
+# Dialects whose memory-thinking body differs from their row's, or that have no row. The GLM Coding Plan shares the
 # ``glm`` row, which also serves pay-as-you-go models below GLM-5.2 (memory default
 # glm-4.7-flash) that have no documented reasoning_effort.
 DIALECT_MEMORY_THINKING_EXTRA_BODY: dict[str, dict] = {
     "glm_coding_plan": EXTRA_BODY_GLM_PLAN_MEMORY_THINKING,
+    "quicksilverpro": EXTRA_BODY_QUICKSILVERPRO_MEMORY_THINKING,
 }
 
 

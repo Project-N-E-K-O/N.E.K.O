@@ -209,6 +209,11 @@ def _model_ids() -> list[str]:
 
 MODEL_IDS = _model_ids()
 
+# Registered ids whose thinking form a router that joined after the dialect switch
+# replaces: the address lookup has no row for it, so there is nothing to compare.
+# test_router_reasoning.py covers these.
+POST_SWITCH_EFFORTS = {'quicksilverpro': frozenset(P.QUICKSILVERPRO_REASONING_EFFORT)}
+
 
 def test_target_inventory_is_complete():
     """The inventory covers the regional / plan variants the dialect tables collapse."""
@@ -266,6 +271,8 @@ def _mismatches(dialect: str, url: str, *, body_cache: bool = True) -> list[str]
               _legacy_cache(url, model=model))
         check(f'{model}: router model', P.resolve_router_model(model, dialect),
               _legacy_resolve_router_model(model, url))
+        if model in POST_SWITCH_EFFORTS.get(dialect, ()):
+            continue
         regular = P.get_extra_body(model, dialect)
         focus = P.focus_extra_body(model, dialect)
         if model not in own_bodies:
@@ -421,7 +428,7 @@ def test_openai_client_request_matches_the_address_lookup(dialect, url, provider
                 for name in ('x-dashscope-session-cache', 'x-opencode-session', 'x-api-key'):
                     if name in headers and name not in {k.lower() for k in cache['default_headers']}:
                         problems.append(f'{model}: extra header {name}')
-                if explicit:
+                if explicit or model in POST_SWITCH_EFFORTS.get(dialect, ()):
                     continue
                 for label, overrides, source in (
                     ('regular', {}, _legacy_get_extra_body(model, url) or None),

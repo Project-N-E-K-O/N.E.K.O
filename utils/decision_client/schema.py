@@ -65,6 +65,7 @@ _SYSTEMONE_ROUTER_DIALECTS = frozenset({
 # and rejects them on chat completions (observed 2026-11-25).
 _DIALECT_NATIVE_MODELS: dict[str, tuple[frozenset[str], str]] = {
     "silicon": (frozenset({"kev-4b", "semif"}), "systemone"),
+    "quicksilverpro": (frozenset({"jev-1.13", "trio-spark-v1.3"}), "systemone"),
 }
 _OPENROUTER_DIALECT = "openrouter"
 _GEMINI_DIALECT = "gemini"
