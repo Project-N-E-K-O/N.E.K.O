@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import CompactExportHistoryPanel, { isCompactExportMessageSelectable } from './CompactExportHistoryPanel';
+import { useCompactHistory } from './useCompactHistory';
 import { parseChatMessage } from '../../message-schema';
 import compactChatStyles from '../../styles.css?inline';
 
@@ -306,6 +307,241 @@ describe('CompactExportHistoryPanel', () => {
       }
       requestAnimationFrameSpy.mockRestore();
     }
+  });
+
+  function stubHistoryResize(className = 'compact-export-history-scroll-content') {
+    let resize: () => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (target.classList.contains(className)) {
+          resize = () => this.callback(
+            [{ target, contentRect: { width: 280 } } as ResizeObserverEntry],
+            this as unknown as ResizeObserver,
+          );
+        }
+      }
+      disconnect() {}
+    });
+    return () => act(() => resize());
+  }
+
+  it.each([true, false])('handles message wrapping before paint with auto-follow set to %s', autoScrollToBottom => {
+    const resizeContent = stubHistoryResize();
+    try {
+      const { container } = renderPanel({ previewOpen: false, visibilityState: 'open', autoScrollToBottom });
+      const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+      scroll.scrollTop = 120;
+      Object.defineProperties(scroll, { scrollHeight: { value: 640 }, clientHeight: { value: 200 } });
+      // 换行后内容变高，等到下一帧才跟随会先画出旧消息。
+      resizeContent();
+      expect(scroll.scrollTop).toBe(autoScrollToBottom ? 440 : 120);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['resize', 'scroll'],
+    ['resize', 'image'],
+    ['surface', 'scroll'],
+    ['surface', 'image'],
+  ])('keeps following when %s reports a clamp and %s arrives as content grows again', (source, event) => {
+    const resizeContent = stubHistoryResize();
+    try {
+      const props = createPanelProps({ previewOpen: false, visibilityState: 'open', autoScrollToBottom: true });
+      const { container } = render(<CompactExportHistoryPanel {...props} />);
+      const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+      let height = 640;
+      Object.defineProperties(scroll, { scrollHeight: { get: () => height }, clientHeight: { value: 200 } });
+      resizeContent();
+      expect(scroll.scrollTop).toBe(440);
+
+      // 变宽时浏览器把视口限制在新底边。前一次的 scroll 送达前，换行或图片可能再次增高内容。
+      height = 540;
+      scroll.scrollTop = 340;
+      if (source === 'surface') {
+        // 图片可能在 ResizeObserver 前补回全部高度，此时没有中间尺寸通知。
+        fireEvent(window, new CustomEvent('neko:compact-surface-layout-change', { detail: { width: 480 } }));
+      } else {
+        resizeContent();
+      }
+      height = 640;
+      if (event === 'scroll') {
+        fireEvent.scroll(scroll);
+        expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(true);
+        resizeContent();
+      } else {
+        const image = document.createElement('img');
+        scroll.appendChild(image);
+        fireEvent.load(image);
+      }
+      expect(scroll.scrollTop).toBe(440);
+      fireEvent.scroll(scroll);
+      expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([1, 0.5])('stops following after scrolling up %s px at a time past the bottom threshold', step => {
+    const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
+    const { container, rerender } = render(<CompactExportHistoryPanel {...props} />);
+    const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+    let height = 640;
+    Object.defineProperties(scroll, { scrollHeight: { get: () => height }, clientHeight: { value: 200 } });
+    scroll.scrollTop = 440;
+    fireEvent.scroll(scroll);
+    for (let distance = step; distance <= 30; distance += step) {
+      scroll.scrollTop = 440 - distance;
+      fireEvent.scroll(scroll);
+    }
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(true);
+    scroll.scrollTop -= step;
+    fireEvent.scroll(scroll);
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(false);
+
+    height += 100;
+    rerender(<CompactExportHistoryPanel {...props} messages={[message, { ...message, id: 'new' }]} />);
+    expect(scroll.scrollTop).toBe(410 - step);
+  });
+
+  it.each(['send', 'open'])('resumes following when the parent batches scrolling up and %s', action => {
+    const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
+    const { result } = renderHook(() => useCompactHistory({
+      messages: props.messages,
+      compactHistoryOpenRequest: undefined,
+      isMessageHidden: () => false,
+      theaterActive: false,
+      isCompactSurface: true,
+    }));
+    act(() => result.current.openCompactExportHistory({ persist: false }));
+    const { container, rerender } = render(<CompactExportHistoryPanel {...props} {...result.current.panelProps} />);
+    const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+    Object.defineProperties(scroll, { scrollHeight: { value: 640 }, clientHeight: { value: 200 } });
+    scroll.scrollTop = 310;
+    act(() => {
+      fireEvent.scroll(scroll);
+      if (action === 'send') result.current.restoreCompactExportHistoryToBottomForOutgoingMessage();
+      else result.current.openCompactExportHistory({ persist: false });
+    });
+    // 父组件合并了 false → true，只有回底请求发生变化。
+    rerender(<CompactExportHistoryPanel {...props} {...result.current.panelProps} />);
+    expect(scroll.scrollTop).toBeGreaterThanOrEqual(440);
+  });
+
+  it.each([
+    { source: 'manual', topBeforeLoad: 310, follow: false },
+    { source: 'pending', topBeforeLoad: 310, follow: false },
+    { source: 'cumulative', topBeforeLoad: 409, follow: false },
+    { source: 'within threshold', topBeforeLoad: 410, follow: true },
+    { source: 'auto', topBeforeLoad: 440, follow: true },
+  ])('respects $source scrolling while an image loads', async ({ source, topBeforeLoad, follow }) => {
+    const props = createPanelProps({ previewOpen: false, visibilityState: 'open', autoScrollToBottom: true });
+    const { container } = render(<CompactExportHistoryPanel {...props} />);
+    const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+    const image = document.createElement('img');
+    scroll.appendChild(image);
+    let height = 640;
+    let top = 0;
+    Object.defineProperties(scroll, {
+      scrollHeight: { get: () => height },
+      clientHeight: { value: 200 },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 200); } },
+    });
+
+    fireEvent.load(image);
+    expect(scroll.scrollTop).toBe(440);
+    // 图片可能在用户上翻后、浏览器派发 scroll 前加载，也可能在父组件回传新状态前加载。
+    if (source !== 'auto') {
+      fireEvent.scroll(scroll);
+      // 上翻 29px 仍跟随，下一次滚动是否跨过阈值要按累计距离判断。
+      if (source === 'cumulative' || source === 'within threshold') {
+        scroll.scrollTop = 411;
+        fireEvent.scroll(scroll);
+        expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(true);
+      }
+      scroll.scrollTop = topBeforeLoad;
+      if (source === 'manual') fireEvent.scroll(scroll);
+    }
+    height += 100;
+    // 对照组只有前一次钉底产生的 scroll 事件晚到，仍应跟随新底边。
+    if (source === 'auto') fireEvent.scroll(scroll);
+    fireEvent.load(image);
+    const expected = follow ? 540 : topBeforeLoad;
+    expect(scroll.scrollTop).toBe(expected);
+    await act(async () => {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(scroll.scrollTop).toBe(expected);
+    fireEvent.scroll(scroll);
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(follow);
+  });
+
+  it.each([
+    { growth: 'resize', next: 'shrink', expectedTop: 440 },
+    { growth: 'resize', next: 'message', expectedTop: 460 },
+    { growth: 'transition', next: 'message', expectedTop: 460 },
+    { growth: 'transition', next: 'scroll', expectedTop: 460 },
+    { growth: 'transition', next: 'manual', expectedTop: 300 },
+    { growth: 'simultaneous', next: 'message', expectedTop: 380 },
+    { growth: 'simultaneous', next: 'scroll', expectedTop: 380 },
+    { growth: 'simultaneous', next: 'message', expectedTop: 360 },
+    { growth: 'simultaneous', next: 'scroll', expectedTop: 360 },
+    { growth: 'resize', next: 'small scroll', expectedTop: 520 },
+    { growth: 'transition', next: 'small scroll', expectedTop: 520 },
+    { growth: 'before commit', next: 'message', expectedTop: 460 },
+    { growth: 'before commit', next: 'small scroll', expectedTop: 520 },
+    { growth: 'before commit', next: 'manual', expectedTop: 300 },
+  ])('handles $next after viewport growth ($growth), ending at $expectedTop', ({ growth, next, expectedTop }) => {
+    const resizeViewport = stubHistoryResize('compact-export-history-scroll');
+    const props = createPanelProps({ previewOpen: false, autoScrollToBottom: true });
+    const { container, rerender } = render(<CompactExportHistoryPanel {...props} />);
+    vi.unstubAllGlobals();
+    const scroll = container.querySelector<HTMLElement>('.compact-export-history-scroll')!;
+    let height = 200;
+    let content = 640;
+    let top = 440;
+    Object.defineProperties(scroll, {
+      clientHeight: { get: () => height },
+      // React 提交之前，旧消息仍在 DOM 中。模拟没有任何尺寸或滚动通知的动画帧。
+      scrollHeight: { get: () => growth === 'before commit' && scroll.querySelectorAll('article').length === 1
+        ? 640 : content },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, content - height); } },
+    });
+    const refresh = () => act(() => { window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh')); });
+    refresh();
+    fireEvent.scroll(scroll);
+    if (growth === 'simultaneous') {
+      // 用户上翻后，内容与视口同次增高。即便恰好停在 360，也没有观察到收紧。
+      top = expectedTop;
+      height = 280;
+    } else {
+      if (next === 'small scroll') {
+        top -= 29;
+        fireEvent.scroll(scroll);
+        height += 20;
+      } else {
+        height = 280;
+        top = 360;
+      }
+      // 视口先增高。拖动会派发布局事件，工具栏 CSS 过渡只会触发尺寸监听。
+      if (growth === 'resize') refresh();
+      if (growth === 'transition') resizeViewport();
+    }
+    if (next === 'shrink') {
+      height = 200;
+      refresh();
+    } else {
+      if (next === 'manual') top -= 60;
+      if (next === 'small scroll') top -= 5;
+      content += 100;
+      if (next === 'scroll') fireEvent.scroll(scroll);
+      rerender(<CompactExportHistoryPanel {...props} messages={[message, { ...message, id: 'new' }]} />);
+    }
+    expect(scroll.scrollTop).toBe(expectedTop);
+    fireEvent.scroll(scroll);
+    expect(props.onAutoScrollToBottomChange).toHaveBeenLastCalledWith(expectedTop === content - height);
   });
 
   it('re-pins the history list to the bottom on geometry refresh only while shrinking and auto-following', () => {

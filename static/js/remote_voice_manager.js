@@ -129,7 +129,8 @@
         state.status.textContent = uncertain && code !== 'LOCAL_SAVE_FAILED_AFTER_UPDATE' ? t('uncertain') : (
             t(errorKeys[code] || (error.status === 409 ? 'contextChanged' : 'requestFailed'))
         );
-        state.status.classList.add('remote-voice-error');
+        state.status.classList.add(state.listActions && errorKeys[code] === 'configureFirst'
+            ? 'remote-voice-setup' : 'remote-voice-error');
     }
 
     function dialog(provider, title) {
@@ -154,18 +155,31 @@
         heading.id = 'remoteVoiceTitle';
         const closer = button('close', close, 'remote-voice-close nk-btn nk-btn--ghost nk-btn--sm');
         closer.setAttribute('aria-label', t('close'));
-        header.append(heading, closer);
-        state.panel.append(header);
         const select = document.getElementById('voiceProvider');
         const option = Array.from(select.options).find(item => item.value === provider);
-        state.panel.append(node('p', 'remote-voice-provider', t('currentProvider') + ': ' + (option ? option.textContent : provider)));
+        const providerName = node('p', 'remote-voice-provider', t('currentProvider') + ': ' + (option ? option.textContent : provider));
+        if (title === 'title') {
+            state.panel.classList.add('remote-voice-import');
+            state.panel.classList.add('nk-glass--ice', 'nk-glass--breathe');
+            const identity = node('div', 'remote-voice-identity');
+            if (root.NekoIcons?.create) heading.prepend(root.NekoIcons.create('wave'));
+            identity.append(heading, providerName);
+            header.append(identity, closer);
+            state.panel.append(header);
+            state.listActions = node('div', 'remote-voice-list-actions');
+        } else {
+            header.append(heading, closer);
+            state.panel.append(header, providerName);
+        }
         state.body = node('div', 'remote-voice-body');
         state.status = node('p', 'remote-voice-status');
         state.status.setAttribute('role', 'status');
         state.status.setAttribute('aria-live', 'polite');
         state.footer = node('div', 'remote-voice-footer');
         state.footer.append(button('cancel', close, 'nk-btn nk-btn--ghost'));
-        state.panel.append(state.body, state.status, state.footer);
+        state.panel.append(state.body, state.status);
+        if (state.listActions) state.panel.append(state.listActions);
+        state.panel.append(state.footer);
         state.overlay.append(state.panel);
         document.body.append(state.overlay);
         active = state;
@@ -198,7 +212,10 @@
         if (state.abandonUnknown) state.abandonUnknown.disabled = value || !state.abandonSnapshot;
         if (state.reopenOverwrite) state.reopenOverwrite.disabled = value || !state.overwriteAllowed;
         for (const control of state.importControls || []) control.disabled = !!state.importSubmitting;
-        if (state.mode === 'list' && state.empty) state.empty.hidden = value || state.rows.children.length > 0;
+        if (state.mode === 'list' && state.empty) {
+            // 服务商尚未配置或查询失败时，不再同时提示“没有匹配的音色”。
+            state.empty.hidden = value || state.rows.children.length > 0 || !!state.status.textContent;
+        }
     }
 
     async function context(state, operation) {
@@ -216,7 +233,11 @@
         operations.cancel();
         state.mode = 'manual';
         state.selection = null;
+        // 手动填写有自己的说明，不保留上一次列表查询的进度或错误。
+        state.status.textContent = '';
+        state.status.classList.remove('remote-voice-setup', 'remote-voice-error');
         const mountManual = () => {
+            state.listActions.hidden = true;
             state.body.replaceChildren();
             const back = button('backToList', () => {
                 if (state.importSubmitting) return;
@@ -409,10 +430,15 @@
                 state.voices = []; state.nextCursor = null;
                 swapListRows(state, () => renderRows(state), null);
                 busy(state, true);
+                state.status.classList.remove('remote-voice-setup', 'remote-voice-error');
                 state.status.textContent = t('loading');
                 state.searchTimer = setTimeout(() => refresh(state), 250);
             });
             const refreshButton = button('refresh', () => refresh(state), 'nk-btn nk-btn--secondary nk-btn--sm');
+            if (root.NekoIcons?.create) {
+                toolbar.append(root.NekoIcons.create('search'));
+                refreshButton.prepend(root.NekoIcons.create('refresh'));
+            }
             toolbar.append(state.search, refreshButton);
             const scroller = node('div', 'remote-voice-table-scroll');
             state.scroller = scroller;
@@ -433,7 +459,9 @@
                     root.openApiSettings(providerKey ? { focusKeyBook: true, providerKey } : { focusKeyBook: true });
                 }
             }, 'remote-voice-link nk-btn nk-btn--secondary nk-btn--sm');
-            state.body.append(toolbar, scroller, state.empty, state.more, manualButton, settings);
+            state.body.append(toolbar, scroller, state.empty);
+            state.listActions.replaceChildren(state.more, manualButton, settings);
+            state.listActions.hidden = false;
             state.importControls = [state.search, refreshButton, manualButton];
         };
         if (hadBody && root.NekoUI && typeof root.NekoUI.smoothSwap === 'function') {
@@ -451,7 +479,8 @@
         const operation = operations.begin(state.provider);
         const query = state.search.value.trim();
         const searchDeadline = query ? setTimeout(() => operation.controller.abort(), operations.timeout) : null;
-        state.status.textContent = t('loading'); state.status.classList.remove('remote-voice-error');
+        state.status.textContent = t('loading');
+        state.status.classList.remove('remote-voice-error', 'remote-voice-setup');
         let leave = null;
         if (!append) {
             state.selection = null;
@@ -479,6 +508,7 @@
                     swapped = true;
                 }
                 state.status.textContent = t(ctx.configured ? 'listUnavailable' : 'configureFirst');
+                if (!ctx.configured) state.status.classList.add('remote-voice-setup');
                 return;
             }
             const params = new URLSearchParams({ provider: state.provider, context_token: ctx.context_token });
@@ -549,6 +579,7 @@
         if (manualMode && Object.values(state.metadata).some(field => !field.reportValidity())) return;
         state.importSubmitting = true;
         const operation = operations.begin(state.provider);
+        state.status.classList.remove('remote-voice-error', 'remote-voice-setup');
         busy(state, true); state.status.textContent = t('importing');
         try {
             const ctx = state.context || await context(state, operation);
@@ -561,6 +592,7 @@
             });
             if (active !== state || !operations.owns(operation)) return;
             state.status.textContent = t(result.verification === 'verified' ? 'imported' : 'importedUnverified');
+            state.listActions.hidden = true;
             state.submit.hidden = true;
             const bindNotice = node('p', 'remote-voice-hint', t('bindHint'));
             if (root.NekoUI && typeof root.NekoUI.smoothSwap === 'function') {

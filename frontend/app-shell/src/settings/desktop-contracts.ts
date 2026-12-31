@@ -63,6 +63,8 @@ export interface ShellProvider {
 
 export interface SettingsHost extends Window {
     nekoDesktopSettings?: DesktopSettingsBridge;
+    nekoWindowControl?: { minimize?(): Promise<unknown>; maximize?(): Promise<unknown> };
+    nekoWindowControls?: { init(): void };
     NekoSettingsDesktopKeys?: DesktopKeys;
     NekoSettingsShellProvider?: {
         create(bridge: DesktopSettingsBridge, options?: { onSnapshot?: SnapshotListener }): ShellProvider;

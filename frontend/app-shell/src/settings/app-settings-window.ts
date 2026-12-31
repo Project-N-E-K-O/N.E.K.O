@@ -235,6 +235,15 @@ export function init(): void {
         if (!menu || typeof menu.openSettings !== 'function') throw new Error('the settings UI is not loaded');
         state.section = section;
         menu.openSettings(null, PREFIX, section);
+        // 旧壳没有窗口控制接口。保留面板原来的关闭钮，让点击和 Esc 都走设置页的清理流程。
+        const api = window.nekoWindowControl;
+        const controls = document.getElementById('settings-window-controls');
+        const target = document.querySelector('.nk-set .nk-titlebar__ctl');
+        if (controls && target && window.nekoWindowControls
+            && typeof api?.minimize === 'function' && typeof api.maximize === 'function') {
+            target.classList.add('neko-window-controls');
+            target.prepend(...controls.children);
+        }
     }
 
     // 壳要求换分区：点导航里对应的那一项（窗口里的其他状态不动）；那个分区在这台环境里没有就不动

@@ -1994,6 +1994,81 @@ def test_character_card_panel_early_publish_with_reduced_motion(page: Page):
 
 
 @pytest.mark.frontend
+def test_character_card_short_fields_keep_the_panel_scrollbar(page: Page):
+    _mount_character_card_manager(page)
+    page.evaluate("""() => openCatgirlPanel({
+        name: 'Test',
+        rawData: Object.fromEntries(Array.from({length: 24}, (_, i) => ['设定' + i, '短文本']))
+    })""")
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand .panel-tab-settings.active")
+    row = panel.locator(".panel-profile-fields-list .setting-field-row").first
+    field = row.locator("textarea")
+    field.wait_for()
+    assert panel.evaluate("el => el.scrollHeight > el.clientHeight")
+    assert field.evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+    bar = page.locator(".nk-floatbar--y.is-on")
+    for target in (field, row.locator("label")):
+        page.mouse.move(5, 5)
+        bar.wait_for(state="detached", timeout=2000)
+        target.hover()
+        bar.wait_for(timeout=2000)
+        assert bar.bounding_box()["height"] == pytest.approx(panel.bounding_box()["height"] - 6, abs=1)
+
+
+@pytest.mark.frontend
+def test_character_card_field_gaps_do_not_show_the_panel_scrollbar(page: Page):
+    _mount_character_card_manager(page)
+    page.evaluate("""() => openCatgirlPanel({
+        name: 'Test',
+        rawData: Object.fromEntries(Array.from({length: 10}, (_, i) => ['设定' + i, '长文本'.repeat(120)]))
+    })""")
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand .panel-tab-settings.active")
+    fields = panel.locator(".panel-profile-fields-list textarea")
+    bar = page.locator(".nk-floatbar--y.is-on")
+    fields.first.hover()
+    bar.wait_for()
+    first = fields.first.bounding_box()
+    second = fields.nth(1).bounding_box()
+    gap_x = first["x"] + first["width"] / 2
+    gap_y = (first["y"] + first["height"] + second["y"]) / 2
+    assert panel.evaluate("el => el.scrollHeight > el.clientHeight")
+
+    for field in (fields.nth(1), fields.first):
+        page.mouse.move(gap_x, gap_y)
+        bar.wait_for(state="detached", timeout=1500)
+        field.hover()
+        bar.wait_for()
+        track = bar.bounding_box()
+        box = field.bounding_box()
+        assert box["y"] <= track["y"] < track["y"] + track["height"] <= box["y"] + box["height"]
+
+    # A wheel gesture in that same gap still scrolls the panel and shows its thumb.
+    page.mouse.move(gap_x, gap_y)
+    bar.wait_for(state="detached", timeout=1500)
+    row_height = second["y"] - first["y"]
+    page.mouse.wheel(0, row_height)
+    page.wait_for_function(
+        "dy => Math.abs(document.querySelector('.panel-tab-settings.active').scrollTop - dy) < 1", arg=row_height
+    )
+    page.locator(".nk-floatbar--y.is-active").wait_for()
+    assert bar.bounding_box()["height"] > first["height"]
+
+    # Jump straight to the panel thumb. Expiring wheel activity must not hide and re-show it.
+    thumb = bar.locator(".nk-floatbar__thumb").bounding_box()
+    page.mouse.move(thumb["x"] + thumb["width"] / 2, thumb["y"] + thumb["height"] / 2)
+    assert bar.locator(".nk-floatbar__thumb:hover").count() == 1
+    bar.evaluate("""el => {
+        window.panelBarHidden = false;
+        new MutationObserver(() => {
+            if (!el.classList.contains('is-on')) window.panelBarHidden = true;
+        }).observe(el, {attributes: true, attributeFilter: ['class']});
+    }""")
+    page.locator(".nk-floatbar--y.is-active").wait_for(state="detached", timeout=2500)
+    assert page.evaluate("window.panelBarHidden") is False
+    assert bar.bounding_box()["height"] > first["height"]
+
+
+@pytest.mark.frontend
 def test_character_card_panel_saved_settings_refresh_publish_preview_before_model_scan(page: Page):
     page.emulate_media(reduced_motion="reduce")
     _mount_character_card_manager(page, viewport=(1150, 720))
