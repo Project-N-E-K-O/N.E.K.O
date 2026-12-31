@@ -2936,7 +2936,7 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
 .enrollment-card:has(.step-count:empty):has(#voice-identity-start:disabled) .voice-prompt,
 .enrollment-card:has(#voice-identity-start:not(:disabled)) .identity-tip,
 .enrollment-card:has(.verification-result:not([hidden])) :is(.identity-sequence, .identity-wave, .identity-tip),
-.enrollment-card:has(.retry-connection:not([hidden])) .identity-tip { display: none; }
+.enrollment-card:has(.retry-connection:not([hidden])) :is(.identity-wave, .identity-tip) { display: none; }
 .enrollment-card:has(.step-count:not(:empty)) .identity-wave { width: min(100%, 38vh); }
 .identity-locked { display: none; }
 .voice-identity-page .enrollment-actions { width: 100%; }
@@ -3030,7 +3030,7 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   }
   /* 与 voice_clone_stage 的 28/43/13/16 分区对齐。末段按内容增长，容纳错误与隐私说明。 */
   .identity-rest:not(:empty),
-  .enrollment-card:not([hidden]):has(.step-count:empty):has(.verification-result[hidden]) {
+  .enrollment-card:not([hidden]):has(.step-count:empty):has(.verification-result[hidden]):has(.retry-connection[hidden]) {
     --stage-height: max(560px, 100vh - 58px);
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -3042,7 +3042,7 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
     align-content: start;
     align-self: start;
   }
-  .enrollment-card:has(.step-count:empty):has(.verification-result[hidden]) .enrollment-copy {
+  .enrollment-card:has(.step-count:empty):has(.verification-result[hidden]):has(.retry-connection[hidden]) .enrollment-copy {
     align-self: end;
     padding-top: 12px;
   }

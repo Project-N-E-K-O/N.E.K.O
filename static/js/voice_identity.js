@@ -1957,7 +1957,7 @@
                             if (Number.isInteger(canonicalNext)
                                 && canonicalNext >= 1 && canonicalNext <= ENROLLMENT_SEGMENT_COUNT
                                 && canonicalNext !== segment) {
-                                if (canonicalNext === 1 && segment === 3) {
+                                if (canonicalNext === 1) {
                                     state.saving = false;
                                     state.segmentIndex = 1;
                                     state.segmentPhase = 'retry'; state.uiPhase = 'retry';

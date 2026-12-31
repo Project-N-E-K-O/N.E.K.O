@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import jinja2
 import pytest
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = jinja2.Environment(
@@ -1485,6 +1485,21 @@ def test_voice_clone_narrow_420px_aligns_import_below_settings(page: Page) -> No
         }"""
     )
     assert layout == {"aligned": True, "dropdownWideEnough": True, "fitsViewport": True}
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(1240, 720), (1100, 760), (900, 760), (800, 700), (390, 844)])
+def test_voice_identity_connection_failure_keeps_retry_in_view(page: Page, viewport: tuple[int, int]) -> None:
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=viewport,
+        voice_status_fail=True,
+        ready_selector="#voice-identity-retry:not([hidden])",
+    )
+    for selector in ("#voice-identity-message.error", "#voice-identity-retry"):
+        expect(page.locator(selector)).to_be_in_viewport(ratio=1)
 
 
 @pytest.mark.frontend

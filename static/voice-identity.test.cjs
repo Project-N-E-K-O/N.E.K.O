@@ -138,6 +138,7 @@ function createHarness({
     profileError,
     profileDiagnostics,
     verificationFailures = 0,
+    loseVerificationReset = false,
     profileTransportErrorAfterCommit = false,
     statusFailures = 0,
     focusStatusGate,
@@ -335,6 +336,10 @@ function createHarness({
             if (call.url.endsWith('/profile') || segment === '4') {
                 if (segment === '4' && remainingVerificationFailures > 0) {
                     remainingVerificationFailures -= 1;
+                    if (loseVerificationReset && remainingVerificationFailures === 0) {
+                        serverNextSegment = 1;
+                        throw new Error('verification_response_lost');
+                    }
                     return jsonResponse({
                         ...statusPayload(),
                         verification: { passed: false, match_percent: 31 },
@@ -1868,6 +1873,22 @@ test('inconsistent third reference adopts the server reset and restarts at segme
 
     assert.equal(harness.fetchCalls.filter(call => call.url === `${API_ROOT}/enrollment/segment`).length, 7);
     assert.equal(harness.fetchCalls.filter(call => call.url === `${API_ROOT}/enrollment/cancel`).length, 0);
+});
+
+test('lost verification reset response offers a retry of the first reference', async () => {
+    const harness = createHarness({ verificationFailures: 2, loseVerificationReset: true });
+    await harness.initialize();
+    const enrolling = harness.emit('voice-identity-start');
+    await flush(12);
+    await harness.emit('voice-identity-next');
+    await flush(8);
+    assert.equal(harness.elements.get('voice-identity-next').textContent, '重录本段');
+    assert.equal(harness.elements.get('voice-identity-prompt').textContent, '今天我想和你分享一件趣事。');
+    await harness.emit('voice-identity-next');
+    await enrolling;
+    const segments = harness.fetchCalls.filter(call => call.url === `${API_ROOT}/enrollment/segment`);
+    assert.deepEqual(segments.map(call => call.options.headers.get('x-voice-identity-segment')),
+        ['1', '2', '3', '4', '4', '1', '2', '3', '4']);
 });
 
 test('underfilled capture can be cancelled without uploading partial PCM', async () => {
