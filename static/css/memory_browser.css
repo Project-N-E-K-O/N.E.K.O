@@ -163,16 +163,19 @@
     }
 }
 
-.cat-btn.is-name-overflowing:hover .memory-role-name,
-.cat-btn.is-name-overflowing:focus-visible .memory-role-name {
-    overflow: visible;
-    text-overflow: clip;
-    animation:
-        memory-role-name-marquee
-        var(--memory-role-name-duration, 2200ms)
-        linear
-        380ms
-        forwards;
+/* 只有滚动时才移除省略号。 */
+@media (prefers-reduced-motion: no-preference) {
+    .cat-btn.is-name-overflowing:hover .memory-role-name,
+    .cat-btn.is-name-overflowing:focus-visible .memory-role-name {
+        overflow: visible;
+        text-overflow: clip;
+        animation:
+            memory-role-name-marquee
+            var(--memory-role-name-duration, 2200ms)
+            linear
+            380ms
+            forwards;
+    }
 }
 
 .memory-role-source {
@@ -253,21 +256,43 @@
 
 .memory-role-source:hover .memory-role-source-tooltip,
 .cat-btn:focus-visible .memory-role-source-tooltip {
-    /* 显示时给提示留出宽度，键盘聚焦时长名字仍可滚动看全。 */
-    position: static;
     visibility: visible;
     opacity: 1;
     transform: translateX(0);
+}
+
+.memory-role-source:hover .memory-role-source-tooltip {
+    position: static;
     transition-delay: 280ms, 280ms, 0s;
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .cat-btn.is-name-overflowing:hover .memory-role-name,
-    .cat-btn.is-name-overflowing:focus-visible .memory-role-name {
-        transform: none;
-        animation: none;
-        transition: none;
-    }}
+/* 键盘焦点停留期间来源一直可见。用按钮原有的高度分两行显示，保留名字的完整宽度。 */
+.cat-btn:focus-visible:has(.memory-role-source) .memory-role-name-viewport {
+    transform: translateY(-8px);
+    transition: none;
+}
+
+.cat-btn:focus-visible .memory-role-source {
+    position: static;
+}
+
+.cat-btn:focus-visible .memory-role-source-tooltip {
+    position: absolute;
+    grid-area: auto;
+    justify-self: stretch;
+    inset: auto 44px 2px var(--nk-s-3);
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: none;
+}
 
 body.storage-location-memory-modal-open {
     overflow: hidden;

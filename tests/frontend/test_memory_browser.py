@@ -4502,6 +4502,45 @@ def test_memory_browser_role_name_scrolls_only_while_source_takes_its_space(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("motion", ["reduce", "no-preference"])
+def test_memory_browser_keyboard_focus_keeps_role_name_width(
+    mock_page: Page, running_server: str, seed_memory_file, motion: str,
+):
+    name = "Commander Alexandra W"
+    mock_page.emulate_media(reduced_motion=motion)
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=[f"recent_{name}.json"],
+        current_catgirl=name, card_origins={name: "steam"},
+    )
+    mock_page.goto(f"{running_server}/memory_browser")
+    roles = mock_page.locator("#memory-file-list")
+    role = roles.locator('.cat-btn[aria-current="true"]')
+    expect(role.locator(".memory-role-source.is-steam")).to_have_count(1, timeout=10000)
+    trigger = mock_page.locator("#memory-role-panel-trigger")
+    trigger.focus()
+    mock_page.keyboard.press("Enter")
+    _settle_animations(mock_page.locator("#memory-role-panel"))
+    label = role.locator(".memory-role-name")
+    width = label.evaluate("el => el.clientWidth")
+    mock_page.keyboard.press("Tab")
+    expect(role).to_be_focused()
+    _settle_animations(role.locator(".memory-role-name-viewport"))
+    assert label.evaluate("el => el.clientWidth") == width
+    assert label.evaluate("el => el.scrollWidth <= el.clientWidth")
+    source = role.locator(".memory-role-source-tooltip")
+    expect(source).to_be_visible()
+    assert label.evaluate("el => el.getBoundingClientRect().bottom") <= source.bounding_box()["y"]
+    assert roles.evaluate("list => list.scrollHeight === list.clientHeight")
+    if motion == "reduce":
+        trigger.focus()
+        role.locator(".memory-role-source").hover()
+        expect(source).to_be_visible()
+        expect(role).to_have_class(re.compile(r"\bis-name-overflowing\b"))
+        expect(label).to_have_css("text-overflow", "ellipsis")
+        expect(label).to_have_css("animation-name", "none")
+
+
+@pytest.mark.frontend
 def test_memory_browser_compact_role_panel_stays_inside_low_viewport(
     mock_page: Page,
     running_server: str,

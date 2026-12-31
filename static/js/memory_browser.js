@@ -4502,6 +4502,8 @@
                     roleNameViewport.className = 'memory-role-name-viewport';
                     const roleName = document.createElement('span');
                     roleName.className = 'memory-role-name';
+                    // 本页自行控制名字滚动，减少动效时也不让样式库另起滚动。
+                    roleName.dataset.nekoMarquee = 'true';
                     roleName.textContent = catName;
                     roleName.title = catName;
                     roleNameViewport.appendChild(roleName);
