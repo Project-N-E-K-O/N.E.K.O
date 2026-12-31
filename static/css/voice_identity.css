@@ -139,7 +139,6 @@ select {
 .voice-identity-shell > .container-content {
   padding: 0;
   background: transparent;
-  scrollbar-gutter: stable;
 }
 
 /* 收敛单栏舞台宽度至 680px；常态 DOM 与视觉顺序一致（status → profile → resource → enrollment）；
@@ -2223,7 +2222,6 @@ select {
   min-height: 0;
   margin: var(--nk-s-4) 0 var(--nk-s-5);
   overflow-y: auto;
-  scrollbar-gutter: stable;
 }
 
 /* 使用说明弹窗打开时，暂缓背后页面按钮的呼吸引导，关闭后立即恢复 */
@@ -2962,7 +2960,6 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   font-size: var(--nk-fs-lg);
 }
 @media (min-width: 1000px) {
-  .voice-identity-shell > .container-content { scrollbar-gutter: auto; }
   .enrollment-card:has(.verification-result:not([hidden])) {
     padding-bottom: clamp(24px, 30vh - 190px, 136px);
   }

@@ -163,7 +163,7 @@ def test_voice_identity_template_is_a_four_segment_enrollment_flow() -> None:
 
     assert '<title data-i18n="voiceIdentity.pageTitle">Owner 声纹</title>' in template
     assert 'class="voice-identity-shell container"' in template
-    assert 'class="voice-identity-header container-header page-title-bar"' in template
+    assert 'class="voice-identity-header container-header page-title-bar nk-page-header"' in template
     assert 'class="container-content"' in template
     assert 'data-neko-window-control="pin"' in template
     assert 'id="voice-identity-start"' in template
