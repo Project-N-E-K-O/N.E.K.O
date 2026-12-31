@@ -586,6 +586,44 @@ class _RealDedupAppendContextManager(_FakeAppendContextManager):
 
 
 @pytest.mark.asyncio
+async def test_pending_hiding_line_is_cached_only_once_across_a_window_rebuild(monkeypatch):
+    import asyncio
+
+    mgr = _RealDedupAppendContextManager()
+    cached = []
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def cache(**kwargs):
+        cached.append(kwargs["text"])
+        started.set()
+        await release.wait()
+        return True, ""
+
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    monkeypatch.setattr(system_router, "_validate_local_mutation_request", _allow_local_mutation)
+    monkeypatch.setattr(icebreaker_router, "_cache_icebreaker_context_memory", cache)
+
+    def send(session_id):
+        icebreaker_route_state.activate_icebreaker_route("Lan", session_id)
+        return icebreaker_router.icebreaker_context(_FakeRequest({
+            "lanlan_name": "Lan", "session_id": session_id, "role": "assistant", "text": "藏在哪里呢？",
+            "request_id": "icebreaker-assistant-1798400000000-abc123",
+            "event": {"day": "1", "node_id": "seat-1604"},
+        }))
+
+    original = asyncio.create_task(send("icebreaker-day1-candy-original"))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        retry = await asyncio.wait_for(send("icebreaker-day1-candy-rebuilt"), 2)
+    finally:
+        release.set()
+        first = await original
+    assert first["ok"] and retry["ok"] and retry["deduped"]
+    assert [line.content for line in mgr.real.session._conversation_history] == cached == ["藏在哪里呢？"]
+    assert len(mgr.real.next_session_context_messages) == 1
+
+
+@pytest.mark.asyncio
 async def test_icebreaker_free_text_reply_sharing_the_users_request_id_is_kept(monkeypatch):
     """The page sends the composer's request id with the user's free text and
     with the reply to it. The reply must reach history; a retry of either line

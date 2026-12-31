@@ -112,6 +112,10 @@
         await box(t);
         await hide(t);
         if (t.find(recall)) return;
+        // A tap during 404 removes the return ball before the composer is
+        // usable. Give that same return a bounded wait, even without kitty.
+        if (window.appState?.voiceChatActive &&
+            !await t.waitFor(() => !window.appState?.voiceChatActive, 9000)) return;
         await t.say(405, 'ask');
         let reply;
         try {

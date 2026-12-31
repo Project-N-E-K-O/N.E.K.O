@@ -1595,6 +1595,40 @@ test('a rebuild before the first choice receipt keeps the original seat question
   assert.equal(currentSkip(next)(), true);
 });
 
+test('rebuilding after the hiding bubble but before its context receipt retries the same line only', async () => {
+  const acks = [], messages = [], requests = [];
+  function request(route, body) {
+    if (route === 'context' && body.event.node_id === 'seat-1604') {
+      requests.push(body);
+      return new Promise(resolve => acks.push(resolve));
+    }
+  }
+  let f = await shortMeeting({desktop:true, request});
+  f.submit('A');
+  for (let count = 1; count <= 3; count++) {
+    assert.ok(await waitFor(() => acks.length === count));
+    messages.push(f.messages.find(m => m.icebreaker?.seatClip === 1604));
+    if (count === 3) break;
+    f.emit('pagehide');
+    const stored = f.page.localStorage.getItem('neko.new_user_icebreaker.v1');
+    f = await shortMeeting({restore:true, stored, request, waitForOpening:false});
+  }
+  for (const ack of acks.reverse()) ack({ok:true});
+  assert.ok(await waitFor(() => f.prompts.at(-1)?.day1SeatHint === 'hide'));
+  assert.equal(new Set(requests.map(r => r.session_id)).size, 3);
+  assert.equal(new Set(messages.map(m => m.id)).size, 1);
+  assert.match(messages[0].id, /^icebreaker-assistant-/);
+  assert.ok(requests.every(r => r.request_id && r.request_id === messages[0].id));
+  assert.deepEqual(f.clips, [1604]);
+  assert.equal(f.prompts.at(-1).day1SeatHint, 'hide');
+  const fresh = await shortMeeting({desktop:true});
+  fresh.submit('A');
+  assert.ok(await fresh.hiding());
+  assert.notEqual(fresh.messages.find(m => m.icebreaker?.seatClip === 1604).id, messages[0].id);
+  assert.equal(currentSkip(fresh)(), true);
+  assert.equal(currentSkip(f)(), true);
+});
+
 test('a rebuild during the first recorded reaction delivers only the unanswered hiding question', async () => {
   for (const typed of [false, true]) {
     let reaction;

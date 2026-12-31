@@ -82,6 +82,7 @@
         if (!store.days || typeof store.days !== 'object') store.days = {};
         var previous = store.days[key];
         store.days[key] = Object.assign({}, previous || {}, patch || {});
+        if (!store.days[key].pendingNodeId) delete store.days[key].pendingSeatMessageId;
         if (previous && patch?.sessionId && previous.sessionId !== patch.sessionId) {
             delete store.days[key].seatSkipped;
             delete store.days[key].seatInterrupted;
@@ -819,11 +820,16 @@
                 }
                 broadcastIcebreakerClearChoicePromptSource(SOURCE, 'icebreaker_session_restore', characterName);
                 clearPendingGuideEndStateDay(String(session.day || ''));
-                // A saved answer can outlive its reaction. Only present the
-                // next line if it had not reached chat before the rebuild.
+                // A rebuild can race either the reaction or the context receipt.
+                // Retry an unacknowledged line with its original identity.
                 var pendingSeatLine = snapshot.dayConfig === scripts.firstSeat &&
                     session.dayConfig.nodes[session.nodeId].clip === 1604 &&
                     snapshot.entry.pendingNodeId === session.nodeId;
+                if (pendingSeatLine) {
+                    const saved = snapshot.entry.pendingSeatMessageId;
+                    session.hidingLineId = typeof saved === 'string' && /^icebreaker-assistant-\d{1,16}-[a-z0-9]{6}$/.test(saved)
+                        ? saved : makeMessageId('icebreaker-assistant');
+                }
                 markDay(session.day, {
                     started: true,
                     completed: false,
@@ -831,6 +837,7 @@
                     sessionId: session.sessionId,
                     nodeId: session.nodeId,
                     pendingNodeId: pendingSeatLine ? session.nodeId : '',
+                    pendingSeatMessageId: session.hidingLineId,
                     updatedAt: Date.now()
                 });
                 var presentationPromise = pendingSeatLine
@@ -1306,7 +1313,8 @@
         var messageText = String(text || '').trim();
         if (!messageText) return Promise.resolve(null);
         var message = {
-            id: makeMessageId(role === 'user' ? 'icebreaker-user' : 'icebreaker-assistant'),
+            id: meta?.seatClip === 1604 && meta.requestId
+                ? meta.requestId : makeMessageId(role === 'user' ? 'icebreaker-user' : 'icebreaker-assistant'),
             role: role,
             author: role === 'user' ? '你' : resolveAuthor(),
             time: '',
@@ -2088,7 +2096,8 @@
         var line = node.clip && seatScripts.get(session).lines[node.clip];
         var text = line ? line.text : getText(localeData, node.lineKey);
         var append = line ? appendChatMessage('assistant', text, {
-            day: session.day, nodeId: nodeId, voiceKey: '0-' + node.clip, seatClip: node.clip
+            day: session.day, nodeId: nodeId, voiceKey: '0-' + node.clip, seatClip: node.clip,
+            ...(node.clip === 1604 ? { requestId: session.hidingLineId } : {})
         }) : appendAssistantChatMessage(text, {
             day: session.day, nodeId: nodeId, voiceKey: node.voiceKey || ''
         }, session);
@@ -2214,7 +2223,10 @@
                 // The live node still owns its reaction until playback ends.
                 if (clip === 1601 && session.dayConfig.nodes[option.next]?.clip === 1604) {
                     const next = option.next;
-                    updateStoredSeat(session, {nodeId: next, pendingNodeId: next, updatedAt: Date.now()});
+                    session.hidingLineId = makeMessageId('icebreaker-assistant');
+                    updateStoredSeat(session, {
+                        nodeId: next, pendingNodeId: next, pendingSeatMessageId: session.hidingLineId, updatedAt: Date.now()
+                    });
                 }
                 return seatLine(session, option.reaction).then(function (message) {
                     return message && activeSession === session ? deliverNode(option.next) : false;

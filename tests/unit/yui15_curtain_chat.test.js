@@ -120,6 +120,32 @@ async function scene({ desktop = false, manual = false, finish = {}, enabled = t
         close:()=>dialog.children.find(n=>n.className==='encounter-close').onclick(), reveal:async()=>{uncover(); await flush();}};
 }
 
+test('opening the rehearsal during voice chat never suspends the call or its vision feed', t => {
+    const { JSDOM } = require('jsdom');
+    const dom = new JSDOM('<body></body>', {url:'https://example.invalid/?encounter=rain-v1', runScripts:'outside-only'});
+    t.after(() => dom.window.close());
+    const w = dom.window;
+    w.t = key => key;
+    w.HTMLDialogElement.prototype.showModal = () => {};
+    w.HTMLDialogElement.prototype.close = () => {};
+    const holds = [];
+    w.addEventListener('neko:home-tutorial-features-suppressed', e => holds.push(e.detail.active));
+    source.runInContext(dom.getInternalVMContext());
+    w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+    for (const flag of ['voiceChatActive', 'isRecording', 'voiceStartPending']) {
+        w.appState = {[flag]:true};
+        w.NekoTutorialEncounter.open();
+        w.document.getElementById('neko-encounter-entry').click();
+        assert.deepEqual(holds, [], flag);
+        assert.equal(w.document.getElementById('neko-encounter'), null);
+    }
+    w.appState = {};
+    w.NekoTutorialEncounter.open();
+    assert.deepEqual(holds, [true]);
+    w.dispatchEvent(new w.Event('pagehide'));
+    assert.deepEqual(holds, [true,false]);
+});
+
 test('manual rehearsal pauses proactive chat for the lifetime of the dialog without releasing other owners', t => {
     const { JSDOM } = require('jsdom');
     const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');

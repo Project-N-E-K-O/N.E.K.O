@@ -4171,6 +4171,14 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         requireHostFields(I, 'state');
         var normalized = requireBinding(I, 'normalizeMessage')(message, getNextAppendSortKey());
         if (!normalized || !retainIncomingMessage(normalized)) return null;
+        // A rebuilt pet can retry a recording already displayed in a surviving
+        // chat window. Acknowledge it without adding a second history entry.
+        if (normalized.role === 'assistant' && message?.icebreaker?.source === 'new_user_icebreaker'
+            && message.icebreaker.seatSessionId && message.id) {
+            const id = normalized.id;
+            const existing = I.state.messages.find(row => row.id === id && row.role === 'assistant');
+            if (existing) return existing;
+        }
         if (normalized.role === 'user' && normalized.status !== 'failed'
             && message?.icebreaker?.source === 'new_user_icebreaker' && message.icebreaker.seatSessionId) {
             seatAnswerOwners.set(normalized, message.icebreaker.seatSessionId);

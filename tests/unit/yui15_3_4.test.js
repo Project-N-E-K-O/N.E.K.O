@@ -85,13 +85,26 @@ async function play(day, opts = {}) {
                 assert.equal(sign.classList.contains('yui15-d04-open'), id === 403);
                 assert.equal(sign.querySelector('b').textContent, data.labels.kitten);
             }
+            if (id === 404 && opts.earlyRecall) {
+                find('[id$="-btn-return"]').click();
+                w.appState.voiceChatActive = true;
+            }
+            if (id === 405) assert.ok(!w.appState.voiceChatActive, 'composer must be visible before asking');
             spoken.push(id);
         },
         wait: async ms => {
             if (opts.frame && ms === 2200) assert.ok(find('body > .yui15-d04-reveal:not(.yui15-d04-open)'));
             waits.push(ms);
         },
-        waitFor: async cb => cb(),
+        waitFor: async (cb, timeout) => {
+            if (w.appState.voiceChatActive && opts.earlyRecall) {
+                assert.ok(timeout > 0 && timeout <= 9000);
+                assert.ok(!cb());
+                if (opts.earlyRecall === 'timeout') return null;
+                w.appState.voiceChatActive = false;
+            }
+            return cb();
+        },
         note: async k => { step(k); notes.push(k); },
         caption: k => { if (k) { step(k); notes.push(k); } },
         prop(node) { find('main').appendChild(node); return () => node.remove(); },
@@ -270,6 +283,15 @@ test('production voice menu preview opens no devices and does not change normal 
         await w.renderFloatingMicList(popup);
         assert.ok(calls.includes('capture'));
     } finally { w.close(); }
+});
+
+test('early recall waits for the composer before the day four choice and can time out', async () => {
+    const ready = await play(4, {earlyRecall:'ready', answer:'meow'});
+    assert.ok(ready.spoken.includes(407));
+    assert.ok(!ready.actions.includes('kitty'));
+    const late = await play(4, {earlyRecall:'timeout'});
+    assert.equal(late.spoken.at(-1), 404);
+    assert.ok(!late.actions.includes('kitty'));
 });
 
 test('goodbye can hide the composer only while day four is at rest or calling back', async () => {

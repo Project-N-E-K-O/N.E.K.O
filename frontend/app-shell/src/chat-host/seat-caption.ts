@@ -45,7 +45,11 @@ export function bindSeatCaptions(host: ChatHostContext, win: SeatWindow = window
             meta.nodeId !== 'seat-' + clip || meta.voiceKey !== '0-' + clip ||
             message.role !== 'assistant' || typeof message.id !== 'string' ||
             !message.id.startsWith('icebreaker-assistant-') || typeof text !== 'string' || !text ||
-            text.length > 2048 || message.id === line?.messageId) return;
+            text.length > 2048) return;
+        // A rebuilt pet retries the same hiding line with a new route ID.
+        // Rebind only before playback. Late repeats must not reset a live cue.
+        if (line && message.id === line.messageId &&
+            (clip !== 1604 || line.clip !== clip || line.sessionId === meta.seatSessionId || line.index >= 0)) return;
         end();
         line = { sessionId: meta.seatSessionId, messageId: message.id, clip, text, index: -1,
             previous: host.getCompactCaption?.()?.turnId };

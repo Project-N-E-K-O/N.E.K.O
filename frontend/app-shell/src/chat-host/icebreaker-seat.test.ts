@@ -91,6 +91,22 @@ describe('Day one seat input across the pet/compact IPC boundary', () => {
         expect(c.typed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '小云朵' }));
     });
 
+    it.each(['/', '/chat', '/chat_full'])('accepts a restored recording only once on %s', path => {
+        const c = createHost(path);
+        const append = requireBinding(c.host, 'appendMessage');
+        const line = (id: string, owner: string) => ({
+            id, role: 'assistant' as const, status: 'sent' as const,
+            blocks: [{ type: 'text' as const, text: '藏在哪里呢？' }],
+            icebreaker: { source, seatSessionId: 'icebreaker-day1-candy-' + owner, seatClip: 1604 }
+        });
+        const id = 'icebreaker-assistant-1798400000000-abc123';
+        const first = append(line(id, 'first'));
+        expect(append(line(id, 'rebuilt'))).toBe(first);
+        expect(c.state.messages).toHaveLength(1);
+        append(line(id + '-different', 'another'));
+        expect(c.state.messages).toHaveLength(2);
+    });
+
     it('does not apply the seat switch guard to a legacy icebreaker or ordinary chat', () => {
         const c = createHost();
         c.appState.isSwitchingCatgirl = true;

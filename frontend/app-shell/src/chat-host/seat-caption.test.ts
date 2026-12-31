@@ -38,9 +38,9 @@ function scene(mode: 'web' | 'pet' | 'chat', clip = 1603) {
         publish, close, caption: () => caption,
         nextTurn(value: CompactCaption | null) { caption = value; },
         switchSession() { current = undefined; },
-        arm() {
+        arm(owner = sessionId) {
             const recording = { ...message, icebreaker: {
-                ...message.icebreaker, seatClip: clip, nodeId: 'seat-' + clip, voiceKey: '0-' + clip,
+                ...message.icebreaker, seatSessionId: owner, seatClip: clip, nodeId: 'seat-' + clip, voiceKey: '0-' + clip,
             } };
             events.dispatchEvent(new CustomEvent('neko:yui15-seat-caption', { detail: { message: recording } }));
         },
@@ -74,6 +74,24 @@ it.each([25000, 45000])('times out from first playback after a %d ms switch dela
         vi.advanceTimersByTime(14000);
         expect(chat.caption()).toBeNull();
     } finally { pet.close(); chat.close(); vi.useRealTimers(); }
+});
+
+it('rebinds a pending hiding caption to the rebuilt pet and ignores old playback', () => {
+    const pet = scene('pet', 1604), chat = scene('chat', 1604);
+    try {
+        chat.arm();
+        const rebuilt = sessionId + '-rebuilt';
+        chat.arm(rebuilt);
+        pet.update(0);
+        const first = pet.publish.mock.calls[0][1];
+        chat.receive(first);
+        expect(chat.caption()).toBeNull();
+        chat.receive({ ...first, sessionId: rebuilt });
+        expect(chat.caption()?.text).toBe(line.cues[0][1]);
+        chat.arm();
+        chat.receive({ ...first, index: -1 });
+        expect(chat.caption()?.text).toBe(line.cues[0][1]);
+    } finally { pet.close(); chat.close(); }
 });
 
 it('expires an unplayed message and ignores late cues', () => {
