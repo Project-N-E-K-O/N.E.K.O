@@ -45,6 +45,7 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
             host.uplink_token,
             message_uplink_endpoint=host.message_uplink_endpoint,
             image_uplink_endpoint=host.image_uplink_endpoint,
+            video_endpoint=host.video_endpoint,
         )
         manager = PluginCommunicationResourceManager(plugin_id="demo", transport=host)
         responses: asyncio.Queue[dict[str, object]] = asyncio.Queue()
@@ -54,6 +55,7 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
             logger=_Logger(),  # type: ignore[arg-type]
             status_queue=None,
             _image_transport=child,
+            _video_transport=child,
         )
 
         async def _pump_responses() -> None:
@@ -67,7 +69,7 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
         pump = asyncio.create_task(_pump_responses())
         try:
             import av
-            from plugin.core.video_store import get_video
+            from plugin.core.video_store import video_size, read_chunk
 
             buf = BytesIO()
             with av.open(buf, "w", format="mp4") as out:
@@ -78,11 +80,22 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
                     plane.update(bytes(plane.buffer_size))
                 out.mux(stream.encode(frame))
                 out.mux(stream.encode())
-            video = await ctx.media.upload(buf.getvalue(), mime="video/mp4")
+            import os
+            sample = os.environ.get("NEKO_TEST_VIDEO_PATH")
+            payload = Path(sample).read_bytes() if sample else buf.getvalue()
+            assert host.video_endpoint != host.image_uplink_endpoint
+            with Path(sample).open("rb") if sample else BytesIO(payload) as stream:
+                video, image = await asyncio.gather(
+                    ctx.media.upload(stream, mime="video/mp4"),
+                    ctx.images.upload(_png_bytes(), mime="image/png"),
+                )
+            assert image["type"] == "image"
             assert video["type"] == "video"
             token = str(video["url"]).removeprefix("/media/video/")
-            assert get_video(token, "demo") == buf.getvalue()
-            assert get_video(token, "other") is None
+            assert video_size(token, "demo") == len(payload)
+            for start in range(0, len(payload), 512 * 1024):
+                assert read_chunk(token, start, 512 * 1024) == payload[start:start + 512 * 1024]
+            assert video_size(token, "other") is None
             with pytest.raises(RuntimeError):
                 await ctx.media.upload(b"invalid", mime="video/mp4")
 

@@ -11,9 +11,26 @@ Image MIME types delegate to ctx.images.upload. Existing music and voice
 interfaces are unchanged. Video parts must use the returned reference,
 not an external URL or a file path. Treat references as bearer tokens.
 
-MP4 only, up to 8 MiB, 120 seconds, 60 fps, 1920 pixels per side and
+For large videos, pass a seekable binary stream instead of loading all bytes:
+
+```python
+with open(local_clip, "rb") as stream:
+    part = await ctx.media.upload(stream, mime="video/mp4")
+ctx.push_message(parts=[part], visibility=["chat"], ai_behavior="blind")
+```
+
+MP4 only, up to 512 MiB, 15 minutes, 60 fps, 1920 pixels per side and
 2,073,600 pixels per frame. One H.264 or VP9 track, optionally AAC.
 Metadata checks are not a sandbox or a guarantee of browser codec support.
-The browser plays only on demand. References expire after 15 minutes,
-server restart or eviction (four clips per plugin, eight globally).
+The browser plays only on demand. References expire after one hour,
+server restart or eviction (four clips per plugin, eight globally, 2 GiB cache).
 Do not rely on chat history for persistent storage.
+Video uses a separate acknowledged transport with 512 KiB chunks and
+temporary files. One active upload per plugin, two per server, 120 seconds
+per transfer; no fallback to the JPEG lane.
+
+Host upload admission uses independent FIFO queues and rolling 60-second
+windows. Images: 4 active, 8 waiting (1 s), 30 requests/plugin, 120/server.
+Videos: 2 active, 4 waiting (5 s), 4 requests/plugin, 16/server.
+One active slot per plugin per type. A clip counts once, not per chunk.
+Do not retry immediately after rejection. Limits are per plugin server process.

@@ -1234,6 +1234,7 @@ def _plugin_process_runner(
     *,
     message_uplink_endpoint: str,
     image_uplink_endpoint: str | None = None,
+    video_endpoint: str | None = None,
     model_gateway_options: dict[str, str] | None = None,
     service_options: dict[str, Any] | None = None,
 ) -> None:
@@ -1265,6 +1266,8 @@ def _plugin_process_runner(
     }
     if image_uplink_endpoint:
         child_transport_kwargs["image_uplink_endpoint"] = image_uplink_endpoint
+    if video_endpoint:
+        child_transport_kwargs["video_endpoint"] = video_endpoint
     child_transport_cls = _host_attr("ChildTransport", ChildTransport)
     child_transport = child_transport_cls(
         downlink_endpoint,
@@ -1887,6 +1890,7 @@ def _standby_shell_runner(
         dict(bind_msg.get("startup_options") or {}),
         message_uplink_endpoint=str(bind_msg["message_uplink_endpoint"]),
         image_uplink_endpoint=bind_msg.get("image_uplink_endpoint"),
+        video_endpoint=bind_msg.get("video_endpoint"),
         model_gateway_options=dict(bind_msg.get("model_gateway_options") or {}),
         service_options=dict(bind_msg.get("service_options") or {}),
     )

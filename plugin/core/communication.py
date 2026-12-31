@@ -169,6 +169,7 @@ class PluginCommunicationResourceManager:
     _uplink_consumer_task: Optional[asyncio.Task] = None
     _message_consumer_task: Optional[asyncio.Task] = None
     _image_consumer_task: Optional[asyncio.Task] = None
+    _video_consumer_task: Optional[asyncio.Task] = None
     _shutdown_event: Optional[asyncio.Event] = None
     _owner_loop: Optional[asyncio.AbstractEventLoop] = None
     _startup_result: Optional[dict] = field(default=None, init=False, repr=False)
@@ -238,6 +239,14 @@ class PluginCommunicationResourceManager:
         ):
             self._image_consumer_task = asyncio.create_task(self._consume_images())
             self.logger.debug("Started image consumer for plugin {}", self.plugin_id)
+        if getattr(self.transport, "video_endpoint", None) and (
+            self._video_consumer_task is None or self._video_consumer_task.done()
+        ):
+            from plugin.core.video_store import receive_videos
+
+            self._video_consumer_task = asyncio.create_task(receive_videos(
+                self.transport.video_socket, self.transport.uplink_token, self.plugin_id
+            ))
         if self.process_status is not None and (self._process_watch_task is None or self._process_watch_task.done()):
             self._process_watch_task = asyncio.create_task(self._watch_process())
 
@@ -329,6 +338,7 @@ class PluginCommunicationResourceManager:
             self._uplink_consumer_task,
             self._message_consumer_task,
             self._image_consumer_task,
+            self._video_consumer_task,
             self._process_watch_task,
         ]
         for consumer_task in consumer_tasks:
@@ -380,6 +390,7 @@ class PluginCommunicationResourceManager:
         self._uplink_consumer_task = None
         self._message_consumer_task = None
         self._image_consumer_task = None
+        self._video_consumer_task = None
         self._shutdown_event = None
         self.logger.debug("Communication for plugin {} shutdown complete", self.plugin_id)
 
@@ -842,6 +853,7 @@ class PluginCommunicationResourceManager:
     async def _consume_images(self) -> None:
         """Store isolated-media uploads and return a small URL response."""
         from plugin.core.image_store import get_image_store
+        from plugin.core.media_limits import IMAGES
 
         self._ensure_shutdown_event()
         se = self._shutdown_event
@@ -864,13 +876,12 @@ class PluginCommunicationResourceManager:
                 try:
                     if metadata.get("type") != "IMAGE_UPLOAD":
                         raise ValueError("unsupported image upload message")
-                    if metadata.get("mime") == "video/mp4":
-                        from plugin.core.video_store import put_video
-
-                        token = await asyncio.to_thread(put_video, self.plugin_id, data)
-                        part = {"type": "video", "mime": "video/mp4", "url": f"/media/video/{token}"}
-                    elif metadata.get("mime") == "image/jpeg":
-                        image_id = await asyncio.to_thread(get_image_store().put, data, mime="image/jpeg")
+                    if metadata.get("mime") == "image/jpeg":
+                        await IMAGES.acquire(self.plugin_id)
+                        try:
+                            image_id = await asyncio.to_thread(get_image_store().put, data, mime="image/jpeg")
+                        finally:
+                            IMAGES.release(self.plugin_id)
                         part = {
                             "type": "image",
                             "url": f"{_resolve_plugin_server_base_url()}/media/{image_id}",

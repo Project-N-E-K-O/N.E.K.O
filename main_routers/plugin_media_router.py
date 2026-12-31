@@ -29,7 +29,7 @@ import re
 
 import httpx2 as httpx
 from fastapi import APIRouter, HTTPException, Request
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 
 from config.network import resolve_user_plugin_base
 from utils.http.internal_client import get_internal_http_client
@@ -70,17 +70,6 @@ async def get_plugin_media(image_id: str) -> Response:
     #
     # The main server's own resolver implements that rule, so this defers to it
     # rather than adding a fourth spelling that can drift from the minter.
-    return await _fetch_media(image_id)
-
-
-@router.get("/media/video/{token}")
-async def get_plugin_video(token: str, request: Request) -> Response:
-    if not re.fullmatch("[a-f0-9]{64}", token):
-        raise HTTPException(status_code=404)
-    return await _fetch_media(f"video/{token}", video=True, byte_range=request.headers.get("range"))
-
-
-async def _fetch_media(image_id: str, *, video: bool = False, byte_range: str | None = None) -> Response:
     base = resolve_user_plugin_base().rstrip("/")
     client = get_internal_http_client()
     try:
@@ -95,8 +84,7 @@ async def _fetch_media(image_id: str, *, video: bool = False, byte_range: str | 
             upstream.raise_for_status()
 
             content_type = str(upstream.headers.get("content-type") or "").lower()
-            valid = content_type == "video/mp4" if video else content_type.startswith("image/")
-            if not valid:
+            if not content_type.startswith("image/"):
                 raise HTTPException(status_code=502, detail="unexpected media response")
 
             buffered = bytearray()
@@ -117,8 +105,6 @@ async def _fetch_media(image_id: str, *, video: bool = False, byte_range: str | 
     except Exception:
         raise HTTPException(status_code=502, detail="plugin media unavailable") from None
 
-    if video:
-        return _video_response(bytes(buffered), byte_range)
     return Response(
         content=bytes(buffered),
         media_type=content_type,
@@ -126,19 +112,62 @@ async def _fetch_media(image_id: str, *, video: bool = False, byte_range: str | 
     )
 
 
-def _video_response(data: bytes, byte_range: str | None) -> Response:
+@router.get("/media/video/{token}")
+async def get_plugin_video(token: str, request: Request) -> Response:
+    from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES
+
+    if not re.fullmatch("[a-f0-9]{64}", token):
+        raise HTTPException(status_code=404)
+    base = resolve_user_plugin_base().rstrip("/")
+    client = get_internal_http_client()
+    url = f"{base}/media/video/{token}"
+
+    async def fetch(offset: int, count: int):
+        try:
+            async with asyncio.timeout(10), client.stream(
+                "GET", url, params={"offset": offset, "count": count},
+                timeout=3.0, follow_redirects=False,
+            ) as upstream:
+                if upstream.status_code == 404:
+                    raise HTTPException(status_code=404)
+                if upstream.status_code != 200 or upstream.headers.get("content-type") != "video/mp4":
+                    raise HTTPException(status_code=502)
+                buf = bytearray()
+                async for chunk in upstream.aiter_raw():
+                    if len(buf) + len(chunk) > count:
+                        raise HTTPException(status_code=502)
+                    buf.extend(chunk)
+                if len(buf) != count:
+                    raise HTTPException(status_code=502)
+                return int(upstream.headers["x-video-size"]), bytes(buf)
+        except (ValueError, KeyError, TimeoutError, httpx.HTTPError):
+            raise HTTPException(status_code=502) from None
+
+    size, _ = await fetch(0, 0)
+    if not 0 < size <= MAX_VIDEO_BYTES:
+        raise HTTPException(status_code=502)
+    return _video_response(size, request.headers.get("range"), fetch)
+
+
+def _video_response(size: int, byte_range: str | None, fetch) -> Response:
     headers = {
         "Accept-Ranges": "bytes", "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
     }
-    if not byte_range:
-        return Response(data, media_type="video/mp4", headers=headers)
-    size = len(data)
-    match = re.fullmatch(r"bytes=([0-9]{0,16})-([0-9]{0,16})", byte_range)
+    match = re.fullmatch(r"bytes=([0-9]{0,16})-([0-9]{0,16})", byte_range or "bytes=0-")
     left, right = match.groups() if match else ("", "")
     start = int(left) if left else max(0, size - int(right or 0))
     end = min(size - 1, int(right)) if left and right else size - 1
     if start > end:
         return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
-    headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-    return Response(data[start:end + 1], status_code=206, media_type="video/mp4", headers=headers)
+    if byte_range:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    headers["Content-Length"] = str(end - start + 1)
+
+    async def chunks():
+        for offset in range(start, end + 1, 512 * 1024):
+            _, data = await fetch(offset, min(512 * 1024, end - offset + 1))
+            yield data
+
+    return StreamingResponse(chunks(), status_code=206 if byte_range else 200,
+                             media_type="video/mp4", headers=headers)

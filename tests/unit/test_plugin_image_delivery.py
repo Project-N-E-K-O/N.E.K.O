@@ -612,9 +612,13 @@ async def test_chat_video_only(monkeypatch) -> None:
     })
     manager.render_chat_blocks.assert_awaited_once()
     assert manager.render_chat_blocks.await_args.args[0] == [{"type": "video", "url": url}]
-    assert _video_response(b"1234", "bytes=1-2").body == b"23"
-    assert _video_response(b"1234", "bytes=-2").body == b"34"
-    assert _video_response(b"1234", "bytes=5-").status_code == 416
+    async def fetch(offset, count):
+        return 4, b"1234"[offset:offset + count]
+
+    for header, expected in [("bytes=1-2", b"23"), ("bytes=-2", b"34"), (None, b"1234")]:
+        response = _video_response(4, header, fetch)
+        assert b"".join([chunk async for chunk in response.body_iterator]) == expected
+    assert _video_response(4, "bytes=5-", fetch).status_code == 416
 
 
 @pytest.mark.asyncio

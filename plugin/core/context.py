@@ -331,6 +331,8 @@ class PluginContext:
         repr=False,
     )
     _image_transport: Optional[Any] = None
+    _video_transport: Optional[Any] = None
+    _video_uploads_blocked: bool = False
     _images: Optional[Any] = None
     _model_gateway_base_url: str = field(default="", repr=False)
     _model_gateway_token: str = field(default="", repr=False)

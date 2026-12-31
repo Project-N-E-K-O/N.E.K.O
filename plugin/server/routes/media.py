@@ -11,13 +11,16 @@ router = APIRouter(tags=["plugin-media"])
 
 
 @router.get("/media/video/{token}")
-async def get_temporary_video(token: str) -> Response:
-    from plugin.core.video_store import get_video
+async def get_temporary_video(token: str, offset: int = 0, count: int = 0) -> Response:
+    import asyncio
+    from plugin.core.video_store import video_size, read_chunk
 
-    data = get_video(token)
-    if data is None:
+    size = video_size(token)
+    if size is None or not 0 <= offset < size or count < 0:
         raise HTTPException(status_code=404)
+    data = await asyncio.to_thread(read_chunk, token, offset, count) if count else b""
     return Response(data, media_type="video/mp4", headers={
+        "X-Video-Size": str(size),
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
         "Cross-Origin-Resource-Policy": "same-origin",
     })

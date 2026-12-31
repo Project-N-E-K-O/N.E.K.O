@@ -462,6 +462,7 @@ class SharedPluginHost(PluginHostBase):
                     "uplink_token": getattr(self.transport, "uplink_token", ""),
                     "message_uplink_endpoint": self.transport.message_uplink_endpoint,
                     "image_uplink_endpoint": getattr(self.transport, "image_uplink_endpoint", None),
+                    "video_endpoint": getattr(self.transport, "video_endpoint", None),
                     "startup_options": dict(self._startup_options),
                     "model_gateway_options": dict(self._model_gateway_options),
                     "service_options": dict(self._service_options),
