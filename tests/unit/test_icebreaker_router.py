@@ -1511,6 +1511,43 @@ async def test_icebreaker_route_end_clears_only_icebreaker_state(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_candy_end_restores_current_ui_language_without_overriding_conversation_preference(monkeypatch, explicit):
+    mgr = _FakeAppendContextManager()
+    mgr._user_language_explicit = explicit
+    mgr.user_language = "ja" if explicit else "zh-CN"
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    owner = {"lanlan_name": "Lan", "session_id": "icebreaker-day1-candy-active"}
+    started = await icebreaker_router.icebreaker_route_start(_FakeRequest({**owner, "render_language": "zh-CN"}))
+    assert started["ok"]
+    result = await icebreaker_router.icebreaker_route_end(_FakeRequest({**owner, "render_language": "en"}))
+    assert result["ok"]
+    assert mgr.render_language_updates == ["zh-CN", "en"]
+    assert mgr.user_language == ("ja" if explicit else "en")
+    assert mgr._user_language_explicit is explicit
+    # A duplicate end must not overwrite a later update to the live chat.
+    await icebreaker_router.icebreaker_route_end(_FakeRequest({**owner, "render_language": "ko"}))
+    assert mgr.render_language_updates == ["zh-CN", "en"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing", "stale", "other_route", "legacy"])
+async def test_only_the_matching_candy_exit_may_restore_language(monkeypatch, case):
+    mgr = _FakeAppendContextManager()
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    sid = "legacy" if case == "legacy" else "icebreaker-day1-candy-active"
+    icebreaker_route_state.activate_icebreaker_route("Lan", sid)
+    if case == "other_route":
+        monkeypatch.setattr(icebreaker_router, "is_external_route_locked", lambda *args, **kwargs: True)
+    requested = {"missing": "", "stale": "icebreaker-day1-candy-previous"}.get(case, sid)
+    await icebreaker_router.icebreaker_route_end(_FakeRequest({
+        "lanlan_name": "Lan", "session_id": requested, "render_language": "en", "i18n_language": "ja",
+    }))
+    assert mgr.render_language_updates == []
+    assert mgr.language_updates == []
+
+
+@pytest.mark.asyncio
 async def test_icebreaker_route_end_rejects_stale_session(monkeypatch):
     monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {})
     icebreaker_route_state.activate_icebreaker_route("Lan", "active-session")

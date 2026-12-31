@@ -1176,8 +1176,23 @@ test('rollback during the spoken hiding reply preserves its handoff', async () =
   assertCandyChat(f, 'other');
 });
 
-for (const commit of [false, true]) {
-  test('an off-topic ending waits for character switch ' + (commit ? 'commit' : 'rollback'), async () => {
+async function assertSeatDoesNotResume(f) {
+  const stored = f.page.localStorage.getItem('neko.new_user_icebreaker.v1');
+  const calls = [];
+  const reload = loadIcebreaker({
+    setup(page) {
+      page.__NEKO_MULTI_WINDOW__ = page.__NEKO_MANAGED_WINDOW_REBUILD__ = true;
+      page.localStorage.setItem('neko.new_user_icebreaker.v1', stored);
+    },
+    fetchImpl: async url => { calls.push(url); return {ok: false}; },
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(reload.windowObj.newUserIcebreaker.getActiveSession(), null);
+  assert.deepEqual(calls, []);
+}
+
+for (const outcome of ['commit', 'rollback', 'rebuild']) {
+  test('an off-topic ending waits for character switch ' + outcome, async () => {
     let acknowledge;
     const f = await shortMeeting({restore:'seat-1604',
       decisions:[{action:'release', topic_state:'hard_exit', reply:'好，换个话题。'}],
@@ -1191,10 +1206,19 @@ for (const commit of [false, true]) {
     acknowledge({ok:true});
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(!f.bridge.includes('icebreaker_galgame_handoff'));
-    settle(commit);
+    if (outcome === 'rebuild') {
+      assert.equal(f.session()?.releasedByFreeText, true);
+      f.emit('pagehide');
+    }
+    settle(outcome === 'commit');
     assert.ok(await waitFor(() => !f.session()));
-    assert.equal(f.page.NekoNewUserIcebreakerState.hasCompletedDay(1), !commit);
-    assert.equal(f.bridge.filter(k => k === 'icebreaker_galgame_handoff').length, commit ? 0 : 1);
+    if (outcome === 'rebuild') {
+      await assertSeatDoesNotResume(f);
+      assert.equal(f.page.NekoNewUserIcebreakerState.readStore().days['1'].seatInterrupted, true);
+    }
+    assert.equal(f.calls.filter(c => c.route === 'route/end').length, 1);
+    assert.equal(f.page.NekoNewUserIcebreakerState.hasCompletedDay(1), outcome === 'rollback');
+    assert.equal(f.bridge.filter(k => k === 'icebreaker_galgame_handoff').length, outcome === 'rollback' ? 1 : 0);
     assert.deepEqual(offers(f), []);
   });
 }
@@ -1786,18 +1810,7 @@ test('an explicit seat interruption releases the stored wait, while a page rebui
     assert.equal(record().completed, false);
     assert.equal(record().seatSkipped, undefined);
     if (type === 'pagehide') continue;
-    const stored = f.page.localStorage.getItem('neko.new_user_icebreaker.v1');
-    const calls = [];
-    const reload = loadIcebreaker({
-      setup(page) {
-        page.__NEKO_MULTI_WINDOW__ = page.__NEKO_MANAGED_WINDOW_REBUILD__ = true;
-        page.localStorage.setItem('neko.new_user_icebreaker.v1', stored);
-      },
-      fetchImpl: async url => { calls.push(url); return {ok: false}; },
-    });
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(reload.windowObj.newUserIcebreaker.getActiveSession(), null);
-    assert.deepEqual(calls, []);
+    await assertSeatDoesNotResume(f);
     assert.ok(await f.page.newUserIcebreaker.start(1));
     assert.equal(record().seatInterrupted, undefined);
     assert.equal(currentSkip(f)(), true);

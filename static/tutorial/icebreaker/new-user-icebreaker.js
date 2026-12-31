@@ -396,6 +396,9 @@
         // A posted end may still be awaiting acknowledgement. Revoke this
         // renderer's waiting prompt even if no second end request is needed.
         if (session.dayConfig?.nodes[session.nodeId]?.clip) {
+            // A rebuild can resume an open question, never one the player
+            // already left while its reply or character switch was pending.
+            if (session.releasedByFreeText) recordSeatExit(session, false);
             deactivateInactiveIcebreakerSession(session);
         } else if (!session.routeEnded) {
             clearChoicePrompt();
@@ -1859,7 +1862,7 @@
     }
 
     // A deliberate exit releases the persisted wait without inventing a completion.
-    // A window rebuild goes through endIcebreakerRouteOnPageExit and stays resumable.
+    // A rebuild only keeps unanswered questions resumable.
     function recordSeatExit(session, skipped) {
         var store = readStore();
         var entry = store?.days?.['1'];

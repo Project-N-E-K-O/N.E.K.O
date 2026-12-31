@@ -674,6 +674,11 @@ async def icebreaker_route_end(request: Request):
                 if reason not in ("icebreaker_handoff", "icebreaker_free_text_release"):
                     interrupted = (host, ticket.speech_id)
                 ticket.speech_id = ""
+        elif (active_state and session_id.startswith(CANDY_SESSION_PREFIX)
+              and not is_external_route_locked(character_name, exclude_kind="icebreaker")):
+            # The first meeting pins its opening language. Only its matching
+            # exit can restore the current UI fallback for ordinary chat.
+            _absorb_request_language(data, character_name)
         state = finalize_icebreaker_route(character_name, session_id=session_id, reason=reason)
     if interrupted:
         from main_logic.tutorial_theater import interrupt
