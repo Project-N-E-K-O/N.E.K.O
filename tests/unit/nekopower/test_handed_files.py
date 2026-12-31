@@ -219,6 +219,7 @@ class Desk:
         self.manager._tainted_commissions, self.manager._tainted_sessions = set(), set()
         self.manager._looked = lambda read, **_what: read()
         self.manager._reported, self.manager._settles, self.manager._refusals = {}, {}, {}
+        self.manager._being_put_down = {}
 
     async def begin(self) -> str:
         commission, _ = await self.host.ledger.create(

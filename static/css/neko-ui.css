@@ -98,6 +98,10 @@
   /* 动效：晴窗是「漫」。光是从窗外漫进来的：慢、连续、大面积、不闪，没有回弹。（星辉是「点」，写在夜间那一组里。）
      两个主题是同一批变量名：值不同，挑的动画也不同（--nk-lit-fx 这类变量里放的是动画名）。组件只引用这些变量和 8.5 节的动画名。
      加一套新配色时不用碰这里：它建在哪种底上，就沿用那种底的动效 */
+  /* Horizontal detail transitions: the outgoing content stays in place. */
+  --nk-detail-shift: 12px;
+  --nk-detail-in: cubic-bezier(0, 0, .2, 1);
+  --nk-detail-out: cubic-bezier(.4, 0, 1, 1);
   --nk-t-fast: 200ms;  --nk-t-base: 360ms;  --nk-t-slow: 560ms;
   --nk-ease: cubic-bezier(.45, .05, .25, 1);          /* 两头都缓 */
   --nk-ease-bounce: cubic-bezier(.45, .05, .25, 1);   /* 名字是旧的：两个主题都不回弹，和 --nk-ease 是同一条曲线，别处引用不用改 */
@@ -307,6 +311,7 @@
   color-scheme: dark;
 
   /* 动效：星辉是「点」。光是从她身上点起来的：一下就亮，余辉慢慢收；小而亮；有星芒。变量和晴窗那一组一一对应（黑金沿用这一组） */
+  --nk-detail-shift: 5px;
   --nk-t-fast: 90ms;  --nk-t-base: 150ms;  --nk-t-slow: 260ms;
   --nk-ease: cubic-bezier(.1, .8, .2, 1);             /* 起得快，收得慢 */
   --nk-ease-bounce: cubic-bezier(.1, .8, .2, 1);
@@ -2823,15 +2828,17 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 }
 .nk-floatbar--y { width: 14px; }
 .nk-floatbar--x { height: 14px; }
-.nk-floatbar.is-on { opacity: 1; visibility: visible; transition-delay: 0s; }
+.nk-floatbar.is-on { opacity: 1; visibility: visible; transition: opacity var(--nk-t-fast) var(--nk-ease); }
+.nk-floatbar.is-entering { opacity: 0; transition: none; }
 .nk-floatbar__thumb {
   position: absolute; box-sizing: border-box; border-radius: var(--nk-r-pill); pointer-events: none; cursor: default; touch-action: none;
   background: color-mix(in srgb, var(--nk-floatbar-ink, var(--nk-ink-2)) 26%, transparent);
-  transition: background-color var(--nk-t-fast) var(--nk-ease), width var(--nk-t-fast) var(--nk-ease), height var(--nk-t-fast) var(--nk-ease),
-    right var(--nk-t-fast) var(--nk-ease), bottom var(--nk-t-fast) var(--nk-ease);
+  transition-duration: var(--nk-t-fast);
+  transition-timing-function: var(--nk-ease);
 }
-.nk-floatbar--y .nk-floatbar__thumb { top: 0; right: 4px; width: 6px; }
-.nk-floatbar--x .nk-floatbar__thumb { left: 0; bottom: 4px; height: 6px; }
+/* 同一方向共用一个滑块。切换滚动区时长度立即更新，只给颜色、粗细和边距加过渡。 */
+.nk-floatbar--y .nk-floatbar__thumb { top: 0; right: 4px; width: 6px; transition-property: background-color, width, right; }
+.nk-floatbar--x .nk-floatbar__thumb { left: 0; bottom: 4px; height: 6px; transition-property: background-color, height, bottom; }
 .nk-floatbar.is-on .nk-floatbar__thumb { pointer-events: auto; }
 /* 好抓一点：能按住的范围比看得见的宽，往里多 6px、往外到边 */
 .nk-floatbar__thumb::before { content: ""; position: absolute; }

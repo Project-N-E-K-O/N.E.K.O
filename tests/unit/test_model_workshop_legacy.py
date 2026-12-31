@@ -274,6 +274,11 @@ def test_vrm_alias_reads_and_writes_the_managed_emotion_config(legacy, tmp_path)
     assert client.get(base + "alias").json()["config"] == mapping
     assert client.get(base + target.stem).json()["config"] == mapping
 
+    assert client.post(base + target.stem, json={}).status_code == 200
+    assert client.get(base + "alias").json()["config"] == vrm_router.DEFAULT_MOOD_MAP
+    assert client.get(base + target.stem).json()["config"] == vrm_router.DEFAULT_MOOD_MAP
+    assert json.loads(old_config.read_text()) == {"happy": ["previous"]}
+
     target.unlink()
     response = client.request("DELETE", "/api/model/vrm/model", json={"url": "/user_vrm/alias.vrm"})
     assert response.status_code == 404, response.text
@@ -333,7 +338,8 @@ def test_mmd_mapping_path_handles_colon_according_to_platform(legacy):
         assert json.loads((config.mmd_dir / "emotion_config" / f"{name}.json").read_text()) == mapping
 
 
-def test_vrm_emotion_save_rejects_an_installation_replaced_after_lookup(legacy, tmp_path, monkeypatch):
+@pytest.mark.parametrize("payload", [{}, {"happy": ["stale_smile"]}])
+def test_vrm_emotion_save_rejects_an_installation_replaced_after_lookup(legacy, tmp_path, monkeypatch, payload):
     client, config, service = legacy
     package, _ = bundle_path(tmp_path, "vrm")
     old = install(service, package)["result"]
@@ -350,7 +356,7 @@ def test_vrm_emotion_save_rejects_an_installation_replaced_after_lookup(legacy, 
         return write(*args, **kwargs)
 
     monkeypatch.setattr(runtime, "write_managed_json", replace_before_write)
-    response = client.post(f"/api/model/vrm/emotion_mapping/{name}", json={"happy": ["stale_smile"]})
+    response = client.post(f"/api/model/vrm/emotion_mapping/{name}", json=payload)
     assert response.status_code == 409, response.text
     assert response.json()["error_code"] == "model_workshop_install_conflict"
     assert json.loads(config_path.read_text()) == expected
@@ -452,6 +458,10 @@ def test_managed_vrm_emotion_mapping_uses_the_existing_project_config_location(l
     config_path = vrm_router._get_emotion_config_path(name)
     assert not config_path.is_relative_to(service.paths.root)
     assert json.loads(config_path.read_text()) == {"happy": ["smile"]}
+    url = "/api/model/vrm/emotion_mapping/" + name
+    assert client.post(url, json={}).status_code == 200
+    assert not config_path.exists()
+    assert client.get(url).json()["config"] == vrm_router.DEFAULT_MOOD_MAP
 
 
 def test_managed_vrm_config_exception_does_not_authorize_an_arbitrary_external_file(legacy, tmp_path):
@@ -463,6 +473,10 @@ def test_managed_vrm_config_exception_does_not_authorize_an_arbitrary_external_f
     with pytest.raises(WorkshopError, match="unsafe_path"):
         runtime.write_managed_json(config, unrelated, {}, kind="vrm", name=name)
     assert not unrelated.exists()
+    unrelated.write_text("keep")
+    with pytest.raises(WorkshopError, match="unsafe_path"):
+        runtime.write_managed_json(config, unrelated, {}, kind="vrm", name=name, reset_vrm_emotion=True)
+    assert unrelated.read_text() == "keep"
 
 
 def test_config_edit_started_before_reinstall_cannot_overwrite_new_model(

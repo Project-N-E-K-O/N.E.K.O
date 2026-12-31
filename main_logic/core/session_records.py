@@ -67,11 +67,16 @@ class SessionIdentity:
             getattr(session, "_connection_generation", None),
         )
 
-    def is_current(self, manager, *, pending: bool = False) -> bool:
+    def same_session(self, manager, *, pending: bool = False) -> bool:
+        """The same conversation can outlive an in-place transport reconnect."""
         return (
             self.session is getattr(manager, "pending_session" if pending else "session", None)
             and self.generation == getattr(manager, "_session_generation", None)
-            and self.connection_generation == getattr(self.session, "_connection_generation", None)
+        )
+
+    def is_current(self, manager, *, pending: bool = False) -> bool:
+        return self.same_session(manager, pending=pending) and (
+            self.connection_generation == getattr(self.session, "_connection_generation", None)
         )
 
 

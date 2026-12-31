@@ -1000,3 +1000,18 @@
     animation: none !important;
   }
 }
+
+/* 角色外形的右侧情感面板，共用外层窗口和底部操作区。 */
+body.emotion-inline.nk-standalone-page .container-header .neko-window-actions { display: none; }
+body.emotion-inline.nk-standalone-page .nk-page-header {
+  min-height: 48px;
+  height: auto;
+  padding: 12px 5%;
+  background: transparent;
+}
+body.emotion-inline .nk-page-header__title { font: var(--nk-type-body); color: var(--nk-ink); }
+body.emotion-inline .container-content { padding: 10px 4% 16px; }
+body.emotion-inline .emotion-toolbar { padding: 10px; gap: 10px; }
+body.emotion-inline .emotion-toolbar__model { flex-wrap: wrap; gap: 6px; }
+body.emotion-inline .emotion-action-bar { flex-direction: row; gap: 8px; }
+body.emotion-inline .emotion-action-bar .nk-btn { flex: 1; width: auto; min-width: 0; }

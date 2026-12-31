@@ -448,9 +448,9 @@
 .compact-chat-surface-shell:not([data-compact-yarn-rolling]):has(> .compact-tool-hang[data-hang-phase="opening"]) .compact-chat-minimize-ball-icon { animation: var(--nk-hang-ball-out, none) 800ms var(--nk-ease); }
 .compact-chat-surface-shell:not([data-compact-yarn-rolling]):has(> .compact-tool-hang[data-hang-phase="closing"]) .compact-chat-minimize-ball-icon { animation: var(--nk-hang-ball-in, none) 560ms cubic-bezier(.4, 0, .5, 1) 60ms; }
 
-/* 开着的时候被碰到：晴窗轻晃一次，星辉头顶的星闪一下 */
-.compact-tool-hanger[data-nudged] .compact-tool-hanger-swing { animation: var(--nk-hang-nudge, none) 900ms ease-in-out; }
-.compact-tool-chart-star[data-nudged] { transform-box: fill-box; transform-origin: center; animation: compact-tool-star-hover 460ms var(--nk-ease); }
+/* 只在完全展开时播放悬停动画，避免覆盖收放动画。晴窗轻晃一次，星辉头顶的星闪一下 */
+.compact-tool-hang[data-hang-phase="open"] .compact-tool-hanger[data-nudged] .compact-tool-hanger-swing { animation: var(--nk-hang-nudge, none) 900ms ease-in-out; }
+.compact-tool-hang[data-hang-phase="open"] .compact-tool-chart-star[data-nudged] { transform-box: fill-box; transform-origin: center; animation: compact-tool-star-hover 460ms var(--nk-ease); }
 .compact-tool-lit-star.is-just-lit .compact-tool-lit-star-body { transform-origin: var(--hang-ox) var(--hang-oy); animation: compact-tool-star-burst var(--nk-t-glow, 800ms) var(--nk-ease) both; }
 .compact-tool-lit-star.is-just-lit .compact-tool-lit-star-spark { animation: compact-tool-star-spark 700ms cubic-bezier(.1, .7, .3, 1) both; }
 .compact-tool-lit-star.is-just-lit .compact-tool-lit-star-glow { animation: compact-tool-fade-in 300ms ease both; }

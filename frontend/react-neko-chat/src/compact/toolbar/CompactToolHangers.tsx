@@ -415,16 +415,33 @@ export default function CompactToolHangers({
     animation.oncancel = done;
   }, []);
 
+  // 收起时停止这一轮的轻晃，避免快速重开后旧标记重新触发动画，或旧计时器截断新的动画。
+  const activeNudgesRef = useRef<Set<() => void> | null>(null);
+  useLayoutEffect(() => {
+    if (phase !== 'open') return;
+    const active = new Set<() => void>();
+    activeNudgesRef.current = active;
+    return () => {
+      activeNudgesRef.current = null;
+      active.forEach(stop => stop());
+    };
+  }, [phase]);
+
   // 轻晃一次（晴窗；星辉里这个动画是空的，晃的是头顶那颗星）。一串两颗的一起晃
   const nudge = useCallback((col: number) => {
     const root = rootRef.current;
-    if (!root || prefersReducedMotion()) return;
+    const active = activeNudgesRef.current;
+    if (!root || !active || prefersReducedMotion()) return;
     const targets = root.querySelectorAll<HTMLElement>(`.compact-tool-hanger[data-col="${col}"], .compact-tool-chart-star[data-col="${col}"]`);
     if (Array.from(targets).some(target => target.hasAttribute('data-nudged'))) return;
-    targets.forEach((target) => {
-      target.setAttribute('data-nudged', '');
-      window.setTimeout(() => target.removeAttribute('data-nudged'), NUDGE_MS);
-    });
+    targets.forEach(target => target.setAttribute('data-nudged', ''));
+    const stop = () => {
+      window.clearTimeout(timer);
+      targets.forEach(target => target.removeAttribute('data-nudged'));
+      active.delete(stop);
+    };
+    const timer = window.setTimeout(stop, NUDGE_MS);
+    active.add(stop);
   }, []);
 
   // 摆法变了，各归各位。分三种：
@@ -899,7 +916,7 @@ export default function CompactToolHangers({
     onPointerEnter: () => {
       if (!open || dragRef.current?.active) return;
       if (!popoverOpen) setTagFor(key);
-      if (phase === 'open' && !editing) nudge(col);
+      if (!editing) nudge(col);
     },
     onPointerLeave: () => hideTag(key),
   });

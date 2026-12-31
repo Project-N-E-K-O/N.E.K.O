@@ -27,6 +27,8 @@ Extracted mixins resolve patchable module symbols lazily via function-local
 creating circular top-level imports.
 """
 
+from contextlib import nullcontext
+
 from ._shared import (
     GEMINI_CANCELLED_TERMINAL_TTL_SECONDS,
     GLM_REALTIME_BETA_FIELDS,
@@ -41,6 +43,7 @@ from ._shared import (
     OMNI_WS_FRAME_LIMIT_BYTES,
     Optional,
     ToolCall,
+    TranscriptRotation,
     TurnDetectionMode,
     VisualDeliveryMode,
     VISION_ANALYSIS_MAX_TOKENS,
@@ -1593,7 +1596,15 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     self._turn_epoch += 1
                     try:
                         if self.on_new_message:
-                            await self.on_new_message()
+                            # Only a matching start/stop pair can reserve this ID
+                            # for a transcript arriving after the first tool.
+                            item_id = event.get("item_id")
+                            pair = self._has_server_vad and item_id and (
+                                self._identified_voice_scope == self._tool_scope_generation
+                                and item_id == self._voice_handoff_server_item_id
+                            )
+                            with TranscriptRotation(self, item_id=item_id).bind() if pair else nullcontext():
+                                await self.on_new_message()
                     finally:
                         # response.created cannot be observed while this receive
                         # loop is blocked in on_new_message. Start the missing-
@@ -1629,13 +1640,18 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         # The id-less compatibility marker alone is not evidence.
                         if already_scoped and event.get("item_id"):
                             self._scoped_transcript_task = asyncio.current_task()
+                        pending = TranscriptRotation.pending(self)
+                        paired = pending and pending.item_id and pending.item_id == event.get("item_id")
                         try:
-                            transcript_accepted = await self._deliver_input_transcript(
-                                transcript,
-                                item_id=event.get("item_id"),
-                            )
+                            with pending.bind(admitting=True) if paired else nullcontext():
+                                transcript_accepted = await self._deliver_input_transcript(
+                                    transcript,
+                                    item_id=event.get("item_id"),
+                                )
                         finally:
                             self._scoped_transcript_task = None
+                            if paired:
+                                pending.release()
                         if await retire_if_replaced():
                             return
                     if (

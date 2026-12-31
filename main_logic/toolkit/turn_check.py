@@ -61,8 +61,10 @@ from __future__ import annotations
 import inspect
 import time
 from typing import Any, Callable, Optional
+from weakref import ref
 
 from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
+from main_logic.tool_calling import ToolInputKey
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -128,6 +130,202 @@ def counted_calls(outcomes: Any, user_turn_serial: Any = None) -> list:
     ]
 
 
+def _input_scope(mgr: Any) -> tuple:
+    from utils.config_manager.reserved_schema import get_character_uid
+
+    name = getattr(mgr, "lanlan_name", None)
+    profiles = getattr(mgr, "character_basic_config", None)
+    profile = profiles.get(name) if isinstance(profiles, dict) else None
+    return (
+        name, get_character_uid(profile) if isinstance(profile, dict) else None,
+        getattr(mgr, "_reload_generation", 0),
+    )
+
+
+def tool_input_key(mgr: Any, rotation) -> ToolInputKey:
+    """Share an early receipt only within one role and provider lifetime."""
+    if rotation is None:
+        return ToolInputKey()
+    client = rotation.client
+    owner = (
+        _input_scope(mgr), getattr(mgr, "_session_generation", None),
+        getattr(client, "_connection_generation", None),
+    )
+    key = rotation.tool_key
+    if key.owner is None:
+        key.owner = owner
+    elif key.owner != owner:
+        key = rotation.tool_key = ToolInputKey(owner)
+    return key
+
+
+class RegisteredUserTurn:
+    """One real input, never manufactured by the accounting fallback below."""
+
+    def __init__(self, mgr: Any, sid: str, rotation=None):
+        from main_logic.core.session_records import SessionIdentity
+
+        # As for AttachmentRequest, do not retain the previous provider.
+        identity = SessionIdentity.capture(mgr)
+        try:
+            self.session = ref(identity.session)
+        except TypeError:
+            self.session = lambda: identity.session
+        self.generation = identity.generation
+        self.connection_generation = identity.connection_generation
+        self.scope = _input_scope(mgr)
+        self.serial = mgr._user_turn_serial
+        self.voice_scope = None
+        self.ids = {sid}
+        self.tool_key = tool_input_key(mgr, rotation)
+
+    @property
+    def enable_declined(self) -> bool:
+        return self.tool_key.enable_declined
+
+    @enable_declined.setter
+    def enable_declined(self, value: bool) -> None:
+        self.tool_key.enable_declined = value
+
+    def _current(self, mgr: Any, sid: str) -> bool:
+        from main_logic.core.session_records import SessionIdentity
+
+        identity = SessionIdentity(self.session(), self.generation, self.connection_generation)
+        return (
+            identity.session is not None and identity.is_current(mgr) and self.scope == _input_scope(mgr)
+            and self.serial == mgr._user_turn_serial and sid in self.ids
+        )
+
+    def owns(self, mgr: Any, sid: str) -> bool:
+        table = getattr(mgr, "_user_turn_serial_by_speech_id", None)
+        owner = getattr(mgr, "_toolkit_turn_owner", None)
+        return (
+            isinstance(table, dict) and table.get(sid) == self.serial and self._current(mgr, sid)
+            and callable(owner) and owner(sid) == "user"
+        )
+
+    def bind_reply(self, mgr: Any, previous: str, current: str, *, voice_scope: int) -> None:
+        """Bind this callback's registration without relabeling an earlier reply."""
+        if not self._current(mgr, previous) or mgr._toolkit_turn_owner(current) != "user":
+            return
+        self.voice_scope = voice_scope
+        if mgr._registered_user_turn is self:
+            carry_user_turn_serial(mgr, previous, current)
+        elif mgr._registered_user_turn is None:
+            # A previous reply (including a greeting) keeps its owner.
+            # Only the new ID may receive this registration.
+            table = mgr._user_turn_serial_by_speech_id
+            table[current] = self.serial
+            while len(table) > 32:
+                table.pop(next(iter(table)))
+            self.ids = {current}
+            mgr._registered_user_turn = self
+
+
+def input_for_reply(mgr: Any, sid: str) -> RegisteredUserTurn | None:
+    """Resolve the same accepted utterance whether a tool or speech arrives first."""
+    turn = getattr(mgr, "_registered_user_turn", None)
+    if not isinstance(turn, RegisteredUserTurn):
+        return None
+    if turn.owns(mgr, sid):
+        return turn
+    # A pending ASR send can retire its predecessor's connection. Only the
+    # actual submission can attest that the input crossed that wait. Never
+    # transfer the old connection's cards, refusals or continuation IDs.
+    client = getattr(mgr, "session", None)
+    reconnected = getattr(client, "submitted_after_reconnect", None)
+    if (
+        client is None or turn.session() is not client or sid not in turn.ids
+        or not callable(reconnected) or reconnected(sid, turn.connection_generation) is not True
+    ):
+        return None
+    fresh = RegisteredUserTurn(mgr, sid)
+    if (turn.generation != fresh.generation or turn.scope != fresh.scope
+            or turn.serial != fresh.serial or not fresh.owns(mgr, sid)):
+        return None
+    mgr._registered_user_turn = fresh
+    return fresh
+
+
+def registered_user_turn(mgr: Any, speech_id: Any = None) -> RegisteredUserTurn | None:
+    """A host-local identity for this input only. Unknown IDs retain ordinary behavior."""
+    current = str(getattr(mgr, "current_speech_id", "") or "")
+    turn = input_for_reply(mgr, current)
+    if turn is None:
+        return None
+    if speech_id is not None and str(speech_id) != current and not turn.owns(mgr, str(speech_id)):
+        return None
+    return turn
+
+
+def register_user_input(mgr: Any, rotation=None) -> None:
+    """Record an accepted input once, even if more words precede its reply."""
+    sid = str(getattr(mgr, "current_speech_id", "") or "")
+    if rotation is not None and rotation.registration is not None:
+        if rotation.registration._current(mgr, sid):
+            return
+        rotation.registration = None
+
+    previous = registered_user_turn(mgr) if rotation is not None else None
+    if rotation is not None and rotation.previous_admission is not None:
+        # A completed tool-only input can be admitted without ever owning
+        # the previous reply's speech ID. Validate it before advancing the serial.
+        prior, rotation.previous_admission = rotation.previous_admission, None
+        if previous is None and prior._current(mgr, sid):
+            previous = prior
+    mgr._user_turn_serial = getattr(mgr, "_user_turn_serial", 0) + 1
+    mgr._registered_user_turn = None
+    if not sid:
+        return
+    table = getattr(mgr, "_user_turn_serial_by_speech_id", None)
+    if not isinstance(table, dict):
+        table = mgr._user_turn_serial_by_speech_id = {}
+    # Native Gemini delivers words under the previous reply's ID. Do not
+    # relabel that reply. Wait for the paired callback to supply a fresh ID.
+    greeting = rotation is not None and mgr._toolkit_turn_owner(sid) == "her"
+    fresh = not greeting and sid not in table
+    if fresh:
+        table[sid] = mgr._user_turn_serial
+        while len(table) > 32:
+            table.pop(next(iter(table)))
+    elif not greeting:
+        if rotation is None:
+            return
+        if previous is None:
+            if not rotation.first_on_connection:
+                return
+        elif previous.voice_scope is None or not rotation.follows(previous.voice_scope):
+            return
+    if getattr(mgr, "session", None) is None:
+        return
+    turn = RegisteredUserTurn(mgr, sid, rotation)
+    if fresh:
+        mgr._registered_user_turn = turn
+    if rotation is not None:
+        turn.voice_scope = rotation.scope
+        rotation.registration = turn
+        _bind_provisional_calls(mgr, turn)
+
+
+def _bind_provisional_calls(mgr: Any, turn: RegisteredUserTurn) -> None:
+    """Settle this transcript's own tool receipts, even after a tool-only close."""
+    marker = turn.tool_key.provisional_serial
+    active = getattr(mgr, "_turn_toolkit_outcomes", None) or []
+    closed = getattr(mgr, "_last_closed_turn_toolkit", None)
+    if isinstance(closed, tuple) and len(closed) == 2:
+        # Until the first transcript is admitted, the host has no numbered
+        # input and a turn end moves all receipts to the last closed record.
+        # Move only exact marker matches, never calls of another input.
+        serial, entries = closed
+        matching = [entry for entry in entries if call_serial(entry) is marker]
+        if matching:
+            mgr._last_closed_turn_toolkit = (serial, tuple(e for e in entries if call_serial(e) is not marker))
+            active = mgr._turn_toolkit_outcomes = matching + active
+    for entry in active:
+        if call_serial(entry) is marker:
+            entry.user_turn_serial = turn.serial
+
+
 def user_turn_serial_of(mgr: Any, speech_id: Any, *, pin: bool = False) -> Any:
     """The serial of the user turn the reply under ``speech_id`` answers.
 
@@ -150,6 +348,10 @@ def user_turn_serial_of(mgr: Any, speech_id: Any, *, pin: bool = False) -> Any:
         table[str(speech_id)] = serial
         while len(table) > 32:
             table.pop(next(iter(table)))
+        turn = getattr(mgr, "_registered_user_turn", None)
+        if isinstance(turn, RegisteredUserTurn):
+            turn.ids.discard(str(speech_id))
+            turn.ids.intersection_update(table)
     return serial
 
 
@@ -176,10 +378,22 @@ def carry_user_turn_serial(mgr: Any, previous_speech_id: Any, speech_id: Any, *,
             return
         serial = user_turn_serial_of(mgr, previous_speech_id, pin=True)
         table = mgr._user_turn_serial_by_speech_id
+    # Copy proven membership separately: pin_unknown may just have filled
+    # both accounting slots with the latest serial without observing input.
+    turn = getattr(mgr, "_registered_user_turn", None)
+    if isinstance(turn, RegisteredUserTurn):
+        # A closed inject can leave its original ID available to the user.
+        # Its child must remain unproven even after the owner map evicts it.
+        if turn.owns(mgr, str(previous_speech_id)) and mgr._toolkit_turn_owner(str(speech_id)) == "user":
+            turn.ids.add(str(speech_id))
+        else:
+            turn.ids.discard(str(speech_id))
     table.pop(str(speech_id), None)
     table[str(speech_id)] = serial
     while len(table) > 32:
         table.pop(next(iter(table)))
+    if isinstance(turn, RegisteredUserTurn):
+        turn.ids.intersection_update(table)
 
 
 def _ttl() -> float:

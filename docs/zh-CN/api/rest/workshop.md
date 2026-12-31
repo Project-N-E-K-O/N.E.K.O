@@ -26,6 +26,7 @@
 |---|---|
 | `GET /api/steam/workshop/status` | 报告 Steamworks 是否初始化。 |
 | `GET /api/steam/workshop/subscribed-items` | 返回缓存/刷新的已订阅 UGC 元数据。 |
+| `GET /api/steam/workshop/author/{steam_id}/avatar` | 传入物品的 `steamIDOwner` 字符串，获取作者的 64×64 PNG 头像。头像不可用时返回 `204`，作者未知时返回 `404`。 |
 | `GET /api/steam/workshop/item/{item_id}` | 返回单个物品元数据。 |
 | `GET /api/steam/workshop/item/{item_id}/path` | 解析已安装物品的本地路径。 |
 | `POST /api/steam/workshop/item/{item_id}/download` | 触发下载；可选请求体：`high_priority`、`wait`、`timeout`（1–600 秒）。 |
@@ -96,6 +97,7 @@ GET  /api/steam/workshop/read-file
 GET  /api/steam/workshop/list-chara-files
 GET  /api/steam/workshop/list-audio-files
 GET  /api/steam/workshop/status
+GET  /api/steam/workshop/author/{steam_id}/avatar
 POST /api/steam/workshop/item/{item_id}/download
 GET  /api/steam/workshop/item/{item_id}/download-status
 GET  /api/steam/workshop/item/{item_id}/path

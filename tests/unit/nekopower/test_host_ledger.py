@@ -1138,6 +1138,42 @@ async def test_two_commissions_of_a_project_handed_over_together_get_one_session
     assert [made for _session, made in found].count(True) == 1
 
 
+@pytest.mark.parametrize("stands", ["queued", "working", "blocked", "failed"])
+async def test_what_a_commission_is_stuck_on_is_on_record_with_its_being_blocked_or_not_at_all(ledger, stands):
+    commission = await _file(ledger, route="task_agent")
+    await _walk(ledger, commission.id, stands)
+    why, told = {"wanted": "dsh", "reason": "out of credit", "code": "account_quota"}, []
+    ledger.subscribe(lambda moved, previous: told.append((previous, moved.status)))
+    before, events = await ledger.get(commission.id), await ledger.events(commission.id)
+
+    refused = await ledger.transition(commission.id, "blocked", stuck_on=why, only_from=("waiting_user",))
+    # Refused as it stood, and nothing on the way to that is left on record, or told of.
+    assert (refused.applied, refused.previous, refused.commission) == (False, stands, before)
+    assert (await ledger.get(commission.id), await ledger.events(commission.id), told) == (before, events, [])
+    with pytest.raises(ValueError, match="being blocked"):
+        await ledger.transition(commission.id, "failed", stuck_on=why)
+    with pytest.raises(ValueError, match="no pull request"):
+        await ledger.transition(commission.id, "blocked", stuck_on=why, reviewed_pr_tree="t1")
+    assert (await ledger.get(commission.id), await ledger.events(commission.id), told) == (before, events, [])
+
+    # And what it is to stand as is looked at before it goes back to waiting for its turn.
+    assert (await ledger.transition(commission.id, "blocked", stuck_on=why, only_from=(stands,))).applied
+    back = [(stands, "queued")] if stands in ("blocked", "failed") else []
+    assert told == [*back, ("queued" if back else stands, "blocked")]
+    assert [event.type for event in (await ledger.events(commission.id))[len(events):]] == [*["status"] * len(back), "runtime_unavailable", "status"]
+    assert (await ledger.stuck_on_runtime(commission.id))["reason"] == "out of credit"
+
+
+@pytest.mark.parametrize("over", ["done", "cancelled"])
+async def test_one_that_is_over_for_good_is_stuck_on_nothing(ledger, over):
+    commission = await _file(ledger, route="task_agent")
+    await _walk(ledger, commission.id, over)
+    moved = await ledger.transition(commission.id, "blocked", stuck_on={"wanted": "dsh", "reason": "out of credit"})
+    assert not moved.applied and (await ledger.get(commission.id)).status == over
+    assert [event.type for event in await ledger.events(commission.id)][-1] == "transition_refused"
+    assert not await ledger.has_event(commission.id, "runtime_unavailable")
+
+
 async def test_a_session_is_as_old_as_the_last_change_of_a_commission_in_it(ledger):
     session = await ledger.create_session(lanlan_name="Lan", name="a")
     other = await ledger.create_session(lanlan_name="Lan", name="b")

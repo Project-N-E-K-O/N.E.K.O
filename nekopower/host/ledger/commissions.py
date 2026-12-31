@@ -928,6 +928,7 @@ class CommissionsMixin:
         archive_artifacts: list[dict[str, Any]] | None = None,
         preserve_archive_full_result: bool = False,
         taken_up_for: int | None = None,
+        stuck_on: dict[str, Any] | None = None,
         **values: Any,
     ) -> Transition:
         """Move a commission to ``status`` if ``ALLOWED_TRANSITIONS`` permits it.
@@ -981,17 +982,53 @@ class CommissionsMixin:
         ``taken_up_for`` is kept with a move that takes the commission up
         again: the row (``told``) of the sentence that does. Taken back,
         that takes the move with it (``take_back_going_on``).
+
+        ``stuck_on``, with a move to ``blocked``: the runtime that cannot
+        take the commission, or whose account has to be seen to, and why
+        (``stuck_on_runtime``). It is on record before the status, in the same
+        transaction: whoever reads that the commission is stuck finds on what.
+        One that failed, or was stuck on something else before, and was at
+        work again all the same, goes back to waiting for its turn on the way,
+        which the listeners are told of as well: written on its own, that
+        would leave it there with nobody to start it wherever the rest cannot
+        be written. What the move is refused for is looked at as the
+        commission stood before that; refused, none of it is written.
         """
+        if stuck_on is not None and (status != "blocked" or reviewed_pr_tree is not None):
+            raise ValueError(f"what a commission is stuck on goes with its being blocked, not {status!r}, and with no pull request's outcome")
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
+        on_the_way: list[Transition] = []
 
         def work(conn: sqlite3.Connection) -> Transition:
+            on_the_way.clear()
+            only: dict[str, Any] = {
+                "only_from": sources, "unless_waiting_in_tree": unless_waiting_in_tree, "only_run": only_run,
+                "unless_told_since": unless_told_since,
+            }
+            row = None
+            if stuck_on is not None:
+                row = conn.execute(
+                    f"SELECT status FROM commissions WHERE id = ? AND status NOT IN ({', '.join('?' for _ in FINAL_STATUSES)})",
+                    (commission_id, *FINAL_STATUSES),
+                ).fetchone()
+            if row is not None:
+                conn.execute("SAVEPOINT stuck_on")
+                if row["status"] in ENDED_STATUSES:
+                    back = self._transition(conn, commission_id, "queued", "taken up again", {}, **only)
+                    if not back.applied:
+                        return back
+                    on_the_way.append(back)
+                    # (Looked at by that, as it stood. Waiting for its turn it can be blocked whatever they say.)
+                    only = {}
+                self._event(conn, commission_id, "runtime_unavailable", stuck_on)
             moved = self._transition(
-                conn, commission_id, status, reason, values, sources,
-                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run, unless_told_since=unless_told_since,
+                conn, commission_id, status, reason, values, **only, reviewed_pr_tree=reviewed_pr_tree,
                 made=archive_artifacts, taken_up_for=taken_up_for,
             )
             if not moved.applied:
+                if row is not None:
+                    conn.execute("ROLLBACK TO stuck_on")
                 return moved
             if reviewed_pr_tree is not None and keep_reviewed_pr:
                 conn.execute(
@@ -1022,8 +1059,9 @@ class CommissionsMixin:
             return replace(moved, outbox_ids=ids)
 
         result = await self.run(work)
-        if result.applied:
-            self._notify(result.commission, result.previous)
+        for each in (*on_the_way, result):
+            if each.applied:
+                self._notify(each.commission, each.previous)
         return result
 
     async def update(self, commission_id: str, **values: Any) -> Commission | None:

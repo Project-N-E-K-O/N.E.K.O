@@ -922,6 +922,74 @@ def test_voice_clone_provider_dropdown_defaults_to_mainland(
 
 
 @pytest.mark.frontend
+def test_voice_clone_labels_open_custom_dropdowns(mock_page: Page, running_server: str):
+    route_voice_clone_region_dependencies(
+        mock_page, {"success": True, "is_mainland_china": True, "ip_country": "CN"}
+    )
+    mock_page.goto(f"{running_server}/voice_clone")
+    for field, selector in (
+        ("voiceProvider", 'label[data-i18n="api.providerLabel"]'),
+        ("refLanguage", "#refLanguageLabel"),
+    ):
+        trigger = mock_page.locator(f"#{field}-dropdown-trigger")
+        expect(trigger).to_be_visible()
+        label = mock_page.locator(selector)
+        label.click()
+        expect(trigger).to_have_accessible_name(label.inner_text().strip())
+        expect(trigger).to_have_attribute("aria-expanded", "true")
+        expect(mock_page.locator(f"#{field}-menu")).to_be_visible()
+        mock_page.keyboard.press("Escape")
+        expect(trigger).to_be_focused()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("width,height", [(1507, 1044), (1280, 720), (390, 844)])
+def test_voice_night_constellation(mock_page: Page, running_server: str, monkeypatch, width, height):
+    provider = next(p for p in VOICE_CLONE_API_PROVIDERS_RESPONSE["tts_providers"] if p["key"] == "cosyvoice")
+    monkeypatch.setitem(provider, "voice_management", {"manual_import": True})
+    route_voice_clone_region_dependencies(mock_page, {"success": True, "is_mainland_china": True})
+    mock_page.set_viewport_size({"width": width, "height": height})
+    mock_page.emulate_media(reduced_motion="no-preference")
+    mock_page.add_init_script("localStorage.setItem('neko-dark-mode', 'true')")
+    voices = {key: {"display_name": name} for key, name in (
+        ("yui", "YUI（中文）"), ("playful", "俏皮女孩"), ("cute", "可爱女孩"),
+    )}
+    mock_page.route("**/api/characters", lambda r: r.fulfill(json={"猫娘": {"YUI": {"voice_id": "yui"}}}))
+    mock_page.route("**/api/characters/voices", lambda r: r.fulfill(json={"voices": voices}))
+    with mock_page.expect_response("**/assets/voice/orbit-night.webp*") as background:
+        mock_page.goto(f"{running_server}/voice_clone?lanlan_name=YUI")
+    assert background.value.ok
+    expect(mock_page.locator("#voice-wave")).to_be_in_viewport()
+    expect(mock_page.locator(".voice-list-item.selected")).to_be_visible()
+    star = mock_page.locator(".voice-constellation i").first
+    bounds = star.bounding_box()
+    assert bounds
+    mock_page.mouse.move(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
+    expect(mock_page.locator(".voice-constellation .is-lit").first).to_be_visible()
+    expect(mock_page.locator(".voice-constellation .is-lit")).to_have_count(0)
+
+
+@pytest.mark.frontend
+def test_voice_settings_clicks_pulse_wave(mock_page: Page, running_server: str, monkeypatch):
+    provider = next(p for p in VOICE_CLONE_API_PROVIDERS_RESPONSE["tts_providers"] if p["key"] == "cosyvoice")
+    monkeypatch.setitem(provider, "voice_management", {"manual_import": True})
+    route_voice_clone_region_dependencies(mock_page, {"success": True, "is_mainland_china": True})
+    mock_page.route("**/api/characters/remote_voices**", lambda route: route.fulfill(json={"success": False}))
+    mock_page.emulate_media(reduced_motion="no-preference")
+    mock_page.goto(f"{running_server}/voice_clone")
+    pulse = mock_page.locator("#voice-wave.is-pulsing")
+    for selector in ("#voiceProvider-dropdown-trigger", "#refLanguage-dropdown-trigger", "#prefix", "#importExistingVoice"):
+        expect(pulse).to_have_count(0)
+        mock_page.locator(selector).click()
+        expect(pulse).to_have_count(1)
+        mock_page.keyboard.press("Escape")
+    expect(pulse).to_have_count(0)
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.locator("#prefix").click()
+    expect(pulse).to_have_count(0)
+
+
+@pytest.mark.frontend
 def test_doubao_tts_keybook_key_counts_as_clone_api_key(mock_page: Page, running_server: str):
     route_voice_clone_region_dependencies(
         mock_page,

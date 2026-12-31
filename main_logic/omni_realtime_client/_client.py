@@ -177,6 +177,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self.on_output_transcript = on_output_transcript
         self.turn_detection_mode = turn_detection_mode
         self.on_connection_error = on_connection_error
+        self.on_external_submit_reconnect = None
         self.on_response_done = on_response_done
         self.on_silence_timeout = on_silence_timeout
         self.on_status_message = on_status_message
@@ -666,6 +667,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Keep a distinct token because the submit coroutine itself may already
         # be finished when the next external-ASR utterance starts.
         self._gemini_external_outcome_token: Optional[object] = None
+        # Listener recovery can outlive the submit that triggered a reconnect.
+        self._gemini_listener_pending: int | None = None
         self._gemini_reply_scope: int | None = None
         self._gemini_reply_overlap = False
         self._gemini_cancelled_terminal_pending = False

@@ -543,6 +543,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     form.id = name ? 'catgirl-form-' + name : 'catgirl-form-new';
     form.style.padding = '0';
     form._catgirlName = name;
+    form._wardrobeUid = cat._reserved?.character_uid || cat.character_uid || null;
     form._isNew = !!isNew;
     form.onsubmit = function (e) { e.preventDefault(); };
 
@@ -552,6 +553,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
     const profileFieldsList = document.createElement('div');
     profileFieldsList.className = 'panel-profile-fields-list';
+    // 有设定框能独立滚动时才隔开行间空隙。全是短设定时仍提示面板下方还有内容。
+    profileFieldsList.setAttribute('data-nk-scrollbar-boundary', '.field-row.has-scrollbar textarea');
     const handleProfileFieldLayoutCommit = function (event) {
         if (event && event.target && event.target.tagName === 'TEXTAREA') {
             _syncProfileFieldsGridLayout(profileFieldsList);
@@ -3672,6 +3675,9 @@ function _broadcastCommittedRename(result) {
 
 function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0, renamedUid = '') {
     if (!newCatgirl || newCatgirl === oldCatgirl) return;
+    if (window.frameElement?.id === 'wardrobe-card-frame') {
+        window.frameElement.dispatchEvent(new CustomEvent('wardrobe-selection', {detail: {name: newCatgirl, renamedFrom: renamedUid ? oldCatgirl : ''}}));
+    }
     if (typeof BroadcastChannel === 'undefined') return;
     try {
         const channel = _ensureCharaSwitchChannel();

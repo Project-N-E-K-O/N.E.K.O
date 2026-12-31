@@ -28,6 +28,7 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 import asyncio
 import logging
 import threading
+from collections import Counter
 from pathlib import Path
 
 from fastapi import APIRouter, Request
@@ -67,6 +68,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/cloudsave", tags=["cloudsave"])
 _character_download_apply_lock = asyncio.Lock()
+# Track queued and active restores per character on the event loop.
+_character_downloads: Counter[str] = Counter()
 # Held by worker threads, always before the cloud apply fence taken inside.
 _character_upload_lock = threading.Lock()
 _claim_recovery_tasks: set[asyncio.Task] = set()
@@ -477,6 +480,18 @@ async def get_steam_autocloud_config():
 @router.get("/character/{name}")
 async def get_cloudsave_character_detail(name: str):
     config_manager = get_config_manager()
+    busy = bool(_character_downloads[name])
+    detail = await _read_cloudsave_character_detail(config_manager, name)
+    if busy and not _character_downloads[name]:
+        # Reload may have rolled back the sampled files during a slow Steam or
+        # Workshop lookup. Refresh once rather than clearing a stale busy flag.
+        detail = await _read_cloudsave_character_detail(config_manager, name)
+    if isinstance(detail, dict) and _character_downloads[name]:
+        detail["download_in_progress"] = True
+    return detail
+
+
+async def _read_cloudsave_character_detail(config_manager, name: str):
     detail = build_cloudsave_character_detail(config_manager, name)
     if detail is None:
         return _cloudsave_error_response(
@@ -718,6 +733,49 @@ async def post_cloudsave_character_download(name: str, request: Request):
             message_key="cloudsave.error.invalidBooleanParameter",
             message_params={"parameter": "force"},
         )
+    # Include waits for the identity check and handle release, even when
+    # the request exits before it can acquire the apply lock.
+    _character_downloads[name] += 1
+    try:
+        result = await _download_cloudsave_character(
+            config_manager, name, overwrite=overwrite,
+            backup_before_overwrite=backup_before_overwrite, force=force_val,
+        )
+    finally:
+        _character_downloads[name] -= 1
+        if not _character_downloads[name]:
+            del _character_downloads[name]
+
+    if isinstance(result, JSONResponse):
+        return result
+
+    # Import, runtime reload and any rollback are finished. Read-only Workshop
+    # and Steam lookups must not keep other windows from restoring this character.
+    backup_path = str(result.get("backup_path") or "")
+    detail = result.get("detail")
+    try:
+        detail = build_cloudsave_character_detail(config_manager, name) or detail
+        detail = await _enrich_cloudsave_payload_with_workshop_status(detail)
+    except Exception:
+        logger.exception("云存档恢复已完成，刷新角色详情失败: %s", name)
+    try:
+        steam_status = await asyncio.to_thread(_build_steam_autocloud_payload, config_manager)
+    except Exception:
+        logger.exception("云存档恢复已完成，读取 Steam 状态失败: %s", name)
+        steam_status = {}
+    return {
+        "success": True,
+        "character_name": name,
+        "detail": detail,
+        "backup_path": backup_path,
+        "sync_backend": STEAM_AUTO_CLOUD_SYNC_BACKEND,
+        "steam_autocloud": steam_status,
+    }
+
+
+async def _download_cloudsave_character(
+    config_manager, name: str, *, overwrite: bool, backup_before_overwrite: bool, force: bool,
+):
     released_memory_handle = False
     release_needs_resume = False
     release_claim_token = create_derived_task_claim_token()
@@ -771,7 +829,7 @@ async def post_cloudsave_character_download(name: str, request: Request):
 
     block_reason = _active_session_block_reason(name)
     if block_reason:
-        if not isinstance(force_val, bool) or not force_val:
+        if not force:
             return _cloudsave_error_response(
                 "ACTIVE_SESSION_BLOCKED",
                 block_reason,
@@ -888,13 +946,4 @@ async def post_cloudsave_character_download(name: str, request: Request):
     if reload_error_response is not None:
         return reload_error_response
 
-    backup_path = str(result.get("backup_path") or "")
-    refreshed_detail = build_cloudsave_character_detail(config_manager, name) or result.get("detail")
-    return {
-        "success": True,
-        "character_name": name,
-        "detail": await _enrich_cloudsave_payload_with_workshop_status(refreshed_detail),
-        "backup_path": backup_path,
-        "sync_backend": STEAM_AUTO_CLOUD_SYNC_BACKEND,
-        "steam_autocloud": await asyncio.to_thread(_build_steam_autocloud_payload, config_manager),
-    }
+    return result

@@ -117,10 +117,12 @@
             return !!canvas && canvas.dataset.mmdLoadingSessionId === String(loadingSessionId);
         }
 
+        let toastSequence = 0;
         let modelManagerToastTimer = null;
         let modelManagerToastCleanupTimer = null;
 
         const showModelManagerToast = (message, duration = 2600, variant = 'info') => {
+            const sequence = ++toastSequence;
             const text = String(message || '').trim();
             let toast = document.getElementById('model-manager-toast');
             if (!toast) {
@@ -174,6 +176,10 @@
                     }, 240);
                 }, duration);
             }
+            // A completed request may only dismiss its own loading indicator.
+            if (variant === 'loading') return () => {
+                if (sequence === toastSequence) showModelManagerToast('');
+            };
         };
 
         function scheduleStatusReset(duration, stillCurrent) {

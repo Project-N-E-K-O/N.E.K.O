@@ -96,8 +96,6 @@ _END_LOOKS = 6
 # In the end of a run that failed: that its error was counted, which is done once however often it is looked at; and
 # whether it was noted as a start that failed in its session (``_start_failed``), None where it was not one.
 _COUNTED = "nekopower/counted"
-# In the same: that what its commission is stuck on is on record (``_fail``), which a page shows as often as it is.
-_STUCK_ON = "nekopower/stuck-on"
 # In the end of any run: that what lasted for that run was let go of (``_run_over``). Looked at again, another one may be
 # under way, which has the like of it.
 _RUN_OVER = "nekopower/run-over"

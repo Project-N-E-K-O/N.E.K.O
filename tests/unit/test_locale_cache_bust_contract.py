@@ -65,7 +65,20 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-29-voice-clone-stage-upstream",
+        "2026-12-29-wardrobe-upstream-merge",
+        "2026-12-28-wardrobe-expression-merge",
         "2026-12-26-settings-search",
+        "2026-12-26-wardrobe-settings-search-merge",
+        "2026-12-26-hopscotch-assist-provider",
+        "2026-12-26-wardrobe-rollback-retry",
+        "2026-12-26-wardrobe-source-retained",
+        "2026-12-26-wardrobe-link-retry",
+        "2026-12-26-wardrobe-owner-recovery",
+        "2026-12-26-wardrobe-preview-result",
+        "2026-12-26-wardrobe-transfer-conflict",
+        "2026-12-25-wardrobe-cloud-confirm",
+        "2026-12-25-wardrobe-touch",
         "2026-12-20-hopscotch-assist-provider",
         "2026-12-24-neko-wording-partner-merge",
         "2026-12-24-sticker-save-partner-merge",
@@ -312,6 +325,9 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-26-sync-status-ask-badge-merge",
         "2026-11-26-model-workshop-main-merge",
         "2026-11-20-model-workshop-market-entry",
+        "2026-11-20-model-workshop-connected",
+        "2026-11-18-model-workshop-upload-errors",
+        "2026-11-17-model-workshop-manager",
         "2026-11-26-sync-status-ask-cards-merge",
         "2026-11-26-compact-ball-ask-badge",
         "2026-11-26-sync-review-main-merge",
@@ -495,6 +511,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-10-30-chat-sync-retired-keys",
         "2026-10-28-cat-visit-mode-mismatch",
         "2026-10-29-visit-invitation-input",
+        "2026-10-29-pr3507-voice-guide-social-hub-merge",
         "2026-10-30-voice-processing-host",
         "2026-10-30-voice-repair-recovery",
         "2026-10-30-local-audio-copy",
@@ -997,6 +1014,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-24-neko-wording-after-partner",
         "2026-12-24-long-term-wipe-neko-wording-merge",
         "2026-12-24-long-term-wipe-home-notice",
+        "2026-12-26-wardrobe-hopscotch-merge",
         "2026-12-18-theater-cast-character",
         "2026-12-18-theater-cast-confirm",
         "2026-12-18-theater-cast-merge",
@@ -1027,9 +1045,11 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-22-theater-cast-duplex-merge",
         "2026-12-22-theater-cast-leftover-text-merge",
         "2026-12-22-theater-cast-model-manager-merge",
-        "2026-12-26-hopscotch-assist-provider",
         "2026-12-24-acp-theater-cast-merge",
+        "2026-12-27-wardrobe-mmd-motion",
         "2026-12-25-visit-data-refusal-copy",
+        "2026-12-27-wardrobe-theater-cast-merge",
+        "2026-12-27-visit-data-refusal-theater-cast-merge",
         "2026-12-27-theater-cast-hopscotch-merge",
         "2026-12-24-memory-nebula",
         "2026-12-25-memory-nebula-merge",
@@ -1037,8 +1057,13 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-26-memory-nebula-settings-merge",
         "2026-12-27-memory-nebula-theater-merge",
         "2026-12-27-visit-data-refusal-theater-cast-merge",
-        "2026-12-27-memory-nebula-visit-merge",
+        "2026-12-28-wardrobe-memory-merge",
+        "2026-12-28-wardrobe-restore",
+        "2026-12-27-wardrobe-visit-data-merge",
+        "2026-12-28-wardrobe-settings",
         "2026-12-28-expression-match-image-hint",
+        "2026-12-27-memory-nebula-visit-merge",
+        "2026-12-30-voice-clone-wardrobe-merge",
     }
 )
 
@@ -1051,7 +1076,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "5d7561acaa6b264993d87c64ab1aef8466fdb9d0fce0054ead5fb21a17339625"
+LOCALE_KEY_SIGNATURE = "c2a90a35726c45ecf436b41283952869d796e373d94fa6cd4b2dce698c5d6868"
 
 
 _BUMP_INSTRUCTIONS = (

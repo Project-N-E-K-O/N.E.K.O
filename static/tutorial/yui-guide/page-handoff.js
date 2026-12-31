@@ -937,13 +937,11 @@
         return 'width=' + w + ',height=' + h + ',left=' + left + ',top=' + top + ',menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes';
     }
 
-    function buildFullscreenWindowFeatures() {
+    function buildModelManagerWindowFeatures() {
         var screenRef = window.screen || {};
-        var width = Math.max(720, Math.floor(Number(screenRef.availWidth || screenRef.width) || 1280));
-        var height = Math.max(560, Math.floor(Number(screenRef.availHeight || screenRef.height) || 900));
-        var left = Number.isFinite(screenRef.availLeft) ? screenRef.availLeft : 0;
-        var top = Number.isFinite(screenRef.availTop) ? screenRef.availTop : 0;
-        return 'width=' + width + ',height=' + height + ',left=' + left + ',top=' + top + ',menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes';
+        var width = Math.min(1200, Math.max(720, (screenRef.availWidth || screenRef.width || 1280) - 80));
+        var height = Math.min(760, Math.max(560, (screenRef.availHeight || screenRef.height || 840) - 80));
+        return buildCenteredWindowFeatures(width, height);
     }
 
     function isFramedSettingsPageUrl(openUrl) {
@@ -970,7 +968,7 @@
     function getDefaultPageWindowFeatures(openUrl, features) {
         if (features) return features;
         if (isModelManagerPageUrl(openUrl)) {
-            return buildFullscreenWindowFeatures();
+            return buildModelManagerWindowFeatures();
         }
         if (isFramedSettingsPageUrl(openUrl)) {
             return buildCenteredWindowFeatures(1240, 940);
@@ -1487,7 +1485,7 @@
         return openPage(
             url,
             windowName,
-            buildFullscreenWindowFeatures(),
+            buildModelManagerWindowFeatures(),
             { keepMainUIVisible: true }
         );
     }
