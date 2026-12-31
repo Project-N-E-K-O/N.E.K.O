@@ -43,6 +43,7 @@
         }
     },
     "tutorialEncounter": {
+        "requiresTextChat": "Volte ao chat de texto para abrir o teatro.",
         "entry": "Teatro do tutorial · Ainda tá chovendo?",
         "intro": "Você veio buscar a Yui na estação depois do trabalho. Essa chuva soa meio estranha. O que você vai dizer? No fim, toque em “Continuar a conversa” e envie uma mensagem em até cinco minutos. Seu personagem poderá levar a cena e sua escolha em conta na próxima resposta. Nenhuma mensagem será enviada automaticamente. Abrir esta cena separadamente não altera seu progresso no tutorial de 15 dias.",
         "open": "Entrar no teatro",

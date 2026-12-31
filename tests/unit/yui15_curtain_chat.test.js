@@ -125,6 +125,8 @@ test('opening the rehearsal during voice chat never suspends the call or its vis
     const dom = new JSDOM('<body></body>', {url:'https://example.invalid/?encounter=rain-v1', runScripts:'outside-only'});
     t.after(() => dom.window.close());
     const w = dom.window;
+    const notices = [];
+    w.showStatusToast = text => notices.push(text);
     w.t = key => key;
     w.HTMLDialogElement.prototype.showModal = () => {};
     w.HTMLDialogElement.prototype.close = () => {};
@@ -132,15 +134,20 @@ test('opening the rehearsal during voice chat never suspends the call or its vis
     w.addEventListener('neko:home-tutorial-features-suppressed', e => holds.push(e.detail.active));
     source.runInContext(dom.getInternalVMContext());
     w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
-    for (const flag of ['voiceChatActive', 'isRecording', 'voiceStartPending']) {
-        w.appState = {[flag]:true};
+    for (const flag of ['voiceChatActive', 'isRecording', 'voiceStartPending', 'isMicStarting']) {
+        w.isMicStarting = flag === 'isMicStarting';
+        w.appState = w.isMicStarting ? {} : {[flag]:true};
         w.NekoTutorialEncounter.open();
+        assert.deepEqual(notices.splice(0), ['tutorialEncounter.requiresTextChat'], flag);
         w.document.getElementById('neko-encounter-entry').click();
+        assert.deepEqual(notices.splice(0), ['tutorialEncounter.requiresTextChat'], flag);
         assert.deepEqual(holds, [], flag);
         assert.equal(w.document.getElementById('neko-encounter'), null);
     }
+    w.isMicStarting = false;
     w.appState = {};
     w.NekoTutorialEncounter.open();
+    assert.deepEqual(notices, []);
     assert.deepEqual(holds, [true]);
     w.dispatchEvent(new w.Event('pagehide'));
     assert.deepEqual(holds, [true,false]);

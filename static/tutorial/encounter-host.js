@@ -211,7 +211,10 @@
         if (window.NekoYui15?.active || window.NekoYui15Schedule?.active) return;
         // Do not pause a live call's vision stream for an unavailable rehearsal.
         const state = window.appState;
-        if (state?.voiceChatActive || state?.isRecording || state?.voiceStartPending || window.isMicStarting) return;
+        if (state?.voiceChatActive || state?.isRecording || state?.voiceStartPending || window.isMicStarting) {
+            window.showStatusToast?.(msg('requiresTextChat'), 3500);
+            return;
+        }
         launch();
     }
 

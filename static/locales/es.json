@@ -43,6 +43,7 @@
         }
     },
     "tutorialEncounter": {
+        "requiresTextChat": "Vuelve al chat de texto para abrir el teatro.",
         "entry": "Teatro del tutorial · ¿Todavía llueve?",
         "intro": "Fuiste a buscar a Youyi a la estación después del trabajo. Esa lluvia suena rara. ¿Qué le dirás? Al final, elige «Seguir hablando» y escribe en los próximos cinco minutos. Tu personaje podrá tener en cuenta la escena y tu elección en su próxima respuesta. No se enviará ningún mensaje por ti. Abrir esta escena por separado no afecta a tu progreso en el tutorial de 15 días.",
         "open": "Entrar al teatro",

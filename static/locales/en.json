@@ -43,6 +43,7 @@
         }
     },
     "tutorialEncounter": {
+        "requiresTextChat": "Switch back to text chat to open the theater.",
         "entry": "Tutorial Theater · Still Raining?",
         "intro": "You’re meeting Youyi at the station after work. That rain sounds a little odd. What’s your line? Choose “Keep chatting” at the end and send a text within five minutes. Your character can use the scene and your choice in the next reply. Nothing is sent for you. Opening this scene on its own won’t affect your progress in the 15-day tutorial.",
         "open": "Enter the theater",
