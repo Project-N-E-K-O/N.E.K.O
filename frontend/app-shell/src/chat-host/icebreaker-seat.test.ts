@@ -178,7 +178,11 @@ describe('Day one seat input across the pet/compact IPC boundary', () => {
             expect(JSON.stringify(snapshot)).not.toContain('小云朵');
             requireBinding(c.host, 'clearMessages')();
             expect(c.state.pendingRollbackDrafts).toEqual({});
-            if (petFirst) c.ask({ ...question, retryRequestId });
+            if (petFirst) {
+                c.ask({ ...question, retryRequestId });
+                // The end of playback republishes the question before local restore.
+                c.ask({ ...question, revealDelayMs: 0 });
+            }
             expect(c.state.rollbackDraft).toBe('');
             requireBinding(c.host, 'restoreSwitchSnapshot')(snapshot);
             if (!petFirst) c.ask({ ...question, retryRequestId });
@@ -189,6 +193,32 @@ describe('Day one seat input across the pet/compact IPC boundary', () => {
             expect(c.send).not.toHaveBeenCalled();
         }
     });
+
+    it.each(['assistant', 'ordinary', 'other seat', 'failed', 'accepted'])(
+        'checks which answer landed during rollback with a new %s message', mode => {
+            const c = createHost('/chat');
+            const sessionId = 'icebreaker-day1-candy-original';
+            c.ask({ ...question, sessionId });
+            c.submit();
+            const retryRequestId = c.typed.mock.calls[0][0].requestId;
+            const snapshot = requireBinding(c.host, 'captureSwitchSnapshot')();
+            requireBinding(c.host, 'clearMessages')();
+            const message = {
+                id: 'incoming', role: mode === 'assistant' ? 'assistant' as const : 'user' as const,
+                blocks: [{ type: 'text' as const, text: 'message' }],
+                status: mode === 'failed' ? 'failed' as const : 'sent' as const,
+                icebreaker: mode === 'ordinary' ? undefined : {
+                    source, seatSessionId: mode === 'other seat' ? 'icebreaker-day1-candy-elsewhere' : sessionId,
+                },
+            };
+            requireBinding(c.host, 'appendMessage')(message);
+            expect(c.state.messages).toHaveLength(1);
+            requireBinding(c.host, 'restoreSwitchSnapshot')(snapshot);
+            c.ask({ ...question, sessionId, retryRequestId });
+            expect(c.state.rollbackDraft).toBe(mode === 'accepted' ? '' : '小云朵');
+            expect(c.state.pendingRollbackDrafts).toEqual({});
+            expect(c.send).not.toHaveBeenCalled();
+        });
 
     it.each(['retired', 'replaced', 'newer', 'accepted', 'stale'])('discards a switched seat draft when %s', mode => {
         const c = createHost('/chat');

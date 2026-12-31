@@ -1310,7 +1310,7 @@
             icebreaker: Object.assign({ source: SOURCE }, meta || {})
         };
         var sender = activeSession;
-        if (role === 'assistant' && meta?.seatClip && sender?.sessionId?.startsWith(CANDY_SESSION_PREFIX)) {
+        if ((role === 'user' || meta?.seatClip) && sender?.sessionId?.startsWith(CANDY_SESSION_PREFIX)) {
             message.icebreaker.seatSessionId = sender.sessionId;
         }
         broadcastIcebreakerAppendMessage(message);
@@ -1338,7 +1338,7 @@
                     syncIcebreakerAssistantCompactCaption(role, message);
                     finalizeIcebreakerAssistantSubtitleTranslation(role, message);
                     // Some local hosts acknowledge with true, not a message.
-                    return message.icebreaker.seatSessionId ? message : result;
+                    return role === 'assistant' && message.icebreaker.seatSessionId ? message : result;
                 });
             });
         }).catch(function (error) {
@@ -1988,6 +1988,16 @@
             emitSeatScene('neko:yui15-seat-exit', { signal, waitUntil(task) { fade = task; } });
             if (fade) await Promise.resolve(fade).catch(() => {});
             if (activeSession !== session || seatScene !== owner || signal.aborted) return false;
+            // Keep the confirmed ending until the original character is stable.
+            // Both button and typed endings pass through here before handoff.
+            if (window.appState?.isSwitchingCatgirl) {
+                await window.appCharacter?.waitForSwitchSettlement?.();
+                if (activeSession !== session || seatScene !== owner || signal.aborted) return false;
+            }
+            if (session.lanlanName !== resolveCharacterName() || window.appState?.isSwitchingCatgirl) {
+                interruptSeat();
+                return false;
+            }
         }
         endSeatScene(session);
         clearChoicePrompt(session);
@@ -3099,6 +3109,9 @@
         invalidateTrayWait();
         var session = activeSession;
         if (!session) return;
+        // A returning scene has ended its route, so seatCurrent is already
+        // false. On rollback its own completion still owns the handoff.
+        if (seatScene?.session === session && seatScene.returning && session.lanlanName === resolveCharacterName()) return;
         if (!seatCurrent(session)) return interruptSeat();
         // A failed switch can restore a composer snapshot taken after it
         // consumed an answer but before the question could be rebound.

@@ -58,6 +58,35 @@ function scene(mode: 'web' | 'pet' | 'chat', clip = 1603) {
     };
 }
 
+it.each([25000, 45000])('times out from first playback after a %d ms switch delay', delay => {
+    vi.useFakeTimers();
+    const pet = scene('pet', 1604), chat = scene('chat', 1604);
+    try {
+        chat.arm();
+        vi.advanceTimersByTime(delay);
+        pet.update(0);
+        chat.receive(pet.publish.mock.calls[0][1]);
+        expect(chat.caption()?.text).toBe(line.cues[0][1]);
+        vi.advanceTimersByTime(16000);
+        pet.update(1);
+        chat.receive(pet.publish.mock.calls[1][1]);
+        expect(chat.caption()?.text).toBe(line.cues[1][1]);
+        vi.advanceTimersByTime(14000);
+        expect(chat.caption()).toBeNull();
+    } finally { pet.close(); chat.close(); vi.useRealTimers(); }
+});
+
+it('expires an unplayed message and ignores late cues', () => {
+    vi.useFakeTimers();
+    const web = scene('web', 1601);
+    try {
+        web.arm();
+        vi.advanceTimersByTime(60001);
+        web.update(0);
+        expect(web.caption()).toBeNull();
+    } finally { web.close(); vi.useRealTimers(); }
+});
+
 it('advances on actual cue changes and gives up ownership on another caption', () => {
     const web = scene('web');
     try {

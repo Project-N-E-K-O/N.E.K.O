@@ -49,8 +49,9 @@ export function bindSeatCaptions(host: ChatHostContext, win: SeatWindow = window
         end();
         line = { sessionId: meta.seatSessionId, messageId: message.id, clip, text, index: -1,
             previous: host.getCompactCaption?.()?.turnId };
-        // A renderer can go away before sending the final stop.
-        timer = win.setTimeout(end, 30000);
+        // Playback can wait for the 45 s character-switch watchdog. Expire
+        // the pending message separately from an unfinished recording.
+        timer = win.setTimeout(end, 60000);
     }
     function display(cue: RangeCue) {
         if (!line || cue.sessionId !== line.sessionId || cue.messageId !== line.messageId ||
@@ -64,6 +65,10 @@ export function bindSeatCaptions(host: ChatHostContext, win: SeatWindow = window
         const current = host.getCompactCaption?.();
         if (line.index < 0 ? current?.turnId !== line.previous :
             current?.turnId !== turnId || current.segmentId !== segmentId) return end();
+        if (line.index < 0) {
+            win.clearTimeout(timer);
+            timer = win.setTimeout(end, 30000);
+        }
         // The question stays in the original composer while the player
         // thinks. Reusing its last segment must not restart the reveal.
         if (cue.waiting === true && (line.clip === 1601 || line.clip === 1604)) win.clearTimeout(timer);

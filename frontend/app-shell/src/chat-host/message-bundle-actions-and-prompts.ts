@@ -3179,6 +3179,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             console.warn('[NewUserIcebreaker] all options filtered out, skipping render', payload);
             return;
         }
+        let retryRequestId: string | undefined;
         if (story) {
             if (!waiting && (cleanedOptions.length !== 2
                 || !cleanedOptions.some(o => o.choice === 'A') || !cleanedOptions.some(o => o.choice === 'B'))) return;
@@ -3193,6 +3194,16 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
                 && current.seatStage === 'waiting' && icebreakerRequestId && payload.retryRequestId === icebreakerRequestId
                 && !I.state.rollbackDraft) {
                 requireBinding(I, 'rollbackLastDraft')(icebreakerRequestId);
+            }
+            // Playback can reveal the same options again while this renderer
+            // is still restoring. Do not carry a retry into a different question.
+            if (seatStage === 'question') {
+                if (!current) retryRequestId = payload.retryRequestId;
+                else if (!current.story && current.sessionId === sessionId && current.seatStage === 'question'
+                    && current.options.length === cleanedOptions.length && current.options.every((option, i) =>
+                        option.choice === cleanedOptions[i].choice && option.label === cleanedOptions[i].label)) {
+                    retryRequestId = payload.retryRequestId ?? current.retryRequestId;
+                }
             }
             // A waiting echo from the pet acknowledges a normal submission.
             forgetIcebreakerDraft();
@@ -3209,9 +3220,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             sessionId: sessionId,
             gameType: String(payload.gameType || 'new_user_icebreaker'),
             ...(waiting || seatStage === 'question' ? { seatStage } : {}),
-            // The pet can retry before this window has restored its snapshot.
-            ...(!story && !I.state.choicePrompt && seatStage === 'question' && payload.retryRequestId
-                ? { retryRequestId: payload.retryRequestId } : {}),
+            ...(retryRequestId ? { retryRequestId } : {}),
             ...(payload.day1SeatHint === 'seat' || payload.day1SeatHint === 'reply' || payload.day1SeatHint === 'hide'
                 ? { day1SeatHint: payload.day1SeatHint } : {}),
             options: cleanedOptions,
@@ -4155,10 +4164,17 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         return nextSortKey;
     }
 
+    // Normalized history deliberately omits icebreaker metadata. Keep just
+    // the owner of an accepted answer, local to the lifetime of that message.
+    const seatAnswerOwners = new WeakMap<HostMessage, string>();
     I.appendMessage = function appendMessage(message) {
         requireHostFields(I, 'state');
         var normalized = requireBinding(I, 'normalizeMessage')(message, getNextAppendSortKey());
         if (!normalized || !retainIncomingMessage(normalized)) return null;
+        if (normalized.role === 'user' && normalized.status !== 'failed'
+            && message?.icebreaker?.source === 'new_user_icebreaker' && message.icebreaker.seatSessionId) {
+            seatAnswerOwners.set(normalized, message.icebreaker.seatSessionId);
+        }
 
         var sortedMessages = requireBinding(I, 'sortMessages')(I.state.messages.concat([normalized]));
         var evictedIds = [];
@@ -4507,6 +4523,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             }
         });
         var nextPostClearSortKey = maxSnapshotSortKey + 1;
+        const seatDraft = seatSwitchDrafts.get(snapshot);
+        seatSwitchDrafts.delete(snapshot);
+        let seatAnswerAccepted = false;
         var postClearMessages: HostMessage[] = [];
         liveMessages.forEach(function (msg) {
             if (!msg) return;
@@ -4515,6 +4534,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             if (msgId) seenIds[msgId] = true;
             var cloned = requireBinding(I, 'cloneMessage')(msg);
             if (!cloned) return;
+            if (seatDraft && seatAnswerOwners.get(msg) === seatDraft.sessionId) seatAnswerAccepted = true;
             cloned.sortKey = nextPostClearSortKey++;
             postClearMessages.push(cloned);
         });
@@ -4547,8 +4567,6 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             }
         }
 
-        const seatDraft = seatSwitchDrafts.get(snapshot);
-        seatSwitchDrafts.delete(snapshot);
         const hadLivePrompt = !!I.state.choicePrompt;
         // Story prompts belong to a live renderer. A character-switch rollback
         // may restore history, but cannot resurrect an already dismissed route.
@@ -4562,7 +4580,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
 
         const prompt: IcebreakerPrompt | null = I.state.choicePrompt;
         if (seatDraft && prompt?.sessionId === seatDraft.sessionId && prompt.source === 'new_user_icebreaker'
-            && !prompt.story && !retiredStories.has(prompt.sessionId) && !hasLivePostClearMessages
+            && !prompt.story && !retiredStories.has(prompt.sessionId) && !seatAnswerAccepted
             && !icebreakerRequestId && !I.state.rollbackDraft && !I.state.pendingRollbackDrafts[seatDraft.requestId]) {
             // A waiting echo from the pet means acceptance. Only a restored
             // wait or a matching retry may recover the original submission.

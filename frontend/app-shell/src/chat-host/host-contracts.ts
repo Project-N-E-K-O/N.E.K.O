@@ -122,7 +122,7 @@ export type HostMessage = ChatMessage & {
     baseAvatarUrl?: string;
     reaction?: Reaction;
     source?: string;
-    icebreaker?: { source?: string };
+    icebreaker?: { source?: string; seatSessionId?: string };
 };
 export type IncomingMessage = Partial<HostMessage>;
 export type Attachments = Parameters<NonNullable<ChatHost['setComposerAttachments']>>[0];

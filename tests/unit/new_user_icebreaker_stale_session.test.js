@@ -906,6 +906,7 @@ test('all eight locales: both eye prompts and both hiding places have one real e
         labels[first === 'A' ? 'seat.yes' : 'seat.no'], labels[last === 'A' ? 'seat.cushion' : 'seat.ear']
       ]);
       assert.equal(user[1].icebreaker.seatLocal, true);
+      assert.ok(user.every(m => m.icebreaker.seatSessionId === f.prompts[0].sessionId));
       assert.equal(f.messages.length, 6);
       const context = calls('context').map(c => c.body);
       assert.deepEqual(context.map(c => c.text), f.messages.filter(m => !m.icebreaker.seatLocal).map(m => m.blocks[0].text));
@@ -1165,6 +1166,42 @@ test('the final clip and its route acknowledgement both own the composer', async
     assertCandyChat(f, choice === 'A' ? 'cushion' : 'ear');
   }
 });
+
+for (const typed of [false, true]) {
+  for (const timing of ['before receipt', 'after receipt', 'switch committed']) {
+    test('candy handoff after ' + (typed ? 'typed' : 'button') + ' ending: ' + timing, async () => {
+      let acknowledge;
+      const f = await shortMeeting({restore:'seat-1604',
+        decisions:[{action:'release', topic_state:'on_topic', reply:'找到糖啦！'}],
+        request(route) {
+          if (route === 'speak') return {ok:true, audio_sent:false};
+          if (route === 'route/end') return new Promise(resolve => { acknowledge = resolve; });
+        }});
+      f.page.addEventListener(candyChat, event => event.preventDefault());
+      f.submit(typed ? '藏在蝴蝶结里' : 'A', typed);
+      assert.ok(await waitFor(() => acknowledge));
+      const settle = startPetSwitch(f);
+      if (timing === 'before receipt') settle();
+      acknowledge({ok:true});
+      if (timing !== 'before receipt') {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(offers(f), []);
+        assert.ok(!f.bridge.includes('icebreaker_galgame_handoff'));
+        settle(timing === 'switch committed');
+      }
+      assert.ok(await waitFor(() => !f.session()));
+      assert.equal(f.calls.filter(c => c.route === 'route/end').length, 1);
+      if (timing === 'switch committed') {
+        assert.deepEqual(offers(f), []);
+        assert.ok(!f.bridge.includes('icebreaker_galgame_handoff'));
+        assert.equal(f.page.NekoNewUserIcebreakerState.hasCompletedDay(1), false);
+      } else {
+        assertCandyChat(f, typed ? 'other' : 'cushion', true);
+        assert.equal(f.page.NekoNewUserIcebreakerState.hasCompletedDay(1), true);
+      }
+    });
+  }
+}
 
 test('leaving with a pending route acknowledgement releases the prompt without a late handoff', async () => {
   let ack;

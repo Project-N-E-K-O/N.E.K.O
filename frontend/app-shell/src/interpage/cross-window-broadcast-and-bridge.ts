@@ -911,7 +911,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         if (!rt.isStandaloneChatPage()) return;
         // Register the recording as soon as its complete message arrives.
         // Waiting for the mounted chat history could miss a short first cue.
-        if (message?.icebreaker?.seatSessionId) {
+        if (message?.role === 'assistant' && message.icebreaker?.seatSessionId) {
             window.dispatchEvent(new CustomEvent('neko:yui15-seat-caption', { detail: { message } }));
         }
         queueIcebreakerBridgeAction({ type: 'append', message: message });
