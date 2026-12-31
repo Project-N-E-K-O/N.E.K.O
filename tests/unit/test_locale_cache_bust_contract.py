@@ -65,6 +65,16 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-31-studio-choices-voice-clone-merge",
+        "2026-12-30-afternoons-preparing",
+        "2026-12-30-afternoon-album",
+        "2026-12-31-studio-voice-clone-merge",
+        "2026-12-30-studio-choices-preparing",
+        "2026-12-30-studio-preparing",
+        "2026-12-30-voice-clone-wardrobe-merge",
+        "2026-12-29-voice-clone-stage-upstream",
+        "2026-12-29-wardrobe-upstream-merge",
+        "2026-12-28-wardrobe-expression-merge",
         "2026-12-26-settings-search",
         "2026-12-26-wardrobe-settings-search-merge",
         "2026-12-26-hopscotch-assist-provider",
@@ -1060,7 +1070,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-28-wardrobe-settings",
         "2026-12-28-expression-match-image-hint",
         "2026-12-27-memory-nebula-visit-merge",
-        "2026-12-28-wardrobe-expression-merge",
         "2026-12-29-life-studio",
         "2026-12-29-life-studio-actions",
         "2026-12-29-life-studio-title",
@@ -1070,9 +1079,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-29-life-fresh-draft",
         "2026-12-29-studio-wardrobe",
         "2026-12-29-studio-drafts-wardrobe",
-        "2026-12-30-studio-preparing",
-        "2026-12-30-studio-choices-preparing",
-        "2026-12-30-afternoon-album",
     }
 )
 
@@ -1085,7 +1091,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "5597d8fc2df07b02099cd30b6117684e7b379e5334cc9c98edc6e02ad271bc6c"
+LOCALE_KEY_SIGNATURE = "af7d436f5e7baa558dfcb5294281b3b276ca424aa890b93a8247871321439ef3"
 
 
 _BUMP_INSTRUCTIONS = (

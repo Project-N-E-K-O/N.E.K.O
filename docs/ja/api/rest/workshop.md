@@ -26,6 +26,7 @@ Path containment が traversal を拒否します。missing path は `404`、ove
 |---|---|
 | `GET /api/steam/workshop/status` | Steamworks 初期化状態。 |
 | `GET /api/steam/workshop/subscribed-items` | subscribed UGC metadata を cache/refresh して返します。 |
+| `GET /api/steam/workshop/author/{steam_id}/avatar` | アイテムの `steamIDOwner` 文字列を指定すると、作者のアバターを 64×64 の PNG で返します。画像を取得できない場合は `204`、作者が不明な場合は `404` を返します。 |
 | `GET /api/steam/workshop/item/{item_id}` | 1 item の metadata。 |
 | `GET /api/steam/workshop/item/{item_id}/path` | installed item の local path。 |
 | `POST /api/steam/workshop/item/{item_id}/download` | download trigger。任意 body: `high_priority`、`wait`、`timeout`（1–600 秒）。 |
@@ -96,6 +97,7 @@ GET  /api/steam/workshop/read-file
 GET  /api/steam/workshop/list-chara-files
 GET  /api/steam/workshop/list-audio-files
 GET  /api/steam/workshop/status
+GET  /api/steam/workshop/author/{steam_id}/avatar
 POST /api/steam/workshop/item/{item_id}/download
 GET  /api/steam/workshop/item/{item_id}/download-status
 GET  /api/steam/workshop/item/{item_id}/path

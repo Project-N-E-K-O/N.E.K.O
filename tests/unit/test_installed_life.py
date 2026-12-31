@@ -799,6 +799,48 @@ async def test_opening_a_busy_draft_restarts_only_confirmed_work(desk, monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("after_refusal", ["continue", "leave", "switch"])
+async def test_busy_open_survives_a_refused_text_pick_without_replaying_it(desk, monkeypatch, after_refusal):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    monkeypatch.setattr(install_life, "_BUSY_RETRIES", (0.2, 0.4))
+    try:
+        _say(owner, "/neko cover")
+        await studio.settle()
+        book = HobbyLedger(*studio.identity, create=False)
+        original = book.read()
+        with _locked_book(book, monkeypatch):
+            _say(owner, "/neko work")
+            await studio.wait_active_save()
+            assert studio._retry is not None
+            now[0] += 20
+            refused = _say(owner, "/neko journal")
+            await studio.wait_active_save()
+            assert not studio.working and studio.pending_seconds() == 0
+            now[0] += 90
+        if after_refusal == "leave":
+            _say(owner, "/neko leisure")
+        elif after_refusal == "switch":
+            _say(owner, "/neko journal")
+        # No extra input, refresh or settle() to restart the original opening.
+        await wait_until(lambda: not studio.writing, 2)
+        if after_refusal == "leave":
+            assert not studio.working and book.read() == original
+        elif after_refusal == "switch":
+            assert studio.working and book.read().kind == "journal"
+            assert book.read(original.id).seconds == original.seconds
+        else:
+            assert studio.working and book.read() == original
+            assert json.loads(refused())["studio"] == "unavailable"
+            now[0] += 10
+            _say(owner, "/neko leisure")
+            await studio.settle()
+            assert book.read().id == original.id and book.read().seconds == 10
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["leave", "switch", "close", "expired", "off", "replacement"])
 async def test_busy_open_never_replays_an_obsolete_work_request(desk, monkeypatch, boundary):
     open_role, options, now, _ = desk

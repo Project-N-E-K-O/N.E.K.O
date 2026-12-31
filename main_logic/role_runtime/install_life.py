@@ -143,6 +143,13 @@ class _CommittedWithoutView:
     work: Work | None
 
 
+@dataclass(slots=True)
+class _PickResult:
+    """The result of the pick stays independent of any subsequent opening."""
+
+    refused: bool = False
+
+
 @dataclass(frozen=True)
 class _Change:
     command: str
@@ -161,6 +168,7 @@ class _Change:
     disabled: Callable[[], bool] = field(default=lambda: False, repr=False)
     at: float | None = None
     rest_generation: int | None = None
+    pick: _PickResult | None = None
 
     def card_current(self) -> bool:
         # Turn already scopes a read to this input, chat instance and reload.
@@ -199,6 +207,9 @@ class Studio:
         self._rest_key: tuple[int, float] | None = None
         self._working = False
         self._visit = None
+        # One request to start work can span any number of pending draft picks.
+        # Retain only the controller generation and page receipt, never a seat or a clock.
+        self._deferred_opening: tuple[int, str] | None = None
         self._opening_result: tuple[str | None, str] | None = None
         self._visit_renewed = False
         self._since = self._deadline = None
@@ -255,6 +266,7 @@ class Studio:
         else:
             self._off.set()
             self._opening_result = None
+            self._deferred_opening = None
             self._visit = None
             self._clear("off")
             self._start_writer()  # Release pending receipts even after a stalled retry.
@@ -320,6 +332,9 @@ class Studio:
             self.resume_rest()
 
     def _change(self, command, *, ended_at=None, **kwargs):
+        if command in _CHOOSE:
+            self._changing_draft()
+            kwargs["pick"] = _PickResult()
         # Capture only the desk's own live playback. A queued write must not
         # pick up a different song by the time it acquires the ledger lock.
         seat = at = None
@@ -491,6 +506,7 @@ class Studio:
         if not working:
             self._cancel_rest()
             self._opening_result = None
+            self._deferred_opening = None
             self._visit = None
             self._leave()
         else:
@@ -502,18 +518,58 @@ class Studio:
             self._resume_clock()
         life_surface.changed(self)
 
+    def _waiting_for_pick(self, *, resolved: _Change | None = None) -> bool:
+        return any(item is not resolved and item.pick is not None and not item.disabled() for item in self._queue)
+
+    def _deferred_id(self) -> str | None:
+        if self._deferred_opening and self._deferred_opening[0] == self.owner.reload_generation:
+            return self._deferred_opening[1]
+        return None
+
+    def _opening_id(self) -> str | None:
+        """The same page receipt identifies the visit before and during a pick."""
+        if self._visit is None:
+            return self._deferred_id() if self._in_work() else None
+        if not self._visit.disabled() and self._can_open(self._visit):
+            return self._visit.event_id
+        return None
+
+    def _after_pick(self, change: _Change) -> None:
+        if change.disabled():
+            return
+        if change.pick.refused and self._in_work() and self._rest_deadline() is None:
+            if self._waiting_for_pick():
+                return
+            # A running clock already owns the draft. Restoring its view
+            # needs no work request. Only a deferred opening can start work.
+            if self.working:
+                if self.work is None:
+                    self.request_refresh()
+            elif self._deferred_id():
+                self.ensure_work()
+        # The last pick consumes the receipt even if settling an earlier
+        # credit has already restarted the clock without another visit.
+        self._deferred_opening = None
+
     def ensure_work(self, *, entering=False, rest_generation=None):
         # A mode or focus request can outlive the previous creation setting.
         # Let the ordinary writer check it again without duplicating a pending choice.
         if not self._in_work():
             return
-        if (entering or self.work is None or not self.session.active()) and not any(
-            item is self._visit or item.command in _CHOOSE and not item.disabled() for item in self._queue
-        ):
+        if self._visit is None and self._waiting_for_pick():
+            # A pick pauses the clock even when the old draft is visible.
+            # Only its outcome tells us whether we still need this opening.
+            if rest_generation is None and self._rest_deadline() is None and self._deferred_id() is None:
+                self._deferred_opening = self.owner.reload_generation, uuid4().hex
+            self._start_writer()
+        elif self._visit is None and (entering or self.work is None or not self.session.active()):
             self._cancel_rest()
             self._opening_result = None
+            opening = self._deferred_id() if rest_generation is None else None
+            self._deferred_opening = None
             self._visit = self._change(
-                "visit", event_id=uuid4().hex, disposition=self.desk.disposition(), rest_generation=rest_generation,
+                "visit", event_id=opening or uuid4().hex,
+                disposition=self.desk.disposition(), rest_generation=rest_generation,
             )
             self._submit(self._visit)
         elif self._queue:
@@ -522,30 +578,48 @@ class Studio:
 
     @property
     def has_queued_visit(self) -> bool:
-        # An already cancelled visit may still sit behind an earned interval.
+        """Only an actual visit requires an explicit work request to restart."""
         return any(job.command == "visit" and not job.disabled() for job in self._queue)
 
+    @property
+    def has_pending_opening(self) -> bool:
+        """Mode controls also apply while a pick holds the opening receipt."""
+        return self._opening_id() is not None or self.has_queued_visit
+
+    @property
+    def selection_pending(self) -> bool:
+        """Either operation can leave a temporarily hidden draft behind."""
+        return self.has_queued_visit or self._waiting_for_pick()
+
     def only_stop_cleanup(self, *, opening: str | None = None) -> bool:
-        """A withdrawn visit and rereading the shelf have no outstanding edits."""
-        if self._visit is not None or self._since is not None or self._queued_seconds:
+        """A stop receipt covers the mode and earned time, never the result of a manual pick."""
+        if (self._visit is not None or self._deferred_id() is not None
+                or self._since is not None or self._queued_seconds):
             return False
-        if opening is not None and not any(
+        # The page checked the opening before stopping. A pick can settle
+        # separately in leisure, but can no longer restart this work session.
+        stopped_pick = not self._in_work() and any(job.pick is not None for job in self._queue)
+        if opening is not None and not stopped_pick and not any(
             job.command == "visit" and job.event_id == opening for job in self._queue
         ):
             return False
-        return all(job.command in ("visit", "refresh") for job in self._queue)
+        return all(job.command in ("visit", "refresh") or (stopped_pick and job.pick is not None)
+                   for job in self._queue)
 
     @property
     def active_opening(self) -> str | None:
         """Only a live opening, never a withdrawn visit or a scheduled retry."""
-        visit = self._visit
-        if visit is not None and self._worker is not None and not visit.disabled() and self._can_open(visit):
-            # A quick stop and restart leaves withdrawn visits ahead of this one.
-            for item in self._queue:
-                if item is visit:
-                    return visit.event_id
-                if item.command != "visit":
-                    break
+        if self._worker is None:
+            return None
+        opening = self._opening_id()
+        if opening is None or self._visit is None:
+            return opening
+        # A quick stop and restart leaves withdrawn visits ahead of this one.
+        for item in self._queue:
+            if item is self._visit:
+                return opening
+            if item.command != "visit":
+                break
         return None
 
     def can_stop_opening(self, opening: str | None) -> bool:
@@ -560,15 +634,14 @@ class Studio:
         """Only follow the visit this page acknowledged. An intentional rest is not a failure."""
         if not opening or not self._in_work() or self.working:
             return None
-        if self._visit is not None:
-            if self._visit.event_id != opening or self._visit.disabled():
-                return None
+        if self._opening_id() == opening:
             # The queue survives an exhausted retry, but no writer will wake on its own.
             return "pending" if self._worker is not None or self._retry is not None else "failed"
         return "failed" if self._opening_result == (opening, "failed") else None
 
     def withdraw_opening(self) -> None:
         """Invalidate a queued visit without discarding previously earned time."""
+        self._deferred_opening = None
         if self._visit is not None:
             self._visit = None
             if self._since is None:
@@ -577,7 +650,7 @@ class Studio:
     def _resume_clock(self, *, resolved: _Change | None = None):
         # Pause while a selection is unresolved. Preserve the last confirmed
         # target in case the write is refused before changing the draft.
-        if any(item is not resolved and item.command in _CHOOSE and not item.disabled() for item in self._queue):
+        if self._waiting_for_pick(resolved=resolved):
             self._pause_clock()
             return
         # A readable snapshot and work mode alone cannot grant a seat.
@@ -671,8 +744,6 @@ class Studio:
             self._read_receipt = asyncio.get_running_loop().create_future()
         elif command not in desk_intent.STUDIO_INTENTS and command != "read":
             return None
-        if command in _CHOOSE:
-            self._changing_draft()
         self._recent = None
         # Classify the exact write once. Never reinterpret user text after approval.
         preference = desk_intent.PREFERENCE_INTENTS.get(command)
@@ -703,6 +774,8 @@ class Studio:
         def read():
             if not turn.current() or self._closed:
                 return None
+            if change.pick and change.pick.refused:
+                return '{"studio":"unavailable"}'
             active = self._worker is not None or self._retry is not None
             if scope:
                 if not typed and self._recent is None:
@@ -809,11 +882,16 @@ class Studio:
         return self.owner.current() and self.settled_draft() is not None
 
     def _changing_draft(self):
+        # A pick suspends the same opening, whereas an explicit stop cancels it.
+        if self._visit is not None:
+            visit = self._visit
+            defer = (visit.rest_generation is None and self._can_open(visit)
+                     and self._since is None and self._rest_deadline() is None)
+            self.withdraw_opening()
+            if defer:
+                self._deferred_opening = self.owner.reload_generation, visit.event_id
         self._cancel_rest()
         self._opening_result = None
-        # Release an unconfirmed visit's seat before a refused selection
-        # could use it to restart the previously resting draft.
-        self.withdraw_opening()
         self._accrue(self.desk.clock())
         self._pause_clock()
 
@@ -822,7 +900,6 @@ class Studio:
         if (self._closed or not self.owner.current() or kind not in _CHOOSE.values()
                 or self._off.is_set() or not authorized()):
             return False
-        self._changing_draft()
         receipt = asyncio.get_running_loop().create_future()
         self._submit(self._change("choose_" + kind, authorized=authorized, receipt=receipt))
         return await receipt
@@ -1153,6 +1230,12 @@ class Studio:
             self.last_credit_failure = change.event_id
         if change is self._visit:
             self._opening_result = change.event_id, "failed"
+        elif change.pick is not None and not refused and (opening := self._deferred_id()):
+            # An uncertain write cannot be replayed. Finish the original page receipt.
+            self._opening_result = opening, "failed"
+        refused_pick = refused and change.pick is not None
+        if refused_pick:
+            change.pick.refused = True
         if refused and change.rest_generation is not None:
             # Nothing committed. Keep the resting work and its decision,
             # never a refused user selection or an assumed new clock.
@@ -1161,9 +1244,8 @@ class Studio:
         # Preferences, stage edits and views cannot replace the running draft.
         # A selection known not to have committed can resume the previous one
         # from this instant, never including the unconfirmed wait.
-        resume = refused and change.command in _CHOOSE
-        self._clear("unavailable", keep_clock=resume or change.command not in _CLOCK_WRITES)
-        if resume:
+        self._clear("unavailable", keep_clock=refused_pick or change.command not in _CLOCK_WRITES)
+        if refused_pick:
             self._resume_clock(resolved=change)
 
     def _clear(self, status, *, keep_clock=False):
@@ -1206,6 +1288,10 @@ class Studio:
                         await self._perform(change)
                         refresh |= change.recent is None
                         agenda_changed |= change.command in _AGENDA_WRITES
+                    elif change.pick is not None:
+                        # A receipt can already have failed behind a busy credit.
+                        # This pick never entered the ledger, so it cannot replace the draft.
+                        change.pick.refused = True
                 except VisitWithdrawn:
                     # A withdrawn visit does not invalidate earlier, confirmed work.
                     pass
@@ -1237,8 +1323,10 @@ class Studio:
                 # Cancellation can also precede _perform. The selection was
                 # already paused when enqueued. Only the confirmed draft may
                 # restart, and only from the instant this choice is resolved.
-                if change.command in _CHOOSE and self._since is None:
-                    self._resume_clock()
+                if change.pick is not None:
+                    if self._since is None:
+                        self._resume_clock()
+                    self._after_pick(change)
                 if change is self._visit:
                     self._visit = None
                     if self._since is None:

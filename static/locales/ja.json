@@ -2708,6 +2708,10 @@
         }
     },
     "voice": {
+        "stagePrefix": "音声の接頭辞",
+        "audioLink": "音声URL",
+        "changeFile": "ファイル変更",
+        "seek": "再生位置",
         "remote": {
             "title": "既存の音声をインポート",
             "close": "閉じる",

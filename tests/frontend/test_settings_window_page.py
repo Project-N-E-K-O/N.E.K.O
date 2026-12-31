@@ -238,11 +238,62 @@ def test_the_page_fills_the_window_opens_on_the_shell_section_and_reports_ready(
     assert page.locator(".nk-set__frame > .nk-ears").evaluate("(node) => getComputedStyle(node).display") == "none"
     # the title bar drags the frameless window, its close button stays clickable
     assert page.locator(".nk-set .nk-titlebar").evaluate("(node) => getComputedStyle(node).webkitAppRegion") == "drag"
+    # Older shells have no native controls bridge.
+    assert page.locator(".nk-titlebar__ctl button").count() == 1
     assert page.locator(".nk-set .nk-winbtn--close").evaluate("(node) => getComputedStyle(node).webkitAppRegion") == "no-drag"
     # every static file the template asks for is in the repo (the third phase's files included)
     assert [path for path in missing if path.startswith("/static/")] == []
     # and the texts are the translated ones, not the built-in fallbacks
     assert page.evaluate("typeof window.t") == "function"
+
+
+@pytest.mark.frontend
+def test_settings_title_bar_controls_the_desktop_window(page: Page) -> None:
+    page.add_init_script("""{
+        let pinned = true, maximized = false;
+        window.nekoWindowControl = {
+            getPinState: async () => ({ available: true, pinned }),
+            togglePin: async () => {
+                pinned = !pinned;
+                return { available: true, pinned };
+            },
+            minimize: async () => { window.__minimized = true; },
+            maximize: async () => {
+                maximized = !maximized;
+                return { ok: true, isMaximized: maximized };
+            },
+            isMaximized: async () => maximized,
+        };
+    }""")
+    errors, _ = _open(page)
+    controls = page.locator(".nk-titlebar .neko-window-controls")
+    buttons = controls.locator("button")
+    assert buttons.evaluate_all(
+        """nodes => nodes.map(node => node.querySelector('svg').dataset.nkIcon)"""
+    ) == ["pin", "win-min", "win-max", "x"]
+    assert buttons.evaluate_all(
+        """nodes => nodes.every(node => getComputedStyle(node).webkitAppRegion === 'no-drag'
+            && node.offsetWidth === 30 && node.offsetHeight === 30 && node.getAttribute('aria-label'))"""
+    )
+    for width in (900, 780):
+        page.set_viewport_size({"width": width, "height": 680})
+        search = page.locator(".nk-set__searchbox").bounding_box()
+        assert search["x"] + search["width"] < controls.bounding_box()["x"]
+
+    pin = controls.locator('[data-neko-window-control="pin"]')
+    assert pin.get_attribute("aria-pressed") == "true"
+    pin.click()
+    assert pin.get_attribute("aria-pressed") == "false"
+    controls.locator('[data-neko-window-control="minimize"]').click()
+    assert page.evaluate("window.__minimized") is True
+    maximize = controls.locator('[data-neko-window-control="maximize"]')
+    for icon, label in (("win-restore", "common.restore"), ("win-max", "common.maximize")):
+        maximize.click()
+        assert maximize.locator("svg:visible").get_attribute("data-nk-icon") == icon
+        assert maximize.get_attribute("data-i18n-aria") == label
+    controls.locator(".nk-winbtn--close").click()
+    assert _shell(page, "invokes") == [["window.close", None]]
+    assert errors == []
 
 
 @pytest.mark.frontend

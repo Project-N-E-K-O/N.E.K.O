@@ -2708,6 +2708,10 @@
         }
     },
     "voice": {
+        "stagePrefix": "Voice prefix",
+        "audioLink": "Audio URL",
+        "changeFile": "Replace file",
+        "seek": "Playback position",
         "remote": {
             "title": "Import existing voice",
             "close": "Close",
