@@ -1708,7 +1708,16 @@ def test_new_user_icebreaker_prompt_is_exposed_by_react_host():
     assert "story ? { storyNode: story.node } : {}" in prompt_block
     assert "day: story.day, node: story.node, mode: story.mode, line: story.line" in prompt_block
     assert "story.ending !== undefined ? { ending: story.ending } : {}" in prompt_block
-    assert "if (!waiting || story.ending) forgetStoryDraft();" in prompt_block
+    assert "if (!waiting || story.ending) forgetIcebreakerDraft();" in prompt_block
+    # The pet may reject a standalone chat submission during a switch. Recover
+    # only the matching draft before dropping its pending request.
+    assert (
+        prompt_block.index("seatStage === 'question' && current?.sessionId === sessionId && !current.story")
+        < prompt_block.index("current.seatStage === 'waiting' && icebreakerRequestId && payload.retryRequestId === icebreakerRequestId")
+        < prompt_block.index("!state.rollbackDraft")
+        < prompt_block.index("rollbackLastDraft(icebreakerRequestId);")
+        < prompt_block.rindex("forgetIcebreakerDraft();")
+    )
 
     assert "source: 'new_user_icebreaker'" in prompt_block
     assert "gameType: String(payload.gameType || 'new_user_icebreaker')" in prompt_block
@@ -1753,6 +1762,7 @@ def test_icebreaker_choice_prompt_reveal_delay_hides_buttons_not_state():
     waiting_block = submit_block.split("if (prompt.seatStage === 'waiting') {", 1)[1].split("}", 1)[0]
     assert waiting_block.index("rollbackLastDraft(detail.requestId)") < waiting_block.index("return false;")
     assert "prompt.story ? { storyNode: prompt.story.node } : {}" in submit_block
+    assert "if (prompt.story || prompt.seatStage === 'question') icebreakerRequestId = detail.requestId;" in submit_block
     assert "interpage.postIcebreakerFreeTextSubmitted(icebreakerDetail);" in submit_block
     ending_submit = submit_block.split("if (payload?.storyEnding === true) {", 1)[1].split("}", 1)[0]
     assert "prompt?.story?.ending && payload.sessionId === prompt.sessionId" in ending_submit
@@ -1765,8 +1775,8 @@ def test_icebreaker_choice_prompt_reveal_delay_hides_buttons_not_state():
     assert (
         clear_block.index("if (options?.retryRequestId)")
         < clear_block.index("sessionId !== prompt.sessionId || prompt.seatStage !== 'waiting'")
-        < clear_block.index("storyRequestId !== options.retryRequestId) return false;")
-        < clear_block.index("if (!state.rollbackDraft && visibleStorySurface()) rollbackLastDraft(storyRequestId);")
+        < clear_block.index("icebreakerRequestId !== options.retryRequestId) return false;")
+        < clear_block.index("if (!state.rollbackDraft && visibleStorySurface()) rollbackLastDraft(icebreakerRequestId);")
         < clear_block.index("releaseStory();")
     )
 
@@ -2115,8 +2125,11 @@ def test_new_user_icebreaker_choice_listener_posts_context():
     assert "...(node.clip === 1604 ? {seatLocal: true} : {})" in choice_block
     assert "return advanceWithChoice(session, option, choice, label, choiceNodeId);" in choice_block
     advance = script.split("function advanceWithChoice(", 1)[1].split("function handleChoice(", 1)[0]
-    assert advance.index("if (session.dayConfig.nodes[choiceNodeId]?.clip === 1604) return finishSeat(session, option.ending);") < advance.index(
-        "recordChoiceToPool(choicePayload)"
+    assert (
+        advance.index("var clip = session.dayConfig.nodes[choiceNodeId]?.clip;")
+        < advance.index("if (clip && !seatCurrent(session)) return Promise.resolve(false);")
+        < advance.index("if (clip === 1604) return finishSeat(session, option.ending);")
+        < advance.index("recordChoiceToPool(choicePayload)")
     )
     append_context = script.split("function appendLlmContext(role, text, meta)", 1)[1]
     assert append_context.index("if (meta?.seatLocal) return Promise.resolve(true);") < append_context.index(
