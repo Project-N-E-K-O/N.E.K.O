@@ -252,13 +252,17 @@ async def test_permission_error_from_provider_is_not_access_revocation():
     assert records(text)[0]["reason"] == "media_read_failed" and "private path" not in text
 
 
-async def test_queue_timeout_reports_busy_without_starting_work(monkeypatch):
+@pytest.mark.parametrize("with_speech", [False, True])
+async def test_queue_timeout_reports_busy_without_starting_work(monkeypatch, with_speech):
     monkeypatch.setattr(limits, "PLATFORM_MEDIA_QUEUE_SECONDS", .02)
     media = engine()
     media.slots = asyncio.Semaphore(1)
+    items = [attachment("file")]
+    if with_speech:
+        items.insert(0, attachment("audio", transcript="hello"))
     async with media.slots, asyncio.timeout(2):
         with pytest.raises(ValueError, match="media_busy"):
-            await media.prepare("cat", "", [attachment("file")], check=AsyncMock())
+            await media.prepare("cat", "", items, check=AsyncMock())
         assert media.slots.locked()
     media.downloader.assert_not_awaited()
 
@@ -419,14 +423,24 @@ async def test_reference_reservations_use_cumulative_declared_sizes(monkeypatch)
     assert last["reason"] == "media_batch_too_large" and media.downloader.await_count == 3
 
 
-async def test_transcript_only_skips_busy_queue_but_not_access_checks(monkeypatch):
+@pytest.mark.parametrize("rejected", [False, True])
+async def test_transcript_skips_busy_queue_but_not_access_checks(monkeypatch, rejected):
     monkeypatch.setattr(limits, "PLATFORM_MEDIA_QUEUE_SECONDS", .02)
     media = engine()
     media.slots = asyncio.Semaphore(0)
     items = [attachment("audio", content_type="video/mp4", transcript="hello")]
     assert items[0]["type"] == "audio"
-    text = await media.prepare("cat", "", items, check=AsyncMock())
-    assert records(text)[0]["text"] == "hello" and media.slots.locked()
+    if rejected:
+        items.extend([attachment("video"), attachment("file", url=""),
+                      attachment("file", size=limits.PLATFORM_MEDIA_MAX_BYTES + 1)])
+    speech, *others = records(await media.prepare("cat", "", items, check=AsyncMock()))
+    assert speech["text"] == "hello" and media.slots.locked()
+    if rejected:
+        assert all(item["status"] == "unavailable" for item in others)
+        assert [item["reason"] for item in others] == [
+            "video_understanding_unavailable", "media_url_missing", "media_too_large",
+        ]
+    media.transcribe.assert_not_awaited()
     with pytest.raises(PermissionError):
         await media.prepare("cat", "", items, check=AsyncMock(side_effect=PermissionError))
     media.downloader.assert_not_awaited()

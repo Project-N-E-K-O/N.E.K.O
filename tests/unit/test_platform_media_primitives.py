@@ -23,13 +23,13 @@ def png():
     return out.getvalue()
 
 
-def wav(seconds=1):
+def wav(seconds=1, rate=16000):
     out = io.BytesIO()
     with wave.open(out, "wb") as stream:
         stream.setnchannels(1)
         stream.setsampwidth(2)
-        stream.setframerate(16000)
-        stream.writeframes(b"\x01\x00" * (16000 * seconds))
+        stream.setframerate(rate)
+        stream.writeframes(b"\x01\x00" * (rate * seconds))
     return out.getvalue()
 
 
@@ -51,6 +51,15 @@ def test_real_pixel_conversion_and_size_limit(monkeypatch):
         media.prepare_image(png())
 
 
+def test_phone_jpeg_is_resized_before_delivery():
+    buf = io.BytesIO()
+    with Image.new("RGB", (5712, 4284), "red") as photo:
+        photo.save(buf, format="JPEG")
+    result = media.prepare_image(buf.getvalue())
+    with Image.open(io.BytesIO(base64.b64decode(result["data"]))) as resized:
+        assert resized.size == (1536, 1152)
+
+
 def test_real_audio_decode_pcm_and_duration_limit(monkeypatch):
     assert media.decode_audio(wav()) == b"\x01\x00" * 16000
     monkeypatch.setattr(settings, "PLATFORM_MEDIA_AUDIO_SECONDS", 1)
@@ -58,7 +67,33 @@ def test_real_audio_decode_pcm_and_duration_limit(monkeypatch):
         media.decode_audio(wav(2))
 
 
-@pytest.mark.parametrize("length", [0, 0x7FFFFFFF, 0xFFFFFFFF])
+@pytest.mark.parametrize("rate", [8000, 44100, 48000])
+def test_resampling_accepts_full_duration_at_limit(monkeypatch, rate):
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_AUDIO_SECONDS", 2)
+    assert len(media.decode_audio(wav(2, rate))) == 2 * 16000 * 2
+
+
+@pytest.mark.parametrize("rate,samples", [(1, 3000), (0, 1), (16000, 32000)])
+def test_frame_beyond_remaining_budget_never_reaches_resampler(monkeypatch, rate, samples):
+    import av
+
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_AUDIO_SECONDS", 2)
+    container = MagicMock(duration=av.time_base)  # Header claims just one second.
+    container.format.name = "matroska,webm"
+    container.__enter__.return_value = container
+    first = MagicMock(sample_rate=16000, samples=16000)
+    first.to_ndarray.return_value.tobytes.return_value = bytes(32000)
+    container.decode.return_value = [first, MagicMock(sample_rate=rate, samples=samples)]
+    monkeypatch.setattr(av, "open", MagicMock(return_value=container))
+    resampler = MagicMock()
+    resampler.resample.return_value = [first]
+    monkeypatch.setattr(av, "AudioResampler", MagicMock(return_value=resampler))
+    with pytest.raises(media.MediaError, match="audio_too_long"):
+        media.decode_audio(b"mock recording")
+    resampler.resample.assert_called_once_with(first)
+
+
+@pytest.mark.parametrize("length", [0, 0x7FFFF000, 0x7FFFFFFF, 0x80000000, 0x7FFFFFDB, 0xFFFFFFDB, 0xFFFFFFFF])
 def test_streaming_wav_unknown_length_still_decodes(length):
     data = bytearray(wav())
     data[40:44] = length.to_bytes(4, "little")
@@ -101,6 +136,14 @@ async def test_numeric_host_rejected_before_connector(monkeypatch, host):
         await media.download_media(f"http://{host}/")
     lookup.assert_not_awaited()
     connect.assert_not_awaited()
+
+
+async def test_invalid_dns_label_is_rejected_before_reading_body(monkeypatch):
+    lookup = AsyncMock(side_effect=UnicodeError("invalid label"))
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    with pytest.raises(media.MediaNotReadError, match="media_dns_failed"):
+        await media.download_media("https://a..example/file")
+    lookup.assert_awaited_once()
 
 
 async def test_dns_private_resolution_never_connects(monkeypatch):

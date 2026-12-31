@@ -73,8 +73,29 @@ class PlatformMedia:
         if remaining < 0:
             raise ValueError("platform_content_too_long")
 
-        # Already transcribed speech needs authorization, but no decoder or provider slot.
-        needs_slot = not all(item["type"] == "audio" and item.get("transcript") for item in attachments)
+        speech = [item.get("transcript") if item["type"] == "audio" else None for item in attachments]
+        images = [i for i, item in enumerate(attachments) if item["type"] == "image"]
+        excess_images = set(images[limits.PLATFORM_MEDIA_MAX_IMAGES:])
+
+        def download_error(index, allowance):
+            item = attachments[index]
+            if item["type"] == "video":
+                return "video_understanding_unavailable"
+            if index in excess_images:
+                return "image_count_limit"
+            if allowance <= 0:
+                return "media_batch_too_large"
+            size = item.get("size")
+            if size is not None and size > allowance:
+                return "media_too_large"
+            if not item["url"]:
+                return "media_url_missing"
+            return None
+
+        # The allowance can only shrink. Reuse this preflight for reservations and downloads.
+        allowance = min(limits.PLATFORM_MEDIA_BATCH_BYTES, limits.PLATFORM_MEDIA_MAX_BYTES)
+        needs_slot = any(not transcript and download_error(i, allowance) is None
+                         for i, transcript in enumerate(speech))
         if needs_slot:
             try:
                 async with asyncio.timeout(limits.PLATFORM_MEDIA_QUEUE_SECONDS):
@@ -82,7 +103,9 @@ class PlatformMedia:
             except TimeoutError:
                 raise MediaError("media_busy") from None
         try:
-            evidence = await self._resolve(character, text, attachments, names, check, remaining)
+            evidence = await self._resolve(
+                character, text, attachments, names, check, remaining, speech, download_error,
+            )
         finally:
             if needs_slot:
                 self.slots.release()
@@ -91,7 +114,7 @@ class PlatformMedia:
             raise ValueError("platform_content_too_long")
         return result
 
-    async def _resolve(self, character, text, attachments, names, check, remaining):
+    async def _resolve(self, character, text, attachments, names, check, remaining, speech, download_error):
         loop = asyncio.get_running_loop()
         deadline = loop.time() + limits.PLATFORM_MEDIA_RESOLVE_SECONDS
         # Leave bounded time for the final authorization check even on provider timeout.
@@ -117,28 +140,8 @@ class PlatformMedia:
                 return await operation(*args, **kwargs)
 
         budget = limits.PLATFORM_MEDIA_BATCH_BYTES
-        images = [i for i, item in enumerate(attachments) if item["type"] == "image"]
-        excess_images = set(images[limits.PLATFORM_MEDIA_MAX_IMAGES:])
-
-        def download_error(index, allowance):
-            # Use the same preflight for text reservations and actual downloads.
-            item = attachments[index]
-            if item["type"] == "video":
-                return "video_understanding_unavailable"
-            if index in excess_images:
-                return "image_count_limit"
-            if allowance <= 0:
-                return "media_batch_too_large"
-            size = item.get("size")
-            if size is not None and size > allowance:
-                return "media_too_large"
-            if not item["url"]:
-                return "media_url_missing"
-            return None
-
         evidence = [None] * len(attachments)
         # Speaker first: existing transcripts, then ASR. Evidence retains input order.
-        speech = [item.get("transcript") if item["type"] == "audio" else None for item in attachments]
         order = sorted(range(len(attachments)), key=lambda i: (not speech[i], attachments[i]["type"] != "audio"))
         for position, index in enumerate(order):
             await require_access()

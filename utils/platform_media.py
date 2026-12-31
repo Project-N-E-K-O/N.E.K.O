@@ -37,7 +37,7 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
                 rows = await asyncio.get_running_loop().getaddrinfo(
                     host, port, type=socket.SOCK_STREAM, family=family,
                 )
-            except OSError:
+            except (OSError, UnicodeError):
                 raise MediaNotReadError("media_dns_failed") from None
             try:
                 addresses = [ipaddress.ip_address(row[4][0]) for row in rows]
@@ -155,6 +155,10 @@ def prepare_image(data: bytes) -> dict:
             raise MediaError("image_too_many_pixels")
         animated = image.format != "MPO" and bool(getattr(image, "is_animated", False))
         image.seek(0)
+        target = (settings.PLATFORM_MEDIA_IMAGE_EDGE, settings.PLATFORM_MEDIA_IMAGE_EDGE)
+        if image.format == "JPEG":
+            # Downsample in the decoder only after checking the original dimensions.
+            image.draft("RGB", target)
         image = ImageOps.exif_transpose(image)
         if image.mode.startswith("I;16"):
             import numpy as np
@@ -173,7 +177,7 @@ def prepare_image(data: bytes) -> dict:
         else:
             image = image.convert("RGB")
         image.info.clear()  # Do not forward JPEG comments, EXIF or other metadata.
-        image.thumbnail((settings.PLATFORM_MEDIA_IMAGE_EDGE, settings.PLATFORM_MEDIA_IMAGE_EDGE))
+        image.thumbnail(target)
         for quality in (85, 65, 45):
             buffer = io.BytesIO()
             image.save(buffer, format="JPEG", quality=quality)
@@ -191,8 +195,8 @@ def _check_wav_length(data: bytes) -> None:
     while offset + 8 <= len(data):
         size = int.from_bytes(data[offset + 4:offset + 8], "little")
         if data[offset:offset + 4] == b"data":
-            # Streaming encoders use placeholders and may also flag a valid final packet as corrupt.
-            if size not in (0, 0x7FFFFFFF, 0xFFFFFFFF) and size > len(data) - offset - 8:
+            # Streaming encoders use zero or oversized placeholders (e.g. SoX's 0x7FFFF000).
+            if len(data) - offset - 8 < size <= settings.PLATFORM_MEDIA_MAX_BYTES:
                 raise MediaError("audio_truncated")
             return
         offset += 8 + size + (size & 1)  # RIFF chunks are word-aligned.
@@ -204,7 +208,8 @@ def decode_audio(data: bytes) -> bytes:
 
     # Never open a filename or let a playlist/container initiate nested I/O.
     allowed = {"wav", "mp3", "ogg", "flac", "aac", "amr", "mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm"}
-    limit = settings.PLATFORM_MEDIA_AUDIO_SECONDS * 16000 * 2
+    output_rate = 16000
+    limit = settings.PLATFORM_MEDIA_AUDIO_SECONDS * output_rate * 2
     deadline = time.monotonic() + settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS
     result = bytearray()
     if data.startswith((b"#!SILK", b"\x02#!SILK")):
@@ -224,7 +229,7 @@ def decode_audio(data: bytes) -> bytes:
         if (container.format.name not in {"aac", "amr", "mp3"} and container.duration
                 and container.duration / av.time_base > settings.PLATFORM_MEDIA_AUDIO_SECONDS):
             raise MediaError("audio_too_long")
-        resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=output_rate)
 
         def append(frames):
             for frame in frames:
@@ -236,6 +241,10 @@ def decode_audio(data: bytes) -> bytes:
         for frame in container.decode(audio=0):
             if time.monotonic() > deadline:
                 raise MediaError("audio_decode_timeout")
+            # Container duration is untrusted. Bound expansion before the native allocation.
+            remaining_samples = (limit - len(result)) // 2
+            if frame.sample_rate <= 0 or frame.samples * output_rate > remaining_samples * frame.sample_rate:
+                raise MediaError("audio_too_long")
             append(resampler.resample(frame))
         append(resampler.resample(None))
     if not result:
