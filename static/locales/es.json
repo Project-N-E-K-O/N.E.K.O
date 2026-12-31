@@ -2611,6 +2611,10 @@
         }
     },
     "voice": {
+        "stagePrefix": "Prefijo de voz",
+        "audioLink": "URL de audio",
+        "changeFile": "Cambiar archivo",
+        "seek": "Posición de reproducción",
         "remote": {
             "title": "Importar voz existente",
             "close": "Cerrar",

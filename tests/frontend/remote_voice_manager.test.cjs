@@ -303,6 +303,32 @@ function searchClock() {
     };
 }
 
+test('import shows one relevant message for missing credentials, empty results and manual entry', async () => {
+    const h = harness();
+    h.window.RemoteVoiceManager.openImport();
+    const status = h.panel().querySelector('.remote-voice-status');
+    const empty = h.panel().querySelector('.remote-voice-hint');
+    h.resolve(0, { ...h.ctx, configured: false, capabilities: { list: false } });
+    await tick();
+    assert.equal(status.textContent, 'voice.remote.configureFirst');
+    assert.equal(empty.hidden, true);
+
+    h.button('refresh').dispatch('click');
+    h.resolve(1, h.ctx); await tick();
+    h.resolve(2, { success: true, voices: [] }); await tick();
+    assert.equal(status.textContent, '');
+    assert.equal(empty.hidden, false);
+
+    h.button('refresh').dispatch('click');
+    h.resolve(3, { success: false, code: 'CONFIG_MISSING' }, 400); await tick();
+    assert.equal(status.textContent, 'voice.remote.configureFirst');
+    assert.equal(empty.hidden, true);
+    h.button('manualEntry').dispatch('click');
+    assert.equal(status.textContent, '');
+    assert.equal(h.panel().querySelector('.remote-voice-hint').textContent, 'voice.remote.manualHint');
+    h.window.RemoteVoiceManager.close();
+});
+
 test('search queries unseen pages, skips empty pages and retains the query when loading more', async () => {
     const clock = searchClock(), h = harness(clock);
     h.window.RemoteVoiceManager.openImport(); h.resolve(0, h.ctx); await tick();
