@@ -398,7 +398,7 @@
         if (session.dayConfig?.nodes[session.nodeId]?.clip) {
             // A rebuild can resume an open question, never one the player
             // already left while its reply or character switch was pending.
-            if (session.releasedByFreeText) recordSeatExit(session, false);
+            if (session.seatReleaseDecided) recordSeatExit(session, false);
             deactivateInactiveIcebreakerSession(session);
         } else if (!session.routeEnded) {
             clearChoicePrompt();
@@ -2579,6 +2579,9 @@
         }
 
         if (decision.action === 'release') {
+            // A window rebuild can happen during either context write. Keep
+            // releasedByFreeText for the later, acknowledged handoff.
+            if (currentNode?.clip) session.seatReleaseDecided = true;
             // Only the final decision can release a local hiding reply, including
             // the second failed clarification. Preserve user → assistant order.
             if (currentNode?.clip === 1604) {
@@ -2791,6 +2794,7 @@
                     return null;
                 }
                 session.freeTextInFlight = false;
+                if (!session.releasedByFreeText) delete session.seatReleaseDecided;
                 var currentNode = session.dayConfig && session.dayConfig.nodes
                     ? session.dayConfig.nodes[nodeId]
                     : null;

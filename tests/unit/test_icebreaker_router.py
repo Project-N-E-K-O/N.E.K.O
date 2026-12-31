@@ -1512,7 +1512,10 @@ async def test_icebreaker_route_end_clears_only_icebreaker_state(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("explicit", [False, True])
-async def test_candy_end_restores_current_ui_language_without_overriding_conversation_preference(monkeypatch, explicit):
+@pytest.mark.parametrize("stale_preference", [{}, {"i18n_language": "ko"}, {"language": "ko"}, {"lang": "ko"}])
+async def test_candy_end_restores_current_ui_language_without_overriding_conversation_preference(
+    monkeypatch, explicit, stale_preference,
+):
     mgr = _FakeAppendContextManager()
     mgr._user_language_explicit = explicit
     mgr.user_language = "ja" if explicit else "zh-CN"
@@ -1520,8 +1523,12 @@ async def test_candy_end_restores_current_ui_language_without_overriding_convers
     owner = {"lanlan_name": "Lan", "session_id": "icebreaker-day1-candy-active"}
     started = await icebreaker_router.icebreaker_route_start(_FakeRequest({**owner, "render_language": "zh-CN"}))
     assert started["ok"]
-    result = await icebreaker_router.icebreaker_route_end(_FakeRequest({**owner, "render_language": "en"}))
+    # An exiting renderer may still have an older preference than the live conversation.
+    result = await icebreaker_router.icebreaker_route_end(
+        _FakeRequest({**owner, "render_language": "en", **stale_preference})
+    )
     assert result["ok"]
+    assert mgr.language_updates == []
     assert mgr.render_language_updates == ["zh-CN", "en"]
     assert mgr.user_language == ("ja" if explicit else "en")
     assert mgr._user_language_explicit is explicit

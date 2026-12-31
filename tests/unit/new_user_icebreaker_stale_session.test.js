@@ -1191,6 +1191,49 @@ async function assertSeatDoesNotResume(f) {
   assert.deepEqual(calls, []);
 }
 
+test('rebuild during a clarification keeps the unanswered seat question resumable', async () => {
+  let acknowledge;
+  const f = await shortMeeting({restore:'seat-1601',
+    decisions:[{action:'respond_and_keep_options', reply:'我往边上挪一点？'}],
+    request(route, body) {
+      if (route === 'context' && body.role === 'assistant') return new Promise(resolve => { acknowledge = resolve; });
+    }});
+  f.submit('沙发上还有空位吗？', true);
+  assert.ok(await waitFor(() => acknowledge));
+  f.emit('pagehide');
+  acknowledge({ok:true});
+  await new Promise(resolve => setImmediate(resolve));
+  const record = f.page.NekoNewUserIcebreakerState.readStore().days['1'];
+  assert.equal(record.seatInterrupted, undefined);
+  assert.equal(record.completed, false);
+  assert.equal(record.nodeId, 'seat-1601');
+});
+
+for (const [node, role] of [['seat-1601', 'assistant'], ['seat-1604', 'user'], ['seat-1604', 'assistant']]) {
+  test('rebuild after leaving ' + node + ' while saving the ' + role + ' line retires the question', async () => {
+    let acknowledge;
+    const reply = '好，换个话题。';
+    const f = await shortMeeting({restore:node, decisions:[{action:'release', topic_state:'hard_exit', reply}],
+      request(route, body) {
+        if (route === 'context' && body.role === role) return new Promise(resolve => { acknowledge = resolve; });
+      }});
+    f.submit('聊点别的吧', true);
+    assert.ok(await waitFor(() => acknowledge));
+    assert.equal(f.messages.some(m => m.blocks[0].text === reply), role === 'assistant');
+    assert.ok(!f.session().releasedByFreeText);
+    f.emit('pagehide');
+    acknowledge({ok:true});
+    await assertSeatDoesNotResume(f);
+    const record = f.page.NekoNewUserIcebreakerState.readStore().days['1'];
+    assert.equal(record.seatInterrupted, true);
+    assert.equal(record.completed, false);
+    assert.equal(f.calls.filter(c => c.route === 'route/end').length, 1);
+    assert.ok(!f.calls.some(c => c.route === 'speak'));
+    assert.ok(!f.bridge.includes('icebreaker_galgame_handoff'));
+    assert.deepEqual(offers(f), []);
+  });
+}
+
 for (const outcome of ['commit', 'rollback', 'rebuild']) {
   test('an off-topic ending waits for character switch ' + outcome, async () => {
     let acknowledge;
