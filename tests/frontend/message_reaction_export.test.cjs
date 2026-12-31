@@ -69,11 +69,111 @@ function fixture(messages = [message()]) {
   });
   // Expose private state only in the test VM; run the production exporter unchanged otherwise.
   vm.runInContext(source.replace(/^[ \t]*window\.appChatExport = \{/m,
-    '    window.testExport = { state, buildExportEntry, getSelectedEntries, getOrBuildPreviewPayload, '
+    '    window.testExport = { state, buildExportEntry, getSelectedEntries, getOrBuildPreviewPayload, handleDownloadClick, '
       + 'setPreviewFunctions(open, modal) { openExportPreviewWindow = open; openPreviewModal = modal; } };\n'
       + '    window.appChatExport = {'), context);
-  return { api: window.appChatExport, internal: window.testExport, host, blobs, downloads, clipboard, frames, errors, imageSources };
+  return { window, api: window.appChatExport, internal: window.testExport, host, blobs, downloads, clipboard, frames, errors, imageSources };
 }
+
+test('inline export waits for the file to close and a second cancelled save stays silent', async () => {
+  const f = fixture();
+  const options = { messageIds: ['user-1'], format: 'markdown' };
+  const toasts = [];
+  f.window.showStatusToast = text => toasts.push(text);
+  const close = Promise.withResolvers();
+  let written;
+  f.window.showSaveFilePicker = async ({ suggestedName }) => {
+    assert.match(suggestedName, /\.md$/);
+    return { createWritable: async () => ({
+      write: async blob => { written = blob; },
+      close: () => close.promise,
+    }) };
+  };
+  const saving = f.api.downloadCompactInlineSelection(options);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(toasts, []);
+  assert.equal(f.api.getCompactInlineOptions().state.isExporting, true);
+  assert.ok((await written.text()).includes(body));
+  close.resolve();
+  await saving;
+  assert.deepEqual(toasts, ['Conversation exported successfully']);
+
+  f.window.showSaveFilePicker = async () => { throw new DOMException('Cancelled', 'AbortError'); };
+  await f.api.downloadCompactInlineSelection(options);
+  assert.deepEqual(toasts, ['Conversation exported successfully']);
+  assert.equal(f.downloads.length, 0);
+  assert.equal(f.errors.length, 0);
+  assert.equal(f.api.getCompactInlineOptions().state.isExporting, false);
+});
+
+test('a failed file close releases the export without reporting success or starting another download', async () => {
+  const f = fixture();
+  const toasts = [];
+  let aborted = false;
+  f.window.showStatusToast = text => toasts.push(text);
+  f.window.showSaveFilePicker = async () => ({ createWritable: async () => ({
+    write: async () => {},
+    close: async () => { throw new Error('Write failed'); },
+    abort: async () => { aborted = true; },
+  }) });
+  await f.api.downloadCompactInlineSelection({ messageIds: ['user-1'], format: 'image' });
+  assert.equal(aborted, true);
+  assert.deepEqual(toasts, ['Export failed. Please try again.']);
+  assert.equal(f.downloads.length, 0);
+  assert.equal(f.api.getCompactInlineOptions().state.isExporting, false);
+});
+
+test('preview export waits for a fresh desktop result even when reusing the same image', async () => {
+  const f = fixture();
+  const toasts = [];
+  f.window.showStatusToast = text => toasts.push(text);
+  const pending = new Map();
+  const previewWindow = {
+    document: f.window.document, URL: f.window.URL,
+    nekoHost: { waitForBlobDownload(url) {
+      const result = Promise.withResolvers();
+      pending.set(url, result);
+      return result.promise;
+    } },
+    showSaveFilePicker: () => assert.fail('Electron handles downloads through the host'),
+  };
+  const downloadButton = { disabled: false };
+  Object.assign(f.internal.state, {
+    allMessages: f.host.messages, selectedIds: new Set(['user-1']), previewWindow, previewModal: { downloadButton },
+  });
+  for (const state of ['completed', 'cancelled', 'interrupted']) {
+    const before = toasts.length;
+    const saving = f.internal.handleDownloadClick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(downloadButton.disabled, true);
+    await f.internal.handleDownloadClick();
+    assert.equal(toasts.length, before);
+    assert.equal(pending.size, f.downloads.length);
+    const [url, result] = [...pending].at(-1);
+    assert.equal(f.blobs.get(url), f.downloads.at(-1));
+    if (state === 'interrupted') f.internal.state.selectedIds.clear();
+    result.resolve(state);
+    await saving;
+    assert.equal(f.internal.state.isExporting, false);
+    assert.equal(downloadButton.disabled, f.internal.state.selectedIds.size === 0);
+  }
+  assert.equal(f.downloads.length, 3);
+  assert.equal(f.downloads[0], f.downloads[1]);
+  assert.deepEqual(toasts, ['Conversation exported successfully', 'Export failed. Please try again.']);
+});
+
+test('unconfirmed downloads in a browser or an older desktop host never report a successful save', async () => {
+  const f = fixture();
+  const toasts = [];
+  f.window.showStatusToast = text => toasts.push(text);
+  await f.api.downloadCompactInlineSelection({ messageIds: ['user-1'], format: 'image' });
+  assert.equal(f.downloads.length, 1);
+  f.window.nekoHost = {};
+  f.window.showSaveFilePicker = () => assert.fail('Older Electron hosts must still use native downloads');
+  await f.api.downloadCompactInlineSelection({ messageIds: ['user-1'], format: 'image' });
+  assert.equal(f.downloads.length, 2);
+  assert.deepEqual(toasts, []);
+});
 
 function recommendation(kind, fields = {}) {
   const block = kind === 'music'
