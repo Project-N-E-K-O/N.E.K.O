@@ -218,11 +218,15 @@
             finally { if (current === state) current = null; }
         }
     }
+    const preparedSeats = new WeakMap();
     let meeting;
     root.addEventListener('neko:yui15-seat-start', event => {
         const detail = event.detail;
         if (!detail?.signal || detail.signal.aborted) return;
-        const owner = meeting = {signal:detail.signal};
+        // Keep the recording, subtitle ranges and voice URL in one language
+        // until this meeting ends, even if another lesson preloads a bank.
+        const owner = meeting = {signal:detail.signal, ...preparedSeats.get(detail.signal)};
+        preparedSeats.delete(detail.signal);
         detail.signal.addEventListener('abort', () => {
             if (meeting === owner) meeting = null;
         }, {once:true});
@@ -233,17 +237,21 @@
             if (meeting === owner && !detail.signal.aborted) return root.Yui15Seat.create(detail);
         };
         owner.ready = (async () => {
-            if (!root.Yui15Seat || !getLine(1601)) await prepareSeat();
+            if (!owner.lines) Object.assign(owner, await prepareSeat());
             return open();
         })().catch(() => undefined);
     });
-    async function prepareSeat() {
-        const lang = language();
-        await Promise.all([load('performance.js'), load('scene.js'), load('actor-frame.js'),
-            load('sofa.js'), load('seat.js'), bank(lang)]);
+    async function prepareSeat(locale, signal) {
+        const lang = languages.includes(locale) ? locale : language();
+        const [lines] = await Promise.all([bank(lang, signal), load('performance.js'), load('scene.js'),
+            load('actor-frame.js'), load('sofa.js'), load('seat.js')]);
+        const sheet = {lang, lines};
+        if (signal && !signal.aborted) preparedSeats.set(signal, sheet);
+        return sheet;
     }
     function getLine(id) {
-        return dialogueLocale === language() && dialogue?.['0-' + id] || null;
+        const lines = meeting ? meeting.lines : dialogueLocale === language() && dialogue;
+        return lines?.['0-' + id] || null;
     }
     async function playSeat(id, { signal, onTime } = {}) {
         if (current || recording || signal?.aborted || forbidden() || !/^160[1-6]$/.test(String(id))) return false;
@@ -264,11 +272,13 @@
         signal?.addEventListener('abort', abort, { once: true });
         let actor;
         try {
-            const stage = await Promise.race([owner?.ready || prepareSeat(), interrupted]);
-            if (owner && owner !== meeting) return false;
-            const line = getLine(id);
-            if (!line || controller.signal.aborted) return false;
-            const lang = language(), key = '0-' + id;
+            const ready = await Promise.race([owner?.ready || prepareSeat(), interrupted]);
+            if (controller.signal.aborted || (owner && owner !== meeting)) return false;
+            const stage = owner ? ready : null;
+            const key = '0-' + id;
+            const {lang, lines} = owner || ready;
+            const line = lines?.[key];
+            if (!line) return false;
             actor = root.Yui15Performance.create({signal: controller.signal, lang});
             actor.setMuted(muted);
             const animate = stage?.begin(key, line, controller.signal);

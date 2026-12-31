@@ -361,6 +361,29 @@ async def _next_action(host, ticket):
     return action
 
 
+async def _settle_episode_switch(name: str) -> None:
+    """Wait for a brief config read, then let the ticket recheck the actual switch revision."""
+    from .characters_router import crud
+
+    lock = crud.character_config_mutation_lock
+    if not lock.locked():
+        return
+    from main_logic.role_runtime.window import pin
+    from .terminal_control import current_viewing_controller
+
+    host = get_session_manager().get(name)
+    holder = current_viewing_controller(host) if host else None
+    if not holder or pin(holder.websocket) is not None:
+        return
+    # Never acquire the writer lock or delay a choice behind a long mutation.
+    # On timeout, the regular ownership check still rejects an unsettled role.
+    try:
+        async with asyncio.timeout(1):
+            await lock.wait_for_release(crud.current_catgirl_snapshot_generation())
+    except TimeoutError:
+        pass
+
+
 @router.post("/tutorial-chat/step")
 async def tutorial_chat_step(request: Request):
     """Advance one edge of the confirmed episode, retaining only that exchange."""
@@ -376,6 +399,7 @@ async def tutorial_chat_step(request: Request):
     if validation_error is not None:
         return validation_error
 
+    await _settle_episode_switch(data["lanlan_name"])
     state = _get_active_icebreaker_route_state(data["lanlan_name"])
     target = _episode_ticket(request, data, state) if state else None
     if not target:
@@ -386,6 +410,7 @@ async def tutorial_chat_step(request: Request):
         return {"ok": False, "reason": "invalid_path"}
     action = await _next_action(host, ticket)
     exchanges = await asyncio.to_thread(load_exchange, data["day"], data["branch"], path)
+    await _settle_episode_switch(data["lanlan_name"])
     if not ticket.playing(host, action):
         return {"ok": False, "reason": "stale_ticket"}
     from config.prompts.prompts_sys import normalize_sys_prompt_locale

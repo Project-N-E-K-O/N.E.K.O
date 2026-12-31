@@ -503,7 +503,7 @@
     function conversationLanguagePayload(session) {
         var payload = {};
         var explicitLanguage = explicitConversationLocale(session);
-        var renderLanguage = currentLocale();
+        var renderLanguage = (!session?.routeEnded && seatScripts.get(session)?.lang) || currentLocale();
         if (explicitLanguage) payload.i18n_language = explicitLanguage;
         if (renderLanguage) payload.render_language = renderLanguage;
         return payload;
@@ -729,6 +729,7 @@
         if (restoreSessionPromise) return restoreSessionPromise;
         var revision = seatRevision;
         var restoringSession;
+        var restoreLocale;
         restoreSessionPromise = Promise.resolve(startupBarrier).then(function (barrierReady) {
             if (barrierReady === false || activeSession) return false;
             return waitForStorageStartupDecisionForRestore();
@@ -738,10 +739,11 @@
                 if (!configReady || activeSession) return null;
                 var configuredCharacterName = resolveCharacterName();
                 if (!configuredCharacterName || !hasIncompleteStoredSession(configuredCharacterName)) return null;
+                restoreLocale = currentLocale();
                 return Promise.all([
                     loadIcebreakerRouteStateForRestore(configuredCharacterName),
                     loadScriptsForRestore(),
-                    loadLocaleForRestore(currentLocale()),
+                    loadLocaleForRestore(restoreLocale),
                     Promise.resolve(configuredCharacterName)
                 ]);
             });
@@ -797,12 +799,13 @@
                 // A desktop rebuild can resume after today's lesson has
                 // already completed, so no scheduler will load the handoff.
                 const [prepared] = await Promise.all([
-                    prepareSeat(),
+                    prepareSeat(restoreLocale),
                     snapshot.dayConfig === scripts.firstSeat && !session.sessionId.endsWith(CANDY_PREVIEW_SUFFIX)
                         ? Promise.resolve().then(() => window.NekoYui15?.prepareAfterChat?.()).catch(() => {})
                         : null
                 ]);
                 if (!prepared) return false;
+                seatScripts.set(session, prepared);
             }
             if (activeSession || characterName !== resolveCharacterName()) return false;
             return startIcebreakerRouteForRestore(session).then(function (started) {
@@ -1612,7 +1615,7 @@
             session_id: String(info.sessionId || (session && session.sessionId) || ''),
             day: String(info.day || (session && session.day) || ''),
             node_id: bodyNodeId,
-            assistant_line: node?.clip ? window.NekoYui15.getLine(node.clip).text : getText(localeData, node && node.lineKey),
+            assistant_line: node?.clip ? seatScripts.get(session).lines[node.clip].text : getText(localeData, node && node.lineKey),
             options: buildPromptOptions(node, localeData),
             user_text: String(text || ''),
             free_text_derail_streak: getFreeTextDerailStreak(session, bodyNodeId),
@@ -1803,6 +1806,7 @@
     // The compact first meeting uses the same route, composer, and session id as
     // the old tree. Only the two questions are resumable. A reload never replays audio.
     var seatPlayback = new WeakMap();
+    var seatScripts = new WeakMap();
 
     function seatCurrent(session) {
         return activeSession === session && !session.routeEnded && !session.releasedByFreeText
@@ -1846,7 +1850,7 @@
         endSeatScene(activeSession);
         activeSession = session;
         if (seat) {
-            var controller = new AbortController();
+            var controller = seatScripts.get(session).controller;
             seatScene = { session, controller };
             var signal = controller.signal;
             emitSeatScene('neko:yui15-seat-start', { signal, clip, skip: () => skipSeat(signal) });
@@ -1899,9 +1903,18 @@
         dispatchIcebreakerEnded('interrupted');
     }
 
-    async function prepareSeat() {
-        await window.NekoYui15.prepareSeat();
-        return [1601, 1602, 1603, 1604, 1605, 1606].every(id => window.NekoYui15.getLine(id)?.text);
+    async function prepareSeat(locale) {
+        // Only the six recorded lines belong to this meeting. Keep them out
+        // of persisted session state and independent of later UI changes.
+        const controller = new AbortController();
+        const bank = await window.NekoYui15.prepareSeat(locale, controller.signal);
+        const lines = {};
+        for (const id of [1601, 1602, 1603, 1604, 1605, 1606]) {
+            const line = bank?.lines ? bank.lines['0-' + id] : window.NekoYui15.getLine(id);
+            if (!line?.text) return null;
+            lines[id] = line;
+        }
+        return {controller, lang: bank?.lang || locale, lines};
     }
 
     async function playSeat(session, clip, messageId) {
@@ -1910,7 +1923,7 @@
         var controller = new AbortController();
         seatPlayback.set(session, controller);
         var played;
-        const cues = window.NekoYui15.getLine(clip)?.cues || [];
+        const cues = seatScripts.get(session).lines[clip].cues || [];
         let index = -1;
         function caption(next, waiting = false) {
             index = next;
@@ -1959,7 +1972,7 @@
         var nodeId = session.nodeId;
         if (window.appState?.isSwitchingCatgirl) await window.appCharacter?.waitForSwitchSettlement?.();
         if (!continueSeatReply(session, nodeId)) return null;
-        var line = window.NekoYui15.getLine(clip);
+        var line = seatScripts.get(session).lines[clip];
         var message = await appendChatMessage('assistant', line.text, {
             day: '1', nodeId: 'seat-' + clip, voiceKey: '0-' + clip, seatClip: clip,
             handoff: clip === 1605 || clip === 1606
@@ -1987,17 +2000,15 @@
             window.NekoYui15Chat?.returning?.(560);
             emitSeatScene('neko:yui15-seat-exit', { signal, waitUntil(task) { fade = task; } });
             if (fade) await Promise.resolve(fade).catch(() => {});
-            if (activeSession !== session || seatScene !== owner || signal.aborted) return false;
-            // Keep the confirmed ending until the original character is stable.
-            // Both button and typed endings pass through here before handoff.
-            if (window.appState?.isSwitchingCatgirl) {
-                await window.appCharacter?.waitForSwitchSettlement?.();
-                if (activeSession !== session || seatScene !== owner || signal.aborted) return false;
-            }
-            if (session.lanlanName !== resolveCharacterName() || window.appState?.isSwitchingCatgirl) {
-                interruptSeat();
-                return false;
-            }
+        }
+        if (activeSession !== session) return false;
+        // Off-topic replies have already dismissed the scene, but their
+        // completion and ordinary chat handoff still belong to the old role.
+        if (window.appState?.isSwitchingCatgirl) await window.appCharacter?.waitForSwitchSettlement?.();
+        if (activeSession !== session || (owner && (seatScene !== owner || owner.controller.signal.aborted))) return false;
+        if (session.lanlanName !== resolveCharacterName() || window.appState?.isSwitchingCatgirl) {
+            interruptSeat();
+            return false;
         }
         endSeatScene(session);
         clearChoicePrompt(session);
@@ -2059,7 +2070,7 @@
         var node = dayConfig && dayConfig.nodes ? dayConfig.nodes[nodeId] : null;
         if (!node) return Promise.resolve(false);
         session.nodeId = nodeId;
-        var line = node.clip && window.NekoYui15.getLine(node.clip);
+        var line = node.clip && seatScripts.get(session).lines[node.clip];
         var text = line ? line.text : getText(localeData, node.lineKey);
         var append = line ? appendChatMessage('assistant', text, {
             day: session.day, nodeId: nodeId, voiceKey: '0-' + node.clip, seatClip: node.clip
@@ -2855,7 +2866,8 @@
         var reactionsAtStart = seatReactions;
         pendingStartDay = dayKey;
         var firstSeat = dayKey === '1' && !!window.NekoYui15;
-        return Promise.all([loadScripts(), loadLocale(currentLocale()), firstSeat ? prepareSeat() : true]).then(function (results) {
+        var locale = currentLocale();
+        return Promise.all([loadScripts(), loadLocale(locale), firstSeat ? prepareSeat(locale) : true]).then(function (results) {
             if (activeSession && !force) return false;
             var scripts = results[0];
             var localeData = results[1];
@@ -2877,6 +2889,7 @@
                 lanlanName: resolveCharacterName(),
                 sessionId: makeIcebreakerSessionId(dayKey, dayConfig)
             };
+            if (firstSeat) seatScripts.set(nextSession, results[2]);
             if (firstSeat && (force || options?.replay)) nextSession.sessionId += CANDY_PREVIEW_SUFFIX;
             createdSession = nextSession;
             // A tutorial reset during script/locale loading invalidates the old map.
@@ -3109,9 +3122,10 @@
         invalidateTrayWait();
         var session = activeSession;
         if (!session) return;
-        // A returning scene has ended its route, so seatCurrent is already
-        // false. On rollback its own completion still owns the handoff.
-        if (seatScene?.session === session && seatScene.returning && session.lanlanName === resolveCharacterName()) return;
+        // A spoken reply owns completion even before the route ends or
+        // after an off-topic reply has dismissed the seat scene.
+        if (session.lanlanName === resolveCharacterName() &&
+            (session.releasedByFreeText || (seatScene?.session === session && seatScene.returning))) return;
         if (!seatCurrent(session)) return interruptSeat();
         // A failed switch can restore a composer snapshot taken after it
         // consumed an answer but before the question could be rebound.

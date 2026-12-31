@@ -36,7 +36,7 @@ function scene(mode: 'web' | 'pet' | 'chat', clip = 1603) {
     }, win as unknown as Parameters<typeof bindSeatCaptions>[1]);
     return {
         publish, close, caption: () => caption,
-        nextTurn(value: CompactCaption) { caption = value; },
+        nextTurn(value: CompactCaption | null) { caption = value; },
         switchSession() { current = undefined; },
         arm() {
             const recording = { ...message, icebreaker: {
@@ -85,6 +85,21 @@ it('expires an unplayed message and ignores late cues', () => {
         web.update(0);
         expect(web.caption()).toBeNull();
     } finally { web.close(); vi.useRealTimers(); }
+});
+
+it.each(['cleared', 'restored'])('accepts the first delayed cue after captions are %s during rollback', mode => {
+    const web = scene('web', 1601);
+    const previous = { turnId:'previous', segmentId:null, text:'Previous', isEnded:true, isTurnEnded:true };
+    try {
+        web.nextTurn(previous);
+        web.arm();
+        web.nextTurn(null);
+        web.event('react-chat-window:messages-cleared');
+        if (mode === 'restored') web.nextTurn({ ...previous, turnId:'restored' });
+        web.event('neko-character-switch-settled');
+        web.update(0);
+        expect(web.caption()?.text).toBe(line.cues[0][1]);
+    } finally { web.close(); }
 });
 
 it('advances on actual cue changes and gives up ownership on another caption', () => {

@@ -1124,7 +1124,14 @@ def test_icebreaker_bootstrap_restores_only_an_incomplete_session_and_rebinds_it
     assert "!hasIncompleteStoredSession(configuredCharacterName)" in restore
     assert "loadIcebreakerRouteStateForRestore(configuredCharacterName)" in restore
     assert "loadScriptsForRestore()" in restore
-    assert "loadLocaleForRestore(currentLocale())" in restore
+    # The prompt and recordings must use one locale even if the UI switches during restore.
+    assert (
+        restore.index("restoreLocale = currentLocale();")
+        < restore.index("loadLocaleForRestore(restoreLocale)")
+        < restore.index("prepareSeat(restoreLocale)")
+        < restore.index("seatScripts.set(session, prepared)")
+        < restore.index("return startIcebreakerRouteForRestore(session)")
+    )
     assert "Promise.resolve(configuredCharacterName)" in restore
     assert "ICEBREAKER_API_BASE + '/route/state'" in runtime
     assert "findRestorableDaySnapshot(routeResult.state, scripts, restoreCharacterName)" in restore

@@ -53,6 +53,11 @@ export function bindSeatCaptions(host: ChatHostContext, win: SeatWindow = window
         // the pending message separately from an unfinished recording.
         timer = win.setTimeout(end, 60000);
     }
+    // A character switch can clear and then restore the old caption while
+    // the pet is waiting to start. Rebase only an unplayed recording.
+    function refreshPrevious() {
+        if (line?.index === -1) line.previous = host.getCompactCaption?.()?.turnId;
+    }
     function display(cue: RangeCue) {
         if (!line || cue.sessionId !== line.sessionId || cue.messageId !== line.messageId ||
             cue.clip !== line.clip) return;
@@ -109,6 +114,8 @@ export function bindSeatCaptions(host: ChatHostContext, win: SeatWindow = window
     for (const type of answers) win.addEventListener(type, answer);
     win.addEventListener('neko:yui15-seat-caption', arm);
     win.addEventListener('neko:yui15-seat-cue', onCue);
+    const resets = ['react-chat-window:messages-cleared', 'neko-character-switch-settled'];
+    for (const type of resets) win.addEventListener(type, refreshPrevious);
     const stops = ['neko:yui15-seat-end', 'neko-assistant-turn-start', 'neko:new-user-icebreaker-reset', 'pagehide'];
     for (const type of stops) win.addEventListener(type, end);
     return () => {
@@ -117,6 +124,7 @@ export function bindSeatCaptions(host: ChatHostContext, win: SeatWindow = window
         for (const type of answers) win.removeEventListener(type, answer);
         win.removeEventListener('neko:yui15-seat-caption', arm);
         win.removeEventListener('neko:yui15-seat-cue', onCue);
+        for (const type of resets) win.removeEventListener(type, refreshPrevious);
         for (const type of stops) win.removeEventListener(type, end);
     };
 }

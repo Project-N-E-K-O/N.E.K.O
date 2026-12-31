@@ -1133,6 +1133,72 @@ test('the scene response is exclusive to a nonempty on-topic reply at the hiding
   }
 });
 
+for (const restore of [undefined, 'seat-1604']) {
+  test('changing UI language during ' + (restore || 'seat-1601') + ' keeps one playable answer', async () => {
+    const f = await shortMeeting({restore, decisions:[{action:'choose', choice:'B'}]});
+    const original = f.page.NekoYui15.getLine;
+    f.page.i18next.language = 'en';
+    f.page.NekoYui15.getLine = () => null;
+    f.emit('localechange');
+    if (!restore) {
+      f.submit('A');
+      assert.ok(await f.hiding());
+    }
+    f.submit(restore ? 'B' : '藏在耳朵里', !restore);
+    assert.ok(await waitFor(() => !f.session()));
+    assert.deepEqual(f.clips, restore ? [1606] : [1601, 1602, 1604, 1606]);
+    assert.equal(f.messages.filter(m => m.role === 'user').length, restore ? 1 : 2);
+    assert.equal(f.messages.at(-1).blocks[0].text, original(1606).text);
+    assert.equal(f.calls.find(c => c.route === 'route/end').body.render_language, 'en');
+    if (!restore) {
+      const body = f.calls.find(c => c.route === 'free-text/interpret').body;
+      assert.equal(body.assistant_line, original(1604).text);
+      assert.equal(body.render_language, 'zh-CN');
+    }
+    assertCandyChat(f, 'ear');
+  });
+}
+
+test('rollback during the spoken hiding reply preserves its handoff', async () => {
+  const f = await shortMeeting({restore:'seat-1604',
+    decisions:[{action:'release', topic_state:'on_topic', reply:'找到糖了！'}],
+    request(route) { if (route === 'speak') return {ok:true, audio_sent:true, speech_id:'scene'}; }});
+  f.submit('糖藏在蝴蝶结里', true);
+  assert.ok(await waitFor(() => f.calls.some(c => c.route === 'speak')));
+  const settle = startPetSwitch(f);
+  settle();
+  assert.ok(f.session());
+  f.emit('neko-speech-playback-state', {
+    speechId:'scene', active:false, ended:true, updatedAt:Date.now(), reason:'speech_end'
+  });
+  assert.ok(await waitFor(() => !f.session()));
+  assert.equal(f.page.NekoNewUserIcebreakerState.hasCompletedDay(1), true);
+  assertCandyChat(f, 'other');
+});
+
+for (const commit of [false, true]) {
+  test('an off-topic ending waits for character switch ' + (commit ? 'commit' : 'rollback'), async () => {
+    let acknowledge;
+    const f = await shortMeeting({restore:'seat-1604',
+      decisions:[{action:'release', topic_state:'hard_exit', reply:'好，换个话题。'}],
+      request(route) {
+        if (route === 'speak') return {ok:true, audio_sent:false};
+        if (route === 'route/end') return new Promise(resolve => { acknowledge = resolve; });
+      }});
+    f.submit('换个话题吧', true);
+    assert.ok(await waitFor(() => acknowledge));
+    const settle = startPetSwitch(f);
+    acknowledge({ok:true});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(!f.bridge.includes('icebreaker_galgame_handoff'));
+    settle(commit);
+    assert.ok(await waitFor(() => !f.session()));
+    assert.equal(f.page.NekoNewUserIcebreakerState.hasCompletedDay(1), !commit);
+    assert.equal(f.bridge.filter(k => k === 'icebreaker_galgame_handoff').length, commit ? 0 : 1);
+    assert.deepEqual(offers(f), []);
+  });
+}
+
 test('the final clip and its route acknowledgement both own the composer', async () => {
   for (const [choice, ending] of [['A', 1605], ['B', 1606]]) {
     let finish, ack;

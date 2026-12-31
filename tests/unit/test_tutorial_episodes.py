@@ -48,6 +48,39 @@ async def _start(host, day=14, branch="default"):
     return data
 
 
+@pytest.mark.parametrize("switched", [False, True])
+@pytest.mark.parametrize("during_load", [False, True])
+async def test_episode_step_waits_for_an_in_progress_character_read(host, monkeypatch, switched, during_load):
+    from main_routers.characters_router import crud
+
+    data = await _start(host)
+    started, resume = asyncio.Event(), asyncio.Event()
+    if during_load:
+        async def load(fn, *args):
+            started.set()
+            await resume.wait()
+            return fn(*args)
+
+        monkeypatch.setattr(asyncio, "to_thread", load)
+        pending = asyncio.create_task(_step(data, "A"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+    async with crud.character_config_mutation_lock:
+        if not during_load:
+            pending = asyncio.create_task(_step(data, "A"))
+        resume.set()
+        await asyncio.sleep(0)
+        was_waiting = not pending.done()
+        if switched:
+            crud.ensure_current_catgirl_switch_revision("another")
+            crud.ensure_current_catgirl_switch_revision(host.lanlan_name)
+    result = await asyncio.wait_for(pending, timeout=2)
+    assert was_waiting
+    if switched:
+        assert result["reason"] == "stale_ticket"
+    else:
+        assert result["ok"] and result["path"] == "A"
+
+
 async def test_route_start_reports_only_the_time_left_on_the_confirmed_scene(host):
     await _complete(host, 14, "default")
     ticket = host._tutorial_theater

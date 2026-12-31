@@ -58,8 +58,7 @@ function fixture(t, lang = 'zh-CN', reduced = false) {
     for (const file of ['performance.js', 'seat.js', 'runtime.js']) w.eval(asset(file));
 
     const api = w.NekoYui15;
-    function open(clip) {
-        const owner = new w.AbortController();
+    function open(clip, owner = new w.AbortController()) {
         w.dispatchEvent(new w.CustomEvent('neko:yui15-seat-start', {
             detail: {clip, signal: owner.signal, skip() { skips++; owner.abort(); }}
         }));
@@ -339,6 +338,40 @@ test('a saved question can be skipped without a recording, even after cancelled 
     assert.equal(f.w.getComputedStyle(f.skip).pointerEvents, 'auto');
     f.skip.click();
     assert.equal(f.doc.querySelector('#yui15-seat, canvas'), null);
+});
+
+test('a prepared meeting keeps its lines, subtitles and voice across an in-page language change', async t => {
+    for (const lang of ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt']) {
+        const f = fixture(t, lang);
+        const api = f.w.NekoYui15;
+        const owner = new f.w.AbortController();
+        await api.prepareSeat(lang, owner.signal);
+        f.open(1601, owner);
+        const first = await f.play(1601);
+        await first.end();
+        const nextLang = lang === 'en' ? 'zh-CN' : 'en';
+        f.w.i18n.language = nextLang;
+        f.w.dispatchEvent(new f.w.Event('localechange'));
+        const lines = JSON.parse(asset('dialogue/' + lang + '.json'));
+        for (const id of [1602, 1604, 1605]) {
+            const original = lines['0-' + id];
+            assert.equal(api.getLine(id)?.text, original.text);
+            const track = await f.play(id);
+            assert.equal(f.caption.textContent, original.cues[0][1]);
+            await track.end();
+        }
+        owner.abort();
+        assert.equal(api.getLine(1601), null);
+        const fresh = JSON.parse(asset('dialogue/' + nextLang + '.json'));
+        f.w.fetch = async url => {
+            assert.ok(url.includes('dialogue/' + nextLang + '.json'));
+            return {ok:true, json: () => fresh};
+        };
+        const next = f.open(1601);
+        await flush();
+        assert.equal(api.getLine(1601).text, fresh['0-1601'].text);
+        next.abort();
+    }
 });
 
 test('a reply takes over immediately while the shared meeting assets are still pending', async t => {
