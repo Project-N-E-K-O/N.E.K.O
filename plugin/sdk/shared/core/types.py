@@ -188,6 +188,9 @@ class PluginContextProtocol(Protocol):
     def images(self) -> PluginImagesProtocol: ...
 
     @property
+    def media(self) -> PluginImagesProtocol: ...
+
+    @property
     def permissions(self) -> PluginPermissionsProtocol: ...
 
     @property

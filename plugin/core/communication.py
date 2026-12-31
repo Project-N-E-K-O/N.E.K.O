@@ -864,23 +864,26 @@ class PluginCommunicationResourceManager:
                 try:
                     if metadata.get("type") != "IMAGE_UPLOAD":
                         raise ValueError("unsupported image upload message")
-                    if metadata.get("mime") != "image/jpeg":
-                        raise ValueError(
-                            "temporary image transport accepts normalized JPEG only"
-                        )
-                    image_id = await asyncio.to_thread(
-                        get_image_store().put,
-                        data,
-                        mime="image/jpeg",
-                    )
-                    response = {
-                        "type": "IMAGE_UPLOAD_RESULT",
-                        "request_id": request_id,
-                        "result": {
+                    if metadata.get("mime") == "video/mp4":
+                        from plugin.core.video_store import put_video
+
+                        token = await asyncio.to_thread(put_video, self.plugin_id, data)
+                        part = {"type": "video", "mime": "video/mp4", "url": f"/media/video/{token}"}
+                    elif metadata.get("mime") == "image/jpeg":
+                        image_id = await asyncio.to_thread(get_image_store().put, data, mime="image/jpeg")
+                        part = {
                             "type": "image",
                             "url": f"{_resolve_plugin_server_base_url()}/media/{image_id}",
                             "mime": "image/jpeg",
-                        },
+                        }
+                    else:
+                        raise ValueError(
+                            "temporary image transport accepts normalized JPEG only"
+                        )
+                    response = {
+                        "type": "IMAGE_UPLOAD_RESULT",
+                        "request_id": request_id,
+                        "result": part,
                     }
                 except Exception as exc:
                     response = {

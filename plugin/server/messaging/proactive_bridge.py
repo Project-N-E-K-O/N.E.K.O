@@ -512,6 +512,16 @@ class ProactiveBridge:
                     "parse_push_message_content failed (fallback to raw): {}",
                     exc,
                 )
+        from plugin.core.video_store import get_video
+
+        parts = [
+            part for part in parts
+            if not isinstance(part, dict) or part.get("type") != "video" or (
+                isinstance(part.get("url"), str)
+                and part["url"].startswith("/media/video/")
+                and get_video(part["url"].removeprefix("/media/video/"), str(plugin_id)) is not None
+            )
+        ]
         media = _media_parts(parts)
         has_ai_payload = bool(callback_text) or bool(media)
 

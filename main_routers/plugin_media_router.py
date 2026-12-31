@@ -28,7 +28,7 @@ import asyncio
 import re
 
 import httpx2 as httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from starlette.responses import Response
 
 from config.network import resolve_user_plugin_base
@@ -70,6 +70,17 @@ async def get_plugin_media(image_id: str) -> Response:
     #
     # The main server's own resolver implements that rule, so this defers to it
     # rather than adding a fourth spelling that can drift from the minter.
+    return await _fetch_media(image_id)
+
+
+@router.get("/media/video/{token}")
+async def get_plugin_video(token: str, request: Request) -> Response:
+    if not re.fullmatch("[a-f0-9]{64}", token):
+        raise HTTPException(status_code=404)
+    return await _fetch_media(f"video/{token}", video=True, byte_range=request.headers.get("range"))
+
+
+async def _fetch_media(image_id: str, *, video: bool = False, byte_range: str | None = None) -> Response:
     base = resolve_user_plugin_base().rstrip("/")
     client = get_internal_http_client()
     try:
@@ -84,9 +95,8 @@ async def get_plugin_media(image_id: str) -> Response:
             upstream.raise_for_status()
 
             content_type = str(upstream.headers.get("content-type") or "").lower()
-            if not content_type.startswith("image/"):
-                # The plugin media store only ever serves images; anything else
-                # means this is not the store, so do not relay it to a browser.
+            valid = content_type == "video/mp4" if video else content_type.startswith("image/")
+            if not valid:
                 raise HTTPException(status_code=502, detail="unexpected media response")
 
             buffered = bytearray()
@@ -107,8 +117,28 @@ async def get_plugin_media(image_id: str) -> Response:
     except Exception:
         raise HTTPException(status_code=502, detail="plugin media unavailable") from None
 
+    if video:
+        return _video_response(bytes(buffered), byte_range)
     return Response(
         content=bytes(buffered),
         media_type=content_type,
         headers={"Cache-Control": "private, max-age=300"},
     )
+
+
+def _video_response(data: bytes, byte_range: str | None) -> Response:
+    headers = {
+        "Accept-Ranges": "bytes", "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
+    }
+    if not byte_range:
+        return Response(data, media_type="video/mp4", headers=headers)
+    size = len(data)
+    match = re.fullmatch(r"bytes=([0-9]{0,16})-([0-9]{0,16})", byte_range)
+    left, right = match.groups() if match else ("", "")
+    start = int(left) if left else max(0, size - int(right or 0))
+    end = min(size - 1, int(right)) if left and right else size - 1
+    if start > end:
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+    headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return Response(data[start:end + 1], status_code=206, media_type="video/mp4", headers=headers)

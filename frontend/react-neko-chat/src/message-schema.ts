@@ -336,6 +336,7 @@ export const messageBlockSchema = z.discriminatedUnion('type', [
     audioUrl: z.string().optional(),
   }),
   imageBlockSchema,
+  z.object({ type: z.literal('video'), url: z.string().regex(/^\/media\/video\/[a-f0-9]{64}$/) }),
   stickerBlockSchema,
   linkBlockSchema,
   statusBlockSchema,

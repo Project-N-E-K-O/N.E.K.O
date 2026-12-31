@@ -443,6 +443,7 @@ def _build_plugin_chat_blocks(
     inline_bytes = 0
     dropped_images = 0
     bomb_images = 0
+    seen_videos = set()
     for part in parts:
         if not isinstance(part, dict):
             continue
@@ -452,6 +453,17 @@ def _build_plugin_chat_blocks(
             and isinstance(part.get("text"), str)
         ):
             blocks.append({"type": "text", "text": part["text"]})
+            continue
+        if include_text and part.get("type") == "video":
+            import re
+
+            url = part.get("url")
+            if (
+                isinstance(url, str) and re.fullmatch(r"/media/video/[0-9a-f]{64}", url)
+                and url not in seen_videos and len(seen_videos) < 4
+            ):
+                blocks.append({"type": "video", "url": url})
+                seen_videos.add(url)
             continue
         if part.get("type") != "image":
             continue

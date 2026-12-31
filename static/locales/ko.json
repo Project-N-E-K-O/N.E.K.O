@@ -1095,6 +1095,7 @@
         "reactWindowRestoreShort": "복원",
         "nekoPowerAskWaitingBadge": "냥파워가 답변을 기다리고 있어요",
         "imagePreviewLabel": "[이미지]",
+        "videoPreviewLabel": "[동영상]",
         "cardPreviewLabel": "[카드]",
         "copyCode": "복사",
         "codeCopied": "복사됨",

@@ -54,6 +54,7 @@ export interface HtmlCard {
 export type MessageBlock =
     | { type: 'text'; text: string; plain_text?: boolean }
     | { type: 'image'; url: string; alt?: string }
+    | { type: 'video'; url: string }
     | { type: 'sticker'; stickerId: string; url: string; label: string; description: string; animated: boolean }
     | { type: 'status'; tone?: string; text: string }
     | { type: 'topic-hint'; author: string }

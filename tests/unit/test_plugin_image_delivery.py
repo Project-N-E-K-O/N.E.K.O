@@ -596,6 +596,28 @@ async def test_plugin_image_fetch_stops_at_the_model_input_byte_limit(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_chat_video_only(monkeypatch) -> None:
+    from app import main_server
+    from main_routers.plugin_media_router import _video_response
+
+    manager = _manager()
+    monkeypatch.setattr("app.main_server.character_runtime._get_session_manager", lambda _: manager)
+    url = "/media/video/" + "a" * 64
+    await main_server._handle_agent_event({
+        "event_type": "proactive_message", "lanlan_name": "Test", "text": "",
+        "channel": "plugin:demo", "delivery_mode": "silent",
+        "ai_behavior": "blind", "visibility": ["chat"],
+        "parts": [{"type": "video", "url": u, "mime": "video/mp4"}
+                  for u in (url, "https://example.org/file.mp4", url)],
+    })
+    manager.render_chat_blocks.assert_awaited_once()
+    assert manager.render_chat_blocks.await_args.args[0] == [{"type": "video", "url": url}]
+    assert _video_response(b"1234", "bytes=1-2").body == b"23"
+    assert _video_response(b"1234", "bytes=-2").body == b"34"
+    assert _video_response(b"1234", "bytes=5-").status_code == 416
+
+
+@pytest.mark.asyncio
 async def test_chat_blind_plugin_image_is_forwarded_as_structured_blocks(monkeypatch) -> None:
     from app import main_server
 

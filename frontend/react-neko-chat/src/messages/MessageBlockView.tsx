@@ -98,6 +98,14 @@ export default function MessageBlockView({
     );
   }
 
+  if (block.type === 'video') {
+    if (!interactive || !/^\/media\/video\/[a-f0-9]{64}$/.test(block.url)) return null;
+    return (
+      <video key={block.url} controls playsInline preload="none" src={block.url}
+        style={{ display: 'block', width: 360, maxWidth: '100%', maxHeight: '50vh', borderRadius: 8 }} />
+    );
+  }
+
   if (block.type === 'image') {
     return <MessageImageBlock key={block.url} block={block} interactive={interactive} />;
   }

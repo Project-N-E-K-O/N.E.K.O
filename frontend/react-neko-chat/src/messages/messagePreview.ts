@@ -10,7 +10,7 @@ import {
 export function hasRichCompanionPreviewBlock(message: ChatMessage): boolean {
   if (!Array.isArray(message.blocks)) return false;
   return message.blocks.some(
-    (block) => block.type === 'task_outcome' || block.type === 'image' || block.type === 'sticker' || block.type === 'html_card',
+    (block) => block.type === 'task_outcome' || block.type === 'image' || block.type === 'video' || block.type === 'sticker' || block.type === 'html_card',
   );
 }
 
@@ -95,6 +95,8 @@ export function extractBlockPreviewParts(
         return includeStatusAndLink ? [i18n('chat.audioHistoryMessage', 'Voice message')] : [];
       case 'task_outcome':
         return [formatTaskOutcomePreviewText(block)];
+      case 'video':
+        return [i18n('chat.videoPreviewLabel', '[Video]')];
       case 'image':
         return [block.alt?.trim() || i18n('chat.imagePreviewLabel', '[Image]')];
       case 'sticker': {

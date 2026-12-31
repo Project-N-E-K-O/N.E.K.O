@@ -66,6 +66,26 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
         await manager.start()
         pump = asyncio.create_task(_pump_responses())
         try:
+            import av
+            from plugin.core.video_store import get_video
+
+            buf = BytesIO()
+            with av.open(buf, "w", format="mp4") as out:
+                stream = out.add_stream("libx264", rate=10)
+                stream.width = stream.height = 64
+                frame = av.VideoFrame(64, 64, "yuv420p")
+                for plane in frame.planes:
+                    plane.update(bytes(plane.buffer_size))
+                out.mux(stream.encode(frame))
+                out.mux(stream.encode())
+            video = await ctx.media.upload(buf.getvalue(), mime="video/mp4")
+            assert video["type"] == "video"
+            token = str(video["url"]).removeprefix("/media/video/")
+            assert get_video(token, "demo") == buf.getvalue()
+            assert get_video(token, "other") is None
+            with pytest.raises(RuntimeError):
+                await ctx.media.upload(b"invalid", mime="video/mp4")
+
             parts = await asyncio.gather(
                 ctx.images.upload(_png_bytes("blue"), mime="image/png"),
                 ctx.images.upload(_png_bytes("red"), mime="image/png"),

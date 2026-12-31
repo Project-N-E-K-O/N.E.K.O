@@ -1095,6 +1095,7 @@
         "reactWindowRestoreShort": "Restore",
         "nekoPowerAskWaitingBadge": "NekoPower is waiting for your reply",
         "imagePreviewLabel": "[Image]",
+        "videoPreviewLabel": "[Video]",
         "cardPreviewLabel": "[Card]",
         "copyCode": "Copy",
         "codeCopied": "Copied",
