@@ -284,7 +284,7 @@ def test_voice_identity_template_is_a_four_segment_enrollment_flow() -> None:
         re.DOTALL,
     )
     assert re.search(
-        r"\.voice-identity-header\s*\{[^}]*padding:\s*14px 24px",
+        r"\.voice-identity-header\s*\{[^}]*padding:\s*13px 24px 12px",
         stylesheet,
         re.DOTALL,
     )
