@@ -188,7 +188,8 @@ def test_voice_identity_template_is_a_four_segment_enrollment_flow() -> None:
     assert 'id="voice-identity-actions"' in template
     assert 'role="status" aria-live="polite" aria-atomic="true"></blockquote>' in template
     assert 'id="voice-identity-voice-state"' in template
-    assert 'data-i18n="voiceIdentity.enrollAndEnable"' in template
+    assert 'id="voice-identity-start-label">开始录制第 1 段</span>' in template
+    assert '点击「开始录制第 1 段」' in template
     assert 'id="voice-identity-capture-status" hidden' in template
     assert 'id="voice-identity-profile-controls"' in template
     assert 'id="voice-identity-filter-controls"' in template
@@ -567,6 +568,7 @@ def test_all_locales_define_complete_voice_identity_copy() -> None:
             (ROOT / "static/locales" / f"{locale}.json").read_text(encoding="utf-8")
         )
         copy = payload["voiceIdentity"]
+        assert copy["recordReference"].replace("{{index}}", "1") in copy["setupGuideEnrollment"], locale
         assert required <= set(copy)
         assert required_segment_keys <= set(copy)
         assert all(isinstance(copy[key], str) and copy[key].strip() for key in required)

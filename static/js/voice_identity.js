@@ -2496,7 +2496,13 @@
         cacheElements();
         emphasizeClipCounts();
         window.addEventListener('localechange', emphasizeClipCounts);
-        initSky();
+        // Decorative effects must not block guide, microphone or enrollment controls.
+        try {
+            initSky();
+        } catch (error) {
+            sky = resonance = null;
+            console.warn('Voice sky unavailable', error);
+        }
         upgradeFilterSwitch();
         initializeUsageGuide();
         if (typeof window.createVoiceIdentityReadiness === 'function') readiness = window.createVoiceIdentityReadiness({

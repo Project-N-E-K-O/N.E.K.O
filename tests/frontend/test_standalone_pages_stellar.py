@@ -1342,6 +1342,21 @@ def test_voice_identity_success_layout(page: Page, viewport: tuple[int, int], th
 
 
 @pytest.mark.frontend
+def test_voice_identity_guide_survives_missing_ui_icons(page: Page) -> None:
+    _mount_page(page, "voice_identity")
+    page.route("**/static/neko-ui.js*", lambda route: route.abort())
+    page.reload()
+    guide = page.locator("#voice-identity-guide")
+    if guide.is_visible():
+        page.keyboard.press("Escape")
+    page.locator("#voice-identity-guide-open").click(timeout=3000)
+    guide.wait_for(state="visible", timeout=3000)
+    assert "开始录制第 1 段" in guide.inner_text()
+    page.keyboard.press("Escape")
+    assert page.locator("#voice-identity-profile-controls").is_visible()
+
+
+@pytest.mark.frontend
 def test_voice_identity_resonance_hover_and_reduced_motion(page: Page) -> None:
     _mount_page(page, "voice_identity", viewport=(1240, 940))
     page.emulate_media(reduced_motion="no-preference")

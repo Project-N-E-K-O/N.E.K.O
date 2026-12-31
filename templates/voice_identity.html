@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="voiceIdentity.pageTitle">Owner 声纹</title>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
-    <script src="/static/i18n-i18next.js?v={{ static_asset_version }}-sky-v3"></script>
+    <script src="/static/i18n-i18next.js?v={{ static_asset_version }}-sky-v4"></script>
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
@@ -19,7 +19,7 @@
     <script src="/static/js/microphone-input.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/voice-identity-readiness.js?v={{ static_asset_version }}-sky-v2" defer></script>
     <script src="/static/js/voice_sky.js?v={{ static_asset_version }}-2" defer></script>
-    <script src="/static/js/voice_identity.js?v={{ static_asset_version }}-sky-v4" defer></script>
+    <script src="/static/js/voice_identity.js?v={{ static_asset_version }}-sky-v5" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body class="nk nk-standalone-page voice-identity-page">
@@ -334,7 +334,7 @@
                         <button type="button" class="primary-button nk-btn nk-btn--primary nk-btn--lg" id="voice-identity-start"
                             aria-describedby="voice-identity-start-hint">
                             <svg class="nk-icon" data-nk-icon="mic" aria-hidden="true"></svg>
-                            <span id="voice-identity-start-label" data-i18n="voiceIdentity.enrollAndEnable">开始录入</span>
+                            <span id="voice-identity-start-label">开始录制第 1 段</span>
                         </button>
                         <button type="button" class="primary-button nk-btn nk-btn--primary" id="voice-identity-finish" hidden
                             data-i18n="voiceIdentity.finish">说完了</button>
@@ -381,7 +381,7 @@
             <ol class="voice-identity-guide-steps">
                 <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideResources">确认本地声纹识别组件已就绪（首次使用如未加载，点击「检查资源」）</li>
                 <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideInput">选择你常用的麦克风并试录一句，确认收音清晰</li>
-                <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideEnrollment">点击「开始录入」，按提示自然朗读 4 句话即可完成</li>
+                <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideEnrollment">点击「开始录制第 1 段」，按提示自然朗读 4 句话即可完成</li>
             </ol>
             <details class="voice-identity-guide-notes">
                 <summary><h3 data-i18n="voiceIdentity.setupGuideVoiceNotesTitle">录音贴士与隐私说明</h3></summary>
