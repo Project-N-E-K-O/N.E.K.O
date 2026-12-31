@@ -158,8 +158,13 @@ def _video_response(size: int, byte_range: str | None, fetch, mime: str = "video
         "Accept-Ranges": "bytes", "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
     }
-    match = re.fullmatch(r"bytes=([0-9]{0,16})-([0-9]{0,16})", byte_range or "bytes=0-")
+    match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", byte_range or "bytes=0-")
     left, right = match.groups() if match else ("", "")
+    # Saturate oversized values before int() while retaining leading-zero semantics.
+    if left:
+        left = (left.lstrip("0") or "0")[:len(str(size)) + 1]
+    if right:
+        right = (right.lstrip("0") or "0")[:len(str(size)) + 1]
     start = int(left) if left else max(0, size - int(right or 0))
     end = min(size - 1, int(right)) if left and right else size - 1
     if start > end:

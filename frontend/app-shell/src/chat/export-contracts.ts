@@ -11,6 +11,7 @@ export type LinkBlock = {
 };
 
 export type ExportBlock =
+    | { type: 'video'; url: string }
     | { type: 'text'; text: string; exportLiteral?: boolean }
     | { type: 'status'; text: string }
     | { type: 'image'; url: string; alt?: string; exportLiteral?: boolean }

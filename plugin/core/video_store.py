@@ -7,7 +7,7 @@ import threading
 import time
 
 from plugin.core.media_limits import VIDEOS
-from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_TYPES
+from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_INPUTS, VIDEO_TYPES
 
 _clips: dict[str, tuple[float, str, BinaryIO, str]] = {}
 _lock = threading.Lock()
@@ -16,7 +16,7 @@ _CACHE_BYTES = 2 * 1024**3
 _TTL = 3600
 
 
-def _is_webm(head: bytes) -> bool:
+def _has_doctype(head: bytes, expected: bytes) -> bool:
     """Read the bounded EBML header only; Matroska shares the same demuxer."""
     if not head.startswith(b"\x1a\x45\xdf\xa3"):
         return False
@@ -41,7 +41,7 @@ def _is_webm(head: bytes) -> bool:
             tag = vint(identifier=True)
             length = vint()
             if tag == 0x4282:
-                if found or head[pos:pos + length] != b"webm":
+                if found or head[pos:pos + length] != expected:
                     return False
                 found = True
             pos += length
@@ -50,23 +50,33 @@ def _is_webm(head: bytes) -> bool:
         return False
 
 
-def _validate(data: BinaryIO, mime: str = "video/mp4") -> None:
+def _validate(
+    data: BinaryIO, mime: str = "video/mp4", output: BinaryIO | None = None, *, source_rate: float = 0
+) -> str:
     import av
 
     data.seek(0)
     head = data.read(4096)
-    if mime == "video/mp4":
-        if head[4:8] != b"ftyp" or head[8:12] == b"qt  ":
+    if mime in ("video/mp4", "video/quicktime", "video/x-m4v", "video/3gpp", "video/3gpp2"):
+        brand = head[8:12]
+        if head[4:8] != b"ftyp" or (brand == b"qt  ") != (mime == "video/quicktime"):
             raise ValueError("expected MP4")
+        if mime in ("video/3gpp", "video/3gpp2") and not brand.startswith(
+            b"3gp" if mime == "video/3gpp" else b"3g2"
+        ):
+            raise ValueError("unexpected mobile video brand")
         demuxer = "mov"
         video_codecs = {"h264", "hevc", "av1", "vp9"}
         audio_codecs = {"aac", "opus"}
-    elif mime == "video/webm":
-        if not _is_webm(head):
-            raise ValueError("expected WebM")
+    elif mime in ("video/webm", "video/x-matroska"):
+        if not _has_doctype(head, b"webm" if mime == "video/webm" else b"matroska"):
+            raise ValueError("expected WebM or Matroska")
         demuxer = "matroska"
         video_codecs = {"vp8", "vp9", "av1"}
         audio_codecs = {"opus", "vorbis"}
+        if mime == "video/x-matroska":
+            video_codecs.update(("h264", "hevc"))
+            audio_codecs.add("aac")
     else:
         raise ValueError("unsupported container")
     data.seek(0)
@@ -84,9 +94,31 @@ def _validate(data: BinaryIO, mime: str = "video/mp4") -> None:
             or not 0 < video.width * video.height <= 1920 * 1080
             or max(video.width, video.height) > 1920
             or not 0 < (clip.duration or 0) <= 900 * av.time_base
-            or not 0 < (video.average_rate or 0) <= 60
+            or not 0 < (video.average_rate or source_rate) <= 60
         ):
             raise ValueError("unsupported video codec, resolution, duration or frame rate")
+        if mime in VIDEO_TYPES:
+            return mime
+        if output is None:
+            raise ValueError("conversion output required")
+        codec = video.codec_context.codec.canonical_name
+        audio = next((s.codec_context.codec.canonical_name for s in clip.streams.audio), None)
+        webm = codec in ("vp8", "vp9", "av1") and audio in (None, "opus", "vorbis")
+        if not webm and (codec == "vp8" or audio == "vorbis"):
+            raise ValueError("incompatible tracks")
+        target = "webm" if webm else "mp4"
+        with av.open(output, "w", format=target) as dest:
+            streams = {s.index: dest.add_stream_from_template(s) for s in clip.streams}
+            for packet in clip.demux():
+                if not packet.size:
+                    continue
+                if output.tell() + packet.size > MAX_VIDEO_BYTES:
+                    raise ValueError("converted video too large")
+                packet.stream = streams[packet.stream.index]
+                dest.mux(packet)
+        if output.seek(0, 2) > MAX_VIDEO_BYTES:
+            raise ValueError("converted video too large")
+        return _validate(output, "video/" + target, source_rate=float(video.average_rate))
 
 
 def _expire(token: str) -> None:
@@ -139,9 +171,10 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
     current = None
     pending = None
     deadline = 0.0
+    idle_deadline = 0.0
     try:
         while True:
-            if pending and time.monotonic() >= deadline:
+            if pending and time.monotonic() >= min(deadline, idle_deadline):
                 pending.close()
                 pending = None
                 VIDEOS.release(owner)
@@ -156,12 +189,16 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                 key = bytes(packet[:16])
                 offset = int.from_bytes(packet[16:20])
                 size = int.from_bytes(packet[20:24])
-                if len(packet) < 26 or packet[24] >= len(VIDEO_TYPES):
+                if len(packet) < 26 or packet[24] >= len(VIDEO_INPUTS):
                     continue
-                mime = VIDEO_TYPES[packet[24]]
+                mime = VIDEO_INPUTS[packet[24]]
                 chunk = packet[25:]
                 if not 0 <= offset < size <= MAX_VIDEO_BYTES or len(chunk) != min(VIDEO_CHUNK, size - offset):
                     continue
+                if pending and offset == 0 and key != current[0]:
+                    pending.close()
+                    pending = None
+                    VIDEOS.release(owner)
                 if pending is None and offset == 0:
                     try:
                         await VIDEOS.acquire(owner)
@@ -179,10 +216,20 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                     continue
                 await asyncio.to_thread(pending.write, chunk)
                 if pending.tell() < size:
+                    idle_deadline = time.monotonic() + 5
                     reply = b"next"
                     continue
-                await asyncio.to_thread(_validate, pending, mime)
-                reply = _publish(owner, pending, mime).encode()
+                converted = tempfile.TemporaryFile() if mime not in VIDEO_TYPES else None
+                try:
+                    result = await asyncio.to_thread(_validate, pending, mime, converted)
+                except BaseException:
+                    if converted:
+                        converted.close()
+                    raise
+                if converted:
+                    pending.close()
+                    pending = converted
+                reply = bytes([VIDEO_TYPES.index(result)]) + _publish(owner, pending, result).encode()
                 pending = None
                 VIDEOS.release(owner)
             except Exception:

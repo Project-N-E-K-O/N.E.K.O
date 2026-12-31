@@ -621,6 +621,10 @@ async def test_chat_video_only(monkeypatch, mime) -> None:
         assert response.headers["content-type"] == mime
         assert b"".join([chunk async for chunk in response.body_iterator]) == expected
     assert _video_response(4, "bytes=5-", fetch).status_code == 416
+    for header in ("bytes=0-9223372036854775807", "bytes=-" + "9" * 5000):
+        response = _video_response(4, header, fetch, mime)
+        assert response.status_code == 206
+        assert response.headers["content-range"] == "bytes 0-3/4"
 
 
 @pytest.mark.asyncio

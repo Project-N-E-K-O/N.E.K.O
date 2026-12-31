@@ -25,6 +25,14 @@ Use the matching MIME type. The host validates the container and tracks:
 | --- | --- | --- |
 | video/mp4 | H.264, HEVC, VP9, AV1 | AAC, Opus |
 | video/webm | VP8, VP9, AV1 | Opus, Vorbis |
+| video/quicktime (MOV), video/x-m4v, video/3gpp, video/3gpp2 | H.264, HEVC, VP9, AV1 | AAC, Opus |
+| video/x-matroska (MKV) | compatible MP4 or WebM pair above | must match the target container |
+
+MOV, M4V, 3GP, 3G2 and MKV inputs are remuxed locally without re-encoding.
+The returned MIME identifies the playback container (MP4 or WebM).
+Both input and output must fit the limits. Remuxing uses an additional
+temporary file; older MOV files without an ftyp box are not accepted.
+Subtitles, extra audio tracks, and unsupported codecs are rejected.
 
 No transcoding. Up to 512 MiB, 15 minutes, 60 fps, 1920 pixels per side and
 2,073,600 pixels per frame. The file must include duration information.
@@ -34,7 +42,7 @@ server restart or eviction (four clips per plugin, eight globally, 2 GiB cache).
 Do not rely on chat history for persistent storage.
 Video uses a separate acknowledged transport with 512 KiB chunks and
 temporary files. One active upload per plugin, two per server, 120 seconds
-per transfer; no fallback to the JPEG lane.
+per transfer, 5 seconds idle between chunks; no fallback to the JPEG lane.
 
 Host upload admission uses independent FIFO queues and rolling 60-second
 windows. Images: 4 active, 8 waiting (1 s), 30 requests/plugin, 120/server.

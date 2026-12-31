@@ -4,6 +4,7 @@ from typing import Any, BinaryIO
 MAX_VIDEO_BYTES = 512 * 1024 * 1024
 VIDEO_CHUNK = 512 * 1024
 VIDEO_TYPES = ("video/mp4", "video/webm")
+VIDEO_INPUTS = VIDEO_TYPES + ("video/quicktime", "video/x-matroska", "video/x-m4v", "video/3gpp", "video/3gpp2")
 
 
 class PluginMedia:
@@ -15,8 +16,8 @@ class PluginMedia:
             if not isinstance(data, bytes):
                 raise ValueError("expected image bytes")
             return await self._host.images.upload(data, mime=mime, timeout=timeout)
-        if mime not in VIDEO_TYPES:
-            raise ValueError("expected MP4 or WebM")
+        if mime not in VIDEO_INPUTS:
+            raise ValueError("unsupported video container")
         if self._host._video_uploads_blocked or not self._host._video_transport:
             raise RuntimeError("video transport unavailable")
         return await self._host._video_transport.send_video(data, timeout, mime=mime)

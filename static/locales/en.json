@@ -1096,6 +1096,7 @@
         "nekoPowerAskWaitingBadge": "NekoPower is waiting for your reply",
         "imagePreviewLabel": "[Image]",
         "videoPreviewLabel": "[Video]",
+        "exportVideoLabel": "Video",
         "videoUnavailable": "Video expired or unsupported on this device.",
         "cardPreviewLabel": "[Card]",
         "copyCode": "Copy",

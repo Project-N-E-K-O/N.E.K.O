@@ -1008,7 +1008,7 @@ class ChildTransport:
             self._video_busy.release()
 
     async def _send_video(self, data: Any, timeout: float, mime: str) -> dict:
-        from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_TYPES
+        from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_INPUTS, VIDEO_TYPES
 
         if self._closed or not self.video_endpoint:
             raise RuntimeError("video transport unavailable")
@@ -1019,7 +1019,7 @@ class ChildTransport:
             data.seek(0)
         if not 0 < size <= MAX_VIDEO_BYTES:
             raise ValueError("video must be between 1 byte and 512 MiB")
-        format_id = bytes([VIDEO_TYPES.index(mime)])
+        format_id = bytes([VIDEO_INPUTS.index(mime)])
         prefix = self._uplink_token.encode() + b":" + secrets.token_bytes(16)
         with zmq.asyncio.Context.instance().socket(zmq.REQ) as sock:
             sock.setsockopt(zmq.LINGER, 0)
@@ -1039,7 +1039,10 @@ class ChildTransport:
                         raise RuntimeError(reply[6:].decode("ascii", "replace"))
                     if reply == b"error":
                         raise RuntimeError("video rejected or upload busy")
-                token = reply.decode("ascii")
+                if len(reply) != 65 or reply[0] >= len(VIDEO_TYPES):
+                    raise RuntimeError("invalid video response")
+                mime = VIDEO_TYPES[reply[0]]
+                token = reply[1:].decode("ascii")
                 if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
                     raise RuntimeError("invalid video response")
                 return {"type": "video", "mime": mime, "url": f"/media/video/{token}"}

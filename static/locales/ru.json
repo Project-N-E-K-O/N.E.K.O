@@ -1096,6 +1096,7 @@
         "nekoPowerAskWaitingBadge": "NekoPower ждёт вашего ответа",
         "imagePreviewLabel": "[Изображение]",
         "videoPreviewLabel": "[Видео]",
+        "exportVideoLabel": "Видео",
         "videoUnavailable": "Срок действия видео истёк или устройство его не поддерживает.",
         "cardPreviewLabel": "[Карточка]",
         "copyCode": "Копировать",

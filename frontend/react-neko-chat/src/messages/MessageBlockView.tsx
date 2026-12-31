@@ -116,7 +116,8 @@ export default function MessageBlockView({
   }
 
   if (block.type === 'video') {
-    if (!interactive || !/^\/media\/video\/[a-f0-9]{64}$/.test(block.url)) return null;
+    if (!/^\/media\/video\/[a-f0-9]{64}$/.test(block.url)) return null;
+    if (!interactive) return <span>[{i18n('chat.exportVideoLabel', 'Video')}]</span>;
     return <ChatVideo key={block.url} url={block.url} />;
   }
 
