@@ -724,6 +724,19 @@ def test_quicksilverpro_default_model_sends_top_level_effort_both_ways():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('model', [
+    'deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash', 'deepseek-v4-flash',
+])
+def test_quicksilverpro_other_deepseek_flash_ids_send_top_level_effort(model):
+    """The other DeepSeek Flash ids ignore thinking:{type:disabled} too (measured 2026-12-31)."""
+    focus = focus_extra_body(model, _dialect(QUICKSILVERPRO))
+    bodies, _ = _wire_bodies(model, QUICKSILVERPRO, ({}, {'extra_body': focus}))
+    assert [body['reasoning_effort'] for body in bodies] == ['none', 'low']
+    for body in bodies:
+        assert 'thinking' not in body
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('model,efforts', [
     ('gemini-3.5-flash-lite', ['minimal', 'low']),
     ('gemini-4-hydrogen', ['low', 'low']),

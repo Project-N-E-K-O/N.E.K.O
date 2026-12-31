@@ -269,10 +269,10 @@ def _mismatches(dialect: str, url: str, *, body_cache: bool = True) -> list[str]
     for model in MODEL_IDS:
         check(f'{model}: cache_kwargs', P.get_cache_kwargs(dialect, model=model),
               _legacy_cache(url, model=model))
-        check(f'{model}: router model', P.resolve_router_model(model, dialect),
-              _legacy_resolve_router_model(model, url))
         if model in POST_SWITCH_EFFORTS.get(dialect, ()):
             continue
+        check(f'{model}: router model', P.resolve_router_model(model, dialect),
+              _legacy_resolve_router_model(model, url))
         regular = P.get_extra_body(model, dialect)
         focus = P.focus_extra_body(model, dialect)
         if model not in own_bodies:
@@ -611,6 +611,9 @@ def test_decision_protocol_matches_the_address_lookup(dialect, url, provider_typ
             expected = 'systemone' if host in systemone_routers else 'openrouter_decisions'
         elif host == 'api.siliconflow.cn' and m in ('kev-4b', 'semif'):
             expected = 'systemone'
+        elif host == 'api.quicksilverpro.io':
+            # Joined after the dialect switch; every other bare id is a chat model there.
+            expected = 'chat_fallback'
         elif m == 'decision-model':
             expected = 'openrouter_decisions' if host == 'openrouter.ai' else 'systemone'
         elif m.startswith(('decision-model-', 'gpt-6-luna', 'gemini-decision-')):

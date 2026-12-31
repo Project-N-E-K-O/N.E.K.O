@@ -720,17 +720,27 @@ _HOPSCOTCH_REASONING = RouterReasoningConfig(
 #   - deepseek-v4.1-flash-1214 thinks by default (37-54). thinking:{type:disabled} and
 #     enable_thinking:false are ignored (38-71); top-level reasoning_effort=none gives 0 and low
 #     keeps thinking on (43-51), so the effort table replaces the native DeepSeek form.
+#   - deepseek-v4.1-flash-1017, deepseek-v4.1-flash and deepseek-v4-flash behave the same: none
+#     gives 0, thinking:{type:disabled} is ignored (20-88), low keeps thinking on (19-132).
+#   - deepseek-v4-pro does not think by default and takes thinking:{type:disabled}, so it keeps
+#     its registered form.
 #   - Gemini ids reject Google's extra_body.google form with 400 "Unsupported request field(s)"
 #     and take a top-level reasoning_effort, placed on the upstream floor.
 #   - GLM-5.3 / 5.4, Kimi K3.1 Pro, Qwen4-Max and GPT-6 Luna accept their registered forms.
 QUICKSILVERPRO_REASONING_EFFORT: dict[str, tuple[str, str]] = {
     "deepseek-v4.1-flash-1214": ("none", "low"),
+    "deepseek-v4.1-flash-1017": ("none", "low"),
+    "deepseek-v4.1-flash": ("none", "low"),
+    "deepseek-v4-flash": ("none", "low"),
     "gemini-3.5-flash-lite": ("minimal", "low"),
     "gemini-4-hydrogen": ("low", "low"),
 }
 _QUICKSILVERPRO_REASONING = RouterReasoningConfig(
     strip_prefixes=("",),
-    model_aliases={"deepseek-v4.1-flash-1214": "deepseek-v4.1-flash"},
+    model_aliases={
+        "deepseek-v4.1-flash-1214": "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-1017": "deepseek-v4.1-flash",
+    },
     efforts=QUICKSILVERPRO_REASONING_EFFORT,
 )
 # Subscription plan gateways that list upstream models under their own ids. They pass
@@ -1026,7 +1036,9 @@ EXTRA_BODY_GLM_PLAN_MEMORY_THINKING = {"reasoning_effort": "low"}
 # QuickSilver Pro (observed 2026-12-31, history review of 6-150 turns, cap 8192): gpt-6-luna, the
 # memory default, uses 226-662 reasoning tokens at low against 2129 unset, and all 9 replies were
 # whole JSON. deepseek-v4.1-flash-1214 and qwen4-35b-a3b think 1.9k-8k there at any effort above
-# none and sometimes run into the cap, so neither is the memory default.
+# none and sometimes run into the cap, so neither is the memory default. Every chat model in the
+# public catalog answered 200 to reasoning_effort=low the same day, Claude, Gemini, Grok, GLM, Kimi,
+# MiniMax, MiMo, Mistral, Qwen and GPT included.
 EXTRA_BODY_QUICKSILVERPRO_MEMORY_THINKING = {"reasoning_effort": "low"}
 
 
