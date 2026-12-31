@@ -19,14 +19,29 @@
     <!-- 文案：语言按地址里的 ui_lang 定（壳加载这一页时带上它自己的界面语言） -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-avatar-menu.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-avatar-menu-app.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-settings-window.css?v={{ static_asset_version }}">
 </head>
 
-<body class="nk-settings-window">
+<body class="nk-standalone-page nk-settings-window">
+    <!-- 先让通用脚本填图标、翻译和绑定事件。设置面板建好后把这三个按钮移到原有的关闭钮前。 -->
+    <div id="settings-window-controls" hidden>
+        <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
+            <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
+        </button>
+        <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
+            <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
+        </button>
+        <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
+            <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
+        </button>
+    </div>
     <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/window_controls.js?v={{ static_asset_version }}"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-store"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-desktop-keys"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-shell-provider"></script>
