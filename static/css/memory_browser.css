@@ -65,7 +65,7 @@
     position: relative;
     isolation: isolate;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 22px;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 10px;
     align-items: center;
     width: 100%;
@@ -93,6 +93,10 @@
 .cat-btn:has(.memory-role-source:hover),
 .cat-btn:focus-visible {
     z-index: 20;
+}
+
+#memory-file-list .cat-btn:focus-visible {
+    outline-offset: -2px;
 }
 
 .cat-btn:hover {
@@ -174,14 +178,22 @@
 .memory-role-source {
     position: relative;
     z-index: 4;
-    display: inline-flex;
+    display: inline-grid;
+    grid-template: 22px / auto 22px;
     align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
+    justify-items: center;
+    pointer-events: none;
     color: var(--nk-primary);
     opacity: 0.76;
     transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+/* 只有图标这格触发悬停，提示展开后移回名字就能收起。 */
+.memory-role-source::before {
+    content: '';
+    grid-area: 1 / 2;
+    place-self: stretch;
+    pointer-events: auto;
 }
 
 .cat-btn:hover .memory-role-source,
@@ -192,8 +204,8 @@
 
 /* 本机自建、导入是登记表的 drive、import（16px 细线）；Steam 是满格的实心牌子，缩到 14px 和细线图标看着一样大 */
 .memory-role-source-icon {
+    grid-area: 1 / 2;
     display: block;
-    flex: none;
     width: 16px;
     height: 16px;
     opacity: 0.72;
@@ -212,14 +224,15 @@
 }
 
 .memory-role-source-tooltip {
+    /* 提示和图标同排，避免末行的提示在隐藏时也撑高滚动区。 */
+    grid-area: 1 / 1;
+    justify-self: end;
     position: absolute;
-    z-index: 30;
-    top: calc(100% + 7px);
-    inset-inline-end: -5px;
+    margin-inline-end: var(--nk-s-2);
     visibility: hidden;
     width: max-content;
     max-width: 180px;
-    padding: 6px 8px;
+    padding: 3px var(--nk-s-2);
     border: 1px solid var(--nk-line);
     border-radius: var(--nk-r-ctl);
     background: var(--nk-surface-solid);
@@ -230,7 +243,7 @@
     line-height: 16px;
     white-space: normal;
     opacity: 0;
-    transform: translateY(-3px);
+    transform: translateX(3px);
     pointer-events: none;
     transition:
         opacity 120ms ease,
@@ -240,9 +253,11 @@
 
 .memory-role-source:hover .memory-role-source-tooltip,
 .cat-btn:focus-visible .memory-role-source-tooltip {
+    /* 显示时给提示留出宽度，键盘聚焦时长名字仍可滚动看全。 */
+    position: static;
     visibility: visible;
     opacity: 1;
-    transform: translateY(0);
+    transform: translateX(0);
     transition-delay: 280ms, 280ms, 0s;
 }
 
@@ -851,6 +866,9 @@ body.memory-browser-page #memory-role-panel .file-list-title {
 body.memory-browser-page #memory-file-list {
     flex: 1 1 auto;
     min-height: 0;
+    /* 把浮动滚动条放到面板右侧的留白里，拖动时不挡住角色按钮。 */
+    margin-inline-end: calc(-1 * var(--nk-s-4));
+    padding-inline-end: var(--nk-s-4);
     overflow-y: auto;
 }
 

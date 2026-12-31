@@ -4446,6 +4446,34 @@ def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("count", [1, 2])
+def test_memory_browser_short_role_list_fits_with_source_tooltip(
+    mock_page: Page, running_server: str, seed_memory_file, count: int,
+):
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=["recent_测试猫娘.json", "recent_另一位.json"][:count],
+    )
+    mock_page.set_viewport_size({"width": 1280, "height": 800})
+    mock_page.goto(f"{running_server}/memory_browser")
+    roles = mock_page.locator("#memory-file-list")
+    expect(roles.locator('.cat-btn[aria-current="true"]')).to_have_count(1, timeout=10000)
+    sources = roles.locator(".memory-role-source")
+    expect(sources).to_have_count(count)
+    _open_role_list(mock_page)
+    _settle_animations(mock_page.locator("#memory-role-panel"))
+
+    overflow = "list => list.scrollHeight - list.clientHeight"
+    assert roles.evaluate(overflow) == 0
+    tooltip = sources.last.locator(".memory-role-source-tooltip")
+    sources.last.hover()
+    expect(tooltip).to_be_visible()
+    expect(tooltip).to_be_in_viewport(ratio=1)
+    assert roles.evaluate(overflow) == 0
+    roles.locator(".cat-btn").last.hover()
+    expect(tooltip).to_be_hidden()
+
+
+@pytest.mark.frontend
 def test_memory_browser_compact_role_panel_stays_inside_low_viewport(
     mock_page: Page,
     running_server: str,
@@ -4491,6 +4519,12 @@ def test_memory_browser_compact_role_panel_stays_inside_low_viewport(
         "panelWithinViewport": True,
         "listScrollsInside": True,
     }
+    first = panel.locator(".cat-btn").first
+    first.hover()
+    scrollbar = panel.locator(".nk-floatbar--y.is-on")
+    expect(scrollbar).to_be_visible()
+    row = first.bounding_box()
+    assert row["x"] + row["width"] <= scrollbar.bounding_box()["x"]
 
 
 @pytest.mark.frontend
