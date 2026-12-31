@@ -80,7 +80,9 @@ async function regression(browser,lang,mode) {
     },true);
     record(document);
     document.addEventListener('load',e=>{
-      if(e.target instanceof HTMLIFrameElement&&e.target.contentDocument)record(e.target.contentDocument);
+      if (e.target instanceof HTMLIFrameElement && e.target.contentDocument) {
+        record(e.target.contentDocument);
+      }
     },true);
   });
   const state=()=>page.evaluate(()=>window.candy.state());

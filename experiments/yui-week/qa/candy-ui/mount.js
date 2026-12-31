@@ -1,4 +1,4 @@
-((doc,defaultPhoto,copy)=>{
+function registerCandy(doc, defaultPhoto, copy) {
   window.WeekParts ||= {};
   window.candyWords=copy;
   window.WeekParts.candy=async function(host,send=()=>{},opts={}) {
@@ -39,4 +39,4 @@
       destroy(){view.candySend=()=>{};frame.remove();}
     };
   };
-})
+}

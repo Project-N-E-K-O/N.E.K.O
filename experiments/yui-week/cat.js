@@ -1,4 +1,4 @@
-((art) => {
+function registerWeekCat(art) {
   'use strict';
   const unit = x => Math.max(0, Math.min(1, x));
   const smooth = x => { x = unit(x); return x*x*(3-2*x); };
@@ -407,4 +407,4 @@
     }
     return {draw,hit,point,pose};
   };
-})
+}

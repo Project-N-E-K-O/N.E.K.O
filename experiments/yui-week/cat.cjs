@@ -20,5 +20,5 @@ module.exports = function bundleWeekCat() {
     cloud: image('neko-idle/cat_model_change.gif'),
   };
   const fn = fs.readFileSync(path.join(__dirname,'cat.js'), 'utf8').trim();
-  return '<script>\n' + fn.replace(/<\/script/gi, '<\\/script') + '(' + JSON.stringify(art) + ');\n</script>';
+  return '<script>\n(' + fn.replace(/<\/script/gi, '<\\/script') + ')(' + JSON.stringify(art) + ');\n</script>';
 };
