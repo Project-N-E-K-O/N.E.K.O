@@ -1096,6 +1096,7 @@
         "nekoPowerAskWaitingBadge": "NekoPower espera tu respuesta",
         "imagePreviewLabel": "[Imagen]",
         "videoPreviewLabel": "[Vídeo]",
+        "videoUnavailable": "El vídeo ha caducado o este dispositivo no lo admite.",
         "cardPreviewLabel": "[Tarjeta]",
         "copyCode": "Copiar",
         "codeCopied": "Copiado",

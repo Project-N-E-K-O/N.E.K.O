@@ -999,16 +999,16 @@ class ChildTransport:
             return pickle.loads(raw)  # type: ignore[return-value]
         return None
 
-    async def send_video(self, data: Any, timeout: float) -> dict:
+    async def send_video(self, data: Any, timeout: float, *, mime: str = "video/mp4") -> dict:
         if not self._video_busy.acquire(blocking=False):
             raise RuntimeError("video upload already pending")
         try:
-            return await self._send_video(data, timeout)
+            return await self._send_video(data, timeout, mime)
         finally:
             self._video_busy.release()
 
-    async def _send_video(self, data: Any, timeout: float) -> dict:
-        from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK
+    async def _send_video(self, data: Any, timeout: float, mime: str) -> dict:
+        from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_TYPES
 
         if self._closed or not self.video_endpoint:
             raise RuntimeError("video transport unavailable")
@@ -1018,7 +1018,8 @@ class ChildTransport:
             size = data.seek(0, 2)
             data.seek(0)
         if not 0 < size <= MAX_VIDEO_BYTES:
-            raise ValueError("MP4 must be between 1 byte and 512 MiB")
+            raise ValueError("video must be between 1 byte and 512 MiB")
+        format_id = bytes([VIDEO_TYPES.index(mime)])
         prefix = self._uplink_token.encode() + b":" + secrets.token_bytes(16)
         with zmq.asyncio.Context.instance().socket(zmq.REQ) as sock:
             sock.setsockopt(zmq.LINGER, 0)
@@ -1032,7 +1033,7 @@ class ChildTransport:
                              else await asyncio.to_thread(data.read, count))
                     if len(chunk) != count:
                         raise ValueError("video changed during upload")
-                    await sock.send(prefix + header + chunk)
+                    await sock.send(prefix + header + format_id + chunk)
                     reply = await sock.recv()
                     if reply.startswith(b"error:"):
                         raise RuntimeError(reply[6:].decode("ascii", "replace"))
@@ -1041,7 +1042,7 @@ class ChildTransport:
                 token = reply.decode("ascii")
                 if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
                     raise RuntimeError("invalid video response")
-                return {"type": "video", "mime": "video/mp4", "url": f"/media/video/{token}"}
+                return {"type": "video", "mime": mime, "url": f"/media/video/{token}"}
 
     async def send_image(
         self,

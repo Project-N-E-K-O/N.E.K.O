@@ -5,6 +5,8 @@ import ProactiveRecommendationBlock from './blocks/ProactiveRecommendationBlock'
 import TaskOutcomeBlock from './blocks/TaskOutcomeBlock';
 import type { OpenPowerDetailHandler } from './PowerDetailContext';
 import type { SyntheticEvent } from 'react';
+import { useState } from 'react';
+import { i18n } from '../i18n';
 import SmartTextBlock from './blocks/SmartTextBlock';
 import MessageImageBlock from './blocks/MessageImageBlock';
 import MessageStickerBlock from './blocks/MessageStickerBlock';
@@ -42,6 +44,21 @@ function handleLinkThumbnailLoadError(
 
 export function isGuideMessage(message: ChatMessage) {
   return typeof message.id === 'string' && message.id.startsWith('yui-guide-');
+}
+
+function ChatVideo({ url }: { url: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return <span role="status">{i18n('chat.videoUnavailable', 'Video expired or unsupported on this device.')}</span>;
+  }
+  return (
+    <video controls playsInline preload="none" src={url}
+      onError={() => setFailed(true)}
+      onLoadedMetadata={event => {
+        if (!event.currentTarget.videoWidth) setFailed(true);
+      }}
+      style={{ display: 'block', width: 360, maxWidth: '100%', maxHeight: '50vh', borderRadius: 8 }} />
+  );
 }
 
 export default function MessageBlockView({
@@ -100,10 +117,7 @@ export default function MessageBlockView({
 
   if (block.type === 'video') {
     if (!interactive || !/^\/media\/video\/[a-f0-9]{64}$/.test(block.url)) return null;
-    return (
-      <video key={block.url} controls playsInline preload="none" src={block.url}
-        style={{ display: 'block', width: 360, maxWidth: '100%', maxHeight: '50vh', borderRadius: 8 }} />
-    );
+    return <ChatVideo key={block.url} url={block.url} />;
   }
 
   if (block.type === 'image') {

@@ -596,7 +596,8 @@ async def test_plugin_image_fetch_stops_at_the_model_input_byte_limit(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_chat_video_only(monkeypatch) -> None:
+@pytest.mark.parametrize("mime", ["video/mp4", "video/webm"])
+async def test_chat_video_only(monkeypatch, mime) -> None:
     from app import main_server
     from main_routers.plugin_media_router import _video_response
 
@@ -607,7 +608,7 @@ async def test_chat_video_only(monkeypatch) -> None:
         "event_type": "proactive_message", "lanlan_name": "Test", "text": "",
         "channel": "plugin:demo", "delivery_mode": "silent",
         "ai_behavior": "blind", "visibility": ["chat"],
-        "parts": [{"type": "video", "url": u, "mime": "video/mp4"}
+        "parts": [{"type": "video", "url": u, "mime": mime}
                   for u in (url, "https://example.org/file.mp4", url)],
     })
     manager.render_chat_blocks.assert_awaited_once()
@@ -616,7 +617,8 @@ async def test_chat_video_only(monkeypatch) -> None:
         return 4, b"1234"[offset:offset + count]
 
     for header, expected in [("bytes=1-2", b"23"), ("bytes=-2", b"34"), (None, b"1234")]:
-        response = _video_response(4, header, fetch)
+        response = _video_response(4, header, fetch, mime)
+        assert response.headers["content-type"] == mime
         assert b"".join([chunk async for chunk in response.body_iterator]) == expected
     assert _video_response(4, "bytes=5-", fetch).status_code == 416
 

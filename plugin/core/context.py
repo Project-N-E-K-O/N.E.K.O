@@ -1662,7 +1662,7 @@ class PluginContext:
                     "push-ready image part that does not travel inline."
                 )
             elif dominant == "video":
-                remedy = "Upload MP4 bytes using await ctx.media.upload(data, mime='video/mp4') and push the returned part."
+                remedy = "Upload MP4 or WebM using await ctx.media.upload(data, mime=...) and push the returned part."
             else:
                 # There is no upload helper for audio today, so naming one
                 # would send the author after an API that is not there. Say what

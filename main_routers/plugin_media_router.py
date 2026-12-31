@@ -114,15 +114,17 @@ async def get_plugin_media(image_id: str) -> Response:
 
 @router.get("/media/video/{token}")
 async def get_plugin_video(token: str, request: Request) -> Response:
-    from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES
+    from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_TYPES
 
     if not re.fullmatch("[a-f0-9]{64}", token):
         raise HTTPException(status_code=404)
     base = resolve_user_plugin_base().rstrip("/")
     client = get_internal_http_client()
     url = f"{base}/media/video/{token}"
+    mime = None
 
     async def fetch(offset: int, count: int):
+        nonlocal mime
         try:
             async with asyncio.timeout(10), client.stream(
                 "GET", url, params={"offset": offset, "count": count},
@@ -130,8 +132,10 @@ async def get_plugin_video(token: str, request: Request) -> Response:
             ) as upstream:
                 if upstream.status_code == 404:
                     raise HTTPException(status_code=404)
-                if upstream.status_code != 200 or upstream.headers.get("content-type") != "video/mp4":
+                received = upstream.headers.get("content-type")
+                if upstream.status_code != 200 or received not in VIDEO_TYPES or (mime and mime != received):
                     raise HTTPException(status_code=502)
+                mime = received
                 buf = bytearray()
                 async for chunk in upstream.aiter_raw():
                     if len(buf) + len(chunk) > count:
@@ -146,10 +150,10 @@ async def get_plugin_video(token: str, request: Request) -> Response:
     size, _ = await fetch(0, 0)
     if not 0 < size <= MAX_VIDEO_BYTES:
         raise HTTPException(status_code=502)
-    return _video_response(size, request.headers.get("range"), fetch)
+    return _video_response(size, request.headers.get("range"), fetch, mime)
 
 
-def _video_response(size: int, byte_range: str | None, fetch) -> Response:
+def _video_response(size: int, byte_range: str | None, fetch, mime: str = "video/mp4") -> Response:
     headers = {
         "Accept-Ranges": "bytes", "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
@@ -170,4 +174,4 @@ def _video_response(size: int, byte_range: str | None, fetch) -> Response:
             yield data
 
     return StreamingResponse(chunks(), status_code=206 if byte_range else 200,
-                             media_type="video/mp4", headers=headers)
+                             media_type=mime, headers=headers)

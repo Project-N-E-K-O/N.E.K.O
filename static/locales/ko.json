@@ -1096,6 +1096,7 @@
         "nekoPowerAskWaitingBadge": "냥파워가 답변을 기다리고 있어요",
         "imagePreviewLabel": "[이미지]",
         "videoPreviewLabel": "[동영상]",
+        "videoUnavailable": "동영상이 만료되었거나 이 기기에서 지원되지 않습니다.",
         "cardPreviewLabel": "[카드]",
         "copyCode": "복사",
         "codeCopied": "복사됨",

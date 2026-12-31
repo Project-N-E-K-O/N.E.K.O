@@ -7,39 +7,86 @@ import threading
 import time
 
 from plugin.core.media_limits import VIDEOS
-from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK
+from plugin.sdk.shared.core.media import MAX_VIDEO_BYTES, VIDEO_CHUNK, VIDEO_TYPES
 
-_clips: dict[str, tuple[float, str, BinaryIO]] = {}
+_clips: dict[str, tuple[float, str, BinaryIO, str]] = {}
 _lock = threading.Lock()
 
 _CACHE_BYTES = 2 * 1024**3
 _TTL = 3600
 
 
-def _validate(data: BinaryIO) -> None:
-    data.seek(0)
-    if data.read(8)[4:8] != b"ftyp":
-        raise ValueError("expected MP4")
-    data.seek(0)
+def _is_webm(head: bytes) -> bool:
+    """Read the bounded EBML header only; Matroska shares the same demuxer."""
+    if not head.startswith(b"\x1a\x45\xdf\xa3"):
+        return False
+    pos = 4
+
+    def vint(identifier=False):
+        nonlocal pos
+        width = 9 - head[pos].bit_length()
+        if width > (4 if identifier else 8) or pos + width > len(head):
+            raise ValueError
+        pos += width
+        value = int.from_bytes(head[pos - width:pos])
+        return value if identifier else value & ((1 << (7 * width)) - 1)
+
+    try:
+        length = vint()
+        end = pos + length
+        if end > len(head):
+            return False
+        found = False
+        while pos < end:
+            tag = vint(identifier=True)
+            length = vint()
+            if tag == 0x4282:
+                if found or head[pos:pos + length] != b"webm":
+                    return False
+                found = True
+            pos += length
+        return found and pos == end
+    except (ValueError, IndexError):
+        return False
+
+
+def _validate(data: BinaryIO, mime: str = "video/mp4") -> None:
     import av
 
-    with av.open(data, format="mov", options={
+    data.seek(0)
+    head = data.read(4096)
+    if mime == "video/mp4":
+        if head[4:8] != b"ftyp" or head[8:12] == b"qt  ":
+            raise ValueError("expected MP4")
+        demuxer = "mov"
+        video_codecs = {"h264", "hevc", "av1", "vp9"}
+        audio_codecs = {"aac", "opus"}
+    elif mime == "video/webm":
+        if not _is_webm(head):
+            raise ValueError("expected WebM")
+        demuxer = "matroska"
+        video_codecs = {"vp8", "vp9", "av1"}
+        audio_codecs = {"opus", "vorbis"}
+    else:
+        raise ValueError("unsupported container")
+    data.seek(0)
+    with av.open(data, format=demuxer, options={
         "enable_drefs": "0", "use_absolute_path": "0", "protocol_whitelist": "pipe",
     }) as clip:
         if len(clip.streams.video) != 1 or len(clip.streams.audio) > 1 or (
             len(clip.streams) != 1 + len(clip.streams.audio)
         ):
-            raise ValueError("expected one video and optional AAC audio")
+            raise ValueError("expected one video and optional audio")
         video = clip.streams.video[0]
         if (
-            video.codec_context.name not in {"h264", "vp9"}
-            or any(track.codec_context.name != "aac" for track in clip.streams.audio)
+            video.codec_context.codec.canonical_name not in video_codecs
+            or any(track.codec_context.codec.canonical_name not in audio_codecs for track in clip.streams.audio)
             or not 0 < video.width * video.height <= 1920 * 1080
             or max(video.width, video.height) > 1920
             or not 0 < (clip.duration or 0) <= 900 * av.time_base
             or not 0 < (video.average_rate or 0) <= 60
         ):
-            raise ValueError("unsupported MP4 codec, resolution, duration or frame rate")
+            raise ValueError("unsupported video codec, resolution, duration or frame rate")
 
 
 def _expire(token: str) -> None:
@@ -49,19 +96,25 @@ def _expire(token: str) -> None:
             record[2].close()
 
 
-def _publish(owner: str, data: BinaryIO) -> str:
+def _publish(owner: str, data: BinaryIO, mime: str = "video/mp4") -> str:
     token = secrets.token_hex(32)
     with _lock:
-        owned = [key for key, (_, name, _) in _clips.items() if name == owner]
+        owned = [key for key, (_, name, _, _) in _clips.items() if name == owner]
         if len(owned) >= 4:
             _clips.pop(owned[0])[2].close()
         size = data.seek(0, 2)
         while _clips and (len(_clips) >= 8 or
-                          size + sum(f.seek(0, 2) for _, _, f in _clips.values()) > _CACHE_BYTES):
+                          size + sum(f.seek(0, 2) for _, _, f, _ in _clips.values()) > _CACHE_BYTES):
             _clips.pop(next(iter(_clips)))[2].close()
-        _clips[token] = time.monotonic() + _TTL, owner, data
+        _clips[token] = time.monotonic() + _TTL, owner, data, mime
     asyncio.get_running_loop().call_later(_TTL, _expire, token)
     return token
+
+
+def video_mime(token: str) -> str | None:
+    with _lock:
+        item = _clips.get(token)
+        return item[3] if item and item[0] > time.monotonic() else None
 
 
 def video_size(token: str, owner: str | None = None) -> int | None:
@@ -103,7 +156,10 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                 key = bytes(packet[:16])
                 offset = int.from_bytes(packet[16:20])
                 size = int.from_bytes(packet[20:24])
-                chunk = packet[24:]
+                if len(packet) < 26 or packet[24] >= len(VIDEO_TYPES):
+                    continue
+                mime = VIDEO_TYPES[packet[24]]
+                chunk = packet[25:]
                 if not 0 <= offset < size <= MAX_VIDEO_BYTES or len(chunk) != min(VIDEO_CHUNK, size - offset):
                     continue
                 if pending is None and offset == 0:
@@ -117,16 +173,16 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                     except BaseException:
                         VIDEOS.release(owner)
                         raise
-                    current = key, size
+                    current = key, size, mime
                     deadline = time.monotonic() + 120
-                if not pending or current != (key, size) or pending.tell() != offset:
+                if not pending or current != (key, size, mime) or pending.tell() != offset:
                     continue
                 await asyncio.to_thread(pending.write, chunk)
                 if pending.tell() < size:
                     reply = b"next"
                     continue
-                await asyncio.to_thread(_validate, pending)
-                reply = _publish(owner, pending).encode()
+                await asyncio.to_thread(_validate, pending, mime)
+                reply = _publish(owner, pending, mime).encode()
                 pending = None
                 VIDEOS.release(owner)
             except Exception:

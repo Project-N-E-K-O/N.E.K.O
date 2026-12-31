@@ -19,8 +19,15 @@ with open(local_clip, "rb") as stream:
 ctx.push_message(parts=[part], visibility=["chat"], ai_behavior="blind")
 ```
 
-MP4 only, up to 512 MiB, 15 minutes, 60 fps, 1920 pixels per side and
-2,073,600 pixels per frame. One H.264 or VP9 track, optionally AAC.
+Use the matching MIME type. The host validates the container and tracks:
+
+| MIME | One video track | Optional single audio track |
+| --- | --- | --- |
+| video/mp4 | H.264, HEVC, VP9, AV1 | AAC, Opus |
+| video/webm | VP8, VP9, AV1 | Opus, Vorbis |
+
+No transcoding. Up to 512 MiB, 15 minutes, 60 fps, 1920 pixels per side and
+2,073,600 pixels per frame. The file must include duration information.
 Metadata checks are not a sandbox or a guarantee of browser codec support.
 The browser plays only on demand. References expire after one hour,
 server restart or eviction (four clips per plugin, eight globally, 2 GiB cache).

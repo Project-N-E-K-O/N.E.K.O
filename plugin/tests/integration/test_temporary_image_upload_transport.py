@@ -69,7 +69,7 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
         pump = asyncio.create_task(_pump_responses())
         try:
             import av
-            from plugin.core.video_store import video_size, read_chunk
+            from plugin.core.video_store import video_mime, video_size, read_chunk
 
             buf = BytesIO()
             with av.open(buf, "w", format="mp4") as out:
@@ -96,6 +96,19 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
             for start in range(0, len(payload), 512 * 1024):
                 assert read_chunk(token, start, 512 * 1024) == payload[start:start + 512 * 1024]
             assert video_size(token, "other") is None
+            assert video_mime(token) == "video/mp4"
+            webm = BytesIO()
+            with av.open(webm, "w", format="webm") as out:
+                encoder = out.add_stream("libvpx-vp9", rate=10)
+                encoder.width = encoder.height = 64
+                out.mux(encoder.encode(frame))
+                out.mux(encoder.encode())
+            part = await ctx.media.upload(webm.getvalue(), mime="video/webm")
+            key = str(part["url"]).removeprefix("/media/video/")
+            assert part["mime"] == video_mime(key) == "video/webm"
+            assert read_chunk(key, 0, len(webm.getvalue())) == webm.getvalue()
+            with pytest.raises(RuntimeError):
+                await ctx.media.upload(webm.getvalue(), mime="video/mp4")
             with pytest.raises(RuntimeError):
                 await ctx.media.upload(b"invalid", mime="video/mp4")
 
