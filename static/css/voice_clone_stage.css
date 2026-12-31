@@ -20,7 +20,7 @@
   /* 仅拉伸两翼的云层，保持星轨与中列对齐 */
   border-inline: solid transparent;
   border-inline-width: var(--art-left) var(--art-right);
-  border-image: url(../assets/voice/orbit-day.png) 0 5% fill stretch;
+  border-image: url(../assets/voice/orbit-day.webp) 0 5% fill stretch;
   filter: saturate(.77);
   opacity: .92;
   mask-image: linear-gradient(black 88%, transparent);
@@ -43,7 +43,7 @@
 :root[data-theme="dark"] .voice-sky::before {
   border-block: solid transparent;
   border-block-width: var(--star-band) 48vh;
-  border-image: url(../assets/voice/orbit-night.png?v=2) 26% 0 48% fill stretch;
+  border-image: url(../assets/voice/orbit-night.webp?v=2) 26% 0 48% fill stretch;
   filter: saturate(.9);
   mask-image: none;
 }
@@ -635,7 +635,7 @@
   :root[data-theme="dark"] .voice-sky::before {
     border: none;
     border-image: none;
-    background: url(../assets/voice/orbit-night.png?v=2) center/100% 100%;
+    background: url(../assets/voice/orbit-night.webp?v=2) center/100% 100%;
     mask-image: linear-gradient(black 80%, transparent);
   }
   .voice-sky::after { background: linear-gradient(transparent 16%, var(--mist) 54%); }

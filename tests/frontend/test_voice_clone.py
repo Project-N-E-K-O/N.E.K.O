@@ -956,7 +956,7 @@ def test_voice_night_constellation(mock_page: Page, running_server: str, monkeyp
     )}
     mock_page.route("**/api/characters", lambda r: r.fulfill(json={"猫娘": {"YUI": {"voice_id": "yui"}}}))
     mock_page.route("**/api/characters/voices", lambda r: r.fulfill(json={"voices": voices}))
-    with mock_page.expect_response("**/assets/voice/orbit-night.png*") as background:
+    with mock_page.expect_response("**/assets/voice/orbit-night.webp*") as background:
         mock_page.goto(f"{running_server}/voice_clone?lanlan_name=YUI")
     assert background.value.ok
     expect(mock_page.locator("#voice-wave")).to_be_in_viewport()
