@@ -1,6 +1,7 @@
 import { ClearChatScreenButton, useChatScreenVisibility } from './ChatScreenVisibility';
 import clsx from 'clsx';
 import {
+  Component,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -9,7 +10,10 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type MutableRefObject,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
   type WheelEvent as ReactWheelEvent,
 } from 'react';
 import { i18n } from '../i18n';
@@ -78,6 +82,7 @@ type ExportHistoryPanelProps = {
   selectedCount: number;
   selectableCount: number;
   autoScrollToBottom: boolean;
+  scrollToBottomRequestId?: number;
   previewOpen: boolean;
   controlsOpen: boolean;
   choiceLayerAbove: boolean;
@@ -258,6 +263,46 @@ function getCompactHistoryBubbleTone(
   };
 }
 
+type HistoryViewport = { top: number; bottom: number };
+
+function readViewportNearBottom(node: HTMLDivElement): HistoryViewport | null {
+  const top = node.scrollTop;
+  const bottom = node.scrollHeight - node.clientHeight;
+  return bottom - top <= COMPACT_EXPORT_BOTTOM_THRESHOLD ? { top, bottom } : null;
+}
+
+type HistoryContentProps = {
+  messages: ChatMessage[];
+  thinking: boolean;
+  scrollRef: RefObject<HTMLDivElement>;
+  contentRef: RefObject<HTMLDivElement>;
+  pinnedViewportRef: MutableRefObject<HistoryViewport | null>;
+  children: ReactNode;
+};
+
+// 工具栏动画中，消息可能在 ResizeObserver 和 scroll 之前到达。只有在 React 写入消息
+// 之前测量，才能确认视口已经收紧到旧内容的底边，而不是用户恰好上翻到同一个位置。
+class HistoryContent extends Component<HistoryContentProps> {
+  getSnapshotBeforeUpdate(previous: HistoryContentProps) {
+    const { messages, thinking, scrollRef, pinnedViewportRef } = this.props;
+    if (messages === previous.messages && thinking === previous.thinking) return null;
+    if (!pinnedViewportRef.current || !scrollRef.current) return null;
+    return readViewportNearBottom(scrollRef.current);
+  }
+
+  componentDidUpdate(_previous: HistoryContentProps, _state: unknown, snapshot: HistoryViewport | null) {
+    if (snapshot) this.props.pinnedViewportRef.current = snapshot;
+  }
+
+  render() {
+    return (
+      <div ref={this.props.contentRef} className="compact-export-history-scroll-content">
+        {this.props.children}
+      </div>
+    );
+  }
+}
+
 export default function ExportHistoryPanel({
   practice = false,
   messages: allMessages,
@@ -270,6 +315,7 @@ export default function ExportHistoryPanel({
   selectedCount,
   selectableCount,
   autoScrollToBottom,
+  scrollToBottomRequestId,
   previewOpen,
   controlsOpen,
   choiceLayerAbove,
@@ -314,7 +360,7 @@ export default function ExportHistoryPanel({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollContentRef = useRef<HTMLDivElement | null>(null);
   const autoScrollToBottomRef = useRef(autoScrollToBottom);
-  autoScrollToBottomRef.current = autoScrollToBottom;
+  const pinnedViewportRef = useRef<HistoryViewport | null>(null);
   const scrollbarDragRef = useRef<ScrollbarDragState | null>(null);
   const desktopHistoryHoverActiveRef = useRef(false);
   const scrollbarVisibleTimerRef = useRef<number | null>(null);
@@ -536,13 +582,42 @@ export default function ExportHistoryPanel({
   }
 
   useLayoutEffect(() => {
+    autoScrollToBottomRef.current = autoScrollToBottom;
+    // 切换预览会替换容器，打开历史或主动发送则要回到底部，都不能沿用之前的滚动位置。
+    pinnedViewportRef.current = null;
+  }, [autoScrollToBottom, previewOpen, scrollToBottomRequestId]);
+
+  function rememberPinnedViewport(node: HTMLDivElement) {
+    const top = node.scrollTop;
+    pinnedViewportRef.current = { top, bottom: top };
+  }
+
+  function observeHistoryBottom(node: HTMLDivElement) {
+    if (!autoScrollToBottomRef.current) return;
+    const viewport = readViewportNearBottom(node);
+    if (viewport) pinnedViewportRef.current = viewport;
+  }
+
+  function pinHistoryBottom(node: HTMLDivElement, bottom = node.scrollHeight) {
+    // 上翻已经移动了视口，但 scroll 事件可能晚于图片加载。内容缩短时浏览器也会
+    // 减小 scrollTop，此时仍在新底边，继续跟随。
+    const previous = pinnedViewportRef.current;
+    const top = node.scrollTop;
+    if (previous && top < previous.top && previous.bottom - top > COMPACT_EXPORT_BOTTOM_THRESHOLD
+      && node.scrollHeight - node.clientHeight - top > COMPACT_EXPORT_BOTTOM_THRESHOLD) return;
+    node.scrollTop = bottom;
+    rememberPinnedViewport(node);
+  }
+
+  useLayoutEffect(() => {
     if (!autoScrollToBottom) return;
     const scrollNode = scrollRef.current;
     if (!scrollNode) return;
     let frameId: number | null = null;
     let remainingFrames = COMPACT_HISTORY_SCROLL_SETTLE_FRAMES;
     const pinScrollToBottom = () => {
-      scrollNode.scrollTop = scrollNode.scrollHeight;
+      if (!autoScrollToBottomRef.current) return;
+      pinHistoryBottom(scrollNode);
       remainingFrames -= 1;
       if (remainingFrames <= 0) {
         frameId = null;
@@ -556,7 +631,7 @@ export default function ExportHistoryPanel({
         window.cancelAnimationFrame(frameId);
       }
     };
-  }, [autoScrollToBottom, displayMessages, previewOpen, visibilityState, thinking]);
+  }, [autoScrollToBottom, displayMessages, previewOpen, visibilityState, thinking, scrollToBottomRequestId]);
 
   // 图片（尤其是远端表情包 / GIF）可能在上面的固定 settle 帧结束后才完成解码。若图片块没有
   // width/height 元数据，它会从 0 高度增长到固有高度；此时 scrollHeight 增大但 scrollTop 不会
@@ -569,29 +644,39 @@ export default function ExportHistoryPanel({
     if (!scrollNode || !contentNode) return undefined;
 
     let frameId: number | null = null;
-    const scheduleContentGeometryRefresh = () => {
-      if (frameId !== null) {
-        window.cancelAnimationFrame(frameId);
+    const handleContentResize = () => {
+      // 拉窄聊天条会让多条消息同时换行。绘制前就要跟到新底边，只有宿主的点击区域可以等下一帧。
+      if (autoScrollToBottomRef.current) {
+        const bottom = scrollNode.scrollHeight - scrollNode.clientHeight;
+        if (bottom - scrollNode.scrollTop > 1) {
+          pinHistoryBottom(scrollNode, bottom);
+        } else {
+          // 变宽时浏览器会自动把 scrollTop 限制在新底边。记下它，避免迟到的 scroll 被当成上翻。
+          rememberPinnedViewport(scrollNode);
+        }
       }
+      if (frameId !== null) return;
       frameId = window.requestAnimationFrame(() => {
         frameId = null;
-        if (autoScrollToBottomRef.current) {
-          scrollNode.scrollTop = scrollNode.scrollHeight;
-        }
         window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
       });
     };
     const handleCapturedAssetLoad = (event: Event) => {
       if (event.target instanceof HTMLImageElement) {
-        scheduleContentGeometryRefresh();
+        handleContentResize();
       }
     };
 
     scrollNode.addEventListener('load', handleCapturedAssetLoad, true);
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(scheduleContentGeometryRefresh);
+      observer = new ResizeObserver(entries => {
+        // 工具栏的 CSS 过渡只改变视口时，不强写 scrollTop。
+        if (entries.some(entry => entry.target === contentNode)) handleContentResize();
+        else observeHistoryBottom(scrollNode);
+      });
       observer.observe(contentNode);
+      observer.observe(scrollNode);
     }
 
     return () => {
@@ -613,7 +698,7 @@ export default function ExportHistoryPanel({
     lastGeometryClientHeightRef.current = scrollNode.clientHeight;
     if (!historyResizeContentLocked) return;
     if (!autoScrollToBottomRef.current) return;
-    scrollNode.scrollTop = scrollNode.scrollHeight - scrollNode.clientHeight;
+    pinHistoryBottom(scrollNode, scrollNode.scrollHeight - scrollNode.clientHeight);
   }, [historyResizeContentLocked]);
 
   // slot / max 高度变化（拖 resize bar、视口/工作区/宽度变化触发的 reapply）只裁剪 scroll 盒可视窗口，
@@ -633,13 +718,19 @@ export default function ExportHistoryPanel({
       const previousClientHeight = lastGeometryClientHeightRef.current;
       lastGeometryClientHeightRef.current = nextClientHeight;
       if (!autoScrollToBottomRef.current) return;
-      // 增高 / 首帧基线缺失 / 不变：不强制写 scrollTop，浏览器自然 clamp 维持底部锚定，避免展开抖动。
-      if (previousClientHeight === null || nextClientHeight >= previousClientHeight) return;
+      if (previousClientHeight === null || nextClientHeight >= previousClientHeight) {
+        observeHistoryBottom(scrollNode);
+        return;
+      }
       // 缩小：同步钉底，把下端重新锚回可视窗口底部。
-      scrollNode.scrollTop = scrollNode.scrollHeight - nextClientHeight;
+      pinHistoryBottom(scrollNode, scrollNode.scrollHeight - nextClientHeight);
     }
+    // 宿主写入新宽度后立即记下浏览器收紧的底边。图片可能在 scroll 和 ResizeObserver
+    // 之前就补回内容高度，届时已经读不到变宽后短暂出现的底部位置。
+    window.addEventListener('neko:compact-surface-layout-change', handleGeometryRefresh);
     window.addEventListener('neko:compact-interaction-geometry-refresh', handleGeometryRefresh);
     return () => {
+      window.removeEventListener('neko:compact-surface-layout-change', handleGeometryRefresh);
       window.removeEventListener('neko:compact-interaction-geometry-refresh', handleGeometryRefresh);
     };
   }, []);
@@ -702,8 +793,15 @@ export default function ExportHistoryPanel({
   function handleScroll() {
     const scrollNode = scrollRef.current;
     if (!scrollNode) return;
-    const distanceToBottom = scrollNode.scrollHeight - scrollNode.scrollTop - scrollNode.clientHeight;
-    onAutoScrollToBottomChange(distanceToBottom <= COMPACT_EXPORT_BOTTOM_THRESHOLD);
+    // 钉底触发的 scroll 可能在下一次换行后才送达，此时离新底边变远不代表用户上翻。
+    const pinned = pinnedViewportRef.current?.top === scrollNode.scrollTop;
+    const viewport = readViewportNearBottom(scrollNode);
+    // 同帧的尺寸监听和已排队的钉底可能早于父组件提交，先让它们看到本次滚动的结果。
+    const follow = viewport !== null || (pinned && autoScrollToBottomRef.current);
+    // 迟到的 scroll 不能把尚未到达的新底边记为累计上翻的起点。
+    if (viewport || !follow) pinnedViewportRef.current = viewport;
+    autoScrollToBottomRef.current = follow;
+    onAutoScrollToBottomChange(follow);
     updateScrollbarThumbState();
   }
 
@@ -1085,7 +1183,13 @@ export default function ExportHistoryPanel({
             onTouchMove={(event) => event.stopPropagation()}
           >
             {historyHasContent ? (
-              <div ref={scrollContentRef} className="compact-export-history-scroll-content">
+              <HistoryContent
+                messages={displayMessages}
+                thinking={thinking}
+                scrollRef={scrollRef}
+                contentRef={scrollContentRef}
+                pinnedViewportRef={pinnedViewportRef}
+              >
                 {displayMessages.map((message, index) => {
                   const selectable = isCompactExportMessageSelectable(message);
                   const selected = selectedIds.has(message.id);
@@ -1178,7 +1282,7 @@ export default function ExportHistoryPanel({
                     </div>
                   </article>
                 ) : null}
-              </div>
+              </HistoryContent>
             ) : null}
           </div>
           {scrollbarHitVisible ? (

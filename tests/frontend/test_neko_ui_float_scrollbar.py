@@ -342,6 +342,114 @@ def test_nested_scrollers_each_get_their_own_edge(spage: Page) -> None:
 
 
 @pytest.mark.frontend
+def test_switching_scrollers_fades_in_without_animating_thumb_length(spage: Page) -> None:
+    # Like a long character description inside a scrolling panel, with overflow on both axes.
+    spage.emulate_media(reduced_motion="no-preference")
+    _install(spage, """
+        <div style="width:400px;height:400px;overflow:auto">
+          <div style="width:800px;height:800px">
+            <div style="width:150px;height:150px;overflow:auto">
+              <div style="width:600px;height:600px"></div>
+            </div>
+          </div>
+        </div>
+    """)
+    spage.mouse.move(80, 80)
+    spage.wait_for_timeout(FADE_MS)
+    spage.evaluate("""() => {
+        window.barTransitions = [];
+        document.addEventListener('transitionrun', event => {
+            if (event.target.matches('.nk-floatbar.is-on') && event.propertyName === 'opacity') {
+                window.barTransitions.push(event.target.matches('.nk-floatbar--y') ? 'fade-y' : 'fade-x');
+            }
+            if (!event.target.matches('.nk-floatbar__thumb')) return;
+            const length = event.target.closest('.nk-floatbar--y') ? 'height' : 'width';
+            if (event.propertyName === length) window.barTransitions.push(length);
+        });
+    }""")
+    lengths = """() => ['y', 'x'].map(axis => {
+        const thumb = document.querySelector('.nk-floatbar--' + axis + '.is-on .nk-floatbar__thumb');
+        return axis === 'y' ? thumb.offsetHeight : thumb.offsetWidth;
+    })"""
+    inner = spage.evaluate(lengths)
+    spage.mouse.move(250, 250)
+    spage.wait_for_timeout(FADE_MS)
+    outer = spage.evaluate(lengths)
+    assert outer[0] > inner[0] and outer[1] > inner[1]
+    assert sorted(spage.evaluate("window.barTransitions")) == ["fade-x", "fade-y"]
+
+
+@pytest.mark.frontend
+def test_concurrent_scrolls_do_not_restart_the_thumb_fade(spage: Page) -> None:
+    spage.emulate_media(reduced_motion="no-preference")
+    _install(spage, NESTED)
+    spage.mouse.move(400, 240)
+    spage.wait_for_timeout(FADE_MS)
+    spage.mouse.wheel(0, 20)
+    spage.wait_for_selector(".nk-floatbar--y.is-active")
+    # An auto-following log scrolls between wheel events on the surrounding panel.
+    spage.evaluate("""() => {
+        window.fades = 0;
+        document.addEventListener('transitionrun', event => {
+            if (event.propertyName === 'opacity' && event.target.matches('.nk-floatbar--y.is-on')) {
+                window.fades++;
+            }
+        });
+        document.getElementById('inner').scrollTop = 40;
+    }""")
+    spage.wait_for_timeout(100)
+    spage.mouse.wheel(0, 20)
+    spage.wait_for_function("document.getElementById('outer').scrollTop > 20")
+    spage.wait_for_timeout(100)
+    assert spage.evaluate("window.fades") == 0
+
+
+@pytest.mark.frontend
+def test_returning_to_the_same_scroller_resumes_the_fade(spage: Page) -> None:
+    spage.emulate_media(reduced_motion="no-preference")
+    _install(spage, BOX)
+    spage.mouse.move(150, 120)
+    spage.wait_for_function("""() => {
+        const bar = document.querySelector('.nk-floatbar--y.is-on');
+        return bar && getComputedStyle(bar).opacity === '1';
+    }""")
+    # Freeze the fade-out partway through so even a slow runner returns at the same opacity.
+    spage.mouse.move(500, 120)
+    before = spage.wait_for_function("""() => {
+        const bar = document.querySelector('.nk-floatbar--y:not(.is-on)');
+        const fade = bar?.getAnimations().find(a => a.transitionProperty === 'opacity');
+        if (!fade) return false;
+        fade.pause();
+        fade.currentTime = fade.effect.getTiming().duration / 4;
+        return Number(getComputedStyle(bar).opacity);
+    }""").json_value()
+    assert 0 < before < 1
+    spage.mouse.move(150, 120)
+    after = spage.wait_for_function("""() => {
+        const bar = document.querySelector('.nk-floatbar--y.is-on');
+        return bar && {opacity: Number(getComputedStyle(bar).opacity)};
+    }""").json_value()
+    assert after["opacity"] >= before - 0.01
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("used_mouse", [False, True])
+def test_tapping_the_thumb_does_not_keep_it_visible(visible_scrollbars, used_mouse: bool) -> None:
+    with visible_scrollbars.new_context(has_touch=True, viewport={"width": 900, "height": 600}) as context:
+        page = context.new_page()
+        _install(page, BOX)
+        if used_mouse:
+            page.mouse.move(500, 120)
+        # Scroll without hovering the box, then tap the thumb without dragging it.
+        page.evaluate("""() => {
+            window.dispatchEvent(new Event('touchmove'));
+            document.getElementById('box').scrollTop = 100;
+        }""")
+        page.locator(".nk-floatbar--y.is-active .nk-floatbar__thumb").tap(timeout=2500)
+        page.locator(".nk-floatbar--y").wait_for(state="hidden", timeout=2500)
+
+
+@pytest.mark.frontend
 def test_wheel_on_a_thumb_at_its_limit_moves_on_to_the_outer_scroller(spage: Page) -> None:
     # The wheel over a thumb is handed to the scroller under it, which scrolls by script, and a
     # scroll by script never chains outward by itself. What the inner one cannot take goes on to

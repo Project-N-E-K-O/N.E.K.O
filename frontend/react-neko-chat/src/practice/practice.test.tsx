@@ -104,6 +104,23 @@ it('refits a long reply when the send button frees space after the last text upd
   finish();
 });
 
+it('keeps the practice reading position until a compact reply is sent', async () => {
+  start('compact');
+  const sent = step('send', { messages:demo, draft:'reply' });
+  await ready('send');
+  const scroll = find('.compact-export-history-scroll');
+  Object.defineProperties(scroll, { scrollHeight:{ value:640 }, clientHeight:{ value:200 } });
+  scroll.scrollTop = 120;
+  fireEvent.scroll(scroll);
+  fireEvent.change(find('.composer-input'), { target:{ value:'edited' } });
+  expect(scroll.scrollTop).toBe(120);
+  fireEvent.click(find('.compact-input-tool-toggle'));
+  expect(await sent).toMatchObject({ ok:true, method:'button' });
+  expect(scroll).toHaveTextContent('edited');
+  expect(scroll.scrollTop).toBeGreaterThanOrEqual(scroll.scrollHeight - scroll.clientHeight);
+  expect(submit).not.toHaveBeenCalled();
+});
+
 it('moves the greeting into history without leaving an empty ticker over the prepared reply', async () => {
   start('compact');
   const line = 'Hello, it’s Yui!';

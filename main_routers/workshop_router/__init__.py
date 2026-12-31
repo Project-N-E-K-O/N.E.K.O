@@ -137,6 +137,7 @@ from .ugc import (  # noqa: F401
     _find_subscribed_item_by_id,
     get_subscribed_workshop_items,
 )
+from .author_avatar import get_workshop_author_avatar  # noqa: F401
 from .voice_refs import (  # noqa: F401
     upload_reference_audio,
     remove_reference_audio,

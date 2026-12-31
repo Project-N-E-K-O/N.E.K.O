@@ -2674,6 +2674,10 @@
         }
     },
     "voice": {
+        "stagePrefix": "음성 접두사",
+        "audioLink": "오디오 URL",
+        "changeFile": "파일 변경",
+        "seek": "재생 위치",
         "remote": {
             "title": "기존 음성 가져오기",
             "close": "닫기",

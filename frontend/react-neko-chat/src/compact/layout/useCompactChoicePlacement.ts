@@ -352,12 +352,19 @@ export function useCompactChoicePlacement({
       visualViewport?.removeEventListener('resize', schedulePlacementUpdate);
       visualViewport?.removeEventListener('scroll', schedulePlacementUpdate);
       observer?.disconnect();
+    };
+    // 挂着的按钮开合、多一排少一排、换了边：选项跟着让
+  }, [compactChoiceLayerOpen, compactToolbarFootprint, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, storyPlacementKey, refreshCompactStackPlacement, visitBarVisible]);
+
+  // 工具栏换排等变化会重建上面的监听。新一帧量完前保留原来的间距，避免聊天记录跳到选项的位置。
+  useEffect(() => {
+    if (!compactChoiceLayerOpen) return;
+    return () => {
       document.documentElement.style.removeProperty('--compact-choice-above-reserve');
       document.documentElement.style.removeProperty('--compact-choice-below-reserve');
       refreshCompactStackPlacement();
     };
-    // 挂着的按钮开合、多一排少一排、换了边：选项跟着让
-  }, [compactChoiceLayerOpen, compactToolbarFootprint, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, storyPlacementKey, refreshCompactStackPlacement, visitBarVisible]);
+  }, [compactChoiceLayerOpen, refreshCompactStackPlacement]);
 
   useEffect(() => {
     if (!isCompactSurface || !visitBarVisible) return;

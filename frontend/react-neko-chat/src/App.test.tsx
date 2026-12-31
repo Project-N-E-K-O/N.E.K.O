@@ -8334,7 +8334,7 @@ describe('compact composer behaviors kept from the design review', () => {
   });
 
   describe('narrowing the bar while the drawer is open', () => {
-    const openThenNarrow = (spaceBelow: number) => {
+    const stubShellResize = (shellRect: RectInit) => {
       const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
       vi.stubGlobal('ResizeObserver', class {
         callback: ResizeObserverCallback;
@@ -8345,31 +8345,70 @@ describe('compact composer behaviors kept from the design review', () => {
         }
         observe(target: Element) { this.targets.push(target); }
         unobserve() {}
-        disconnect() {}
+        disconnect() { this.targets = []; }
       });
+      return (width: number) => act(() => {
+        const shell = document.querySelector('.compact-chat-surface-shell')!;
+        shellRect.width = width;
+        for (const observer of observers.filter(entry => entry.targets.includes(shell))) {
+          observer.callback(
+            [{ target: shell, contentRect: { width } } as unknown as ResizeObserverEntry],
+            observer as unknown as ResizeObserver,
+          );
+        }
+      });
+    };
+
+    const openThenNarrow = (spaceBelow: number) => {
       const bottom = window.innerHeight - 8 - spaceBelow;
       const shellRect = { left: 0, top: bottom - 54, width: 430, height: 54 };
+      const resize = stubShellResize(shellRect);
       stubRectsByClass({ 'compact-chat-surface-shell': shellRect });
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
       fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
       const rows = () => new Set(Array.from(getDrawer().querySelectorAll<HTMLElement>('.compact-tool-hanger:not(.compact-tool-hanger-tail)')).map(node => node.dataset.row)).size;
       expect(rows()).toBe(1);
       // 开着把条拖到 180 宽：一排放不下六颗，折成两排
-      const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
-      const resize = (width: number) => act(() => {
-        shellRect.width = width;
-        for (const observer of observers.filter(entry => entry.targets.includes(shell))) {
-          observer.callback(
-            [{ target: shell, contentRect: { width: shellRect.width } } as unknown as ResizeObserverEntry],
-            observer as unknown as ResizeObserver,
-          );
-        }
-      });
       resize(180);
       expect(rows()).toBe(2);
       return resize;
     };
+
+    it.each(['above', 'below'])('keeps history clear of choices %s the bar between resize and remeasurement', async side => {
+      const above = side === 'above';
+      const shell = { left: 0, top: above ? window.innerHeight - 90 : 60, width: 430, height: 54 };
+      const choices = { ...shell, height: 112 };
+      const resize = stubShellResize(shell);
+      stubRectsByClass({
+        'compact-chat-surface-shell': shell,
+        'compact-chat-choice-anchor': choices,
+      });
+      const view = render(
+        <App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled
+          galgameOptions={[{ label: 'A', text: 'Option A' }, { label: 'B', text: 'Option B' }]} />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', above ? 'up' : 'down');
+      const reserve = () => document.documentElement.style.getPropertyValue(`--compact-choice-${side}-reserve`);
+      const nextFrame = () => act(async () => {
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+      });
+      await nextFrame();
+      expect(reserve()).toBe('124px');
+      // 同一排内拉窄、折成两排时，下一帧量出新高度前都要保留原来的间距。
+      resize(410);
+      expect(reserve()).toBe('124px');
+      await nextFrame();
+      choices.height = 148;
+      resize(260);
+      expect(reserve()).toBe('124px');
+      await nextFrame();
+      expect(reserve()).toBe('160px');
+
+      view.rerender(<App chatSurfaceMode="compact" compactChatState="input" />);
+      expect(reserve()).toBe('');
+    });
 
     it('flips the drawer up for two rows and back down when they fit in one row again', () => {
       // 条底边离窗口下沿 140px：430 宽时一排（约 105）往下放得下，折成两排（约 150）以后放不下

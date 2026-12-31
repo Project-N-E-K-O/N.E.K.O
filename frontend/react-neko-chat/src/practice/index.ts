@@ -200,7 +200,9 @@ export function practicePanel(p: Practice) {
   const select = (list:string[]) => change(s,{selected:new Set(list)});
   return {
     practice:true, selectedIds:s.selected, selectedCount:s.selected.size, selectableCount:ids.length,
-    autoScrollToBottom:true, previewOpen:s.preview, controlsOpen:s.controls,
+    // Follow new practice lines without scrolling on a cue or selection change.
+    autoScrollToBottom:true, scrollToBottomRequestId:s.lines.length,
+    previewOpen:s.preview, controlsOpen:s.controls,
     onAutoScrollToBottomChange:()=>{},
     onToggleMessage:(id:string)=>select(ids.filter(i=>s.selected.has(i)!==(i===id))),
     onSelectAll:()=>select(ids), onClearSelection:()=>select([]),

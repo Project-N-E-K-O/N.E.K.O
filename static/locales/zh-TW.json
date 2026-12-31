@@ -2674,6 +2674,10 @@
         }
     },
     "voice": {
+        "stagePrefix": "音色前綴",
+        "audioLink": "音訊直連",
+        "changeFile": "更換檔案",
+        "seek": "播放進度",
         "remote": {
             "title": "匯入既有音色",
             "close": "關閉",
