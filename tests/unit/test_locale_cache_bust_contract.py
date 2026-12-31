@@ -65,6 +65,13 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-31-studio-voice-clone-merge",
+        "2026-12-30-studio-choices-preparing",
+        "2026-12-30-studio-preparing",
+        "2026-12-30-voice-clone-wardrobe-merge",
+        "2026-12-29-voice-clone-stage-upstream",
+        "2026-12-29-wardrobe-upstream-merge",
+        "2026-12-28-wardrobe-expression-merge",
         "2026-12-26-settings-search",
         "2026-12-26-wardrobe-settings-search-merge",
         "2026-12-26-hopscotch-assist-provider",
@@ -1060,7 +1067,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-28-wardrobe-settings",
         "2026-12-28-expression-match-image-hint",
         "2026-12-27-memory-nebula-visit-merge",
-        "2026-12-28-wardrobe-expression-merge",
         "2026-12-29-life-studio",
         "2026-12-29-life-studio-actions",
         "2026-12-29-life-studio-title",
@@ -1070,7 +1076,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-29-life-fresh-draft",
         "2026-12-29-studio-wardrobe",
         "2026-12-29-studio-drafts-wardrobe",
-        "2026-12-30-studio-preparing",
     }
 )
 
@@ -1083,7 +1088,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "b709fe5102dd89c2323907633635d05eb6e1b9e5ad893790d21aac2528049e4c"
+LOCALE_KEY_SIGNATURE = "19f6b6f439ac077cbb5c8cd1526b86f254a5f6c7a1227aaae5e97967e496a9cd"
 
 
 _BUMP_INSTRUCTIONS = (

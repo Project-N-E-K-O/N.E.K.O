@@ -18,6 +18,11 @@ body.nk-settings-window {
   background: var(--nk-surface-solid);
 }
 
+/* 面板自己绘制折光层，关闭独立页默认的整窗背景动画。 */
+body.nk-settings-window::before {
+  content: none;
+}
+
 body.nk-settings-window .nk.nk-set-scrim {
   padding: 0;
   background: transparent !important;
@@ -97,6 +102,13 @@ body.nk-settings-window .nk-set .nk-titlebar {
 
 body.nk-settings-window .nk-set .nk-titlebar :is(button, a, input, select, textarea, [role="button"], [tabindex]) {
   -webkit-app-region: no-drag;
+}
+
+/* 搜索框和窗口按钮共用网格的第二列。给新增的三个 30px 按钮及间距留位。 */
+@media (width > 720px) {
+  body.nk-settings-window .nk-set__searchbox:has(+ .neko-window-controls) {
+    margin-right: calc(86px + 3 * (30px + 6px));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import jinja2
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Locator, Page
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = jinja2.Environment(
@@ -838,9 +838,369 @@ def test_voice_identity_preserves_560px_readiness_breakpoint(page: Page) -> None
 
 
 @pytest.mark.frontend
-def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Page) -> None:
+@pytest.mark.parametrize(
+    "width,height,lang", [(700, 900, "zh-CN"), (700, 750, "ru"), (1180, 780, "en"), (1440, 900, "zh-CN")]
+)
+def test_voice_clone_prefix_blur_preserves_button_click(page: Page, width: int, height: int, lang: str) -> None:
+    _mount_page(
+        page, "voice_clone", viewport=(width, height), lang=lang,
+        api_key_api={"/api/config/steam_language": {"success": False}},
+    )
+    for selector in ("#importExistingVoice", ".register-voice-btn"):
+        button = page.locator(selector)
+        page.locator("#prefix").fill("demo")
+        button.scroll_into_view_if_needed()
+        button.evaluate("""btn => {
+            btn.addEventListener('click', event => {
+                event.stopImmediatePropagation();
+                btn.dataset.clicked = 'yes';
+            }, {capture: true, once: true});
+        }""")
+        rect = button.bounding_box()
+        hint = page.locator("#prefixHint").bounding_box()
+        assert rect and hint and hint["y"] + hint["height"] <= rect["y"]
+        page.mouse.click(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] - 4)
+        assert button.get_attribute("data-clicked") == "yes", selector
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(700, 750), (800, 600)])
+def test_voice_clone_result_visible_in_single_column(page: Page, viewport: tuple[int, int]) -> None:
+    _mount_page(page, "voice_clone", viewport=viewport)
+    page.locator(".register-voice-btn").evaluate("btn => btn.scrollIntoView({block:'end'})")
+    page.locator(".register-voice-btn").click()
+    page.wait_for_selector("#result.error:not(:empty)", timeout=3000)
+    rect = page.locator("#result").bounding_box()
+    assert rect and rect["y"] + rect["height"] <= viewport[1] + 1
+    assert abs(rect["x"] + rect["width"] / 2 - viewport[0] / 2) < 3
+
+
+@pytest.mark.frontend
+def test_voice_clone_more_closes_on_page_scroll_and_resize(page: Page) -> None:
+    _mount_page(page, "voice_clone", viewport=(700, 750))
+    more = page.locator(".voice-more").first
+    panel = page.locator(".voice-options:popover-open")
+    more.scroll_into_view_if_needed()
+    more.click()
+    assert panel.count() == 1
+    page.locator(".container-content").evaluate("el => el.scrollTop -= 70")
+    panel.wait_for(state="detached", timeout=1500)
+    more.click()
+    assert panel.count() == 1
+    page.set_viewport_size({"width": 720, "height": 780})
+    panel.wait_for(state="detached", timeout=1500)
+
+
+@pytest.mark.frontend
+def test_voice_clone_playback_errors_and_registration_pause(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    page.emulate_media(reduced_motion="reduce")
+    page.evaluate("""() => {
+        HTMLMediaElement.prototype.pause = function() {
+            if (this.src.startsWith('blob:')) window.localPaused = true;
+        };
+        HTMLMediaElement.prototype.play = async () => { throw new Error('test playback failure'); };
+    }""")
+    audio = page.locator("#audioFile")
+    play = page.locator("#local-play")
+    audio.set_input_files({"name": "bad.wav", "mimeType": "audio/wav", "buffer": b"demo"})
+    play.click()
+    page.wait_for_selector("#result.error:not(:empty)", timeout=2000)
+    audio.set_input_files({"name": "next.wav", "mimeType": "audio/wav", "buffer": b"next"})
+    assert page.locator("#result").text_content() == ""
+    play.click()
+    page.wait_for_selector("#result.error:not(:empty)", timeout=2000)
+    page.evaluate("""() => {
+        document.getElementById('result').textContent = 'registration message';
+        HTMLMediaElement.prototype.play = async () => { window.localPaused = false; };
+    }""")
+    play.click()
+    assert page.locator("#result").text_content() == "registration message"
+    assert page.evaluate("window.localPaused") is False
+    page.evaluate("setFormDisabled(true)")
+    assert page.evaluate("window.localPaused") is True
+
+
+@pytest.mark.frontend
+def test_voice_clone_syncs_theme_icon_and_clears_scene_on_external_theme_change(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    icon = page.locator("#voice-theme svg")
+    assert icon.get_attribute("data-nk-icon") == "moon"
+    page.evaluate("""() => {
+        document.querySelector('.voice-constellation > *').classList.add('is-lit');
+        document.getElementById('voice-wave').classList.add('is-pulsing');
+        document.documentElement.dataset.theme = 'dark';
+    }""")
+    assert icon.get_attribute("data-nk-icon") == "sun"
+    assert page.locator(".voice-constellation .is-lit, #voice-wave.is-pulsing").count() == 0
+    page.evaluate("document.documentElement.removeAttribute('data-theme')")
+    assert icon.get_attribute("data-nk-icon") == "moon"
+
+
+@pytest.mark.frontend
+def test_voice_clone_player_labels_follow_language_changes(page: Page) -> None:
+    _mount_page(page, "voice_clone", lang="en", api_key_api={"/api/config/steam_language": {"success": False}})
+    assert page.evaluate("window.t('voice.seek')") == "Playback position"
+    seek = page.locator("#fileCloneSection input[type=range]")
+    play = page.locator("#local-play")
+    assert seek.get_attribute("aria-label") == "Playback position"
+    page.locator("#audioFile").set_input_files({"name": "demo.wav", "mimeType": "audio/wav", "buffer": b"test"})
+    assert play.get_attribute("aria-label") == play.get_attribute("title") == "Play"
+    page.evaluate("window.changeLanguage('es')")
+    page.wait_for_function("() => window.t('voice.seek') === 'Posición de reproducción'", timeout=3000)
+    assert seek.get_attribute("aria-label") == "Posición de reproducción"
+    assert play.get_attribute("aria-label") == play.get_attribute("title") == "Reproducir"
+
+
+@pytest.mark.frontend
+def test_voice_clone_maximizing_preserves_stage_padding(page: Page) -> None:
+    _mount_page(page, "voice_clone", viewport=(1920, 1040))
+    content = page.locator(".container-content")
+    padding = content.evaluate("el => getComputedStyle(el).padding")
+    page.evaluate("document.documentElement.classList.add('neko-window-maximized')")
+    assert content.evaluate("el => getComputedStyle(el).padding") == padding
+
+
+@pytest.mark.frontend
+def test_voice_clone_more_icon_before_deferred_ui_loads(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    page.evaluate("""async () => {
+        const ui = window.NekoUI;
+        try {
+            window.NekoUI = undefined;
+            await loadVoices();
+        } finally {
+            window.NekoUI = ui;
+        }
+    }""")
+    assert page.locator('.voice-more svg[data-nk-icon="more"]').count() == len(VOICE_CLONE_VOICES["voices"])
+
+
+@pytest.mark.frontend
+def test_voice_clone_more_closes_before_overwrite_without_selecting_row(page: Page) -> None:
+    voice = {**VOICE_CLONE_VOICES["voices"]["voice-stellar-1"], "can_overwrite": True, "availability": "available"}
+    _mount_page(page, "voice_clone", api_key_api={"/api/characters/voices": {"voices": {"voice-stellar-1": voice}}})
+    page.locator(".voice-more").first.click()
+    page.evaluate(
+        """() => {
+            window.actions = [];
+            window.RemoteVoiceManager.openOverwrite = id =>
+                actions.push([id, !!document.querySelector('.voice-options:popover-open')]);
+            document.querySelector('.voice-list-item').addEventListener('click', () => actions.push('row'));
+        }"""
+    )
+    page.locator(".voice-options:popover-open .voice-preview-btn").click(timeout=3000)
+    assert page.evaluate("window.actions") == [["voice-stellar-1", False]]
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport,control", [((800, 600), "voiceProvider"), ((700, 750), "refLanguage")])
+def test_voice_clone_dropdown_above_audio_input(page: Page, viewport: tuple[int, int], control: str) -> None:
+    _mount_page(page, "voice_clone", viewport=viewport)
+    page.locator(f"#{control}-dropdown-trigger").click()
+    options = page.locator(".api-provider-dropdown.open .api-provider-dropdown-option:visible")
+    assert options.count() > 0
+    assert options.evaluate_all("""items => items.every(item => {
+        const rect = item.getBoundingClientRect();
+        return item.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    })""")
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport,outcome", [
+    ((1180, 780), "local_failure"), ((1180, 780), "character_failure"), ((1000, 600), "saved"),
+])
+def test_voice_clone_desktop_shows_save_outcome(page: Page, viewport: tuple[int, int], outcome: str) -> None:
+    _mount_page(
+        page, "voice_clone", viewport=viewport,
+        api_key_api={"/api/config/page_config": {"success": True, "lanlan_name": "demo"}},
+    )
+    voice_id = "cosyvoice-v2-demo-" + "x" * 37
+    registration = {"voice_id": voice_id, "local_save_failed": outcome == "local_failure"}
+    page.route("**/api/characters/voice_clone", lambda route: route.fulfill(json=registration))
+    saved = outcome == "saved"
+    page.route(
+        "**/api/characters/catgirl/voice_id/*",
+        lambda route: route.fulfill(
+            status=200 if saved else 500, json={"success": True} if saved else {"error": "save failed"}
+        ),
+    )
+    page.locator("#prefix").fill("demo")
+    page.locator("#audioFile").set_input_files({"name": "sample.wav", "mimeType": "audio/wav", "buffer": b"RIFFtest"})
+    page.locator(".register-voice-btn").click()
+    if outcome == "local_failure":
+        message = page.locator("#result > span:first-child")
+        expected = page.evaluate("window.t('voice.registerSuccessButSaveFailed')")
+    elif saved:
+        message = page.locator("#result > span:last-child")
+        expected = page.evaluate("window.t('voice.voiceWillTakeEffect')")
+    else:
+        message = page.locator("#result > span.error")
+        expected = "save failed"
+    message.wait_for(state="visible", timeout=3000)
+    assert voice_id in page.locator("#result").text_content()
+    assert expected in message.text_content()
+    _assert_voice_result_visible(message)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport,outcome", [
+    ((1180, 780), "no_character"), ((1000, 600), "no_character"), ((1000, 600), "local_failure"),
+    ((1180, 780), "saved"), ((1000, 600), "saved"), ((1000, 600), "character_failure"),
+])
+def test_voice_clone_desktop_shows_vllm_warning(page: Page, viewport: tuple[int, int], outcome: str) -> None:
+    character = "demo" if outcome in ("saved", "character_failure") else ""
+    _mount_page(page, "voice_clone", viewport=viewport, api_key_api={
+        "/api/config/page_config": {"success": True, "lanlan_name": character},
+        "/api/config/core_api": {
+            "success": True, "enableCustomApi": True, "ttsModelProvider": "cosyvoice",
+            "assistApiKeyQwen": "sk-stellar-test",
+        },
+    })
+    voice_id = "vllm-omni-demo-" + "x" * 37
+    registration = {"voice_id": voice_id, "local_save_failed": outcome == "local_failure"}
+    page.route("**/api/characters/voice_clone", lambda route: route.fulfill(json=registration))
+    if character:
+        page.route(
+            "**/api/characters/catgirl/voice_id/*",
+            lambda route: route.fulfill(
+                status=200 if outcome == "saved" else 500,
+                json={"success": True} if outcome == "saved" else {"error": "save failed"},
+            ),
+        )
+    page.locator("#voiceProvider").select_option("vllm_omni", force=True)
+    page.locator("#vllmRefText").fill("这是一段参考音频。", timeout=3000)
+    page.locator("#prefix").fill("demo")
+    page.locator("#audioFile").set_input_files({"name": "sample.wav", "mimeType": "audio/wav", "buffer": b"RIFFtest"})
+    page.locator(".register-voice-btn").click(timeout=3000)
+    result = page.locator("#result").filter(has_text=voice_id)
+    warning = result.locator(".vllm-omni-clone-configuration-warning")
+    warning.wait_for(state="attached", timeout=3000)
+    message = warning
+    if outcome == "saved":
+        result.get_by_text(page.evaluate("window.t('voice.voiceWillTakeEffect')")).wait_for(timeout=3000)
+    elif outcome == "character_failure":
+        message = result.locator(".error").filter(has_text="save failed")
+        message.wait_for(timeout=3000)
+    elif outcome == "local_failure":
+        message = result.locator("span:first-child")
+        assert page.evaluate("window.t('voice.registerSuccessButSaveFailed')") in message.text_content()
+    _assert_voice_result_visible(message)
+
+
+@pytest.mark.frontend
+def test_voice_clone_playback_error_preserves_unsaved_voice_id(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    page.emulate_media(reduced_motion="reduce")
+    page.evaluate("""() => {
+        HTMLMediaElement.prototype.play = async () => { throw new Error('decode failed'); };
+    }""")
+    registration = {"voice_id": "unsaved-demo-id", "local_save_failed": True}
+    page.route("**/api/characters/voice_clone", lambda route: route.fulfill(json=registration))
+    page.locator("#prefix").fill("demo")
+    audio = page.locator("#audioFile")
+    audio.set_input_files({"name": "bad.wav", "mimeType": "audio/wav", "buffer": b"demo"})
+    page.locator(".register-voice-btn").click()
+    result = page.locator("#result")
+    code = result.locator("code")
+    code.wait_for(timeout=3000)
+    original = result.text_content()
+    page.locator("#local-play").click()
+    result.filter(has_text="decode failed").wait_for(timeout=3000)
+    assert registration["voice_id"] in result.text_content()
+    _assert_voice_result_visible(result.locator(".error"))
+    audio.set_input_files({"name": "next.wav", "mimeType": "audio/wav", "buffer": b"next"})
+    assert result.text_content() == original
+    assert code.text_content() == registration["voice_id"]
+    _assert_voice_result_visible(result.locator(".voice-local-save-failed"))
+
+
+def _assert_voice_result_visible(message: Locator) -> None:
+    bounds = message.evaluate("""line => {
+        const box = line.parentElement.getBoundingClientRect();
+        const rect = line.getBoundingClientRect();
+        return {top: rect.top - box.top, bottom: box.bottom - rect.bottom};
+    }""")
+    assert bounds["top"] >= -1 and bounds["bottom"] >= -1, bounds
+
+
+@pytest.mark.frontend
+def test_voice_clone_workshop_file_name_after_preload(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    name = page.locator("#fileNameDisplay")
+    assert name.is_hidden()
+    page.route(
+        "**/voice-reference/42",
+        lambda route: route.fulfill(
+            json={"available": True, "manifest": {"reference_audio": "workshop.wav", "prefix": "demo"}}
+        ),
+    )
+    page.route("**/voice-reference/42/audio", lambda route: route.fulfill(content_type="audio/wav", body=b"demo"))
+    page.evaluate("""async () => {
+        history.replaceState(null, '', '?source=workshop&workshop_item_id=42');
+        await initWorkshopVoiceReference();
+    }""")
+    assert "workshop.wav" in name.inner_text()
+    assert name.is_visible()
+    assert page.locator("#local-play").is_hidden()
+    assert page.locator("#workshopVoicePreview").is_visible()
+
+    page.set_viewport_size({"width": 1000, "height": 600})
+    page.locator("#workshopVoiceSourceTitle").evaluate("el => el.textContent = '参考音色'.repeat(32)")
+    for selector in ("#btnFileClone", "#btnDirectLinkClone"):
+        page.locator(selector).click(trial=True, timeout=1500)
+
+    # On a single-column screen the direct-link hint overlaps the workshop card.
+    page.set_viewport_size({"width": 700, "height": 750})
+    page.locator("#btnDirectLinkClone").click()
+    page.locator("#directLinkUrl").focus()
+    page.wait_for_function("""() => {
+        const tip = document.querySelector('#directLinkCloneSection .voice-entry-help');
+        const rect = tip.getBoundingClientRect();
+        return tip.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + 12));
+    }""", timeout=3000)
+
+
+@pytest.mark.frontend
+def test_voice_clone_pending_play_cancels_on_mode_or_file_change(page: Page) -> None:
+    _mount_page(page, "voice_clone")
+    page.evaluate(
+        """() => {
+            window.playCount = 0;
+            HTMLMediaElement.prototype.play = async () => { window.playCount++; };
+            window.AudioContext = class {
+                createAnalyser() { return {frequencyBinCount: 256, connect() {}}; }
+                createMediaElementSource() { return {connect: node => node}; }
+                resume() { return new Promise(resolve => { window.resumeAudio = resolve; }); }
+            };
+        }"""
+    )
+    audio = page.locator("#audioFile")
+    audio.set_input_files({"name": "one.wav", "mimeType": "audio/wav", "buffer": b"one"})
+    play = page.locator("#local-play")
+    play.click()
+    page.locator("#btnDirectLinkClone").click()
+    page.evaluate("window.resumeAudio()")
+    assert page.evaluate("window.playCount") == 0
+    page.locator("#btnFileClone").click()
+    # Returning to the same file must not revive the earlier request.
+    play.click()
+    page.locator("#btnVoiceSourceDesign").click()
+    page.locator("#btnVoiceSourceClone").click()
+    page.evaluate("window.resumeAudio()")
+    assert page.evaluate("window.playCount") == 0
+    play.click()
+    audio.set_input_files({"name": "two.wav", "mimeType": "audio/wav", "buffer": b"two"})
+    page.evaluate("window.resumeAudio()")
+    assert page.evaluate("window.playCount") == 0
+    play.click()
+    page.evaluate("window.resumeAudio()")
+    assert page.evaluate("window.playCount") == 1
+
+
+@pytest.mark.frontend
+def test_voice_clone_desktop_stage_and_import_button_alignment(page: Page) -> None:
     _mount_page(page, "voice_clone", theme="light", viewport=(1180, 780))
-    # Wide desktop viewport (>= 960px) shows dual-column studio by default without needing maximize.
     page.evaluate(
         """() => {
             const select = document.getElementById('voiceProvider');
@@ -852,7 +1212,8 @@ def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Pag
     page.wait_for_timeout(80)
     layout = page.evaluate(
         """() => {
-            const form = document.querySelector('.voice-register-main').getBoundingClientRect();
+            const form = document.querySelector('.voice-settings').getBoundingClientRect();
+            const scene = document.querySelector('.voice-scene').getBoundingClientRect();
             const list = document.querySelector('.voice-list-section').getBoundingClientRect();
             const dropdown = document.querySelector('.remote-voice-provider-controls .api-provider-dropdown');
             const btn = document.getElementById('importExistingVoice');
@@ -860,20 +1221,21 @@ def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Pag
             const btnRect = btn ? btn.getBoundingClientRect() : null;
             const registerBtn = document.querySelector('.register-voice-btn').getBoundingClientRect();
             return {
-                dualColumn: list.left > form.left + 100 && Math.abs(list.top - form.top) < 40,
-                columnsBottomAligned: Math.abs(list.bottom - form.bottom) <= 2,
+                threeColumns: form.width > 0 && scene.width > 0 && list.width > 0
+                    && form.right <= scene.left && scene.right <= list.left,
+                sidesAligned: Math.abs((form.top + form.bottom - list.top - list.bottom) / 2) < 20,
                 importAligned: Boolean(
                     dropRect && btnRect && btnRect.width > 0
-                    && btnRect.left >= dropRect.right - 1
-                    && Math.abs(btnRect.top - dropRect.top) < 12
+                    && btnRect.top >= form.bottom
+                    && Math.abs(btnRect.right - dropRect.right) <= 2
                 ),
                 submitAboveFold: registerBtn.bottom <= 780,
             };
         }"""
     )
     assert layout == {
-        "dualColumn": True,
-        "columnsBottomAligned": True,
+        "threeColumns": True,
+        "sidesAligned": True,
         "importAligned": True,
         "submitAboveFold": True,
     }
@@ -983,7 +1345,7 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
 
 
 @pytest.mark.frontend
-def test_voice_clone_narrow_420px_keeps_provider_and_import_on_same_row(page: Page) -> None:
+def test_voice_clone_narrow_420px_aligns_import_below_settings(page: Page) -> None:
     _mount_page(page, "voice_clone", theme="light", viewport=(420, 820))
     page.evaluate(
         """() => {
@@ -1001,13 +1363,14 @@ def test_voice_clone_narrow_420px_keeps_provider_and_import_on_same_row(page: Pa
             const dropRect = dropdown.getBoundingClientRect();
             const btnRect = btn.getBoundingClientRect();
             return {
-                sameRow: btnRect.left >= dropRect.right - 1 && Math.abs(btnRect.top - dropRect.top) < 12,
+                aligned: btnRect.top >= document.getElementById('prefix').getBoundingClientRect().bottom
+                    && Math.abs(btnRect.right - dropRect.right) <= 2,
                 dropdownWideEnough: dropRect.width >= 160,
                 fitsViewport: btnRect.right <= 420.5,
             };
         }"""
     )
-    assert layout == {"sameRow": True, "dropdownWideEnough": True, "fitsViewport": True}
+    assert layout == {"aligned": True, "dropdownWideEnough": True, "fitsViewport": True}
 
 
 @pytest.mark.frontend
@@ -1459,6 +1822,8 @@ def test_small_buttons_follow_canonical_neko_ui_variants_and_hover_feedback(page
             page.locator("#voice-identity-profile-manage > summary").click()
         assert page.evaluate("() => document.querySelectorAll('.nk-btn--danger-quiet').length") == 0
         for sel, expected_variant in items:
+            if page_key == "voice_clone" and sel == ".voice-delete-btn":
+                page.locator(".voice-list-item:has(.voice-delete-btn) .voice-more").first.click()
             loc = page.locator(sel).first
             loc.wait_for(state="visible", timeout=5000)
             page.mouse.move(4, 4)
@@ -1495,6 +1860,8 @@ def test_small_buttons_follow_canonical_neko_ui_variants_and_hover_feedback(page
     # Starlight (dark) tonal & danger buttons must also change backgroundColor on hover (brightening over dark glass).
     _mount_page(page, "voice_clone", theme="dark", viewport=(1180, 780))
     for sel, expected_variant in ((".voice-preview-btn", "tonal"), (".voice-delete-btn", "danger")):
+        if sel == ".voice-delete-btn":
+            page.locator(".voice-list-item:has(.voice-delete-btn) .voice-more").first.click()
         loc = page.locator(sel).first
         loc.wait_for(state="visible", timeout=5000)
         page.mouse.move(4, 4)
@@ -2342,7 +2709,7 @@ def test_voice_clone_preview_button_motion_and_remote_voice_modal_styling(page: 
             const playingOpacity = parseFloat(getComputedStyle(btn).opacity);
             const playingFlashed = btn.classList.contains('is-just-lit');
             const playingAnim = getComputedStyle(btn).animationName;
-            const playingWaveAnim = getComputedStyle(btn, '::before').animationName;
+            const playingWaveAnim = getComputedStyle(btn.parentElement.querySelector('.voice-mini-wave line')).animationName;
             setVoicePreviewButtonState(btn, 'idle');
             const idleCs = getComputedStyle(btn);
             return {
@@ -2362,7 +2729,7 @@ def test_voice_clone_preview_button_motion_and_remote_voice_modal_styling(page: 
     assert preview_motion["playingOpacity"] >= 0.99
     assert preview_motion["playingFlashed"] is True
     assert preview_motion["playingAnim"] == "nk-wash"
-    assert preview_motion["playingWaveAnim"] == "vc-preview-pulse"
+    assert preview_motion["playingWaveAnim"] == "voice-preview-wave"
     assert preview_motion["idleRestored"] is True
 
     # Open the "导入已有音色" modal and verify zero naked buttons, non-wrapping headers, and ghost fade-out on close.
@@ -2890,106 +3257,36 @@ def test_async_list_refresh_uses_smooth_swap_in_both_themes(page: Page, theme: s
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_voice_preview_button_no_morph_in_zh_and_smooth_inline_size_for_long_locales(
-    page: Page,
-    theme: str,
-) -> None:
-    """Preview button must keep a settled rock-steady width in zh-CN across idle/loading/playing/idle,
-    and smoothly animate inline-size via WAAPI without stretching sibling buttons in long locales."""
-    _mount_page(page, "voice_clone", theme=theme, viewport=(1180, 820))
-    zh_check = page.evaluate(
-        """async () => {
-            document.documentElement.lang = 'zh-CN';
-            const origT = window.t;
-            window.t = (k) => ({
-                'voice.loading': '加载中...',
-                'voice.previewing': '正在预览',
-            }[k] || (origT ? origT(k) : k));
-            const btn = document.querySelector('.voice-preview-btn');
-            const del = btn.parentElement.querySelector('.voice-delete-btn');
-            const widthAnims = () => (btn.getAnimations ? btn.getAnimations() : []).filter(
-                (a) => a.effect && a.effect.getKeyframes().some((kf) => 'width' in kf),
-            );
-            const settleAndMeasure = async () => {
-                const startedWidthAnims = widthAnims().length;
-                const anims = btn.getAnimations ? btn.getAnimations({ subtree: false }) : [];
-                const finite = anims.filter((a) => {
-                    const t = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
-                    return !t || t.iterations !== Infinity;
+@pytest.mark.parametrize("lang", ["zh-CN", "es"])
+def test_voice_preview_button_and_wave_stay_aligned_across_states(page: Page, theme: str, lang: str) -> None:
+    _mount_page(
+        page, "voice_clone", theme=theme, viewport=(1180, 820), lang=lang,
+        api_key_api={"/api/config/steam_language": {"success": False}},
+    )
+    assert page.evaluate("window.i18next.language") == lang
+    states = page.locator(".voice-actions > .voice-preview-btn").first.evaluate(
+        """async btn => {
+            const wave = btn.parentElement.querySelector('.voice-mini-wave');
+            const more = btn.parentElement.querySelector('.voice-more');
+            const snapshots = [];
+            for (const state of ['idle', 'loading', 'playing', 'idle']) {
+                setVoicePreviewButtonState(btn, state);
+                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                snapshots.push({
+                    label: btn.textContent.trim(),
+                    width: btn.getBoundingClientRect().width,
+                    wave: wave.getBoundingClientRect().width,
+                    more: more.getBoundingClientRect().x,
+                    stable: !btn.style.width && !btn.getAnimations().some(a =>
+                        a.effect.getKeyframes().some(frame => 'width' in frame || 'inlineSize' in frame)),
                 });
-                await Promise.allSettled(finite.map((a) => a.finished));
-                if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
-                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-                return {
-                    w: Math.round(btn.getBoundingClientRect().width * 10) / 10,
-                    delW: del ? Math.round(del.getBoundingClientRect().width * 10) / 10 : 0,
-                    inlineWidthCleared: btn.style.width === '',
-                    startedWidthAnims,
-                };
-            };
-            const idle = await settleAndMeasure();
-            setVoicePreviewButtonState(btn, 'loading');
-            const loading = await settleAndMeasure();
-            setVoicePreviewButtonState(btn, 'playing');
-            const playing = await settleAndMeasure();
-            setVoicePreviewButtonState(btn, 'idle');
-            const back = await settleAndMeasure();
-            window.t = origT;
-            return { idle, loading, playing, back };
+            }
+            return snapshots;
         }"""
     )
-    for phase_name in ("idle", "loading", "playing", "back"):
-        phase = zh_check[phase_name]
-        assert phase["inlineWidthCleared"] is True, f"{phase_name} kept inline width: {phase}"
-        assert abs(phase["w"] - zh_check["idle"]["w"]) <= 0.5, f"zh-CN width drifted on {phase_name}: {zh_check}"
-        assert abs(phase["delW"] - zh_check["idle"]["delW"]) <= 0.5, f"sibling delete drifted: {zh_check}"
-        if phase_name != "idle":
-            assert phase["startedWidthAnims"] == 0, f"zh-CN {phase_name} started width tween: {phase}"
-
-    long_locale_check = page.evaluate(
-        """() => {
-            document.documentElement.lang = 'es';
-            const origT = window.t;
-            window.t = (k) => ({
-                'voice.loading': 'Cargando...',
-                'voice.previewing': 'Reproduciendo vista previa',
-            }[k] || (origT ? origT(k) : k));
-            const btn = document.querySelector('.voice-preview-btn');
-            const del = btn.parentElement.querySelector('.voice-delete-btn');
-            const btnBefore = Math.round(btn.getBoundingClientRect().width);
-            const delBefore = del ? Math.round(del.getBoundingClientRect().width) : 0;
-            setVoicePreviewButtonState(btn, 'playing');
-            const expandAnims = btn.getAnimations().filter(a => a.effect && a.effect.getKeyframes().some(kf => 'width' in kf));
-            expandAnims.forEach((a) => {
-                a.pause();
-                const dur = Number(a.effect && a.effect.getComputedTiming().duration) || 360;
-                a.currentTime = dur * 0.9;
-            });
-            const btnDuring = Math.round(btn.getBoundingClientRect().width);
-            const delDuring = del ? Math.round(del.getBoundingClientRect().width) : 0;
-            if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
-            const btnAfter = Math.round(btn.getBoundingClientRect().width);
-            const delAfter = del ? Math.round(del.getBoundingClientRect().width) : 0;
-            setVoicePreviewButtonState(btn, 'idle');
-            const retractAnims = btn.getAnimations().filter(a => a.effect && a.effect.getKeyframes().some(kf => 'width' in kf));
-            if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
-            window.t = origT;
-            return {
-                expandHasWidthAnim: expandAnims.length > 0,
-                retractHasWidthAnim: retractAnims.length > 0,
-                btnExpandedNearPeak: btnDuring > btnBefore && btnAfter >= btnDuring,
-                delStayedConstantDuring: delBefore > 0 && delBefore === delDuring,
-                delStayedConstantAfter: delBefore > 0 && delBefore === delAfter,
-            };
-        }"""
-    )
-    assert long_locale_check == {
-        "expandHasWidthAnim": True,
-        "retractHasWidthAnim": True,
-        "btnExpandedNearPeak": True,
-        "delStayedConstantDuring": True,
-        "delStayedConstantAfter": True,
-    }
+    assert all(s["label"] and s["stable"] and s["width"] == 32 for s in states), states
+    assert len({s["label"] for s in states}) == 3 and states[0] == states[-1]
+    assert states[0]["wave"] > 0 and len({(s["wave"], s["more"]) for s in states}) == 1
 
 
 @pytest.mark.frontend
@@ -4976,9 +5273,10 @@ def test_voice_clone_import_table_no_overflow_single_line_seg_star_radio_and_dar
             seg_audit = page.evaluate(
                 """() => {
                     const segs = Array.from(document.querySelectorAll('.clone-method-toggle.nk-seg'));
-                    const segTops = segs.map((s) => Math.round(s.getBoundingClientRect().top));
+                    const [source, method] = segs.map(s => s.getBoundingClientRect());
                     return {
-                        alignedAcrossGrid: segTops.length >= 2 && Math.max(...segTops) - Math.min(...segTops) <= 2,
+                        alignedAcrossGrid: segs.length === 2 && method.top >= source.bottom
+                            && Math.abs((source.left + source.right - method.left - method.right) / 2) <= 2,
                         items: segs.map((seg) => {
                             const rect = seg.getBoundingClientRect();
                             const btns = Array.from(seg.querySelectorAll('button')).filter((b) => !b.hidden && b.getBoundingClientRect().width > 0);
