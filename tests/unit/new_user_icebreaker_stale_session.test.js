@@ -707,7 +707,8 @@ function assertCandyChat(f, branch, claimed = false) {
 // Day 1 in the live fifteen-day tutorial. Old numbered snapshots above keep
 // exercising the original graph. The fixture below shares their real chat bridge.
 async function shortMeeting({ lang = 'zh-CN', decisions = [], restore, desktop = false, play, request, now, boolAck,
-  prior = 'icebreaker-day1-candy-prior', owner, expectPrompt = true, replay = false, prepareSeat, prepareAfterChat, stateUnavailable, appState } = {}) {
+  prior = 'icebreaker-day1-candy-prior', owner, expectPrompt = true, replay = false, prepareSeat, prepareAfterChat, stateUnavailable, appState,
+  waitForOpening = true } = {}) {
   const lines = require('../../static/tutorial/yui15/dialogue/' + lang + '.json');
   const locale = require('../../static/tutorial/icebreaker/locales/' + lang + '.json');
   const messages = [], prompts = [], calls = [], clips = [], attempts = [], bridge = [];
@@ -770,8 +771,10 @@ async function shortMeeting({ lang = 'zh-CN', decisions = [], restore, desktop =
     emit('neko:avatar-floating-guide-complete', detail);
     emit('neko:tutorial-completed', detail);
   }
-  if (expectPrompt) assert.ok(await waitFor(() => prompts.length > 0));
-  else assert.ok(await waitFor(() => !page.NekoNewUserIcebreakerState.isPeriodActive()));
+  if (waitForOpening) {
+    if (expectPrompt) assert.ok(await waitFor(() => prompts.length > 0));
+    else assert.ok(await waitFor(() => !page.NekoNewUserIcebreakerState.isPeriodActive()));
+  }
   const hiding = () => waitFor(() => session()?.nodeId === 'seat-1604'
     && !session()?.choiceInFlight && !session()?.freeTextInFlight);
   return {calls, page, session, prompts, clips, messages, submit, emit, hiding, attempts, setPromptCalls, events, bridge, cleared};
@@ -1739,6 +1742,46 @@ function startPetSwitch(f) {
     f.page.appState.isSwitchingCatgirl = false;
     f.emit('neko-character-switch-settled');
   };
+}
+
+for (const clip of [1601, 1604]) {
+  for (const commit of [false, true]) {
+    test('seat question ' + clip + ' being appended waits for switch ' + (commit ? 'commit' : 'rollback'), async () => {
+      let acknowledge;
+      const f = await shortMeeting({desktop:clip === 1604, waitForOpening:false, request(route, body) {
+        if (route === 'context' && body.role === 'assistant' && body.event.node_id === 'seat-' + clip) {
+          return new Promise(resolve => { acknowledge = resolve; });
+        }
+      }});
+      if (clip === 1604) {
+        assert.ok(await waitFor(() => f.prompts.at(-1)?.seatStage === 'question'));
+        f.submit('A');
+      }
+      assert.ok(await waitFor(() => acknowledge));
+      const id = f.session().sessionId;
+      const settle = startPetSwitch(f);
+      acknowledge({ok:true});
+      assert.ok(await waitFor(() => f.page.NekoNewUserIcebreakerState.readStore().days?.['1']?.nodeId === 'seat-' + clip));
+      assert.equal(f.session()?.sessionId, id);
+      assert.equal(f.clips.includes(clip), false);
+      assert.equal(f.calls.some(c => c.route === 'route/end'), false);
+      settle(commit);
+      if (commit) {
+        assert.ok(await waitFor(() => f.calls.some(c => c.route === 'route/end')));
+        assert.equal(f.session(), null);
+        assert.equal(f.page.NekoNewUserIcebreakerState.readStore().days['1'].seatInterrupted, true);
+        assert.equal(f.clips.includes(clip), false);
+      } else {
+        assert.ok(await waitFor(() => f.prompts.at(-1)?.seatStage === 'question' && f.clips.includes(clip)));
+        assert.equal(f.session()?.sessionId, id);
+        assert.equal(f.session()?.nodeId, 'seat-' + clip);
+        assert.equal(f.prompts.at(-1).options.length, 2);
+        assert.equal(f.clips.filter(c => c === clip).length, 1);
+        assert.equal(f.messages.filter(m => m.icebreaker?.seatClip === clip).length, 1);
+        assert.equal(currentSkip(f)(), true);
+      }
+    });
+  }
 }
 
 for (const action of ['choose', 'release']) {

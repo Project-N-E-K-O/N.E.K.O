@@ -3209,6 +3209,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             sessionId: sessionId,
             gameType: String(payload.gameType || 'new_user_icebreaker'),
             ...(waiting || seatStage === 'question' ? { seatStage } : {}),
+            // The pet can retry before this window has restored its snapshot.
+            ...(!story && !I.state.choicePrompt && seatStage === 'question' && payload.retryRequestId
+                ? { retryRequestId: payload.retryRequestId } : {}),
             ...(payload.day1SeatHint === 'seat' || payload.day1SeatHint === 'reply' || payload.day1SeatHint === 'hide'
                 ? { day1SeatHint: payload.day1SeatHint } : {}),
             options: cleanedOptions,
@@ -4417,6 +4420,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
     }
     I.isLiveAssistantTurnComplete = isLiveAssistantTurnComplete;
 
+    // Keep unaccepted text local to this renderer and out of serialized
+    // snapshots. A successful switch drops the snapshot without a restore.
+    const seatSwitchDrafts = new WeakMap<SwitchSnapshot, { sessionId: string; requestId: string; text: string }>();
+
     I.captureSwitchSnapshot = function captureSwitchSnapshot() {
         requireHostFields(I, 'state');
         var pipelineForSnap = window.AssistantTurnPipeline;
@@ -4446,7 +4453,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             || pipelineTurnUnsealedAtCapture
             || lifecycleTurnActiveAtCapture
         );
-        return {
+        const snapshot: SwitchSnapshot = {
             messages: I.state.messages.map<HostMessage>(requireBinding(I, 'cloneMessage')),
             choicePrompt: cloneChoicePrompt(I.state.choicePrompt),
             launchedMiniGameSessionIds: Object.keys(I.state._launchedMiniGameSessionIds || {}),
@@ -4466,6 +4473,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             ),
             hadIncompleteAssistantTurn: hadIncompleteAssistantTurn
         };
+        const prompt: IcebreakerPrompt | null = snapshot.choicePrompt;
+        if (prompt?.source === 'new_user_icebreaker' && !prompt.story && prompt.seatStage === 'waiting'
+            && icebreakerRequestId) {
+            const text = I.state.pendingRollbackDrafts[icebreakerRequestId];
+            if (text) seatSwitchDrafts.set(snapshot, { sessionId: prompt.sessionId, requestId: icebreakerRequestId, text });
+        }
+        return snapshot;
     }
 
     I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot: SwitchSnapshot, options?: SwitchOptions) {
@@ -4533,6 +4547,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             }
         }
 
+        const seatDraft = seatSwitchDrafts.get(snapshot);
+        seatSwitchDrafts.delete(snapshot);
+        const hadLivePrompt = !!I.state.choicePrompt;
         // Story prompts belong to a live renderer. A character-switch rollback
         // may restore history, but cannot resurrect an already dismissed route.
         if (!I.state.choicePrompt && snapshot.choicePrompt && !retiredStories.has(snapshot.choicePrompt.sessionId)
@@ -4541,6 +4558,20 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             // Restoring a draft can bring back the options, not the first-use hint.
             if (I.state.choicePrompt) delete I.state.choicePrompt.day1SeatHint;
             scheduleChoicePromptReveal();
+        }
+
+        const prompt: IcebreakerPrompt | null = I.state.choicePrompt;
+        if (seatDraft && prompt?.sessionId === seatDraft.sessionId && prompt.source === 'new_user_icebreaker'
+            && !prompt.story && !retiredStories.has(prompt.sessionId) && !hasLivePostClearMessages
+            && !icebreakerRequestId && !I.state.rollbackDraft && !I.state.pendingRollbackDrafts[seatDraft.requestId]) {
+            // A waiting echo from the pet means acceptance. Only a restored
+            // wait or a matching retry may recover the original submission.
+            const retry = prompt.seatStage === 'question' && prompt.retryRequestId === seatDraft.requestId;
+            if (retry || (!hadLivePrompt && prompt.seatStage === 'waiting')) {
+                I.state.pendingRollbackDrafts[seatDraft.requestId] = seatDraft.text;
+                if (retry) requireBinding(I, 'rollbackLastDraft')(seatDraft.requestId);
+                else icebreakerRequestId = seatDraft.requestId;
+            }
         }
 
         if (Array.isArray(snapshot.launchedMiniGameSessionIds) && snapshot.launchedMiniGameSessionIds.length > 0) {

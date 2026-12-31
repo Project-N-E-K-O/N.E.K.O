@@ -2056,7 +2056,7 @@
         }) : appendAssistantChatMessage(text, {
             day: session.day, nodeId: nodeId, voiceKey: node.voiceKey || ''
         }, session);
-        return append.then(function (message) {
+        return append.then(async function (message) {
             if (activeSession !== session || session.nodeId !== nodeId) return false;
             if (!didAppendChatMessage(message)) {
                 if (activeSession === session && session.nodeId === nodeId) {
@@ -2074,10 +2074,10 @@
                 updatedAt: Date.now()
             });
             if (line) {
-                if (!seatCurrent(session)) {
-                    interruptSeat();
-                    return false;
-                }
+                // The message can land during a switch. On rollback, play it
+                // and bind the question once, without appending a second copy.
+                if (window.appState?.isSwitchingCatgirl) await window.appCharacter?.waitForSwitchSettlement?.();
+                if (!continueSeatReply(session, nodeId)) return false;
                 // Normally playSeat resolves on media ended (or the silent
                 // clock). Leave room for its two-second watchdog and one IPC hop
                 // if the player disappears before it can release the options.
