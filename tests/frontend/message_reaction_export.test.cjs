@@ -50,7 +50,7 @@ function fixture(messages = [message()]) {
       throw new Error(`Unexpected element: ${tag}`);
     },
   };
-  const window = { document, URL: url, location: { href: 'http://localhost/chat' },
+  const window = { document, URL: url, location: { href: 'http://localhost/chat' }, setInterval, clearInterval,
     reactChatWindowHost: { getState() { return host; } },
     matchMedia() { return { matches: false }; }, addEventListener() {} };
   class Image {
@@ -104,6 +104,68 @@ test('inline export waits for the file to close and a second cancelled save stay
   assert.equal(f.downloads.length, 0);
   assert.equal(f.errors.length, 0);
   assert.equal(f.api.getCompactInlineOptions().state.isExporting, false);
+});
+
+test('an inline save restores the preview selection before waiting and keeps subsequent edits', async () => {
+  const f = fixture();
+  const state = f.internal.state;
+  const originalIds = state.selectedIds;
+  const picker = Promise.withResolvers();
+  f.window.showSaveFilePicker = () => picker.promise;
+  const saving = f.api.downloadCompactInlineSelection({ messageIds: ['user-1'], format: 'markdown' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.isExporting, true);
+  assert.equal(state.selectedIds, originalIds);
+  assert.equal(state.exportFormat, 'image');
+  const nextIds = new Set(['new-selection']);
+  state.selectedIds = nextIds;
+  state.exportFormat = 'markdown';
+  state.imageExportFormat = 'webp';
+  picker.reject(new DOMException('Cancelled', 'AbortError'));
+  await saving;
+  assert.equal(state.isExporting, false);
+  assert.equal(state.selectedIds, nextIds);
+  assert.equal(state.exportFormat, 'markdown');
+  assert.equal(state.imageExportFormat, 'webp');
+  assert.equal(f.downloads.length, 0);
+});
+
+test('closing a preview releases a stuck save without a toast and allows another export', async () => {
+  const f = fixture();
+  const toasts = [];
+  f.window.showStatusToast = text => toasts.push(text);
+  let poll;
+  f.window.setInterval = callback => { poll = callback; return 42; };
+  f.window.clearInterval = id => { assert.equal(id, 42); poll = undefined; };
+  const previewWindow = {
+    document: f.window.document, URL: f.window.URL, closed: false,
+    nekoHost: { waitForBlobDownload: () => new Promise(() => {}) },
+  };
+  Object.assign(f.internal.state, { allMessages: f.host.messages, selectedIds: new Set(['user-1']), previewWindow });
+  const saving = f.internal.handleDownloadClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.downloads.length, 1);
+  assert.equal(f.internal.state.isExporting, true);
+  previewWindow.closed = true;
+  poll();
+  await saving;
+  assert.equal(poll, undefined);
+  assert.equal(f.internal.state.isExporting, false);
+  assert.deepEqual(toasts, []);
+  f.window.nekoHost = { waitForBlobDownload: async () => 'completed' };
+  await f.api.downloadCompactInlineSelection({ messageIds: ['user-1'], format: 'markdown' });
+  assert.equal(f.downloads.length, 2);
+  assert.deepEqual(toasts, ['Conversation exported successfully']);
+});
+
+test('a blocked picker before file selection falls back to a single unconfirmed download', async () => {
+  const f = fixture();
+  const toasts = [];
+  f.window.showStatusToast = text => toasts.push(text);
+  f.window.showSaveFilePicker = async () => { throw new DOMException('Blocked', 'SecurityError'); };
+  await f.api.downloadCompactInlineSelection({ messageIds: ['user-1'], format: 'markdown' });
+  assert.equal(f.downloads.length, 1);
+  assert.deepEqual(toasts, []);
 });
 
 test('a failed file close releases the export without reporting success or starting another download', async () => {

@@ -2694,11 +2694,28 @@ export function init(): void {
                 hostWindow = window;
             }
         }
-        const result = await saveExportBlob(hostWindow, fileName, blob);
+        const saving = saveExportBlob(hostWindow, fileName, blob);
+        const result = hostWindow === window ? await saving : await waitForPreviewSave(hostWindow, saving);
         if (result === 'completed') {
             showToast('chat.exportSuccess', 'Conversation exported successfully');
         } else if (result === 'interrupted') {
             showToast('chat.exportActionFailed', 'Export failed. Please try again.', 4000);
+        }
+    }
+
+    async function waitForPreviewSave(preview: PreviewWindow, saving: Promise<DownloadResult>): Promise<DownloadResult> {
+        // A destroyed popup can leave its promises pending forever. Run the
+        // close check in the opener, which owns the shared export lock.
+        let timer: number | undefined;
+        const closed = new Promise<DownloadResult>((resolve) => {
+            timer = window.setInterval(() => {
+                if (preview.closed || state.previewWindow !== preview) resolve('unknown');
+            }, 250);
+        });
+        try {
+            return await Promise.race([saving, closed]);
+        } finally {
+            window.clearInterval(timer);
         }
     }
 
@@ -2712,7 +2729,11 @@ export function init(): void {
                 handle = await hostWindow.showSaveFilePicker({ suggestedName: fileName });
             } catch (error) {
                 // The picker can belong to a different window, with its own DOMException.
-                if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') return 'cancelled';
+                const name = error && typeof error === 'object' && 'name' in error ? error.name : '';
+                if (name === 'AbortError') return 'cancelled';
+                if (name === 'SecurityError' || name === 'NotAllowedError') {
+                    return downloadExportBlob(hostWindow, fileName, blob);
+                }
                 throw error;
             }
             let stream: FileSystemWritableFileStream | undefined;
@@ -2727,6 +2748,10 @@ export function init(): void {
             }
         }
 
+        return downloadExportBlob(hostWindow, fileName, blob);
+    }
+
+    async function downloadExportBlob(hostWindow: PreviewWindow, fileName: string, blob: Blob): Promise<DownloadResult> {
         var hostDoc = hostWindow.document;
         var hostURL = hostWindow.URL || hostWindow.webkitURL || URL;
         var url = hostURL.createObjectURL(blob);
@@ -3863,10 +3888,12 @@ export function init(): void {
         if (state.isExporting) return;
         state.isExporting = true;
         try {
+            let data: ExportDocument | undefined;
             await runCompactInlineExportAction(options, async function (entries) {
-                var data = await buildExportDocument(entries, state.exportFormat);
-                await downloadExportFile(data.fileName, data.content, data.contentType, window);
+                data = await buildExportDocument(entries, state.exportFormat);
             });
+            // Release the temporary selection before waiting on the user's save dialog.
+            if (data) await downloadExportFile(data.fileName, data.content, data.contentType, window);
         } catch (error) {
             logExportError('downloadCompactInlineSelection', error);
             showToastMessage(getErrorMessage(error), 4000);
@@ -3889,6 +3916,7 @@ export function init(): void {
         if (modal) modal.downloadButton.disabled = true;
         try {
             var payload = await getOrBuildPreviewPayload(entries, state.exportFormat);
+            if (modal !== state.previewModal || state.previewWindow?.closed) return;
             var data = payload.exportData;
             await downloadExportFile(data.fileName, data.content, data.contentType);
         } catch (error) {
