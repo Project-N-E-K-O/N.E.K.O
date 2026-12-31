@@ -1,8 +1,9 @@
 """Typed media parts for push_message. Never fetch plugin-supplied URLs."""
 from typing import Any, BinaryIO
 
-from config.video_media import MAX_VIDEO_BYTES as MAX_VIDEO_BYTES, VIDEO_TYPES
-
+# SDK distributions cannot import host config. A contract test pins both sides.
+MAX_VIDEO_BYTES = 512 * 1024 * 1024
+VIDEO_TYPES = ("video/mp4", "video/webm")
 VIDEO_CHUNK = 512 * 1024
 VIDEO_INPUTS = VIDEO_TYPES + ("video/quicktime", "video/x-matroska", "video/x-m4v", "video/3gpp", "video/3gpp2")
 

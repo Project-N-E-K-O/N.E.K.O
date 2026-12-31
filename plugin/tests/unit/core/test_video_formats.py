@@ -5,6 +5,14 @@ import pytest
 from plugin.core.video_store import _has_doctype, _validate
 
 
+def test_sdk_matches_host_playback_contract():
+    from config import video_media
+    from plugin.sdk.shared.core import media
+
+    assert media.MAX_VIDEO_BYTES == video_media.MAX_VIDEO_BYTES
+    assert media.VIDEO_TYPES == video_media.VIDEO_TYPES
+
+
 def test_webm_requires_exactly_one_complete_doctype():
     def _is_webm(data):
         return _has_doctype(data, b"webm")
@@ -46,12 +54,16 @@ def test_remux(fmt, mime, codec, target):
         stream = out.add_stream(codec, rate=10)
         stream.metadata.update(options)
         if codec == "libx265":
-            stream.codec_context.codec_tag = "hvc1"
+            stream.options = {"tune": "zerolatency", "x265-params": "bframes=0:log-level=error"}
         stream.width = stream.height = 64
         frame = av.VideoFrame(64, 64, "yuv420p")
         for plane in frame.planes:
             plane.update(bytes(plane.buffer_size))
+        frame.pts = 0
         out.mux(stream.encode(frame))
+        if codec == "libx265":
+            frame.pts = 1
+            out.mux(stream.encode(frame))
         out.mux(stream.encode())
     result = BytesIO()
     if options:

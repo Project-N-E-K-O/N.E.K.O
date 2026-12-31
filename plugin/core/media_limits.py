@@ -17,20 +17,28 @@ class UploadGate:
         self._queue = deque()
         self._lock = threading.Lock()
 
-    async def acquire(self, owner):
+    def _check_rate_locked(self, owner):
         now = time.monotonic()
+        while self._recent and self._recent[0][0] <= now - 60:
+            self._recent.popleft()
+        if (len(self._recent) >= self.total or
+                sum(name == owner for _, name in self._recent) >= self.per_plugin):
+            raise RuntimeError("media rate limit exceeded (rolling 60 seconds)")
+        return now
+
+    def _admit_locked(self, owner):
+        now = self._check_rate_locked(owner)
+        self._owners.add(owner)
+        self._recent.append((now, owner))
+
+    async def acquire(self, owner):
         with self._lock:
-            while self._recent and self._recent[0][0] <= now - 60:
-                self._recent.popleft()
-            if (len(self._recent) >= self.total or
-                    sum(name == owner for _, name in self._recent) >= self.per_plugin):
-                raise RuntimeError("media rate limit exceeded (rolling 60 seconds)")
-            self._recent.append((now, owner))
             if owner in self._owners or owner in self._queue:
                 raise RuntimeError("media upload already pending")
             if not self._queue and len(self._owners) < self.active:
-                self._owners.add(owner)
+                self._admit_locked(owner)
                 return
+            self._check_rate_locked(owner)
             if len(self._queue) >= self.waiting:
                 raise RuntimeError("media queue full")
             self._queue.append(owner)
@@ -40,8 +48,8 @@ class UploadGate:
                     await asyncio.sleep(0.02)
                     with self._lock:
                         if self._queue[0] == owner and len(self._owners) < self.active:
+                            self._admit_locked(owner)
                             self._queue.popleft()
-                            self._owners.add(owner)
                             return
         except BaseException:
             with self._lock:

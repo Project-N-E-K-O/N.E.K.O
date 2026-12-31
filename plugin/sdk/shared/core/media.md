@@ -47,5 +47,7 @@ per transfer, 5 seconds idle between chunks; no fallback to the JPEG lane.
 Host upload admission uses independent FIFO queues and rolling 60-second
 windows. Images: 4 active, 8 waiting (1 s), 120 requests/plugin, 480/server.
 Videos: 2 active, 4 waiting (5 s), 4 requests/plugin, 16/server.
-One active slot per plugin per type. A clip counts once, not per chunk.
+One active slot per plugin per type. Charge once at admission, not per chunk.
+Queue rejection, timeout or cancellation before admission consumes no quota.
+An upload that fails after admission still counts.
 Do not retry immediately after rejection. Limits are per plugin server process.
