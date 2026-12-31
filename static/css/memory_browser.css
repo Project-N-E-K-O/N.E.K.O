@@ -248,10 +248,8 @@
     opacity: 0;
     transform: translateX(3px);
     pointer-events: none;
-    transition:
-        opacity 120ms ease,
-        transform 120ms ease,
-        visibility 0s linear 120ms;
+    /* 退出时名字立即恢复宽度，气泡也要立即隐藏。 */
+    transition: none;
 }
 
 .memory-role-source:hover .memory-role-source-tooltip,
@@ -261,9 +259,18 @@
     transform: translateX(0);
 }
 
+/* 等到悬停提示出现再给它留位置，键盘焦点移走时鼠标仍在图标上也一样。 */
+@keyframes memory-role-source-wait {
+    from {
+        position: absolute;
+        visibility: hidden;
+    }
+}
+
 .memory-role-source:hover .memory-role-source-tooltip {
     position: static;
-    transition-delay: 280ms, 280ms, 0s;
+    animation: memory-role-source-wait 0s 280ms backwards;
+    transition: opacity 120ms ease 280ms, transform 120ms ease 280ms;
 }
 
 /* 键盘焦点停留期间来源一直可见。用按钮原有的高度分两行显示，保留名字的完整宽度。 */
@@ -291,6 +298,7 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    animation: none;
     transition: none;
 }
 

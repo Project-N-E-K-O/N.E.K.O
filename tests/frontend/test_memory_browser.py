@@ -4491,9 +4491,17 @@ def test_memory_browser_role_name_scrolls_only_while_source_takes_its_space(
     overflow = re.compile(r"\bis-name-overflowing\b")
     role.hover()
     expect(role).not_to_have_class(overflow)
-    role.locator(".memory-role-source").hover()
+    label = role.locator(".memory-role-name")
+    width = label.evaluate("el => el.clientWidth")
+    source = role.locator(".memory-role-source")
+    # Sample on entry, before the tooltip delay expires, even if the test runner is busy.
+    source.evaluate("""el => el.addEventListener('pointerenter', () => {
+        el.dataset.entryWidth = el.closest('button').querySelector('.memory-role-name').clientWidth;
+    }, { once: true })""")
+    source.hover()
+    assert source.get_attribute("data-entry-width") == str(width)
     expect(role).to_have_class(overflow)
-    assert role.locator(".memory-role-name").evaluate(
+    assert label.evaluate(
         """name => parseFloat(name.style.getPropertyValue('--memory-role-name-shift'))
             === name.parentElement.clientWidth - name.scrollWidth"""
     )
@@ -4509,8 +4517,8 @@ def test_memory_browser_keyboard_focus_keeps_role_name_width(
     name = "Commander Alexandra W"
     mock_page.emulate_media(reduced_motion=motion)
     _install_ready_memory_browser_routes(
-        mock_page, seed_memory_file, recent_files=[f"recent_{name}.json"],
-        current_catgirl=name, card_origins={name: "steam"},
+        mock_page, seed_memory_file, recent_files=[f"recent_{name}.json", "recent_另一位.json"],
+        current_catgirl=name, card_origins={name: "steam", "另一位": "steam"},
     )
     mock_page.goto(f"{running_server}/memory_browser")
     roles = mock_page.locator("#memory-file-list")
@@ -4531,6 +4539,13 @@ def test_memory_browser_keyboard_focus_keeps_role_name_width(
     expect(source).to_be_visible()
     assert label.evaluate("el => el.getBoundingClientRect().bottom") <= source.bounding_box()["y"]
     assert roles.evaluate("list => list.scrollHeight === list.clientHeight")
+    # Waiting for the tooltip to disappear would miss a bubble flashing over the previous name.
+    source.evaluate("""el => document.addEventListener('focusin', () => {
+        el.dataset.onBlur = getComputedStyle(el).visibility;
+    }, { once: true })""")
+    mock_page.keyboard.press("Tab")
+    expect(roles.locator('.cat-btn[data-catname="另一位"]')).to_be_focused()
+    assert source.get_attribute("data-on-blur") == "hidden"
     if motion == "reduce":
         trigger.focus()
         role.locator(".memory-role-source").hover()
