@@ -3438,8 +3438,9 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
                     res = await orig_exec(session_id, payload)
                     # Recreate same-ID file with new generation after call-first's token is staged.
                     raw_v1 = space_note_path.read_text(encoding="utf-8")
+                    replacement_created = "2099-01-02" if str(ent_m.created) == "2099-01-01" else "2099-01-01"
                     space_note_path.write_text(
-                        raw_v1.replace(f"created: {ent_m.created}", "created: 2027-01-01").replace(
+                        raw_v1.replace(f"created: {ent_m.created}", f"created: {replacement_created}").replace(
                             "Managed body v1.", "Managed body v2."
                         ),
                         encoding="utf-8",
