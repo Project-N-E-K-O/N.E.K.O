@@ -1,4 +1,5 @@
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 
@@ -279,7 +280,7 @@ async def test_disk_full_does_not_stop_receiver(monkeypatch):
         b"secret:" + b"b" * 16 + b"\xff",
     ]
     with pytest.raises(asyncio.CancelledError):
-        await video_store.receive_videos(socket, "secret", "demo")
+        await video_store.receive_videos(socket, SimpleNamespace(uplink_token="secret"), "demo")
     broken.write.assert_called_once()
     broken.close.assert_called_once()
     publish.assert_called_once_with("demo", good, "video/mp4", token=ANY)
@@ -308,7 +309,7 @@ async def test_new_first_chunk_replaces_interrupted_upload(monkeypatch):
     files = [BytesIO(), BytesIO()]
     monkeypatch.setattr(video_store.tempfile, "TemporaryFile", Mock(side_effect=files))
     with pytest.raises(asyncio.CancelledError):
-        await video_store.receive_videos(socket, "secret", "demo")
+        await video_store.receive_videos(socket, SimpleNamespace(uplink_token="secret"), "demo")
     assert socket.send.await_args_list == [call(b"error"), call(b"next"), call(b"next")]
     assert limits.release.call_count == limits.acquire.await_count == 2
     assert all(f.closed for f in files)
@@ -339,7 +340,7 @@ async def test_pending_confirmation_key_cannot_be_reused(monkeypatch):
     socket.recv.return_value = b"secret:" + key + packet
 
     with pytest.raises(asyncio.CancelledError):
-        await video_store.receive_videos(socket, "secret", "demo")
+        await video_store.receive_videos(socket, SimpleNamespace(uplink_token="secret"), "demo")
 
     assert socket.send.await_args_list == [call(b"error")]
     gate.acquire.assert_not_awaited()

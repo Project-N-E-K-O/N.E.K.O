@@ -245,7 +245,7 @@ class PluginCommunicationResourceManager:
             from plugin.core.video_store import receive_videos
 
             self._video_consumer_task = asyncio.create_task(receive_videos(
-                self.transport.video_socket, self.transport.uplink_token, self.plugin_id
+                self.transport.video_socket, self.transport, self.plugin_id
             ))
         if self.process_status is not None and (self._process_watch_task is None or self._process_watch_task.done()):
             self._process_watch_task = asyncio.create_task(self._watch_process())

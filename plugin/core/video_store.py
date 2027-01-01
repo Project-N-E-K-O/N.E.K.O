@@ -225,8 +225,17 @@ def _expire_unconfirmed(key: bytes, expected_token: str) -> None:
         _close_temp(record[2])
 
 
-async def receive_videos(socket, secret: str, owner: str) -> None:
+def _authenticated_payload(frame: bytes, secret: str) -> bytes | None:
+    if not secret:
+        return None
     prefix = secret.encode() + b":"
+    if not secrets.compare_digest(frame[:len(prefix)], prefix):
+        return None
+    # A memoryview of the original frame would retain the credential across awaits.
+    return frame[len(prefix):]
+
+
+async def receive_videos(socket, transport, owner: str) -> None:
     current = None
     pending = None
     deadline = 0.0
@@ -256,16 +265,16 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                 discard_pending()
             if not await socket.poll(1000):
                 continue
-            frame = await socket.recv()
+            payload = _authenticated_payload(await socket.recv(), transport.uplink_token)
             reply = b"error"
             try:
                 if socket.getsockopt(zmq.RCVMORE):
                     while socket.getsockopt(zmq.RCVMORE):
                         await socket.recv()
                     continue
-                if not secrets.compare_digest(frame[:len(prefix)], prefix):
+                if payload is None:
                     continue
-                packet = memoryview(frame)[len(prefix):]
+                packet = memoryview(payload)
                 if len(packet) == 17 and packet[16] == 0xFF:
                     key = bytes(packet[:16])
                     with _lock:

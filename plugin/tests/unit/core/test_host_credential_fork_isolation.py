@@ -54,6 +54,10 @@ def isolate_live_credentials(monkeypatch):
 
 
 class _FakeTransport:
+    @property
+    def uplink_token(self):
+        return self._uplink_token
+
     def __init__(self, token: str) -> None:
         self._uplink_token = token
         self.downlink_endpoint = "tcp://127.0.0.1:5555"
@@ -186,9 +190,55 @@ def test_transport_is_tracked_before_host_registration():
         transport.close()
 
 
+@pytest.fixture
+def paused_video_receiver():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from plugin.core.video_store import receive_videos
+
+    transport = _FakeTransport("video-test-token")
+    socket = AsyncMock()
+    socket.poll.return_value = True
+    socket.getsockopt = Mock(return_value=0)
+    socket.recv.return_value = b"video-test-token:" + bytes(16) + b"\xff"
+
+    async def pause(reply):
+        await asyncio.sleep(0)
+
+    socket.send.side_effect = pause
+    receiver = receive_videos(socket, transport, "demo")
+    try:
+        receiver.send(None)
+        socket.send.assert_awaited_once()
+        yield receiver
+    finally:
+        receiver.close()
+
+
+def _video_receiver_scrubbed(receiver):
+    values = receiver.cr_frame.f_locals
+    if values["transport"].uplink_token:
+        return False
+    for value in values.values():
+        if isinstance(value, memoryview):
+            value = value.obj
+        if isinstance(value, bytes) and b"video-test-token" in value:
+            return False
+        if isinstance(value, str) and "video-test-token" in value:
+            return False
+    return True
+
+
+@pytest.mark.plugin_unit
+def test_video_receiver_drops_credentials_on_scrub(paused_video_receiver):
+    _scrub()
+    assert _video_receiver_scrubbed(paused_video_receiver)
+
+
 @pytest.mark.plugin_unit
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork")
-def test_real_fork_scrubs_inflight_sibling_credentials(monkeypatch):
+def test_real_fork_scrubs_inflight_sibling_credentials(monkeypatch, paused_video_receiver):
     import select
     import signal
 
@@ -207,6 +257,7 @@ def test_real_fork_scrubs_inflight_sibling_credentials(monkeypatch):
         os.close(read_fd)
         valid = (
             not sibling.transport._uplink_token
+            and _video_receiver_scrubbed(paused_video_receiver)
             and not sibling._model_gateway_options
             and own._model_gateway_options == {"token": "own-token"}
             and not fake_state._plugin_downlink_senders
@@ -217,6 +268,7 @@ def test_real_fork_scrubs_inflight_sibling_credentials(monkeypatch):
     try:
         assert select.select([read_fd], [], [], 5)[0], "fork child did not finish"
         assert os.read(read_fd, 16) == b"ok"
+        assert paused_video_receiver.cr_frame.f_locals["transport"].uplink_token == "video-test-token"
         assert sibling.transport._uplink_token == "sibling-token"  # Parent is unchanged.
     finally:
         os.close(read_fd)
