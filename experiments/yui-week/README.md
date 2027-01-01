@@ -10,9 +10,10 @@
 
 ## 主应用配音
 
-从仓库根目录运行下列命令。默认检查只需要 Node.js 和仓库里的静态文件。它核对八种语言的台词、字幕、帧数、码率、音频头和正文校验码，并按编码延迟与尾部填充计算精确采样点数。
+正常构建会校验并解包教程语音。若要在新检出的工作树中单独检查配音，从仓库根目录运行下列命令。第一条命令准备静态文件，后两条用 Node.js 核对八种语言的台词、字幕、帧数、码率、音频头和正文校验码，并按编码延迟与尾部填充计算精确采样点数。
 
 ```powershell
+uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py
 node experiments/yui-week/extract-app.cjs --check
 node --test experiments/yui-week/extract-app.test.cjs
 ```
@@ -27,7 +28,7 @@ node experiments/yui-week/extract-app.cjs --write "$kit/encounter" --masters "$k
 node experiments/yui-week/extract-app.cjs --check --decode
 ```
 
-每种语言包含沙发藏糖 6 句、首周 87 句和第二周 36 句。八语共 1,032 句，其中 1,016 句从 WAV 母带直接编码为 96 kbps MP3。首周和第二周可能使用相同编号，路径中需保留周次。首日的 `1-105`、`1-106` 和 `1-111` 留在音库，当前流程不播放。
+主应用每种语言包含沙发藏糖 6 句、首周 68 句和第二周 36 句。八语共 880 句，其中 864 句从 WAV 母带直接编码为 96 kbps MP3。导入时仍核对旧版离线试播的首周 87 句，跳过当前教程不播放的 19 句（`1-105`、`1-106`、`1-111`、`1-801` 至 `1-809`、`1-901` 至 `1-904`、`1-1204`、`1-1301` 和 `1-1303`）。第二周的同号台词内容不同，保留全部 `2-` 录音。
 
 - `--masters` 也可通过 `YUI_AUDIO_MASTERS` 指定。`manifest.json` 按语言和录音编号列出母带路径、采样数及校验值。例如 `zh-CN/1-101` 的 `masterSha256` 指向 WAV 摘要，`mp3.original.sha256` 对应精简音库里的 128 kbps 输入，`mp3.release.sha256` 对应应用成品。藏糖六句直接从独立 WAV 编码，`mp3` 下只需 `release` 的码率和摘要。
 - 第 13 天的 `2-1302` 直接保留已确认的 128 kbps 原声。第 1 天的 `1-103` 使用新录的棒棒糖台词，直接保留已确认的 128 kbps 新录音。每种语言的 `candy/<语言>/` 必须同时提供 `1-103.wav`、`1-103.mp3` 和包含完整台词、字幕、时长、情绪及口型的 `1-103.json`。工具验证母带、录音和对白签名，不能用旧放映包的这句录音替换新录音。
@@ -38,6 +39,8 @@ node experiments/yui-week/extract-app.cjs --check --decode
 ```powershell
 node experiments/yui-week/extract-app.cjs --write-seat --seat "$kit/seat" --decode
 ```
+
+更换配音后，先核对生成的对白、逐句试听并检查字幕和口型。人工审核通过后，显式运行 `uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py --pack` 更新源包，随后用 `uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py --check` 只读校验。普通构建不会将本地改动写回源包。
 
 重新选音时，可用 `node experiments/yui-week/extract-app.cjs --review-seat --seat "$kit/seat"` 将候选签名输出到终端。逐句试听并核对字幕、情绪和口型，确认后再把输出以 UTF-8 保存为 `experiments/yui-week/dub/seat-signatures.json`。使用已审归档重建时直接沿用仓库签名。
 

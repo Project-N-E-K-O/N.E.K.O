@@ -1425,23 +1425,38 @@ test('daily guide files consume common helpers instead of redeclaring shared hel
     }
 });
 
-test('Day3 guide ships every referenced audio file', () => {
-    const audioRoot = path.join(repoRoot, 'static', 'assets/tutorial/guide-audio');
-    const day3GuideSource = fs.readFileSync(
-        path.join(repoRoot, 'static', 'tutorial/yui-guide/days/day3-interaction-guide.js'),
-        'utf8'
-    );
-    const expectedAudioFiles = Array.from(day3GuideSource.matchAll(/zhAudio\('([^']+\.mp3)'\)/g))
-        .map((match) => match[1]);
-
-    assert.ok(expectedAudioFiles.length > 0, 'Day3 guide should reference audio files');
-
-    for (const locale of ['zh', 'ja', 'en', 'ko', 'ru']) {
-        for (const audioFile of expectedAudioFiles) {
-            assert.ok(
-                fs.existsSync(path.join(audioRoot, locale, audioFile)),
-                locale + ' should ship ' + audioFile
-            );
+test('plugin handoff resolves all five retained clips across direct and fallback locales', async () => {
+    const requests = [];
+    class MetadataAudio {
+        load() {
+            if (!this.onloadedmetadata) return;
+            requests.push(this.src);
+            this.duration = 1;
+            this.onloadedmetadata();
+        }
+        pause() {}
+        removeAttribute() {}
+    }
+    const context = vm.createContext({ Audio: MetadataAudio, window: { setTimeout, clearTimeout } });
+    const { createGuideAudio } = runMigratedPartInContext('frontend/plugin-manager/src/yui-guide/audio.ts', context);
+    const clips = {
+        takeover_plugin_preview_dashboard: '有了它们，我不光能看.mp3',
+        interrupt_resist_light_1: '喵！现在是人家的教学.mp3',
+        interrupt_resist_light_2: '真是的，又在乱动鼠标.mp3',
+        interrupt_resist_light_3: '最后警告一次喵！你要.mp3',
+        interrupt_angry_exit: '人家已经忍你很久了！.mp3'
+    };
+    const locales = {
+        'zh-CN': 'zh', 'zh-TW': 'zh', en: 'en', es: 'en', pt: 'en', ja: 'ja', ko: 'ko', ru: 'ru'
+    };
+    for (const [locale, recorded] of Object.entries(locales)) {
+        const audio = createGuideAudio(() => locale);
+        for (const [voiceKey, file] of Object.entries(clips)) {
+            const duration = await audio.resolveNarrationDurationMs({ voiceKey });
+            assert.equal(duration, 1000, `${locale}:${voiceKey}`);
+            assert.equal(requests.shift(), `/static/assets/tutorial/guide-audio/${recorded}/${encodeURIComponent(file)}`);
+            const stat = fs.statSync(path.join(__dirname, 'assets/tutorial/guide-audio', recorded, file));
+            assert.ok(stat.isFile() && stat.size > 0, `${recorded}:${file}`);
         }
     }
 });

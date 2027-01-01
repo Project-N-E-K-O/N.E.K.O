@@ -486,7 +486,7 @@ test('missing or retired models fall back inside the viewport and reduced motion
 for (const [lang, key, cue, natural, first, last] of [
     ['pt', '2-1303', 0, 388, [1099, 227, 101, 100], [1080, 210, 123, 123]],
     ['ru', '2-1302', 1, 383, [1100, 227, 99, 100], [1024, 173, 194, 194]],
-    ['en', '1-105', 0, 495, [1562, 310, 134, 135], [1484, 257, 225, 224]],
+    ['en', '1-309', 0, 495, [1562, 310, 134, 135], [1484, 257, 225, 224]],
 ]) {
     test(lang + ' long cue wraps below the face without jumping across five div buttons', t => {
         const large = lang === 'en';

@@ -12,6 +12,13 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem Verify and unpack tutorial audio before handing off to the workspace build.
+uv run --no-sync python -I -X utf8 "%ROOT_DIR%\scripts\tutorial_audio.py"
+if errorlevel 1 (
+  echo [build_frontend] tutorial audio preparation failed
+  exit /b 1
+)
+
 rem --- 0. Built-in PNGTuber models ---
 uv run --no-sync python "%ROOT_DIR%\scripts\unpack_builtin_pngtuber.py"
 if errorlevel 1 (
@@ -52,6 +59,7 @@ for %%P in (plugin-manager react-neko-chat app-shell) do (
     exit /b 1
   )
 )
+set "NEKO_TUTORIAL_AUDIO_READY=1"
 call npm run build
 if errorlevel 1 (
   echo [build_frontend] workspace build failed

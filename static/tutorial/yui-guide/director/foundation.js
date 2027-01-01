@@ -643,36 +643,20 @@
     const DAY1_HOME_GUIDE = getYuiGuideDailyGuide(1) || {};
     const GUIDE_AUDIO_FILES_BY_KEY = Object.freeze(collectGuideAudioFilesByKey());
     const GUIDE_AUDIO_FILE_OVERRIDES_BY_KEY = Object.freeze(Object.assign({}, DAY1_HOME_GUIDE.audioFileOverridesByKey || {}));
+    // 七日场景和时长表仍供兼容入口使用，实际只分发插件跨窗口复用的五条录音。
     const GUIDE_AUDIO_VERSION_BY_KEY = Object.freeze({
-        avatar_floating_day2_galgame_intro: '20261228',
-        avatar_floating_day2_intro: '20261228',
-        avatar_floating_day3_intro: '20261228',
-        avatar_floating_day3_intro_voice_used: '20261228',
-        avatar_floating_day3_wrap_intro: '20261228',
-        avatar_floating_day4_intro: '20261228',
-        avatar_floating_day4_model_behavior: '20261228',
-        avatar_floating_day4_model_lock: '20261228',
-        avatar_floating_day4_privacy_mode: '20261228',
-        avatar_floating_day4_return_home: '20261228',
-        avatar_floating_day4_wrap: '20261228',
-        avatar_floating_day6_intro: '20261228',
-        avatar_floating_day6_task_hud: '20261228',
-        avatar_floating_day7_memory_review: '20261228',
-        day1_avatar_zoom_hint: '20261228',
-        day1_capsule_drag_hint: '20261228',
-        day1_history_handle: '20261228',
-        day1_screen_entry_invite: '20261228',
+        avatar_floating_day6_plugin_dashboard: '',
         interrupt_angry_exit: '20261228',
         interrupt_resist_light_1: '20261228',
         interrupt_resist_light_2: '20261228',
-        interrupt_resist_light_3: '20261228',
-        intro_greeting_reply: '20261228'
+        interrupt_resist_light_3: '20261228'
     });
 
     function guideAudioSrc(key) {
-        const files = key
-            ? (GUIDE_AUDIO_FILE_OVERRIDES_BY_KEY[key] || GUIDE_AUDIO_FILES_BY_KEY[key] || null)
-            : null;
+        if (!Object.prototype.hasOwnProperty.call(GUIDE_AUDIO_VERSION_BY_KEY, key)) {
+            return '';
+        }
+        const files = GUIDE_AUDIO_FILE_OVERRIDES_BY_KEY[key] || GUIDE_AUDIO_FILES_BY_KEY[key];
         if (!files) {
             return '';
         }

@@ -245,6 +245,11 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # This job runs the Node tests without the normal frontend build.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Verify and unpack tutorial audio
+        run: uv run --no-project python -I -X utf8 scripts/tutorial_audio.py
+
       - name: Run frontend contract tests
         run: |
           node tests/frontend/screen_inspection.mjs

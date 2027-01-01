@@ -73,13 +73,17 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
             return True
         if any(fnmatchcase(path, pattern) for pattern in _FRONTEND_INPUT_GLOBS):
             return True
-        if path in {"scripts/unpack_builtin_pngtuber.py", "scripts/unpack_builtin_live2d.py"}:
+        if path in {
+            "scripts/unpack_builtin_pngtuber.py",
+            "scripts/unpack_builtin_live2d.py",
+            "scripts/tutorial_audio.py",
+            "assets/tutorial-audio/manifest.json",
+        }:
             return True
         if path in {"build_frontend.bat", "build_frontend.sh"}:
             return True
         if path.startswith("assets/") and path.endswith(".tar.gz"):
-            # Built-in Live2D models: the build scripts unpack assets/<model>.tar.gz
-            # into static/<model>/, so a new archive needs a build to show up.
+            # The build scripts unpack Live2D models and tutorial voices into static/.
             return True
     return False
 

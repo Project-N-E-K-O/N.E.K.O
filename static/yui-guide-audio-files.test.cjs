@@ -6,7 +6,6 @@ const { readDirectorSource } = require('./yui-guide-director-test-parts.cjs');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const repoRoot = path.resolve(__dirname, '..');
 const guideAudioRoot = path.join(__dirname, 'assets', 'tutorial', 'guide-audio');
 const directorSource = readDirectorSource(__dirname);
 const supportedRecordedLocales = ['zh', 'ja', 'en', 'ko', 'ru'];
@@ -57,25 +56,28 @@ function mergeAudioFilesByKey(guides) {
     return result;
 }
 
-function collectGuideAudioDurationConfig() {
-    const start = directorSource.indexOf('const GUIDE_AUDIO_DURATIONS_BY_KEY = Object.freeze({');
-    const end = directorSource.indexOf('\n    });', start);
-    assert.ok(start >= 0 && end > start, 'expected GUIDE_AUDIO_DURATIONS_BY_KEY block');
+const packagedGuideKeys = new Set([
+    'avatar_floating_day6_plugin_dashboard',
+    'interrupt_resist_light_1',
+    'interrupt_resist_light_2',
+    'interrupt_resist_light_3',
+    'interrupt_angry_exit'
+]);
 
-    const result = {};
-    const source = directorSource.slice(start, end);
-    const entryPattern = /([A-Za-z0-9_]+): Object\.freeze\(\{([^}]+)\}\)/g;
-    let entryMatch;
-    while ((entryMatch = entryPattern.exec(source))) {
-        const durations = {};
-        const localePattern = /([a-z-]+):\s*(\d+)/g;
-        let localeMatch;
-        while ((localeMatch = localePattern.exec(entryMatch[2]))) {
-            durations[localeMatch[1]] = Number(localeMatch[2]);
-        }
-        result[entryMatch[1]] = durations;
-    }
-    return result;
+function loadDirectorWindow(guides) {
+    const context = vm.createContext({
+        window: {
+            YuiGuideDailyGuides: guides,
+            NekoGuideCore: { GUIDE_EVENTS: {} },
+            i18n: {},
+            addEventListener() {}
+        },
+        document: {},
+        navigator: {}
+    });
+    const file = path.join(__dirname, 'tutorial/yui-guide/director/foundation.js');
+    vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+    return context.window;
 }
 
 function readAudioDurationMs(audioPath, ffprobeCommand) {
@@ -96,92 +98,62 @@ function resolveFfprobeCommand() {
     }
 }
 
-test('daily tutorial round scenes have recorded audio files for supported locales', () => {
+test('legacy round scenes retain locale mappings and positive narration timings', () => {
     const guides = loadGuides();
     const audioFilesByKey = mergeAudioFilesByKey(guides);
-    const missing = [];
-
-    for (const entry of collectRoundVoiceKeys(guides)) {
-        const files = audioFilesByKey[entry.voiceKey];
-        const missingKey = `${entry.day}:${entry.sceneId}:${entry.voiceKey}`;
+    const director = loadDirectorWindow(guides).__YuiGuideDirector;
+    const scenes = collectRoundVoiceKeys(guides);
+    assert.deepEqual([...new Set(scenes.map(entry => entry.day))], [1, 2, 3, 4, 5, 6, 7]);
+    for (const { day, sceneId, voiceKey } of scenes) {
+        assert.ok(audioFilesByKey[voiceKey], `${day}:${sceneId}:${voiceKey}`);
+    }
+    for (const [key, files] of Object.entries(audioFilesByKey)) {
+        const durations = director.getGuideAudioDurationConfig(key);
         for (const locale of supportedRecordedLocales) {
-            const audioFile = files && typeof files[locale] === 'string' ? files[locale] : '';
-            if (!audioFile || !fs.existsSync(path.join(guideAudioRoot, locale, audioFile))) {
-                missing.push(`${missingKey}:${locale}:${audioFile || '<no file>'}`);
-            }
+            assert.match(files[locale], /^.+\.mp3$/, `${key}:${locale}`);
+            assert.ok(Number.isFinite(durations?.[locale]) && durations[locale] > 0, `${key}:${locale}`);
         }
     }
-
-    assert.deepEqual(missing, []);
 });
 
-test('daily tutorial audio keys have measured duration config for supported locales', (t) => {
+test('plugin compatibility clips exist and match the measured duration for all five recorded languages', t => {
+    const guides = loadGuides();
+    const audioFilesByKey = mergeAudioFilesByKey(guides);
+    const director = loadDirectorWindow(guides).__YuiGuideDirector;
     const ffprobeCommand = resolveFfprobeCommand();
-    if (!ffprobeCommand) {
-        t.skip('ffprobe unavailable; skipping measured audio duration comparison');
-        return;
-    }
-
-    const guides = loadGuides();
-    const audioFilesByKey = mergeAudioFilesByKey(guides);
-    const durationConfigByKey = collectGuideAudioDurationConfig();
-    const missing = [];
-    const mismatched = [];
-
-    for (const key of Object.keys(audioFilesByKey).sort()) {
+    if (!ffprobeCommand) t.diagnostic('ffprobe unavailable, checking file sizes and configured timings only');
+    for (const key of packagedGuideKeys) {
+        const durations = director.getGuideAudioDurationConfig(key);
         for (const locale of supportedRecordedLocales) {
-            const configuredDurationMs = durationConfigByKey[key] && durationConfigByKey[key][locale];
-            if (!Number.isFinite(configuredDurationMs)) {
-                missing.push(`${key}:${locale}`);
-                continue;
-            }
-
-            const audioFile = audioFilesByKey[key] && audioFilesByKey[key][locale];
-            if (!audioFile) {
-                missing.push(`${key}:${locale}:audio-file`);
-                continue;
-            }
-            const audioPath = path.join(guideAudioRoot, locale, audioFile);
-            const measuredDurationMs = readAudioDurationMs(audioPath, ffprobeCommand);
-            if (Math.abs(configuredDurationMs - measuredDurationMs) > 25) {
-                mismatched.push(`${key}:${locale}:configured=${configuredDurationMs}:measured=${measuredDurationMs}`);
+            const audioPath = path.join(guideAudioRoot, locale, audioFilesByKey[key][locale]);
+            const stat = fs.statSync(audioPath);
+            assert.ok(stat.isFile() && stat.size > 0, audioPath);
+            assert.ok(Number.isFinite(durations?.[locale]) && durations[locale] > 0, `${key}:${locale}`);
+            if (ffprobeCommand) {
+                const measuredMs = readAudioDurationMs(audioPath, ffprobeCommand);
+                assert.ok(Math.abs(durations[locale] - measuredMs) <= 25,
+                    `${key}:${locale}:configured=${durations[locale]}:measured=${measuredMs}`);
             }
         }
     }
-
-    assert.deepEqual(missing, []);
-    // 修改原因：教程转场和光标演出依赖这张表，必须跟实际 mp3 时长同步，不能只检查“有数字”。
-    assert.deepEqual(mismatched, []);
 });
 
-test('day4 replacement audio URLs are versioned for direct and fallback locales', () => {
+test('only packaged clips have director URLs, with the recorded locale and cache version', () => {
     const guides = loadGuides();
-    const context = vm.createContext({
-        window: {
-            YuiGuideDailyGuides: guides,
-            NekoGuideCore: { GUIDE_EVENTS: {} },
-            i18n: {},
-            addEventListener() {}
-        },
-        document: {},
-        navigator: {}
-    });
-    const file = path.join(__dirname, 'tutorial/yui-guide/director/foundation.js');
-    vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+    const audioFilesByKey = mergeAudioFilesByKey(guides);
+    const window = loadDirectorWindow(guides);
     const audioLocales = {
         'zh-CN': 'zh', 'zh-TW': 'zh', en: 'en', 'es-ES': 'en',
         'pt-BR': 'en', 'ja-JP': 'ja', 'ko-KR': 'ko', 'ru-RU': 'ru'
     };
-    for (const id of ['day4_model_lock', 'day4_return_home', 'day4_wrap']) {
-        const scene = guides[4].round.scenes.find(entry => entry.id === id);
+    for (const [key, files] of Object.entries(audioFilesByKey)) {
         for (const [locale, recorded] of Object.entries(audioLocales)) {
-            context.window.i18n.language = locale;
-            const filename = guides[4].audioFilesByKey[scene.voiceKey][recorded];
-            assert.equal(
-                context.window.__YuiGuideDirector.guideAudioSrc(scene.voiceKey),
-                `/static/assets/tutorial/guide-audio/${recorded}/${encodeURIComponent(filename)}?v=20261228`,
-                `${id}:${locale}`
-            );
+            window.i18n.language = locale;
+            const suffix = key.startsWith('interrupt_') ? '?v=20261228' : '';
+            const expected = packagedGuideKeys.has(key)
+                ? `/static/assets/tutorial/guide-audio/${recorded}/${encodeURIComponent(files[recorded])}${suffix}`
+                : '';
+            assert.equal(window.__YuiGuideDirector.guideAudioSrc(key), expected, `${key}:${locale}`);
         }
     }
 });
@@ -202,20 +174,17 @@ test('day3 proactive chat uses its own recorded line instead of the detail narra
     assert.equal(proactiveScene.voiceKey, 'avatar_floating_day3_proactive_chat');
 });
 
-test('day3 voice-used intro has recorded audio files for supported locales after day swap', () => {
+test('day3 voice-used intro retains its own locale mapping and timing after day swap', () => {
     const guides = loadGuides();
-    const audioFilesByKey = mergeAudioFilesByKey(guides);
-    const files = audioFilesByKey.avatar_floating_day3_intro_voice_used || {};
-    const missing = [];
-
+    const director = loadDirectorWindow(guides).__YuiGuideDirector;
+    const files = guides[3].audioFilesByKey;
+    const key = 'avatar_floating_day3_intro_voice_used';
+    const durations = director.getGuideAudioDurationConfig(key);
     for (const locale of supportedRecordedLocales) {
-        const audioFile = typeof files[locale] === 'string' ? files[locale] : '';
-        if (!audioFile || !fs.existsSync(path.join(guideAudioRoot, locale, audioFile))) {
-            missing.push(`${locale}:${audioFile || '<no file>'}`);
-        }
+        assert.equal(files[key][locale], '嘿嘿，前两天听到你的.mp3');
+        assert.notEqual(files[key][locale], files.avatar_floating_day3_intro[locale]);
+        assert.ok(durations[locale] > 0, locale);
     }
-
-    assert.deepEqual(missing, []);
 });
 
 test('day1 round scenes use timeline playback while specialized behavior delegates to operations', () => {

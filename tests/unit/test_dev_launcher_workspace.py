@@ -169,7 +169,13 @@ def test_shared_lock_and_all_manifests_invalidate_static_siblings(workspace):
     for path in (*FRONTEND_WORKSPACE_INPUTS, f"{PLUGIN}/package-lock.json"):
         plan = pipeline._plan_work([path])
         assert plan.frontend and plan.node_projects == (".",), path
-    for path in ("static/avatar/avatar-ui-icons.js", "scripts/unpack_builtin_live2d.py"):
+    for path in (
+        "static/avatar/avatar-ui-icons.js",
+        "scripts/unpack_builtin_live2d.py",
+        "scripts/tutorial_audio.py",
+        "assets/tutorial-audio/manifest.json",
+        "assets/tutorial-audio/zh-CN.tar.gz",
+    ):
         external = pipeline._plan_work([path])
         assert external.frontend and external.node_projects == (), path
     plan = pipeline._plan_work([f"{PLUGIN}/src/view.vue"])
@@ -290,12 +296,16 @@ def distribution_build(tmp_path):
     script_name = "build_frontend.bat" if os.name == "nt" else "build_frontend.sh"
     script = repo / script_name
     shutil.copyfile(Path(__file__).resolve().parents[2] / script_name, script)
-    env = {**os.environ, "NEKO_FRONTEND_DEPS_READY": "1", "CI_RC": "0", "BUILD_RC": "0"}
+    env = {**os.environ, "NEKO_FRONTEND_DEPS_READY": "1", "CI_RC": "0", "BUILD_RC": "0", "AUDIO_RC": "0"}
+    env.pop("NEKO_TUTORIAL_AUDIO_READY", None)
     if os.name == "nt":
         uv = shutil.which("uv.exe")
         if not uv:
             pytest.skip("Windows build script requires uv.exe")
         _write(repo / "scripts/unpack_builtin_pngtuber.py", {})
+        (repo / "scripts/tutorial_audio.py").write_text(
+            "import os\nraise SystemExit(int(os.environ['AUDIO_RC']))\n", encoding="ascii"
+        )
         unpacker = "scripts/unpack_builtin_live2d.py"
         shutil.copyfile(Path(__file__).resolve().parents[2] / unpacker, repo / unpacker)
         # A machine's native tar can reject non-ASCII ustar member names.
@@ -303,13 +313,17 @@ def distribution_build(tmp_path):
         env.update(UV_OFFLINE="1", UV_PYTHON=sys.executable, UV_NO_SYNC="1")
         env["PATH"] = os.pathsep.join([str(repo), str(Path(uv).parent), str(Path(os.environ["SystemRoot"]) / "System32")])
         (repo / "npm.cmd").write_text(
-            '@echo off\necho %*>>npm.log\nif "%1"=="ci" exit /b %CI_RC%\nexit /b %BUILD_RC%\n', encoding="ascii"
+            '@echo off\necho %*>>npm.log\nif "%1"=="ci" exit /b %CI_RC%\n'
+            'if not "%NEKO_TUTORIAL_AUDIO_READY%"=="1" exit /b 91\nexit /b %BUILD_RC%\n', encoding="ascii"
         )
         command = ["cmd", "/d", "/c", str(script)]
     else:
-        (repo / "uv").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+        (repo / "uv").write_text(
+            '#!/bin/sh\ncase "$*" in *tutorial_audio.py) exit "$AUDIO_RC" ;; esac\nexit 0\n', encoding="ascii"
+        )
         (repo / "npm").write_text(
-            '#!/bin/sh\necho "$*" >>npm.log\nif [ "$1" = ci ]; then exit "$CI_RC"; fi\nexit "$BUILD_RC"\n', encoding="ascii"
+            '#!/bin/sh\necho "$*" >>npm.log\nif [ "$1" = ci ]; then exit "$CI_RC"; fi\n'
+            '[ "$NEKO_TUTORIAL_AUDIO_READY" = 1 ] || exit 91\nexit "$BUILD_RC"\n', encoding="ascii"
         )
         for tool in ("uv", "npm"):
             (repo / tool).chmod(0o755)
@@ -317,6 +331,15 @@ def distribution_build(tmp_path):
         command = ["bash", str(script)]
 
     return repo, command, env
+
+
+def test_distribution_script_stops_before_npm_on_invalid_tutorial_audio(tmp_path, distribution_build):
+    repo, command, env = distribution_build
+    completed = subprocess.run(
+        [*command, "--deps-ready"], cwd=tmp_path, env={**env, "AUDIO_RC": "9"}, capture_output=True, timeout=30,
+    )
+    assert completed.returncode != 0, completed
+    assert not (repo / "npm.log").exists()
 
 
 def test_distribution_script_installs_once_and_returns_failure(tmp_path, distribution_build):

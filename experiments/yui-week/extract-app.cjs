@@ -8,8 +8,9 @@
 // Each <dir>/<lang>/0-1601 .. 0-1606 has a post-gain float32 WAV and a
 // six-field JSON line. Review prints only proposed signatures. Save the
 // reviewed JSON as dub/seat-signatures.json before either write command.
-// A plain check needs only Node and the checked-in files. --decode also verifies
-// every lip frame against real PCM with ffmpeg. No code from the export is run.
+// First unpack the tutorial audio via the normal build or scripts/tutorial_audio.py.
+// --decode also verifies every lip frame against real PCM with ffmpeg.
+// No code from the export is run.
 const assert = require('node:assert/strict');
 const { parseArgs } = require('node:util');
 const codec = require('./release-audio.cjs');
@@ -114,6 +115,19 @@ function seatScript(lang) {
     return Object.fromEntries(seatKeys.map(key => [key.slice(2), seat[key.slice(2)]]));
 }
 
+// Validate the complete offline inventory before selecting the app's lines.
+// The earlier candy scene, bonus games and reserved lines belong to week 1
+// of the offline preview. Week 2 uses some of the same numbers for new lines.
+const offlineOnly = new Set([
+    '1-105', '1-106', '1-111',
+    '1-801', '1-802', '1-803', '1-804', '1-805', '1-806', '1-807', '1-808', '1-809',
+    '1-901', '1-902', '1-903', '1-904', '1-1204', '1-1301', '1-1303',
+]);
+
+function appVoiceIds(week, script) {
+    return Object.keys(script).filter(id => !offlineOnly.has(week + '-' + id));
+}
+
 function scriptsFor(lang) {
     const first = dict(path.join(__dirname, 'week1-text', lang + '.json')).voice;
     const second = dict(path.join(__dirname, 'week2-copy', lang + '.json')).voice;
@@ -196,7 +210,7 @@ function extract(root, lang, scripts, candy, { lines, files }) {
         // The original Chinese first-week bank is a sparse JSON array.
         assert.deepEqual(Object.keys(voices).filter(id => voices[id] != null),
             Object.keys(script), lang + ' week ' + week + ' inventory');
-        for (const id of Object.keys(script)) {
+        for (const id of appVoiceIds(week, script)) {
             const key = week + '-' + id;
             if (key === candyKey) {
                 // The old offline scene has a different performance and script.
@@ -252,7 +266,7 @@ function validateLine(line, week, reference, tag) {
 }
 
 function checkLanguage(lang, scripts, lines, files, approved, original = false) {
-    const expected = scripts.flatMap((script, week) => Object.keys(script).map(id => week + '-' + id)).sort();
+    const expected = scripts.flatMap((script, week) => appVoiceIds(week, script).map(id => week + '-' + id)).sort();
     assert.deepEqual(Object.keys(lines).sort(), expected, lang + ' dialogue inventory');
     assert.deepEqual([...files.keys()].sort(), expected, lang + ' MP3 inventory');
     for (const key of expected) {
@@ -409,5 +423,5 @@ async function main(args) {
 }
 
 module.exports = { parseAssignment, validateMp3, validateLine, checkAll, candySignature: clipSignature, candySignatures,
-    seatApprovals, seatPackage, installedPack };
+    seatApprovals, seatPackage, installedPack, appVoiceIds };
 if (require.main === module) main(process.argv.slice(2)).catch(e => { console.error(e.message); process.exitCode = 1; });

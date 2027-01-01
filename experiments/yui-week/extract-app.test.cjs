@@ -7,14 +7,28 @@ const { checkAll, parseAssignment, validateLine, validateMp3 } = require('./extr
 const { encodeClip } = require('./release-audio.cjs');
 const lines = require('../../static/tutorial/yui15/dialogue/zh-CN.json');
 
-test('the app ships all 129 recordings per locale, without requiring the offline export', () => {
+test('app exports omit retired and bonus takes only from the first week', () => {
+    const { appVoiceIds } = require('./extract-app.cjs');
+    const first = require('./week1-text/zh-CN.json').voice;
+    const second = require('./week2-copy/zh-CN.json').voice;
+    const selected = appVoiceIds(1, first);
+    assert.equal(Object.keys(first).length, 87);
+    assert.equal(selected.length, 68);
+    assert.deepEqual(Object.keys(first).filter(id => !selected.includes(id)).map(Number), [
+        105, 106, 111, 801, 802, 803, 804, 805, 806, 807, 808, 809, 901, 902, 903, 904, 1204, 1301, 1303,
+    ]);
+    assert.deepEqual(appVoiceIds(2, second), Object.keys(second));
+    assert.deepEqual(new Set(selected.map(id => '1-' + id)), new Set(Object.keys(lines).filter(key => key.startsWith('1-'))));
+});
+
+test('the app ships 110 recordings per locale, without requiring the offline export', () => {
     const { jobs, mp3Bytes, jsonBytes } = checkAll();
-    assert.equal(jobs.length, 8 * 129);
+    assert.equal(jobs.length, 8 * 110);
     assert(mp3Bytes > 0 && jsonBytes > 0);
     const originals = jobs.filter(job => ['1-103.mp3', '2-1302.mp3'].includes(path.basename(job.file)));
     assert.equal(originals.length, 16);
-    assert.equal(jobs.length - originals.length, 1016);
-    assert.notEqual(lines['1-1301'].text, lines['2-1301'].text);
+    assert.equal(jobs.length - originals.length, 864);
+    assert.ok(!lines['1-1301'] && lines['2-1301'].text);
     assert.deepEqual(lines['1-101'].cues, [[0, lines['1-101'].text]]);
     assert.deepEqual(Array.from({ length: 6 }, (_, i) => lines['0-' + (1601 + i)].cues.length), [2, 1, 3, 1, 2, 3]);
     assert.equal(lines['2-1303'].cues.length, 5);
@@ -152,7 +166,7 @@ test('seat review pins all 48 PCM sources, their direction and the encoded resul
     for (const lang of languages) {
         const merged = installedPack(lang, approved, packs.get(lang));
         assert.equal(merged.files.size, 6);
-        assert.equal(Object.keys(merged.lines).length, 129);
+        assert.equal(Object.keys(merged.lines).length, 110);
         assert.deepEqual(merged.lines['0-1601'].frames[0], [.015, source.frames[0][1]]);
         assert.deepEqual(merged.lines['1-103'], require('../../static/tutorial/yui15/dialogue/' + lang + '.json')['1-103']);
     }

@@ -682,6 +682,8 @@ def test_builder_installs_the_locked_workspaces_before_copying_sources(dockerfil
     assert {"--ignore-scripts", "--include=optional", "--no-audit"} <= set(install.split())
     assert "&&" not in install and "||" not in install
     assert build.startswith("RUN --network=none ")
+    # Only the runtime stage has uv and the source archives.
+    assert "ENV NEKO_TUTORIAL_AUDIO_READY=1" in instructions[:build_at]
 
     # Reconstruct what npm sees in /src using the actual COPY destinations.
     workspaces = {f"frontend/{p}" for p in (*FRONTENDS, "shared-contracts", "shared-yui-guide")}
@@ -714,7 +716,11 @@ def test_builder_installs_the_locked_workspaces_before_copying_sources(dockerfil
     }
     checked = {cmd[2] for cmd in commands if cmd[:2] == ["test", "-s"]}
     assert {f"{path}/{file}" for path, files in outputs.items() for file in files} <= checked
-    runtime = (ROOT / "docker" / dockerfile).read_text(encoding="utf-8")
+    runtime = (ROOT / "docker" / dockerfile).read_text(encoding="utf-8").rsplit("\nFROM ", 1)[-1]
+    assert "NEKO_TUTORIAL_AUDIO_READY" not in runtime
+    prepare = "RUN --network=none uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py"
+    assert runtime.count(prepare) == 1
+    assert runtime.index("COPY --chown=neko:neko . /app") < runtime.index(prepare)
     transfers = re.findall(r"^COPY\s+--from=frontend-builder\s+(\S+)\s+(\S+)", runtime, re.M)
     assert set(transfers) == {(f"/src/{path}", f"/app/{path}") for path in outputs}
 
