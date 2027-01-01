@@ -28,6 +28,10 @@ Use the matching MIME type. The host validates the container and tracks:
 | video/quicktime (MOV), video/x-m4v, video/3gpp, video/3gpp2 | H.264, HEVC, VP9, AV1 | AAC, Opus |
 | video/x-matroska (MKV) | compatible MP4 or WebM pair above | must match the target container |
 
+The 60 fps limit uses average frame rate, not nominal frame rate, so variable
+frame rate video is judged by its actual average. Container timestamp rounding
+may report a 60 fps source slightly high; values up to 60.5 fps are accepted.
+
 MOV, M4V, 3GP, 3G2 and MKV inputs are remuxed locally without re-encoding.
 The returned MIME identifies the playback container (MP4 or WebM).
 Both input and output must fit the limits. Remuxing uses an additional

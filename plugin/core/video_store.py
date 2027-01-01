@@ -100,8 +100,8 @@ def _validate(
             or not 0 < video.width * video.height <= 1920 * 1080
             or max(video.width, video.height) > 1920
             or not 0 < (clip.duration or 0) <= 900 * av.time_base
-            # Prefer the source rate, then nominal base rate, over duration-rounded average rate.
-            or not 0 < (source_rate or video.base_rate or video.average_rate or 0) <= 60
+            # Use average fps; container duration rounding can report a 60 fps source slightly high.
+            or not 0 < (source_rate or video.average_rate or 0) <= 60.5
         ):
             raise ValueError("unsupported video codec, resolution, duration or frame rate")
         if mime in VIDEO_TYPES:

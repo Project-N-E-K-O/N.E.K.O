@@ -122,6 +122,45 @@ def test_mkv_remuxed_to_mp4_can_be_uploaded_again():
     assert _validate(remuxed, "video/mp4") == "video/mp4"
 
 
+def test_vfr_uses_average_rate_instead_of_nominal_rate(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    video = SimpleNamespace(
+        type="video",
+        base_rate=120,
+        average_rate=60,
+        width=64,
+        height=64,
+        codec_context=SimpleNamespace(codec=SimpleNamespace(canonical_name="h264")),
+    )
+
+    class Streams:
+        def __init__(self):
+            self.video = [video]
+            self.audio = []
+
+        def __iter__(self):
+            return iter(self.video)
+
+    class Clip:
+        duration = 1_000_000
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    clip = Clip()
+    clip.streams = Streams()
+    fake_av = SimpleNamespace(time_base=1_000_000, open=lambda *_args, **_kwargs: clip)
+    monkeypatch.setitem(sys.modules, "av", fake_av)
+    data = BytesIO(b"\x00\x00\x00\x14ftypisom")
+
+    assert _validate(data, "video/mp4") == "video/mp4"
+
+
 def test_unconfirmed_upload_expiry_preserves_existing_cache(monkeypatch):
     import time
 
