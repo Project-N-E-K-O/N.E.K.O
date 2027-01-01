@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import jinja2
 import pytest
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = jinja2.Environment(
@@ -1285,6 +1285,116 @@ def test_voice_clone_single_column_ref_language_dropdown_stays_above_voice_list(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("width, height", [(1240, 940), (390, 844)])
+def test_voice_identity_sky_and_enrollment_sequence(page: Page, width: int, height: int) -> None:
+    _mount_page(
+        page, "voice_identity", viewport=(width, height),
+        voice_status={**VOICE_IDENTITY_STATUS, "has_profile": False, "requested_enabled": False,
+                      "effective_enabled": False, "effective_reason": "no_profile"},
+        ready_selector="#voice-identity-start:disabled",
+    )
+    assert page.locator("#voice-wave line").count() == 8
+    assert page.locator("#voice-wave ellipse").count() == 2
+    assert page.locator("#voice-wave .resonance-star").count() == 2
+    assert page.locator("#voice-wave circle:visible").count() == 0
+    assert page.locator("#voice-wave .resonance-track").count() == 2
+    assert page.locator(".identity-labels span").all_text_contents() == ["参考一", "参考二", "参考三", "验证"]
+    assert page.locator(".identity-sequence").is_visible()
+    assert page.locator(".identity-sequence").text_content() == "先录 3 段参考音频，再录 1 段验证音频"
+    assert page.locator("#voice-identity-step-title").inner_text() == "让她认识你的声音"
+    assert page.locator(".identity-sequence strong").all_text_contents() == ["3 段", "1 段"]
+    intro = page.locator(".identity-intro").bounding_box()
+    steps = page.locator(".segment-progress").bounding_box()
+    assert intro["y"] + intro["height"] < steps["y"]
+    assert page.locator("#voice-identity-start").inner_text() == "开始录制第 1 段"
+    assert page.locator(".voice-identity-header h2").is_visible()
+    assert page.locator(".container-content").evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.locator("#voice-theme").click()
+    page.wait_for_selector('html[data-theme="dark"]')
+    assert "orbit-night" in page.locator(".voice-sky").evaluate(
+        "el => getComputedStyle(el, '::before').borderImageSource"
+    )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport, theme", [((1366, 1080), "light"), ((390, 844), "dark")])
+def test_voice_identity_success_layout(page: Page, viewport: tuple[int, int], theme: str) -> None:
+    _mount_page(page, "voice_identity", viewport=viewport, theme=theme)
+    page.emulate_media(reduced_motion="reduce")
+    # Exercise the result layout without requesting microphone access.
+    page.evaluate("""() => {
+        for (const id of ['enrollment', 'result', 'match-percent']) {
+            document.getElementById('voice-identity-' + id).hidden = false;
+        }
+        document.querySelector('.verification-score').textContent = '92%';
+        document.querySelector('#voice-identity-result-next').textContent = '声纹激活已关闭，可前往设置开启';
+        document.querySelector('#voice-identity-step-title').hidden = true;
+        document.querySelector('#voice-identity-actions').hidden = true;
+    }""")
+    result = page.locator(".verification-result")
+    assert result.locator(".verification-success-icon").is_visible()
+    assert result.locator(".verification-score-row").is_visible()
+    assert result.locator(".verification-result-actions button:visible").count() == 2
+    assert result.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert not page.locator(".identity-privacy").is_visible()
+    page.locator(".verification-score").evaluate("el => el.hidden = true")
+    assert not result.locator(".verification-score-row").is_visible()
+
+
+@pytest.mark.frontend
+def test_voice_identity_guide_survives_missing_ui_icons(page: Page) -> None:
+    _mount_page(page, "voice_identity")
+    page.route("**/static/neko-ui.js*", lambda route: route.abort())
+    page.reload()
+    guide = page.locator("#voice-identity-guide")
+    if guide.is_visible():
+        page.keyboard.press("Escape")
+    page.locator("#voice-identity-guide-open").click(timeout=3000)
+    guide.wait_for(state="visible", timeout=3000)
+    assert "开始录制第 1 段" in guide.inner_text()
+    page.keyboard.press("Escape")
+    assert page.locator("#voice-identity-profile-controls").is_visible()
+
+
+@pytest.mark.frontend
+def test_voice_identity_resonance_hover_and_reduced_motion(page: Page) -> None:
+    _mount_page(page, "voice_identity", viewport=(1240, 940))
+    page.emulate_media(reduced_motion="no-preference")
+    wave = page.locator(".identity-wave")
+    wave.hover()
+    assert wave.evaluate("el => el.style.getPropertyValue('--zoom')") == "1.05"
+    assert wave.locator(".resonance-light").first.evaluate(
+        "el => el.getAnimations().some(a => a.animationName === 'resonance-orbit')"
+    )
+    page.mouse.move(5, 5)
+    assert wave.evaluate("el => el.style.getPropertyValue('--zoom')") == ""
+    page.emulate_media(reduced_motion="reduce")
+    page.wait_for_function("""() => !document.querySelector('#voice-wave')
+        .getAnimations({subtree: true}).length""", timeout=2500)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(1358, 1076), (1100, 720)])
+def test_voice_identity_matches_voice_clone_stage(page: Page, viewport: tuple[int, int]) -> None:
+    _mount_page(page, "voice_clone", viewport=viewport)
+    pairs = {
+        ".container-header": ".voice-identity-header",
+        "#voice-wave": "#voice-wave",
+        ".clone-input-container": ".identity-tip",
+        ".register-voice-btn": "#voice-identity-start",
+    }
+    reference = {key: page.locator(key).bounding_box() for key in pairs}
+    _mount_page(
+        page, "voice_identity", viewport=viewport,
+        voice_status={**VOICE_IDENTITY_STATUS, "has_profile": False, "requested_enabled": False,
+                      "effective_enabled": False, "effective_reason": "no_profile"},
+        ready_selector="#voice-identity-start:disabled",
+    )
+    for source, target in pairs.items():
+        assert page.locator(target).bounding_box() == pytest.approx(reference[source], abs=1)
+
+
+@pytest.mark.frontend
 def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -> None:
     _mount_page(page, "voice_identity", theme="light", viewport=(1180, 780))
     layout = page.evaluate(
@@ -1293,6 +1403,7 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
             const titleStyle = getComputedStyle(document.querySelector('.voice-identity-header h2'));
             const profileEl = document.getElementById('voice-identity-profile-controls');
             const resourceEl = document.getElementById('voice-identity-resource-card');
+            const wave = document.getElementById('voice-wave').getBoundingClientRect();
             const profileRect = profileEl.getBoundingClientRect();
             const resourceRect = resourceEl.getBoundingClientRect();
             const guideNotes = document.querySelector('details.voice-identity-guide-notes');
@@ -1313,10 +1424,12 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
                 }
             }
             return {
-                stageBounded: content.width <= 720,
+                stageBounded: content.width <= innerWidth && content.width > 960,
+                waveCentered: Math.abs(wave.left + wave.width / 2
+                    - (content.left + content.width / 2)) < 2,
                 titleTrackingTight: parseFloat(titleStyle.letterSpacing) <= 2.2,
-                enrolledProfileBeforeResource: profileRect.top < resourceRect.top,
-                enrolledDomOrderMatchesVisual: Boolean(
+                profileOnRight: profileRect.left > resourceRect.right,
+                profileBeforeResourcesInDom: Boolean(
                     profileEl.compareDocumentPosition(resourceEl) & Node.DOCUMENT_POSITION_FOLLOWING
                 ),
                 guideNotesCollapsedByDefault: Boolean(guideNotes && !guideNotes.open),
@@ -1334,8 +1447,9 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
     assert layout == {
         "stageBounded": True,
         "titleTrackingTight": True,
-        "enrolledProfileBeforeResource": True,
-        "enrolledDomOrderMatchesVisual": True,
+        "profileOnRight": True,
+        "waveCentered": True,
+        "profileBeforeResourcesInDom": True,
         "guideNotesCollapsedByDefault": True,
         "guideHasActionRefHighlights": True,
         "actionRefBorderless": True,
@@ -1371,6 +1485,21 @@ def test_voice_clone_narrow_420px_aligns_import_below_settings(page: Page) -> No
         }"""
     )
     assert layout == {"aligned": True, "dropdownWideEnough": True, "fitsViewport": True}
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(1240, 720), (1100, 760), (900, 760), (800, 700), (390, 844)])
+def test_voice_identity_connection_failure_keeps_retry_in_view(page: Page, viewport: tuple[int, int]) -> None:
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=viewport,
+        voice_status_fail=True,
+        ready_selector="#voice-identity-retry:not([hidden])",
+    )
+    for selector in ("#voice-identity-message.error", "#voice-identity-retry"):
+        expect(page.locator(selector)).to_be_in_viewport(ratio=1)
 
 
 @pytest.mark.frontend
@@ -2784,6 +2913,44 @@ def test_voice_clone_preview_button_motion_and_remote_voice_modal_styling(page: 
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("action,width,theme", [("prepare", 1240, "dark"), ("repair", 1353, "light"), ("repair", 390, "light")])
+def test_voice_identity_resource_progress_keeps_one_action_row(page: Page, action: str, width: int, theme: str) -> None:
+    _mount_page(
+        page, "voice_identity", theme=theme, viewport=(width, 900),
+        voice_status={**VOICE_IDENTITY_STATUS, "has_profile": False, "requested_enabled": False,
+                      "effective_enabled": False, "effective_reason": "no_profile"},
+        voice_resources={"can_enroll": False, "resources": {"campp": {"required": True, "state": "missing"}}},
+        ready_selector="#voice-identity-repair",
+    )
+
+    def operation(route):
+        path = urlparse(route.request.url).path
+        if path.endswith("/operations"):
+            route.fulfill(json={"operation_id": "test-progress"})
+        elif path.endswith("/start"):
+            route.fulfill(json={})
+        else:
+            route.fulfill(json={"state": "running", "progress_detail": {
+                "phase": "downloading" if action == "repair" else "checking", "resource": "campp",
+                "downloaded_bytes": 12000000, "total_bytes": 28300000, "attempt": 3,
+            }})
+
+    page.route("**/resources/operations**", operation)
+    page.locator(f"#voice-identity-{action}").click()
+    page.wait_for_function("() => document.getElementById('voice-identity-resource-phase').textContent.includes('CAM++')")
+    assert page.locator(".resource-actions button:visible").count() == 2
+    assert page.locator(".resource-attempt").is_visible() == (action == "repair")
+    cancel = page.locator("#voice-identity-resource-cancel")
+    assert cancel.is_enabled()
+    page.wait_for_function("""() => {
+        const busy = document.querySelector('.resource-actions .is-loading').getBoundingClientRect();
+        const cancel = document.getElementById('voice-identity-resource-cancel').getBoundingClientRect();
+        return cancel.width > 40 && busy.right < cancel.left
+            && Math.abs(busy.top + busy.height / 2 - cancel.top - cancel.height / 2) < 2;
+    }""", timeout=3000)
+
+
+@pytest.mark.frontend
 def test_voice_identity_prepare_no_snap_cut_and_no_scroll_jump(page: Page) -> None:
     _mount_page(
         page,
@@ -2832,7 +2999,9 @@ def test_voice_identity_prepare_no_snap_cut_and_no_scroll_jump(page: Page) -> No
                     repairStillPrimary: repairBtn.classList.contains('nk-btn--primary'),
                     prepareLoading: prepareBtn.classList.contains('is-loading'),
                     prepareLoadingOpacity: parseFloat(getComputedStyle(prepareBtn).opacity),
-                    overviewWidthStable: overviewBeforeW >= 480 && Math.abs(overviewAfterW - overviewBeforeW) <= 1,
+                    overviewWidthStable: Math.abs(overviewBeforeW - innerWidth * .908 * .24) <= 1
+                        && Math.abs(overviewBeforeW - overview.closest('.resource-card').clientWidth) <= 1
+                        && Math.abs(overviewAfterW - overviewBeforeW) <= 1,
                     scrollUnchanged: Math.abs(scrollAfter - scrollBefore) <= 1 && Math.abs(winScrollAfter - winScrollBefore) <= 1,
                     progressHasBlockSizeAndDisplay: hiddenProgressTransition.includes('block-size') && hiddenProgressTransition.includes('display'),
                     cancelHasDiscreteDisplay: hiddenCancelTransition.includes('display'),
@@ -4620,7 +4789,7 @@ def test_voice_identity_star_title_paw_stepper_clean_enrollment_and_factory_cont
                 wakeCheckIsNk: Boolean(document.querySelector('label.nk-check .nk-pawmark')),
                 gainSliderIsNk: Boolean(document.querySelector('#voice-identity-gain.nk-slider')),
                 micSelectIsNk: Boolean(document.querySelector('#voice-identity-microphone.nk-select')),
-                guideBtnSecondary: Boolean(guideBtn && guideBtn.classList.contains('nk-btn--secondary')),
+                guideBtnGhost: Boolean(guideBtn && guideBtn.classList.contains('nk-btn--ghost')),
                 inputSettingsSecondary: Boolean(inputSettingsBtn && inputSettingsBtn.classList.contains('nk-btn--secondary')),
                 filterHelpNoPeriodOrJargon: !filterHelp.endsWith('。') && !filterHelp.includes('后端') && !filterHelp.includes('检测器'),
             };
@@ -4636,7 +4805,7 @@ def test_voice_identity_star_title_paw_stepper_clean_enrollment_and_factory_cont
         "wakeCheckIsNk": True,
         "gainSliderIsNk": True,
         "micSelectIsNk": True,
-        "guideBtnSecondary": True,
+        "guideBtnGhost": True,
         "inputSettingsSecondary": True,
         "filterHelpNoPeriodOrJargon": True,
     }

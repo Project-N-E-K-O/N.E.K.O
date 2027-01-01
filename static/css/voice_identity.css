@@ -2,7 +2,7 @@
    Owner 声纹页（/voice_identity）：晴窗与星辉设计语言
    ---------------------------------------------------------------------
    依赖 static/css/neko-ui.css、window_controls.css 与 neko-page.css。
-   - 无导航独立整页：整窗冰晶 / 暗玻璃，页头晴空 / 夜空，四张主卡与原生 <dialog> 为 .nk-card / 面板材质；
+   - 页头晴空 / 夜空，宽窗使用星空三栏，窄窗保留单列玻璃卡与原生 <dialog>；
    - 原生 <details>/<select>/<input type="range">/<meter>/<progress>/<input type="checkbox">/<dialog>
      100% 保留原标签与 DOM/ARIA 契约，以纯 CSS 重绘对齐 NekoUI 控件语言；
    - 保留 Electron 布局测试所需的 560px 断点（.readiness-card grid/block 与 .input-level-panel margin）；
@@ -76,7 +76,8 @@ select {
   justify-content: space-between;
   gap: var(--nk-s-4);
   flex: 0 0 auto;
-  padding: 14px 24px;
+  min-height: 58px;
+  padding: 13px 24px 12px;
   border-radius: 0;
   background: var(--nk-page-sky-layers);
   background-blend-mode: normal, multiply, normal;
@@ -138,7 +139,6 @@ select {
 .voice-identity-shell > .container-content {
   padding: 0;
   background: transparent;
-  scrollbar-gutter: stable;
 }
 
 /* 收敛单栏舞台宽度至 680px；常态 DOM 与视觉顺序一致（status → profile → resource → enrollment）；
@@ -251,7 +251,7 @@ select {
   letter-spacing: var(--nk-type-hint-track);
 }
 
-/* 使用说明按钮采用标准 .nk-btn.nk-btn--secondary.nk-btn--sm，这里仅定位置 */
+/* 使用说明与音色注册的 API 设置使用同款透明按钮 */
 .voice-identity-guide-trigger {
   flex-shrink: 0;
   margin-inline-start: auto;
@@ -725,8 +725,61 @@ select {
     display var(--nk-t-base) allow-discrete;
 }
 
-.resource-card.is-loading-resources {
-  box-shadow: 0 0 0 1px var(--nk-line-strong), var(--nk-card-shadow);
+/* 进度与操作共用一层玻璃。留出外沿，不改变左栏内容宽度。 */
+@media (min-width: 1000px) {
+  .resource-card {
+    position: relative;
+    isolation: isolate;
+  }
+  .resource-card::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: -4px max(-20px, -1.4vw);
+    border-radius: var(--nk-r-card);
+    background: color-mix(in srgb, var(--nk-surface-solid) 83%, transparent);
+    box-shadow: 0 0 0 var(--nk-stroke) var(--nk-card-edge), var(--nk-card-shadow);
+    backdrop-filter: blur(14px);
+    pointer-events: none;
+    opacity: 0;
+  }
+  .resource-card.is-loading-resources::before { opacity: 1; }
+  @media (prefers-reduced-motion: no-preference) {
+    .resource-card::before { transition: opacity var(--nk-t-base) var(--nk-ease); }
+  }
+}
+
+.resource-card.is-loading-resources .resource-actions {
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-5);
+}
+.resource-card.is-loading-resources .resource-actions button:not(.is-loading, #voice-identity-resource-cancel) {
+  display: none;
+}
+.resource-card.is-loading-resources .resource-actions .is-loading:disabled {
+  width: auto;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--nk-primary-ink-base);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  white-space: normal;
+  text-align: start;
+}
+.resource-card.is-loading-resources .resource-actions .is-loading::after { display: none; }
+.resource-card .resource-actions #voice-identity-resource-cancel {
+  min-width: 0;
+  width: auto;
+  margin-inline-start: auto;
+}
+.resource-card.is-loading-resources .resource-card-title::after { display: none; }
+.resource-card.is-loading-resources .resource-details {
+  margin-top: var(--nk-s-5);
+  padding-top: var(--nk-s-4);
 }
 
 /* 进度卡片已展示当前阶段与进度时，仅收起上方重复的阶段提示，保留独有操作说明与终态失败原因 */
@@ -753,11 +806,9 @@ select {
 .resource-progress-panel {
   display: block;
   block-size: auto;
-  margin-top: var(--nk-s-4);
-  padding: var(--nk-s-4);
-  border: 1px solid var(--nk-line);
-  border-radius: var(--nk-r-ctl);
-  background: var(--nk-surface-2);
+  margin-top: var(--nk-s-5);
+  padding-top: var(--nk-s-5);
+  border-top: var(--nk-stroke) solid var(--nk-line);
   opacity: 1;
   overflow: visible;
   transition: block-size var(--nk-t-base) var(--nk-ease),
@@ -835,6 +886,8 @@ select {
 
 .resource-progress-heading {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: space-between;
   gap: var(--nk-s-3);
@@ -858,15 +911,31 @@ select {
 }
 
 .resource-progress-targets {
-  margin: 10px 0 0;
-  color: var(--nk-ink-3);
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
+  margin: var(--nk-s-2) 0 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
 }
 
+.resource-transfer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2) var(--nk-s-3);
+  margin-top: var(--nk-s-3);
+}
+.resource-transfer:has(.resource-download-info[hidden]),
+.resource-attempt:has(span:empty) { display: none; }
+.resource-attempt {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-1);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+}
 .resource-download-info {
-  margin: 8px 0 0;
   color: var(--nk-primary-ink-base);
   font: var(--nk-type-value);
   font-variant-numeric: tabular-nums;
@@ -878,7 +947,7 @@ select {
   display: block;
   width: 100%;
   height: 8px;
-  margin: 14px 0 4px;
+  margin: var(--nk-s-5) 0 0;
   appearance: none;
   -webkit-appearance: none;
   border: 0;
@@ -1713,135 +1782,121 @@ select {
   color: var(--nk-ink-3);
 }
 
-/* 验证通过卡 */
-.verification-result {
-  display: grid;
-  block-size: auto;
-  width: min(560px, 100%);
-  margin: var(--nk-s-4) auto 0;
-  justify-items: center;
-  padding: var(--nk-s-5) var(--nk-s-6);
-  border: 1px solid color-mix(in srgb, var(--nk-ok) 35%, transparent);
-  border-radius: var(--nk-r-card);
-  background: var(--nk-ok-soft);
-  text-align: center;
-  gap: var(--nk-s-2);
-  opacity: 1;
-  overflow: visible;
-  transition: block-size var(--nk-t-base) var(--nk-ease),
-    margin-top var(--nk-t-base) var(--nk-ease),
-    padding-block var(--nk-t-base) var(--nk-ease),
-    border-width var(--nk-t-base) var(--nk-ease),
-    opacity var(--nk-t-fast) var(--nk-ease),
-    overflow 0s var(--nk-t-base) allow-discrete;
+/* 双星汇聚后，验证徽记与录音舞台共用同一条中轴。 */
+.enrollment-card:has(.verification-result:not([hidden])) .identity-labels {
+  margin-bottom: 0;
 }
-
-@starting-style {
-  .verification-result:not([hidden]) {
-    block-size: 0;
-    margin-top: 0;
-    padding-block: 0;
-    border-width: 0;
-    opacity: 0;
-    overflow: clip;
-  }
-}
-
-.verification-result[hidden] {
+.enrollment-card:has(.verification-result:not([hidden])) .identity-privacy,
+.verification-result[hidden],
+.verification-score-row:has([hidden]) {
   display: none;
-  block-size: 0;
-  margin-top: 0;
-  padding-block: 0;
-  border-width: 0;
-  opacity: 0;
-  overflow: clip;
-  pointer-events: none;
-  transition: block-size var(--nk-t-base) var(--nk-ease),
-    margin-top var(--nk-t-base) var(--nk-ease),
-    padding-block var(--nk-t-base) var(--nk-ease),
-    border-width var(--nk-t-base) var(--nk-ease),
-    opacity var(--nk-t-fast) var(--nk-ease),
-    overflow 0s allow-discrete,
-    display var(--nk-t-base) allow-discrete;
 }
-
-.verification-success-icon {
-  display: inline-flex;
-  width: 44px;
-  height: 44px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  color: var(--nk-on-lit);
-  background: var(--nk-ok);
-  box-shadow: 0 0 0 6px var(--nk-ok-soft);
+.verification-result {
+  margin: clamp(16px, 3.25vh, 35px) auto 0;
+  text-align: center;
 }
-
-.verification-success-icon > .nk-icon {
-  display: block;
-  width: 24px;
-  height: 24px;
-}
-
-.verification-result h2 {
-  margin: 6px 0 0;
-  color: var(--nk-ink);
-  font: var(--nk-type-title);
-  letter-spacing: var(--nk-type-title-track);
-}
-
-.verification-score-label {
-  margin: 4px 0 0;
-  color: var(--nk-ink-2);
-  font: var(--nk-type-hint);
-  letter-spacing: var(--nk-type-hint-track);
-}
-
-.verification-score {
-  display: block;
-  color: var(--nk-ok);
-  font: var(--nk-fw-thin) var(--nk-fs-3xl)/1.1 var(--nk-font-num);
-  font-variant-numeric: tabular-nums;
-}
-
 .verification-result-summary {
-  display: grid;
-  width: 100%;
-  justify-items: center;
-  gap: var(--nk-s-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
-
+.verification-success-icon {
+  width: min(100%, 27vh, 286px);
+  color: var(--nk-star);
+  fill: currentColor;
+  overflow: visible;
+  filter: drop-shadow(0 0 8px color-mix(in srgb, currentColor 58%, transparent));
+}
+.enrollment-copy .verification-result h2 {
+  margin: var(--nk-s-3) 0 0;
+  color: var(--nk-ink);
+  font-size: clamp(24px, 3vh, 32px);
+  letter-spacing: .1em;
+}
 .verification-result-status {
-  width: 100%;
-  margin: 8px 0 0;
-  padding-top: 12px;
-  border-top: 1px solid color-mix(in srgb, var(--nk-ok) 24%, transparent);
-  color: var(--nk-ok);
+  margin: var(--nk-s-2) 0 0;
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
 }
-
+.verification-score-row,
 .verification-result-next {
-  margin: 4px 0 0;
-  color: var(--nk-ink-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  gap: var(--nk-s-3);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
-  text-wrap: balance;
-  overflow-wrap: anywhere;
+  border-radius: var(--nk-r-pill);
 }
-
+.verification-score-row {
+  margin-top: clamp(12px, 2.4vh, 26px);
+  padding: 6px 22px;
+  background: color-mix(in srgb, var(--nk-surface-solid) 45%, transparent);
+  border: var(--nk-stroke) solid var(--nk-glass-raise);
+}
+.verification-score {
+  color: var(--nk-primary-ink-base);
+  font: 500 26px/1.2 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.verification-result-next {
+  margin-top: clamp(20px, 5vh, 54px);
+  padding: 14px clamp(16px, 3vw, 30px);
+  color: var(--nk-ink-2);
+  background: var(--nk-surface-1);
+  box-shadow: var(--nk-shadow-2);
+  backdrop-filter: blur(14px);
+  text-wrap: balance;
+}
+.verification-result-next svg { flex: none; color: var(--nk-primary-ink-base); }
 .verification-result-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: var(--nk-s-3);
-  width: 100%;
-  margin-top: var(--nk-s-3);
+  gap: var(--nk-s-4);
+  margin-top: clamp(16px, 2.4vh, 26px);
 }
-
 .verification-result-actions button {
-  min-width: 132px;
+  min-width: min(174px, 100%);
+  max-width: 100%;
+  min-height: 42px;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.verification-result-actions .nk-btn--primary { min-width: min(202px, 100%); }
+
+@keyframes verification-rise {
+  0%, 25% { opacity: 0; }
+  26% { opacity: 0; transform: translateY(var(--verification-rise, 0px)) scale(.4); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes verification-check {
+  from { stroke-dashoffset: 60; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes verification-reveal {
+  from { opacity: 0; translate: 0 12px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .verification-success-icon { animation: verification-rise 1100ms var(--nk-ease) both; }
+  .verification-check {
+    stroke-dasharray: 60;
+    animation: verification-check 340ms ease-out 880ms both;
+  }
+  .verification-result-summary > :not(.verification-success-icon),
+  .verification-result-actions {
+    animation: verification-reveal 360ms var(--nk-ease) var(--reveal-delay, 900ms) both;
+  }
+  .verification-result-status { --reveal-delay: 980ms; }
+  .verification-score-row { --reveal-delay: 1060ms; }
+  .verification-result-next { --reveal-delay: 1140ms; }
+  .verification-result-actions { --reveal-delay: 1220ms; }
+  .verification-result-actions:has(:focus-visible) { animation: none; }
 }
 
 .enrollment-actions,
@@ -2167,7 +2222,6 @@ select {
   min-height: 0;
   margin: var(--nk-s-4) 0 var(--nk-s-5);
   overflow-y: auto;
-  scrollbar-gutter: stable;
 }
 
 /* 使用说明弹窗打开时，暂缓背后页面按钮的呼吸引导，关闭后立即恢复 */
@@ -2453,9 +2507,7 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
     padding: var(--nk-s-6) var(--nk-s-5);
   }
 
-  .verification-result {
-    padding: var(--nk-s-5) var(--nk-s-4);
-  }
+  .verification-result-next { border-radius: var(--nk-r-card); }
 
   .filter-row {
     align-items: flex-start;
@@ -2550,6 +2602,12 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
     flex-direction: column;
   }
 
+  /* 为主按钮右上角的四芒星留出空间。 */
+  .verification-result-actions {
+    box-sizing: border-box;
+    padding-inline: var(--nk-s-3);
+  }
+
   .primary-button,
   .secondary-button,
   .danger-button,
@@ -2642,4 +2700,430 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   #voice-identity-resource-progress::-webkit-progress-value {
     transition: none !important;
   }
+}
+
+/* 与音色注册共用星空。小窗保留原有的单列操作顺序。 */
+.voice-identity-header .neko-window-actions,
+.identity-heading,
+.identity-tip,
+.identity-privacy {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+.voice-identity-header .neko-window-actions { width: auto; flex-wrap: nowrap; }
+.identity-heading, .identity-rest:empty { display: none; }
+.resource-header-row > svg, .identity-heading svg,
+.identity-tip svg, .identity-privacy svg {
+  flex: none;
+  color: var(--nk-primary-ink-base);
+}
+.resource-header-row { flex-wrap: wrap; }
+.resource-header-actions { margin-inline-start: auto; }
+.identity-wave {
+  container-type: inline-size;
+  width: min(100%, 62vh);
+  pointer-events: none;
+}
+.identity-rest .identity-wave { margin: auto; }
+.identity-wave #voice-wave {
+  overflow: visible;
+  transform-origin: 50% 44.5%;
+}
+.identity-wave #voice-wave line { stroke-width: 5.8px; }
+@property --resonance-angle {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: -12deg;
+}
+.resonance-track {
+  --tilt: -23deg;
+  --direction: 1;
+  --phase: 0deg;
+  transform: rotate(var(--tilt));
+}
+.resonance-track + .resonance-track {
+  --tilt: 23deg;
+  --direction: -1;
+  --phase: 144deg;
+  animation-delay: -4s;
+}
+.resonance-light > * {
+  --angle: calc(var(--phase) + var(--direction) * (var(--resonance-angle, -12deg) - var(--lag, 0deg)));
+  transform: translate(calc(134px * cos(var(--angle))), calc(44px * sin(var(--angle)))) rotate(calc(-1 * var(--tilt)));
+}
+.resonance-light circle { display: none; }
+.resonance-light circle:nth-child(1) { --lag: 13deg; opacity: .72; }
+.resonance-light circle:nth-child(2) { --lag: 18deg; opacity: .48; }
+.resonance-light circle:nth-child(3) { --lag: 23deg; opacity: .3; }
+.resonance-finish,
+.resonance-spark {
+  position: fixed;
+  z-index: var(--nk-z-dock);
+  pointer-events: none;
+  color: var(--nk-star);
+  filter: drop-shadow(0 0 5px currentColor);
+}
+.resonance-finish { transform-origin: 50% 44.5%; stroke-width: 5.8px; }
+.resonance-spark { border-radius: 50%; }
+.resonance-spark::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: currentColor;
+  mask: var(--nk-star-mask) center/contain no-repeat;
+}
+.resonance-spark.is-ring { border: 1px solid currentColor; }
+.resonance-spark.is-ring::before { display: none; }
+@keyframes resonance-breathe {
+  0%, 100% { scale: 1 .86; }
+  50% { scale: 1 1.06; }
+}
+@keyframes resonance-sway {
+  0%, 100% { transform: rotate(var(--tilt)) scaleY(.85); opacity: .77; }
+  50% { transform: rotate(calc(var(--tilt) * 1.13)) scaleY(1.09); opacity: 1; }
+}
+@keyframes resonance-orbit {
+  to { --resonance-angle: 348deg; }
+}
+@keyframes resonance-glint {
+  0%, 16%, 20%, 29%, 33%, 66%, 70%, 79%, 83%, 100% { filter: none; }
+  18%, 31%, 68%, 81% { filter: drop-shadow(0 0 7px currentColor); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .resonance-track { animation: resonance-sway 8s ease-in-out infinite; }
+  /* 两条轨道的起点相差 36°，交点闪光与公转共用周期和播放速率。 */
+  .resonance-light { animation: resonance-orbit 32s linear infinite, resonance-glint 32s ease-in-out infinite; }
+  .resonance-track + .resonance-track .resonance-light { animation-delay: 0s, -3.2s; }
+  .identity-wave:not(.is-recording) #voice-wave:not(.is-pulsing) line {
+    animation: resonance-breathe 3.6s ease-in-out calc(-5 * var(--pulse-delay)) infinite;
+  }
+  .identity-wave.is-recording line { scale: 1 min(var(--voice-level, 1), 1.18); }
+  .identity-wave.is-recording .resonance-light circle { display: block; }
+  .identity-wave.is-recording ellipse {
+    stroke-width: calc(1.5px + 1.6px * var(--voice-level, 1));
+    transition: stroke-width var(--nk-t-fast);
+  }
+  .identity-wave #voice-wave {
+    transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) scale(var(--zoom, 1));
+    transition: transform var(--nk-t-base) var(--nk-ease);
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .identity-wave { pointer-events: auto; }
+}
+.identity-tip, .identity-privacy {
+  justify-content: center;
+  margin: var(--nk-s-4) 0 0;
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  text-wrap: balance;
+}
+.identity-tip {
+  margin: 0;
+  padding: 14px 24px;
+  width: min(100%, 540px);
+  background: color-mix(in srgb, var(--nk-surface-solid) 84%, transparent);
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  box-shadow: var(--nk-lit-shadow);
+  font-size: var(--nk-fs-md);
+}
+.identity-sequence, .identity-labels {
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+}
+.identity-intro.is-leaving {
+  position: fixed;
+  z-index: var(--nk-z-dock);
+  text-align: center;
+  pointer-events: none;
+}
+.identity-intro.is-leaving h2,
+.enrollment-copy:has(.step-count:empty) .identity-intro h2 {
+  margin: 0 0 clamp(6px, 1vh, 9px);
+  font: var(--nk-type-page-title);
+  font-size: var(--nk-fs-2xl);
+  line-height: 1.38;
+  letter-spacing: .08em;
+  text-indent: .08em;
+  text-wrap: balance;
+  color: var(--nk-ink);
+}
+.identity-sequence {
+  margin: 0;
+  text-wrap: balance;
+  font-size: var(--nk-fs-md);
+  line-height: 1.6;
+  font-weight: 400;
+  letter-spacing: .055em;
+}
+.identity-sequence strong {
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--nk-primary-ink-base);
+  font-variant-numeric: tabular-nums;
+}
+.identity-sequence:lang(zh) strong { margin-inline-end: .25em; }
+.enrollment-copy:has(.step-count:empty):has(.verification-result[hidden]) {
+  --step-width: 456px;
+  .identity-intro { margin-bottom: clamp(14px, 4vh - 10px, 32px); }
+  .segment-progress {
+    max-width: calc(var(--step-width) * .75 + 34px);
+    margin-bottom: 8px;
+  }
+  .segment-progress span { font-size: var(--nk-fs-md); }
+  .segment-progress span:not(:first-child) {
+    background: var(--nk-surface-1);
+    color: var(--nk-ink-2);
+  }
+  .segment-progress::before { opacity: .6; }
+  .identity-labels {
+    max-width: var(--step-width);
+    margin-bottom: 0;
+    color: var(--nk-ink-2);
+    font-size: var(--nk-fs-sm);
+    font-weight: 400;
+    line-height: 21px;
+    letter-spacing: .055em;
+  }
+  .identity-labels span:first-child { color: var(--nk-ink); font-weight: 500; }
+}
+.enrollment-copy:has(.step-count:not(:empty)) {
+  display: flex;
+  flex-direction: column;
+}
+.enrollment-copy:has(.step-count:not(:empty)) .identity-intro { order: 1; }
+@media (max-height: 700px), (max-width: 560px) {
+  .identity-intro.is-leaving h2,
+  .enrollment-copy:has(.step-count:empty) .identity-intro h2 { font-size: var(--nk-fs-xl); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .enrollment-copy:has(.step-count:not(:empty)) :is(.segment-progress, .identity-labels, .identity-intro) {
+    animation: verification-reveal var(--nk-t-base) var(--nk-ease) both;
+  }
+}
+.enrollment-copy .segment-progress {
+  width: calc(75% + 34px);
+  max-width: 394px;
+  margin-bottom: 10px;
+}
+.identity-labels {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: min(100%, 480px);
+  margin: 0 auto clamp(18px, 4vh, 52px);
+  overflow-wrap: anywhere;
+}
+.segment-progress span {
+  font-size: var(--nk-fs-lg);
+  color: var(--nk-primary-ink);
+  border-color: var(--nk-line);
+}
+.segment-progress:not(:has(.active)) span:first-child,
+.segment-progress span.current {
+  color: var(--nk-on-lit);
+  background: var(--nk-lit) border-box;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--nk-star) 62%, transparent), 0 0 22px var(--nk-primary);
+}
+.segment-progress::before { background: var(--nk-star); }
+.enrollment-copy h2 {
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+}
+.step-count:empty, .enrollment-message:empty,
+.enrollment-card:has(.step-count:not(:empty)) :is(.identity-sequence, .identity-tip),
+.enrollment-card:has(.step-count:empty):has(#voice-identity-start:disabled) .voice-prompt,
+.enrollment-card:has(#voice-identity-start:not(:disabled)) .identity-tip,
+.enrollment-card:has(.verification-result:not([hidden])) :is(.identity-sequence, .identity-wave, .identity-tip),
+.enrollment-card:has(.retry-connection:not([hidden])) :is(.identity-wave, .identity-tip) { display: none; }
+.enrollment-card:has(.step-count:not(:empty)) .identity-wave { width: min(100%, 38vh); }
+.identity-locked { display: none; }
+.voice-identity-page .enrollment-actions { width: 100%; }
+.voice-identity-page .enrollment-actions #voice-identity-start { width: min(100%, 300px); }
+.voice-identity-page #voice-identity-meter {
+  height: 14px;
+  mask: repeating-linear-gradient(90deg, currentColor 0 8px, transparent 8px 12px);
+}
+.voice-identity-page #voice-identity-meter::-webkit-meter-bar { height: 100%; }
+
+.enrollment-card:has(.step-count:empty) .voice-prompt {
+  width: min(100%, 540px);
+  border-inline-start-width: 1px;
+  border-radius: var(--nk-r-pill);
+  background: color-mix(in srgb, var(--nk-surface-solid) 86%, transparent);
+}
+
+.enrollment-actions .primary-button {
+  min-width: min(100%, 272px);
+  min-height: 48px;
+  font-size: var(--nk-fs-lg);
+}
+@media (min-width: 1000px) {
+  .enrollment-card:has(.verification-result:not([hidden])) {
+    padding-bottom: clamp(24px, 30vh - 190px, 136px);
+  }
+  .voice-identity-content {
+    display: grid;
+    width: min(100%, 1620px);
+    min-height: 100%;
+    padding: 0 4.6%;
+    grid-template-columns: 24% 52% 24%;
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 0;
+    row-gap: 0;
+  }
+  .voice-identity-content > section {
+    background: transparent;
+    box-shadow: none;
+    padding-inline: 0;
+    overflow-wrap: anywhere;
+  }
+  .identity-rest, .enrollment-card { grid-area: 1 / 2 / -1; }
+  .resource-card { grid-area: 1 / 1 / -1; width: min(100%, 295px); }
+  .status-card, .profile-card { width: min(100%, 308px); justify-self: end; }
+  .resource-card:not(:has(details[open])), .status-card:has(~ .profile-card[hidden]) {
+    margin-bottom: 3.6vh;
+  }
+  .status-card {
+    grid-area: 1 / 3;
+    align-self: end;
+    flex-direction: column;
+    align-items: stretch;
+    padding-block: var(--nk-s-4);
+  }
+  .identity-heading {
+    display: flex;
+    font: var(--nk-type-card);
+    letter-spacing: var(--nk-type-card-track);
+  }
+  .identity-heading::after, .resource-card-title::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--nk-line-strong);
+  }
+  .resource-card-title {
+    flex: 1;
+    display: flex;
+    gap: var(--nk-s-2);
+    align-items: center;
+  }
+  .status-card:has(~ .profile-card[hidden]) {
+    grid-row: 1 / -1;
+    align-self: center;
+  }
+  .profile-card { grid-area: 2 / 3; align-self: start; padding-block: 0; }
+  .voice-identity-content .readiness-card { display: block; padding-inline: 0; }
+  .readiness-card .input-level-panel { margin-top: var(--nk-s-4); }
+  .resource-card #voice-identity-resources { grid-template-columns: minmax(0, 1fr); }
+  .resource-header-actions, .resource-actions, .input-test-actions { flex-wrap: wrap; }
+  .resource-card:not(.is-loading-resources) .resource-actions:has(#voice-identity-repair:not([hidden])) :is(#voice-identity-prepare, #voice-identity-repair) {
+    flex: 1 1 104px;
+    min-width: 0;
+    height: auto;
+    min-height: 40px;
+    padding: 8px 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  /* 与 voice_clone_stage 的 28/43/13/16 分区对齐。末段按内容增长，容纳错误与隐私说明。 */
+  .identity-rest:not(:empty),
+  .enrollment-card:not([hidden]):has(.step-count:empty):has(.verification-result[hidden]):has(.retry-connection[hidden]) {
+    --stage-height: max(560px, 100vh - 58px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(calc(var(--stage-height) * .28), auto)
+      calc(var(--stage-height) * .43) minmax(calc(var(--stage-height) * .13), auto);
+    min-height: var(--stage-height);
+    padding-block: 0 12px;
+    place-items: center;
+    align-content: start;
+    align-self: start;
+  }
+  .enrollment-card:has(.step-count:empty):has(.verification-result[hidden]):has(.retry-connection[hidden]) .enrollment-copy {
+    align-self: end;
+    padding-top: 12px;
+  }
+  .identity-rest .identity-wave,
+  .enrollment-card:has(.step-count:empty):has(.verification-result[hidden]) .identity-wave {
+    grid-row: 2;
+    width: min(47vw, 73vh, 784px);
+    translate: 0 -12%;
+  }
+  .enrollment-card:has(.step-count:empty) .voice-prompt {
+    grid-row: 3;
+    width: min(96%, 640px);
+    max-width: none;
+    margin: 0;
+    min-height: 64px;
+    align-content: center;
+  }
+  .identity-tip {
+    grid-row: 3;
+    min-height: 64px;
+    width: min(96%, 640px);
+    background: var(--nk-surface-1);
+    box-shadow: var(--nk-shadow-2);
+    backdrop-filter: blur(14px);
+    font: var(--nk-type-hint);
+    color: var(--nk-ink-2);
+  }
+  .enrollment-card:has(.step-count:empty):has(.verification-result[hidden]) .enrollment-actions {
+    grid-row: 4;
+    margin-top: 1.2vh;
+  }
+  .voice-identity-page .enrollment-actions #voice-identity-start {
+    width: min(54%, 304px);
+    min-width: 0;
+  }
+  .voice-identity-content:not(:has(.profile-card:not([hidden]), .step-count:not(:empty), .verification-result:not([hidden]))) .identity-locked {
+    display: grid;
+    gap: var(--nk-s-5);
+    margin-top: var(--nk-s-3);
+    font: var(--nk-type-row);
+    color: var(--nk-ink-2);
+  }
+  .identity-locked > div { display: flex; align-items: center; justify-content: space-between; }
+  .voice-identity-content .resource-header-row { gap: var(--nk-s-2); }
+  .voice-identity-content .resource-summary { text-wrap: balance; }
+  .resource-card .input-gain-heading { display: contents; }
+  .voice-identity-content .input-level-panel {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: 12px;
+    align-items: center;
+  }
+  .input-level-panel output { grid-area: 1 / 3; }
+  .input-level-panel #voice-identity-gain { grid-area: 1 / 2; min-width: 0; }
+  .input-volume-row { grid-column: 1 / -1; }
+  .input-volume-row label { font: var(--nk-type-row); color: var(--nk-ink); }
+
+  .enrollment-card .identity-privacy { margin-top: clamp(6px, 10vh - 58px, 20px); }
+  .voice-identity-content .resource-header-actions { max-width: 100%; }
+  .voice-identity-content .resource-header-actions:has(#voice-identity-input-settings:not([hidden])) {
+    flex-basis: 100%;
+    margin: 0;
+  }
+}
+@media (min-width: 1000px) and (max-width: 1150px) {
+  .voice-identity-content { padding-inline: 3%; grid-template-columns: 26% 48% 26%; }
+}
+@media (max-width: 999px) {
+  .identity-wave {
+    background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--nk-primary-ink-base) 42%, transparent), transparent);
+  }
+  .voice-identity-page .voice-sky { --art-left: 0px; --art-right: 0px; }
+  .identity-rest .identity-wave { width: min(68%, 320px); }
+}
+@media (max-width: 560px) {
+  .voice-identity-header .voice-identity-guide-trigger span { display: none; }
+  .voice-identity-page .voice-identity-header { gap: 4px; padding-inline: 8px; }
+  .voice-identity-header h2 { font-size: var(--nk-fs-lg); }
+  .voice-identity-header .neko-window-actions { gap: 0; }
+  .voice-identity-header .neko-window-control-btn, .voice-identity-header .close-page-btn { width: 26px; }
+  .voice-identity-brand { gap: 4px; }
+  .voice-identity-header #voice-theme, .voice-identity-header .voice-identity-guide-trigger { padding: 0 6px; }
+  .identity-labels { font: var(--nk-type-hint); }
 }
