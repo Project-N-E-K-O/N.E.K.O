@@ -271,7 +271,7 @@ class _Page:
         if not self.current():
             return
         studio, surface = self.studio, self.surface
-        if op and result == "ok":
+        if op and result == "ok" and op not in _READS:
             opening = studio.active_opening if op == "work" else None
             stop_context = self._stop_context() if opening else None
             settled = await self._wait_for_save(op=op)
@@ -447,9 +447,8 @@ class _Page:
         # Delivery replaces the old subject even when the desk changed in
         # flight. Only a still-current draft can acquire a new receipt.
         self._retire_card()
-        if not self._fresh(revision):
-            return None
-        self.card = request, turn, sample, op
+        if self._fresh(revision):
+            self.card = request, turn, sample, op
         return request
 
     def _receipt(self, op, message):
@@ -625,8 +624,12 @@ class _Page:
         elif op in ("choose_cover", "choose_journal"):
             ok = await studio.choose(op.removeprefix("choose_"), authorized=self.current)
         elif op in _READS:
-            request_id = await self._show(op)
-            ok = request_id is not None
+            # Delivery succeeded even if an intervening save made the
+            # feedback target stale. Only issue a receipt for a live card.
+            delivered = await self._show(op)
+            ok = delivered is not None
+            if ok and self.card is not None:
+                request_id = delivered
         elif op in ("compare", "review"):
             self.plan_requested = True
             ok = True
