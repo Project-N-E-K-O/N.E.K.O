@@ -2720,7 +2720,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }).then(function (resp) {
             if (!resp || !resp.ok) throw new Error('HTTP ' + (resp && resp.status));
             return resp.json();
-        }).then(function (data: { options?: GalgameOption[] }) {
+        }).then(function (data: { options?: GalgameOption[]; fallback?: boolean }) {
             clearTimer();
             if (requestSeq !== I.state._galgameRequestSeq) return;
             var opts = (data && Array.isArray(data.options)) ? data.options.slice(0, 3) : [];
@@ -2729,7 +2729,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             }).map(function (o: GalgameOption) {
                 return { label: String(o.label).slice(0, 4), text: String(o.text) };
             });
-            if (!opts.length) currentGalgameRequest = null;
+            // Show fallback choices now, but let the next restore retry generation.
+            if (!opts.length || data.fallback === true) currentGalgameRequest = null;
             I.state.galgameOptions = opts;
             I.state.galgameOptionsLoading = false;
             requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });

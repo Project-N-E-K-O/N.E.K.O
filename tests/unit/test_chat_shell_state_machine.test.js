@@ -2315,7 +2315,12 @@ test('GalGame retries empty or failed requests and refreshes when the same bubbl
     galgameFetch: async (_url, init) => {
       requests.push(JSON.parse(init.body));
       if (requests.length === 1) return { ok: false, status: 503 };
-      const options = requests.length === 2 ? [] : [{ label: 'A', text: 'Choice' }];
+      if (requests.length === 2) return { ok: true, json: async () => ({ options: [] }) };
+      if (requests.length === 3) {
+        const options = ['A', 'B', 'C'].map(label => ({ label, text: 'Fallback ' + label }));
+        return { ok: true, status: 200, json: async () => ({ success: true, fallback: true, options }) };
+      }
+      const options = [{ label: 'A', text: 'Choice' }];
       return { ok: true, json: async () => ({ options }) };
     },
   });
@@ -2331,21 +2336,25 @@ test('GalGame retries empty or failed requests and refreshes when the same bubbl
   await restore();
   await restore();
   assert.equal(requests.length, 3);
+  assert.equal(page.parts.state.galgameOptions[0].text, 'Fallback A');
   await restore();
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4, 'restore retries a 200 response with fallback options');
+  assert.equal(page.parts.state.galgameOptions[0].text, 'Choice');
+  await restore();
+  assert.equal(requests.length, 4, 'restore reuses the successful retry');
   host.updateMessage('a1', { blocks: [{ type: 'text', text: 'Edited' }] });
   await restore();
-  assert.equal(requests[3].messages.at(-1).text, 'Edited');
+  assert.equal(requests.at(-1).messages.at(-1).text, 'Edited');
   page.w.getCurrentLocale = () => 'ja';
   await restore();
-  assert.equal(requests[4].language, 'ja');
+  assert.equal(requests.at(-1).language, 'ja');
   page.w.appState.lanlan_name = 'Another';
   await restore();
-  assert.equal(requests[5].lanlan_name, 'Another');
+  assert.equal(requests.at(-1).lanlan_name, 'Another');
   host.closeWindow();
   await host.openWindow({ source: 'user' });
   await flush();
-  assert.equal(requests.length, 7, 'explicit close invalidates the previous choices');
+  assert.equal(requests.length, 8, 'explicit close invalidates the previous choices');
 });
 
 test('authoritative visible:true -> false snapshot runs full local close teardown without echoing request-close', async (t) => {
