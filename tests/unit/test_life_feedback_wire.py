@@ -18,6 +18,32 @@ async def _react(owner, frame, value, **kwargs):
                       work_key=frame["work"]["key"], value=value, **kwargs)
 
 
+@pytest.mark.parametrize("already_open", [False, True])
+async def test_refused_direction_keeps_the_same_cover_available_for_feedback(pages, monkeypatch, already_open):
+    open_role, _, now, _ = pages
+    owner, studio = open_role()
+    try:
+        await _act(owner, "sync")
+        await _act(owner, "work")
+        await _act(owner, "choose_cover")
+        now[0] += 2700
+        await _act(owner, "leisure")
+        cover = await _act(owner, "show_work")
+        assert cover["work"]["complete"] and cover["work"]["feedback"] is None
+        if already_open:
+            await _act(owner, "opened", request_id=cover["request_id"])
+        with _locked_book(HobbyLedger(*studio.identity, create=False), monkeypatch):
+            refused = await _react(owner, cover, "encourage")
+        assert refused["result"] == "unavailable" and refused["revision"] == cover["revision"]
+        if not already_open:
+            await _act(owner, "opened", request_id=cover["request_id"])
+        assert studio._shown is not None
+        assert (await _react(owner, cover, "encourage"))["result"] == "ok"
+        assert studio._shown is None
+    finally:
+        await owner.aclose()
+
+
 @pytest.mark.parametrize("kind", ["cover", "journal"])
 async def test_current_work_has_one_reversible_choice_and_no_chat_side_effects(pages, kind):
     open_role, _, now, _ = pages

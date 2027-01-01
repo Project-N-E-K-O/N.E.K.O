@@ -29,6 +29,7 @@ export function createStudioPage() {
   let timer: number | undefined;
   let ambiguousWork = false;
   let revealed: Card | undefined;
+  let archiveForCard: string | undefined;
   const listeners = new Set<() => void>();
 
   function publish(next: Omit<State, 'card'>, card: Card | null = state.card ?? null) {
@@ -38,13 +39,22 @@ export function createStudioPage() {
       next.view?.lanlan_name !== state.view?.lanlan_name || next.view?.revision !== card.revision
       || next.view.work?.key !== state.view?.work?.key
     )) card = null;
-    if (card !== state.card) revealed = undefined;
+    // Folding the panel cancels navigation, but a successful read still
+    // retires the original the server associated with that request.
+    if (card && card === state.card && archiveForCard && next.view?.op === 'archive'
+      && next.view.archive_request === archiveForCard && next.view.result === 'ok') card = null;
+    if (card !== state.card) {
+      revealed = undefined;
+      archiveForCard = undefined;
+    }
     if (next.request?.action !== state.request?.action) {
       window.clearTimeout(timer);
       if (next.request) {
         timer = window.setTimeout(() => {
           if (state.request?.action.op === 'work') ambiguousWork = true;
-          publish({ view: state.view, archive: state.archive, error: 'unavailable' });
+          // A timed-out page turn may already have moved the host cursor.
+          const archive = state.request?.action.op === 'archive' ? undefined : state.archive;
+          publish({ view: state.view, archive, error: 'unavailable' });
         }, 15000);
       }
     }
@@ -56,8 +66,10 @@ export function createStudioPage() {
     if (action.op === 'work') action = { op: 'work', work_request: 'work_' + ++workSequence };
     const archive = 'archive_request' in action ? state.archive : undefined;
     const sent = send(view, action);
-    if (sent) publish({ view, archive, request: { action, from: view, interrupt, acceptStory } });
-    else publish({ view, archive, error: 'unavailable' });
+    if (sent) {
+      if (action.op === 'archive' && state.card) archiveForCard = action.archive_request;
+      publish({ view, archive, request: { action, from: view, interrupt, acceptStory } });
+    } else publish({ view, archive, error: 'unavailable' });
     return sent;
   }
 
@@ -103,6 +115,10 @@ export function createStudioPage() {
       }
       if (view.archive_request !== action.archive_request) {
         publish({ ...state, view, archive });
+        return;
+      }
+      if (view.op === action.op && view.result === 'stale') {
+        publish({ view, error: 'stale' });
         return;
       }
     }

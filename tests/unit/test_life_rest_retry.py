@@ -10,11 +10,53 @@ from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import install_life, install_work, runtime
 from main_logic.role_runtime.install_game import _GAME
 from main_logic.role_runtime.sessions import SessionKernel
-from tests.unit.test_installed_life import _locked_book, _waiting_writer, desk  # noqa: F401
+from tests.unit.test_installed_life import _locked_book, _show, _waiting_writer, desk  # noqa: F401
+from tests.unit.test_installed_work import _say
 from tests.unit.test_life_earned_energy import _earn
 from tests.unit.test_life_rest_wake import _rest
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize("failure", ["preference", "show", "twice"])
+async def test_resting_desk_recovers_after_a_failed_chat_command_once(desk, monkeypatch, failure):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        book = await _rest(studio, now, day)
+        original, deadline = book.read(), studio._rest_deadline()
+        calls = []
+        snapshot = HobbyLedger.snapshot
+
+        def read(self, **kwargs):
+            calls.append("read")
+            if failure == "twice" or (failure == "show" and len(calls) == 1):
+                raise OSError("busy reader")
+            return snapshot(self, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(HobbyLedger, "snapshot", read)
+            if failure == "preference":
+                with _locked_book(book, monkeypatch):
+                    _say(owner, "/neko cover blue")
+                    await studio.settle()
+                assert not book.preferences()
+            else:
+                await _show(owner, "/neko show")
+                assert owner.manager.render_chat_blocks.await_count == 1
+        assert calls == ["read"] * (1 if failure == "preference" else 2)
+        if failure == "twice":
+            assert not studio.writing and not studio.working and studio._rest_wake is None
+            assert await studio.refresh()
+        assert studio._rest_wake and studio._rest_deadline() == deadline
+        assert studio.work == original and not studio.working
+        now[0] += deadline - studio.wall_time()
+        studio._rest_due(studio._rest_key)
+        await studio.settle()
+        assert studio.working and studio.pending_seconds() == 0
+        assert book.read().seconds == original.seconds
+    finally:
+        await owner.aclose()
 
 
 @pytest.mark.parametrize("failure", ["settings", "capacity", "busy"])
