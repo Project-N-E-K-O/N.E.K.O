@@ -235,6 +235,25 @@ def _authenticated_payload(frame: bytes, secret: str) -> bytes | None:
     return frame[len(prefix):]
 
 
+async def _run_file_operation(operation, *args):
+    # Cancellation cannot interrupt a running worker. Keep the files and gate
+    # slot until it exits, without blocking the event loop on a file lock.
+    worker = asyncio.get_running_loop().run_in_executor(None, operation, *args)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not worker.cancelled():
+            worker.exception()
+        raise
+
+
 async def receive_videos(socket, transport, owner: str) -> None:
     current = None
     pending = None
@@ -320,14 +339,14 @@ async def receive_videos(socket, transport, owner: str) -> None:
                     deadline = time.monotonic() + 120
                 if not pending or current != (key, size, mime) or pending.tell() != offset:
                     continue
-                await asyncio.to_thread(pending.write, chunk)
+                await _run_file_operation(pending.write, chunk)
                 if pending.tell() < size:
                     idle_deadline = time.monotonic() + 5
                     reply = b"next"
                     continue
                 converted = _track_temp(tempfile.TemporaryFile()) if mime not in VIDEO_TYPES else None
                 try:
-                    result = await asyncio.to_thread(_validate, pending, mime, converted)
+                    result = await _run_file_operation(_validate, pending, mime, converted)
                 except BaseException:
                     if converted:
                         _close_temp(converted)

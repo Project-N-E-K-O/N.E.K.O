@@ -252,6 +252,49 @@ def test_forked_process_drops_inherited_video_cache():
 
 
 @pytest.mark.asyncio
+async def test_cancel_during_write_defers_close_and_release(monkeypatch):
+    import asyncio
+    import threading
+    from unittest.mock import AsyncMock, Mock
+
+    from plugin.core import video_store
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    resume = threading.Event()
+
+    def slow_write(chunk):
+        loop.call_soon_threadsafe(started.set)
+        assert resume.wait(5)
+        raise OSError("late write failure")
+
+    pending = Mock()
+    pending.tell.return_value = 0
+    pending.write.side_effect = slow_write
+    gate = Mock(acquire=AsyncMock())
+    monkeypatch.setattr(video_store, "VIDEOS", gate)
+    monkeypatch.setattr(video_store.tempfile, "TemporaryFile", Mock(return_value=pending))
+    socket = AsyncMock()
+    socket.getsockopt = Mock(return_value=0)
+    socket.poll.return_value = True
+    socket.recv.return_value = b"secret:" + bytes(20) + (1).to_bytes(4) + b"\x00x"
+    task = asyncio.create_task(video_store.receive_videos(socket, SimpleNamespace(uplink_token="secret"), "demo"))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+            pending.close.assert_not_called()
+            gate.release.assert_not_called()
+    finally:
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+    pending.close.assert_called_once()
+    gate.release.assert_called_once_with("demo")
+
+
+@pytest.mark.asyncio
 async def test_disk_full_does_not_stop_receiver(monkeypatch):
     import asyncio
     from unittest.mock import ANY, AsyncMock, Mock, call
