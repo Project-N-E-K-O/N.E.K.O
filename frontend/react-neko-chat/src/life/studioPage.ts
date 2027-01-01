@@ -9,7 +9,8 @@ export const send = (view: LifeSnapshot, action: LifeAction) =>
   (window as LifeHost).appWebSocket?.sendLifeAction?.(view, action) === true;
 
 type Stop = 'leisure' | 'disable';
-type Request = { action: LifeAction; from: LifeSnapshot; interrupt?: Stop; acceptStory?: () => boolean };
+type AcceptStory = () => 'article' | 'empty' | false;
+type Request = { action: LifeAction; from: LifeSnapshot; interrupt?: Stop; acceptStory?: AcceptStory };
 type Card = { id: string; revision: string };
 export type ArchivePage = { revision: string; entry: NonNullable<LifeSnapshot['archive']> | null };
 type State = {
@@ -30,8 +31,14 @@ export function createStudioPage() {
   let revealed: Card | undefined;
   const listeners = new Set<() => void>();
 
-  function publish(next: State) {
-    if (next.card !== state.card) revealed = undefined;
+  function publish(next: Omit<State, 'card'>, card: Card | null = state.card ?? null) {
+    // A request can fail before the host accepts it. Keep watching the
+    // original until a different subject or a successful action replaces it.
+    if (card && card === state.card && (
+      next.view?.lanlan_name !== state.view?.lanlan_name || next.view?.revision !== card.revision
+      || next.view.work?.key !== state.view?.work?.key
+    )) card = null;
+    if (card !== state.card) revealed = undefined;
     if (next.request?.action !== state.request?.action) {
       window.clearTimeout(timer);
       if (next.request) {
@@ -41,11 +48,11 @@ export function createStudioPage() {
         }, 15000);
       }
     }
-    state = next;
+    state = { ...next, card: card ?? undefined };
     listeners.forEach(listener => listener());
   }
 
-  function start(view: LifeSnapshot, action: LifeAction, interrupt?: Stop, acceptStory?: () => boolean) {
+  function start(view: LifeSnapshot, action: LifeAction, interrupt?: Stop, acceptStory?: AcceptStory) {
     if (action.op === 'work') action = { op: 'work', work_request: 'work_' + ++workSequence };
     const archive = 'archive_request' in action ? state.archive : undefined;
     const sent = send(view, action);
@@ -56,7 +63,7 @@ export function createStudioPage() {
 
   function receive() {
     const view = snapshot();
-    const { request, card } = state;
+    const { request } = state;
     if (view === state.view) return;
     if (!view || view.lanlan_name !== state.view?.lanlan_name) {
       ambiguousWork = false;
@@ -66,7 +73,7 @@ export function createStudioPage() {
     const archive = view.can_browse_archive && state.archive?.revision === view.revision ? state.archive : undefined;
     if (!request) {
       if (view.op === 'work') ambiguousWork = false;
-      publish({ ...state, view, archive, card: card?.revision === view.revision ? card : undefined });
+      publish({ ...state, view, archive });
       return;
     }
     const { action, from, interrupt } = request;
@@ -79,10 +86,12 @@ export function createStudioPage() {
         publish({ view });
       } else if (view.op !== action.op || view.memory_request !== action.memory_request) {
         publish({ ...state, view });
-      } else if (view.result === 'ok' && request.acceptStory?.()) {
-        publish({ view });
       } else {
-        publish({ view, error: view.result === 'stale' ? 'stale' : 'unavailable' });
+        // Only a delivered article replaces the cover. An empty collection
+        // still opens the reader, but leaves the cover as the feedback target.
+        const accepted = view.result === 'ok' && request.acceptStory?.();
+        if (accepted) publish({ view }, accepted === 'article' ? null : state.card);
+        else publish({ view, error: view.result === 'stale' ? 'stale' : 'unavailable' });
       }
       return;
     }
@@ -113,7 +122,12 @@ export function createStudioPage() {
     }
     if (entering && interrupt && !view.work_request && ambiguousWork) {
       publish({ view, error: 'stale' });
-    } else if (entering && interrupt && view.mode === 'work' && view.revision !== from.revision
+      return;
+    }
+    // An accepted retry restores the boundary for the next work attempt.
+    // Never use it to guess the target of an already queued interruption.
+    if (entering && view.mode === 'work' && view.result === 'ok') ambiguousWork = false;
+    if (entering && interrupt && view.mode === 'work' && view.revision !== from.revision
       && (view.result === 'ok' || view.result === 'unavailable')) {
       // Work mode can take effect even if opening the draft needs a retry.
       start(view, { op: interrupt }, interrupt);
@@ -121,11 +135,11 @@ export function createStudioPage() {
       publish({ view, archive, error: view.result === 'stale' ? 'stale' : 'unavailable' });
     } else if (action.op === 'archive') {
       if (view.archive === undefined) publish({ view, archive, error: 'unavailable' });
-      else publish({ view, archive: { revision: view.revision, entry: view.archive } });
+      else publish({ view, archive: { revision: view.revision, entry: view.archive } }, null);
     } else if (view.request_id && action.op.startsWith('show_')) {
-      publish({ view, card: { id: view.request_id, revision: view.revision } });
+      publish({ view }, { id: view.request_id, revision: view.revision });
     } else {
-      publish({ view });
+      publish({ view }, action.op === 'sync' ? state.card : null);
     }
   }
 
@@ -139,7 +153,7 @@ export function createStudioPage() {
       };
     },
     read: () => state,
-    readStory(view: LifeSnapshot, action: Extract<LifeAction, { op: 'show_source' }>, accept: () => boolean) {
+    readStory(view: LifeSnapshot, action: Extract<LifeAction, { op: 'show_source' }>, accept: AcceptStory) {
       if (view !== state.view || state.request) return false;
       return start(view, action, undefined, accept);
     },
@@ -172,7 +186,7 @@ export function createStudioPage() {
     },
     opened(card: Card) {
       if (state.card !== card || !state.view) return;
-      if (send(state.view, { op: 'opened', request_id: card.id })) publish({ ...state, card: undefined });
+      if (send(state.view, { op: 'opened', request_id: card.id })) publish(state, null);
     },
   };
 }

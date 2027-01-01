@@ -457,6 +457,11 @@ class _Page:
             return "stale", None
         return result, article
 
+    def _replace_card(self, card=None):
+        # Replace both the feedback target and its pending receipt together.
+        self.studio.end_reference()
+        self.card = card
+
     async def _show(self, op):
         """Read verified originals off-loop and recheck the same page before rendering."""
         studio = self.studio
@@ -495,7 +500,7 @@ class _Page:
             )
         if not sent or not turn.current() or not self._fresh(revision):
             return None
-        self.card = request, turn, sample, op
+        self._replace_card((request, turn, sample, op))
         return request
 
     def _receipt(self, op, message):
@@ -642,20 +647,20 @@ class _Page:
                 if feedback == shown["feedback"]:
                     await self.publish(op, "ok")
                     return
-            # A fresh explicit action replaces the subject of the next follow-up.
-            # End both an opened cover and a card still waiting for its receipt.
-            self.card = None
-            studio.end_reference()
+            # A failed read or render leaves the previous original on screen.
+            if op not in _READS and op != "archive":
+                self._replace_card()
         request_id = None
         if op == "sync":
             await life_settings.load(self.owner)
             ok = True
         elif op in ("enable", "disable"):
             def current():
-                # The settings writer checks once more after its own disable has taken effect.
+                # The click already crossed the completion above. A chat turn or
+                # credit save during the settings write does not replace its visit.
+                # The writer checks again after applying its own disable.
                 return (self.current() and self.revision == revision and (
-                    not crossed or studio.disabled
-                    or (context == self._stop_context() and studio.can_stop_opening(opening))
+                    not crossed or studio.disabled or studio.same_completed_opening(opening)
                 ))
 
             ok = await life_settings.change(self.owner, op == "enable", current=current)
@@ -665,6 +670,8 @@ class _Page:
             ok = False
         elif op == "archive":
             result, entry = await self._browse(offset)
+            if result == "ok":
+                self._replace_card()
             await self.publish(op, result, archive_request=archive_request, archive=entry)
             return
         elif op == "feedback":

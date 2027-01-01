@@ -248,7 +248,7 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
       inbox.current = null;
       if (article === undefined || (source && article?.source_title !== source)) return false;
       setReading({ revision, workKey, source, article, cover: false });
-      return true;
+      return article === null ? 'empty' : 'article';
     });
     if (!sent) inbox.current = null;
   }

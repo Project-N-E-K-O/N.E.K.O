@@ -43,6 +43,28 @@ async def test_archive_empty_and_unavailable_are_distinct_and_never_create_a_boo
         await owner.aclose()
 
 
+@pytest.mark.parametrize("unavailable", [True, False])
+async def test_pending_cover_is_replaced_only_when_the_archive_opens(pages, monkeypatch, unavailable):
+    open_role, _, now, _ = pages
+    owner, studio = open_role()
+    try:
+        await _act(owner, "sync")
+        await _act(owner, "work")
+        await _act(owner, "choose_cover")
+        now[0] += 2700
+        assert (await _act(owner, "leisure"))["work"]["complete"]
+        cover = await _act(owner, "show_work")
+        if unavailable:
+            monkeypatch.setattr(hobby_archive, "page", Mock(side_effect=OSError("shelf unavailable")))
+        shelf = await _act(owner, "archive", archive_request="shelf_1")
+        assert shelf["revision"] == cover["revision"]
+        assert shelf["result"] == ("unavailable" if unavailable else "ok")
+        await _act(owner, "opened", request_id=cover["request_id"], revision=cover["revision"])
+        assert (studio._shown is not None) == unavailable
+    finally:
+        await owner.aclose()
+
+
 async def test_each_archive_page_opens_its_own_read_only_original(pages, monkeypatch):
     open_role, _, _, day = pages
     owner, studio = open_role()
