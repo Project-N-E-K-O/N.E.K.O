@@ -178,7 +178,9 @@ class NotifyMixin:
         """
         return self.is_goodbye_silent() or not self._has_connected_websocket()
 
-    async def send_user_activity(self, interrupted_speech_id: Optional[str] = None):
+    async def send_user_activity(
+        self, interrupted_speech_id: Optional[str] = None, *, icebreaker_request_id: Optional[str] = None,
+    ):
         """Send the user-activity signal, attaching the interrupted speech_id for precise interruption control"""
         try:
             if (
@@ -191,6 +193,8 @@ class NotifyMixin:
                 message = WsEventType.USER_ACTIVITY.frame(
                     interrupted_speech_id=interrupted_speech_id,  # Tell frontend which speech_id to discard.
                 )
+                if icebreaker_request_id is not None:
+                    message["icebreaker_request_id"] = icebreaker_request_id
                 await self.websocket.send_json(message)
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.

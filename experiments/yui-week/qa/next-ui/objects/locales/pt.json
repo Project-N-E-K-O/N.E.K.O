@@ -1,0 +1,27 @@
+{
+  "sample": "Xiaoman",
+  "profile": "Treino",
+  "exercise": "Assine a foto",
+  "trip": {
+    "title": "Um dia à beira-mar",
+    "headings": [
+      "Atividade",
+      "Local",
+      "Hora"
+    ],
+    "rows": [
+      [
+        "Saída do trem",
+        "Estação Sul\nPlataforma 3"
+      ],
+      [
+        "Caminhada\nà beira-mar",
+        "Cais do porto"
+      ],
+      [
+        "Pôr do sol",
+        "Farol branco"
+      ]
+    ]
+  }
+}

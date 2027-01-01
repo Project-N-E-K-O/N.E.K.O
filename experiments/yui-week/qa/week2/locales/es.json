@@ -1,0 +1,71 @@
+{
+  "ui": {
+    "week": "Semana 2",
+    "day": "Día {day}",
+    "optional": "Opcional",
+    "watch": "Ver ejemplo",
+    "restart": "Reiniciar",
+    "back": "Episodios",
+    "next": "Siguiente",
+    "continue15": "Ir al día 15",
+    "rotate": "Gira la pantalla para verlo mejor.",
+    "press": "Toca la zona iluminada.",
+    "drag": "Mantén pulsada a Youyi y arrástrala.",
+    "right": "Un poco más hacia la derecha.",
+    "inward": "Arrastra hacia el centro.",
+    "declined": "Se canceló sin guardar el marcador",
+    "noNote": "Esta vez no hay marcador. Para dejar uno más tarde, escribe tu próximo paso en el modo de trabajo.",
+    "blank": "Dejaremos sitio para el nombre"
+  },
+  "episodes": [
+    {
+      "title": "¿Cómo firmamos la foto?",
+      "choices": [
+        "Pon Xiaoman.",
+        "Déjalo en blanco. Pensaré en algo bonito."
+      ]
+    },
+    {
+      "title": "Un rincón de la ventana",
+      "choices": [
+        "Ya veo bien. Las orejitas pueden quedarse.",
+        "Ya terminé. Puedes volver."
+      ]
+    },
+    {
+      "title": "¿Quién mordió mi foto de carnet?",
+      "choices": [
+        "Entonces devuelve el caramelo a su forma original.",
+        "Déjalo. Se nota que es tuyo."
+      ]
+    },
+    {
+      "title": "¿A quién le gustan los caramelos?",
+      "choices": [
+        "Tú te lo comiste.",
+        "A mí también me gustan. Ya somos dos."
+      ]
+    },
+    {
+      "title": "Un oído para el mar",
+      "choices": [
+        "{resume}",
+        "¿Tú también quieres ir?"
+      ]
+    },
+    {
+      "title": "Faltan diez segundos",
+      "choices": [
+        "Ni hablar. Quiero las dos frases.",
+        "Yo también estoy contando."
+      ]
+    },
+    {
+      "title": "Tú dibujas, yo adivino",
+      "choices": [
+        "Al revés son dos colas de pez.",
+        "El tema era un pez, pero te dibujé a ti."
+      ]
+    }
+  ]
+}

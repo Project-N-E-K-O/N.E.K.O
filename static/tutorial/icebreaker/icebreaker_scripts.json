@@ -1,5 +1,28 @@
 {
   "version": 1,
+  "firstSeat": {
+    "root": "seat-1601",
+    "fallback": {
+      "redirectKey": "seat.fallback.redirect",
+      "releaseKey": "seat.fallback.release"
+    },
+    "nodes": {
+      "seat-1601": {
+        "clip": 1601,
+        "options": [
+          { "id": "A", "labelKey": "seat.yes", "reaction": 1602, "next": "seat-1604" },
+          { "id": "B", "labelKey": "seat.no", "reaction": 1603, "next": "seat-1604" }
+        ]
+      },
+      "seat-1604": {
+        "clip": 1604,
+        "options": [
+          { "id": "A", "labelKey": "seat.cushion", "ending": 1605 },
+          { "id": "B", "labelKey": "seat.ear", "ending": 1606 }
+        ]
+      }
+    }
+  },
   "days": {
     "1": {
       "root": "1",

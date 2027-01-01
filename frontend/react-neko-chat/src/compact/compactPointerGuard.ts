@@ -20,6 +20,9 @@ export type CompactPointerGuardOptions = {
   isInScope: (point: Point) => boolean;
   // 软挡管哪些元素里的点击
   isSoftScopeTarget: (target: EventTarget | null) => boolean;
+  // A multi-step prompt can opt into a new deliberate mouse press on its
+  // own settled controls. Never unlock on an up or click from the prior step.
+  allowFreshPress?: (target: EventTarget | null) => boolean;
   onGuardChange?: (guarded: boolean) => void;
 };
 
@@ -112,6 +115,8 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
       }
       return;
     }
+    if (hard && event.type === 'pointerdown' && (event as PointerEvent).button === 0 &&
+        now() - hard.at >= RELEASE_MIN_MS && options.allowFreshPress?.(event.target)) release();
     if (hard) {
       event.preventDefault();
       event.stopPropagation();

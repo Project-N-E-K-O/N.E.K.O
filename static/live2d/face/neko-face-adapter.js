@@ -307,42 +307,7 @@
     const open = prof.exps.filter(x => !x.label && x.kind !== 'costume' && !x.unasked), todo = open.slice(0, VISION_MAX_EXPS);
     if (open.length > todo.length) { for (const X of open.slice(VISION_MAX_EXPS)) X.unasked = true; prof.report.push(`认不出的表情有 ${open.length} 个，只截图问前 ${VISION_MAX_EXPS} 个`); }
     if (!todo.length) return 0;
-    const core = model.internalModel.coreModel, ids = Array.from(core._model.parameters.ids), n = ids.length;
-    const def = ids.map((_, i) => core.getParameterDefaultValue(i)), saved = ids.map((_, i) => core.getParameterValueByIndex(i));
-    const PIXI = root.PIXI, W = 384, H = 384;
-    const keep = { x: model.x, y: model.y, sx: model.scale.x, sy: model.scale.y, ax: model.anchor.x, ay: model.anchor.y, mask: model.mask };
-    // 找脸：闭眼时变的那块像素的中心，往外扩成正方形
-    const bigRT = PIXI.RenderTexture.create({ width: 512, height: 820 });
-    model.mask = null; model.anchor.set(.5, 0);
-    const s0 = Math.min(512 / model.internalModel.width, 820 / model.internalModel.height); model.scale.set(s0); model.x = 256; model.y = 0;
-    const draw = (set, rt) => { for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, def[i]); for (const k in set) core.setParameterValueByIndex(+k, set[k]); upd(core); app.renderer.render(model, { renderTexture: rt, clear: true }); };
-    let a, b;
-    try {
-    draw({}, bigRT); a = app.renderer.extract.pixels(bigRT);
-    const ie = ids.indexOf((prof.ids.eyeLOpen || ['ParamEyeLOpen'])[0]), ie2 = ids.indexOf((prof.ids.eyeROpen || ['ParamEyeROpen'])[0]);
-    const cl = {}; if (ie >= 0) cl[ie] = 0; if (ie2 >= 0) cl[ie2] = 0; draw(cl, bigRT); b = app.renderer.extract.pixels(bigRT);
-    } finally { bigRT.destroy(true); }
-    let sx = 0, sy = 0, c = 0, x0 = 1e9, x1 = -1;
-    for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 60) { const q = i / 4, x = q % 512, y = Math.floor(q / 512); sx += x; sy += y; c++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
-    const cx = c ? sx / c : 256, cy = c ? sy / c : 200, eyeSpan = c ? Math.max(40, x1 - x0) : 160;
-    const side = eyeSpan * 2.6 * (opts.wide ? 1.8 : 1);                 // 两眼宽 × 2.6 ≈ 整张脸 + 一点头发 / 手
-    const k = W / side; model.scale.set(s0 * k); model.x = W / 2 - (cx - 256) * k; model.y = H * .42 - cy * k;
-    const rt = PIXI.RenderTexture.create({ width: W, height: H });
-    const shot = set => { draw(set, rt); const cv = app.renderer.extract.canvas(rt); const o = document.createElement('canvas'); o.width = W; o.height = H; const g = o.getContext('2d'); g.fillStyle = '#e8e8e8'; g.fillRect(0, 0, W, H); g.drawImage(cv, 0, 0); return o.toDataURL('image/jpeg', .85); };
-    const expSet = X => { const set = {}; for (const [id, v, bl] of X.params) { const i = ids.indexOf(id); if (i < 0) continue; set[i] = bl === 'Multiply' ? def[i] * v : bl === 'Overwrite' ? v : def[i] + v; } return set; };
-    // 先把所有截图拍完、马上恢复模型（宿主界面暂停渲染只停这么一下），再去等网络回复
-    const batches = [];
-    try {
-      const ref = shot({});
-      for (let i = 0; i < todo.length; i += 3) {
-        const batch = todo.slice(i, i + 3), images = [{ label: '参照（默认脸）', data_url: ref }];
-        batch.forEach((X, j) => images.push({ label: 'E' + (j + 1), data_url: shot(expSet(X)) }));
-        batches.push({ batch, images });
-      }
-    } finally {
-      for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, saved[i]); upd(core);
-      model.x = keep.x; model.y = keep.y; model.scale.set(keep.sx, keep.sy); model.anchor.set(keep.ax, keep.ay); model.mask = keep.mask; rt.destroy(true);
-    }
+    const batches = await held(app, model, opts, () => expressionShots(app, model, prof, opts, todo));
     const ask = async () => {      // 有没问成的（接口不在 / 没配看图模型 / 超时）返回 false，档案记下「待重试」
       let asked = 0;
       for (const { batch, images } of batches) {
@@ -365,6 +330,43 @@
       return asked;
     };
     return opts.deferAsk ? ask : ask();
+  }
+
+  function expressionShots(app, model, prof, opts, todo) {
+    const core = model.internalModel.coreModel, ids = Array.from(core._model.parameters.ids), n = ids.length;
+    const def = ids.map((_, i) => core.getParameterDefaultValue(i));
+    const PIXI = root.PIXI, W = 384, H = 384;
+    // 找脸：闭眼时变的那块像素的中心，往外扩成正方形
+    const draw = (set, rt) => { for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, def[i]); for (const k in set) core.setParameterValueByIndex(+k, set[k]); upd(core); app.renderer.render(model, { renderTexture: rt, clear: true }); };
+    const bigRT = PIXI.RenderTexture.create({ width: 512, height: 820 });
+    const s0 = Math.min(512 / model.internalModel.width, 820 / model.internalModel.height);
+    let a, b;
+    try {
+      model.mask = null; model.anchor.set(.5, 0);
+      model.scale.set(s0); model.x = 256; model.y = 0;
+      draw({}, bigRT); a = app.renderer.extract.pixels(bigRT);
+      const ie = ids.indexOf((prof.ids.eyeLOpen || ['ParamEyeLOpen'])[0]), ie2 = ids.indexOf((prof.ids.eyeROpen || ['ParamEyeROpen'])[0]);
+      const cl = {}; if (ie >= 0) cl[ie] = 0; if (ie2 >= 0) cl[ie2] = 0; draw(cl, bigRT); b = app.renderer.extract.pixels(bigRT);
+    } finally { bigRT.destroy(true); }
+    let sx = 0, sy = 0, c = 0, x0 = 1e9, x1 = -1;
+    for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 60) { const q = i / 4, x = q % 512, y = Math.floor(q / 512); sx += x; sy += y; c++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
+    const cx = c ? sx / c : 256, cy = c ? sy / c : 200, eyeSpan = c ? Math.max(40, x1 - x0) : 160;
+    const side = eyeSpan * 2.6 * (opts.wide ? 1.8 : 1);                 // 两眼宽 × 2.6 ≈ 整张脸 + 一点头发 / 手
+    const k = W / side; model.scale.set(s0 * k); model.x = W / 2 - (cx - 256) * k; model.y = H * .42 - cy * k;
+    const rt = PIXI.RenderTexture.create({ width: W, height: H });
+    const shot = set => { draw(set, rt); const cv = app.renderer.extract.canvas(rt); const o = document.createElement('canvas'); o.width = W; o.height = H; const g = o.getContext('2d'); g.fillStyle = '#e8e8e8'; g.fillRect(0, 0, W, H); g.drawImage(cv, 0, 0); return o.toDataURL('image/jpeg', .85); };
+    const expSet = X => { const set = {}; for (const [id, v, bl] of X.params) { const i = ids.indexOf(id); if (i < 0) continue; set[i] = bl === 'Multiply' ? def[i] * v : bl === 'Overwrite' ? v : def[i] + v; } return set; };
+    // 先把所有截图拍完、马上恢复模型（宿主界面暂停渲染只停这么一下），再去等网络回复
+    const batches = [];
+    try {
+      const ref = shot({});
+      for (let i = 0; i < todo.length; i += 3) {
+        const batch = todo.slice(i, i + 3), images = [{ label: '参照（默认脸）', data_url: ref }];
+        batch.forEach((X, j) => images.push({ label: 'E' + (j + 1), data_url: shot(expSet(X)) }));
+        batches.push({ batch, images });
+      }
+    } finally { rt.destroy(true); }
+    return batches;
   }
 
   // ------------------------------------------------------------ 作者的用法：模型自带的情绪动作里，作者同时打开了哪些符号 / 手势、脸红到多少
@@ -462,15 +464,18 @@
   //    fade：开到 0.3 / 0.6 时是不是按比例出现 → 渐变（可以掺一半）还是开关（只能过门槛切）
   async function calibrate(app, model, prof, opts = {}) {
     const PIXI = root.PIXI, core = model.internalModel.coreModel, W = opts.size || 256;
-    const rt = PIXI.RenderTexture.create({ width: W, height: Math.round(W * 1.6) });
+    const check = watchModel(model);
     const n = core._model.parameters.count, ids = Array.from(core._model.parameters.ids);
-    const def = ids.map((_, i) => core.getParameterDefaultValue(i)), saved = ids.map((_, i) => core.getParameterValueByIndex(i));
+    const def = ids.map((_, i) => core.getParameterDefaultValue(i));
     const idx = id => ids.indexOf(id), mn = i => core.getParameterMinimumValue(i), mx = i => core.getParameterMaximumValue(i);
-    const keep = { x: model.x, y: model.y, sx: model.scale.x, sy: model.scale.y, ax: model.anchor.x, ay: model.anchor.y, vis: model.visible, mask: model.mask };
-    model.mask = null; model.visible = true; model.anchor.set(0.5, 0);
-    const s = Math.min(W / model.internalModel.width, rt.height / model.internalModel.height) * (opts.zoom || 1);
-    model.scale.set(s); model.x = W / 2; model.y = 0;
     const phys = model.internalModel.physics;
+    const rt = PIXI.RenderTexture.create({ width: W, height: Math.round(W * 1.6) });
+    const pass = draw => held(app, model, opts, () => {
+      model.mask = null; model.visible = true; model.anchor.set(0.5, 0);
+      const scale = Math.min(W / model.internalModel.width, rt.height / model.internalModel.height) * (opts.zoom || 1);
+      model.scale.set(scale); model.x = W / 2; model.y = 0;
+      return draw();
+    });
     const snap = (set, withPhys) => {      // set: {index: value}；其余回默认。withPhys：跑一会儿物理（有的效果是物理带出来的，比如眼泪、鱼干）
       for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, def[i]);
       for (const k in set) core.setParameterValueByIndex(+k, set[k]);
@@ -481,33 +486,39 @@
       upd(core); app.renderer.render(model, { renderTexture: rt, clear: true });
       return app.renderer.extract.pixels(rt);
     };
+    // 预热与测量各自借用当前姿势。等贴图上传时，宿主仍可渲染、拖动、缩放或切换模型。
     try {
-    for (let k = 0; k < 4; k++) snap({});               // 预热：第一次画的时候贴图可能还没传上去
-    await new Promise(r => setTimeout(r, 60)); snap({});
-    const base = snap({});
-    let area = 0; for (let i = 3; i < base.length; i += 4) if (base[i] > 20) area++;
-    const cmp = px => cmpTo(px, base);
-    const cmpTo = (px, base) => {       // 变了多少、变化部分重心（变之前 vs 变之后的 alpha 重心）
-      let ch = 0, y0 = 0, y1 = 0, a0 = 0, a1 = 0, sum = 0, x0 = 0, x1 = 0;
-      for (let i = 0; i < px.length; i += 4) {
-        const d = Math.abs(px[i] - base[i]) + Math.abs(px[i + 1] - base[i + 1]) + Math.abs(px[i + 2] - base[i + 2]) + Math.abs(px[i + 3] - base[i + 3]);
-        sum += d;
-        if (d > 40) { ch++; const q = i / 4, y = Math.floor(q / W), x = q % W; if (base[i + 3] > 20) { y0 += y; x0 += x; a0++; } if (px[i + 3] > 20) { y1 += y; x1 += x; a1++; } }
-      }
-      return { vis: ch / Math.max(1, area), sum: sum / Math.max(1, area), dy: (a1 ? y1 / a1 : 0) - (a0 ? y0 / a0 : 0), dx: (a1 ? x1 / a1 : 0) - (a0 ? x0 / a0 : 0) };
-    };
-    const noise = cmp(snap({})).vis;                    // 同样的参数再画一次的差别 = 噪声底
-    const test = (id, v, ctx) => {         // ctx：要在某个状态下才看得见（舌头 / 牙要张嘴）
-      const i = idx(id); if (i < 0) return null;
-      let ref = null;
-      const c = {}; if (ctx) for (const k in ctx) { const j = idx(k); if (j >= 0) c[j] = ctx[k]; }
-      const run = wp => { const rf = (ctx || wp) ? snap(c, wp) : base; const c2 = Object.assign({}, c, { [i]: v }); const r = cmpTo(snap(c2, wp), rf); r.vis = Math.max(0, r.vis - noise); return r; };
-      let r = run(false);
-      if (phys && r.sum < .02 * (test.eyeSum || 1)) { const r2 = run(true); if (r2.sum > r.sum) { r2.phys = true; r = r2; } }   // 看不到就带物理再看一次
-      return r;
-    };
-    const onOf = (id, on) => { const i = idx(id); return on != null ? on : (Math.abs(mx(i) - def[i]) >= Math.abs(mn(i) - def[i]) ? mx(i) : mn(i)); };
-    const R = prof.report, CAL = prof.cal = {};
+      await pass(() => { for (let k = 0; k < 4; k++) snap({}); });
+      await new Promise(r => setTimeout(r, 60));
+      check();
+      return await pass(measure);
+    } finally { rt.destroy(true); }
+
+    function measure() {
+      snap({});
+      const base = snap({});
+      let area = 0; for (let i = 3; i < base.length; i += 4) if (base[i] > 20) area++;
+      const cmp = px => cmpTo(px, base);
+      const cmpTo = (px, base) => {       // 变了多少、变化部分重心（变之前 vs 变之后的 alpha 重心）
+        let ch = 0, y0 = 0, y1 = 0, a0 = 0, a1 = 0, sum = 0, x0 = 0, x1 = 0;
+        for (let i = 0; i < px.length; i += 4) {
+          const d = Math.abs(px[i] - base[i]) + Math.abs(px[i + 1] - base[i + 1]) + Math.abs(px[i + 2] - base[i + 2]) + Math.abs(px[i + 3] - base[i + 3]);
+          sum += d;
+          if (d > 40) { ch++; const q = i / 4, y = Math.floor(q / W), x = q % W; if (base[i + 3] > 20) { y0 += y; x0 += x; a0++; } if (px[i + 3] > 20) { y1 += y; x1 += x; a1++; } }
+        }
+        return { vis: ch / Math.max(1, area), sum: sum / Math.max(1, area), dy: (a1 ? y1 / a1 : 0) - (a0 ? y0 / a0 : 0), dx: (a1 ? x1 / a1 : 0) - (a0 ? x0 / a0 : 0) };
+      };
+      const noise = cmp(snap({})).vis;                    // 同样的参数再画一次的差别 = 噪声底
+      const test = (id, v, ctx) => {         // ctx：要在某个状态下才看得见（舌头 / 牙要张嘴）
+        const i = idx(id); if (i < 0) return null;
+        const c = {}; if (ctx) for (const k in ctx) { const j = idx(k); if (j >= 0) c[j] = ctx[k]; }
+        const run = wp => { const rf = (ctx || wp) ? snap(c, wp) : base; const c2 = Object.assign({}, c, { [i]: v }); const r = cmpTo(snap(c2, wp), rf); r.vis = Math.max(0, r.vis - noise); return r; };
+        let r = run(false);
+        if (phys && r.sum < .02 * (test.eyeSum || 1)) { const r2 = run(true); if (r2.sum > r.sum) { r2.phys = true; r = r2; } }   // 看不到就带物理再看一次
+        return r;
+      };
+      const onOf = (id, on) => { const i = idx(id); return on != null ? on : (Math.abs(mx(i) - def[i]) >= Math.abs(mn(i) - def[i]) ? mx(i) : mn(i)); };
+      const R = prof.report, CAL = prof.cal = {};
       // 参照：闭一只眼变多少（眼睛上的符号和眼睛差不多大，按它来判断「看不看得见」，不受全身 / 半身构图影响）
       const er = test((prof.ids.eyeLOpen || [])[0], 0) || { vis: 0, sum: 0 };
       const eyeRef = Math.max(.0005, er.vis), eyeSum = Math.max(.01, er.sum); test.eyeSum = eyeSum;
@@ -577,13 +588,8 @@
       }
       CAL.noise = +noise.toFixed(4); CAL.area = area;
       R.push(`校准：噪声 ${noise.toFixed(4)}，面积 ${area}；眉 ×${prof.gains.brow || 1}，嘴 ×${prof.gains.mouth || 1}，睁眼笑${prof.flags.smileOpen ? '看得见' : '看不见（只在闭眼时用）'}，耳朵 ${prof.ears.length} 个有效，尾巴 ${prof.tails.length} 条`);
-    } finally {
-      rt.destroy(true);                                // 先放掉纹理：量的中途换了模型，下面的恢复会抛错
-      for (let i = 0; i < n; i++) core.setParameterValueByIndex(i, saved[i]);
-      upd(core);
-      model.x = keep.x; model.y = keep.y; model.scale.set(keep.sx, keep.sy); model.anchor.set(keep.ax, keep.ay); model.visible = keep.vis; model.mask = keep.mask;
+      return prof;
     }
-    return prof;
   }
 
   // ------------------------------------------------------------ 一步到位：读 + 认 + 量（按模型地址缓存）
@@ -597,22 +603,48 @@
   }
   const VISION_RETRY_MS = 6 * 3600 * 1000;
   const asking = new Map();      // 看图模型还没答完的档案：切走再切回同一个模型时接着用同一份，答案到了才补得上
-  // 校准 / 截图会临时挪动模型、改参数：宿主界面上先停掉渲染（rAF 的 ticker 和定时器驱动都停），量完恢复，用户看不到闪动
+  // 跨异步边界只保留身份，不能用旧的坐标或参数覆盖等待期间的宿主更新。
+  function watchModel(model) {
+    const internal = model.internalModel, core = internal.coreModel, data = core._model;
+    const host = root.live2dManager?.currentModel === model ? root.live2dManager : null;
+    return () => {
+      if (model.destroyed || model.internalModel !== internal || internal.coreModel !== core || core._model !== data ||
+          (host && (root.live2dManager !== host || host.currentModel !== model))) {
+        throw new Error('Live2D model changed during calibration');
+      }
+    };
+  }
+
+  // 预热、测量、截图均为同步操作。必须在归还控制权前恢复模型，不能依赖停掉 ticker 来挡住其他渲染入口。
   async function held(app, model, opts, fn) {
     const ticker = opts.pauseTicker && app && app.ticker, wasOn = !opts.pause && ticker && ticker.started;
     const c = model.internalModel.coreModel, n = c.getParameterCount ? c.getParameterCount() : c._model.parameters.count;
     const v = []; for (let i = 0; i < n; i++) v.push(c.getParameterValueByIndex(i));
     const K = model.scale && model.anchor && { x: model.x, y: model.y, sx: model.scale.x, sy: model.scale.y, ax: model.anchor.x, ay: model.anchor.y, vis: model.visible, mask: model.mask };
+    const previous = rawUpdate.get(c);
     if (typeof opts.rawUpdate === 'function') rawUpdate.set(c, opts.rawUpdate);
     try {
       if (opts.pause) opts.pause(); else if (wasOn) ticker.stop();
-      return await fn();
+      const result = fn();
+      return result && typeof result.then === 'function' ? await result : result;
     } finally {
-      // 半路出错也把位置、缩放放回去；中途换了模型、旧的已经释放时这里会抛错，渲染照样要恢复
-      try { for (let i = 0; i < n; i++) c.setParameterValueByIndex(i, v[i]); } catch (_) {}
-      try { if (K) { model.x = K.x; model.y = K.y; model.scale.set(K.sx, K.sy); model.anchor.set(K.ax, K.ay); model.visible = K.vis; model.mask = K.mask; } } catch (_) {}
-      rawUpdate.delete(c);
-      if (opts.resume) opts.resume(); else if (wasOn) ticker.start();
+      try {
+        if (!model.destroyed && model.internalModel?.coreModel === c) {
+          try {
+            for (let i = 0; i < n; i++) c.setParameterValueByIndex(i, v[i]);
+            if (n) upd(c);
+          } finally {
+            if (K) {
+              model.x = K.x; model.y = K.y; model.scale.set(K.sx, K.sy); model.anchor.set(K.ax, K.ay);
+              model.visible = K.vis; model.mask = K.mask;
+              if (model.parent) model.updateTransform?.();
+            }
+          }
+        }
+      } finally {
+        if (previous) rawUpdate.set(c, previous); else rawUpdate.delete(c);
+        if (opts.resume) opts.resume(); else if (wasOn) ticker.start();
+      }
     }
   }
   async function askVision(ask, prof) {
@@ -646,7 +678,7 @@
         // 上次看图没问成（没配看图模型 / 超时）：隔一段时间只重试看图
         if (c.pendingVision && mayAsk(c.prof) && Date.now() - (c.visionAt || 0) > VISION_RETRY_MS) {
           const prof = c.prof;
-          const ask = await held(app, model, opts, () => labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true })));
+          const ask = await labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true }));
           await label(prof, ask);
           return prof;
         }
@@ -654,7 +686,9 @@
         return c.prof;
       }
     }
+    const check = watchModel(model);
     const src = await loadSource(model, modelUrl, opts);
+    check();
     const prof = analyzeStatic(src);
     prof.author = mineAuthor(src, prof);
     if (prof.author) for (const g in prof.author.groups) {
@@ -662,12 +696,12 @@
       prof.report.push(`作者的 ${g}（${L.length} 个动作）：${uniq.slice(0, 8).join('、')}${prof.author.cheek[g] != null ? ' · 脸红 ' + prof.author.cheek[g] : ''}`);
     }
     let ask = null;
-    const run = async () => {
-      if (app && opts.calibrate !== false) await calibrate(app, model, prof, opts);
-      prof.exps = classifyExps(src, prof);
-      if (mayAsk(prof) && !src.partial) ask = await labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true }));   // 档案不会留下来，就不去问看图模型
-    };
-    if (app) await held(app, model, opts, run); else await run();
+    if (app && opts.calibrate !== false) {
+      await calibrate(app, model, prof, opts);
+      check();
+    }
+    prof.exps = classifyExps(src, prof);
+    if (mayAsk(prof) && !src.partial) ask = await labelExpsByVision(app, model, prof, Object.assign({}, opts, { deferAsk: true }));
     for (const X of prof.exps) prof.report.push(`表情「${X.name}」→ ${X.label ? X.label.emo + '（' + X.label.src + (X.label.what ? '：' + X.label.what : '') + '）' : X.blocked ? '连着被屏蔽的参数，不用' : '没认出来'}${X.covered ? ' · 已由符号层驱动' : ''}`);
     await label(prof, ask, !src.partial);
     return prof;

@@ -1,0 +1,55 @@
+{
+  "title": "Quem é que gosta de doce?",
+  "intro": "Youyi confundiu quem comprou as balas com quem comeu. Veja de onde veio uma impressão e volte à história. Não precisa editar nada.",
+  "outro": "Em “Como vê você”, abra uma impressão e toque em “Por que lembra?”. Algumas impressões não têm uma fonte disponível e outras não podem ser editadas.",
+  "steps": {
+    "quick": [
+      "Abra o menu rápido",
+      "Passe o cursor sobre a personagem e clique na estrela de quatro pontas."
+    ],
+    "memory": [
+      "Memória",
+      "Abra a janela de memória. Se preferir manter a privacidade, pule esta parte."
+    ],
+    "profile": [
+      "Como vê você",
+      "Na outra janela, abra esta aba para ver as impressões."
+    ],
+    "aboutYou": [
+      "Sobre você",
+      "Procure os registros sobre você."
+    ],
+    "impression": [
+      "Escolha uma impressão",
+      "Abra uma que você queira consultar. Se não der para abrir nenhuma, pule esta etapa."
+    ],
+    "why": [
+      "Por que lembra?",
+      "Veja de onde veio a impressão. Você pode guardar os detalhes para si."
+    ],
+    "sourceClose": [
+      "Feche o painel com ×",
+      "Se aparecer a frase original, compare as duas. Tudo bem se não houver uma fonte."
+    ],
+    "back": [
+      "De volta às balas",
+      "Feche a janela de memória para continuar a história."
+    ],
+    "candy": [
+      "Uma pista no pacote",
+      "Youyi lembra que “você adora balas de morango”. Mas a etiqueta diz “Balas de morango que comprei pra Youyi”."
+    ],
+    "choice": [
+      "Quem comeu as balas?",
+      "Escolha uma resposta."
+    ],
+    "correction": [
+      "Agora ficou claro",
+      "“Comprei as balas de morango pra Youyi.” A correção vale só na história. Deixe suas memórias como estão."
+    ]
+  },
+  "labels": {
+    "one": "Quem comeu o doce foi você.",
+    "two": "Eu também gosto. Já somos dois."
+  }
+}

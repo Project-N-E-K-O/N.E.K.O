@@ -1,0 +1,94 @@
+.yui15-d13-clock {
+    pointer-events: none;
+    user-select: none;
+    position: absolute;
+    left: 7vw;
+    top: 24vh;
+    transform: rotate(-2deg);
+    box-sizing: border-box;
+    width: 7.8em;
+    color: #294564;
+    font: 750 min(4.55vw, 8vh, 61px)/1.08 "Segoe UI", sans-serif;
+    border-radius: .23em;
+    overflow: visible;
+    background: linear-gradient(#fffdfa, #fff2da);
+    border: .038em solid #516d8a;
+    box-shadow: 0 .07em #f3ddbc, 0 .12em #859bb1, 0 .22em #eef5ff,
+        0 .37em #9cbcd7, 0 .42em #577693, 0 .72em .35em #3b618b25;
+}
+.yui15-d13-clock > span:first-child {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: .42em;
+    height: 2em;
+    border-radius: .35em .35em 0 0;
+    background: linear-gradient(115deg, #5277a1, #7097ba 50%, #50759e);
+    color: white;
+    font-size: .46em;
+}
+.yui15-d13-clock > span:first-child::before {
+    content: "";
+    width: 1.6em;
+    height: .85em;
+    background: radial-gradient(ellipse at 50% 100%, #ffcf89 0 60%, transparent 62%);
+    border-bottom: .12em solid #fff;
+    box-shadow: 0 .16em #7097ba, 0 .23em #d8ebf5;
+}
+.yui15-d13-clock::before, .yui15-d13-clock::after {
+    content: "";
+    position: absolute;
+    top: -.32em;
+    width: 1.8em;
+    height: .76em;
+    background: repeating-linear-gradient(90deg, #587996, #ecfaff .053em, #99b7d2 .13em, #345371 .15em, transparent .16em .74em);
+    border-radius: .12em;
+    filter: drop-shadow(0 .04em .02em #263e59);
+}
+.yui15-d13-clock::before { left: .41em; }
+.yui15-d13-clock::after { right: .25em; }
+.yui15-d13-clock > span:last-child {
+    display: flex;
+    justify-content: space-between;
+    padding: .3em;
+    perspective: 7em;
+}
+.yui15-d13-clock b {
+    position: relative;
+    width: 2em;
+    padding: .23em 0;
+    border-radius: .13em;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    background: linear-gradient(#f7f6f3, #fff, #f9f5f0);
+    box-shadow: 0 0 0 .022em #d5cfc6, 0 .065em #d8cab9;
+}
+.yui15-d13-clock b::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
+    border-top: .018em solid #675e523d;
+}
+.yui15-d13-clock b + b::before {
+    content: "";
+    position: absolute;
+    left: -.342em;
+    top: .53em;
+    width: .14em;
+    height: .14em;
+    border-radius: 50%;
+    background: #294564;
+    box-shadow: 0 .37em #294564;
+}
+.yui15-d13-clock b:last-child { color: #ba404b; }
+
+/* Keep the clock opposite the face. Preserve digit order in both layouts. */
+#yui15-guide[data-frame="left"] .yui15-d13-clock,
+#yui15-guide[data-frame="right"] .yui15-d13-clock {
+    left: 31.2vw;
+    top: 31vh;
+    translate: -50% 0;
+}
+#yui15-guide[data-frame="right"] .yui15-d13-clock { left: 68.8vw; }

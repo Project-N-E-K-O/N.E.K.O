@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import App from '../App';
-import CompactExportHistoryPanel from '../compact/history/CompactExportHistoryPanel';
+import CompactExportHistoryPanel from './ExportHistoryPanel';
 import { ChatScreenVisibilityProvider } from './ChatScreenVisibility';
 import { parseChatMessage } from '../message-schema';
 

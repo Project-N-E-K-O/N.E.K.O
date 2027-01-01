@@ -70,6 +70,60 @@ test('栏贴着她的包围盒外缘往里收一点：左边时用栏的右缘�
     assert.equal(leftHalf.dataset.nkSide, 'right');
 });
 
+test('临时构图保持进入时的侧别，跨越中线和缩小视口时仍跟随形象，锁跟随圆钮', () => {
+    const host = makeHost({ top: '90px' });
+    const ui = loadPopupUi({ 'live2d-floating-buttons': host });
+    // 第一次定位还未发生时，按进入镜头前的形象中心定侧。
+    const release = ui.pinToolbarSide(host, 1637, 1919);
+    assert.equal(host.dataset.nkSide, 'left');
+    for (const [width, cx] of [[1919, 900], [1919, 960], [1919, 1110], [1360, 460], [800, 310]]) {
+        const left = ui.resolveToolbarLeft(host, { left: cx - 200, right: cx + 200 }, width, 1);
+        assert.equal(host.dataset.nkSide, 'left');
+        assert.equal(left, cx - 128 - 70);
+        host.style.left = left + 'px';
+        const lock = ui.resolveLockIconPosition('live2d', 32);
+        assert.equal(lock.left + 16, cx - 128 - 24);
+        assert.equal(lock.top, 90 + 228 + 14);
+    }
+    release();
+    assert.equal(ui.resolveToolbarSide(host, 310, 800), 'right');
+});
+
+test('保留已有的右侧栏，重叠持有者可分别释放且不影响另一实例', () => {
+    const host = makeHost({ top: '16px' });
+    const ui = loadPopupUi({ 'live2d-floating-buttons': host });
+    assert.equal(ui.resolveToolbarSide(host, 200, 1360), 'right');
+    const outer = ui.pinToolbarSide(host, 720, 1360);
+    const inner = ui.pinToolbarSide(host, 1100, 1360);
+    outer();
+    outer();
+    assert.equal(ui.resolveToolbarSide(makeHost(), 1100, 1360), 'left');
+    const left = ui.resolveToolbarLeft(host, { left: 900, right: 1300 }, 1360, 1);
+    assert.equal(host.dataset.nkSide, 'right');
+    assert.equal(left, 1228);
+    host.style.left = left + 'px';
+    assert.equal(ui.resolveLockIconPosition('live2d', 32).left + 16, left + 24);
+    inner();
+    assert.equal(ui.resolveToolbarSide(host, 1100, 1360), 'left');
+});
+
+test('缺少工具栏或入场中心时不制造侧别，旧释放回调不会干扰后续构图', () => {
+    const ui = loadPopupUi(), host = makeHost();
+    ui.pinToolbarSide(null, 100, 1360)();
+    ui.pinToolbarSide(host, undefined, 1360)();
+    assert.equal(host.dataset.nkSide, undefined);
+    const previous = ui.pinToolbarSide(host, 400, 1360);
+    previous();
+    assert.equal(ui.resolveToolbarSide(host, 1100, 1360), 'left');
+    const release = ui.pinToolbarSide(host, 1100, 1360);
+    previous();
+    delete host.dataset.nkSide;
+    assert.equal(ui.resolveToolbarSide(host, 100, 1360), 'left');
+    assert.equal(host.dataset.nkSide, 'left');
+    release();
+    assert.equal(ui.resolveToolbarSide(host, 100, 1360), 'right');
+});
+
 test('栏隐藏时量不到宽度，沿用上一次量到的值', () => {
     const ui = loadPopupUi();
     const host = makeHost({ width: 70 });

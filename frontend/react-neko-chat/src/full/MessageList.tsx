@@ -9,6 +9,7 @@ import { hasVisibleMessageContent, type ChatMessage, type MessageAction } from '
 const MAX_DISPLAY_MESSAGES = 50;
 
 type MessageListProps = {
+  practice?: boolean;
   messages: ChatMessage[];
   ariaLabel?: string;
   failedStatusLabel?: string;
@@ -34,6 +35,7 @@ function shouldGroupWithPrevious(current: ChatMessage, previous?: ChatMessage) {
 }
 
 export default function MessageList({
+  practice = false,
   messages,
   ariaLabel = i18n('chat.messageListAriaLabel', 'Chat messages'),
   failedStatusLabel = i18n('chat.messageFailed', 'Failed'),
@@ -55,8 +57,8 @@ export default function MessageList({
   });
 
   const displayMessages = useMemo(
-    () => messages.filter(message => !isMessageHidden(message) && hasVisibleMessageContent(message)).slice(-MAX_DISPLAY_MESSAGES),
-    [messages, isMessageHidden],
+    () => messages.filter(message => (practice || !isMessageHidden(message)) && hasVisibleMessageContent(message)).slice(-MAX_DISPLAY_MESSAGES),
+    [messages, practice, isMessageHidden],
   );
 
   const exposureAnchorIds = useMemo(

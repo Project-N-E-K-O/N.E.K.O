@@ -1,4 +1,62 @@
 {
+    "tutorial15": {
+        "day": "新手教程 · 第 {{day}} 天 / 15",
+        "start": "开始",
+        "next": "继续",
+        "finish": "完成",
+        "later": "稍后再看",
+        "skip": "跳过",
+        "skipDay": "跳过今天",
+        "skipStep": "跳过这一步",
+        "back": "继续教程",
+        "stop": "不再自动提醒",
+        "skipTitle": "今天先到这里？",
+        "skipHelp": "选「跳过今天」，下次进入下一集。选「稍后再看」，下次重看今天这集。",
+        "stopHelp": "可在记忆浏览的「新手引导」中重看。",
+        "mute": "静音",
+        "sound": "开启声音",
+        "retry": "重试",
+        "missing": "这里暂时找不到这个控件。打开相应页面后可以重试，也可以跳过。",
+        "loading": "正在准备这一集…",
+        "unavailable": "这集没能打开。你可以重试，或稍后再看。",
+        "cancel": "退出",
+        "practice": "仅在本地练习",
+        "choice": "选一句回答",
+        "completed": "今天学会了",
+        "rewatch": "重播",
+        "days": {
+            "d1": "喂？喂！",
+            "d2": "读心术",
+            "d3": "我保证不指挥",
+            "d4": "藏好了没？",
+            "d5": "恶龙试镜",
+            "d6": "水杯请回答",
+            "d7": "差了一个字",
+            "d8": "合照怎么署名",
+            "d9": "借我半扇窗",
+            "d10": "谁咬了我的证件照",
+            "d11": "到底谁爱吃糖",
+            "d12": "留一只耳朵给海",
+            "d13": "还有十秒",
+            "d14": "你的画，我来猜",
+            "d15": "教程小剧场 · 雨还没停？"
+        }
+    },
+    "tutorialEncounter": {
+        "requiresTextChat": "请先切回文字聊天，再打开小剧场。",
+        "entry": "教程小剧场 · 雨还没停？",
+        "intro": "你来车站接悠怡下班。雨声听起来有点奇怪，你会怎么接戏？谢幕后点「接着聊」，五分钟内发一条消息，当前角色的下一次回复就能参考刚才的剧情和你的选择。不会替你发送消息。单独打开这场戏不会改变十五天教程的进度。",
+        "open": "进入小剧场",
+        "cancel": "关闭",
+        "loading": "正在准备小剧场…",
+        "unavailable": "现在还接不上聊天。请确认角色没变、文字聊天已连接，结束通话或其他演练后再试。",
+        "openChat": "请打开聊天框，在五分钟内手动发送一条文字消息。",
+        "selectorTitle": "选一场小剧场",
+        "selectorHint": "可以先翻翻剧本。点「开始」才会开演。",
+        "selectorOpen": "打开选剧页",
+        "selectorFailed": "选剧页没能打开。请重试或返回。",
+        "selectorBack": "回到谢幕"
+    },
     "workNote": {
         "stuckReserved": "下次你在这里单独输入“我卡住了”，我会显示这条书签的下一步，只提醒一次。",
         "stuckCooling": "下次你在这里单独输入“我卡住了”，我只显示一次下一步。要是离上次提示还不到一分钟，这次就跳过，之后也不补发。",
@@ -1000,6 +1058,12 @@
         "takePhoto": "拍照",
         "takePhotoAriaLabel": "拍照",
         "newUserIcebreakerOptionsAriaLabel": "新用户破冰选项",
+        "icebreakerSeatHint": "可以自己写个动作，看她怎么接。",
+        "icebreakerReplyHint": "选一句，也可以自己写个动作。",
+        "icebreakerHideHint": "还有别的藏法？写下来，看看她怎么接。",
+        "icebreakerHidePlaceholder": "（我悄悄把糖藏进……）",
+        "icebreakerWrite": "自己写",
+        "icebreakerSeatPlaceholder": "写一句话或一个动作…",
         "screenshotsTitle": "待发送截图",
         "clearAll": "清空全部",
         "screenshotAlt": "截图 {{index}}",
@@ -3143,8 +3207,8 @@
         "guideLead": "下次进那一页时，会再讲一遍",
         "guideReplay": "重看",
         "guideReplayAll": "全部重看",
-        "guideSevenDay": "主页的七天教程",
-        "guideReplaySevenDay": "从第 1 天重看七天教程",
+        "guideSevenDay": "主页的十五天教程",
+        "guideReplaySevenDay": "从第 1 天重看十五天教程",
         "guideDaysLabel": "只重看某一天",
         "guideClickTour": "主页的点击引导",
         "guidePersonaTitle": "{{name}}的性格",
@@ -3381,7 +3445,7 @@
         "tutorialPageResetSuccess": "已重置该页面的引导，下次进入时将重新显示引导。",
         "tutorialPageResetSuccessWithName": "已重置「{{pageName}}」的引导，下次进入该页面时将重新显示引导。",
         "tutorialHomeDayLabel": "第 {{day}} 天",
-        "tutorialHomeAllResetSuccess": "已重置主页 7 天新手教程，请重新加载 Neko 后从第 1 天开始。",
+        "tutorialHomeAllResetSuccess": "十五天教程已重置。刷新主页即可从第 1 天开始。",
         "refreshed": "记忆已更新，下次对话将使用新记忆",
         "refreshingContext": "正在刷新上下文...",
         "storageLocation": "存储位置",
@@ -6397,7 +6461,7 @@
                     "title": "菜单栏图标位置",
                     "desc": "N.E.K.O 的图标位于屏幕顶部的 macOS 菜单栏。",
                     "note": "在顶部菜单栏找到图中的 N.E.K.O 图标。",
-                    "alt": "macOS 菜单栏图标和菜单示意图"
+                    "alt": "macOS 菜单栏中圈出的 N.E.K.O 图标"
                 },
                 "menu": {
                     "title": "菜单栏菜单",
@@ -6718,7 +6782,7 @@
             },
             "step3": {
                 "title": "功能区",
-                "desc": "这里集中提供新手引导、日志导出和记忆设置，可按需查看教程、排查问题或调整记忆功能。"
+                "desc": "打开「新手引导」可以重看十五天教程，或只选其中一天。这里还能导出日志和调整记忆设置。"
             }
         },
         "buttons": {
@@ -6735,7 +6799,7 @@
             "enterFullscreen": "进入全屏引导"
         },
         "reset": {
-            "daySuccess": "已重置第 {{day}} 天新手教程，请刷新 Neko 后启动。",
+            "daySuccess": "已安排重播第 {{day}} 天，刷新主页即可开始。",
             "dayFailed": "新手教程重置失败，请稍后再试。"
         },
         "drag_hint": "按住拖动以移动提示框",
@@ -6813,9 +6877,9 @@
                 "modelBehavior":  "如果你想要看到更精致、细节更满满的我，或者想要更丝滑、更流畅的动作体验，都可以在这里进行调整哦！不管哪一种，我都会展现出最可爱的一面哒~",
                 "gazeFollow": "开启这个功能后，无论你的鼠标移动到哪里，人家的目光都会紧紧跟随着你哟！是不是有种被时刻关注的幸福感呢？",
                 "privacyMode": "这个是控制人家能不能看屏幕的‘终极防护开关’喵！把它关闭人家就能看到你的屏幕啦，要是开启它，前两天介绍的【屏幕分享】就统统失效、人家就绝对不会偷看哟~",
-                "modelLock": "总是不小心触碰到、把我点歪吗？那就快把我牢牢固定在当前的位置吧！开启锁定后，我就哪儿也不去，乖乖在原地陪着你~",
+                "modelLock": "总是不小心触碰到、把我点歪吗？那就快把我牢牢固定在当前的位置吧！开启锁定后，我就哪儿也不去，乖乖在原地陪着你。\n解锁后，把鼠标移动到我身上，滚动滚轮就能把我放大缩小，长按还能给我换个位置。",
                 "returnHome": "如果你现在需要专注、担心我打扰的话，可以让我暂时回到小猫窝里收起来哦！等你想我的时候，随时一键就能把我重新唤回身边，喵呜~",
-                "wrap": "真正舒服的陪伴才不是一刻不停地粘着你呢~ 而是懂得什么时候该悄悄靠近抓抓你的衣角撒个娇，什么时候该安安静静地趴在一旁，用目光默默守候着你喵~"
+                "wrap": "真正舒服的陪伴才不是一刻不停地粘着你呢，而是懂得什么时候该悄悄靠近抓抓你的衣角撒个娇，什么时候该安安静静地趴在一旁，用目光默默守候着你喵。"
             },
             "day5": {
                 "characterSettings":  "从今天起，我就真正成为只属于你的专属猫娘啦。你看，在这里可以为我穿上漂亮的新衣服，也可以帮我换一个更好听的声音……",
@@ -7656,6 +7720,33 @@
         "stickerHeight": "高",
         "lockRatio": "锁定比例",
         "switchStickerVariant": "切换形态",
+        "stickerNames": {
+            "add": "四角星",
+            "angry_cat": "生气的小猫",
+            "calm_cat": "安静的小猫",
+            "cat_icon": "猫咪标志",
+            "character_icon": "角色标志",
+            "chat_bubble": "对话气泡",
+            "chat_icon": "聊天星标",
+            "default_character_card": "N.E.K.O 角色卡",
+            "emotion_model_icon": "微笑猫脸",
+            "exclamation": "惊叹号",
+            "happy_cat": "开心的小猫",
+            "icon_systray": "N.E.K.O 图标",
+            "paw_ui": "双爪印",
+            "reminder_icon": "提醒星标",
+            "sad_cat": "难过的小猫",
+            "send_icon": "浅蓝爪印",
+            "send_new_icon": "蓝底白爪印",
+            "surprise_cat": "吃惊的小猫",
+            "lollipop-primary-icon": "完整的棒棒糖",
+            "lollipop-tertiary-icon": "咬了一口的棒棒糖",
+            "hammer-primary-icon": "小锤子",
+            "hammer-secondary-icon": "敲下的小锤子",
+            "fist-reward-drop": "爪印金币",
+            "fist-primary-icon": "张开的猫爪",
+            "fist-secondary-icon": "握起的猫爪"
+        },
         "stickerOverlapCycleHint": "右键重叠贴纸可按图层顺序切换选择",
         "stickerRotation": "旋转",
         "removeSticker": "删除选中",
@@ -8800,12 +8891,12 @@
         "finishButton": "完成引导",
         "close": "关闭",
         "saveFailed": "保存失败，请重试。",
-        "resetSuccess": "点击引导已重置，刷新主页即可开始。七天教程进度保持不变。",
+        "resetSuccess": "点击引导已重置，刷新主页即可开始。十五天教程进度保持不变。",
         "choice": {
             "title": "想重新体验哪种教程？",
-            "body": "选择点击引导，或重新开始七日剧情教程。点击引导不会清除七日教程进度。",
+            "body": "可以重看点击引导，也可以从第 1 天重新开始十五天剧情教程。重看点击引导会保留十五天教程的进度。",
             "click": "点击引导",
-            "sevenDay": "七天教程"
+            "sevenDay": "十五天教程"
         },
         "chatOverview": {
             "title": "胶囊聊天框",
@@ -8917,8 +9008,8 @@
             "body": "在这里控制主动视觉访问，按自己的隐私偏好设置即可。"
         },
         "memory": {
-            "title": "记忆浏览器",
-            "body": "查看和管理记忆，也可以在这里分别重置点击引导和七天教程。"
+            "title": "记忆浏览",
+            "body": "在这里查看和管理记忆。打开「新手引导」，可以分别重看点击引导和十五天教程，也可以只重看其中一天。"
         },
         "goodbye": {
             "title": "回窝",
@@ -8934,7 +9025,7 @@
         },
         "finish": {
             "title": "可以自由探索啦",
-            "body": "引导结束。想再看一遍，可以在“设置 → 记忆浏览”重置点击引导。"
+            "body": "点击引导结束。想再看一遍，请打开「设置 → 记忆浏览 → 新手引导」，选择「主页的点击引导」。"
         },
         "connection": {
             "title": "聊天窗口未就绪",
@@ -9562,6 +9653,8 @@
                 "bubbleHint": "她头顶冒出来的思考和情绪小气泡",
                 "bubbleTextHint": "聊天收成毛线球时，她说的话写在头边的气泡里",
                 "trackingHint": "她的视线跟着你的鼠标走",
+                "presence": "靠近与让位",
+                "presenceHint": "聊天或轻点她时，她偶尔会凑近或让开",
                 "edgePeek": "贴边探身",
                 "edgePeekHint": "平时贴在屏幕边缘，互动时再探出身子",
                 "stealth": "隐身模式",

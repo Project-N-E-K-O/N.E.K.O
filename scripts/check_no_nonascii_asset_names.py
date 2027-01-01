@@ -99,8 +99,8 @@ Baseline
 was written, across three unrelated subsystems:
 
 - ``static/assets/tutorial/guide-audio/{zh,ja,ko,ru,en}/*.mp3`` — filenames
-  are truncated line transcripts, referenced from the ``audioFilesByKey``
-  manifests in ``static/tutorial/yui-guide/days/*.js``;
+  are the remaining plugin compatibility clips in ``assets/tutorial-audio/*.tar.gz``,
+  referenced by the plugin manager and guide director;
 - ``static/vrm/motion/**``, ``static/vrm/animation/*``,
   ``static/mmd/animation/*`` — ``static/vrm/motion/manifest.json`` states the
   convention outright (``"fileNaming": "descriptive Chinese filename with
@@ -239,6 +239,7 @@ MODEL_MANIFESTS: tuple[str, ...] = (
 TAR_ARCHIVE_DESTS: tuple[tuple[str, str], ...] = (
     # build_frontend.sh: unpack_live2d_model <name>  ->  static/<name>/
     ("assets", "static"),
+    ("assets/tutorial-audio", "static"),
 )
 # PNGTuber packs are not globbed: scripts/unpack_builtin_pngtuber.py unpacks
 # exactly the archives listed in this manifest, and each one lands under its

@@ -18,9 +18,14 @@ import type {
     FileFormat, ImageFormat, ImageStyle, InlineExportOptions, InlinePreview, LinkBlock,
 } from './export-contracts';
 
+type DownloadResult = 'completed' | 'cancelled' | 'interrupted' | 'unknown';
+
 interface PreviewWindow extends Window {
     URL?: typeof URL;
     webkitURL?: typeof URL;
+    nekoHost?: { waitForBlobDownload?(url: string): Promise<DownloadResult> };
+    electronShell?: unknown;
+    showSaveFilePicker?(options: { suggestedName: string }): Promise<FileSystemFileHandle>;
     nekoWindowControls?: { init?(): void; refresh?(): void };
     nekoWindowControl?: { minimize?(): void; maximize?(): void };
     __nekoChatExportPreviewWindow?: boolean;
@@ -2677,7 +2682,7 @@ export function init(): void {
 
     // ======================== Download + copy ========================
 
-    function downloadExportFile(fileName: string, content: string | Blob, contentType: string, preferredHostWindow?: PreviewWindow) {
+    async function downloadExportFile(fileName: string, content: string | Blob, contentType: string, preferredHostWindow?: PreviewWindow) {
         var blob = content instanceof Blob
             ? content
             : new Blob([content], { type: contentType });
@@ -2697,6 +2702,64 @@ export function init(): void {
                 hostWindow = window;
             }
         }
+        const saving = saveExportBlob(hostWindow, fileName, blob);
+        const result = hostWindow === window ? await saving : await waitForPreviewSave(hostWindow, saving);
+        if (result === 'completed') {
+            showToast('chat.exportSuccess', 'Conversation exported successfully');
+        } else if (result === 'interrupted') {
+            showToast('chat.exportActionFailed', 'Export failed. Please try again.', 4000);
+        }
+    }
+
+    async function waitForPreviewSave(preview: PreviewWindow, saving: Promise<DownloadResult>): Promise<DownloadResult> {
+        // A destroyed popup can leave its promises pending forever. Run the
+        // close check in the opener, which owns the shared export lock.
+        let timer: number | undefined;
+        const closed = new Promise<DownloadResult>((resolve) => {
+            timer = window.setInterval(() => {
+                if (preview.closed || state.previewWindow !== preview) resolve('unknown');
+            }, 250);
+        });
+        try {
+            return await Promise.race([saving, closed]);
+        } finally {
+            window.clearInterval(timer);
+        }
+    }
+
+    async function saveExportBlob(hostWindow: PreviewWindow, fileName: string, blob: Blob): Promise<DownloadResult> {
+        // Electron exposes the picker even in windows where createWritable is denied.
+        // Keep its native download dialog and the existing browser fallback.
+        const desktop = hostWindow.nekoHost || window.electronShell || /Electron\//i.test(navigator.userAgent);
+        if (!desktop && hostWindow.showSaveFilePicker && hostWindow.navigator?.userActivation?.isActive !== false) {
+            let handle: FileSystemFileHandle;
+            try {
+                handle = await hostWindow.showSaveFilePicker({ suggestedName: fileName });
+            } catch (error) {
+                // The picker can belong to a different window, with its own DOMException.
+                const name = error && typeof error === 'object' && 'name' in error ? error.name : '';
+                if (name === 'AbortError') return 'cancelled';
+                if (name === 'SecurityError' || name === 'NotAllowedError') {
+                    return downloadExportBlob(hostWindow, fileName, blob);
+                }
+                throw error;
+            }
+            let stream: FileSystemWritableFileStream | undefined;
+            try {
+                stream = await handle.createWritable();
+                await stream.write(blob);
+                await stream.close();
+                return 'completed';
+            } catch (_) {
+                try { await stream?.abort(); } catch (_) {}
+                return 'interrupted';
+            }
+        }
+
+        return downloadExportBlob(hostWindow, fileName, blob);
+    }
+
+    async function downloadExportBlob(hostWindow: PreviewWindow, fileName: string, blob: Blob): Promise<DownloadResult> {
         var hostDoc = hostWindow.document;
         var hostURL = hostWindow.URL || hostWindow.webkitURL || URL;
         var url = hostURL.createObjectURL(blob);
@@ -2707,11 +2770,18 @@ export function init(): void {
         link.style.position = 'fixed';
         link.style.left = '-9999px';
         (hostDoc.body || hostDoc.documentElement).appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(function () {
-            try { hostURL.revokeObjectURL(url); } catch (_) {}
-        }, 1000);
+        try {
+            // A click alone cannot confirm a save. Each click gets a fresh URL,
+            // including repeated downloads of the same cached preview.
+            const result = hostWindow.nekoHost?.waitForBlobDownload?.(url);
+            link.click();
+            return result ?? 'unknown';
+        } finally {
+            link.remove();
+            setTimeout(function () {
+                try { hostURL.revokeObjectURL(url); } catch (_) {}
+            }, 1000);
+        }
     }
 
     async function copyTextToClipboard(text: string) {
@@ -3495,7 +3565,7 @@ export function init(): void {
             return;
         }
 
-        modal.downloadButton.disabled = false;
+        modal.downloadButton.disabled = state.isExporting;
         modal.openWindowButton.disabled = false;
 
         if (state.isPreviewRendering) {
@@ -3816,20 +3886,27 @@ export function init(): void {
         }
     }
 
+    function finishExport() {
+        state.isExporting = false;
+        // The selection or the preview window may have changed during the save.
+        if (state.previewModal) state.previewModal.downloadButton.disabled = state.selectedIds.size === 0;
+    }
+
     async function downloadCompactInlineSelection(options: InlineExportOptions) {
         if (state.isExporting) return;
         state.isExporting = true;
         try {
+            let data: ExportDocument | undefined;
             await runCompactInlineExportAction(options, async function (entries) {
-                var data = await buildExportDocument(entries, state.exportFormat);
-                downloadExportFile(data.fileName, data.content, data.contentType, window);
-                showToast('chat.exportSuccess', 'Conversation exported successfully');
+                data = await buildExportDocument(entries, state.exportFormat);
             });
+            // Release the temporary selection before waiting on the user's save dialog.
+            if (data) await downloadExportFile(data.fileName, data.content, data.contentType, window);
         } catch (error) {
             logExportError('downloadCompactInlineSelection', error);
             showToastMessage(getErrorMessage(error), 4000);
         } finally {
-            state.isExporting = false;
+            finishExport();
         }
     }
 
@@ -3847,15 +3924,14 @@ export function init(): void {
         if (modal) modal.downloadButton.disabled = true;
         try {
             var payload = await getOrBuildPreviewPayload(entries, state.exportFormat);
+            if (modal !== state.previewModal || state.previewWindow?.closed) return;
             var data = payload.exportData;
-            downloadExportFile(data.fileName, data.content, data.contentType);
-            showToast('chat.exportSuccess', 'Conversation exported successfully');
+            await downloadExportFile(data.fileName, data.content, data.contentType);
         } catch (error) {
             logExportError('handleDownloadClick', error);
             showToastMessage(getErrorMessage(error), 4000);
         } finally {
-            state.isExporting = false;
-            if (modal) modal.downloadButton.disabled = false;
+            finishExport();
         }
     }
 

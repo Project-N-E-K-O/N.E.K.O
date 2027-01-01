@@ -60,6 +60,7 @@ type CompactComposerBarProps = {
   theaterFreeInputHint: string;
   visibleDraft: string;
   compactTextEntryLocked: boolean;
+  fixedDraft?: boolean;
   composerDisabled: boolean;
   composerHidden: boolean;
   capsuleLabel: string;
@@ -80,6 +81,7 @@ export function CompactComposerBar({
   theaterFreeInputHint,
   visibleDraft,
   compactTextEntryLocked,
+  fixedDraft = false,
   composerDisabled,
   composerHidden,
   capsuleLabel,
@@ -136,7 +138,7 @@ export function CompactComposerBar({
       aria-label={inputPlaceholder}
       rows={1}
       value={visibleDraft}
-      readOnly={compactTextEntryLocked}
+      readOnly={compactTextEntryLocked || fixedDraft}
       disabled={composerDisabled}
       onScroll={updateCompactInputScrollMask}
       onFocus={() => onFocusChange(true)}

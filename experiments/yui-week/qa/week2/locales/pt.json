@@ -1,0 +1,71 @@
+{
+  "ui": {
+    "week": "Semana 2",
+    "day": "Dia {day}",
+    "optional": "Opcional",
+    "watch": "Ver exemplo",
+    "restart": "Recomeçar",
+    "back": "Episódios",
+    "next": "Próximo dia",
+    "continue15": "Ir para o dia 15",
+    "rotate": "Gire a tela para ver melhor.",
+    "press": "Toque no ponto iluminado.",
+    "drag": "Pressione e segure a Youyi para arrastá-la.",
+    "right": "Mais um pouco para a direita.",
+    "inward": "Arraste para o centro da tela.",
+    "declined": "Cancelado sem salvar o marcador",
+    "noNote": "Sem marcador desta vez. Para deixar um depois, escreva o próximo passo no modo de trabalho.",
+    "blank": "Vamos deixar espaço para o nome"
+  },
+  "episodes": [
+    {
+      "title": "Como vamos assinar a foto?",
+      "choices": [
+        "Escreve Xiaoman.",
+        "Deixa em branco. Vou pensar num nome bonito."
+      ]
+    },
+    {
+      "title": "Um cantinho da janela",
+      "choices": [
+        "Agora dá pra ver. Pode deixar as orelhinhas.",
+        "Já terminei. Pode voltar."
+      ]
+    },
+    {
+      "title": "Quem mordeu minha foto 3×4?",
+      "choices": [
+        "Então deixa o doce inteiro de novo.",
+        "Deixa assim. Dá pra ver que é seu."
+      ]
+    },
+    {
+      "title": "Quem é que gosta de doce?",
+      "choices": [
+        "Quem comeu o doce foi você.",
+        "Eu também gosto. Já somos dois."
+      ]
+    },
+    {
+      "title": "Um ouvido para o mar",
+      "choices": [
+        "{resume}",
+        "Você também quer ir?"
+      ]
+    },
+    {
+      "title": "Faltam dez segundos",
+      "choices": [
+        "Nem pensar. Quero as duas frases.",
+        "Também estou contando."
+      ]
+    },
+    {
+      "title": "Você desenha e eu adivinho",
+      "choices": [
+        "Vira de cabeça pra baixo. São duas caudas de peixe.",
+        "O tema era peixe, mas desenhei você."
+      ]
+    }
+  ]
+}

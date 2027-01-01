@@ -3222,8 +3222,11 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     // time the user reopens the window the queue has usually
     // already finished.
     function refetchGalgameOptionsAfterOpen() {
+        // The host can reopen before a root is mounted, or enter local
+        // practice while the last assistant bubbles are draining.
+        const practicing = () => I.getRoot?.()?.hasAttribute?.('data-yui15-practice');
         requireHostFields(I, 'state');
-        if (!I.state.galgameModeEnabled) return;
+        if (!I.state.galgameModeEnabled || practicing()) return;
         var seqAtOpen = I.state._galgameRequestSeq;
         requireBinding(I, 'waitForAssistantBubblesFlushed')(2000).then(function (drainResult: any) {
             requireHostFields(I, 'state');
@@ -3233,7 +3236,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 }
                 return;
             }
-            if (!I.state.galgameModeEnabled) return;
+            if (!I.state.galgameModeEnabled || practicing()) return;
             if (I.state._galgameRequestSeq !== seqAtOpen) return;
             if (typeof I.isLiveAssistantTurnInProgress === 'function' && I.isLiveAssistantTurnInProgress()) return;
             var overlayNow = requireBinding(I, 'getOverlay')();

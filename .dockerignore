@@ -103,6 +103,11 @@ dist/
 /output/
 *.spec
 
+# Only ship the reviewed source archives into the build context.
+/static/assets/tutorial/yui15/*/*.mp3
+/static/assets/tutorial/guide-audio/*/*.mp3
+/static/tutorial/encounter/voices/*.js
+
 # Desktop-only emote templates and their former source paths
 /N.E.K.O.-PC/
 /assets/emote-templates/yui-*.zip

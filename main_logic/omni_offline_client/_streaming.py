@@ -1644,9 +1644,7 @@ class _StreamingMixin:
             ):
                 turn_context = replace(turn_context, proposal=None)
                 proposal = None
-            if isinstance(turn_context, TurnContext) and (
-                turn_context.read_advice is not None or turn_context.read_card is not None or turn_context.task_note
-            ):
+            if isinstance(turn_context, TurnContext) and turn_context.projects_per_request:
                 # Put together per request (``request_ephemeral``).
                 _ephemeral_context = turn_context
         except BaseException:

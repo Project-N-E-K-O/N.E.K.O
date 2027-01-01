@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from 'react';
-import CompactExportHistoryPanel from './CompactExportHistoryPanel';
+import ExportHistoryPanel from '../../messages/ExportHistoryPanel';
 import { i18n } from '../../i18n';
 import type { ChatMessage, MessageAction, TheaterPresentation } from '../../message-schema';
 import type { CompactHistoryResize } from './useCompactHistoryResize';
@@ -22,7 +22,7 @@ function formatTheaterBlockText(
 
 type CompactInlineExportHistoryProps = {
   history: CompactHistory;
-  resize: CompactHistoryResize;
+  resize: Partial<CompactHistoryResize>;
   messages: ChatMessage[];
   assistantName: string;
   failedStatusLabel: string;
@@ -88,7 +88,7 @@ export function CompactInlineExportHistory({
   return (
     <>
       {compactExportHistoryMounted ? (
-        <CompactExportHistoryPanel
+        <ExportHistoryPanel
           {...history.panelProps}
           {...resize}
           messages={compactExportHistoryMessages}

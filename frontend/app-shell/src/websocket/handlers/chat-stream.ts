@@ -1,5 +1,25 @@
 import type { WebSocketServices } from '../services';
-import type { Payload, WsHandlers } from '../types';
+import type { Payload, WsFrame, WsHandlers } from '../types';
+
+type FaceOrigin = 'chat' | 'avatar' | 'proactive' | 'system' | 'mirror' | 'other';
+
+// 镜像也会经 send_character_response 拿到 chat 标记。两个元数据入口都要检查，
+// 但对表情层只公布来源枚举，不转发原始记录、控制器事件或身份信息。
+function faceOrigin(response: WsFrame<'assistant_response'>): FaceOrigin | undefined {
+    const metadata = [response.meta, response.metadata];
+    if (metadata.some(m => m?.mirror || m?.game_route || m?.source === 'game_route'
+            || m?.source === 'neko_visit')) return 'mirror';
+    if (metadata.some(m => m?.passthrough || m?.kind === 'new_user_icebreaker')) return 'other';
+    // 后台回调经角色口吻转述时也可能有 chat 原文。只认这一分片携带的来源。
+    if ('assistant_initiated' in response && response.assistant_initiated === true) return 'proactive';
+
+    // 旧服务端和仅口播的摘要分片可能没有来源。不能凭消息类型推断是聊天。
+    const proof = 'chat_original_source' in response ? response.chat_original_source : undefined;
+    const origin = proof && typeof proof === 'object' && 'origin' in proof ? proof.origin : undefined;
+    if (metadata.some(m => m?.source != null && m.source !== origin)) return 'other';
+    if (origin === 'chat' || origin === 'avatar' || origin === 'proactive' || origin === 'system') return origin;
+    return proof === undefined ? undefined : 'other';
+}
 
 export function createChatStreamHandlers(services: WebSocketServices) {
     const { window, S } = services;
@@ -30,13 +50,15 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                 var meta = response.meta !== undefined ? response.meta : response.metadata;
                 if (meta?.kind === 'visit_line' && isVisitAssistantMirrorResponse(response)) return;
                 try {
+                    const origin = faceOrigin(response);
                     window.dispatchEvent(new CustomEvent('neko-assistant-text-delta', {
                         detail: {
                             text: response.text,
                             turnId: turnId || null,
                             isNewMessage: isNewMessage,
                             ttsEnabled: response.tts_enabled !== false,
-                            uiEnabled: response.ui_enabled !== false
+                            uiEnabled: response.ui_enabled !== false,
+                            ...(origin !== undefined ? { origin } : {})
                         }
                     }));
                 } catch (_) { }

@@ -3239,7 +3239,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
     //     ensureAssistantTurnStarted -> neko-assistant-turn-start) MUST NOT clear
     //     _revokedGameCaptionTurnIds or write back host caption.
     const wsStartFnAnchor = '    function ensureAssistantTurnStarted(source, serverTurnId, responseMeta, requestId) {';
-    const wsStartFnEndAnchor = '    function emitAssistantSpeechCancel(source) {';
+    const wsStartFnEndAnchor = '    function emitAssistantSpeechCancel(';
     const wsStartFnStart = APP_WEBSOCKET_SOURCE.indexOf(wsStartFnAnchor);
     const wsStartFnEnd = APP_WEBSOCKET_SOURCE.indexOf(wsStartFnEndAnchor, wsStartFnStart);
     assert.ok(wsStartFnStart >= 0 && wsStartFnEnd > wsStartFnStart, 'failed to slice ensureAssistantTurnStarted');

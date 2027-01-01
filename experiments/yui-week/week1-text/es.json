@@ -1,0 +1,553 @@
+{
+  "chapters": [
+    null,
+    [
+      "¿Hola? ¡Hola!",
+      "Saluda a Youyi",
+      "Envíale un mensaje, dale una piruleta y ajusta su tamaño con la rueda del ratón.",
+      "Unos 30 segundos. El mensaje se queda en esta práctica."
+    ],
+    [
+      "Leo tu mente",
+      "¿Una caricia y ya sabe qué piensas?",
+      "Pulsa la barra azul, acaríciale la cabeza y elige una respuesta en «Ideas».",
+      "Es una práctica. No se leen ni se envían mensajes reales."
+    ],
+    [
+      "¡Prometo no dar órdenes!",
+      "Una partida con Youyi",
+      "Busca la opción para compartir pantalla y elige que te hable menos.",
+      "No se activa el micro ni se comparte la pantalla. Tus ajustes no cambian."
+    ],
+    [
+      "¿Ya te escondiste?",
+      "Al escondite con Youyi",
+      "Fija su posición, conviértela en gatita, llámala y visita el Universo Miau.",
+      "Puedes saltarte esta práctica cuando quieras."
+    ],
+    [
+      "Se busca dragón",
+      "Tú haces de héroe",
+      "En «Aspecto de Chara», elige la cara que pondrá Youyi al hacer de dragón.",
+      "Es una vista previa. No se guardan los ajustes."
+    ],
+    [
+      "¡Responda, señor vaso!",
+      "¿Tanto cuesta dar un sorbo?",
+      "Mira los plugins y detén una tarea en curso.",
+      "No se inicia ningún plugin ni se tocan las tareas reales del escritorio."
+    ],
+    [
+      "¡Era conmigo!",
+      "¿Una foto para ti o contigo?",
+      "Corrige el mensaje de prueba y hazte una foto con Youyi usando tu avatar.",
+      "La foto es opcional. Solo se guarda el encuadre, sin usar la cámara."
+    ]
+  ],
+  "iceOptions": {
+    "1": [
+      112,
+      "¡Pues claro! ¡Si me entendiste a la primera!",
+      "Sí. ¿Youyi?"
+    ],
+    "2": [
+      205,
+      "¿No serás tú la que piensa eso?",
+      "A ver, ¿y ahora qué estoy pensando?"
+    ],
+    "3": [
+      306,
+      "¡Dame ánimos!",
+      "Chis, que quiero oír los pasos."
+    ],
+    "4": [
+      405,
+      "Maullaste nada más meterte en la caja.",
+      "¡Se te ve la cola!"
+    ],
+    "5": [
+      506,
+      "Vale, te dejo tocarla un poquito.",
+      "Lo siento, dragón. No te doy el papel."
+    ],
+    "6": [
+      607,
+      "¡Aquí el vaso! ¡Sigo lleno!",
+      "¿Y si bebemos juntos?"
+    ],
+    "7": [
+      707,
+      "Hazme un corazón con las manos.",
+      "¡Pon tu cara más feroz!"
+    ]
+  },
+  "actions": {
+    "1": {
+      "send": [
+        "Pulsa la huella y dile «¿Hola?»",
+        "Ya tienes el mensaje de prueba escrito en el chat."
+      ],
+      "plus": [
+        "Abre las herramientas con «＋»",
+        "Busca algo rico para darle de comer."
+      ],
+      "sugar": [
+        "Elige «Piruleta»",
+        "Ahora puedes acercársela con el ratón."
+      ],
+      "feed": [
+        "Acércasela a la boca y haz clic",
+        "Con un bocado basta. Dale otro si quieres ver cómo se lanza a por él."
+      ],
+      "eat": [
+        "Dale otro bocado o pulsa la piruleta para soltarla",
+        "También puedes soltarla con Esc."
+      ],
+      "lastBite": [
+        "¿El último bocado?",
+        "Si ya ha comido bastante, pulsa la piruleta para soltarla."
+      ],
+      "drop": [
+        "Vuelve a pulsar la piruleta para soltarla",
+        "También puedes pulsar Esc."
+      ],
+      "zoom": [
+        "Pon el cursor sobre Youyi y gira la rueda hacia abajo",
+        "Hazla más pequeña hasta que se vean las dos orejas."
+      ],
+      "choice": [
+        "Cuando dijiste «¿Hola?», ¿a quién llamabas?",
+        "Elige una respuesta o salta este paso."
+      ]
+    },
+    "2": {
+      "openHistory": [
+        "Pulsa la barra azul para ver el historial",
+        "Lee los dos mensajes que te acaba de mandar."
+      ],
+      "foldHistory": [
+        "Pulsa de nuevo la barra azul",
+        "El historial se cierra. Ahora te toca a ti."
+      ],
+      "toolMenu": [
+        "Abre las herramientas con «＋»",
+        "Busca una patita de gato."
+      ],
+      "paw": [
+        "Elige «Pata de gato»",
+        "Piensa en una frase. No la escribas."
+      ],
+      "pet": [
+        "Tócale la cabeza con la patita",
+        "A ver si adivina lo que piensas."
+      ],
+      "againPet": [
+        "Otra caricia o suelta la patita",
+        "Para soltarla, pulsa la patita o Esc."
+      ],
+      "pawDrop": [
+        "Pulsa la patita para soltarla",
+        ""
+      ],
+      "inspire": [
+        "Pulsa «Ideas» para ver qué contestar",
+        "En un chat real, la respuesta se envía al elegirla. Aquí solo practicas."
+      ],
+      "choice": [
+        "¿Ha acertado?",
+        "Elige qué contestarle."
+      ],
+      "mindRule": [
+        "Tras la caricia, dice que te lee la mente",
+        "Según ella, estás pensando en…"
+      ],
+      "againTools": [
+        "Pulsa «＋» y prueba otra respuesta",
+        ""
+      ]
+    },
+    "3": {
+      "mic": [
+        "Pulsa la flecha junto al micrófono",
+        "El micro sirve para las llamadas. Ahora solo abrirás el menú."
+      ],
+      "showMic": [
+        "Mira arriba, en «Compartir pantalla»",
+        "Aquí eliges qué mostrar. En una llamada, usa el icono del monitor para empezar o parar."
+      ],
+      "closeMic": [
+        "Pulsa la flecha para cerrar el menú",
+        "Solo hemos mirado. No has compartido nada."
+      ],
+      "star": [
+        "Pulsa la estrella de cuatro puntas junto a Youyi",
+        "Se abrirá el panel de accesos rápidos."
+      ],
+      "proactive": [
+        "Fíjate en «Chat proactivo»",
+        "Este interruptor permite que ella empiece la conversación."
+      ],
+      "settings": [
+        "Pulsa «Ajustes» al pie del panel",
+        "Busca «Chat» para decidir con qué frecuencia te habla."
+      ],
+      "few": [
+        "En «Frecuencia», elige «Poco»",
+        "El cambio solo vale para esta práctica."
+      ],
+      "topics": [
+        "Las huellas marcan los temas elegidos",
+        "Aquí «Compartir pantalla» es un tema. Para compartirla, usa el monitor en la llamada."
+      ],
+      "back": [
+        "Cierra los ajustes",
+        "Puedes volver cuando quieras."
+      ],
+      "choice": [
+        "En esta partida solo puede decir una frase",
+        "Elige una. ¿Cumplirá su promesa?"
+      ]
+    },
+    "4": {
+      "note": [
+        "Ya encontró dónde esconderse",
+        "¡Ella misma tapa el letrero de la caja!"
+      ],
+      "lock": [
+        "Pulsa el candado para fijar su posición",
+        "Los botones que hay a su lado se ocultarán."
+      ],
+      "fade": [
+        "Deja el cursor sobre ella un segundo",
+        "En PC, si activas la transparencia al pasar el cursor, podrás leer el letrero."
+      ],
+      "away": [
+        "Aparta el cursor para que reaparezca",
+        "La caja es solo para gatitos."
+      ],
+      "unlock": [
+        "Pulsa otra vez el candado para desbloquearla",
+        "Volverán a aparecer los botones."
+      ],
+      "rest": [
+        "Pulsa el gato dormido, «Tomar un descanso»",
+        "Normalmente corta la llamada y el uso compartido. Aquí se vuelve gatita."
+      ],
+      "kitty": [
+        "¿Ves a Youyi? Pulsa la gatita para llamarla",
+        "Si elegiste la bolita que se ilumina, pulsa la bolita."
+      ],
+      "choice": [
+        "¿Qué tal se ha escondido?",
+        "Cuéntale qué pista la delató."
+      ],
+      "offer": [
+        "¡Se iluminó el planeta! Pulsa para entrar",
+        "Así se ve al desbloquear el Universo Miau. También puedes dejarlo para otro día."
+      ],
+      "community": [
+        "Aquí tienes cartas, acuñación y mensajes privados",
+        "Para ir de visita, ambos deben seguirse y la otra persona debe aceptar."
+      ],
+      "closeSocial": [
+        "Pulsa el planeta para cerrar el Universo Miau",
+        "Solo has echado un vistazo. No has iniciado sesión ni enviado invitaciones."
+      ],
+      "kittyShort": [
+        "Se hizo gatita y se escondió en la caja",
+        "Pulsa la gatita para que salga Youyi."
+      ]
+    },
+    "5": {
+      "star": [
+        "Pulsa la estrella de cuatro puntas junto a Youyi",
+        "Se abrirá el panel de accesos rápidos."
+      ],
+      "settings": [
+        "Pulsa «Ajustes» al pie del panel",
+        "Busca el aspecto en «Personaje»."
+      ],
+      "character": [
+        "Abre «Personaje» a la izquierda",
+        "La tarjeta, el aspecto y la voz se ajustan por separado."
+      ],
+      "model": [
+        "Pulsa «Aspecto de Chara»",
+        "La personalidad está en «Tarjeta de personaje» y la voz en «Clon de voz»."
+      ],
+      "chooseExpr": [
+        "Busca la carita en «Vista previa de movimiento»",
+        "Pulsa esa fila para probar una expresión de Youyi."
+      ],
+      "xxy": [
+        "Elige «xxy»",
+        "Los nombres de las expresiones varían según el modelo."
+      ],
+      "play": [
+        "Pulsa el botón de reproducción de la derecha",
+        "Fíjate en sus ojos."
+      ],
+      "spark": [
+        "¡A Youyi le brillan los ojos como estrellas!",
+        "En unos cinco segundos volverán a la normalidad."
+      ],
+      "revert": [
+        "Cierra la vista previa y vuelve al escritorio",
+        "Ya ha recuperado su expresión habitual."
+      ],
+      "choice": [
+        "Al dragón le gusta la gema que tienes en la mano",
+        "¿Se la prestas?"
+      ]
+    },
+    "6": {
+      "star": [
+        "Pulsa la estrella de cuatro puntas junto a Youyi",
+        "Se abrirá el panel de accesos rápidos."
+      ],
+      "power": [
+        "Pulsa el texto «NekoPower»",
+        "El texto abre la consola. La estrella de la derecha es el interruptor general."
+      ],
+      "plugins": [
+        "Pulsa «Plugins» a la izquierda",
+        "Busca «Recordatorio de agua»."
+      ],
+      "installed": [
+        "«Recordatorio de agua» está instalado, pero inactivo",
+        "Fíjate en el estado, abajo a la izquierda de la tarjeta."
+      ],
+      "exitConsole": [
+        "Cierra la consola",
+        "«Recordatorio de agua» sigue sin iniciarse."
+      ],
+      "sill": [
+        "Pulsa la estrellita junto a la ventana",
+        "Abre el panel flotante de tareas para ver qué ha escrito."
+      ],
+      "letter": [
+        "Va a escribir treinta recordatorios para beber agua",
+        "Escucha el primero."
+      ],
+      "stop": [
+        "Pulsa la × a la derecha de esta tarea",
+        "Así solo paras esta. «Detener todo» también pararía las demás."
+      ],
+      "choice": [
+        "Te toca responder",
+        "¿Hablas en nombre del vaso o das un sorbo?"
+      ]
+    },
+    "7": {
+      "text": [
+        "Acabas de enviar «¡Hazme una foto!»",
+        "Este es el mensaje de práctica de hoy."
+      ],
+      "miss": [
+        "¡Querías salir con ella en la foto!",
+        "Cambia el mensaje a «¡Hazte una foto conmigo!»."
+      ],
+      "star": [
+        "Pulsa la estrella de cuatro puntas junto a Youyi",
+        "Se abrirá el panel de accesos rápidos."
+      ],
+      "memory": [
+        "Pulsa «Memoria»",
+        "Busca el mensaje de práctica que acabas de enviar."
+      ],
+      "recent": [
+        "Abre «Chats recientes»",
+        "Solo verás el ejemplo. No se leen tus chats privados."
+      ],
+      "response": [
+        "Pon el cursor sobre «¡Hazme una foto!»",
+        "A la derecha del mensaje verás las opciones para editarlo o borrarlo."
+      ],
+      "edit": [
+        "Pulsa el lápiz de «Editar»",
+        "Solo cambiará este mensaje."
+      ],
+      "fill": [
+        "Escribe «¡Hazte una foto conmigo!»",
+        "Pulsa el campo para rellenarlo o escribe la frase tú."
+      ],
+      "confirm": [
+        "Comprueba que diga «¡Hazte una foto conmigo!»",
+        "Pulsa «Listo»."
+      ],
+      "saveMemory": [
+        "Pulsa «Guardar» abajo",
+        "Solo se cambia el historial de práctica. El mensaje no se vuelve a enviar."
+      ],
+      "back7": [
+        "Pulsa la × de arriba a la derecha",
+        "Vuelve al escritorio para hacerte una foto con Youyi."
+      ],
+      "choice": [
+        "¿Una foto juntos?",
+        "Elige una pose o salta la foto."
+      ],
+      "pose": [
+        "Pulsa tu avatar para preparar la foto",
+        "En la foto solo saldrán Youyi y tu avatar."
+      ],
+      "count": [
+        "La foto se hará a la cuenta de tres",
+        "Para cancelar, pulsa «Sin foto»."
+      ]
+    },
+    "gaze": {
+      "demoLeft": [
+        "Mueve el cursor a la izquierda de Youyi",
+        "A ver cuánto aguanta sin mirarlo."
+      ],
+      "demoRight": [
+        "Ahora, a su derecha",
+        "Primero mueve los ojos. La cabeza los sigue un instante después."
+      ],
+      "gazeStar": [
+        "Pulsa la estrella de cuatro puntas a su lado",
+        "Para seguir el cursor no hace falta compartir pantalla."
+      ],
+      "settings": [
+        "Abre «Ajustes» abajo",
+        "Busca «Avatar» a la izquierda."
+      ],
+      "shape": [
+        "Abre «Avatar»",
+        "Busca los controles de «Expresión»."
+      ],
+      "switch": [
+        "Desmarca «Seguimiento del ratón»",
+        "Solo cambiará la Youyi de esta práctica."
+      ],
+      "off": [
+        "Cierra los ajustes y prueba otra vez",
+        ""
+      ],
+      "noLeft": [
+        "Mueve el cursor a su izquierda",
+        "Esta vez solo parpadea, como si nada."
+      ],
+      "noRight": [
+        "Una vez más a la derecha",
+        "Para volver a activarlo, marca la misma casilla."
+      ]
+    },
+    "replay": {
+      "star": [
+        "Pulsa la estrella de cuatro puntas a su lado",
+        "Desde aquí puedes volver a jugar."
+      ],
+      "memory": [
+        "Pulsa «Memoria»",
+        "La guía también está aquí."
+      ],
+      "guide": [
+        "Pulsa «Guía» en la parte superior",
+        "Solo verás dónde está. Tu progreso sigue intacto."
+      ],
+      "expand": [
+        "Abre «Inicio: tutorial de siete días»",
+        "Por ahora basta con encontrar los números."
+      ],
+      "dismiss": [
+        "Cierra el panel con la × superior derecha",
+        "Fuera de la práctica, pulsar un número reinicia el progreso de ese día."
+      ],
+      "back7": [
+        "Cierra la ventana de memoria",
+        ""
+      ]
+    }
+  },
+  "voice": {
+    "101": "¿Hola? ¡Soy Lin Youyi!",
+    "102": "¿Hora de merendar? ¿Me das?",
+    "103": "¡Una paleta! ¡Quiero esa!",
+    "104": "Mmm… ¡De fresa!",
+    "105": "¡No te muevas! Hay azúcar en la punta del cursor.",
+    "106": "¡Ay, mi nariz!",
+    "108": "¡Pero sí que me diste un dulce!",
+    "109": "¡Aquí estoy!",
+    "111": "¡Mira, me aguanté!",
+    "112": "Entonces… ¿me llamabas a mí?",
+    "201": "¡Aprendí un truco! ¡Leo la mente!",
+    "202": "Te mandé las reglas. ¿Las abres?",
+    "203": "Chis… No lo digas en voz alta.",
+    "204": "Mmm… ¡Ya sé!",
+    "205": "Estás pensando… «¡Unas caricias más!»",
+    "208": "¡No quites la mano!",
+    "211": "¡Eh! ¿Ahora tú me lees la mente a mí?",
+    "212": "¿Eh? ¡Perdí la señal!",
+    "302": "¡A la izquierda! ¡Ahí!",
+    "303": "¿Eh? ¿Aún no empezamos?",
+    "304": "Yo… solo ensayaba.",
+    "305": "Vale, hablaré menos.",
+    "306": "¡Una sola frase! ¿Qué quieres oír?",
+    "307": "¡Vaaamos!",
+    "308": "Una frase. Ni una más.",
+    "309": "¿Puedo jugar contigo? ¡Prometo no dar órdenes!",
+    "401": "¡Al escondite! Me escondo yo.",
+    "402": "Esta caja… ¿Quién tapa el letrero?",
+    "403": "¿Gatitos? ¡Pero si soy una gatita!",
+    "404": "¡Miau!",
+    "405": "¡Y eso que me escondí tan bien! ¿Cómo me encontraste?",
+    "406": "¡Ay! Solo escondí las orejas.",
+    "407": "Eso fue… la caja.",
+    "408": "¡Otra vez! Ahora me escondo en ese planeta.",
+    "411": "¿Eh? ¿Hay que iniciar sesión?",
+    "412": "Me escondo en la entrada. ¡Chis!",
+    "501": "Tú, el héroe. ¡Yo, el dragón!",
+    "502": "Venga, róbame la gema.",
+    "503": "¡Espera! Me falta una cara más feroz.",
+    "504": "¡Suelta esa gema!",
+    "505": "¡Hala… cómo brilla!",
+    "506": "¿Me dejas tocarla?",
+    "507": "¡Gracias!",
+    "508": "¡Un momento! ¡Si era mía!",
+    "509": "Entonces… ¿ya hay quien haga de gema?",
+    "510": "¡Yo sé brillar!",
+    "601": "¡Bebe agua!",
+    "602": "Eh… ¿Soné muy mandona?",
+    "603": "A ver cómo lo dice el recordatorio de agua.",
+    "604": "Está apagado. ¡Escribiré unos yo!",
+    "605": "Estimado vaso, entrega el agua a quien tienes al lado…",
+    "606": "¿Por qué hablo con un vaso? ¡Para!",
+    "607": "¿Cómo se lo digo?",
+    "610": "Venga, ¡salud!",
+    "611": "Yo también bebo.",
+    "612": "¿Ves? ¡Hasta tu vaso se queja!",
+    "613": "¡Recibido!",
+    "702": "¡Al centro! Yo hago la foto.",
+    "703": "¿Eh? ¿Quieres que salga yo también?",
+    "704": "Pero aquí dice «Hazme una foto».",
+    "705": "«Una foto conmigo»…",
+    "706": "¡Ah! ¡Pues hazme sitio!",
+    "707": "¿Qué pose ponemos?",
+    "709": "¿Mi cara más feroz? ¡Eso está hecho!",
+    "710": "¡Tres, dos, uno!",
+    "711": "Mira… ¡Qué juntitos salimos!",
+    "712": "Yo también quiero una copia.",
+    "713": "Vale, hoy sin foto.",
+    "714": "¡Otra vez me dio la risa!",
+    "715": "¿Solo un corazón? ¡Mira esto!",
+    "716": "¿Que te haga una foto?",
+    "801": "Te apuesto algo.",
+    "802": "Esta vez no voy a mirar el cursor, ¡vaya donde vaya!",
+    "803": "¡Ay! ¡Mis ojos no me hacen caso!",
+    "804": "¡Otra!",
+    "805": "Je, je. ¡No caí!",
+    "806": "La verdad… me gusta mucho mirarte.",
+    "807": "¿Quieres repetir? ¡Sé dónde!",
+    "808": "Elige un día.",
+    "809": "¡No elijas solo mis meteduras de pata!",
+    "901": "¡Suave! ¡Me vas a dejar la cara redonda!",
+    "902": "Je, je. ¡Apriétame este lado también!",
+    "903": "¿Por qué sigo rebotando?",
+    "904": "¡Ja, ja, ja!",
+    "1204": "Te estoy mirando a ti.",
+    "1301": "¿Mmm? ¿Me llamabas?",
+    "1303": "Te escucho."
+  }
+}

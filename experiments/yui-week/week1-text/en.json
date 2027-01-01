@@ -1,0 +1,553 @@
+{
+  "chapters": [
+    null,
+    [
+      "Hey? Hey!",
+      "Say hi to Youyi",
+      "Send a message, offer a treat and use the wheel to resize her.",
+      "About 30 seconds. Your message stays in this practice session."
+    ],
+    [
+      "Mind Reader",
+      "One little pat and she can read your mind?",
+      "Open the blue bar, pat her head and pick a reply from Ideas.",
+      "Practice only. No real messages are read or sent."
+    ],
+    [
+      "No Backseat Gaming",
+      "One round together",
+      "Find screen sharing and adjust how often she starts a chat.",
+      "Your mic stays off. Nothing is shared or changed."
+    ],
+    [
+      "Ready or Not?",
+      "Play hide-and-seek with Youyi",
+      "Lock her in place, turn her into a kitten, call her back and visit nekoverse.",
+      "This is a practice run. Skip any time."
+    ],
+    [
+      "Dragon Auditions",
+      "You play the hero",
+      "In Chara Appearance, pick a look for Youyi’s fearsome dragon.",
+      "Preview only. Your settings stay the same."
+    ],
+    [
+      "Water Glass, Come In!",
+      "How hard can one sip be?",
+      "Check a plugin and stop a running task.",
+      "This exercise won’t run plugins or touch your real tasks."
+    ],
+    [
+      "One Word Off",
+      "A photo for you, or with you?",
+      "Edit a practice message and take a photo with Youyi using your profile picture.",
+      "The photo is optional. Only the frame is captured. No camera needed."
+    ]
+  ],
+  "iceOptions": {
+    "1": [
+      112,
+      "Of course! You knew that all along!",
+      "Yeah. Youyi?"
+    ],
+    "2": [
+      205,
+      "Isn’t that what you were thinking?",
+      "So what am I thinking now?"
+    ],
+    "3": [
+      306,
+      "Cheer me on!",
+      "Shh! I’m listening for footsteps."
+    ],
+    "4": [
+      405,
+      "You meowed as soon as you got in.",
+      "Your tail’s sticking out."
+    ],
+    "5": [
+      506,
+      "Okay. Just one little touch.",
+      "Sorry, dragon. You didn’t get the part."
+    ],
+    "6": [
+      607,
+      "Glass reporting in. Still full!",
+      "How about a sip together?"
+    ],
+    "7": [
+      707,
+      "Make a heart for me!",
+      "Give me your fiercest look!"
+    ]
+  },
+  "actions": {
+    "1": {
+      "send": [
+        "Click the paw pad to say “Hey?”",
+        "Your practice message is ready in the chat bar."
+      ],
+      "plus": [
+        "Click + to open the tools",
+        "Find a treat for her."
+      ],
+      "sugar": [
+        "Pick up the Lollipop",
+        "It’ll follow your pointer."
+      ],
+      "feed": [
+        "Click by her mouth to feed her",
+        "One bite is enough. Try another to see her grab it!"
+      ],
+      "eat": [
+        "Another bite? Or put it down",
+        "Click the lollipop again or press Esc to put it down."
+      ],
+      "lastBite": [
+        "One last bite?",
+        "You can also click the lollipop to put it down."
+      ],
+      "drop": [
+        "Click the lollipop to put it down",
+        "Esc works too."
+      ],
+      "zoom": [
+        "Point at Youyi and scroll down",
+        "Make her small enough to see both ears."
+      ],
+      "choice": [
+        "What did you mean by “Hey”?",
+        "Pick a reply or skip."
+      ]
+    },
+    "2": {
+      "openHistory": [
+        "Click the blue bar to see past messages",
+        "Read the two lines she just sent."
+      ],
+      "foldHistory": [
+        "Click the blue bar again to hide them",
+        "Your turn now."
+      ],
+      "toolMenu": [
+        "Click + to open the tools",
+        "Look for a little paw."
+      ],
+      "paw": [
+        "Pick up the Cat paw",
+        "Think of a sentence. No typing!"
+      ],
+      "pet": [
+        "Tap the top of her head with the paw",
+        "See if she can guess."
+      ],
+      "againPet": [
+        "Pat her again or click the paw to put it down",
+        "You can also press Esc."
+      ],
+      "pawDrop": [
+        "Click the paw to put it down",
+        ""
+      ],
+      "inspire": [
+        "Click Ideas for possible replies",
+        "Normally, picking one sends it. This is just practice."
+      ],
+      "choice": [
+        "Did she guess right?",
+        "Pick a reply."
+      ],
+      "mindRule": [
+        "One pat and she claims she can read minds",
+        "She thinks you’re thinking…"
+      ],
+      "againTools": [
+        "Click + to try another reply",
+        ""
+      ]
+    },
+    "3": {
+      "mic": [
+        "Click the arrow next to the mic",
+        "The mic starts a call. We’re just opening the menu."
+      ],
+      "showMic": [
+        "Find Screen Share at the top",
+        "Pick a source here. During a call, use the monitor icon to start or stop sharing."
+      ],
+      "closeMic": [
+        "Click the arrow again to close",
+        "You only opened the menu. Nothing was shared."
+      ],
+      "star": [
+        "Click the four-pointed star by Youyi",
+        "Open the quick panel."
+      ],
+      "proactive": [
+        "Find Proactive Chat",
+        "This switch lets her start a conversation."
+      ],
+      "settings": [
+        "Click Settings at the bottom",
+        "Look under Chat to set how often she speaks up."
+      ],
+      "few": [
+        "Set How often to Rarely",
+        "This change lasts only for this exercise."
+      ],
+      "topics": [
+        "Paw prints mark selected topics",
+        "Screen Share here is a topic. Start sharing during a call."
+      ],
+      "back": [
+        "Close Settings",
+        "You can come back and change this any time."
+      ],
+      "choice": [
+        "She gets one line this round",
+        "Pick a reply and see if she keeps her promise."
+      ]
+    },
+    "4": {
+      "note": [
+        "She’s found a hiding spot",
+        "She’s blocking the writing on the box."
+      ],
+      "lock": [
+        "Click the lock to keep her in place",
+        "The buttons beside her disappear."
+      ],
+      "fade": [
+        "Hover over her for a second",
+        "On desktop, enable fading on hover while locked to see what’s behind her."
+      ],
+      "away": [
+        "Move the pointer away to bring her back",
+        "Kittens only!"
+      ],
+      "unlock": [
+        "Click the lock again to unlock",
+        "The buttons beside her come back."
+      ],
+      "rest": [
+        "Click Take a Break (the sleeping cat)",
+        "This normally ends calls and sharing. Here she’ll turn into a kitten."
+      ],
+      "kitty": [
+        "Found her? Click the kitten to call her back",
+        "If you chose Breathing orb, click the orb instead."
+      ],
+      "choice": [
+        "How did you spot her?",
+        "Pick the clue that gave her away."
+      ],
+      "offer": [
+        "Click the glowing planet to visit nekoverse",
+        "See what just unlocked, or come back later."
+      ],
+      "community": [
+        "Find Cards, Forge and DMs here",
+        "To visit, you must follow each other and your friend must agree."
+      ],
+      "closeSocial": [
+        "Click the planet to close nekoverse",
+        "Just a tour. No sign-in or invitations sent."
+      ],
+      "kittyShort": [
+        "She’s hiding in the box as a kitten",
+        "Click the kitten to call Youyi out."
+      ]
+    },
+    "5": {
+      "star": [
+        "Click the four-pointed star by Youyi",
+        "Open the quick panel."
+      ],
+      "settings": [
+        "Click Settings at the bottom",
+        "Look under Character for her appearance."
+      ],
+      "character": [
+        "Open Character on the left",
+        "The card, appearance and voice have separate settings."
+      ],
+      "model": [
+        "Click Chara Appearance",
+        "Edit personality in Character card and voice in Voice Clone."
+      ],
+      "chooseExpr": [
+        "Click the smiley row in Motion Preview",
+        "Try one of Youyi’s expressions."
+      ],
+      "xxy": [
+        "Choose xxy",
+        "Expression names vary by model."
+      ],
+      "play": [
+        "Click Play on the right",
+        "Watch her eyes."
+      ],
+      "spark": [
+        "Youyi’s got stars in her eyes!",
+        "They’ll fade in about five seconds."
+      ],
+      "revert": [
+        "Close the preview to return to the desktop",
+        "Her expression is back to normal."
+      ],
+      "choice": [
+        "The dragon has her eye on your gem",
+        "Will you lend it to her?"
+      ]
+    },
+    "6": {
+      "star": [
+        "Click the four-pointed star by Youyi",
+        "Open the quick panel."
+      ],
+      "power": [
+        "Click the word NekoPower",
+        "The label opens the console. The star on the right is the main switch."
+      ],
+      "plugins": [
+        "Click Plugins on the left",
+        "Look for Water reminder."
+      ],
+      "installed": [
+        "Water reminder is installed but off",
+        "Check the status at the bottom left of its card."
+      ],
+      "exitConsole": [
+        "Close the console",
+        "Water reminder hasn’t started."
+      ],
+      "sill": [
+        "Click the star by the windowsill",
+        "Open the task panel to see what she wrote."
+      ],
+      "letter": [
+        "She’s writing 30 reminders to drink water",
+        "Listen to the first one."
+      ],
+      "stop": [
+        "Click × to the right of this task",
+        "That stops just this one. Stop all affects other tasks too."
+      ],
+      "choice": [
+        "Your turn to answer",
+        "Speak for the glass or take a sip?"
+      ]
+    },
+    "7": {
+      "text": [
+        "You wrote “Take a photo for me!”",
+        "That’s today’s practice message."
+      ],
+      "miss": [
+        "Oops! You wanted her in the photo too",
+        "Change “for” to “with” to invite her into the frame."
+      ],
+      "star": [
+        "Click the four-pointed star by Youyi",
+        "Open the quick panel."
+      ],
+      "memory": [
+        "Click Memory",
+        "Find the practice message you just sent."
+      ],
+      "recent": [
+        "Open Recent Chats",
+        "These are sample messages. Your private chats stay private."
+      ],
+      "response": [
+        "Hover over “Take a photo for me!”",
+        "Edit and delete controls appear on the message on the right."
+      ],
+      "edit": [
+        "Click the pencil marked Edit",
+        "Only this message will change."
+      ],
+      "fill": [
+        "Change “for” to “with”",
+        "Click the field to fill it in or type it yourself."
+      ],
+      "confirm": [
+        "Check “Take a photo with me!”",
+        "Click Done."
+      ],
+      "saveMemory": [
+        "Click Save at the bottom",
+        "Only the practice record changes. The message won’t be sent again."
+      ],
+      "back7": [
+        "Click × at the top right to return",
+        "Time for your photo together."
+      ],
+      "choice": [
+        "A photo together?",
+        "Pick a pose or skip the photo."
+      ],
+      "pose": [
+        "Click your profile picture to get ready",
+        "Only Youyi and your avatar will be in the photo."
+      ],
+      "count": [
+        "Three beats to go!",
+        "Click No photo to cancel."
+      ]
+    },
+    "gaze": {
+      "demoLeft": [
+        "Move the pointer to her left",
+        "Let’s see if she can resist."
+      ],
+      "demoRight": [
+        "Now move it to her right",
+        "Her eyes move first. Her head follows a beat later."
+      ],
+      "gazeStar": [
+        "Click the four-pointed star by her",
+        "Tracking the pointer doesn’t require screen sharing."
+      ],
+      "settings": [
+        "Open Settings at the bottom",
+        "Find Avatar on the left."
+      ],
+      "shape": [
+        "Open Avatar",
+        "Look for the Expression switches."
+      ],
+      "switch": [
+        "Uncheck Mouse Tracking",
+        "This only affects Youyi in this exercise."
+      ],
+      "off": [
+        "Close Settings and try again",
+        ""
+      ],
+      "noLeft": [
+        "Move to her left again",
+        "She’s just blinking this time."
+      ],
+      "noRight": [
+        "One last move to the right",
+        "Check the same box to turn tracking back on."
+      ]
+    },
+    "replay": {
+      "star": [
+        "Click the four-pointed star by her",
+        "Start here to play again."
+      ],
+      "memory": [
+        "Click Memory",
+        "You’ll find the tutorial guide here too."
+      ],
+      "guide": [
+        "Click Guide at the top",
+        "Just a look. Your progress will stay intact."
+      ],
+      "expand": [
+        "Expand “Home: seven-day tutorial”",
+        "For now, just find the day numbers."
+      ],
+      "dismiss": [
+        "Click × at the top right of the panel",
+        "Normally, clicking a number resets progress for that day."
+      ],
+      "back7": [
+        "Close the Memory Browser",
+        ""
+      ]
+    }
+  },
+  "voice": {
+    "101": "Hey? It’s Lin Youyi!",
+    "102": "Hey… are you offering me a treat?",
+    "103": "A lollipop! Can I have that one?",
+    "104": "Mmm, strawberry!",
+    "105": "Wait, hold still! There’s candy on the tip of your cursor.",
+    "106": "Ow! My nose!",
+    "108": "But you did give me candy!",
+    "109": "Yeah? I’m here!",
+    "111": "See? I resisted!",
+    "112": "So… you were just saying hi?",
+    "201": "I learned a new trick. Mind reading!",
+    "202": "I sent you the rules. Wanna take a look?",
+    "203": "Shh! Don’t say it out loud.",
+    "204": "Hmm… got it!",
+    "205": "You’re thinking… one more pat!",
+    "208": "Don’t take your hand away!",
+    "211": "Wait! Who’s reading whose mind here?",
+    "212": "Huh? I lost the signal!",
+    "302": "Left! Left, left!",
+    "303": "Huh? We haven’t started yet?",
+    "304": "I’m just… warming up.",
+    "305": "Okay, I’ll talk less.",
+    "306": "One line left! What’ll it be?",
+    "307": "Goooo get ’em!",
+    "308": "One line. I counted.",
+    "309": "Can I play too? I promise I won’t tell you what to do!",
+    "401": "Hide-and-seek! I’ll hide first.",
+    "402": "This box… Who’s blocking the sign?",
+    "403": "Kittens? Hey, that’s me!",
+    "404": "Meow!",
+    "405": "I hid so well! How’d you find me?",
+    "406": "Oh! I only tucked my ears in!",
+    "407": "That was… the box meowing.",
+    "408": "Again! I’ll hide on that planet this time.",
+    "411": "Oh! I have to sign in first?",
+    "412": "I’ll hide by the door, then. Shh!",
+    "501": "You’re the hero. I’m the dragon!",
+    "502": "Go on, steal my gem.",
+    "503": "Wait! I need a scarier face.",
+    "504": "Put that gem down!",
+    "505": "Whoa… so sparkly!",
+    "506": "Can I touch it?",
+    "507": "Thank you!",
+    "508": "Hey, wait. That’s my gem!",
+    "509": "Um… is the part of the gem still open?",
+    "510": "I can sparkle!",
+    "601": "Drink water!",
+    "602": "Um… was that a little harsh?",
+    "603": "Let’s see how Water reminder says it.",
+    "604": "It’s off. I’ll write a few myself.",
+    "605": "Dear glass of water, please hand your water to the person next to you…",
+    "606": "Why am I talking to a glass? Stop me!",
+    "607": "How should I put it?",
+    "610": "Come on, cheers!",
+    "611": "I’ll have a sip too.",
+    "612": "Hear that? Even your glass is telling on you!",
+    "613": "Roger that!",
+    "702": "Sure! Stand in the middle. I’ll take it!",
+    "703": "Huh? You want me in it too?",
+    "704": "But you said “for me.”",
+    "705": "“With me”…",
+    "706": "Oh! Make room for me!",
+    "707": "How should we pose?",
+    "709": "Fierce? Leave it to me!",
+    "710": "Three, two, one!",
+    "711": "Look how close we are!",
+    "712": "I want a copy too.",
+    "713": "Okay. No photo for now.",
+    "714": "Why am I smiling again?",
+    "715": "Just one heart? Watch this!",
+    "716": "You said, “Take a photo for me”?",
+    "801": "Wanna bet?",
+    "802": "Wherever your cursor goes, I won’t look.",
+    "803": "Oops. My eyes have a mind of their own!",
+    "804": "Again!",
+    "805": "Hehe, didn’t fool me!",
+    "806": "Actually… I kinda like looking at you.",
+    "807": "Wanna play again? I know just the place!",
+    "808": "Pick a day.",
+    "809": "Hey, don’t just pick the ones where I goofed up!",
+    "901": "Easy! You’ll stretch my face into a ball!",
+    "902": "Hehe, now pinch this side too.",
+    "903": "Hey, why am I still bouncing?",
+    "904": "Pff, hahaha!",
+    "1204": "I’m looking at you.",
+    "1301": "Hmm? You called?",
+    "1303": "I’m listening."
+  }
+}

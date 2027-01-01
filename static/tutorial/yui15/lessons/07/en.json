@@ -1,0 +1,77 @@
+{
+  "title": "One Word Off",
+  "intro": "Edit a practice message, then choose whether to take a picture with your profile avatar. No camera needed.",
+  "outro": "To correct a message later, open Memory Browser → Recent Chats. Save updates the real memory without resending the message.",
+  "steps": {
+    "text": [
+      "Read this practice message",
+      "Take a photo for me!"
+    ],
+    "quick": [
+      "Open settings beside the character",
+      "Look for Memory."
+    ],
+    "memory": [
+      "Select Memory",
+      "This opens an exercise without loading your conversations."
+    ],
+    "recent": [
+      "Select Recent Chats",
+      "There’s just one sample message here."
+    ],
+    "edit": [
+      "Change it to “Take a photo with me!”",
+      "Select the pencil, edit the text, then choose Done and Save. This change only lasts for the exercise."
+    ],
+    "compare": [
+      "What a difference",
+      "“Take a photo for me!” becomes “Take a photo with me!” so both of you fit in the frame. No edit was saved."
+    ],
+    "choice": [
+      "Take a picture with your profile avatar?",
+      "Picking a pose loads your current avatar. The picture stays on this device. You can skip it."
+    ],
+    "noAvatar": [
+      "Let’s skip the picture",
+      "Your profile avatar couldn’t load. You can pick one later in My Profile."
+    ],
+    "count": [
+      "Ready?",
+      "After the countdown, your avatar and the character go in the same frame."
+    ],
+    "photo": [
+      "Want a copy?",
+      "Download a PNG if you like. The exercise keeps no copy when you leave."
+    ],
+    "noSave": [
+      "Couldn’t download the picture",
+      "You can try again later."
+    ]
+  },
+  "labels": {
+    "before": "Take a photo for me!",
+    "after": "Take a photo with me!",
+    "heart": "Make a heart for me!",
+    "fierce": "Give me your fiercest look!",
+    "skip": "Skip photo",
+    "shoot": "Start countdown",
+    "save": "Download photo",
+    "done": "No thanks",
+    "captionA": "One for you. Oh, and the rest are yours too.",
+    "captionB": "We were going to look fierce. Why are we smiling again?",
+    "download": "Photo with Lin Youyi.png"
+  },
+  "editor": {
+    "recentEditLine": "Edit",
+    "recentEditDone": "Done",
+    "me": "Me:",
+    "recentDiscard": "Discard",
+    "tabRecent": "Recent Chats",
+    "cancel": "Cancel",
+    "save": "Save",
+    "doubleClickToEditBubble": "Double-click to edit this message",
+    "recentEditLineAria": "Edit message {{position}} from {{speaker}}",
+    "recentChanged": "Edited",
+    "recentChanges": "Unsaved changes: {{count}}"
+  }
+}

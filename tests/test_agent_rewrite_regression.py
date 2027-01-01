@@ -750,6 +750,47 @@ def test_home_template_loads_yui_runtime_stack_before_tutorial_manager():
     assert positions == sorted(positions)
 
 
+@pytest.mark.asyncio
+async def test_daily_tutorial_routes_load_the_fifteen_day_home_and_finale(monkeypatch):
+    """Render the real routes so the optional finale must be enabled by the server."""
+    from fastapi.templating import Jinja2Templates
+
+    from main_routers import pages_router
+
+    root = Path(__file__).resolve().parents[1]
+    templates = Jinja2Templates(directory=root)
+    monkeypatch.setattr(pages_router, "get_templates", lambda: templates)
+
+    async def render(route, path):
+        request = Request({"type": "http", "method": "GET", "path": path, "query_string": b"", "headers": []})
+        response = await route(request)
+        assert response.status_code == 200
+        return response.body.decode("utf-8")
+
+    home = await render(pages_router.get_default_index, "/")
+    chat = await render(pages_router.get_chat_page, "/chat")
+    for page in (home, chat):
+        assert "/static/tutorial/yui-guide/days/" not in page
+        _script_tag_position(page, "tutorial/encounter-host.js")
+        _script_tag_position(page, "tutorial/yui15/chat.js")
+
+    # Only the home window schedules lessons. Its scheduler must be installed
+    # before the legacy predictor can divert normal avatar initialization.
+    assert "/static/tutorial/yui15/schedule.js" not in chat
+    scheduler = _script_tag_position(home, "tutorial/yui15/schedule.js")
+    assert _script_tag_position(home, "tutorial/core/seven-day-state.js") < scheduler
+    assert scheduler < _script_tag_position(home, "tutorial/core/avatar-floating-boot-predictor.js")
+    assert _script_tag_position(home, "tutorial/yui15/runtime.js") < _script_tag_position(
+        home, "tutorial/core/universal-manager.js"
+    )
+    tutorial = root / "static/tutorial"
+    assert "const ROUND_COUNT = 15;" in (tutorial / "core/seven-day-state.js").read_text(encoding="utf-8")
+    runtime = (tutorial / "yui15/runtime.js").read_text(encoding="utf-8")
+    finale = runtime.split("if (day === 15) {", 1)[1].split("}", 1)[0]
+    assert "return root.NekoTutorialEncounter.playFinale(" in finale
+    assert (tutorial / "encounter/stage.html").is_file()
+
+
 def test_home_template_loads_yui_wakeup_before_director():
     source = Path("templates/index.html").read_text(encoding="utf-8")
 
@@ -1543,7 +1584,6 @@ def test_character_card_manager_cloudsave_button_uses_icon_badge():
 
 def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():
     tutorial_source = Path("static/tutorial/core/universal-manager.js").read_text(encoding="utf-8")
-    seven_day_state_source = Path("static/tutorial/core/seven-day-state.js").read_text(encoding="utf-8")
     avatar_reload_source = Path("static/tutorial/avatar/reload-controller.js").read_text(encoding="utf-8")
     interpage_source = read_js_parts(Path("static/app/app-interpage"))
     app_ui_source = read_js_parts(Path("static/app/app-ui"))
@@ -1679,7 +1719,6 @@ def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():
     assert "this.revealPrepared();" in restore_block
     assert "live2d: this.tutorialModelName" in begin_block
     assert "TUTORIAL_YUI_LIVE2D_MODEL_PATH = '/static/yui-lolita/yui-lolita.model3.json'" in tutorial_source
-    assert "const ROUND_COUNT = 7" in seven_day_state_source
     launch_block = tutorial_source.split("const launchTutorial = () => {", 1)[1].split(
         "if (this.isI18nReady())",
         1,

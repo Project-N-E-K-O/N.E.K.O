@@ -1,0 +1,1986 @@
+{
+  "zh-CN": {
+    "ear": {
+      "A": {
+        "line": "喂？……一凑这么近，我都忘了我是来藏糖的。",
+        "pose": "shy",
+        "replies": [
+          "喂？你又想吃糖啦？",
+          "（小声接起来）喂？听得见吗？"
+        ]
+      },
+      "B": {
+        "line": "这只耳朵怎么还长指甲呀？来，糖放上去啦。",
+        "pose": "peek",
+        "replies": [
+          "（手一合，抓住她的爪子）",
+          "（让这只耳朵抖两下）"
+        ]
+      },
+      "AA": {
+        "line": "我是跟你打招呼！不过，你要是真想喂我……",
+        "pose": "aside",
+        "replies": [
+          "（伸出一根手指，假装是糖）",
+          "那我喂你一句悄悄话。"
+        ]
+      },
+      "AB": {
+        "line": "听得见！这里是左耳，请问找哪位？",
+        "pose": "listen",
+        "replies": [
+          "麻烦帮我转到右耳。",
+          "我找林悠怡，能帮我叫她吗？"
+        ]
+      },
+      "BA": {
+        "line": "哎，你抓到的是我的爪子！这个不能吃。",
+        "pose": "surprise",
+        "replies": [
+          "（轻轻握两下）你好，初次见面。",
+          "（轻轻按一下肉垫）"
+        ]
+      },
+      "BB": {
+        "line": "差点把糖抖下去。它是不是有话跟我说呀？",
+        "pose": "ask",
+        "replies": [
+          "它说，还要一颗。",
+          "（把那只耳朵安到她头顶）"
+        ]
+      },
+      "AAA": {
+        "line": "差点咬到你！我还想呢，今天的糖怎么有指纹。",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "那我把另一只耳朵捂上。你只说给这只听。",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "稍等……呼，到了。你这两只耳朵隔得可真远。",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "好，我帮你叫。林悠怡！……哎，我在！",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "你好，我叫林悠怡。它叫……等一下，爪子还没起名呢。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "喵！……刚才那声是你按出来的。",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "才学会动两下，就知道帮你讨糖啦？",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "三只耳朵……那你得准备三句悄悄话啦。",
+        "pose": "peek"
+      }
+    },
+    "cushion": {
+      "A": {
+        "line": "你还真坐呀！底下有没有……一个小鼓包？",
+        "pose": "peek",
+        "replies": [
+          "（学她）我一直坐在糖上？",
+          "挺软的呀。你自己坐坐看？"
+        ]
+      },
+      "B": {
+        "line": "谁呀？……哎，我干嘛替坐垫应门啊？",
+        "pose": "surprise",
+        "replies": [
+          "送糖的，麻烦开下门！",
+          "楼下说你刚才那一跳太响了。"
+        ]
+      },
+      "AA": {
+        "line": "我说话是这个调儿？再学一句我听听。",
+        "pose": "aside",
+        "replies": [
+          "（学她）我保证，就吃一小口！",
+          "（学她）喂？我是林悠怡！"
+        ]
+      },
+      "AB": {
+        "line": "我试试……哎，怎么我一坐，底下就鼓起来了？",
+        "pose": "ask",
+        "replies": [
+          "（抽出糖）它跟着你跑呀。",
+          "（把两块坐垫换个位置）"
+        ]
+      },
+      "BA": {
+        "line": "来啦！小声点，里面那颗快睡着了。",
+        "pose": "lean",
+        "replies": [
+          "（很轻地哼起摇篮曲）",
+          "它睡哪边？我绕开走。"
+        ]
+      },
+      "BB": {
+        "line": "楼下？坐垫底下还住着谁呀？",
+        "pose": "peek",
+        "replies": [
+          "（压低嗓子）我是沙发里的弹簧。",
+          "（学她的声音）另一只林悠怡。"
+        ]
+      },
+      "AAA": {
+        "line": "这句不像。我一般说的是……再吃一小口。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "哎，我在！……糟了，明明这回你才是林悠怡。",
+        "pose": "blush"
+      },
+      "ABA": {
+        "line": "它认得我呀？那我往你那边挪一点，看看它来不来。",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "还在！……啊，糖粘在我裙摆上了。",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "再哼两句嘛。里面那颗还没睡，我先困了。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "左边，靠着那条缝……哎呀，又说漏嘴了！",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "那我一坐下就被你顶起来的事，咱俩也得聊聊。",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "我就说嘛，刚才说漏嘴的，肯定是楼下那只！",
+        "pose": "giggle"
+      }
+    },
+    "other": {
+      "A": {
+        "line": "脸是鼓了点儿，嘴里可没糖。不信你查。",
+        "pose": "peek",
+        "replies": [
+          "（戳一下她鼓起来的脸颊）",
+          "那你说三遍「我没吃糖」。"
+        ]
+      },
+      "B": {
+        "line": "好大一颗糖！尾巴绕了一圈，怎么还露着一截？",
+        "pose": "surprise",
+        "replies": [
+          "（缩成一团）再试试。",
+          "（学糖纸，沙沙响了两声）"
+        ]
+      },
+      "AA": {
+        "line": "噗！我藏的是一口气。你把它戳跑啦。",
+        "pose": "giggle",
+        "replies": [
+          "（把两边腮帮子都鼓起来）",
+          "（一把攥住那口气）接到了！"
+        ]
+      },
+      "AB": {
+        "line": "我没吃糖，我没吃糖，我没吃……怎么越说越心虚呀。",
+        "pose": "aside",
+        "replies": [
+          "第三遍我替你说。你没吃糖！",
+          "好，嘴里没有。爪子呢？"
+        ]
+      },
+      "BA": {
+        "line": "这下藏严实了。喂？你还在里头吗？",
+        "pose": "listen",
+        "replies": [
+          "（不出声，轻轻挠一下她的尾巴）",
+          "（小声）你刚才是在叫我呀？"
+        ]
+      },
+      "BB": {
+        "line": "嘘，你一动就响。要不我出个声，帮你盖过去？",
+        "pose": "lean",
+        "replies": [
+          "行，你学一声猫叫。",
+          "来，跟我一起沙沙响。"
+        ]
+      },
+      "AAA": {
+        "line": "两边都鼓起来了？那我可要两只爪子一起上啦。",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "你松开一点，听听看。里面还有半声笑呢。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "你这么一喊，听着倒像咱俩一起偷吃的。",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "左爪给你看。右爪……能不能晚一点再看？",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "哪有糖会挠痒痒的！……刚才那儿，再挠一下。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "嗯，怕我藏得太好，连我自己都找不到你了。",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "喵！……哎呀，一使劲，尾巴翘起来了。快躲！",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "沙沙，沙沙……咦，一张糖纸还真能裹下咱俩。",
+        "pose": "blush"
+      }
+    }
+  },
+  "zh-TW": {
+    "ear": {
+      "A": {
+        "line": "喂？……你靠這麼近，害我忘了要藏糖果了。",
+        "pose": "shy",
+        "replies": [
+          "餵？又想要我餵妳吃糖啦？",
+          "（小聲接起來）喂？聽得到嗎？"
+        ]
+      },
+      "B": {
+        "line": "咦，這隻耳朵怎麼有指甲？來，糖果放上去囉。",
+        "pose": "peek",
+        "replies": [
+          "（手一合，抓住她的爪子）",
+          "（讓這隻耳朵抖兩下）"
+        ]
+      },
+      "AA": {
+        "line": "我是在跟你打招呼啦！不過，你真的要餵我的話……",
+        "pose": "aside",
+        "replies": [
+          "（伸出一根手指頭，假裝是糖果）",
+          "那我餵妳一句悄悄話。"
+        ]
+      },
+      "AB": {
+        "line": "聽得到！這裡是左耳，請問要找哪一位？",
+        "pose": "listen",
+        "replies": [
+          "麻煩幫我轉接右耳。",
+          "我找林悠怡，可以幫我叫她嗎？"
+        ]
+      },
+      "BA": {
+        "line": "欸，你抓到的是我的爪子耶！這個不能吃喔。",
+        "pose": "surprise",
+        "replies": [
+          "（輕輕握兩下）你好，初次見面。",
+          "（輕輕按一下肉球）"
+        ]
+      },
+      "BB": {
+        "line": "糖果差點掉下去！它是不是有話想跟我說呀？",
+        "pose": "ask",
+        "replies": [
+          "它說，還要一顆。",
+          "（把那隻耳朵裝在她頭上）"
+        ]
+      },
+      "AAA": {
+        "line": "差點咬到你！我還在想，今天的糖怎麼有指紋。",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "那我把另一邊摀起來。你偷偷講給這隻耳朵聽就好。",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "請稍等……呼，到了。你兩邊耳朵也離太遠了吧！",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "好，我幫你叫。林悠怡！……欸，我在！",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "你好，我叫林悠怡。它叫……等等，爪子還沒取名字耶。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "喵！……剛剛那聲是你按出來的啦。",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "才剛學會抖兩下，就知道要幫你討糖吃啦？",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "三隻耳朵……那你要準備三句悄悄話喔。",
+        "pose": "peek"
+      }
+    },
+    "cushion": {
+      "A": {
+        "line": "你還真的坐下去喔！底下有沒有……凸一小塊？",
+        "pose": "peek",
+        "replies": [
+          "（學她）我一直坐在糖果上面嗎？",
+          "很軟啊，不然妳坐坐看？"
+        ]
+      },
+      "B": {
+        "line": "哪位？……欸，我幹嘛幫坐墊應門啊？",
+        "pose": "surprise",
+        "replies": [
+          "送糖果來的，麻煩開個門！",
+          "樓下說妳剛才那一跳太大聲了。"
+        ]
+      },
+      "AA": {
+        "line": "我講話是這樣喔？再學一句給我聽。",
+        "pose": "aside",
+        "replies": [
+          "（學她）我保證，只吃一小口！",
+          "（學她）喂？我是林悠怡！"
+        ]
+      },
+      "AB": {
+        "line": "我坐坐看……咦，怎麼換我坐就凸一塊了？",
+        "pose": "ask",
+        "replies": [
+          "（抽出糖果）它跟著妳跑啊。",
+          "（把兩個坐墊對調）"
+        ]
+      },
+      "BA": {
+        "line": "來了！小聲一點喔，裡面那顆快睡著了。",
+        "pose": "lean",
+        "replies": [
+          "（輕聲哼起搖籃曲）",
+          "它睡哪邊？我繞過去。"
+        ]
+      },
+      "BB": {
+        "line": "樓下？坐墊底下還住了誰啊？",
+        "pose": "peek",
+        "replies": [
+          "（壓低聲音）我是沙發裡的彈簧。",
+          "（學她說話）另一個林悠怡。"
+        ]
+      },
+      "AAA": {
+        "line": "這句不像。我通常都說……再吃一小口。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "欸，我在！……啊，這次你才是林悠怡嘛。",
+        "pose": "blush"
+      },
+      "ABA": {
+        "line": "它認得我喔？那我往你那邊挪一下，看它跟不跟。",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "還是有耶！……啊，糖果黏在我裙襬上了。",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "再哼一下嘛。裡面那顆還沒睡，我倒是想睡了。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "左邊，靠著那條縫……啊，又說溜嘴了啦！",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "正好，我才想問你，怎麼每次我一坐下就把我彈起來？",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "我就說嘛，剛剛說溜嘴的一定是樓下那個！",
+        "pose": "giggle"
+      }
+    },
+    "other": {
+      "A": {
+        "line": "臉頰是有點鼓啦，可是嘴裡沒糖喔。不信你檢查。",
+        "pose": "peek",
+        "replies": [
+          "（戳一下她鼓起來的臉頰）",
+          "那妳連說三次「我沒吃糖」。"
+        ]
+      },
+      "B": {
+        "line": "好大一顆糖！尾巴都繞一圈了，怎麼還露一截在外面？",
+        "pose": "surprise",
+        "replies": [
+          "（縮成一團）再試試看。",
+          "（學糖果紙，沙沙響了兩聲）"
+        ]
+      },
+      "AA": {
+        "line": "噗！我藏的是一口氣啦，被你戳跑了。",
+        "pose": "giggle",
+        "replies": [
+          "（把兩邊臉頰都鼓起來）",
+          "（一把抓住那口氣）接到了！"
+        ]
+      },
+      "AB": {
+        "line": "我沒吃糖，我沒吃糖，我沒吃……怎麼越講越心虛啊？",
+        "pose": "aside",
+        "replies": [
+          "第三次我幫妳講。妳沒吃糖！",
+          "好，嘴裡沒有。那爪子呢？"
+        ]
+      },
+      "BA": {
+        "line": "這下全都藏好了。喂？你還在裡面嗎？",
+        "pose": "listen",
+        "replies": [
+          "（不出聲，輕輕搔一下她的尾巴）",
+          "（小聲）所以……妳剛剛是在叫我呀？"
+        ]
+      },
+      "BB": {
+        "line": "噓，你一動就有聲音耶。我幫你蓋過去好不好？",
+        "pose": "lean",
+        "replies": [
+          "好啊，學貓叫一聲。",
+          "來，跟我一起沙沙沙。"
+        ]
+      },
+      "AAA": {
+        "line": "兩邊都鼓起來了？那我兩隻爪子要一起上囉！",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "你把手鬆開一點，聽聽看。裡面還有半聲笑喔。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "你這麼大聲一喊，怎麼好像我們兩個一起偷吃了？",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "左邊的爪子給你看。右邊的……可以晚點再看嗎？",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "哪有糖果會搔人癢的啦！……剛剛那裡，再搔一下。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "嗯，我怕藏得太好，連我自己都找不到你了。",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "喵！……哎呀，太用力了，尾巴翹起來了。快躲好！",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "沙沙，沙沙……咦，一張糖果紙真的包得住我們兩個耶。",
+        "pose": "blush"
+      }
+    }
+  },
+  "en": {
+    "ear": {
+      "A": {
+        "line": "Hey? Oh… you got so close I forgot I was supposed to hide the candy.",
+        "pose": "shy",
+        "replies": [
+          "Does “hey” mean you want another treat now?",
+          "(I answer in a whisper.) Hello? Can you hear me?"
+        ]
+      },
+      "B": {
+        "line": "How come this ear has fingernails? There. One piece of candy, right on top.",
+        "pose": "peek",
+        "replies": [
+          "(I close my hand around her paw.)",
+          "(I give the ear a couple of twitches.)"
+        ]
+      },
+      "AA": {
+        "line": "I was saying hi! Although, if you’re offering…",
+        "pose": "aside",
+        "replies": [
+          "(I stick out a finger and pretend it’s candy.)",
+          "How about I feed you a little secret?"
+        ]
+      },
+      "AB": {
+        "line": "Loud and clear! Left ear speaking. Who would you like to talk to?",
+        "pose": "listen",
+        "replies": [
+          "Can you put me through to the right ear?",
+          "Is Lin Youyi there? Could you get her for me?"
+        ]
+      },
+      "BA": {
+        "line": "Hey, you caught my paw! You can’t eat that one.",
+        "pose": "surprise",
+        "replies": [
+          "(I give her paw two little shakes.) Hi! Nice to meet you.",
+          "(I give her paw pad a little press.)"
+        ]
+      },
+      "BB": {
+        "line": "Whoa, the candy nearly fell off! Is your ear trying to tell me something?",
+        "pose": "ask",
+        "replies": [
+          "It says it wants another piece.",
+          "(I pop the ear on top of her head.)"
+        ]
+      },
+      "AAA": {
+        "line": "I almost bit you! I was wondering why my candy had a fingerprint.",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Hang on, I’ll cover my other ear. This secret’s just for this one.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "One moment, please… Whew! Made it. Your ears are miles apart.",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "Sure, I’ll get her. Lin Youyi! …Yep, I’m here!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Hi, I’m Lin Youyi, and this is… Hang on. I never named my paw.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Meow! Oh! So that’s what happens when you press there.",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Two little twitches and it’s already scoring you extra candy?",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "Three ears… Guess you’ll need three secrets to whisper to me.",
+        "pose": "peek"
+      }
+    },
+    "cushion": {
+      "A": {
+        "line": "You actually sat down! Can you feel a little… lump under there?",
+        "pose": "peek",
+        "replies": [
+          "(Doing my best Youyi) Was I sitting on the candy this whole time?",
+          "Feels soft to me. Wanna try?"
+        ]
+      },
+      "B": {
+        "line": "Who is it? …Wait, why am I answering the door for a cushion?",
+        "pose": "surprise",
+        "replies": [
+          "Candy delivery! Open up, please!",
+          "The folks downstairs said that jump was a bit loud."
+        ]
+      },
+      "AA": {
+        "line": "Do I really sound like that? Go on, do another one.",
+        "pose": "aside",
+        "replies": [
+          "(As Youyi) Just one little bite, I promise!",
+          "(As Youyi) Hey? It’s Lin Youyi!"
+        ]
+      },
+      "AB": {
+        "line": "Let’s see… Hey, how come the lump only shows up when I sit down?",
+        "pose": "ask",
+        "replies": [
+          "(I pull out the candy.) It follows you around.",
+          "(I swap the two cushions.)"
+        ]
+      },
+      "BA": {
+        "line": "Coming! Keep it down, though. The one in here’s almost asleep.",
+        "pose": "lean",
+        "replies": [
+          "(I hum a lullaby under my breath.)",
+          "Which side’s it sleeping on? I’ll go around."
+        ]
+      },
+      "BB": {
+        "line": "Downstairs? Who lives under my cushion?",
+        "pose": "peek",
+        "replies": [
+          "(In a deep voice) I’m the spring in your couch.",
+          "(In her voice) The other Lin Youyi."
+        ]
+      },
+      "AAA": {
+        "line": "Not quite. I usually say… just one more bite.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Yep, I’m here! …Oops. You’re Lin Youyi this time.",
+        "pose": "blush"
+      },
+      "ABA": {
+        "line": "It knows me? I’ll scoot a little closer to you. Let’s see if it follows.",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Still there! …Oh. The candy’s stuck to the hem of my skirt.",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "Keep humming? That little candy’s still awake, but I’m getting sleepy.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "On the left, right along the seam… Oh, I gave it away again!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Good. Let’s talk about why you bounce me right back up every time I sit down.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "I knew it! The one who gave away the hiding spot was the Youyi downstairs!",
+        "pose": "giggle"
+      }
+    },
+    "other": {
+      "A": {
+        "line": "So my cheeks are a little puffy. There’s no candy in there! Go on, check.",
+        "pose": "peek",
+        "replies": [
+          "(I poke one of her puffed-up cheeks.)",
+          "Say “I didn’t eat the candy” three times."
+        ]
+      },
+      "B": {
+        "line": "Wow, you’re a big piece of candy! Even with my tail all wrapped around you, a bit sticks out.",
+        "pose": "surprise",
+        "replies": [
+          "(I curl up in a ball.) Try now.",
+          "(I make two little crinkly wrapper noises.)"
+        ]
+      },
+      "AA": {
+        "line": "Pfft! All I had in there was a puff of air. You poked it right out!",
+        "pose": "giggle",
+        "replies": [
+          "(I puff out both cheeks.)",
+          "(I snatch it out of the air.) Got it!"
+        ]
+      },
+      "AB": {
+        "line": "I didn’t eat the candy. I didn’t eat the candy. I didn’t… Why do I sound so guilty?",
+        "pose": "aside",
+        "replies": [
+          "I’ll do the third one. You didn’t eat the candy!",
+          "Okay, your mouth’s clear. Let’s see those paws."
+        ]
+      },
+      "BA": {
+        "line": "There. All tucked away. Hey? You still in there?",
+        "pose": "listen",
+        "replies": [
+          "(Without a word, I tickle her tail.)",
+          "(Quietly) Were you just saying hi to me?"
+        ]
+      },
+      "BB": {
+        "line": "Shh, you crinkle every time you move. Want me to make some noise to cover for you?",
+        "pose": "lean",
+        "replies": [
+          "Sure. Give me a good meow.",
+          "Come on, crinkle along with me."
+        ]
+      },
+      "AAA": {
+        "line": "Both cheeks? Okay, I’m going in with both paws!",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "Open your hand a tiny bit and listen. There’s half a giggle in there, too.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "The way you said that, it sounds like we both snuck a bite.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "Here’s the left one. Could we, um… do the right one later?",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "Since when does candy tickle? …Right there. Do that again.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "Yeah. I was worried I’d hidden you so well even I couldn’t find you.",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "Meow! Oh no, my tail went straight up when I did that. Quick, hide!",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Crinkle, crinkle… Huh. One wrapper really does fit us both.",
+        "pose": "blush"
+      }
+    }
+  },
+  "ja": {
+    "ear": {
+      "A": {
+        "line": "もしもし？……こんなに近いと、飴を隠すの忘れちゃうね。",
+        "pose": "shy",
+        "replies": [
+          "あれ、また「あーん」してほしいの？",
+          "（小声で電話に出る）もしもし、聞こえる？"
+        ]
+      },
+      "B": {
+        "line": "このお耳、爪が生えてるよ？はい、飴をのせたよ。",
+        "pose": "peek",
+        "replies": [
+          "（手を閉じて、ユーイのおててをつかまえる）",
+          "（その耳をぴくぴくっと動かす）"
+        ]
+      },
+      "AA": {
+        "line": "「もしもし」って呼んだだけだよ！でも、あーんしてくれるなら……",
+        "pose": "aside",
+        "replies": [
+          "（指を一本、飴のふりをして差し出す）",
+          "じゃあ、内緒話をひと口どうぞ。"
+        ]
+      },
+      "AB": {
+        "line": "はーい、こちら左耳です。どちらにおつなぎしますか？",
+        "pose": "listen",
+        "replies": [
+          "右耳にお願いします。",
+          "ユーイさん、いらっしゃいますか？"
+        ]
+      },
+      "BA": {
+        "line": "あっ、それ、私のおててだよ！食べられません！",
+        "pose": "surprise",
+        "replies": [
+          "（軽く二度握手する）はじめまして。",
+          "（肉球をそっと押してみる）"
+        ]
+      },
+      "BB": {
+        "line": "おっと、飴が落ちるとこだった。このお耳、何か言いたいのかな？",
+        "pose": "ask",
+        "replies": [
+          "もう一個ほしいって。",
+          "（その耳をユーイの頭にのせる）"
+        ]
+      },
+      "AAA": {
+        "line": "危なっ、かじるとこだった！今日の飴、指紋があるなあって思ってたんだ。",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "じゃ、片方の耳はふさいどくね。こっちの子にだけ、こっそりね。",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "少々お待ちを……ふう、着いた。右耳って、けっこう遠いんだね。",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "はい、お呼びします。ユーイさーん！……はーい、ここだよ！",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "はじめまして、ユーイです。この子は……あ、おててに名前つけてなかった。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "にゃっ！……今の、そこ押したから出たんだよ。",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "ぴくぴくできるようになった途端、もうおねだり覚えたの？",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "耳が三つになっちゃった。内緒話も三つ、用意してね。",
+        "pose": "peek"
+      }
+    },
+    "cushion": {
+      "A": {
+        "line": "ほんとに座った！おしりの下にさ、何か……ぽこってしてない？",
+        "pose": "peek",
+        "replies": [
+          "（まねして）私、ずっと飴の上に座ってたの？",
+          "ふかふかだよ。座ってみる？"
+        ]
+      },
+      "B": {
+        "line": "どちらさま？……私、なんでクッションの代わりに返事してるの？",
+        "pose": "surprise",
+        "replies": [
+          "飴のお届けでーす。開けてください！",
+          "さっきのジャンプ、下の階まで響いたって。"
+        ]
+      },
+      "AA": {
+        "line": "私、そんな言い方する？もう一個まねしてみて。",
+        "pose": "aside",
+        "replies": [
+          "（まねして）ひと口だけ！約束するよ！",
+          "（まねして）もしもし？ ユーイだよ！"
+        ]
+      },
+      "AB": {
+        "line": "どれどれ……あれ？私が座ると、ぽこってするよ？",
+        "pose": "ask",
+        "replies": [
+          "（飴を取り出す）ついてくるんだね。",
+          "（二つのクッションを入れ替える）"
+        ]
+      },
+      "BA": {
+        "line": "はーい！あ、小声でね。中の子がもうすぐ寝そうなの。",
+        "pose": "lean",
+        "replies": [
+          "（小さな声で子守歌を歌う）",
+          "どっちで寝てる？そっとよけるよ。"
+        ]
+      },
+      "BB": {
+        "line": "下の階？クッションの下、誰か住んでるの？",
+        "pose": "peek",
+        "replies": [
+          "（低い声で）ソファのバネです。",
+          "（声をまねて）もうひとりのユーイだよ。"
+        ]
+      },
+      "AAA": {
+        "line": "そこ、ちょっと違うな。私ならね……もうひと口だけ！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "はーい、ここだよ！……あっ、今はそっちがユーイだった！",
+        "pose": "blush"
+      },
+      "ABA": {
+        "line": "私のこと、わかるんだ！じゃ、そっちにちょっと寄ってみるね。来るかな？",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "まだいる！……あっ、飴、スカートの裾にくっついてた。",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "もうちょっと歌って。中の子より先に、私が眠くなってきちゃった。",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "左の縫い目のとこ……あーっ、また言っちゃった！",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "あ、じゃあ、私が座るたびにぴょんって押し返す件で、ちょっとお話が。",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "やっぱり！さっきうっかり口を滑らせたの、下の階の私だよ！",
+        "pose": "giggle"
+      }
+    },
+    "other": {
+      "A": {
+        "line": "ほっぺは膨らんでるけど、飴は入ってないよ。調べてみる？",
+        "pose": "peek",
+        "replies": [
+          "（膨らんだほっぺをつつく）",
+          "じゃあ「飴は食べてない」って三回言って。"
+        ]
+      },
+      "B": {
+        "line": "おっきな飴！しっぽでぐるっと巻いたのに、まだはみ出てるよ？",
+        "pose": "surprise",
+        "replies": [
+          "（ぎゅっと丸くなる）もう一回！",
+          "（包み紙のまねで、カサカサッ）"
+        ]
+      },
+      "AA": {
+        "line": "ぷっ！隠してたのは空気だよ。つつくから逃げちゃった。",
+        "pose": "giggle",
+        "replies": [
+          "（両方のほっぺを膨らませる）",
+          "（逃げた空気をぎゅっと握る）捕まえた！"
+        ]
+      },
+      "AB": {
+        "line": "飴は食べてない、飴は食べてない、飴は……なんか私、怪しくない？",
+        "pose": "aside",
+        "replies": [
+          "最後は代わりに言うよ。食べてない！",
+          "よし、口にはないね。おてては？"
+        ]
+      },
+      "BA": {
+        "line": "うん、すっぽり隠れた。もしもーし？まだそこにいる？",
+        "pose": "listen",
+        "replies": [
+          "（黙ってしっぽをこちょこちょする）",
+          "（小声で）さっきの、私を呼んでたの？"
+        ]
+      },
+      "BB": {
+        "line": "しーっ。動くと音がするよ。私の声でごまかそっか？",
+        "pose": "lean",
+        "replies": [
+          "じゃあ、ひと声にゃんと鳴いて。",
+          "一緒にカサカサしよう。"
+        ]
+      },
+      "AAA": {
+        "line": "両方膨らませたの？よーし、こっちも両手でいくよ！",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "ちょっと手をゆるめて、聞いてみて。笑い声が半分残ってるよ。",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "そんなに大きな声で言うと、ふたりでつまみ食いしたみたいじゃん！",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "左はどうぞ。右は……もうちょっとあとでもいい？",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "くすぐってくる飴なんてある？……今のとこ、もう一回。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "うん。私が隠したのに、私まで見失いそうになっちゃって。",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "にゃー！……あっ、力んだらしっぽが立っちゃった！隠れて！",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "カサカサ、カサカサ……ほんとだ。包み紙一枚にふたりとも入れたね。",
+        "pose": "blush"
+      }
+    }
+  },
+  "ko": {
+    "ear": {
+      "A": {
+        "line": "여보세요? …너무 가까워서 사탕 숨기러 온 것도 까먹었어.",
+        "pose": "shy",
+        "replies": [
+          "여보세요? 또 사탕 달라고 전화했어?",
+          "(소곤소곤 전화를 받는다) 여보세요? 들려?"
+        ]
+      },
+      "B": {
+        "line": "이 귀엔 왜 손톱이 났지? 자, 사탕 올려놨어.",
+        "pose": "peek",
+        "replies": [
+          "(손을 오므려 유이의 앞발을 잡는다)",
+          "(손으로 만든 귀를 두 번 까딱인다)"
+        ]
+      },
+      "AA": {
+        "line": "그냥 인사한 거야! 뭐, 먹여 주겠다면야…",
+        "pose": "aside",
+        "replies": [
+          "(사탕인 척 손가락 하나를 내민다)",
+          "그럼 달콤한 비밀 하나 먹여 줄게."
+        ]
+      },
+      "AB": {
+        "line": "잘 들려요! 왼쪽 귀입니다. 누구 바꿔 드릴까요?",
+        "pose": "listen",
+        "replies": [
+          "오른쪽 귀로 연결해 주세요.",
+          "임유이 좀 불러 줄래?"
+        ]
+      },
+      "BA": {
+        "line": "앗, 잡힌 건 내 앞발이야! 이건 못 먹어.",
+        "pose": "surprise",
+        "replies": [
+          "(살살 두 번 흔든다) 안녕, 만나서 반가워.",
+          "(말랑한 발바닥을 살짝 누른다)"
+        ]
+      },
+      "BB": {
+        "line": "사탕 떨어질 뻔했잖아. 귀가 나한테 할 말 있대?",
+        "pose": "ask",
+        "replies": [
+          "한 알 더 달래.",
+          "(그 귀를 유이 머리 위에 붙인다)"
+        ]
+      },
+      "AAA": {
+        "line": "깨물 뻔했잖아! 어쩐지 오늘 사탕엔 지문이 있더라.",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "그럼 반대쪽 귀는 막을게. 이쪽에만 살짝 말해 줘.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "잠시만요… 휴, 도착! 네 귀는 왜 이렇게 멀리 떨어져 있어?",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "응, 불러 줄게. 임유이! …네, 저 여기요!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "안녕, 난 임유이야. 얘는… 앗, 앞발 이름을 안 지었네.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "야옹! …방금 그 소리, 네가 눌러서 난 거야.",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "이제 겨우 까딱일 줄 알면서 벌써 네 사탕까지 챙겨?",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "귀가 세 개네… 그럼 비밀도 세 개 준비해야 돼.",
+        "pose": "peek"
+      }
+    },
+    "cushion": {
+      "A": {
+        "line": "진짜 앉았어? 엉덩이 밑에 뭐… 볼록한 거 안 느껴져?",
+        "pose": "peek",
+        "replies": [
+          "(유이 흉내를 낸다) 나 여태 사탕 깔고 앉았어?",
+          "푹신한데? 네가 한번 앉아 볼래?"
+        ]
+      },
+      "B": {
+        "line": "누구세요? …어라, 내가 왜 방석 대신 대답하지?",
+        "pose": "surprise",
+        "replies": [
+          "사탕 배달 왔어요. 문 좀 열어 주세요!",
+          "아랫집인데요. 아까 너무 쿵 뛰시던데요."
+        ]
+      },
+      "AA": {
+        "line": "내 말투가 그래? 다른 것도 하나만 더 해 봐.",
+        "pose": "aside",
+        "replies": [
+          "(유이 흉내로) 약속할게. 딱 한 입만!",
+          "(유이 흉내로) 여보세요? 나 임유이야!"
+        ]
+      },
+      "AB": {
+        "line": "어디 보자… 어? 내가 앉으니까 왜 볼록해졌지?",
+        "pose": "ask",
+        "replies": [
+          "(사탕을 꺼낸다) 얘가 널 따라다니네.",
+          "(방석 두 개의 자리를 바꾼다)"
+        ]
+      },
+      "BA": {
+        "line": "지금 나가요! 쉿, 안에 있는 사탕이 막 잠들려던 참이야.",
+        "pose": "lean",
+        "replies": [
+          "(아주 작게 자장가를 흥얼거린다)",
+          "어느 쪽에서 자? 그쪽은 피해 갈게."
+        ]
+      },
+      "BB": {
+        "line": "아랫집? 방석 밑에 누가 또 살아?",
+        "pose": "peek",
+        "replies": [
+          "(목소리를 낮춘다) 소파 속 스프링입니다.",
+          "(유이 목소리로) 또 한 명의 임유이."
+        ]
+      },
+      "AAA": {
+        "line": "그건 좀 달라. 난 보통… 한 입만 더! 이러거든.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "응, 나 여기 있어! …아차, 이번엔 네가 임유이였지.",
+        "pose": "blush"
+      },
+      "ABA": {
+        "line": "얘가 날 알아봐? 네 쪽으로 좀 가 볼게. 따라오나 보자.",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "아직도 있어! …아, 내 치맛자락에 사탕이 붙었네.",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "조금만 더 불러 줘. 사탕은 아직 안 자는데 내가 먼저 졸려.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "왼쪽, 저 틈에 바짝 붙어서… 앗, 또 말해 버렸다!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "그럼 내가 앉을 때마다 날 튕겨 내는 얘기도 좀 하자.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "어쩐지! 아까 비밀을 흘린 건 분명 아랫집 유이야!",
+        "pose": "giggle"
+      }
+    },
+    "other": {
+      "A": {
+        "line": "볼이 좀 빵빵하긴 해도 입에 사탕은 없어. 확인해 봐.",
+        "pose": "peek",
+        "replies": [
+          "(빵빵해진 볼을 콕 찌른다)",
+          "그럼 ‘나 사탕 안 먹었어’ 세 번 해 봐."
+        ]
+      },
+      "B": {
+        "line": "왕사탕이다! 꼬리로 한 바퀴 감았는데 왜 끝이 삐져나오지?",
+        "pose": "surprise",
+        "replies": [
+          "(몸을 동그랗게 만다) 다시 해 봐.",
+          "(사탕 껍질처럼 두 번 바스락거린다)"
+        ]
+      },
+      "AA": {
+        "line": "푸핫! 숨긴 건 숨이었어. 네가 콕 찔러서 새 버렸잖아.",
+        "pose": "giggle",
+        "replies": [
+          "(양쪽 볼에 바람을 가득 넣는다)",
+          "(새어 나온 숨을 움켜쥔다) 잡았다!"
+        ]
+      },
+      "AB": {
+        "line": "나 사탕 안 먹었어. 안 먹었어. 안 먹… 왜 자꾸 찔리지?",
+        "pose": "aside",
+        "replies": [
+          "마지막은 내가 할게. 넌 사탕 안 먹었어!",
+          "그래, 입엔 없네. 앞발은?"
+        ]
+      },
+      "BA": {
+        "line": "이제 감쪽같다. 여보세요? 아직 거기 있어?",
+        "pose": "listen",
+        "replies": [
+          "(말없이 꼬리를 살짝 간지럽힌다)",
+          "(소곤소곤) 방금 나 부른 거야?"
+        ]
+      },
+      "BB": {
+        "line": "쉿, 움직일 때마다 소리 나. 내가 딴 소리로 가려 줄까?",
+        "pose": "lean",
+        "replies": [
+          "응, 고양이 울음소리 내 봐.",
+          "같이 바스락거려 보자."
+        ]
+      },
+      "AAA": {
+        "line": "양쪽 다 빵빵하네? 그럼 나도 두 앞발로 쿡 찌른다!",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "손을 살짝만 펴고 잘 들어 봐. 웃음도 반쯤 들어 있어.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "그렇게 크게 말하니까 꼭 우리 둘이 몰래 먹은 것 같잖아.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "왼발은 보여 줄게. 오른발은… 좀 이따 보면 안 될까?",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "세상에 간지럽히는 사탕이 어딨어! …거기, 한 번만 더.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "응. 내가 널 너무 잘 숨겨 놔서 나도 못 찾을까 봐.",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "야옹! …앗, 힘주다가 꼬리가 번쩍 들렸어. 얼른 숨어!",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "바스락, 바스락… 어? 사탕 껍질 하나에 우리 둘 다 들어가네.",
+        "pose": "blush"
+      }
+    }
+  },
+  "ru": {
+    "ear": {
+      "A": {
+        "line": "Алло? Ой, мы так близко… Я и забыла, что собиралась прятать конфету.",
+        "pose": "shy",
+        "replies": [
+          "Алло, это доставка сладостей. Опять хочешь конфету?",
+          "(Тихо отвечаю.) Алло, меня слышно?"
+        ]
+      },
+      "B": {
+        "line": "А что это за ушко с ногтями? Ну вот, кладу на него конфету.",
+        "pose": "peek",
+        "replies": [
+          "(Сжимаю ладонь и ловлю её лапку.)",
+          "(Дважды шевелю ушком.)"
+        ]
+      },
+      "AA": {
+        "line": "Да я просто поздоровалась! Хотя если хочешь меня угостить…",
+        "pose": "aside",
+        "replies": [
+          "(Протягиваю палец вместо конфеты.)",
+          "Хочешь, угощу тебя секретом? Только на ушко."
+        ]
+      },
+      "AB": {
+        "line": "Отлично слышно! Левое ухо на связи. Вам кого?",
+        "pose": "listen",
+        "replies": [
+          "Соедините меня с правым ухом, пожалуйста.",
+          "Мне бы Линь Юи. Можно её позвать?"
+        ]
+      },
+      "BA": {
+        "line": "Эй, у тебя в руке моя лапка! Её есть нельзя.",
+        "pose": "surprise",
+        "replies": [
+          "(Дважды пожимаю лапку.) Привет! Будем знакомы.",
+          "(Легонько нажимаю на подушечку лапки.)"
+        ]
+      },
+      "BB": {
+        "line": "Ой, конфета чуть не упала! Ушко мне что-то сказать хочет?",
+        "pose": "ask",
+        "replies": [
+          "Просит ещё одну конфету.",
+          "(Пристраиваю ушко ей на макушку.)"
+        ]
+      },
+      "AAA": {
+        "line": "Ой, чуть тебя не укусила! А я ещё думаю, откуда на конфете отпечаток пальца…",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Тогда я второе ухо прикрою. Пусть только это услышит.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "Минутку… Уф, добралась. Ну и далеко же у тебя от одного уха до другого!",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "Сейчас позову. Линь Юи! …А? Я тут!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Привет, я Линь Юи. А это… Ой, я же лапке ещё имя не придумала.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Мяу! Ой… Так это ты мне на «мяу» нажимаешь!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Едва шевелиться научилось, а уже тебе конфеты выпрашивает?",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "Три уха… Теперь с тебя три секрета. По одному на каждое!",
+        "pose": "peek"
+      }
+    },
+    "cushion": {
+      "A": {
+        "line": "Ой, ты и правда садишься! А под тобой… бугорка нет?",
+        "pose": "peek",
+        "replies": [
+          "(Передразниваю.) Я что, всё это время сижу на конфете?",
+          "Мягко же. А ты сама присядь."
+        ]
+      },
+      "B": {
+        "line": "Кто там? …Стоп, а почему я за подушку отвечаю?",
+        "pose": "surprise",
+        "replies": [
+          "Доставка конфет! Откройте, пожалуйста!",
+          "Снизу жалуются, что ты слишком громко прыгаешь."
+        ]
+      },
+      "AA": {
+        "line": "Я правда так говорю? А ну-ка, изобрази меня ещё раз.",
+        "pose": "aside",
+        "replies": [
+          "(Её голосом.) Обещаю, только разок откушу!",
+          "(Её голосом.) Алло? Я Линь Юи!"
+        ]
+      },
+      "AB": {
+        "line": "Сейчас… Ой, как я сажусь, так сразу бугорок. Почему так?",
+        "pose": "ask",
+        "replies": [
+          "(Вытаскиваю конфету.) Она за тобой ходит.",
+          "(Меняю подушки местами.)"
+        ]
+      },
+      "BA": {
+        "line": "Уже бегу! Только тише. Та конфетка, что внутри, уже почти уснула.",
+        "pose": "lean",
+        "replies": [
+          "(Тихонько напеваю колыбельную.)",
+          "А она с какой стороны спит? Я обойду."
+        ]
+      },
+      "BB": {
+        "line": "Снизу? А кто там ещё под подушкой живёт?",
+        "pose": "peek",
+        "replies": [
+          "(Басом.) Я пружина из дивана.",
+          "(Её голосом.) Ещё одна Линь Юи."
+        ]
+      },
+      "AAA": {
+        "line": "Не похоже. Я обычно говорю… «Ну ещё один кусочек!»",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Ага, я тут! …Ой, в этот раз Линь Юи — это же ты!",
+        "pose": "blush"
+      },
+      "ABA": {
+        "line": "Она меня узнаёт? А ну-ка, я к тебе пододвинусь. Посмотрим, пойдёт ли за мной.",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Бугорок никуда не делся! …Ой, конфета к подолу прилипла!",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "А можно ещё куплетик? Конфетка ещё не спит, а я уже носом клюю.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Слева, у самого шва… Ой, опять проговорилась!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Ага! Тогда давай обсудим, кто меня каждый раз подбрасывает, стоит мне сесть.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "Я так и знала! Это та, что снизу, всё разболтала.",
+        "pose": "giggle"
+      }
+    },
+    "other": {
+      "A": {
+        "line": "Ну да, щёки надулись. А во рту ни конфетки. Можешь проверить.",
+        "pose": "peek",
+        "replies": [
+          "(Тычу пальцем в надутую щёку.)",
+          "Скажи три раза «Я не ела конфет»."
+        ]
+      },
+      "B": {
+        "line": "Вот это конфетища! Я тебя хвостом обернула, а кусочек всё равно торчит.",
+        "pose": "surprise",
+        "replies": [
+          "(Сворачиваюсь клубочком.) Попробуй ещё раз.",
+          "(Дважды шуршу, как фантик.)"
+        ]
+      },
+      "AA": {
+        "line": "Пф! Я там воздух прятала. А теперь он весь вышел!",
+        "pose": "giggle",
+        "replies": [
+          "(Надуваю обе щёки.)",
+          "(Ловлю воздух в кулак.) Попался!"
+        ]
+      },
+      "AB": {
+        "line": "Я не ела конфет, я не ела конфет, я не ела… А почему мне всё стыднее?",
+        "pose": "aside",
+        "replies": [
+          "В третий раз я за тебя. Ты не ела конфет!",
+          "Ладно, во рту нет. А в лапках?"
+        ]
+      },
+      "BA": {
+        "line": "Вот теперь ни кусочка не видно. Алло? Ты там ещё?",
+        "pose": "listen",
+        "replies": [
+          "(Молча щекочу ей хвост.)",
+          "(Шёпотом.) Так ты… меня зовёшь?"
+        ]
+      },
+      "BB": {
+        "line": "Тс-с, ты же шуршишь при каждом движении. Мне тебя заглушить?",
+        "pose": "lean",
+        "replies": [
+          "Давай. Мяукни разок.",
+          "Давай лучше шуршать вдвоём."
+        ]
+      },
+      "AAA": {
+        "line": "Сразу обе щёки? Тогда и я обеими лапками сразу!",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "Чуть-чуть разожми кулак и послушай. Там ещё полсмешка осталось.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Тише ты! А то звучит так, будто мы их вдвоём таскали.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "Левую покажу. А правую… можно чуть попозже?",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "Где это видано, чтобы конфеты щекотались! …Вот там ещё разок, пожалуйста.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "Угу. Вдруг я так хорошо тебя спрятала, что теперь и сама не найду?",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "Мяу! Ой, я так старалась, что хвост задрался. Прячься скорее!",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Шур-шур… Смотри-ка, мы с тобой в один фантик помещаемся!",
+        "pose": "blush"
+      }
+    }
+  },
+  "es": {
+    "ear": {
+      "A": {
+        "line": "¿Hola?… Ay, tan cerquita se me olvidó que venía a esconder el dulce.",
+        "pose": "shy",
+        "replies": [
+          "¿Hola u hora de merendar otra vez?",
+          "(Contesto bajito.) ¿Hola? ¿Me oyes?"
+        ]
+      },
+      "B": {
+        "line": "¿Y a esta oreja le crecieron uñas? A ver, aquí va el dulce.",
+        "pose": "peek",
+        "replies": [
+          "(Cierro la mano y atrapo su patita.)",
+          "(Muevo la orejita dos veces.)"
+        ]
+      },
+      "AA": {
+        "line": "¡Dije «hola»! Aunque, si me quieres dar de merendar…",
+        "pose": "aside",
+        "replies": [
+          "(Le ofrezco un dedo como si fuera un dulce.)",
+          "De merienda, un secreto al oído."
+        ]
+      },
+      "AB": {
+        "line": "¡Fuerte y claro! Habla la oreja izquierda. ¿Con quién quiere hablar?",
+        "pose": "listen",
+        "replies": [
+          "¿Me pasa con la derecha, por favor?",
+          "Busco a Lin Youyi. ¿Me la llama?"
+        ]
+      },
+      "BA": {
+        "line": "¡Oye, lo que atrapaste es mi patita! Esa no se come.",
+        "pose": "surprise",
+        "replies": [
+          "(Le doy la mano.) Hola, mucho gusto.",
+          "(Le aprieto un poquito la almohadilla.)"
+        ]
+      },
+      "BB": {
+        "line": "¡Casi se le cae el dulce! ¿Será que esa orejita me quiere decir algo?",
+        "pose": "ask",
+        "replies": [
+          "Dice que quiere otro.",
+          "(Le pongo esa orejita en la cabeza.)"
+        ]
+      },
+      "AAA": {
+        "line": "¡Casi te muerdo! Ya se me hacía raro que el dulce tuviera huellas digitales.",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Entonces me tapo la otra oreja. Que el secreto lo oiga solo esta.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "Un momento… ¡Uf, ya llegué! Qué lejos te queda una oreja de la otra.",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "Sí, ahora la llamo. ¡Lin Youyi!… ¡Aquí estoy!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Mucho gusto, soy Lin Youyi. Y ella se llama… Ay, ¡mi patita todavía no tiene nombre!",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "¡Miau!… Ese sonidito salió porque apretaste ahí.",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "¿Apenas aprendió a moverse y ya sabe pedir dulces por ti?",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "Tres orejas… Ahora me tienes que contar tres secretos.",
+        "pose": "peek"
+      }
+    },
+    "cushion": {
+      "A": {
+        "line": "¡Sí te sentaste! ¿No sientes… un bultito debajo?",
+        "pose": "peek",
+        "replies": [
+          "(La imito.) ¿Estuve sentada en el dulce todo este tiempo?",
+          "Está blandito. ¿Por qué no te sientas tú?"
+        ]
+      },
+      "B": {
+        "line": "¿Quién es?… Oye, ¿por qué contesto yo si llamaron a la puerta del cojín?",
+        "pose": "surprise",
+        "replies": [
+          "¡Entrega de dulces! ¿Me abre, por favor?",
+          "Abajo se quejan del ruido que hiciste al saltar."
+        ]
+      },
+      "AA": {
+        "line": "¿Así hablo yo? A ver, imítame otra vez.",
+        "pose": "aside",
+        "replies": [
+          "(La imito.) ¡Una mordidita nada más, lo prometo!",
+          "(La imito.) ¿Hola? ¡Soy Lin Youyi!"
+        ]
+      },
+      "AB": {
+        "line": "A ver… ¿Y por qué en cuanto me siento yo, sí se siente el bultito?",
+        "pose": "ask",
+        "replies": [
+          "(Saco el dulce.) ¡Es que te sigue!",
+          "(Cambio los cojines de lugar.)"
+        ]
+      },
+      "BA": {
+        "line": "¡Ya voy! Bajito, que el dulce que está aquí adentro ya casi se duerme.",
+        "pose": "lean",
+        "replies": [
+          "(Tarareo una canción de cuna muy bajito.)",
+          "¿De qué lado duerme? Para pasar por el otro."
+        ]
+      },
+      "BB": {
+        "line": "¿Abajo? ¿Quién vive debajo del cojín?",
+        "pose": "peek",
+        "replies": [
+          "(Con voz grave) Soy el resorte del sofá.",
+          "(Imito su voz.) La otra Lin Youyi."
+        ]
+      },
+      "AAA": {
+        "line": "Esa no te salió. Yo suelo decir… una mordidita más.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "¡Aquí estoy!… Ay, se me olvidó que esta vez tú eres Lin Youyi.",
+        "pose": "blush"
+      },
+      "ABA": {
+        "line": "¿Me reconoce? Me voy a acercar un poquito a ti, a ver si viene.",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "¡Sigue ahí!… Ah, se me pegó el dulce al borde de la falda.",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "Sigue un poquito más. El dulce sigue despierto, pero a mí ya me dio sueño.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Del lado izquierdo, junto a la costura… ¡Ay, se me volvió a escapar!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Pues hay que hablar de esa manía tuya de hacerme rebotar cada vez que me siento.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "¡Lo sabía! La que soltó la pista fue la de abajo.",
+        "pose": "giggle"
+      }
+    },
+    "other": {
+      "A": {
+        "line": "Sí, traigo los cachetes inflados, pero no tengo ningún dulce en la boca. ¡Revisa!",
+        "pose": "peek",
+        "replies": [
+          "(Le pico un cachete con el dedo.)",
+          "Entonces di tres veces «No me comí el dulce»."
+        ]
+      },
+      "B": {
+        "line": "¡Qué dulce tan grande! Te envolví con la cola y todavía se te ve un pedacito.",
+        "pose": "surprise",
+        "replies": [
+          "(Me hago bolita.) A ver, intenta otra vez.",
+          "(Imito dos veces el crujido del envoltorio.)"
+        ]
+      },
+      "AA": {
+        "line": "¡Puf! Era aire lo que escondía. ¡Ya se me salió!",
+        "pose": "giggle",
+        "replies": [
+          "(Inflo los dos cachetes.)",
+          "(Atrapo el aire en el puño.) ¡Lo tengo!"
+        ]
+      },
+      "AB": {
+        "line": "No me comí el dulce, no me comí el dulce, no me… ¿Por qué ya me siento culpable?",
+        "pose": "aside",
+        "replies": [
+          "¡Yo digo la tercera! ¡No te comiste el dulce!",
+          "Bueno, en la boca no. ¿Y en las patitas?"
+        ]
+      },
+      "BA": {
+        "line": "Ya no se te ve nada. ¿Hola? ¿Sigues ahí adentro?",
+        "pose": "listen",
+        "replies": [
+          "(Sin decir nada, le hago cosquillas en la cola.)",
+          "(En voz baja) ¿Me hablabas a mí?"
+        ]
+      },
+      "BB": {
+        "line": "Chis, haces ruido al moverte. ¿Y si hago yo más ruido para que no te oigan?",
+        "pose": "lean",
+        "replies": [
+          "Va, imita a un gato.",
+          "Haz crujir el papel conmigo."
+        ]
+      },
+      "AAA": {
+        "line": "¿Los dos cachetes? ¡Entonces voy a usar las dos patitas a la vez!",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "Abre un poquito la mano y escucha. Ahí dentro quedó media risita.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "¡Con ese grito parece que nos lo comimos a escondidas entre los dos!",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "Te enseño la izquierda. La derecha… ¿la podemos revisar al rato?",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "¡Los dulces no hacen cosquillas!… Otra vez, ahí mismito.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "Sí. Me dio miedo esconderte tan bien que ni yo pudiera encontrarte.",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "¡Miau!… ¡Ay, con el esfuerzo se me levantó la cola! ¡Escóndete!",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Cruje por aquí, cruje por allá… ¡Sí cabemos los dos en el mismo envoltorio!",
+        "pose": "blush"
+      }
+    }
+  },
+  "pt": {
+    "ear": {
+      "A": {
+        "line": "Alô?… Com você tão pertinho, até esqueci que ia esconder a bala.",
+        "pose": "shy",
+        "replies": [
+          "Almoço? Já quer doce de novo?",
+          "(Atendo baixinho.) Alô? Tá me ouvindo?"
+        ]
+      },
+      "B": {
+        "line": "Ué, desde quando orelha tem unha? Pronto, pus a bala aqui em cima.",
+        "pose": "peek",
+        "replies": [
+          "(Fecho a mão e pego sua patinha.)",
+          "(Faço a orelha tremer duas vezes.)"
+        ]
+      },
+      "AA": {
+        "line": "Eu disse alô! Mas se tiver doce de sobremesa…",
+        "pose": "aside",
+        "replies": [
+          "(Estico um dedo e finjo que é uma bala.)",
+          "De sobremesa, que tal um segredo ao pé do ouvido?"
+        ]
+      },
+      "AB": {
+        "line": "Tô! Central da orelha esquerda. Quer falar com quem?",
+        "pose": "listen",
+        "replies": [
+          "Me passa pra orelha direita, por favor.",
+          "Com a Yui. Pode chamar ela?"
+        ]
+      },
+      "BA": {
+        "line": "Ei, você pegou minha pata! Essa aí não é de comer.",
+        "pose": "surprise",
+        "replies": [
+          "(Aperto sua patinha duas vezes.) Oi, muito prazer!",
+          "(Aperto de leve a almofadinha da pata.)"
+        ]
+      },
+      "BB": {
+        "line": "Quase derrubou a bala! Será que essa orelha tá querendo me dizer alguma coisa?",
+        "pose": "ask",
+        "replies": [
+          "Tá pedindo mais uma bala.",
+          "(Ponho a orelha no alto da sua cabeça.)"
+        ]
+      },
+      "AAA": {
+        "line": "Quase mordi seu dedo! E eu aqui pensando… desde quando bala tem impressão digital?",
+        "pose": "surprise"
+      },
+      "AAB": {
+        "line": "Então vou tapar a outra orelha. Conta só pra essa aqui.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "Só um minutinho… Ufa, cheguei. Suas orelhas ficam longe uma da outra, hein?",
+        "pose": "bounce"
+      },
+      "ABB": {
+        "line": "Claro. Yui!… Opa, tô aqui!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Prazer, eu sou a Yui. E ela é a… Ih, ainda não dei nome pra minha pata.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "Miau!… Foi só você apertar a almofadinha que saiu esse miado.",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Mal aprendeu a se mexer e já tá pedindo bala pra você?",
+        "pose": "giggle"
+      },
+      "BBB": {
+        "line": "Três orelhas… Agora vai ter que arranjar três segredinhos.",
+        "pose": "peek"
+      }
+    },
+    "cushion": {
+      "A": {
+        "line": "Sentou mesmo! Não tá sentindo um… calombinho aí embaixo?",
+        "pose": "peek",
+        "replies": [
+          "(Te imito.) Eu tava sentada na bala esse tempo todo?",
+          "Tá macio. Quer sentar pra ver?"
+        ]
+      },
+      "B": {
+        "line": "Quem é?… Ué, por que eu tô atendendo a porta pela almofada?",
+        "pose": "surprise",
+        "replies": [
+          "Entrega de balas! Abre aqui, por favor!",
+          "O pessoal lá de baixo reclamou do barulho do seu pulo."
+        ]
+      },
+      "AA": {
+        "line": "Eu falo desse jeito? Faz de novo, quero ouvir!",
+        "pose": "aside",
+        "replies": [
+          "(Te imito.) Juro que é só uma mordidinha!",
+          "(Te imito.) Alô? Aqui é a Yui!"
+        ]
+      },
+      "AB": {
+        "line": "Deixa eu ver… Ué, por que esse calombo só aparece quando eu sento?",
+        "pose": "ask",
+        "replies": [
+          "(Tiro a bala.) Ela tá te seguindo.",
+          "(Troco as almofadas de lugar.)"
+        ]
+      },
+      "BA": {
+        "line": "Já vai! Fala baixinho, a bala aqui de dentro tá quase dormindo.",
+        "pose": "lean",
+        "replies": [
+          "(Cantarolo uma canção de ninar bem baixinho.)",
+          "De que lado ela dorme? Vou dar a volta."
+        ]
+      },
+      "BB": {
+        "line": "Lá de baixo? Quem é que mora embaixo da almofada?",
+        "pose": "peek",
+        "replies": [
+          "(Engrosso a voz.) Sou a mola do sofá.",
+          "(Imito sua voz.) Outra Yui."
+        ]
+      },
+      "AAA": {
+        "line": "Essa não valeu. Eu costumo dizer… só mais uma mordidinha.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Oi, tô aqui!… Ih, esqueci que dessa vez a Yui é você.",
+        "pose": "blush"
+      },
+      "ABA": {
+        "line": "Ela me conhece? Vou chegar mais pro seu lado pra ver se ela vem atrás.",
+        "pose": "lean"
+      },
+      "ABB": {
+        "line": "Ainda tá aqui!… Ah, grudou na barra da minha saia.",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "Canta mais um pouquinho. A bala ainda tá acordada, mas eu já tô com sono.",
+        "pose": "shy"
+      },
+      "BAB": {
+        "line": "À esquerda, pertinho da costura… Ih, entreguei o jogo de novo!",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "Já que você tá aí, por que me joga pra cima toda vez que eu sento?",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "Eu sabia! Quem entregou o jogo foi a Yui lá de baixo!",
+        "pose": "giggle"
+      }
+    },
+    "other": {
+      "A": {
+        "line": "Tô de bochecha cheia, mas não tem bala na minha boca. Pode conferir.",
+        "pose": "peek",
+        "replies": [
+          "(Cutuco sua bochecha estufada.)",
+          "Então fala três vezes “não comi bala”."
+        ]
+      },
+      "B": {
+        "line": "Que bala enorme! Já dei uma volta com a cauda e ainda tem um pedaço de fora.",
+        "pose": "surprise",
+        "replies": [
+          "(Viro uma bolinha.) Tenta agora.",
+          "(Imito o papel de bala.) Crec, crec!"
+        ]
+      },
+      "AA": {
+        "line": "Puf! Eu tava escondendo um pouquinho de ar. Você fez ele escapar!",
+        "pose": "giggle",
+        "replies": [
+          "(Estufo as duas bochechas.)",
+          "(Fecho a mão no ar.) Peguei!"
+        ]
+      },
+      "AB": {
+        "line": "Não comi bala, não comi bala, não comi… Ué, por que eu tô me sentindo culpada?",
+        "pose": "aside",
+        "replies": [
+          "A terceira eu falo por você. Não comeu bala!",
+          "Tá, na boca não tem. E nas patas?"
+        ]
+      },
+      "BA": {
+        "line": "Pronto, agora não dá pra ver nadinha. Alô? Tá aí dentro?",
+        "pose": "listen",
+        "replies": [
+          "(Em silêncio, faço cócegas na sua cauda.)",
+          "(Bem baixinho.) Era comigo que você tava falando?"
+        ]
+      },
+      "BB": {
+        "line": "Psiu, dá pra ouvir quando você se mexe. Quer que eu faça barulho pra disfarçar?",
+        "pose": "lean",
+        "replies": [
+          "Vai, dá um miado!",
+          "Faz barulhinho de papel comigo!"
+        ]
+      },
+      "AAA": {
+        "line": "As duas bochechas de uma vez? Então lá vão as duas patinhas!",
+        "pose": "bounce"
+      },
+      "AAB": {
+        "line": "Abre a mão só um tiquinho e escuta. Tem uma risadinha presa aí dentro.",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "Você falou tão alto que até parece que a gente comeu a bala às escondidas!",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "A pata esquerda eu mostro. A direita… pode ser daqui a pouco?",
+        "pose": "aside"
+      },
+      "BAA": {
+        "line": "Onde já se viu bala que faz cócegas?… Faz de novo, bem ali.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "É que eu escondi tão bem que fiquei com medo de nem eu te achar.",
+        "pose": "shy"
+      },
+      "BBA": {
+        "line": "Miau!… Ai, fiz tanta força que levantei a cauda. Corre, se esconde!",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Crec, crec… Ué, um papelzinho de bala só deu pra embrulhar a gente!",
+        "pose": "blush"
+      }
+    }
+  }
+}

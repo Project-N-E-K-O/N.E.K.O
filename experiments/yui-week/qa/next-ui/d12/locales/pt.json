@@ -1,0 +1,9 @@
+{
+  "title": "Exercício de marcador temporário",
+  "start": "Vamos trabalhar juntos",
+  "resume": "Onde parei?",
+  "reply": "Vamos! Vou te ajudar a fazer a mala.",
+  "request": "Marque onde parei: O cabo já está na mala. Próximo passo: guardar os fones.",
+  "chatError": "Não foi possível carregar o chat.",
+  "sendError": "O botão de envio ainda não está pronto."
+}

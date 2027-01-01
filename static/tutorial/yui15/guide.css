@@ -1,0 +1,268 @@
+/* Tutorial decoration sits above the real application, leaving controls usable. */
+#yui15-guide, .y15-props {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483001;
+    pointer-events: none;
+    -webkit-app-region: no-drag;
+}
+/* Preserve the original component theme when dark-mode.css styles the
+   desktop shell's dialog hit-test markers. */
+[data-theme="dark"] #yui15-guide :is(.y15-panel.neko-dialog, .y15-confirm.dialog-overlay) {
+    background: var(--nts-modal-bg, var(--nk-glass-sky));
+    color: var(--nts-modal-text, var(--nk-ink));
+    border-color: var(--nts-modal-border, var(--nk-line-strong));
+    box-shadow: var(--nk-shadow-2);
+}
+[data-theme="dark"] #yui15-guide .yui15-d07-editor.neko-dialog {
+    background: var(--nk-surface-solid);
+    border-color: var(--nk-line-strong);
+    box-shadow: var(--nk-shadow-2);
+}
+[data-theme="dark"] #yui15-guide .yui15-d14-board.neko-dialog {
+    background: transparent;
+    box-shadow: 0 14px 40px #19385936;
+}
+#yui15-guide [hidden] { display: none !important; }
+/* Settings still owns pointer input. Keep the speaker beside the native
+   profile and card editors sharp only for the duration of those visits. */
+body:has(> #yui15-guide[data-day="8"]:is(
+    [data-step="character"], [data-step="card"], [data-step="profile"],
+    [data-step="nickname"], [data-step="back"], [data-step="closeSettings"])) #neko-settings-window.nk-set-scrim,
+body:has(> #yui15-guide[data-day="10"]:is(
+    [data-step="character"], [data-step="card"], [data-card-window])) #neko-settings-window.nk-set-scrim {
+    background: color-mix(in srgb, var(--nk-scrim) 22%, transparent) !important;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+}
+#yui15-guide .y15-props { z-index: 0; }
+#yui15-seat .y15-skip-corner, #yui15-guide .y15-skip-corner {
+    position: fixed;
+    top: calc(var(--neko-pet-visible-top, 0px) + max(clamp(8px, 2vh, 16px), env(safe-area-inset-top)));
+    right: calc(var(--neko-pet-visible-right-inset, 0px) + max(clamp(12px, 2vw, 20px), env(safe-area-inset-right)));
+    z-index: 8;
+    margin: 0;
+    height: 40px;
+    min-width: 88px;
+    border-radius: 20px;
+    background: var(--nk-surface-solid);
+    color: var(--nk-primary-ink-base);
+    border-color: var(--nk-edge);
+    box-shadow: var(--nk-shadow-1);
+    font-size: var(--nk-fs-md);
+    font-weight: 600;
+    pointer-events: auto;
+    -webkit-app-region: no-drag;
+}
+#yui15-seat .y15-skip-corner::after, #yui15-guide .y15-skip-corner::after {
+    content: "";
+    width: 14px;
+    height: 11px;
+    background: currentColor;
+    clip-path: polygon(0 0, 50% 50%, 50% 0, 100% 50%, 50% 100%, 50% 50%, 0 100%);
+}
+#yui15-seat .y15-skip-corner:hover, #yui15-guide .y15-skip-corner:hover { box-shadow: var(--nk-hover-ring), var(--nk-shadow-1); }
+#yui15-seat .y15-skip-corner:focus-visible, #yui15-guide .y15-skip-corner:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+/* The startup notice and its close control normally share this corner.
+   Leave room for the widest localized skip label only while a guide is up. */
+body:has(> :is(#yui15-seat, #yui15-guide)) #status-toast {
+    top: calc(8px + var(--neko-status-toast-crop-safe-area-top, 0px));
+    right: calc(180px + var(--neko-pet-visible-right-inset, 0px));
+    min-width: 0;
+    max-width: min(440px, calc(100vw - 192px));
+}
+@media (max-width: 520px) {
+    #yui15-seat .y15-skip-corner, #yui15-guide .y15-skip-corner { padding-inline: 10px; font-size: 14px; }
+    #yui15-seat .y15-skip-corner::after, #yui15-guide .y15-skip-corner::after { display: none; }
+    /* Keep short notices between the avatar toolbar and the skip button. */
+    body:has(> :is(#yui15-seat, #yui15-guide)) #status-toast {
+        left: 94px;
+        right: calc(134px + var(--neko-pet-visible-right-inset, 0px));
+        gap: 0;
+        border-radius: 10px;
+        padding: 2px 2px 2px 4px;
+        font-size: 13px;
+        letter-spacing: normal;
+    }
+    body:has(> :is(#yui15-seat, #yui15-guide)) #status-toast .neko-notice-mark { display: none; }
+    body:has(> :is(#yui15-seat, #yui15-guide)) #status-toast-text {
+        padding-right: 0;
+        line-height: 1.15;
+        max-height: 3.45em;
+        overflow: auto;
+    }
+}
+#yui15-guide .y15-panel {
+    position: fixed;
+    z-index: 4;
+    inset: auto;
+    left: 28px;
+    top: max(72px, 10vh);
+    width: min(388px, calc(100vw - 32px));
+    /* Reserve the skip row above the card and the placement margin below. */
+    max-height: calc(100vh - 72px - 22px);
+    overflow: auto;
+    margin: 0;
+    pointer-events: auto;
+    -webkit-app-region: no-drag;
+}
+#yui15-guide .nk-popup__head { display: flex; align-items: center; gap: 10px; }
+#yui15-guide .nk-popup__title {
+    overflow-wrap: anywhere;
+    white-space: normal;
+    font-size: 17px;
+    line-height: 1.45;
+}
+#yui15-guide .nk-popup__body { display: grid; gap: 6px; }
+#yui15-guide .y15-progress {
+    margin-right: auto;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    font-variant-numeric: tabular-nums;
+}
+#yui15-guide .y15-flag { font: var(--nk-type-hint); color: var(--nk-ink-2); }
+#yui15-guide .y15-panel p { hyphens: auto; white-space: pre-line; overflow-wrap: anywhere; line-height: 1.55; }
+#yui15-guide .y15-panel .nk-popup__foot {
+    margin: 0;
+    gap: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+#yui15-guide .y15-panel .nk-popup__foot:empty { display: none; }
+#yui15-guide .y15-panel .nk-btn {
+    height: auto;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    line-height: 1.4;
+    max-width: 100%;
+    padding-block: 7px;
+}
+#yui15-guide .nk-popup__head .nk-btn { min-width: 0; margin: 0; padding: 4px 7px; flex: none; }
+/* Spoken lines, including the pauses between them, can have a visible
+   composer instead of a caption. Only real instructions need a full card. */
+/* The child window already explains the same action and owns its skip
+   button. Keep progress, sound and the episode exit on the home page. */
+#yui15-guide[data-child-card] .y15-panel {
+    left: 16px !important;
+    top: 16px !important;
+    max-width: min(304px, calc(100vw - 164px));
+    width: fit-content;
+}
+#yui15-guide[data-child-card] .y15-panel :is(.nk-popup__body,.nk-popup__foot) { display: none; }
+#yui15-guide[data-child-card] .y15-panel .nk-popup__head { margin: 0; padding: 0; }
+#yui15-guide .y15-panel:not(.y15-has-step) { width: fit-content; }
+#yui15-guide .y15-panel:not(.y15-has-step) .nk-popup__body:has(.click-guide-status:empty) { display: none; }
+#yui15-guide .y15-panel:not(.y15-has-step) .nk-popup__head { padding: 0; margin: 0; }
+#yui15-guide .y15-panel:not(.y15-has-step) .y15-progress { margin-right: 6px; }
+#yui15-guide .y15-choice { width: 100%; justify-content: flex-start; text-align: left; }
+/* These layers only exist while their lesson owns the foreground. */
+.y15-room-input.neko-dialog {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: auto;
+    -webkit-app-region: no-drag;
+}
+.y15-room-input.neko-dialog, #live2d-container.y15-room-host {
+    background: transparent !important;
+    box-shadow: none !important;
+}
+.y15-room, .y15-sofa {
+    position: fixed;
+    display: block;
+    pointer-events: none !important;
+    -webkit-app-region: no-drag;
+    user-select: none;
+}
+.y15-room {
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    object-fit: cover;
+    object-position: center;
+    background: #ebf2fa;
+}
+.y15-sofa { left: 0; top: 0; z-index: 4; }
+.y15-sofa[data-part="front"] { z-index: 11; }
+@media (prefers-reduced-motion: no-preference) {
+    .y15-room { animation: y15-room-arrive .36s ease-out both; }
+    @keyframes y15-room-arrive { from { opacity: 0; } to { opacity: 1; } }
+}
+#yui15-guide .y15-caption, .y15-caption.y15-seat-caption {
+    position: fixed;
+    z-index: 3;
+    left: 0;
+    top: 0;
+    bottom: auto;
+    padding: .38em .9em .43em;
+    border: 1.5px solid rgb(255 255 255 / 95%);
+    border-radius: 1.1em;
+    width: max-content;
+    box-sizing: border-box;
+    max-width: min(21em, calc(100vw - 28px));
+    background: rgb(249 253 255 / 96%);
+    color: #1d3852;
+    box-shadow: 0 2px 5px #182c4c12, 0 6px 20px #213d6026;
+    font: 650 clamp(16px,1.36vw,24px)/1.42 var(--nk-font-family,system-ui,sans-serif);
+    text-align: center;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+    pointer-events: none;
+    user-select: none;
+    -webkit-app-region: no-drag;
+}
+.y15-caption.y15-seat-caption { z-index: 2147482951; }
+.y15-seat-caption[hidden] { display: none !important; }
+.y15-caption[dir=auto] { unicode-bidi: plaintext; }
+#yui15-guide .y15-panel.y15-question { z-index: 7; }
+#yui15-guide .y15-confirm {
+    position: fixed;
+    inset: 0;
+    width: min(408px, calc(100vw - 32px));
+    height: fit-content;
+    max-height: calc(100vh - 32px);
+    overflow: auto;
+    margin: auto;
+    transform: none;
+    pointer-events: auto;
+}
+#yui15-guide .y15-confirm::backdrop { background: rgba(25,45,69,.28); }
+#yui15-guide .y15-confirm .nk-popup__foot { gap: 9px; flex-wrap: wrap; }
+#yui15-guide .y15-confirm .nk-btn { white-space: normal; height: auto; padding-block: 8px; }
+#yui15-guide .click-guide-highlight { z-index: 2; pointer-events: none; }
+#yui15-guide .click-guide-highlight .click-guide-ghost-cursor { pointer-events: none; }
+#yui15-seat {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483001;
+    pointer-events: none;
+    -webkit-app-region: no-drag;
+}
+.y15-seat-candy, .y15-seat-shadow {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 12;
+    pointer-events: none !important;
+    -webkit-app-region: no-drag;
+    user-select: none;
+}
+.y15-seat-candy {
+    width: auto;
+    max-width: none;
+    transform-origin: 44% 44%;
+    filter: drop-shadow(1px 3px 3px #38234747);
+}
+.y15-seat-candy[data-spot="ear"] { z-index: 8; }
+.y15-seat-shadow {
+    background: radial-gradient(ellipse closest-side, #27445285, transparent);
+    transform-origin: center;
+}
+.y15-seat-candy[hidden], .y15-seat-shadow[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) {
+    #yui15-guide *, #yui15-guide ::after, #yui15-guide ::before { transition: none !important; animation: none !important; }
+}

@@ -1,0 +1,15 @@
+{
+  "box": {
+    "home": [
+      "Casa de",
+      "cartón"
+    ],
+    "prefix": "Solo",
+    "answer": "gatitos"
+  },
+  "hub": {
+    "preview": "Vista sin iniciar sesión",
+    "pending": "El panel aún no está listo.",
+    "missing": "No se pudo cargar el menú."
+  }
+}

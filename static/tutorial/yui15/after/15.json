@@ -1,0 +1,146 @@
+{
+  "zh-CN": {
+    "A": {
+      "line": "刚才那句，是剧本里的。",
+      "replies": [
+        "你的耳朵也太抢戏了吧。",
+        "雨停了，咱们收工吧。"
+      ],
+      "context": "车站躲雨的戏里，悠怡藏了起来，猫耳朵却露了馅。"
+    },
+    "B": {
+      "line": "刚才那句，是剧本里的。",
+      "replies": [
+        "（在你身边，又站了一会儿）",
+        "好啦，雷声也下班了。"
+      ],
+      "context": "躲雨那场戏里，玩家学打雷，悠怡吓了一跳，又笑了。"
+    }
+  },
+  "zh-TW": {
+    "A": {
+      "line": "剛才那句，是劇本裡的。",
+      "replies": [
+        "妳的耳朵也太搶戲了吧。",
+        "雨停了，收工啦。"
+      ],
+      "context": "車站躲雨那場戲裡，悠怡藏了起來，貓耳朵卻露了餡。"
+    },
+    "B": {
+      "line": "剛才那句，是劇本裡的。",
+      "replies": [
+        "（在妳身邊，又站了一會兒）",
+        "好啦，雷聲也下班了。"
+      ],
+      "context": "躲雨那場戲裡，玩家學打雷，悠怡嚇了一跳，接著笑了。"
+    }
+  },
+  "en": {
+    "A": {
+      "line": "That last line… it was in the script.",
+      "replies": [
+        "Your ears stole the show.",
+        "Rain’s stopped. That’s a wrap!"
+      ],
+      "context": "In the rain scene, Youyi hid, but her cat ears gave her away."
+    },
+    "B": {
+      "line": "That last line… it was in the script.",
+      "replies": [
+        "(I stay beside you a little longer.)",
+        "Okay, thunder’s off the clock."
+      ],
+      "context": "In the rain scene, the player imitated thunder and Youyi jumped, then laughed."
+    }
+  },
+  "ja": {
+    "A": {
+      "line": "今のセリフ、台本に書いてあったの。",
+      "replies": [
+        "耳が主役になってたよ。",
+        "雨もやんだし、これでおしまい。"
+      ],
+      "context": "雨宿りのシーンで、ユーイは隠れたけれど猫耳だけ見えていた。"
+    },
+    "B": {
+      "line": "今のセリフ、台本に書いてあったの。",
+      "replies": [
+        "（もう少しだけ、隣に立っている）",
+        "じゃ、雷役はこれで退場〜。"
+      ],
+      "context": "雨宿りのシーンで、相手の雷のまねにユーイはびくっとしてから笑った。"
+    }
+  },
+  "ko": {
+    "A": {
+      "line": "방금 그 말, 대본에 있었어.",
+      "replies": [
+        "귀가 주인공인 줄 알았잖아.",
+        "비도 그쳤으니 여기까지 하자."
+      ],
+      "context": "비를 피하는 장면에서 유이가 숨었지만 고양이 귀가 삐죽 나왔다."
+    },
+    "B": {
+      "line": "방금 그 말, 대본에 있었어.",
+      "replies": [
+        "(네 옆에 조금만 더 서 있는다.)",
+        "자, 천둥도 이제 퇴근!"
+      ],
+      "context": "비를 피하는 장면에서 상대가 천둥소리를 흉내 내자 유이가 놀랐다가 웃었다."
+    }
+  },
+  "ru": {
+    "A": {
+      "line": "Эта реплика… она была в сценарии.",
+      "replies": [
+        "А в главной роли у нас ушки!",
+        "Дождь прошёл, можно расходиться."
+      ],
+      "context": "В сценке про дождь Юи спряталась, но кошачьи ушки её выдали."
+    },
+    "B": {
+      "line": "Эта реплика… она была в сценарии.",
+      "replies": [
+        "(Остаюсь рядом с тобой ещё ненадолго.)",
+        "Всё, гром пошёл домой."
+      ],
+      "context": "В сценке про дождь игрок изобразил гром, и Юи вздрогнула, а потом рассмеялась."
+    }
+  },
+  "es": {
+    "A": {
+      "line": "Lo que acabo de decir… estaba en el guion.",
+      "replies": [
+        "Al final, las estrellas eran tus orejitas.",
+        "Ya no llueve. ¡Fin de la función!"
+      ],
+      "context": "En la escena de la lluvia, Youyi se escondió, pero sus orejitas la delataron."
+    },
+    "B": {
+      "line": "Lo que acabo de decir… estaba en el guion.",
+      "replies": [
+        "(Me quedo a tu lado un ratito más.)",
+        "Bueno, el trueno se va a casa."
+      ],
+      "context": "En la escena de la lluvia, Youyi se sobresaltó al oír la imitación del trueno y luego se rio."
+    }
+  },
+  "pt": {
+    "A": {
+      "line": "Essa última fala… tava no roteiro.",
+      "replies": [
+        "Suas orelhinhas roubaram a cena!",
+        "Parou de chover. Fim de cena!"
+      ],
+      "context": "Na cena da chuva, Yui se escondeu, mas as orelhinhas dela a entregaram."
+    },
+    "B": {
+      "line": "Essa última fala… tava no roteiro.",
+      "replies": [
+        "(Fico do seu lado mais um pouquinho.)",
+        "Pronto, o trovão já pode ir pra casa."
+      ],
+      "context": "Na cena da chuva, Yui se assustou com a imitação do trovão e depois riu."
+    }
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "title": "Um cantinho da janela",
+  "intro": "Que horas sai o trem para o litoral? No aplicativo para computador, arraste o avatar Live2D até a borda para ver os horários.",
+  "outro": "O trem sai da Estação Sul às 9h40. Para liberar espaço na tela, use “Ajustes → Avatar → Espiar pela borda”. As opções que você mudar vão continuar valendo.",
+  "steps": {
+    "star": [
+      "Toque na estrela de quatro pontas",
+      "Passe o cursor sobre o avatar para ver o menu rápido."
+    ],
+    "settings": [
+      "Abra “Ajustes”",
+      "Clique na engrenagem do menu rápido."
+    ],
+    "avatar": [
+      "Escolha “Avatar”",
+      "Procure “Espiar pela borda” na janela de ajustes."
+    ],
+    "enable": [
+      "Experimente “Espiar pela borda”",
+      "Ative a opção se quiser testar. Você pode pular esta etapa e ouvir a história sem mudar os ajustes."
+    ],
+    "unlock": [
+      "Confira o bloqueio",
+      "Se “Bloquear e esmaecer ao passar o cursor” estiver ativo, você pode desativar a opção para trazer a personagem de volta ou deixar como está."
+    ],
+    "close": [
+      "Feche os ajustes",
+      "Clique no × para voltar à área de trabalho. Veja a última coluna da programação."
+    ],
+    "drag": [
+      "Arraste o avatar para a direita",
+      "Solte no meio da borda direita da tela. Espere ela colocar a cabeça para fora."
+    ],
+    "notMoved": [
+      "Vamos conferir os horários",
+      "Ainda não foi possível confirmar o movimento. Confira a opção de espiar, o bloqueio e o modo furtivo. A história continua."
+    ],
+    "unavailable": [
+      "Só para Live2D no computador",
+      "Esta opção está indisponível aqui. Veja a hora no bilhete e ouça a Yui."
+    ],
+    "choice": [
+      "Já dá pra ver o horário de saída?",
+      "Você pode deixar as orelhinhas ali ou chamar a Yui de volta."
+    ],
+    "pull": [
+      "Puxe a Yui de volta",
+      "Arraste o rosto que aparece na borda até o centro da tela e solte."
+    ],
+    "stillAtEdge": [
+      "A volta ainda não foi confirmada",
+      "Se o avatar não se mexer, desbloqueie o movimento ou desative “Bloquear e esmaecer ao passar o cursor” antes de puxar para dentro."
+    ]
+  },
+  "labels": {
+    "stay": "Agora dá pra ver. Pode deixar as orelhinhas.",
+    "back": "Já terminei. Pode voltar."
+  },
+  "trip": {
+    "title": "Um dia à beira-mar",
+    "headings": [
+      "Atividade",
+      "Local",
+      "Hora"
+    ],
+    "rows": [
+      [
+        "Saída do trem",
+        "Estação Sul\nPlataforma 3"
+      ],
+      [
+        "Caminhada\nà beira-mar",
+        "Cais do porto"
+      ],
+      [
+        "Pôr do sol",
+        "Farol branco"
+      ]
+    ]
+  }
+}

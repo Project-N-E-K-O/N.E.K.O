@@ -1,0 +1,75 @@
+{
+  "title": "Who bit my ID photo?",
+  "intro": "Pick a lollipop in the character card editor, drag it into place and try the other variant.",
+  "outro": "Come back through Character → Character card → Edit Card Face. Use Save Card Face when you like the result. The tutorial won’t save it for you.",
+  "steps": {
+    "star": [
+      "Tap the four-pointed star",
+      "Hover over the avatar to find the quick menu."
+    ],
+    "settings": [
+      "Open Settings",
+      "Choose the gear in the quick menu."
+    ],
+    "character": [
+      "Select Character",
+      "Find the character section in settings."
+    ],
+    "card": [
+      "Open Character card",
+      "Continue in the character card window."
+    ],
+    "select": [
+      "Choose your current character",
+      "Click the portrait or name to open the details."
+    ],
+    "edit": [
+      "Select Edit Card Face",
+      "Hover over the card face and click the edit button. Leave the profile as it is."
+    ],
+    "sugar": [
+      "Frame the face, then pick a candy",
+      "Use the wheel over the preview to zoom. If the top of the head is cut off, drag the portrait down. Once the whole face is in view, click the pink lollipop."
+    ],
+    "drag": [
+      "Move it near her mouth",
+      "Drag the candy in the preview and release it where you like."
+    ],
+    "bite": [
+      "Click Switch Variant",
+      "Select the candy and switch it once under Sticker Adjustment. Return to the main window to hear Youyi."
+    ],
+    "choice": [
+      "What would you say?",
+      "Should that little bite mark stay?"
+    ],
+    "repair": [
+      "Click Switch Variant again",
+      "Go back to the editor, select the same candy and switch it once more."
+    ],
+    "leave": [
+      "Leave the editor",
+      "Just practicing? Close with ×. Save first if you want to keep your changes."
+    ],
+    "unavailable": [
+      "Enjoy the story for now",
+      "No candy selection detected. Try again later through Character card → Edit Card Face."
+    ],
+    "placement": [
+      "You decide where it goes",
+      "No move detected. You can still select the candy and try switching variants."
+    ],
+    "unchanged": [
+      "No change detected",
+      "Select the lollipop to reveal Switch Variant. The story continues."
+    ],
+    "returnHome": [
+      "Back in the main window, close settings",
+      "Click × in the top right of Settings. Leave the card editor open for now."
+    ]
+  },
+  "labels": {
+    "restore": "Then put the candy back the way it was.",
+    "keep": "Keep it. I’d know that bite anywhere."
+  }
+}

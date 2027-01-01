@@ -1,0 +1,9 @@
+{
+  "title": "Práctica de marcadores temporales",
+  "start": "Trabajemos juntos",
+  "resume": "¿Dónde me quedé?",
+  "reply": "¡Claro, hagamos la maleta!",
+  "request": "Guarda dónde me quedé: El cable de carga ya está en la maleta. Siguiente paso: guardar los auriculares.",
+  "chatError": "No se pudo cargar el chat.",
+  "sendError": "El botón de envío aún no está listo."
+}

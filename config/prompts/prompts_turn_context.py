@@ -28,6 +28,78 @@ The task note closes that second block, or stands there alone.
 Each frame is a below/above pair, translated per locale (prose frames).
 """
 
+# The opening cue contains only the packaged scene facts and spoken line.
+# Unchosen alternatives stay out of the model request.
+TUTORIAL_CHAT_GUIDANCE = {
+    "zh": "仅本轮相关时参考刚才的剧情。保持自己的身份，顺着对方现在的话题聊，不推断现实偏好或实际操作。",
+    "zh-TW": "僅在這一輪相關時參考剛才的劇情。保持自己的身分，順著對方現在的話題聊，不推斷現實偏好或實際操作。",
+    "en": "Use this scene only if relevant to this turn. Stay in character and follow the user's current topic. Don't infer real preferences or actions.",
+    "ja": "今の話に関係があるときだけ、直前の場面を参考に。自分らしく相手の話題に合わせ、現実の好みや行動だと決めつけない。",
+    "ko": "이번 대화와 관련 있을 때만 직전 장면을 참고해. 너답게 상대가 꺼낸 주제를 따라가고 실제 취향이나 행동으로 단정하지 마.",
+    "ru": "Учитывай эту сцену, только если она уместна в этом ответе. Оставайся собой и следуй за темой собеседника. Не делай выводов о реальных предпочтениях или поступках.",
+    "es": "Usa esta escena solo si viene al caso en esta respuesta. Mantén tu identidad y sigue el tema actual. No deduzcas preferencias ni acciones reales.",
+    "pt": "Só leve a cena em conta se for relevante para esta resposta. Mantenha sua identidade e acompanhe o assunto atual. Não deduza preferências ou ações reais.",
+}
+TUTORIAL_CHAT_LINE = {
+    "zh": "悠怡说「{line}」",
+    "zh-TW": "悠怡說「{line}」",
+    "en": "Youyi said “{line}”",
+    "ja": "ユーイは「{line}」と言った。",
+    "ko": "유이가 한 말은 “{line}”",
+    "ru": "Юи сказала «{line}»",
+    "es": "Youyi dijo «{line}»",
+    "pt": "A Yui disse “{line}”",
+}
+
+# Only a step the player actually took can contribute this short summary.
+# A typed alternative can follow the same branch, so the choice is a plot
+# description, never a verbatim quotation of the user's message.
+TUTORIAL_CHAT_EXCHANGE = {
+    "zh": "刚才的情节：玩家这边是「{reply}」，悠怡接道「{line}」。对方换话题就跟着聊。",
+    "zh-TW": "剛才的情節：玩家這邊是「{reply}」，悠怡接著說「{line}」。對方換話題就跟著聊。",
+    "en": "Last scene beat, in brief: the player’s part was “{reply}”. Youyi replied “{line}”. Follow any change of topic.",
+    "ja": "直前の場面の要約。プレイヤー側は「{reply}」、ユーイは「{line}」と返した。話題が変わったらそちらに合わせて。",
+    "ko": "직전 장면 요약. 플레이어 쪽은 “{reply}”, 유이의 답은 “{line}”. 화제가 바뀌면 새 화제를 따라가.",
+    "ru": "Кратко о сцене. Со стороны игрока — «{reply}». Юи в ответ: «{line}». Если тема сменилась, поддержи новую.",
+    "es": "Resumen de la escena. Parte de quien juega: «{reply}». Youyi respondió «{line}». Si cambia de tema, sigue el nuevo.",
+    "pt": "Resumo da cena. A parte de quem joga foi «{reply}». A Yui respondeu «{line}». Se o assunto mudar, acompanhe.",
+}
+
+
+# An optional, single-reply cue after the tutorial's local play. No user-supplied prose.
+TUTORIAL_THEATER = {
+    "zh": "仅本轮相关时参考。刚才是教程小剧场，对方接林悠怡下班，两人在车站躲雨。雨停了，悠怡学雨声。{choice}悠怡说「其实……我就是想跟你再待一会儿。」这句出自剧本。她红着脸，停了两秒多，又说「刚才那句，是剧本里的。」演出已结束。若你就是悠怡，自然接话。否则保持原身份，别把她的台词说成自己的。别当成现实经历、偏好或行动依据。",
+    "zh-TW": "僅供本輪相關時參考。剛才是教學小劇場，對方接林悠怡下班，兩人在車站躲雨。雨停了，悠怡學雨聲。{choice}悠怡說「其實……我只是想再跟你多待一下下。」這句出自劇本。她紅著臉，停了兩秒多，才說「剛才那句，是劇本裡的。」戲已演完。若你就是悠怡，自然接話。否則保持原身分，別把她的台詞當成自己的。別視為真實經歷、偏好或行動依據。",
+    "en": "Only if relevant. In the tutorial play, the user met Lin Youyi after work. They sheltered at the station. The rain stopped and she mimicked it. {choice} Youyi said “The truth is… I just wanna stay with you a little longer.” That line was in the script. After a two-second pause, still blushing, she added “That last line… it was in the script.” The play is over. If you’re Youyi, respond naturally. Otherwise stay yourself and don’t claim her lines. Fiction only, no real preferences or actions implied.",
+    "ja": "関連時のみ。チュートリアルの寸劇で相手は仕事帰りのユーイを駅へ迎えに。雨宿り中に雨がやみ、ユーイが雨音をまねた。{choice}ユーイは「ほんとはね……もうちょっとだけ、一緒にいたかったの」と言った。これは台本のセリフ。頬を赤らめたまま二秒ほど間を置き、「今のセリフ、台本に書いてあったの」と続けた。劇は終了。あなたがユーイなら自然に返して。違えば自分らしく、彼女のセリフを借りない。劇を現実や行動の根拠にしない。",
+    "ko": "관련될 때만 참고해. 튜토리얼 연극에서 상대가 퇴근한 유이를 마중 나왔어. 역에서 비가 그치자 유이가 빗소리를 흉내 냈어. {choice} 유이가 “실은…… 그냥 너랑 조금만 더 있고 싶었어.”라고 했어. 이 말은 대본에 있는 대사야. 2초 뒤에도 볼이 빨간 채로 “방금 그 말, 대본에 있었어.”라고 덧붙였어. 공연은 끝났어. 네가 유이라면 자연스럽게 답해. 아니면 유이인 척하지 말고 너답게 답해. 극을 실제 경험이나 취향으로 여기거나 행동의 근거로 삼지 마.",
+    "ru": "В учебной сценке Юи встречают с работы. На вокзале дождь стих, Юи изображает шум дождя. {choice} Юи: «А вообще… я просто хочу ещё немножко побыть с тобой». Эта реплика из сценария. Помедлив пару секунд, раскрасневшаяся Юи добавляет «Эта реплика… она была в сценарии». Конец сцены. Если ты Юи, будь собой. Иначе не присваивай её слова. Это вымысел.",
+    "es": "Solo si viene al caso. En la obra del tutorial, tu interlocutor recogió a Youyi al salir del trabajo. En la estación dejó de llover y ella imitó la lluvia. {choice} Youyi dijo «Es que… quería quedarme otro ratito contigo». Esa frase estaba en el guion. Sonrojada, tras un par de segundos añadió «Lo que acabo de decir… estaba en el guion». La obra terminó. Si eres Youyi, contesta con naturalidad. Si no, conserva tu identidad y no te atribuyas sus frases. Es ficción.",
+    "pt": "Só se for relevante. Na peça do tutorial, a pessoa foi buscar a Yui depois do trabalho. Na estação a chuva parou e Yui imitou o som. {choice} Yui disse “É que… eu só queria ficar mais um pouquinho com você.” Essa fala estava no roteiro. Ainda corada, depois de dois segundos, acrescentou “Essa última fala… tava no roteiro.” A peça acabou. Se você é a Yui, responda naturalmente. Senão, mantenha sua identidade e não assuma as falas dela. É ficção.",
+}
+
+TUTORIAL_TEASE = {
+    "zh": "对方打趣雨长了猫耳朵，她躲起来，耳朵却露了馅。",
+    "zh-TW": "對方笑說雨長了貓耳朵，她躲起來，耳朵卻露了餡。",
+    "en": "The user joked about cat ears on the rain. She hid, but her ears gave her away.",
+    "ja": "猫耳の雨と茶化され、隠れても耳だけ見えていた。",
+    "ko": "비에 고양이 귀가 달렸다고 놀리자 숨었지만 귀가 삐죽 나왔어.",
+    "ru": "«Дождь с ушками?» Юи прячется, ушки видны.",
+    "es": "Tu interlocutor bromeó sobre la lluvia con orejitas. Ella se escondió, pero las orejas la delataron.",
+    "pt": "A pessoa brincou que a chuva tinha orelhas de gato. Yui se escondeu, mas as orelhas a entregaram.",
+}
+
+TUTORIAL_THUNDER = {
+    "zh": "对方配合她演打雷。她吓了一跳，随后笑了。",
+    "zh-TW": "對方配合她學打雷。她嚇了一跳，接著笑了。",
+    "en": "The user mimicked thunder. She jumped, then giggled.",
+    "ja": "相手の雷のまねにびくっとしてから笑った。",
+    "ko": "상대가 천둥을 흉내 내자 깜짝 놀랐다가 웃었어.",
+    "ru": "Имитация грома. Юи вздрогнула и хихикнула.",
+    "es": "Su interlocutor imitó un trueno. Ella dio un respingo y luego se rio.",
+    "pt": "A pessoa imitou um trovão. Yui levou um susto e depois riu.",
+}
+
 # ---- knowledge block (kept for the session) ----
 
 TURN_CONTEXT_KNOWLEDGE_BEGIN = {

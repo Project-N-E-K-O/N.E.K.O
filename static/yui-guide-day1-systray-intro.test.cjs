@@ -200,11 +200,15 @@ test('Day1 intro renders the matching platform image and localized guidance', ()
         setAttribute() {}, addEventListener() {},
         querySelectorAll() { return []; }, querySelector() { return null; }
       };
+      const mounted = [];
       const document = {
         createElement() { return overlay; },
-        body: { appendChild() {}, classList: { add() {} } }
+        body: { appendChild() { mounted.push('attached'); }, classList: { add() {} } }
       };
-      const window = { homeTutorialPlatformCapabilities: { detectPlatform: () => platform } };
+      const window = {
+        homeTutorialPlatformCapabilities: { detectPlatform: () => platform },
+        dispatchEvent(event) { mounted.push(event.type); },
+      };
       const manager = new Function('window', 'document', `return ({${method}});`)(window, document);
       manager.shouldShowDay1SystrayIntro = () => true;
       manager.closeDay1SystrayIntroModal = () => {};
@@ -215,8 +219,11 @@ test('Day1 intro renders the matching platform image and localized guidance', ()
         return value;
       };
       manager.showDay1SystrayIntroModal({ reason: 'complete' }, { day: 1 });
+      assert.deepEqual(mounted, ['neko:day1-systray-intro-opening', 'attached']);
       const expected = platform === 'macos' ? locale.tutorial.systray.macos : locale.tutorial.systray;
       assert.ok(overlay.innerHTML.includes(expected.location.desc));
+      assert.ok(overlay.innerHTML.includes(`alt="${expected.location.alt}"`));
+      assert.equal(overlay.innerHTML.includes('neko-day1-systray-sample--mac'), platform === 'macos');
       assert.ok(overlay.innerHTML.includes(expected.menu.desc));
       assert.ok(overlay.innerHTML.includes(locale.tutorial.systray.settings));
       const image = platform === 'macos' ? 'macos_intro.png' : 'stray_intro.png';
@@ -238,17 +245,22 @@ test('Day1 intro keeps platform guidance correct when translations are unavailab
       setAttribute() {}, addEventListener() {},
       querySelectorAll() { return []; }, querySelector() { return null; }
     };
+    const mounted = [];
     const document = {
       createElement() { return overlay; },
-      body: { appendChild() {}, classList: { add() {} } }
+      body: { appendChild() { mounted.push('attached'); }, classList: { add() {} } }
     };
-    const window = { homeTutorialPlatformCapabilities: { detectPlatform: () => platform } };
+    const window = {
+      homeTutorialPlatformCapabilities: { detectPlatform: () => platform },
+      dispatchEvent(event) { mounted.push(event.type); },
+    };
     const manager = new Function('window', 'document', `return ({${method}});`)(window, document);
     manager.shouldShowDay1SystrayIntro = () => true;
     manager.closeDay1SystrayIntroModal = () => {};
     manager.safeEscapeHtml = value => value;
     manager.t = (key, fallback) => fallback;
     manager.showDay1SystrayIntroModal({ reason: 'complete' }, { day: 1 });
+    assert.deepEqual(mounted, ['neko:day1-systray-intro-opening', 'attached']);
     const expected = platform === 'macos' ? locale.tutorial.systray.macos : locale.tutorial.systray;
     for (const value of Object.values(expected.location)) {
       assert.ok(overlay.innerHTML.includes(value));

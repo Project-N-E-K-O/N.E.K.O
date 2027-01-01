@@ -52,6 +52,7 @@ COPY frontend/app-shell /src/frontend/app-shell
 #    and read by plugin-manager's vite.config.ts (virtual:neko-icons, nekoIcons.mjs)
 #  - static/css: design-system base (neko-ui.css) extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
 #  - static/locales: JSON read by react-neko-chat tests, which `tsc -b` checks
+#  - static/tutorial/yui15/chat.js: practice bridge imported as raw text by react-neko-chat tests
 #  - static/neko-stickers.js: sticker data referenced by the plugin-manager sync test
 #  - static/neko-ui.js: floating scrollbar script extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
 #  - plugin/sdk/hosted-ui: public types checked by plugin-manager (vue-tsc)
@@ -67,10 +68,14 @@ COPY static/avatar/avatar-ui-icons.js /src/static/avatar/avatar-ui-icons.js
 COPY static/css /src/static/css
 COPY static/icons /src/static/icons
 COPY static/locales /src/static/locales
+COPY static/tutorial/yui15/chat.js /src/static/tutorial/yui15/chat.js
 COPY static/neko-stickers.js /src/static/neko-stickers.js
 COPY static/neko-ui.js /src/static/neko-ui.js
 COPY plugin/sdk/hosted-ui /src/plugin/sdk/hosted-ui
 COPY static/plugin-ui-sdk /src/static/plugin-ui-sdk
+
+# This Node-only stage builds JS/CSS. The runtime stage below prepares the audio with uv.
+ENV NEKO_TUTORIAL_AUDIO_READY=1
 
 # Only dependency installation needs network access. Check the entry files
 # consumed by the runtime so a stale host build cannot mask a missing output.
@@ -209,6 +214,9 @@ RUN cd /app && \
 
 # 6. Copy N.E.K.O. project from local build context (with correct ownership)
 COPY --chown=neko:neko . /app
+
+# Validate and unpack the bundled tutorial voices offline before shipping the image.
+RUN --network=none uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py
 
 # 6b. Verify (and, only for non-CI builds, download) the pinned local embedding
 # model. CI pre-fetches these weights on the native runner and caches them with

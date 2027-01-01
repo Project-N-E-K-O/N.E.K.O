@@ -1,0 +1,202 @@
+{
+  "zh-CN": {
+    "ear": {
+      "line": "换我藏一次？先把耳朵借我一下。",
+      "replies": [
+        "（悄悄把左耳凑过去）",
+        "（用手比了个猫耳朵递过去）"
+      ],
+      "context": "玩家把糖藏在悠怡的耳朵后面，她找到了。"
+    },
+    "cushion": {
+      "line": "换我藏啦！来，坐这儿……哎，说漏嘴了。",
+      "replies": [
+        "（假装没听懂，坐下）",
+        "（在她指的地方敲三下）"
+      ],
+      "context": "玩家把糖藏在坐垫底下，悠怡刚刚发现。"
+    },
+    "other": {
+      "replies": [
+        "换你藏！不许藏嘴里。",
+        "这回我来当糖，你藏我！"
+      ],
+      "context": "悠怡请玩家藏糖，玩家想了个自己的玩法。"
+    }
+  },
+  "zh-TW": {
+    "ear": {
+      "line": "換我藏一次好不好？耳朵先借我一下。",
+      "replies": [
+        "（悄悄把左耳湊過去）",
+        "（用手比了個貓耳朵，湊過去）"
+      ],
+      "context": "玩家把糖果藏在悠怡的耳朵後面，她找到了。"
+    },
+    "cushion": {
+      "line": "換我藏囉！來，坐這裡……啊，說溜嘴了。",
+      "replies": [
+        "（假裝沒聽懂，坐下來）",
+        "（在她指的地方敲三下）"
+      ],
+      "context": "玩家把糖果藏在坐墊底下，悠怡剛剛發現。"
+    },
+    "other": {
+      "replies": [
+        "換你藏！不能藏嘴裡喔。",
+        "這次換我當糖果，妳來藏我！"
+      ],
+      "context": "悠怡請玩家藏糖果，玩家想了個自己的玩法。"
+    }
+  },
+  "en": {
+    "ear": {
+      "line": "Can I hide it next? Let me borrow one of your ears.",
+      "replies": [
+        "(I lean in, left ear first.)",
+        "(I shape my hand like a cat ear and hold it out.)"
+      ],
+      "context": "Youyi found the candy the player hid behind her ear."
+    },
+    "cushion": {
+      "line": "My turn to hide it! Sit right here… Oops, I gave it away.",
+      "replies": [
+        "(I play dumb and sit down.)",
+        "(I knock three times on the spot she pointed to.)"
+      ],
+      "context": "Youyi just found the candy the player hid under her cushion."
+    },
+    "other": {
+      "replies": [
+        "Your turn! No hiding it in your mouth.",
+        "I’ll be the candy this time. Hide me!"
+      ],
+      "context": "The player put their own spin on Youyi’s candy game."
+    }
+  },
+  "ja": {
+    "ear": {
+      "line": "今度は私が隠してもいい？　ちょっと耳、貸して。",
+      "replies": [
+        "（そっと左耳を近づける）",
+        "（手で猫耳を作って差し出す）"
+      ],
+      "context": "プレイヤーがユーイの耳の後ろに隠した飴を、ユーイが見つけた。"
+    },
+    "cushion": {
+      "line": "今度は私の番！　ほら、ここに座って……あ、言っちゃった。",
+      "replies": [
+        "（気づかないふりをして座る）",
+        "（ユーイの指さしたところを三回ノックする）"
+      ],
+      "context": "ユーイはプレイヤーがクッションの下に隠した飴を見つけたばかり。"
+    },
+    "other": {
+      "replies": [
+        "次は隠す番だよ。口の中はナシね！",
+        "今度はこっちが飴になるね。隠して！"
+      ],
+      "context": "ユーイに飴を隠すよう頼まれたプレイヤーは、自分なりの遊び方を考えた。"
+    }
+  },
+  "ko": {
+    "ear": {
+      "line": "이번엔 내가 숨겨 볼까? 귀 좀 빌려 줘.",
+      "replies": [
+        "(슬쩍 왼쪽 귀를 내민다)",
+        "(손으로 고양이 귀를 만들어 건넨다)"
+      ],
+      "context": "플레이어가 유이의 귀 뒤에 숨긴 사탕을 유이가 찾았다."
+    },
+    "cushion": {
+      "line": "이번엔 내가 숨길게! 자, 여기 앉아 봐…… 앗, 말해 버렸다.",
+      "replies": [
+        "(모르는 척 자리에 앉는다)",
+        "(유이가 가리킨 곳을 똑똑똑 두드린다)"
+      ],
+      "context": "유이는 플레이어가 방석 밑에 숨긴 사탕을 방금 찾았다."
+    },
+    "other": {
+      "replies": [
+        "이젠 네 차례야! 입에 숨기면 반칙이야.",
+        "이번엔 내가 사탕 할게. 날 숨겨 봐!"
+      ],
+      "context": "유이가 제안한 사탕 숨기기 놀이에 플레이어가 자기만의 아이디어를 냈다."
+    }
+  },
+  "ru": {
+    "ear": {
+      "line": "А можно теперь я спрячу? Подставь-ка ушко.",
+      "replies": [
+        "(Подставляю левое ухо.)",
+        "(Делаю из ладони кошачье ушко и протягиваю ей.)"
+      ],
+      "context": "Юи нашла конфету, которую игрок спрятал у неё за ухом."
+    },
+    "cushion": {
+      "line": "Теперь я прячу! Садись вот сюда… Ой, проговорилась.",
+      "replies": [
+        "(Делаю вид, что не понимаю, и сажусь.)",
+        "(Трижды стучу туда, куда она показывает.)"
+      ],
+      "context": "Юи только что нашла конфету, которую игрок спрятал под подушкой."
+    },
+    "other": {
+      "replies": [
+        "Теперь ты прячь! Только не во рту.",
+        "А теперь конфета — это я. Прячь меня!"
+      ],
+      "context": "Юи предложила спрятать конфету, а игрок придумал свой вариант игры."
+    }
+  },
+  "es": {
+    "ear": {
+      "line": "¿Me toca esconderlo? A ver, préstame una orejita.",
+      "replies": [
+        "(Le acerco la oreja izquierda.)",
+        "(Hago una orejita de gato con la mano y se la ofrezco.)"
+      ],
+      "context": "Youyi encontró el dulce que el jugador le escondió detrás de la oreja."
+    },
+    "cushion": {
+      "line": "¡Ahora lo escondo yo! Siéntate aquí… Uy, se me escapó.",
+      "replies": [
+        "(Finjo no entender y me siento.)",
+        "(Toco tres veces donde señaló, como si fuera una puerta.)"
+      ],
+      "context": "Youyi acaba de encontrar el dulce que el jugador escondió bajo su cojín."
+    },
+    "other": {
+      "replies": [
+        "¡Te toca! No vale esconderlo en la boca.",
+        "¡Ahora yo soy el dulce! ¡Escóndeme!"
+      ],
+      "context": "Youyi propuso esconder el dulce y el jugador le dio su propio toque al juego."
+    }
+  },
+  "pt": {
+    "ear": {
+      "line": "Agora eu posso esconder? Me empresta uma orelhinha.",
+      "replies": [
+        "(Aproximo a orelha esquerda.)",
+        "(Faço uma orelha de gato com a mão e te ofereço.)"
+      ],
+      "context": "Yui achou a bala que o jogador escondeu atrás da orelha dela."
+    },
+    "cushion": {
+      "line": "Agora eu escondo! Senta aqui… Ih, já entreguei o jogo.",
+      "replies": [
+        "(Finjo que não entendi e me sento.)",
+        "(Dou três batidinhas onde você apontou.)"
+      ],
+      "context": "Yui acabou de achar a bala que o jogador escondeu debaixo da almofada dela."
+    },
+    "other": {
+      "replies": [
+        "Sua vez! Não vale esconder na boca.",
+        "Agora eu sou a bala! Me esconde!"
+      ],
+      "context": "O jogador deu um toque próprio à brincadeira de esconder a bala que a Yui propôs."
+    }
+  }
+}

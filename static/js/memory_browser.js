@@ -1,6 +1,13 @@
 (function () {
     'use strict';
 
+    // Do not initialize the memory library, subscriptions, storage or API
+    // clients in the exercise. Only the hoisted DOM renderers are shared.
+    if (document.documentElement?.hasAttribute?.('data-yui15-practice')) {
+        window.startRecentPractice?.(renderRecentRow);
+        return;
+    }
+
     const PARENT_ORIGIN = window.location.origin;
     let currentMemoryFile = null;
     let currentMemoryFingerprint = null;
@@ -5493,7 +5500,21 @@
         ]);
     }
 
-    function renderRecentAct(key, name, icon, title, label, onClick) {
+    // The same controls are mounted in the isolated tutorial. The owner of
+    // each row supplies its state and actions, including the optional delete.
+    const recentRowEditor = {
+        key: getMemoryChatRowKey,
+        changed: isRecentChanged,
+        begin: beginLineEdit,
+        change(edit) { writeLineEdit(edit); noteRecentChange(); },
+        finish: finishLineEdit,
+        remove: deleteRecentLine,
+        icon: recentIcon,
+        get edit() { return recentEdit; },
+        get pointerDown() { return recentPointerDown; },
+    };
+
+    function renderRecentAct(key, name, icon, title, label, onClick, makeIcon = recentIcon) {
         return recentNode('button', {
             type: 'button',
             className: 'nk-iconbtn nk-iconbtn--sm recent-act ' + name,
@@ -5501,21 +5522,21 @@
             'aria-label': label,
             'data-recent-focus': 'line:' + key + ':' + name,
             onClick: onClick,
-        }, [recentIcon(icon)]);
+        }, [makeIcon(icon)]);
     }
 
-    function renderRecentRow(entry) {
+    function renderRecentRow(entry, editor = recentRowEditor) {
         const msg = entry.msg;
-        const key = getMemoryChatRowKey(msg);
+        const key = editor.key(msg);
         if (msg.theater) return renderRecentTheater(entry, key);
         const hers = msg.role === 'ai';
-        const editing = Boolean(recentEdit) && recentEdit.msg === msg;
+        const editing = Boolean(editor.edit) && editor.edit.msg === msg;
         const speaker = recentSpeakerName(msg);
         const row = recentNode('article', {
             className: 'chat-item ' + (hers ? 'is-her' : 'is-you')
                 + (entry.follow ? ' is-follow' : '')
                 + (editing ? ' is-editing' : '')
-                + (isRecentChanged(msg) ? ' is-changed' : ''),
+                + (editor.changed(msg) ? ' is-changed' : ''),
             'data-role': msg.role,
             'data-chat-row-key': key,
         }, [
@@ -5526,7 +5547,7 @@
             entry.follow ? null : recentNode('span', { className: 'chat-speaker', textContent: speaker }),
         ]);
         if (editing) {
-            row.append(renderRecentInput(entry, key));
+            row.append(renderRecentInput(entry, key, editor));
             return row;
         }
         const aria = { speaker: speaker, position: entry.position };
@@ -5537,11 +5558,11 @@
                 tabindex: '0',
                 title: translate('memory.doubleClickToEditBubble', '双击可编辑本条内容'),
                 'data-recent-focus': 'line:' + key + ':text',
-                onDblclick: function () { beginLineEdit(msg); },
+                onDblclick: function () { editor.begin(msg); },
                 onKeydown: function (event) {
                     if (event.key !== 'Enter' && event.key !== 'F2') return;
                     event.preventDefault();
-                    beginLineEdit(msg);
+                    editor.begin(msg);
                 },
             }),
             recentNode('span', { className: 'recent-meta' }, [
@@ -5552,17 +5573,17 @@
             recentNode('span', { className: 'recent-acts' }, [
                 renderRecentAct(key, 'edit-btn', 'pencil', translate('memory.recentEditLine', '修改'),
                     translate('memory.recentEditLineAria', '修改 {{speaker}} 的第 {{position}} 条', aria),
-                    function () { beginLineEdit(msg); }),
-                renderRecentAct(key, 'delete-btn', 'trash', translate('common.delete', '删除'),
+                    function () { editor.begin(msg); }, editor.icon),
+                editor.remove && renderRecentAct(key, 'delete-btn', 'trash', translate('common.delete', '删除'),
                     translate('memory.deleteEntryAria', '删除 {{speaker}} 的第 {{position}} 条记忆', aria),
-                    function () { deleteRecentLine(msg); }),
+                    function () { editor.remove(msg); }, editor.icon),
             ])
         );
         return row;
     }
 
-    function renderRecentInput(entry, key) {
-        const edit = recentEdit;
+    function renderRecentInput(entry, key, editor) {
+        const edit = editor.edit;
         const input = recentNode('textarea', {
             className: 'nk-textarea chat-bubble-inline-input' + (entry.msg.role === 'ai' ? ' recent-hand' : ''),
             rows: '2',
@@ -5570,8 +5591,7 @@
             'data-recent-focus': 'line:' + key + ':input',
             onInput: function () {
                 edit.value = input.value;
-                writeLineEdit(edit);
-                noteRecentChange();
+                editor.change(edit);
             },
             onKeydown: function (event) {
                 if (event.isComposing) return;
@@ -5579,28 +5599,28 @@
                 if (!done && event.key !== 'Escape') return;
                 event.preventDefault();
                 event.stopPropagation();
-                finishLineEdit(done, true);
+                editor.finish(done, true);
             },
         });
         input.value = edit.value;
         const box = recentNode('div', {
             className: 'recent-edit',
             onFocusout: function (event) {
-                if (recentEdit !== edit || box.contains(event.relatedTarget)) return;
+                if (editor.edit !== edit || box.contains(event.relatedTarget)) return;
                 // 切到别的窗口去看一眼：光标还算在这一格里，回来接着改
                 if (box.contains(document.activeElement)) return;
                 const settle = function () {
-                    if (recentEdit === edit) finishLineEdit(true, false);
+                    if (editor.edit === edit) editor.finish(true, false);
                 };
                 // 点了别处才失焦的：等这一下点完再收起输入框，不然下面的东西挪了位置，这一下就点空了
-                if (recentPointerDown) window.addEventListener('pointerup', function () { window.setTimeout(settle, 0); }, { once: true });
+                if (editor.pointerDown) window.addEventListener('pointerup', function () { window.setTimeout(settle, 0); }, { once: true });
                 else settle();
             },
         }, [
             input,
             recentNode('div', { className: 'recent-edit-acts' }, [
-                recentEditButton('tonal', translate('memory.recentEditDone', '改好了'), 'line:' + key + ':done', function () { finishLineEdit(true, true); }),
-                recentEditButton('ghost', translate('memory.cancel', '取消'), 'line:' + key + ':cancel', function () { finishLineEdit(false, true); }),
+                recentEditButton('tonal', translate('memory.recentEditDone', '改好了'), 'line:' + key + ':done', function () { editor.finish(true, true); }),
+                recentEditButton('ghost', translate('memory.cancel', '取消'), 'line:' + key + ':cancel', function () { editor.finish(false, true); }),
             ]),
         ]);
         return box;

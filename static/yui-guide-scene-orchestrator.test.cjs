@@ -3,10 +3,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readDirectorSource } = require('./yui-guide-director-test-parts.cjs');
 const test = require('node:test');
+const vm = require('node:vm');
+const { runMigratedPartInContext } = require('./app-part-test-utils.cjs');
 
 const repoRoot = path.resolve(__dirname, '..');
 const orchestratorPath = path.join(__dirname, 'tutorial/core/scene-orchestrator.js');
 const directorSource = readDirectorSource(__dirname);
+
+// The browser loads guide-core before scene-orchestrator. Exercise the same
+// sequence runner in Node so that these tests also cover stop and cleanup.
+const previousCore = globalThis.NekoGuideCore;
+test.before(() => {
+    const context = vm.createContext({ window: {}, console, setTimeout, clearTimeout });
+    globalThis.NekoGuideCore = runMigratedPartInContext('frontend/app-shell/src/entries/guide-core.ts', context);
+});
+test.after(() => {
+    if (previousCore === undefined) delete globalThis.NekoGuideCore;
+    else globalThis.NekoGuideCore = previousCore;
+});
 
 test('scene orchestrator exports reusable round facade', () => {
     assert.ok(fs.existsSync(orchestratorPath), 'tutorial/core/scene-orchestrator.js should exist');
@@ -911,8 +925,9 @@ test('SceneOrchestrator waits for angry exit presentation before round cleanup',
     const orchestrator = new SceneOrchestrator(director);
 
     const roundPromise = orchestrator.playRound(2, { source: 'test' });
-    await Promise.resolve();
-    await Promise.resolve();
+    // Drain the sequence runner's microtasks across the VM boundary while
+    // the presentation promise is still deliberately held open.
+    await new Promise((resolve) => setImmediate(resolve));
 
     assert.deepEqual(calls, [
         ['input', true],

@@ -1,0 +1,148 @@
+<!doctype html>
+<html data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>N.E.K.O.</title>
+</head>
+<body>
+<div id="desk">
+ <canvas id="stage" tabindex="-1" width="1600" height="900" aria-label="N.E.K.O."></canvas>
+ <div id="widgets"></div>
+ <div id="help" class="click-guide-card nk-popup nk-popup--sm nk-glass--sky" aria-live="polite" hidden>
+  <header class="nk-popup__head"><i class="nk-star nk-star--mark"></i><h2 id="topic" class="nk-popup__title"></h2><span id="progress" class="click-guide-progress"></span></header>
+  <div class="nk-card nk-popup__body"><p id="action"></p><p id="detail"></p></div>
+  <footer class="nk-popup__foot click-guide-actions"><button id="skip" class="nk-btn nk-btn--ghost nk-btn--sm click-guide-skip"></button><button id="carry" class="nk-btn nk-btn--ghost" hidden></button><button id="next" class="nk-btn nk-btn--ghost nk-btn--sm"></button></footer>
+ </div>
+ <section id="cover" class="click-guide-card nk-popup nk-glass--sky" aria-labelledby="introTitle">
+   <header class="nk-popup__head"><i class="nk-star nk-star--mark"></i><h1 id="introTitle" class="nk-popup__title"></h1><span class="click-guide-progress" id="length"></span></header>
+   <div class="nk-card nk-popup__body"><p id="lead"></p>
+    <p id="intro"></p>
+    <p id="note"></p></div>
+   <footer class="click-guide-actions nk-popup__foot"><button id="leave" class="nk-btn nk-btn--ghost click-guide-skip"></button><button disabled id="begin" class="nk-btn nk-btn--primary"></button></footer>
+ </section>
+ <div id="tools"><button id="choose" class="nk-btn nk-btn--ghost nk-btn--sm"></button><button id="pause" class="nk-btn nk-btn--ghost nk-btn--sm" hidden></button>
+ <button id="mute" class="nk-btn nk-btn--ghost nk-btn--sm"></button>
+ <button id="again" class="nk-btn nk-btn--ghost nk-btn--sm" hidden></button></div>
+ <div id="finish" class="nk-popup nk-glass--sky" hidden>
+  <header class="nk-popup__head"><i class="nk-star nk-star--mark"></i><h2 id="endTitle" class="nk-popup__title"></h2></header>
+  <div class="nk-card nk-popup__body" id="summary"></div>
+  <footer class="nk-popup__foot"><button id="review" class="nk-btn nk-btn--ghost"></button><button class="nk-btn nk-btn--ghost" id="talk" hidden></button><button id="returnToChat" class="nk-btn nk-btn--primary" hidden></button><button id="follow" class="nk-btn nk-btn--primary"></button></footer>
+ </div>
+ <div id="caption" role="status" hidden></div>
+ <div id="routes" hidden></div>
+ <div id="slate" class="click-guide-card nk-popup nk-glass--sky" hidden>
+   <header class="nk-popup__head"><i class="nk-star nk-star--mark"></i><span class="click-guide-progress" id="slateNumber"></span><h2 class="nk-popup__title" id="slateName"></h2></header>
+ </div>
+ <button id="move" class="nk-btn nk-btn--primary" hidden></button>
+ <div id="cur" hidden><svg viewBox="0 0 40 45" xmlns="http://www.w3.org/2000/svg"><path d="M4 3L7 35L15 27L22 41L29 38L21 24L34 23Z" fill="#315273" stroke="white" stroke-width="2.9" stroke-linejoin="round"/></svg></div>
+</div>
+<!--BUNDLE-->
+<script>window.WeekParts={};</script>
+<!--WIDGETS-->
+<script>
+window.stageLanguage=new URLSearchParams(location.search).get('lang')
+if(!['en','es','pt','ru','zh-CN','zh-TW','ja','ko'].includes(stageLanguage)) window.stageLanguage='zh-CN'
+document.documentElement.lang=stageLanguage
+window.loadError=<!--LOADERROR-->
+window.episodeOnly=typeof window.prepareYuiChat==='function'
+const parts=window.episodeOnly?['voices']:['voices','forms']
+window.readyParts=Promise.all(parts.map(name=>new Promise((resolve,reject)=>{
+ const js=document.createElement('script')
+ js.onload=resolve
+ js.onerror=()=>reject(Error('Could not load '+name))
+ js.src=name+'/'+stageLanguage+'.js'
+ document.head.appendChild(js)
+}))).then(()=>{
+ if(window.episodeOnly)return window.prepareYuiChat(stageLanguage,window.YuiTakes[stageLanguage].name)
+})
+</script>
+<style>
+:root{color-scheme:light}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#e5f0f6;font-family:"Microsoft YaHei",sans-serif}
+#desk{position:fixed;isolation:isolate;width:1600px;height:900px;transform-origin:0 0;overflow:hidden;overflow:clip;user-select:none}
+#desk [hidden]{display:none!important}
+#stage,#widgets{position:absolute;inset:0;width:1600px;height:900px}
+#stage{touch-action:none;z-index:0}#widgets{pointer-events:none;z-index:3}
+#desk :is(#help,#finish,#cover){position:absolute;z-index:8;transform-origin:0 0;max-height:none;max-width:none}
+#desk #help{left:75px;top:71px;width:395px;transform:scale(1.38)}
+#desk #help .nk-popup__body p:first-child{font-weight:700;line-height:1.45;font-size:19px;color:#244862}
+#desk #help .nk-popup__body p+p{font-size:14.5px;color:#48667e;line-height:1.55;margin-top:5px}
+#desk #help .nk-popup__foot{padding-top:8px}
+#desk #help .nk-popup__title{font-size:16px}
+#desk #cover{left:113px;top:212px;width:420px;transform:scale(1.52)}
+#desk #cover .nk-popup__title{font-size:19px}
+#desk #lead{font-size:26px;font-weight:800;letter-spacing:0;margin-bottom:10px}
+#desk #intro{font-size:16px;line-height:1.68}
+#desk #note{font-size:13px;margin-top:12px;color:#506f82}
+#desk #cover .nk-popup__foot{padding-top:14px}
+#desk #tools{position:absolute;z-index:8;top:35px;right:48px;display:flex;gap:8px;transform:scale(1.22);transform-origin:right top}
+#tools .nk-btn{color:#46637c;background:#ffffff85}
+#desk #finish{width:400px;top:32px;left:80px;transform:scale(1.32);padding-block:12px}
+#desk #finish header{padding-bottom:0}
+#desk #finish footer{padding-top:6px}
+#caption{position:absolute;left:50%;bottom:38px;transform:translateX(-50%);color:#fff;z-index:4;font-size:34px;font-weight:600;font-family:"Microsoft YaHei",sans-serif;line-height:1.48;background:rgba(30,57,78,.88);padding:10px 34px;border-radius:25px;max-width:1250px;width:max-content;text-align:center;pointer-events:none}
+#desk.dialog #caption{left:347px;max-width:540px;font-size:26px;bottom:26px}
+#desk.dialog #tools{display:none}
+#tip{position:absolute;z-index:20;pointer-events:none;top:335px;left:343px;transform:translateX(-50%);font-size:20px;line-height:1.4;color:#425e79;padding:9px 17px;border-radius:14px;background:#ffffffe5}
+#cur{position:absolute;width:47px;height:47px;background:center/contain no-repeat;z-index:2147483647;pointer-events:none}
+#desk, #desk #caption{font-family:system-ui,"Microsoft YaHei UI","Yu Gothic UI","Malgun Gothic",sans-serif}
+#desk .week-host{position:absolute;inset:0;pointer-events:none}
+#desk #cover{left:80px;top:195px;width:453px;transform:scale(1.43)}
+#desk #cover .nk-popup__foot, #desk #finish .nk-popup__foot{display:flex;gap:9px;flex-wrap:wrap;justify-content:flex-end}
+#desk #cover .nk-popup__title{letter-spacing:.03em}
+#desk #cover #intro:lang(ko){word-break:keep-all;overflow-wrap:anywhere}
+#desk #note{font-size:14px;line-height:1.55}
+#desk #cover #lead{font-size:26px;line-height:1.34;color:#2f576f}
+#desk #cover .nk-btn{font-size:16px;white-space:normal;height:auto;min-height:39px;padding:8px 16px}
+#desk #tools{right:28px;top:22px;transform:scale(1.13)}
+#desk #tools .nk-btn{font-size:14px;background:rgba(255,255,255,.84);min-width:0}
+#desk #help{top:27px;left:36px;width:408px;transform:scale(1.21);padding-block:12px}
+#desk #help .nk-popup__head{padding-bottom:8px}
+#desk #help .nk-popup__body{padding-block:11px}
+#desk #help .nk-popup__body p:first-child{font-size:18px}
+#desk #help .nk-popup__body p+p{font-size:15px;line-height:1.45;margin-top:4px}
+#desk #help .nk-btn{font-size:14px}
+#desk #finish{top:34px;left:59px;transform:scale(1.28);width:485px}
+#desk #finish .nk-popup__title{font-size:19px;white-space:normal;line-height:1.4;overflow:visible}
+#desk #finish header{padding-bottom:9px}
+#desk #finish #summary{font-size:16px}
+#desk #finish .nk-btn{font-size:15px;line-height:1.4;padding:8px 11px;min-height:35px;height:auto;white-space:normal}
+#desk #finish footer{padding-top:12px}
+#desk #caption{color:white;font-size:32px;letter-spacing:.015em;font-weight:500;background:rgba(27,48,68,.84);max-width:1390px;bottom:25px;padding:8px 28px;line-height:1.44;border-radius:21px;text-wrap:balance}
+#desk.dialog #caption{left:50%;max-width:1460px;bottom:25px;width:max-content;font-size:30px}
+#desk.dialog #tools{display:flex;top:auto;bottom:22px;left:18px;right:auto;transform:scale(1.02);transform-origin:0 100%}
+#desk.dialog:has(#caption:not([hidden])) #tools{bottom:auto;top:8px;left:auto;right:30px;transform-origin:100% 0}
+#desk.dialog #tools #again{display:none}
+#cur svg{display:block}
+#desk #cur{width:40px;height:43px;filter:drop-shadow(0 2px 4px #263d5d38);transform-origin:6px 5px}
+#desk #cur.pressed{transform:scale(.8)}
+#desk.paused :is(#widgets,#stage,#help,#cover,#caption,#routes,#move){pointer-events:none;opacity:.38;filter:blur(3px)}
+#desk.paused #widgets *{pointer-events:none!important}
+#desk #slate{position:absolute;z-index:4;top:43px;left:64px;max-width:665px;width:max-content;line-height:1.35;padding:0;border-radius:19px}
+#desk #slate .nk-popup__head{padding:12px 21px;gap:13px}
+#desk #slateName{font-size:22px;line-height:1.42;color:#355671}
+#desk #slateNumber{font-size:19px}
+#desk #routes{position:absolute;display:flex;z-index:9;gap:11px;top:18px;left:23px;flex-flow:row wrap;max-width:790px}
+#desk #routes .nk-btn{font-size:17px;background:#fffdeedb;color:#335971;min-height:44px;height:auto;padding:9px 14px;line-height:1.3;white-space:normal}
+#desk #routes .nk-btn[aria-current=true]{background:#386483;color:white}
+#desk #move{position:absolute;left:55px;top:415px;max-width:228px;height:auto;min-height:61px;white-space:normal;font-size:21px;line-height:1.52;padding:12px 21px}
+#desk #stage{outline:none}
+#desk #stage:focus-visible{outline:3px solid #83c9eb;outline-offset:-6px}
+body.film #tools,body.film #routes{visibility:hidden}
+body.film #cover,body.film #cover *{transition:none!important;animation:none!important}
+.lesson-highlight .click-guide-ghost-cursor{display:none}
+.lesson-highlight{z-index:10!important}
+:root{background:#eaf3f7}
+#desk #help.prompt .nk-popup__foot:has(#next[hidden]):has(#skip[hidden]){display:none}
+#desk #help .nk-popup__foot{flex-wrap:wrap;gap:7px}
+#desk #help .nk-btn{white-space:normal;line-height:1.32;height:auto;min-height:34px}
+#desk #help.prompt{top:32px;left:62px;width:477px;transform:scale(1.14)}
+#desk #help.invite{top:226px;left:72px;width:471px;transform:scale(1.32)}
+#desk #help.invite .nk-popup__foot{padding-top:12px}
+#desk #help.invite #action{font-size:21px}
+#desk.peek #caption{bottom:auto;top:282px;left:333px;max-width:532px;font-size:30px}
+#desk #help.invite #detail{font-size:16.5px;line-height:1.52}
+#desk #help.invite .nk-btn{font-size:16px;padding:10px 15px}
+#desk #help .nk-popup__title{white-space:normal;line-height:1.35}
+#desk #help:not(.prompt):not(.invite) #next{display:none}
+</style>
+<!--PLAYER-->
+</body></html>

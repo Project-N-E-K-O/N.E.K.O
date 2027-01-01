@@ -1425,23 +1425,38 @@ test('daily guide files consume common helpers instead of redeclaring shared hel
     }
 });
 
-test('Day3 guide ships every referenced audio file', () => {
-    const audioRoot = path.join(repoRoot, 'static', 'assets/tutorial/guide-audio');
-    const day3GuideSource = fs.readFileSync(
-        path.join(repoRoot, 'static', 'tutorial/yui-guide/days/day3-interaction-guide.js'),
-        'utf8'
-    );
-    const expectedAudioFiles = Array.from(day3GuideSource.matchAll(/zhAudio\('([^']+\.mp3)'\)/g))
-        .map((match) => match[1]);
-
-    assert.ok(expectedAudioFiles.length > 0, 'Day3 guide should reference audio files');
-
-    for (const locale of ['zh', 'ja', 'en', 'ko', 'ru']) {
-        for (const audioFile of expectedAudioFiles) {
-            assert.ok(
-                fs.existsSync(path.join(audioRoot, locale, audioFile)),
-                locale + ' should ship ' + audioFile
-            );
+test('plugin handoff resolves all five retained clips across direct and fallback locales', async () => {
+    const requests = [];
+    class MetadataAudio {
+        load() {
+            if (!this.onloadedmetadata) return;
+            requests.push(this.src);
+            this.duration = 1;
+            this.onloadedmetadata();
+        }
+        pause() {}
+        removeAttribute() {}
+    }
+    const context = vm.createContext({ Audio: MetadataAudio, window: { setTimeout, clearTimeout } });
+    const { createGuideAudio } = runMigratedPartInContext('frontend/plugin-manager/src/yui-guide/audio.ts', context);
+    const clips = {
+        takeover_plugin_preview_dashboard: '有了它们，我不光能看.mp3',
+        interrupt_resist_light_1: '喵！现在是人家的教学.mp3',
+        interrupt_resist_light_2: '真是的，又在乱动鼠标.mp3',
+        interrupt_resist_light_3: '最后警告一次喵！你要.mp3',
+        interrupt_angry_exit: '人家已经忍你很久了！.mp3'
+    };
+    const locales = {
+        'zh-CN': 'zh', 'zh-TW': 'zh', en: 'en', es: 'en', pt: 'en', ja: 'ja', ko: 'ko', ru: 'ru'
+    };
+    for (const [locale, recorded] of Object.entries(locales)) {
+        const audio = createGuideAudio(() => locale);
+        for (const [voiceKey, file] of Object.entries(clips)) {
+            const duration = await audio.resolveNarrationDurationMs({ voiceKey });
+            assert.equal(duration, 1000, `${locale}:${voiceKey}`);
+            assert.equal(requests.shift(), `/static/assets/tutorial/guide-audio/${recorded}/${encodeURIComponent(file)}`);
+            const stat = fs.statSync(path.join(__dirname, 'assets/tutorial/guide-audio', recorded, file));
+            assert.ok(stat.isFile() && stat.size > 0, `${recorded}:${file}`);
         }
     }
 });
@@ -1631,7 +1646,7 @@ test('externalized chat spotlight ownership stops home overlay spotlight trackin
     assert.match(directorSource, /beforeExternalizedSpotlight: \(\) => this\.clearHomeSpotlightsForExternalizedChat\(\)/);
 });
 
-test('new user icebreaker clears and locks choice prompt while advancing branches', () => {
+test('new user icebreaker consumes and locks choice prompt while advancing branches', () => {
     const source = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/icebreaker/new-user-icebreaker.js'), 'utf8');
     const advanceWithChoiceStart = source.indexOf('    function advanceWithChoice(session, option, choice, label, choiceNodeId) {');
     assert.notEqual(advanceWithChoiceStart, -1, 'expected advanceWithChoice definition');
@@ -1641,7 +1656,8 @@ test('new user icebreaker clears and locks choice prompt while advancing branche
     const handleChoiceBlock = getBalancedBlockFrom(source, handleChoiceStart);
 
     assert.match(handleChoiceBlock, /if \(session\.choiceInFlight \|\| session\.freeTextInFlight\) return;/);
-    assert.match(handleChoiceBlock, /session\.choiceInFlight = true;\s*clearChoicePrompt\(\);/);
+    assert.match(handleChoiceBlock, /session\.choiceInFlight = true;\s*consumeChoicePrompt\(node, session\.localeData\);/);
+    assert.ok(handleChoiceBlock.indexOf('consumeChoicePrompt(') < handleChoiceBlock.indexOf("appendChatMessage('user'"));
     assert.match(
         handleChoiceBlock,
         /appendChatMessage\('user'[\s\S]*\)\.then\(function \(message\) \{[\s\S]*return advanceWithChoice\(session,\s*option,\s*choice,\s*label,\s*choiceNodeId\);/
@@ -1655,6 +1671,41 @@ test('new user icebreaker clears and locks choice prompt while advancing branche
         handleChoiceBlock,
         /\.catch\(function \(error\) \{[\s\S]*session\.choiceInFlight = false;\s*setChoicePrompt\(node,\s*session\.localeData\);/
     );
+});
+
+test('both candy questions reserve input through the next response', async () => {
+    const source = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/icebreaker/new-user-icebreaker.js'), 'utf8');
+    const functions = ['setChoicePrompt', 'consumeChoicePrompt', 'clearChoicePrompt'].map(name => {
+        const start = source.indexOf('    function ' + name + '(');
+        assert.notEqual(start, -1, 'expected ' + name + ' definition');
+        return getBalancedBlockFrom(source, start);
+    });
+    const events = [];
+    const context = vm.createContext({
+        activeSession: { sessionId: 'fixture' }, SOURCE: 'new_user_icebreaker',
+        window: { __NEKO_MULTI_WINDOW__: true }, firstSeatPrompts: new WeakSet(), seatScene: null,
+        shouldRenderIcebreakerOnLocalChatHost: () => false,
+        buildPromptOptions: node => node.options,
+        broadcastIcebreakerChoicePrompt: prompt => events.push(structuredClone(prompt)),
+        broadcastIcebreakerClearChoicePrompt: sessionId => events.push({ cleared: sessionId }),
+    });
+    vm.runInContext(functions.join('\n'), context);
+    const options = [{ choice: 'A', label: 'example' }];
+    const base = { sessionId: 'fixture', gameType: 'new_user_icebreaker' };
+    for (const clip of [1601, 1604, undefined]) {
+        const node = { clip, options };
+        const delivered = context.setChoicePrompt(node, {}, 750);
+        // Bind input immediately. Only button visibility waits for revealDelayMs.
+        assert.deepEqual(events.shift(), {
+            ...base, options, revealDelayMs: 750, ...(clip ? { seatStage: 'question' } : {}),
+            ...(clip === 1604 ? { day1SeatHint: 'hide' } : {}),
+        });
+        assert.equal(await delivered, true);
+        context.consumeChoicePrompt(node, {});
+        assert.deepEqual(events.splice(0), [clip === 1601 || clip === 1604
+            ? { ...base, options: [], seatStage: 'waiting', revealDelayMs: 0 }
+            : { cleared: 'fixture' }]);
+    }
 });
 
 test('new user icebreaker exports state used by greeting gating', () => {
