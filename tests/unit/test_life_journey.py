@@ -6,7 +6,7 @@ import json
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from starlette.websockets import WebSocketState
@@ -346,6 +346,35 @@ async def test_opened_cover_before_chat_is_for_the_first_adjacent_input_only(win
             await _send_text(owner, "今天过得怎么样？")
         await _send_text(owner, "这次标题很好下次用蓝色")
         expected = {"next_palette": "blue"} if boundary in ("first", "start_before_ack") else {}
+        assert HobbyLedger(*studio.identity, create=False).preferences() == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_open", [False, True])
+@pytest.mark.parametrize("outcome", ["read_failed", "render_failed", "displayed"])
+async def test_book_replaces_cover_feedback_only_after_delivery(window, work_clock, monkeypatch, already_open, outcome):
+    async with window() as (owner, studio):
+        assert (await _action(owner, "work"))["working"]
+        work_clock.seconds += 2700
+        assert (await _action(owner, "leisure"))["discover"]
+        cover = await _action(owner, "show_work")
+        assert cover["result"] == "ok" and _frames(owner, "chat_blocks")[-1]["blocks"][0]["type"] == "image"
+        if already_open:
+            await _action(owner, "opened", request_id=cover["request_id"], revision=cover["revision"])
+
+        with monkeypatch.context() as patch:
+            if outcome == "read_failed":
+                patch.setattr(studio, "card", Mock(side_effect=OSError("album unavailable")))
+            elif outcome == "render_failed":
+                patch.setattr(owner.manager, "render_chat_blocks", AsyncMock(return_value=False))
+            book = await _action(owner, "show_book")
+        assert book["revision"] == cover["revision"]
+        assert book["result"] == ("ok" if outcome == "displayed" else "unavailable")
+        if not already_open:
+            await _action(owner, "opened", request_id=cover["request_id"], revision=cover["revision"])
+
+        await _send_text(owner, "这次标题很好下次用蓝色")
+        expected = {} if outcome == "displayed" else {"next_palette": "blue"}
         assert HobbyLedger(*studio.identity, create=False).preferences() == expected
 
 

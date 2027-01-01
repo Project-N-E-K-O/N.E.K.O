@@ -31,11 +31,11 @@ export function createStudioPage() {
   const listeners = new Set<() => void>();
 
   function publish(next: Omit<State, 'card'>, card: Card | null = state.card ?? null) {
-    // Visibility is independent of the refresh request, including its timeout.
-    // Only another explicit action or a change of subject retires the old card.
+    // A request can fail before the host accepts it. Keep watching the
+    // original until a different subject or a successful action replaces it.
     if (card && card === state.card && (
       next.view?.lanlan_name !== state.view?.lanlan_name || next.view?.revision !== card.revision
-      || next.view.work?.key !== state.view?.work?.key || (next.request && next.request.action.op !== 'sync')
+      || next.view.work?.key !== state.view?.work?.key
     )) card = null;
     if (card !== state.card) revealed = undefined;
     if (next.request?.action !== state.request?.action) {
@@ -101,7 +101,12 @@ export function createStudioPage() {
     }
     if (entering && interrupt && !view.work_request && ambiguousWork) {
       publish({ view, error: 'stale' });
-    } else if (entering && interrupt && view.mode === 'work' && view.revision !== from.revision
+      return;
+    }
+    // An accepted retry restores the boundary for the next work attempt.
+    // Never use it to guess the target of an already queued interruption.
+    if (entering && view.mode === 'work' && view.result === 'ok') ambiguousWork = false;
+    if (entering && interrupt && view.mode === 'work' && view.revision !== from.revision
       && (view.result === 'ok' || view.result === 'unavailable')) {
       // Work mode can take effect even if opening the draft needs a retry.
       start(view, { op: interrupt }, interrupt);
@@ -109,11 +114,11 @@ export function createStudioPage() {
       publish({ view, archive, error: view.result === 'stale' ? 'stale' : 'unavailable' });
     } else if (action.op === 'archive') {
       if (view.archive === undefined) publish({ view, archive, error: 'unavailable' });
-      else publish({ view, archive: { revision: view.revision, entry: view.archive } });
+      else publish({ view, archive: { revision: view.revision, entry: view.archive } }, null);
     } else if (view.request_id && action.op.startsWith('show_')) {
       publish({ view }, { id: view.request_id, revision: view.revision });
     } else {
-      publish({ view });
+      publish({ view }, action.op === 'sync' ? state.card : null);
     }
   }
 
