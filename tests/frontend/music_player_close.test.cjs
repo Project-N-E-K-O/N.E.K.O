@@ -1344,6 +1344,35 @@ test('non-full teardown releases the real keyboard shortcut before the next play
     assert.equal(newCalls, 1, 'replacement player must receive the shortcut');
 });
 
+test('native video keyboard controls do not trigger music shortcuts', async t => {
+    const {pathToFileURL} = require('node:url');
+    const s = createSurface(t, {factoryGlobals:true});
+    const saved = Object.fromEntries(['window', 'document', 'Element'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+    globalThis.window = s.w;
+    globalThis.document = s.w.document;
+    globalThis.Element = s.w.Element;
+    const listeners = await import(pathToFileURL(path.join(root, 'static/js/APlayer/event_listeners.js')).href);
+    t.after(() => {
+        listeners.removeKeyboardShortcuts();
+        for (const [key, descriptor] of Object.entries(saved)) {
+            if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+            else delete globalThis[key];
+        }
+    });
+
+    let toggles = 0;
+    listeners.setupKeyboardShortcuts({toggle: () => toggles++});
+    const video = s.w.document.createElement('video');
+    s.w.document.body.append(video);
+    const videoKey = new s.w.KeyboardEvent('keydown', {code:'Space', bubbles:true, cancelable:true});
+    video.dispatchEvent(videoKey);
+    assert.equal(toggles, 0);
+    assert.equal(videoKey.defaultPrevented, false);
+
+    s.w.document.body.dispatchEvent(new s.w.KeyboardEvent('keydown', {code:'Space', bubbles:true, cancelable:true}));
+    assert.equal(toggles, 1, 'music shortcuts remain available outside media controls');
+});
+
 // --- Mid-playback buffering, stall timeout, reconnect, and NetEase song id ---
 
 function receiptSurface(t, options = {}) {

@@ -137,13 +137,30 @@ def test_unconfirmed_upload_expiry_preserves_existing_cache(monkeypatch):
         key: ("unconfirmed", "demo", unconfirmed, "video/mp4"),
     })
 
-    video_store._expire_unconfirmed(key)
+    video_store._expire_unconfirmed(key, "unconfirmed")
 
     assert "old" in video_store._clips
     assert "unconfirmed" not in video_store._clips
     assert unconfirmed.closed
     assert not old.closed
     old.close()
+
+
+def test_stale_unconfirmed_expiry_does_not_remove_reused_key(monkeypatch):
+    from plugin.core import video_store
+
+    current = BytesIO(b"current upload")
+    key = b"r" * 16
+    monkeypatch.setattr(video_store, "_clips", {})
+    monkeypatch.setattr(video_store, "_pending_confirmations", {
+        key: ("new-token", "demo", current, "video/mp4"),
+    })
+
+    video_store._expire_unconfirmed(key, "old-token")
+
+    assert video_store._pending_confirmations[key][0] == "new-token"
+    assert not current.closed
+    current.close()
 
 
 @pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires POSIX fork")
@@ -256,3 +273,36 @@ async def test_new_first_chunk_replaces_interrupted_upload(monkeypatch):
     assert socket.send.await_args_list == [call(b"error"), call(b"next"), call(b"next")]
     assert limits.release.call_count == limits.acquire.await_count == 2
     assert all(f.closed for f in files)
+
+
+@pytest.mark.asyncio
+async def test_pending_confirmation_key_cannot_be_reused(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock, call
+    from plugin.core import video_store
+
+    key = b"x" * 16
+    staged = BytesIO(b"retained upload")
+    monkeypatch.setattr(video_store, "_pending_confirmations", {
+        key: ("token", "demo", staged, "video/mp4"),
+    })
+    gate = Mock()
+    gate.acquire = AsyncMock()
+    gate.release = Mock()
+    monkeypatch.setattr(video_store, "VIDEOS", gate)
+    temp_file = Mock()
+    make_temp = Mock(return_value=temp_file)
+    monkeypatch.setattr(video_store.tempfile, "TemporaryFile", make_temp)
+    packet = bytes(4) + (1).to_bytes(4) + bytes(1) + b"x"
+    socket = AsyncMock()
+    socket.getsockopt = Mock(return_value=0)
+    socket.poll.side_effect = [True, asyncio.CancelledError()]
+    socket.recv.return_value = b"secret:" + key + packet
+
+    with pytest.raises(asyncio.CancelledError):
+        await video_store.receive_videos(socket, "secret", "demo")
+
+    assert socket.send.await_args_list == [call(b"error")]
+    gate.acquire.assert_not_awaited()
+    make_temp.assert_not_called()
+    assert staged.closed

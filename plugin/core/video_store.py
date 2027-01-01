@@ -214,9 +214,13 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_drop_inherited_videos)
 
 
-def _expire_unconfirmed(key: bytes) -> None:
+def _expire_unconfirmed(key: bytes, expected_token: str) -> None:
     with _lock:
-        record = _pending_confirmations.pop(key, None)
+        record = _pending_confirmations.get(key)
+        if record and record[0] == expected_token:
+            _pending_confirmations.pop(key, None)
+        else:
+            record = None
     if record:
         _close_temp(record[2])
 
@@ -286,6 +290,10 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                 chunk = packet[25:]
                 if not 0 <= offset < size <= MAX_VIDEO_BYTES or len(chunk) != min(VIDEO_CHUNK, size - offset):
                     continue
+                if offset == 0:
+                    with _lock:
+                        if key in _pending_confirmations:
+                            continue
                 if pending and offset == 0 and key != current[0]:
                     discard_pending()
                 if pending is None and offset == 0:
@@ -321,7 +329,7 @@ async def receive_videos(socket, secret: str, owner: str) -> None:
                 token = secrets.token_hex(32)
                 with _lock:
                     _pending_confirmations[key] = token, owner, pending, result
-                asyncio.get_running_loop().call_later(5, _expire_unconfirmed, key)
+                asyncio.get_running_loop().call_later(5, _expire_unconfirmed, key, token)
                 reply = bytes([VIDEO_TYPES.index(result)]) + token.encode()
                 pending = None
                 VIDEOS.release(owner)
