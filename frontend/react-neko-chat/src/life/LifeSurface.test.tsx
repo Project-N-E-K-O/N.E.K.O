@@ -536,6 +536,48 @@ it.each(['compact', 'full'] as const)('acknowledges only the matching rendered %
   expect(ops()).toEqual(['show_work', 'opened']);
 });
 
+it.each(['pending', 'ok', 'unavailable', 'send failure', 'timeout', 'revision', 'role', 'work'] as const)(
+  'acknowledges only a still-current original during a reservation refresh (%s)', result => {
+    vi.useFakeTimers();
+    try {
+      const appointment = { reserved_for: '2027-01-02', reserved_title: 'Moon' };
+      const id = 'hobby:life:refresh';
+      const cover: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+        blocks: [{ type: 'image', alt: 'Loading cover', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+      push({});
+      const { rerender } = render(<App chatSurfaceMode="full" messages={[]} />);
+      click('toggle');
+      click('show_work');
+      push({ ...appointment, op: 'show_work', result: 'ok', request_id: id });
+      rerender(<App chatSurfaceMode="full" messages={[cover]} />);
+      const image = screen.getByAltText('Loading cover');
+      const observe = watched.get(image)!;
+      observe(true);
+      if (result === 'send failure') send.mockReturnValueOnce(false);
+      click('toggle');
+      expect(ops()).toEqual(['show_work', 'sync']);
+      if (result === 'timeout') act(() => { vi.advanceTimersByTime(15001); });
+      if (result === 'revision') push({ ...appointment, revision: 'r2' });
+      if (result === 'role') push({ ...appointment, lanlan_name: 'B' });
+      if (result === 'work') push({ ...appointment, work: { ...base.work!, key: 'b' } });
+      if (result === 'ok' || result === 'unavailable') push({ ...appointment, op: 'sync', result });
+      Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 300 } });
+      fireEvent.load(image);
+      observe(true);
+      if (['revision', 'role', 'work'].includes(result)) {
+        expect(ops()).toEqual(['show_work', 'sync']);
+      } else {
+        if (result === 'pending') push({ ...appointment, op: 'sync', result: 'ok' });
+        expect(ops()).toEqual(['show_work', 'sync', 'opened']);
+        expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+        expect(watched.has(image)).toBe(false);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it('waits for the matching cover to be visible after changing layouts', () => {
   push({});
   const id = 'hobby:life:switch';
