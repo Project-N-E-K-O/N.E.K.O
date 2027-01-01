@@ -457,10 +457,10 @@ class _Page:
             return "stale", None
         return result, article
 
-    def _replace_card(self, card=None):
-        # Replace both the feedback target and its pending receipt together.
+    def _retire_card(self):
+        # Retire the feedback target and its pending receipt together.
         self.studio.end_reference()
-        self.card = card
+        self.card = None
 
     async def _show(self, op):
         """Read verified originals off-loop and recheck the same page before rendering."""
@@ -498,9 +498,14 @@ class _Page:
             sent = await self.owner.manager.render_chat_blocks(
                 parts, request_id=request, source="system", source_name="N.E.K.O.",
             )
-        if not sent or not turn.current() or not self._fresh(revision):
+        if not sent or not turn.current() or not self.current():
             return None
-        self._replace_card((request, turn, sample, op))
+        # Delivery replaces the old subject even when the desk changed in
+        # flight. Only a still-current draft can acquire a new receipt.
+        self._retire_card()
+        if not self._fresh(revision):
+            return None
+        self.card = request, turn, sample, op
         return request
 
     def _receipt(self, op, message):
@@ -647,9 +652,9 @@ class _Page:
                 if feedback == shown["feedback"]:
                     await self.publish(op, "ok")
                     return
-            # A failed read or render leaves the previous original on screen.
-            if op not in _READS and op != "archive":
-                self._replace_card()
+            # A failed read or refused direction leaves the previous original in place.
+            if op not in _READS and op not in ("archive", "feedback"):
+                self._retire_card()
         request_id = None
         if op == "sync":
             await life_settings.load(self.owner)
@@ -671,11 +676,14 @@ class _Page:
         elif op == "archive":
             result, entry = await self._browse(offset)
             if result == "ok":
-                self._replace_card()
+                self._retire_card()
             await self.publish(op, result, archive_request=archive_request, archive=entry)
             return
         elif op == "feedback":
+            input_revision = self.owner.input_revision
             ok = await studio.reconsider(feedback, authorized=self.current)
+            if ok and self.current() and self.owner.input_revision == input_revision:
+                self._retire_card()
             if not ok and studio.settled_draft() is not None and not self._fresh(revision):
                 await self.publish(op, "stale")
                 return
