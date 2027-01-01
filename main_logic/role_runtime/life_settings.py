@@ -100,7 +100,7 @@ class _View:
             return False
         try:
             result = await preferences.asave_global_conversation_settings_versioned(
-                {_KEY: enabled}, expected_revision=revision,
+                {_KEY: enabled}, expected_revision=revision, still_current=current,
             )
         except Exception:
             return False
