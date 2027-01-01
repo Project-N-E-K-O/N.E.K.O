@@ -320,6 +320,9 @@ class _Page:
             )
         if not sent or not turn.current() or not self._fresh(revision):
             return None
+        # A failed read or render leaves the previous original on screen.
+        # Replace both its feedback target and its pending receipt together.
+        studio.end_reference()
         self.card = request, turn, sample, op
         return request
 
@@ -434,10 +437,9 @@ class _Page:
             if failure:
                 await self.publish(op, failure, work_request=work_request)
                 return
-            # A fresh explicit action replaces the subject of the next follow-up.
-            # End both an opened cover and a card still waiting for its receipt.
-            self.card = None
-            studio.end_reference()
+            if op not in _READS:
+                self.card = None
+                studio.end_reference()
         request_id = None
         if op == "sync":
             await life_settings.load(self.owner)
