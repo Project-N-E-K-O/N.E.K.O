@@ -318,11 +318,14 @@ class _Page:
             sent = await self.owner.manager.render_chat_blocks(
                 parts, request_id=request, source="system", source_name="N.E.K.O.",
             )
-        if not sent or not turn.current() or not self._fresh(revision):
+        if not sent or not turn.current() or not self.current():
             return None
-        # A failed read or render leaves the previous original on screen.
-        # Replace both its feedback target and its pending receipt together.
+        # Delivery replaces the old subject even when the desk changed in
+        # flight. Only a still-current draft can acquire a new receipt.
+        self.card = None
         studio.end_reference()
+        if not self._fresh(revision):
+            return None
         self.card = request, turn, sample, op
         return request
 
