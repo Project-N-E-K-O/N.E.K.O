@@ -138,6 +138,7 @@ function createHarness({
     profileError,
     profileDiagnostics,
     verificationFailures = 0,
+    loseVerificationReset = false,
     profileTransportErrorAfterCommit = false,
     statusFailures = 0,
     focusStatusGate,
@@ -335,6 +336,10 @@ function createHarness({
             if (call.url.endsWith('/profile') || segment === '4') {
                 if (segment === '4' && remainingVerificationFailures > 0) {
                     remainingVerificationFailures -= 1;
+                    if (loseVerificationReset && remainingVerificationFailures === 0) {
+                        serverNextSegment = 1;
+                        throw new Error('verification_response_lost');
+                    }
                     return jsonResponse({
                         ...statusPayload(),
                         verification: { passed: false, match_percent: 31 },
@@ -527,7 +532,8 @@ function createHarness({
                 'voiceIdentity.delete': 'Delete voice profile',
                 'voiceIdentity.verificationResultTitle': 'Voice verification passed',
                 'voiceIdentity.verificationScoreLabel': 'Lowest voice similarity',
-                'voiceIdentity.verificationSavedStatus': 'Owner voice profile is saved and voice filtering is enabled.',
+                'voiceIdentity.verificationSavedStatus': 'Your voiceprint has been saved',
+                'voiceIdentity.verificationNextStepDisabled': 'Voice activation is off. You can turn it on in voice settings.',
             };
             return translations[key] || key;
         },
@@ -830,6 +836,7 @@ test('one click records three reference segments and one five-second verificatio
     assert.equal(harness.elements.get('voice-identity-result-title').textContent, 'Voice verification passed');
     assert.equal(harness.elements.get('voice-identity-match-percent').hidden, false);
     assert.equal(harness.elements.get('voice-identity-match-percent').textContent, '86%');
+    assert.equal(harness.elements.get('voice-identity-result-status').textContent, 'Your voiceprint has been saved');
     assert.equal(harness.elements.get('voice-identity-eyebrow').hidden, true);
     assert.equal(harness.elements.get('voice-identity-step-title').hidden, true);
     assert.equal(harness.elements.get('voice-identity-step-body').hidden, true);
@@ -1868,6 +1875,22 @@ test('inconsistent third reference adopts the server reset and restarts at segme
     assert.equal(harness.fetchCalls.filter(call => call.url === `${API_ROOT}/enrollment/cancel`).length, 0);
 });
 
+test('lost verification reset response offers a retry of the first reference', async () => {
+    const harness = createHarness({ verificationFailures: 2, loseVerificationReset: true });
+    await harness.initialize();
+    const enrolling = harness.emit('voice-identity-start');
+    await flush(12);
+    await harness.emit('voice-identity-next');
+    await flush(8);
+    assert.equal(harness.elements.get('voice-identity-next').textContent, '重录本段');
+    assert.equal(harness.elements.get('voice-identity-prompt').textContent, '今天我想和你分享一件趣事。');
+    await harness.emit('voice-identity-next');
+    await enrolling;
+    const segments = harness.fetchCalls.filter(call => call.url === `${API_ROOT}/enrollment/segment`);
+    assert.deepEqual(segments.map(call => call.options.headers.get('x-voice-identity-segment')),
+        ['1', '2', '3', '4', '4', '1', '2', '3', '4']);
+});
+
 test('underfilled capture can be cancelled without uploading partial PCM', async () => {
     const harness = createHarness({ audioChunks: 100 });
     await harness.initialize();
@@ -2098,6 +2121,8 @@ test('re-enrollment recovers a lost response and preserves disabled preference',
     );
     assert.equal(harness.elements.get('voice-identity-result').hidden, false);
     assert.equal(harness.elements.get('voice-identity-match-percent').hidden, true);
+    assert.equal(harness.elements.get('voice-identity-result-status').textContent, 'Your voiceprint has been saved');
+    assert.match(harness.elements.get('voice-identity-result-next').textContent, /activation is off/);
 });
 
 test('delete confirms, removes the profile, and returns to one-click enrollment', async () => {
@@ -2895,7 +2920,7 @@ test('filter switch upgrades via NekoUI.createSwitch while preserving ARIA attri
     assert.match(template, /class="brand-star nk-star nk-star--mark nk-star--idle"/);
     assert.equal(template.includes('brand-cat-paw'), false);
     assert.equal(template.includes('card-cat-paw'), false);
-    assert.match(template, /nk-btn--secondary nk-btn--sm" id="voice-identity-guide-open"/);
+    assert.match(template, /nk-btn--ghost nk-btn--sm" id="voice-identity-guide-open"/);
     assert.match(template, /nk-btn--secondary nk-btn--sm" id="voice-identity-input-settings"/);
     assert.equal(stylesheet.includes('nk-status-pulse'), false);
 });

@@ -17,7 +17,7 @@
             } finally { root.clearTimeout(timer); if (config.signal) config.signal.removeEventListener('abort', abort); }
         } };
         const el = {};
-        ['microphone', 'actual-device', 'input-notice', 'input-setup', 'input-settings', 'input-close', 'input-summary', 'resource-card', 'resource-overview', 'resource-actions', 'resource-primary-slot', 'resource-maintenance-slot', 'resource-progress', 'resource-progress-panel', 'resource-phase', 'resource-step', 'resource-targets', 'resource-download-info', 'gain', 'gain-value', 'meter', 'test', 'test-cancel', 'test-result', 'resources', 'prepare', 'download', 'repair', 'resource-cancel', 'resource-message', 'wake-enable', 'wake-download-group'].forEach(name => { el[name] = document.getElementById('voice-identity-' + name); });
+        ['microphone', 'actual-device', 'input-notice', 'input-setup', 'input-settings', 'input-close', 'input-summary', 'resource-card', 'resource-overview', 'resource-actions', 'resource-primary-slot', 'resource-maintenance-slot', 'resource-progress', 'resource-progress-panel', 'resource-phase', 'resource-step', 'resource-targets', 'resource-download-info', 'resource-attempt', 'gain', 'gain-value', 'meter', 'test', 'test-cancel', 'test-result', 'resources', 'prepare', 'download', 'repair', 'resource-cancel', 'resource-message', 'wake-enable', 'wake-download-group'].forEach(name => { el[name] = document.getElementById('voice-identity-' + name); });
         if (!el.microphone) return null;
         const t = hooks.translate;
         let wakeCheckControl = null;
@@ -385,7 +385,7 @@
                 ? t('voiceIdentity.resource_' + detail.resource, detail.resource) : '';
             const copy = phases[detail.phase];
             const phase = t(copy[0], copy[1].replace('{{resource}}', name), { resource: name });
-            let progress = null, text = '';
+            let progress = null, text = '', attempt = '';
             if (detail.phase === 'downloading' && Number.isSafeInteger(detail.downloaded_bytes) && detail.downloaded_bytes >= 0) {
                 const received = detail.downloaded_bytes;
                 const total = Number.isSafeInteger(detail.total_bytes) && detail.total_bytes > 0 && received <= detail.total_bytes ? detail.total_bytes : null;
@@ -396,9 +396,9 @@
                     const size = number.format(total / 1000000), percent = number.format(progress * 100);
                     text = t('voiceIdentity.resourceDownloadProgressKnown', downloaded + ' / ' + size + ' MB · ' + percent + '%', { downloaded, total: size, percent });
                 } else text = t('voiceIdentity.resourceDownloadProgressUnknown', downloaded + ' MB downloaded', { downloaded });
-                if (Number.isSafeInteger(detail.attempt) && detail.attempt > 1) text += ' · ' + t('voiceIdentity.resourceDownloadRetry', 'Retry ' + detail.attempt, { attempt: detail.attempt });
+                if (Number.isSafeInteger(detail.attempt) && detail.attempt > 1) attempt = t('voiceIdentity.resourceDownloadRetry', 'Retry ' + detail.attempt, { attempt: detail.attempt });
             }
-            return { phase, progress, text };
+            return { phase, progress, text, attempt };
         }
         function render(updateParent = true) {
             el['resource-overview'].hidden = false;
@@ -415,6 +415,7 @@
             else el['resource-progress'].removeAttribute('value');
             el['resource-download-info'].hidden = !transfer || !transfer.text;
             if (transfer) el['resource-download-info'].textContent = transfer.text;
+            el['resource-attempt'].textContent = transfer?.attempt || '';
             if (resourceBusy) {
                 const phase = resourceFeedback.phase;
                 const phaseCopy = phase === 'confirming'
