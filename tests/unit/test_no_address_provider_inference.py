@@ -34,6 +34,7 @@ PROVIDER_HOST_FRAGMENTS = (
     "x.ai", "minimax.io", "minimaxi.com", "minimax.cn", "xiaomimimo.com", "lanlan.tech", "lanlan.app",
     "stdcmpt.com", "cheaperinference.com", "baidubce.com", "api.gpt.ge", "nodecode.ai",
     "hopscotchlabs.ai",
+    "aiapi.network",
 )
 _HOST_LIKE = re.compile(r"^[a-z0-9.\-:/@\[\]]+$")
 

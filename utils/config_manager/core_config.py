@@ -1478,8 +1478,9 @@ class CoreConfigMixin:
         config['ASSIST_API_KEY_OPENROUTER'] = core_cfg.get('assistApiKeyOpenrouter', '') or _fb('openrouter')
         config['ASSIST_API_KEY_ORCAROUTER'] = core_cfg.get('assistApiKeyOrcarouter', '') or _fb('orcarouter')
         # Requesty, Opper, Atlas Cloud, Standard Compute, Cheaper Inference,
-        # MartLLM, WorldRouter, Nodecode and Hopscotch are assist-only; a realtime core key
-        # cannot authenticate their endpoints and must not be sent to them.
+        # MartLLM, WorldRouter, Nodecode, Hopscotch and AI API (aiapi.network) are
+        # assist-only; a realtime core key cannot authenticate their endpoints and
+        # must not be sent to them.
         config['ASSIST_API_KEY_REQUESTY'] = core_cfg.get('assistApiKeyRequesty', '')
         config['ASSIST_API_KEY_OPPER'] = core_cfg.get('assistApiKeyOpper', '')
         config['ASSIST_API_KEY_ATLASCLOUD'] = core_cfg.get('assistApiKeyAtlascloud', '')
@@ -1489,6 +1490,7 @@ class CoreConfigMixin:
         config['ASSIST_API_KEY_WORLDROUTER'] = core_cfg.get('assistApiKeyWorldrouter', '')
         config['ASSIST_API_KEY_NODECODE'] = core_cfg.get('assistApiKeyNodecode', '')
         config['ASSIST_API_KEY_HOPSCOTCH'] = core_cfg.get('assistApiKeyHopscotch', '')
+        config['ASSIST_API_KEY_AIAPI_NETWORK'] = core_cfg.get('assistApiKeyAiapiNetwork', '')
         # Bailian workspace hosts end up inside a hostname: a hand-edited invalid
         # value is ignored (treated as unset) instead of being trusted here. A
         # file saved before hosts were stored still has the ID-only field.
