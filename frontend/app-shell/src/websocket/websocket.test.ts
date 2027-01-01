@@ -664,6 +664,31 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(snapshot()).toEqual(latest);
     });
 
+    it('uses the latest desk from a stale reader reply after an intervening update without reopening the story', () => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        doc.documentElement.setAttribute('data-neko-role-runtime', '1');
+        const { host, state, activate } = renderer(pathname, '', doc);
+        const received = vi.fn();
+        host.addEventListener('neko:life-memory', received);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const snapshot = () => Reflect.get(host, '__nekoLifeSurface');
+        const first = { type: 'life_surface', revision: 'a', lanlan_name: '猫', mode: 'leisure',
+            work: null, working: false, discover: false, can_read_memory: true };
+        socket.deliver(first);
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'show_source', memory_request: 'story' })).toBe(true);
+        socket.deliver({ ...first, revision: 'b', mode: 'work', opening: 'pending' });
+        const latest = { ...first, revision: 'c', mode: 'work', working: true,
+            work: { key: 'draft', kind: 'journal', stage: 1, title: '新稿', complete: false } };
+        socket.deliver({ ...latest, op: 'show_source', result: 'stale', memory_request: 'story' });
+        expect(snapshot()).toEqual(latest);
+        expect(received).not.toHaveBeenCalled();
+        expect(host.appWebSocket.sendLifeAction(snapshot(), { op: 'leisure' })).toBe(true);
+        expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ op: 'leisure', revision: 'c' });
+    });
+
     it('delivers one requested pair only to the open studio, without caching the article', () => {
         const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
         doc.documentElement.setAttribute('data-neko-role-runtime', '1');

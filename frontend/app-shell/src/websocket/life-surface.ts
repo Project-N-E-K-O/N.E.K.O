@@ -7,7 +7,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
     let owner: ChatSocket | null = null;
     let current: LifeSnapshot | null = null;
     let undisplayed: string | null = null;
-    let memoryRequest: { id: string; closed: boolean } | null = null;
+    let memoryRequest: { id: string; revision: string; closed: boolean } | null = null;
     const pendingHandback = new WeakMap<ChatSocket, string>();
     const lastHandback = new WeakMap<ChatSocket, string>();
 
@@ -84,12 +84,13 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
         const { article, ...snapshot } = frame as LifeSnapshot & { article?: LifeMemoryArticle | null };
         if (snapshot.op === 'show_source') {
             if (!memoryRequest || snapshot.memory_request !== memoryRequest.id || socket !== owner) return;
-            const { closed } = memoryRequest;
+            const { closed, revision: requested } = memoryRequest;
             memoryRequest = null;
             if (S.isSwitchingCatgirl || window.nekoVisitChat?.isActive?.()) return;
-            // This reply may also be the only update for a changed draft.
-            // Dismissing the reader cancels its receipt, not that update.
-            if (closed || snapshot.revision !== current?.revision) {
+            // An intervening push retires the article, not the request's
+            // final desk update. Never roll back to the originally requested revision.
+            if (current?.revision !== requested && snapshot.revision === requested) return;
+            if (closed || snapshot.revision !== requested) {
                 delete snapshot.op;
                 delete snapshot.result;
                 delete snapshot.memory_request;
@@ -100,7 +101,7 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
                 }));
             }
         }
-        if (snapshot.revision !== current?.revision) memoryRequest = null;
+        if (socket !== owner || snapshot.lanlan_name !== current?.lanlan_name) memoryRequest = null;
         owner = socket;
         // A date refresh while minimized must not consume the single quiet
         // discovery. A different work, mode or connection cannot inherit it.
@@ -119,7 +120,9 @@ export function createLifeSurface({ window, S, mod }: WebSocketEnvironment, char
             || character() !== snapshot.lanlan_name) return false;
         try {
             owner.send(JSON.stringify({ ...action, action: 'life_surface', revision: snapshot.revision }));
-            if (action.op === 'show_source') memoryRequest = { id: action.memory_request, closed: false };
+            if (action.op === 'show_source') {
+                memoryRequest = { id: action.memory_request, revision: snapshot.revision, closed: false };
+            }
             if (action.op === 'displayed') undisplayed = null;
             return true;
         } catch { return false; }
