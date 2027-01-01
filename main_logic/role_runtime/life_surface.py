@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import timedelta
 from uuid import uuid4
 
@@ -18,12 +19,23 @@ from .life_agenda import NamingEdit, cover_title_pair
 from .runtime import get_runtime
 
 _log = logging.getLogger(__name__)
-_READS = ("show_book", "show_work", "show_reserved", "show_named")
+_READS = ("show_book", "show_work", "show_reserved", "show_named", "show_archive")
 _SEND_TIMEOUT = 10
 _SAVE_WAIT = 0.25
 _EDITS = ("reserve", "reschedule", "postpone", "cancel", "choose", "restore")
+_FEEDBACK = ("encourage", "redirect", "clear")
 _EXPLICIT = (*_READS, *_EDITS, "enable", "disable", "work", "leisure",
-             "choose_cover", "choose_journal", "compare", "review")
+             "choose_cover", "choose_journal", "compare", "review", "feedback", "archive")
+
+
+@dataclass(frozen=True, slots=True)
+class _ArchiveCursor:
+    """Only one entry per page. Neither a ledger ID nor a row offset comes from the client."""
+
+    key: str
+    work_id: str
+    offset: int
+    more: bool
 
 
 def _request_tag(tag):
@@ -31,6 +43,54 @@ def _request_tag(tag):
             and all(char.isalnum() or char in "_-" for char in tag)):
         return tag
     return None
+
+
+def _archive_request(message):
+    if message.get("op") in ("archive", "show_archive"):
+        return _request_tag(message.get("archive_request"))
+    return None
+
+
+def _archived_blocks(identity, work_id, language):
+    from main_logic import hobby_archive
+    from utils.locale_text import get_locale_text
+
+    work = hobby_archive.read(identity, work_id)
+    if not work or work.id != work_id or work.complete:
+        return None
+    label = get_locale_text(
+        language, "lifeSurface.archivedLabel", "Earlier draft (unfinished) · View only · Stage {stage} · {date}",
+    ).format(stage=work.stage, date=work.created.isoformat())
+    return [{"type": "text", "plain_text": True, "text": label},
+            *install_life.blocks(work.kind, work.title, work.content)]
+
+
+def _direction(studio, work, *, previous=None):
+    """Keep the ledger revision private, including when undo restores an earlier view."""
+    from .life_intention import describe
+
+    info = studio.settled_motivation(allow_credit=True) if previous else studio.settled_motivation()
+    if not info or info["work_id"] != (work.id if work else None):
+        return None, None
+    working = bool(studio.working and work and not work.complete)
+    decision = info["decision"]
+    state = None
+    if decision == "rest" and studio.desk.mode == "work" and not working:
+        state = "resting"
+    elif work and not work.complete:
+        state = {"switch": "switched", "shelve": "shelved"}.get(decision)
+        if working and not state:
+            state = "creating"
+    hint = previous or describe(studio, state=info) or {}
+    activity = dict(
+        state=state, mood=info["mood"], next=hint.get("next", info["next"]), reason=hint.get("reason"),
+        resumable=[kind for kind in ("cover", "journal") if kind in info["resumable"]
+                   and not (working and work.kind == kind)],
+    )
+    feedback = None
+    if work and info["revision"] is not None:
+        feedback = (info["revision"], info["feedback"])
+    return activity, feedback
 
 
 def _edit(studio, op, message):
@@ -129,6 +189,7 @@ class _Page:
         self.stop_from = None
         self.plan_requested = False
         self.discovery = self.card = None
+        self.archive: _ArchiveCursor | None = None
 
     def current(self):
         return (self.surface.page is self and self.owner.current()
@@ -166,17 +227,33 @@ class _Page:
         finally:
             self.worker = None
 
-    def _version(self, agenda):
+    def _snapshot(self):
         studio = self.studio
         work = studio.work
+        credit = studio.credit_only
+        agenda = studio.settled_agenda(allow_credit=credit)
+        settings = life_settings.fields(self.owner)
         pending = self.opening if studio.opening_status(self.opening) == "pending" else None
-        return (studio.today() if agenda and agenda.naming_day else None, studio.desk.mode, studio.working, pending,
-                (work.id, work.selection, work.stage, work.title) if work else None,
-                agenda and agenda.revision, life_settings.fields(self.owner))
+        subject = (studio.today() if agenda and agenda.naming_day else None, pending,
+                   (work.id, work.selection, work.stage, work.title) if work else None,
+                   agenda and agenda.revision)
+        mode = studio.desk.mode, studio.working
+        # Leaving work can precede the last save. Keep the same confirmed
+        # draft and hint, but project its activity in the new mode immediately.
+        confirmed = bool(credit and agenda is not None and self.version and self.version[0] == subject
+                         and self.version[-1] == settings and self.last and self.last["revision"] == self.revision
+                         and self.last["work"] is not None and self._same_priority(agenda))
+        if confirmed and self.version[1] == mode:
+            return self.version, self.last["activity"], agenda, True
+        enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
+        previous = self.last["activity"] if confirmed else None
+        activity, feedback = _direction(studio, work, previous=previous) if enabled else (None, None)
+        # Mood can fade overnight without changing any action. Still publish
+        # it with the frame, but keep the draft, feedback and appointment fences.
+        direction = activity and {key: value for key, value in activity.items() if key != "mood"}
+        return (subject, mode, direction, feedback, settings), activity, agenda, confirmed
 
-    def _same_view(self, version, agenda):
-        if version != self.version:
-            return False
+    def _same_priority(self, agenda):
         # Once a comparison is visible, its order belongs to the button's
         # revision. The first comparison and progress alone keep the revision.
         shown = self.last and self.last["plan"]
@@ -185,14 +262,16 @@ class _Page:
     def _fresh(self, revision):
         if not self.current() or not revision or revision != self.revision or self.studio.writing:
             return False
-        agenda = self.studio.settled_agenda()
-        return self._same_view(self._version(agenda), agenda)
+        version, _, agenda, _ = self._snapshot()
+        return version == self.version and self._same_priority(agenda)
 
-    async def publish(self, op=None, result=None, request_id=None, *, work_request=None, requested_at=None):
+    async def publish(self, op=None, result=None, request_id=None, *, work_request=None,
+                      archive_request=None, archive=None,
+                      requested_at=None):
         if not self.current():
             return
         studio, surface = self.studio, self.surface
-        if op and result == "ok":
+        if op and result == "ok" and op not in _READS:
             opening = studio.active_opening if op == "work" else None
             stop_context = self._stop_context() if opening else None
             settled = await self._wait_for_save(op=op)
@@ -214,20 +293,13 @@ class _Page:
             if not self.withdrawn or not shown or shown["status"] not in ("pending", "ready"):
                 return
         self.dirty = self.withdrawn = False
-        # Same-draft credit cannot change the last confirmed work or naming
-        # agreement. Keep them visible, but never authorize an action on them.
-        credit = studio.credit_only
-        agenda = studio.settled_agenda(allow_credit=credit)
-        version = self._version(agenda)
-        unchanged = self._same_view(version, agenda)
-        confirmed = (credit and agenda is not None and unchanged
-                     and self.last is not None and self.last["work"] is not None)
-        if not unchanged:
+        version, activity, agenda, confirmed = self._snapshot()
+        if version != self.version or not self._same_priority(agenda):
             if self.opening is None:
                 self.stop_from = None
             self.revision, self.version = uuid4().hex, version
-            self.card = None
-        settings = version[-1]
+            self.card = self.archive = None
+        feedback, settings = version[-2:]
         enabled = settings["creation_enabled"] is True and not studio.disabled and (not studio.writing or confirmed)
         work = studio.work if enabled else None
         agenda = agenda if enabled else None
@@ -254,6 +326,8 @@ class _Page:
             self.discovery = None
         if work and known_title(work.kind, work.title):
             view = dict(key=self.work_key, kind=work.kind, stage=work.stage, complete=work.complete, title=work.title)
+            if feedback is not None:
+                view["feedback"] = feedback[1]
         discover = False
         if surface.pending and studio.desk.mode == "leisure" and not studio.writing:
             # Spend the single opportunity even when muted. A send is not a display receipt.
@@ -263,7 +337,8 @@ class _Page:
         frame = WsEventType.LIFE_SURFACE.frame(
             lanlan_name=self.owner.manager.lanlan_name, revision=self.revision,
             mode=studio.desk.mode, working=bool(studio.working and work and not work.complete),
-            work=view, discover=False, can_compare=can_compare, plan=plan,
+            work=view, activity=activity, discover=False, can_compare=can_compare, plan=plan,
+            can_browse_archive=enabled,
             **settings, **_naming(agenda, studio.today()),
         )
         status = studio.opening_status(self.opening)
@@ -282,12 +357,54 @@ class _Page:
             payload["work_request"] = work_request
         if request_id:
             payload["request_id"] = request_id
+        if archive_request:
+            payload["archive_request"] = archive_request
+        if op == "archive" and result == "ok":
+            payload["archive"] = archive
         async with asyncio.timeout(_SEND_TIMEOUT):
             await self.controller.socket.send_json(payload)
         self.last = frame
         if discover and self.current():
             self.discovery = self.revision
             surface.sent = work.id
+
+    def _archive_offset(self, message):
+        direction = message.get("direction")
+        if message["op"] == "archive" and direction is None and "archive_key" not in message:
+            return 0
+        cursor = self.archive
+        if not cursor or cursor.key != message.get("archive_key"):
+            return None
+        if message["op"] == "show_archive":
+            return cursor.offset
+        if direction == "older" and cursor.more:
+            return cursor.offset + 1
+        if direction == "newer" and cursor.offset:
+            return cursor.offset - 1
+        return None
+
+    async def _browse(self, offset):
+        from main_logic import hobby_archive
+
+        revision = self.revision
+        entries, more = await asyncio.to_thread(hobby_archive.page, self.studio.identity, offset=offset, limit=1)
+        if not self._fresh(revision):
+            return "stale", None
+        if not entries:
+            self.archive = None
+            return ("stale" if offset else "ok"), None
+        work, = entries
+        self.archive = _ArchiveCursor(uuid4().hex, work.id, offset, more)
+        return "ok", dict(
+            key=self.archive.key, position=offset + 1, has_prev=offset > 0, has_next=more,
+            title=work.title, kind=work.kind, stage=work.stage,
+            created=work.created.isoformat(), seconds=work.seconds,
+        )
+
+    def _retire_card(self):
+        # Retire the feedback target and its pending receipt together.
+        self.studio.end_reference()
+        self.card = None
 
     async def _show(self, op):
         """Read verified originals off-loop and recheck the same page before rendering."""
@@ -300,7 +417,14 @@ class _Page:
                                       and studio.work.kind == "cover"),
         )
         revision = self.revision
-        if op in ("show_reserved", "show_named"):
+        if op == "show_archive":
+            if not self.archive:
+                return None
+            parts = await asyncio.to_thread(
+                _archived_blocks, studio.identity, self.archive.work_id, getattr(self.owner.manager, "user_language", None),
+            )
+            sample = None
+        elif op in ("show_reserved", "show_named"):
             agenda = studio.settled_agenda()
             target = agenda and (agenda.naming_cover if op == "show_reserved" else agenda.latest_named)
             if not target:
@@ -322,11 +446,9 @@ class _Page:
             return None
         # Delivery replaces the old subject even when the desk changed in
         # flight. Only a still-current draft can acquire a new receipt.
-        self.card = None
-        studio.end_reference()
-        if not self._fresh(revision):
-            return None
-        self.card = request, turn, sample, op
+        self._retire_card()
+        if self._fresh(revision):
+            self.card = request, turn, sample, op
         return request
 
     def _receipt(self, op, message):
@@ -339,21 +461,22 @@ class _Page:
             self.card = None
             if turn.current():
                 self.surface.opened = request
-                self.studio.opened(turn, sample, controller=self.controller)
+                if source != "show_archive":
+                    self.studio.opened(turn, sample, controller=self.controller)
                 if source == "show_work":
                     self.surface.pending = None
 
     def _restore_original(self) -> bool:
-        """Request one reread for this page once a withdrawn visit has drained."""
+        """Read once if a visit or pick drains without restoring the draft."""
         studio = self.studio
         self.restore_pending = False
-        if (not self.current() or studio.disabled or studio.work is not None
+        if (not self.current() or studio.disabled
                 or life_settings.fields(self.owner)["creation_enabled"] is not True):
             return False
         if studio.writing:
-            self.restore_pending = studio.has_queued_visit
+            self.restore_pending = studio.selection_pending
             return False
-        return studio.request_refresh()
+        return studio.work is None and studio.request_refresh()
 
     async def _wait_for_save(self, *, op=None, before_stop=False):
         """Bound the page's wait, including any reread. The writer is shielded."""
@@ -400,14 +523,14 @@ class _Page:
         if studio.writing:
             # Let the desk renew or cancel its own visit synchronously.
             # A settings write can yield, so withdraw before waiting on it.
-            if studio.has_queued_visit:
-                if op not in ("work", "leisure", "disable"):
-                    return "unavailable"
+            if op in ("work", "leisure", "disable") and studio.has_pending_opening:
                 if op == "disable":
                     studio.withdraw_opening()
                     if studio.pending_seconds() and not await self._wait_for_save(before_stop=True):
                         return "unavailable"
                 return None if self.current() else "stale"
+            if studio.has_queued_visit:
+                return "unavailable"
             # A typed choice can be stuck behind earned time. Give the
             # stalled writer one attempt, then recheck the displayed draft.
             if not await self._wait_for_save(before_stop=op in ("leisure", "disable")):
@@ -435,14 +558,34 @@ class _Page:
                     and (self.opening == opening or self._fresh(self.revision))):
                 revision = self.revision
                 crossed = True
+        archive_request = _archive_request(message)
         if op in _EXPLICIT:
             failure = None if crossed else await self._check_action(op, revision, prior)
             if failure:
-                await self.publish(op, failure, work_request=work_request)
+                await self.publish(op, failure, work_request=work_request, archive_request=archive_request)
                 return
-            if op not in _READS:
-                self.card = None
-                studio.end_reference()
+            if op in ("archive", "show_archive"):
+                offset = self._archive_offset(message)
+                if offset is None:
+                    await self.publish(op, "stale", archive_request=archive_request)
+                    return
+            if op == "feedback":
+                # Only a choice from this page's last published work is actionable.
+                shown = self.last and self.last["work"]
+                if not shown or self.last["revision"] != revision or message.get("work_key") != shown["key"]:
+                    await self.publish(op, "stale")
+                    return
+                value = message.get("value")
+                if "feedback" not in shown or value not in _FEEDBACK:
+                    await self.publish(op, "unavailable")
+                    return
+                feedback = None if value == "clear" else value
+                if feedback == shown["feedback"]:
+                    await self.publish(op, "ok")
+                    return
+            # A failed read or refused direction leaves the previous original in place.
+            if op not in _READS and op not in ("archive", "feedback"):
+                self._retire_card()
         request_id = None
         if op == "sync":
             await life_settings.load(self.owner)
@@ -461,21 +604,39 @@ class _Page:
             ok = studio.desk.select(op)
         elif life_settings.fields(self.owner)["creation_enabled"] is not True or studio.disabled:
             ok = False
+        elif op == "archive":
+            result, entry = await self._browse(offset)
+            if result == "ok":
+                self._retire_card()
+            await self.publish(op, result, archive_request=archive_request, archive=entry)
+            return
+        elif op == "feedback":
+            input_revision = self.owner.input_revision
+            ok = await studio.reconsider(feedback, authorized=self.current)
+            if ok and self.current() and self.owner.input_revision == input_revision:
+                self._retire_card()
+            if not ok and studio.settled_draft() is not None and not self._fresh(revision):
+                await self.publish(op, "stale")
+                return
         elif op in _EDITS:
             edit = _edit(studio, op, message)
             ok = edit is not None and await studio.update_agenda(edit, authorized=self.current)
         elif op in ("choose_cover", "choose_journal"):
             ok = await studio.choose(op.removeprefix("choose_"), authorized=self.current)
         elif op in _READS:
-            request_id = await self._show(op)
-            ok = request_id is not None
+            # Delivery succeeded even if an intervening save made the
+            # feedback target stale. Only issue a receipt for a live card.
+            delivered = await self._show(op)
+            ok = delivered is not None
+            if ok and self.card is not None:
+                request_id = delivered
         elif op in ("compare", "review"):
             self.plan_requested = True
             ok = True
         else:
             return
         await self.publish(op, "ok" if ok else "unavailable", request_id,
-                           work_request=work_request, requested_at=requested_at)
+                           work_request=work_request, archive_request=archive_request, requested_at=requested_at)
 
 
 def visible(studio) -> bool:
@@ -533,4 +694,5 @@ async def handle(manager, websocket, message, *, available=lambda: True):
             _log.warning("Local studio action unavailable")
             # The socket may already be gone. Attempt one failure notice, never replay the action.
             with suppress(Exception):
-                await page.publish(op, "unavailable", work_request=work_request)
+                await page.publish(op, "unavailable", work_request=work_request,
+                                   archive_request=_archive_request(message))

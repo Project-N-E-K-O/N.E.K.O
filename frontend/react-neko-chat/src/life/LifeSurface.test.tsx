@@ -463,6 +463,223 @@ it('retires compact hit regions after the studio disappears without clearing a r
   }
 });
 
+it.each(['compact', 'full'] as const)('waits for the actual %s draft or rest before offering draft actions', mode => {
+  const rest = { ...archived, working: false, activity: {
+    state: 'resting', mood: 'tired', next: 'journal', resumable: [],
+  } } satisfies Partial<LifeSnapshot>;
+  push({ ...rest, mode: 'leisure' });
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('work');
+  push({ ...rest, revision: 'r2', op: 'work', result: 'ok', opening: 'pending' });
+  expect(button('toggle')).toHaveTextContent('Preparing');
+  expect(button('leisure')).toBeEnabled();
+  expect(button('feedback_options')).toBeNull();
+  expect(button('archive')).toBeNull();
+  expect(screen.queryByText(/tired/i)).toBeNull();
+  push({ ...rest, revision: 'r3' });
+  expect(button('toggle')).toHaveTextContent('On a break');
+  expect(button('choose_cover')).toHaveTextContent('Reopen cover draft');
+  expect(button('feedback_options')).toBeEnabled();
+  expect(button('archive')).toBeEnabled();
+  expect(ops()).toEqual(['work']);
+});
+
+it('shows rest quietly and lets the user resume a current draft even when nothing was shelved', () => {
+  push({ working: false, activity: { state: 'resting', mood: 'tired', next: 'journal', resumable: [], reason: 'fatigue' } });
+  render(<LifeSurface messages={[]} />);
+  expect(button('toggle')).toHaveTextContent('On a break');
+  expect(document.querySelector('[data-life-panel]')).toBeNull();
+  click('toggle');
+  expect(screen.getByText(/tired/i)).toBeVisible();
+  expect(screen.getByText(/work on this story/i)).toBeVisible();
+  expect(button('choose_cover')).toHaveTextContent('Reopen cover draft');
+  expect(button('choose_journal')).toBeVisible();
+  expect(button('feedback_options')).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  click('choose_cover');
+  expect(ops()).toEqual(['choose_cover']);
+  push({ revision: 'r2', op: 'choose_cover', result: 'ok',
+    activity: { state: 'creating', mood: 'hopeful', next: null, resumable: [] } });
+  expect(button('choose_cover')).toBeNull();
+  expect(button('toggle')).not.toHaveTextContent('On a break');
+});
+
+it('keeps an earlier change of direction separate from what is being made now', () => {
+  push({ activity: { state: 'shelved', next: 'cover', reason: 'set_aside', resumable: ['journal'] } });
+  render(<LifeSurface messages={[]} />);
+  click('toggle');
+  expect(screen.getByText(/Creating/)).toBeVisible();
+  expect(screen.getByText(/on hold/)).toBeVisible();
+  expect(button('choose_journal')).toHaveTextContent('Reopen story draft');
+  push({ activity: { state: 'switched', next: 'cover', reason: 'variety', resumable: ['journal'] } });
+  expect(screen.getByText('Trying a new direction')).toBeVisible();
+  expect(screen.queryByText(/I started a new draft/)).toBeNull();
+  push({ can_browse_archive: true, activity: { state: 'creating', next: 'cover', reason: 'fresh_start', resumable: [] } });
+  expect(screen.getByText(/I started a new draft/)).toBeVisible();
+  expect(button('archive')).toBeVisible();
+  expect(button('choose_cover')).toBeNull();
+  push({ working: false, work: { ...base.work!, complete: true },
+    activity: { state: null, next: null, reason: 'finished', resumable: ['journal'] } });
+  expect(screen.getByText(/haven’t picked the next one/)).toBeVisible();
+  expect(screen.queryByText(/break/)).toBeNull();
+  push({ working: false, work: { ...base.work!, complete: true },
+    activity: { state: null, next: 'cover', reason: 'naming_due', resumable: [] } });
+  expect(screen.getByText(/pick the title together/)).toBeVisible();
+  expect(screen.queryByText(/work on this cover/)).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each(['compact', 'full'] as const)('binds optional direction changes to the rendered %s work and waits for acknowledgement', mode => {
+  const work = { ...base.work!, feedback: null };
+  const feedback = (value: string) => document.querySelector<HTMLButtonElement>('[data-life-value="' + value + '"]')!;
+  push({ work });
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('feedback_options');
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(feedback('encourage'));
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r1' }),
+    { op: 'feedback', work_key: 'a', value: 'encourage' });
+  expect(feedback('encourage')).toHaveAttribute('aria-pressed', 'false');
+  expect(feedback('redirect')).toBeDisabled();
+  push({ revision: 'r2', op: 'feedback', result: 'ok', work: { ...work, feedback: 'encourage' } });
+  expect(feedback('encourage')).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(feedback('redirect'));
+  push({ revision: 'r3', op: 'feedback', result: 'ok', work: { ...work, feedback: 'redirect' } });
+  expect(feedback('redirect')).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(feedback('clear'));
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'r3' }),
+    { op: 'feedback', work_key: 'a', value: 'clear' });
+  push({ revision: 'r4', op: 'feedback', result: 'ok', work });
+  expect(feedback('clear')).toBeNull();
+  expect(feedback('redirect')).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(feedback('encourage'));
+  push({ revision: 'r5', op: 'feedback', result: 'stale', work: { ...work, key: 'b' } });
+  expect(screen.getByText(/The work changed/)).toBeVisible();
+  expect(button('feedback_options')).toHaveAttribute('aria-expanded', 'false');
+  expect(ops()).toEqual(['feedback', 'feedback', 'feedback', 'feedback']);
+});
+
+const newer = { key: 'arch-A', kind: 'cover', title: 'Moon', stage: 2, created: '2026-12-03',
+  seconds: 905, position: 1, has_prev: false, has_next: true } as const;
+const older = { ...newer, key: 'arch-B', seconds: 901, position: 2, has_prev: true, has_next: false };
+const archived = { can_browse_archive: true, work: { ...base.work!, feedback: null } };
+function archiveToken() {
+  const action = send.mock.calls[send.mock.calls.length - 1][1];
+  if (!('archive_request' in action)) throw new Error('Expected a correlated archive command');
+  return action.archive_request;
+}
+
+it.each(['full', 'compact'] as const)('pages over read-only originals separately from the current %s work', mode => {
+  push({});
+  render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  expect(button('archive')).toBeNull();
+  push(archived);
+  expect(send).not.toHaveBeenCalled();
+  click('archive');
+  push({ ...archived, op: 'archive', archive_request: archiveToken(), archive: newer, result: 'ok' });
+  expect(screen.getByText('Draft 1')).toBeVisible();
+  expect(screen.getByText(/view-only/)).toBeVisible();
+  expect(screen.getByText(/Started on 2026-12-03/)).toBeVisible();
+  expect(screen.getByText(/00:15:05/)).toBeVisible();
+  expect(button('feedback_options')).toBeNull();
+  expect(button('choose_journal')).toBeNull();
+  expect(button('show_work')).toBeNull();
+  expect(button('archive_newer')).toBeDisabled();
+  click('archive_older');
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+    op: 'archive', direction: 'older', archive_key: newer.key,
+  }));
+  push({ ...archived, op: 'archive', archive_request: archiveToken(), archive: older, result: 'ok' });
+  push(archived); // A regular snapshot can omit the page without changing the revision.
+  expect(screen.getByText('Draft 2')).toBeVisible();
+  expect(screen.getByText(/00:15:01/)).toBeVisible();
+  expect(button('archive_older')).toBeDisabled();
+  click('show_archive');
+  expect(send).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+    op: 'show_archive', archive_key: older.key,
+  }));
+  push({ ...archived, op: 'show_archive', archive_request: archiveToken(), result: 'ok', request_id: 'read-only' });
+  click('toggle');
+  expect(button('feedback_options')).toBeVisible();
+  click('show_work');
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ work: archived.work }), { op: 'show_work' });
+  expect(ops()).toEqual(['archive', 'archive', 'show_archive', 'show_work']);
+});
+
+it('drops an unfinished archive read when the chat folds without blocking the next request', () => {
+  push(archived);
+  const { rerender } = render(<App chatSurfaceMode="compact" messages={[]} />);
+  click('toggle');
+  click('archive');
+  const first = archiveToken();
+  rerender(<App chatSurfaceMode="minimized" messages={[]} />);
+  push({ ...archived, op: 'archive', archive_request: first, archive: newer, result: 'ok' });
+  rerender(<App chatSurfaceMode="full" messages={[]} />);
+  click('toggle');
+  expect(button('show_archive')).toBeNull();
+  expect(button('archive')).toBeEnabled();
+  click('archive');
+  const second = archiveToken();
+  expect(second).not.toBe(first);
+  push({ ...archived, op: 'archive', archive_request: second, archive: older, result: 'ok' });
+  expect(button('show_archive')).toBeEnabled();
+});
+
+it.each(['timeout', 'stale'])('drops an unusable archive cursor after a page turn (%s)', reason => {
+  vi.useFakeTimers();
+  try {
+    push(archived);
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('archive');
+    push({ ...archived, op: 'archive', archive_request: archiveToken(), archive: newer, result: 'ok' });
+    click('archive_older');
+    const pending = archiveToken();
+    if (reason === 'timeout') act(() => vi.advanceTimersByTime(15_001));
+    else push({ ...archived, op: 'archive', archive_request: pending, result: 'stale' });
+    expect(button('show_archive')).toBeNull();
+    expect(button('archive')).toBeEnabled();
+    click('archive');
+    const next = archiveToken();
+    push({ ...archived, op: 'archive', archive_request: pending, archive: older, result: 'ok' });
+    expect(button('show_archive')).toBeNull();
+    push({ ...archived, op: 'archive', archive_request: next, archive: newer, result: 'ok' });
+    expect(button('show_archive')).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('ignores dismissed, superseded and stale archive responses without opening history', () => {
+  const openHistory = vi.fn();
+  push(archived);
+  render(<LifeSurface messages={[]} openHistory={openHistory} />);
+  click('toggle');
+  click('archive');
+  const first = archiveToken();
+  click('close');
+  click('toggle');
+  click('archive');
+  const second = archiveToken();
+  expect(second).not.toBe(first);
+  push({ ...archived, op: 'archive', archive_request: first, archive: newer, result: 'ok' });
+  expect(button('show_archive')).toBeNull();
+  push({ ...archived, op: 'archive', archive_request: second, archive: older, result: 'ok' });
+  click('show_archive');
+  const retired = archiveToken();
+  click('archive_back');
+  push({ ...archived, op: 'show_archive', archive_request: retired, result: 'ok', request_id: 'late' });
+  expect(button('show_work')).toBeVisible();
+  click('archive');
+  push({ ...archived, op: 'archive', archive_request: archiveToken(), archive: newer, result: 'ok' });
+  push({ ...archived, revision: 'r2' });
+  expect(button('show_archive')).toBeNull();
+  expect(openHistory).not.toHaveBeenCalled();
+});
+
 it('refreshes a promise when the shelf is opened the next day and keeps the named original separate from the active draft', () => {
   const appointment = { reserved_for: '2026-12-31', reserved_title: 'Moon', can_reserve: false };
   push(appointment);
@@ -537,6 +754,56 @@ it('counts a visible quiet discovery, never a hidden/minimized one', () => {
   expect(toggle).toHaveAttribute('aria-expanded', 'false');
 });
 
+it.each(['compact', 'full'] as const)('shows a delivered %s original without granting feedback during a save', mode => {
+  push({});
+  const work: ChatMessage = { id: 'plugin-blocks-hobby:life:original-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+    blocks: [{ type: 'image', alt: 'Saved original', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+  const { rerender } = render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('show_work');
+  rerender(<App chatSurfaceMode={mode} messages={[work]} />);
+  if (mode === 'compact') expect(screen.queryByAltText('Saved original')).toBeNull();
+  push({ op: 'show_work', result: 'ok', revision: 'saving' });
+  expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
+  const original = screen.getByAltText('Saved original');
+  expect(watched.has(original)).toBe(false);
+  fireEvent.load(original);
+  expect(ops()).toEqual(['show_work']);
+});
+
+it('does not reopen history for an earlier draft after the chat was folded during delivery', () => {
+  push({});
+  const compact = <App chatSurfaceMode="compact" compactChatState="input" messages={[]} />;
+  const { rerender } = render(compact);
+  const handle = () => document.querySelector('.compact-history-visibility-handle');
+  expect(handle()).toHaveAttribute('aria-expanded', 'false');
+  click('toggle');
+  click('show_work');
+  rerender(<App chatSurfaceMode="minimized" messages={[]} />);
+  push({ op: 'show_work', result: 'ok', revision: 'saving' });
+  push({ revision: 'saved' });
+  push({ revision: 'another', work: { ...base.work!, key: 'b' } });
+  rerender(compact);
+  expect(handle()).toHaveAttribute('aria-expanded', 'false');
+  expect(ops()).toEqual(['show_work']);
+});
+
+it.each(['saved', 'switched', 'replaced'] as const)('reveals a delivery once, only on the requesting page (%s)', next => {
+  const openHistory = vi.fn();
+  push({});
+  render(<LifeSurface messages={[]} openHistory={openHistory} />);
+  click('toggle');
+  click('show_book');
+  act(() => {
+    push({ op: 'show_book', result: 'ok', revision: 'saving', work: null });
+    push({ revision: 'saved', lanlan_name: next === 'switched' ? 'B' : 'A' });
+    if (next === 'replaced') push({ work: { ...base.work!, key: 'b' } });
+  });
+  push({ revision: 'updated' });
+  expect(openHistory).toHaveBeenCalledTimes(next === 'saved' ? 1 : 0);
+  expect(ops()).toEqual(['show_book']);
+});
+
 it.each(['compact', 'full'] as const)('acknowledges only the matching rendered %s original after image load', mode => {
   push({});
   const id = 'hobby:life:ab12';
@@ -600,26 +867,37 @@ it.each(['pending', 'ok', 'unavailable', 'send failure', 'timeout', 'revision', 
   },
 );
 
-it.each(['unavailable', 'ok'] as const)('keeps a loading original only if the book does not replace it (%s)', result => {
-  push({});
+it.each([
+  ['show_book', 'unavailable'], ['show_book', 'ok'], ['archive', 'unavailable'], ['archive', 'ok'],
+  ['archive', 'dismissed'],
+] as const)('keeps a loading original only if %s does not replace it (%s)', (op, result) => {
+  push(archived);
   const id = 'hobby:life:loading';
   const work: ChatMessage = { id: 'plugin-blocks-' + id + '-1-1', role: 'system', author: 'N.E.K.O.', time: '',
     blocks: [{ type: 'image', alt: 'Still loading', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
   render(<App chatSurfaceMode="full" messages={[work]} />);
   click('toggle');
   click('show_work');
-  push({ op: 'show_work', request_id: id, result: 'ok' });
+  push({ ...archived, op: 'show_work', request_id: id, result: 'ok' });
   const image = screen.getByAltText('Still loading');
   const observe = watched.get(image)!;
   observe(true);
   click('toggle');
-  click('show_book');
-  push({ op: 'show_book', result, request_id: result === 'ok' ? 'hobby:life:book' : undefined });
+  click(op);
+  if (op === 'archive') {
+    const archive_request = archiveToken();
+    if (result === 'dismissed') click('close');
+    push({ ...archived, op, result: result === 'dismissed' ? 'ok' : result, archive_request,
+      archive: result === 'unavailable' ? undefined : newer });
+    if (result === 'dismissed') expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
+  } else {
+    push({ ...archived, op, result, request_id: result === 'ok' ? 'hobby:life:book' : undefined });
+  }
   Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 300 } });
   fireEvent.load(image);
   observe(true);
-  expect(ops()).toEqual(result === 'ok' ? ['show_work', 'show_book'] : ['show_work', 'show_book', 'opened']);
-  if (result !== 'ok') expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+  expect(ops()).toEqual(result === 'unavailable' ? ['show_work', op, 'opened'] : ['show_work', op]);
+  if (result === 'unavailable') expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
 });
 
 it('waits for the matching cover to be visible after changing layouts', () => {

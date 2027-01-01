@@ -5,7 +5,7 @@ import base64
 import json
 import sqlite3
 from contextlib import closing, contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -19,6 +19,23 @@ from tests.support.loop_waits import wait_until
 from tests.unit.test_installed_work import _role, _say
 
 
+def _studio_wall_time(today, seconds):
+    """Start at noon. A calendar jump advances at least to the next midnight.
+
+    A 20-hour gap can already cross that boundary. Do not add another day
+    to the gap or turn the calendar jump into earned desk seconds.
+    """
+    origin = datetime.combine(today(), time(12)).timestamp()
+
+    def read():
+        nonlocal origin
+        elapsed = seconds()
+        origin = max(origin, datetime.combine(today(), time.min).timestamp() - elapsed)
+        return origin + elapsed
+
+    return read
+
+
 @pytest.fixture
 def desk(tmp_path, monkeypatch):
     from utils import preferences
@@ -30,6 +47,7 @@ def desk(tmp_path, monkeypatch):
     monkeypatch.delenv("NEKO_FOCUS_TIMER", raising=False)
     now = [0.0]
     day = [date(2026, 12, 14)]
+    wall_time = _studio_wall_time(lambda: day[0], lambda: now[0])
     original = install_work.WorkDesk
     monkeypatch.setattr(install_work, "WorkDesk", lambda owner: original(owner, clock=lambda: now[0]))
 
@@ -42,6 +60,7 @@ def desk(tmp_path, monkeypatch):
         install_life.install(owner)
         life = owner.component("life")
         life.today = lambda: day[0]
+        life.wall_time = wall_time
         return owner, life
 
     return open_role, settings, now, day
@@ -775,6 +794,48 @@ async def test_opening_a_busy_draft_restarts_only_confirmed_work(desk, monkeypat
         _say(owner, "/neko leisure")
         await studio.settle()
         assert ledger.read(draft.id).seconds == 900
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_refusal", ["continue", "leave", "switch"])
+async def test_busy_open_survives_a_refused_text_pick_without_replaying_it(desk, monkeypatch, after_refusal):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    monkeypatch.setattr(install_life, "_BUSY_RETRIES", (0.2, 0.4))
+    try:
+        _say(owner, "/neko cover")
+        await studio.settle()
+        book = HobbyLedger(*studio.identity, create=False)
+        original = book.read()
+        with _locked_book(book, monkeypatch):
+            _say(owner, "/neko work")
+            await studio.wait_active_save()
+            assert studio._retry is not None
+            now[0] += 20
+            refused = _say(owner, "/neko journal")
+            await studio.wait_active_save()
+            assert not studio.working and studio.pending_seconds() == 0
+            now[0] += 90
+        if after_refusal == "leave":
+            _say(owner, "/neko leisure")
+        elif after_refusal == "switch":
+            _say(owner, "/neko journal")
+        # No extra input, refresh or settle() to restart the original opening.
+        await wait_until(lambda: not studio.writing, 2)
+        if after_refusal == "leave":
+            assert not studio.working and book.read() == original
+        elif after_refusal == "switch":
+            assert studio.working and book.read().kind == "journal"
+            assert book.read(original.id).seconds == original.seconds
+        else:
+            assert studio.working and book.read() == original
+            assert json.loads(refused())["studio"] == "unavailable"
+            now[0] += 10
+            _say(owner, "/neko leisure")
+            await studio.settle()
+            assert book.read().id == original.id and book.read().seconds == 10
     finally:
         await owner.aclose()
 

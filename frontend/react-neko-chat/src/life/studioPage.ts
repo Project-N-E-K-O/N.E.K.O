@@ -10,11 +10,14 @@ export const send = (view: LifeSnapshot, action: LifeAction) =>
 
 type Stop = 'leisure' | 'disable';
 type Request = { action: LifeAction; from: LifeSnapshot; interrupt?: Stop };
-type Card = { id: string; revision: string };
+// A successful read reveals the original. Only a current feedback target has an ID.
+type Card = { id: string | undefined; revision: string };
+export type ArchivePage = { revision: string; entry: NonNullable<LifeSnapshot['archive']> | null };
 type State = {
   view: LifeSnapshot | null;
   request?: Request;
   card?: Card;
+  archive?: ArchivePage;
   error?: 'stale' | 'unavailable';
 };
 let workSequence = 0;
@@ -26,22 +29,37 @@ export function createStudioPage() {
   let timer: number | undefined;
   let ambiguousWork = false;
   let revealed: Card | undefined;
+  let archiveForCard: string | undefined;
   const listeners = new Set<() => void>();
 
   function publish(next: Omit<State, 'card'>, card: Card | null = state.card ?? null) {
     // A request can fail before the host accepts it. Keep watching the
     // original until a different subject or a successful action replaces it.
-    if (card && card === state.card && (
-      next.view?.lanlan_name !== state.view?.lanlan_name || next.view?.revision !== card.revision
-      || next.view.work?.key !== state.view?.work?.key
-    )) card = null;
-    if (card !== state.card) revealed = undefined;
+    if (card && card === state.card) {
+      // A save may briefly hide the work and restore it before React paints.
+      // This exception ends when the requesting surface folds or the draft changes.
+      const workChanged = next.view?.work?.key !== state.view?.work?.key;
+      const awaitingPaint = !card.id && revealed !== card && listeners.size > 0
+        && (!workChanged || !state.view?.work);
+      if (!next.view || next.view.lanlan_name !== state.view?.lanlan_name
+        || (!awaitingPaint && (workChanged || next.view.revision !== card.revision))) card = null;
+    }
+    // Folding the panel cancels navigation, but a successful read still
+    // retires the original the server associated with that request.
+    if (card && card === state.card && archiveForCard && next.view?.op === 'archive'
+      && next.view.archive_request === archiveForCard && next.view.result === 'ok') card = null;
+    if (card !== state.card) {
+      revealed = undefined;
+      archiveForCard = undefined;
+    }
     if (next.request?.action !== state.request?.action) {
       window.clearTimeout(timer);
       if (next.request) {
         timer = window.setTimeout(() => {
           if (state.request?.action.op === 'work') ambiguousWork = true;
-          publish({ view: state.view, error: 'unavailable' });
+          // A timed-out page turn may already have moved the host cursor.
+          const archive = state.request?.action.op === 'archive' ? undefined : state.archive;
+          publish({ view: state.view, archive, error: 'unavailable' });
         }, 15000);
       }
     }
@@ -51,8 +69,11 @@ export function createStudioPage() {
 
   function start(view: LifeSnapshot, action: LifeAction, interrupt?: Stop) {
     if (action.op === 'work') action = { op: 'work', work_request: 'work_' + ++workSequence };
-    if (send(view, action)) publish({ view, request: { action, from: view, interrupt } });
-    else publish({ view, error: 'unavailable' });
+    const archive = 'archive_request' in action ? state.archive : undefined;
+    if (send(view, action)) {
+      if (action.op === 'archive' && state.card) archiveForCard = action.archive_request;
+      publish({ view, archive, request: { action, from: view, interrupt } });
+    } else publish({ view, archive, error: 'unavailable' });
   }
 
   function receive() {
@@ -64,12 +85,27 @@ export function createStudioPage() {
       publish({ view });
       return;
     }
+    const archive = view.can_browse_archive && state.archive?.revision === view.revision ? state.archive : undefined;
     if (!request) {
       if (view.op === 'work') ambiguousWork = false;
-      publish({ ...state, view });
+      publish({ ...state, view, archive });
       return;
     }
     const { action, from, interrupt } = request;
+    if ('archive_request' in action) {
+      if (!view.can_browse_archive || view.creation_enabled !== true || from.revision !== view.revision) {
+        publish({ view });
+        return;
+      }
+      if (view.archive_request !== action.archive_request) {
+        publish({ ...state, view, archive });
+        return;
+      }
+      if (view.op === action.op && view.result === 'stale') {
+        publish({ view, error: 'stale' });
+        return;
+      }
+    }
     const entering = action.op === 'work';
     if (entering && (from.creation_enabled !== view.creation_enabled
       || from.creation_locked !== view.creation_locked)) {
@@ -97,8 +133,11 @@ export function createStudioPage() {
       // Work mode can take effect even if opening the draft needs a retry.
       start(view, { op: interrupt }, interrupt);
     } else if (view.result !== 'ok' && !(entering && view.mode === 'work' && view.result === 'unavailable')) {
-      publish({ view, error: view.result === 'stale' ? 'stale' : 'unavailable' });
-    } else if (view.request_id && action.op.startsWith('show_')) {
+      publish({ view, archive, error: view.result === 'stale' ? 'stale' : 'unavailable' });
+    } else if (action.op === 'archive') {
+      if (view.archive === undefined) publish({ view, archive, error: 'unavailable' });
+      else publish({ view, archive: { revision: view.revision, entry: view.archive } }, null);
+    } else if (view.result === 'ok' && action.op.startsWith('show_')) {
       publish({ view }, { id: view.request_id, revision: view.revision });
     } else {
       publish({ view }, action.op === 'sync' ? state.card : null);
@@ -115,6 +154,10 @@ export function createStudioPage() {
       };
     },
     read: () => state,
+    dismissArchive() {
+      if (state.request && 'archive_request' in state.request.action) publish({ view: state.view });
+      else if (state.archive) publish({ ...state, archive: undefined, error: undefined });
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -136,7 +179,7 @@ export function createStudioPage() {
       return true;
     },
     opened(card: Card) {
-      if (state.card !== card || !state.view) return;
+      if (state.card !== card || !state.view || !card.id) return;
       if (send(state.view, { op: 'opened', request_id: card.id })) publish(state, null);
     },
   };

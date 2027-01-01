@@ -3,7 +3,7 @@ import type { LifeAction, LifePlan, LifeSnapshot } from '@neko/shared-contracts'
 import { i18n } from '../i18n';
 import type { ChatMessage } from '../message-schema';
 import { NekoIcon } from '../ui/NekoIcon';
-import { createStudioPage, send } from './studioPage';
+import { type ArchivePage, createStudioPage, send } from './studioPage';
 import './LifeSurface.css';
 
 type Props = {
@@ -11,6 +11,7 @@ type Props = {
   openHistory?: (opts: { persist: boolean }) => void;
   historyOpen?: boolean;
 };
+let archiveSequence = 0;
 const tr = (key: string, fallback: string, vars?: Record<string, string>) => i18n('lifeSurface.' + key, fallback, vars);
 
 type Page = ReturnType<typeof createStudioPage>;
@@ -70,9 +71,10 @@ export function LifeSurface(props: Props) {
 
 type StudioProps = Props & ReturnType<Page['read']> & { view: LifeSnapshot; channel: Page };
 
-function Studio({ channel, view, request, error, card, messages, openHistory, historyOpen = true }: StudioProps) {
+function Studio({ channel, view, request, error, card, archive, messages, openHistory, historyOpen = true }: StudioProps) {
   const panelId = useId();
   const [open, setOpen] = useState(false);
+  const [feedbackFor, setFeedbackFor] = useState<string | null>(null);
   const busy = request?.action.op;
   const root = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -89,14 +91,22 @@ function Studio({ channel, view, request, error, card, messages, openHistory, hi
   const work = preparing ? null : view.work;
   const working = !preparing && view.working;
   const discover = view.discover && view.mode === 'leisure' && work?.complete;
+  const canBrowse = enabled && !preparing && view.can_browse_archive === true;
+  const page = canBrowse && archive?.revision === revision ? archive : null;
+  const activity = enabled && !preparing ? view.activity : null;
+  const resting = activity?.state === 'resting' && !working;
+  const canResume = (kind: NonNullable<LifeSnapshot['work']>['kind']) =>
+    activity?.resumable.includes(kind) || (resting && work?.kind === kind && !work.complete);
+  const feedbackOpen = !!work && feedbackFor === work.key;
   const locked = view.creation_locked !== false || typeof view.creation_enabled !== 'boolean';
   const shelf = tr('shelf', 'Studio');
   const kind = work?.kind === 'cover' ? tr('cover', 'Playlist cover') : tr('story', 'Short story');
   const status = preparing ? tr('preparing', 'Preparing')
+    : resting ? tr('resting', 'On a break')
     : !work ? tr('idle', 'No draft yet.') : work.complete ? tr('ready', 'Finished')
     : working ? tr('working', 'Creating') : tr('paused', 'Paused');
   const activeLabel = work?.kind === 'cover' ? tr('coverShort', 'Cover') : kind;
-  const label = preparing ? status : discover ? tr('discover', 'New work') : working && work ? activeLabel : shelf;
+  const label = discover ? tr('discover', 'New work') : preparing || resting ? status : working && work ? activeLabel : shelf;
 
   const compact = !!openHistory;
   useEffect(() => {
@@ -108,7 +118,7 @@ function Studio({ channel, view, request, error, card, messages, openHistory, hi
       // replacement studio in the same commit will report its own geometry.
       if (!root.current && !document.querySelector('.life-studio.is-compact')) refresh();
     };
-  }, [compact, open, view, error, entering]);
+  }, [compact, open, view, error, entering, feedbackOpen, page]);
 
   useEffect(() => {
     if (!view.reserved_for) return;
@@ -133,7 +143,7 @@ function Studio({ channel, view, request, error, card, messages, openHistory, hi
 
   useEffect(() => {
     // Compact history replaces its DOM after closing, often without a new message.
-    if (!historyOpen || !card || card.revision !== revision) return;
+    if (!historyOpen || !card?.id || card.revision !== revision) return;
     // The existing adapter assigns system posts plugin-blocks-<request_id>-<time>-<seq>.
     const prefix = 'plugin-blocks-' + card.id + '-';
     const item = messages.find(message => message.role === 'system' && message.id.startsWith(prefix));
@@ -166,11 +176,23 @@ function Studio({ channel, view, request, error, card, messages, openHistory, hi
     };
   }, [open]);
 
+  // Browsing ends when the panel closes. A pending work interruption
+  // belongs to the window and must survive the same layout change.
+  useLayoutEffect(() => open && canBrowse ? channel.dismissArchive : undefined, [channel, open, canBrowse]);
+
   function act(action: LifeAction) {
     if (blocked && !(canInterrupt && (action.op === 'leisure' || action.op === 'disable'))) return;
     channel.act(view, action, preparing);
   }
-  const button = (op: Exclude<LifeAction['op'], 'opened' | 'choose'>, text: React.ReactNode) =>
+  function readArchive(direction?: 'older' | 'newer' | 'show') {
+    const archive_request = 'archive_' + ++archiveSequence;
+    if (!direction) act({ op: 'archive', archive_request });
+    else if (page?.entry) {
+      const ref = { archive_request, archive_key: page.entry.key };
+      act(direction === 'show' ? { op: 'show_archive', ...ref } : { op: 'archive', direction, ...ref });
+    }
+  }
+  const button = (op: Exclude<LifeAction['op'], 'opened' | 'choose' | 'feedback' | 'archive' | 'show_archive'>, text: React.ReactNode) =>
     <button type="button" disabled={op === 'leisure' ? !canInterrupt : blocked}
       data-life-action={op} onClick={() => act({ op })}>{text}</button>;
 
@@ -186,32 +208,42 @@ function Studio({ channel, view, request, error, card, messages, openHistory, hi
           if (!open && view.reserved_for) act({ op: 'sync' });
           setOpen(!open);
         }}>
-        <NekoIcon name={!working ? 'book' : work?.kind === 'cover' ? 'palette' : 'pen'} entry />
+        <NekoIcon name={resting ? 'cup' : !working ? 'book' : work?.kind === 'cover' ? 'palette' : 'pen'} entry />
         <span>{label}</span>
       </button>
       {open && <section id={panelId} aria-label={shelf} data-life-panel="" aria-busy={!!busy}
         data-compact-geometry-owner="surface" data-compact-geometry-item="lifePanel">
         <div className="life-row life-heading">
-          <strong>{shelf}</strong>
-          {entering || view.mode === 'work' ? button('leisure', tr('leisure', 'Back to leisure'))
+          <strong>{page?.entry ? tr('archiveNumber', 'Draft {{number}}', { number: String(page.entry.position) }) : shelf}</strong>
+          {page ? <button type="button" data-life-action="archive_back" onClick={channel.dismissArchive}>
+            {tr('backToDesk', 'Back to studio')}</button>
+            : entering || view.mode === 'work' ? button('leisure', tr('leisure', 'Back to leisure'))
             : button('work', tr('work', 'Work together'))}
           <button type="button" data-life-action="close" aria-label={tr('close', 'Close')}
             onClick={() => { setOpen(false); toggle.current?.focus(); }}><NekoIcon name="x" /></button>
         </div>
-        {enabled && <>
+        {page ? <Archive entry={page.entry} read={readArchive} busy={!!busy} /> : enabled && <>
           <div className="life-draft">
-            <NekoIcon name={!work ? 'book' : work.kind === 'cover' ? 'palette' : 'pen'} entry />
+            <NekoIcon name={resting ? 'cup' : !work ? 'book' : work.kind === 'cover' ? 'palette' : 'pen'} entry />
             <div>
               {work && <b>{work.title}</b>}
               <span role={preparing ? 'status' : undefined}>{[work && kind, status, work && !work.complete &&
                 tr('stage', 'Stage {{stage}}', { stage: String(work.stage) })].filter(Boolean).join(' · ')}</span>
+              {activity && <Activity activity={activity} />}
+              {work?.key && work.feedback !== undefined &&
+                <WorkFeedback key={work.key} work={work} busy={!!busy} open={feedbackOpen}
+                  toggle={() => setFeedbackFor(feedbackOpen ? null : work.key)} act={act} />}
             </div>
           </div>
           <div className="life-row">
             {work && button('show_work', tr('open', 'View original'))}
             {button('show_book', tr('book', 'Sketchbook'))}
-            {(!work || work.complete || work.kind !== 'cover') && button('choose_cover', tr('chooseCover', 'Draw a cover'))}
-            {(!work || work.complete || work.kind !== 'journal') && button('choose_journal', tr('chooseJournal', 'Write a story'))}
+            {canBrowse && <button type="button" data-life-action="archive" disabled={!!busy}
+              onClick={() => readArchive()}>{tr('viewDraft', 'View earlier drafts')}</button>}
+            {canResume('cover') ? button('choose_cover', tr('resumeCover', 'Reopen cover draft'))
+              : (!work || work.complete || work.kind !== 'cover') && button('choose_cover', tr('chooseCover', 'Draw a cover'))}
+            {canResume('journal') ? button('choose_journal', tr('resumeJournal', 'Reopen story draft'))
+              : (!work || work.complete || work.kind !== 'journal') && button('choose_journal', tr('chooseJournal', 'Write a story'))}
           </div>
           {view.can_reserve && button('reserve', tr('reserve', 'Name the cover together tomorrow'))}
           {view.reserved_for && <div className="life-section">
@@ -250,7 +282,7 @@ function Studio({ channel, view, request, error, card, messages, openHistory, hi
         </>}
         {(error || failed) && <span role="status">{error === 'stale' ? tr('stale', 'The work changed. Choose again.')
           : tr('unavailable', 'Unavailable. Please try again later.')}</span>}
-        <div className="life-row life-setting">
+        {!page && <div className="life-row life-setting">
           <span>{tr('creation', 'Creative projects for all characters')}</span>
           {locked ? <small>{view.creation_locked ? tr('locked', 'Disabled by the system')
             : tr('unavailable', 'Unavailable. Please try again later.')}</small> :
@@ -258,10 +290,104 @@ function Studio({ channel, view, request, error, card, messages, openHistory, hi
               aria-label={tr('creation', 'Creative projects for all characters')}
               data-life-action={enabled ? 'disable' : 'enable'}
               onClick={() => act({ op: enabled ? 'disable' : 'enable' })} />}
-        </div>
+        </div>}
       </section>}
     </div>
   );
+}
+
+function Archive({ entry, read, busy }: {
+  entry: ArchivePage['entry'];
+  read: (direction: 'older' | 'newer' | 'show') => void;
+  busy: boolean;
+}) {
+  if (!entry) return <span>{tr('archiveEmpty', 'No earlier drafts yet.')}</span>;
+  const duration = [Math.floor(entry.seconds / 3600), Math.floor(entry.seconds / 60) % 60, Math.floor(entry.seconds) % 60]
+    .map(value => String(value).padStart(2, '0')).join(':');
+  return <>
+    <div className="life-draft" data-life-archive="">
+      <NekoIcon name={entry.kind === 'cover' ? 'palette' : 'pen'} entry />
+      <div>
+        <b>{entry.title}</b>
+        <span>{tr('archivedDraft', 'Earlier draft (unfinished)')} · {tr('stage', 'Stage {{stage}}', { stage: String(entry.stage) })}</span>
+        <span>{tr('archiveDate', 'Started on {{date}}', { date: entry.created })}</span>
+        <span>{tr('archiveTime', 'Worked on for {{duration}}', { duration })}</span>
+      </div>
+    </div>
+    <small>{tr('viewOnly', 'A new draft uses this edition number. This earlier draft is view-only and can’t be resumed.')}</small>
+    <button type="button" data-life-action="show_archive" disabled={busy}
+      onClick={() => read('show')}>{tr('open', 'View original')}</button>
+    {(entry.has_prev || entry.has_next) && <div className="life-row">
+      <button type="button" data-life-action="archive_older" disabled={busy || !entry.has_next}
+        onClick={() => read('older')}>{tr('archiveOlder', 'Older draft')}</button>
+      <button type="button" data-life-action="archive_newer" disabled={busy || !entry.has_prev}
+        onClick={() => read('newer')}>{tr('archiveNewer', 'Newer draft')}</button>
+    </div>}
+  </>;
+}
+
+type ActivitySnapshot = NonNullable<LifeSnapshot['activity']>;
+const reasons: Record<NonNullable<ActivitySnapshot['reason']>, [string, string]> = {
+  requested: ['reasonRequested', 'You picked this one.'],
+  commitment: ['reasonCommitment', 'I’ll pick up this draft first.'],
+  continue: ['reasonContinue', 'There’s an unfinished draft.'],
+  interest: ['reasonInterest', 'I’ve been into this lately.'],
+  practice: ['reasonPractice', 'I’d like a bit more practice.'],
+  feedback: ['reasonFeedback', 'Your feedback on a piece helped me decide.'],
+  disposition: ['reasonDisposition', 'It suits my mood right now.'],
+  variety: ['reasonVariety', 'I feel like trying something different.'],
+  fatigue: ['reasonFatigue', 'A breather would feel good.'],
+  try_another: ['reasonTryAnother', 'Another idea caught my eye.'],
+  set_aside: ['reasonSetAside', 'The draft is saved for viewing later.'],
+  fresh_start: ['reasonFreshStart', 'I started a new draft. You can still view the earlier one.'],
+  checkpoint: ['reasonCheckpoint', 'The last step ran long. I’d like to check my progress sooner.'],
+  naming_due: ['reasonNamingDue', 'It’s time to pick the title together.'],
+  finished: ['reasonFinished', 'This piece is done. I haven’t picked the next one yet.'],
+};
+
+function Activity({ activity }: { activity: ActivitySnapshot }) {
+  // The last choice can coexist with active work on a different draft.
+  const change = activity.state === 'switched' ? tr('switched', 'Trying a new direction')
+    : activity.state === 'shelved' ? tr('shelved', 'A draft is on hold') : null;
+  const mood = activity.mood === 'steady' ? tr('moodSteady', 'Feeling calm')
+    : activity.mood === 'hopeful' ? tr('moodHopeful', 'Looking forward to it')
+    : activity.mood === 'discouraged' ? tr('moodDiscouraged', 'Considering a new direction')
+    : activity.mood === 'tired' ? tr('moodTired', 'A bit tired') : null;
+  const next = activity.next === 'cover' ? tr('nextCover', 'I’d like to work on this cover')
+    : activity.next === 'journal' ? tr('nextJournal', 'I’d like to work on this story')
+    : activity.next === 'rest' && activity.state !== 'resting' ? tr('nextRest', 'I’d like a short break next') : null;
+  const reason = activity.reason && reasons[activity.reason];
+  return <>
+    {(change || mood) && <span>{[change, mood].filter(Boolean).join(' · ')}</span>}
+    {next && activity.reason !== 'naming_due' && <span className="life-next">{next}</span>}
+    {Array.isArray(reason) && <span>{tr(...reason)}</span>}
+  </>;
+}
+
+function WorkFeedback({ work, open, busy, toggle, act }: {
+  work: NonNullable<LifeSnapshot['work']>;
+  open: boolean;
+  busy: boolean;
+  toggle: () => void;
+  act: (action: LifeAction) => void;
+}) {
+  const id = useId();
+  const label = tr('feedback', 'Your take on this work');
+  const choice = (value: Extract<LifeAction, { op: 'feedback' }>['value'], text: string) =>
+    <button type="button" data-life-action="feedback" data-life-value={value}
+      disabled={busy || work.feedback === value} aria-pressed={value === 'clear' ? undefined : work.feedback === value}
+      onClick={() => act({ op: 'feedback', value, work_key: work.key })}>{text}</button>;
+  return <>
+    <button type="button" data-life-action="feedback_options" aria-expanded={open}
+      aria-controls={open ? id : undefined} onClick={toggle}>
+      {label}<NekoIcon name={open ? 'chev-up' : 'chev-down'} />
+    </button>
+    {open && <div className="life-feedback" role="group" id={id} aria-label={label}>
+      {choice('encourage', tr('encourage', 'I like this direction'))}
+      {choice('redirect', tr('redirect', 'I’d like to see another idea'))}
+      {work.feedback && choice('clear', tr('undoFeedback', 'Undo feedback'))}
+    </div>}
+  </>;
 }
 
 function Plan({ plan, review }: { plan: LifePlan; review: React.ReactNode }) {

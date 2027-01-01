@@ -14,6 +14,7 @@ from starlette.websockets import WebSocketState
 from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import life_surface, runtime
 from tests.support.loop_waits import wait_until
+from tests.unit.test_installed_life import _studio_wall_time
 from tests.unit.test_installed_stage import work_clock  # noqa: F401
 from tests.unit.test_life_music import _motifs, _play
 from tests.unit.test_life_music import cache  # noqa: F401
@@ -36,6 +37,7 @@ def window(tmp_path, monkeypatch, work_clock):
     monkeypatch.setattr(preferences, "_get_preferences_write_path", lambda: str(path))
     (tmp_path / preferences.FIRST_WORK_MARKER).touch()
     work_clock.day = date(2026, 12, 17)
+    wall_time = _studio_wall_time(lambda: work_clock.day, lambda: work_clock.seconds)
 
     @asynccontextmanager
     async def open_role(key="a"):
@@ -55,6 +57,7 @@ def window(tmp_path, monkeypatch, work_clock):
         try:
             studio = owner.component("life")
             studio.today = lambda: work_clock.day
+            studio.wall_time = wall_time
             await _action(owner, "sync")
             yield owner, studio
         finally:
@@ -376,6 +379,28 @@ async def test_book_replaces_cover_feedback_only_after_delivery(window, work_clo
 
 
 @pytest.mark.asyncio
+async def test_book_delivery_is_not_a_receipt_for_an_unrelated_save(window, work_clock, monkeypatch):
+    async with window() as (owner, studio):
+        assert (await _action(owner, "work"))["working"]
+        render = owner.manager.render_chat_blocks
+
+        async def send_then_save(*args, **kwargs):
+            sent = await render(*args, **kwargs)
+            work_clock.seconds += 90
+            studio._checkpoint()
+            assert studio.writing
+            return sent
+
+        monkeypatch.setattr(owner.manager, "render_chat_blocks", send_then_save)
+        reply = await _action(owner, "show_book")
+        assert reply["result"] == "ok" and "request_id" not in reply
+        assert len(_frames(owner, "chat_blocks")) == 1
+        await studio.settle()
+        assert studio.work.seconds == 90
+        assert owner.component("life_surface").page.card is None
+
+
+@pytest.mark.asyncio
 async def test_delivered_book_retires_old_cover_even_when_the_desk_changes_during_send(window, work_clock, monkeypatch):
     async with window() as (owner, studio):
         assert (await _action(owner, "work"))["working"]
@@ -393,6 +418,7 @@ async def test_delivered_book_retires_old_cover_even_when_the_desk_changes_durin
         reply = await _action(owner, "show_book")
         assert len(_frames(owner, "chat_blocks")) == 2
         assert reply["mode"] == "work" and "request_id" not in reply
+        assert reply["result"] == "ok"
         await studio.settle()
         await _send_text(owner, "这次标题很好下次用蓝色")
         assert HobbyLedger(*studio.identity, create=False).preferences() == {}

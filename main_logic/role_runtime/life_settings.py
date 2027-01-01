@@ -170,6 +170,8 @@ def resume_creation(owner) -> None:
     studio = owner.component("life")
     if studio is not None and studio.disabled and fields(owner)["creation_enabled"] is True:
         studio.creation_changed(True)
+    elif studio is not None and not studio.disabled:
+        studio.resume_rest()
 
 
 async def change(owner, enabled: bool, *, current: Callable[[], bool]) -> bool:

@@ -5,7 +5,14 @@ export type LifeAction =
       | 'reserve' | 'reschedule' | 'cancel' | 'compare' | 'review' | 'restore' }
   | { op: 'work'; work_request?: string }
   | { op: 'opened'; request_id: string }
+  | { op: 'feedback'; work_key: string; value: Direction | 'clear' }
+  | { op: 'archive'; archive_request: string }
+  | { op: 'archive'; archive_request: string; archive_key: string; direction: 'older' | 'newer' }
+  | { op: 'show_archive'; archive_request: string; archive_key: string }
   | { op: 'choose'; choice: 0 | 1 };
+
+type Direction = 'encourage' | 'redirect';
+type WorkKind = 'cover' | 'journal';
 
 export interface LifePlan {
   next: 'cover_layout' | 'journal' | 'name_together';
@@ -31,7 +38,23 @@ export interface LifeSnapshot {
   working: boolean;
   /** Opening a draft can outlive the mode change. A settled snapshot stands on its own. */
   opening?: 'pending' | 'failed';
-  work: { key: string; kind: 'cover' | 'journal'; stage: number; complete: boolean; title: string } | null;
+  work: {
+    key: string;
+    kind: WorkKind;
+    stage: number;
+    complete: boolean;
+    title: string;
+    /** Absent when feedback is unavailable. Null means no direction was chosen. */
+    feedback?: Direction | null;
+  } | null;
+  activity?: {
+    state: 'creating' | 'resting' | 'switched' | 'shelved' | null;
+    next: WorkKind | 'rest' | null;
+    resumable: WorkKind[];
+    mood?: 'steady' | 'hopeful' | 'discouraged' | 'tired' | null;
+    reason?: 'requested' | 'commitment' | 'continue' | 'interest' | 'practice' | 'feedback' | 'disposition'
+      | 'variety' | 'fatigue' | 'try_another' | 'set_aside' | 'fresh_start' | 'checkpoint' | 'naming_due' | 'finished' | null;
+  } | null;
   discover: boolean;
   creation_enabled?: boolean | null;
   creation_locked?: boolean;
@@ -41,6 +64,20 @@ export interface LifeSnapshot {
   can_reschedule: boolean;
   can_postpone: boolean;
   can_compare: boolean;
+  can_browse_archive?: boolean;
+  archive_request?: string;
+  /** Only returned on an explicit page read, independent of the active work. */
+  archive?: {
+    key: string;
+    title: string;
+    kind: WorkKind;
+    stage: number;
+    created: string;
+    seconds: number;
+    position: number;
+    has_prev: boolean;
+    has_next: boolean;
+  } | null;
   choices: [string, string] | null;
   latest_alias: string | null;
   latest_title: string | null;

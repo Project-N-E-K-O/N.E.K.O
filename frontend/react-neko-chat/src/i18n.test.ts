@@ -57,6 +57,26 @@ describe('react-neko-chat i18n locale keys (C12-001)', () => {
     }
   });
 
+  it.each(Object.entries(LOCALES))('%s distinguishes creative choices, moods and feedback', (lang, payload) => {
+    setTestLocale(payload);
+    for (const keys of [
+      ['working', 'resting', 'switched', 'shelved'],
+      ['nextCover', 'nextJournal', 'nextRest'],
+      ['resumeCover', 'resumeJournal', 'viewDraft'],
+      ['archivedDraft', 'archiveEmpty', 'viewOnly', 'ready'],
+      ['archiveOlder', 'archiveNewer', 'backToDesk'],
+      ['feedback', 'encourage', 'redirect', 'undoFeedback'],
+      ['moodSteady', 'moodHopeful', 'moodDiscouraged', 'moodTired'],
+      ['reasonRequested', 'reasonCommitment', 'reasonContinue', 'reasonInterest', 'reasonPractice',
+        'reasonFeedback', 'reasonDisposition', 'reasonVariety', 'reasonFatigue', 'reasonTryAnother',
+        'reasonSetAside', 'reasonFreshStart', 'reasonCheckpoint', 'reasonNamingDue', 'reasonFinished'],
+    ]) {
+      const texts = keys.map(key => i18n(`lifeSurface.${key}`, '').trim());
+      expect(texts, `${lang} ${keys.join(', ')}`).not.toContain('');
+      expect(new Set(texts).size, `${lang} ${keys.join(', ')}`).toBe(keys.length);
+    }
+  });
+
   it.each(Object.entries(LOCALES))('%s distinguishes drafts and finished work and renders progress', (lang, payload) => {
     setTestLocale(payload);
     const labels = payload.lifeSurface;
@@ -71,6 +91,7 @@ describe('react-neko-chat i18n locale keys (C12-001)', () => {
 
     for (const [key, field, value] of [
       ['stage', 'stage', '2'], ['remaining', 'minutes', '15'], ['adviceTiming', 'seconds', '120'],
+      ['archiveDate', 'date', '2026-12-29'], ['archiveTime', 'duration', '00:00:47'], ['archiveNumber', 'number', '3'],
     ] as const) {
       expect(labels[key]).toContain(`{{${field}}}`);
       const text = i18n(`lifeSurface.${key}`, '', { [field]: value });
