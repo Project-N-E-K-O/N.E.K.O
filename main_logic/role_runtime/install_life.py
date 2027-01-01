@@ -444,10 +444,14 @@ class Studio:
                     break
         return None
 
+    def same_completed_opening(self, opening: str | None) -> bool:
+        """The visit remains the same while its earned time is being saved."""
+        return bool(opening and self._opening_result and self._opening_result[0] == opening
+                    and self._in_work())
+
     def can_stop_opening(self, opening: str | None) -> bool:
         """A stop may cross either terminal result of this visit, never a queued retry."""
-        return bool(opening and self._opening_result and self._opening_result[0] == opening
-                    and not self.writing and self._in_work())
+        return not self.writing and self.same_completed_opening(opening)
 
     def confirmed_opening(self, opening: str | None) -> bool:
         return self._opening_result == (opening, "confirmed") and self.can_stop_opening(opening)

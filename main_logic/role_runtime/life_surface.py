@@ -444,10 +444,11 @@ class _Page:
             ok = True
         elif op in ("enable", "disable"):
             def current():
-                # The settings writer checks once more after its own disable has taken effect.
+                # The click already crossed the completion above. A chat turn or
+                # credit save during the settings write does not replace its visit.
+                # The writer checks again after applying its own disable.
                 return (self.current() and self.revision == revision and (
-                    not crossed or studio.disabled
-                    or (context == self._stop_context() and studio.can_stop_opening(opening))
+                    not crossed or studio.disabled or studio.same_completed_opening(opening)
                 ))
 
             ok = await life_settings.change(self.owner, op == "enable", current=current)
