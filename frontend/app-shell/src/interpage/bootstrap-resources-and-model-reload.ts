@@ -479,7 +479,7 @@ declare global {
                 tutorialLease?: import('../chat-host/bootstrap-03-launch-coordinator').NormalizedLaunchIntent['tutorialLease'];
             }) => any;
             setIcebreakerChoicePrompt?: (prompt: any) => void;
-            clearIcebreakerChoicePrompt?: (sessionId: string) => void;
+            clearIcebreakerChoicePrompt?: (sessionId: string, options?: { retryRequestId?: string }) => void;
             clearChoicePromptBySource?: (source: string, reason?: string) => void;
             isMounted?: () => boolean;
             getChatSurfaceMode?: () => string;

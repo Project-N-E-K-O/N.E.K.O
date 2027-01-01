@@ -1,0 +1,50 @@
+{
+  "title": "Water Glass, Come In!",
+  "intro": "Find the plugin console and try stopping one local practice task.",
+  "outro": "Check the Plugins tab in NekoPower for the current status. The × on a task row stops just that task.",
+  "steps": {
+    "star": [
+      "Click the four-pointed star by Youyi",
+      "Open the quick panel."
+    ],
+    "power": [
+      "Click the word NekoPower",
+      "This demo highlights the entrance without opening the console. Leave the master switch on the right alone."
+    ],
+    "fold": [
+      "Click the four-pointed star again",
+      "Close the quick panel."
+    ],
+    "plugins": [
+      "Where to check plugin status",
+      "In the console, select Plugins on the left to see what’s running. In our story, the water reminder is off."
+    ],
+    "withoutConsole": [
+      "On with the story",
+      "We’ll skip the console. The water reminder is off in the story. Your plugins stay as they are."
+    ],
+    "sill": [
+      "Click the star by the practice windowsill",
+      "Open the sample task to see what Youyi wrote. Your real tasks are separate."
+    ],
+    "stop": [
+      "Click × to the right of this task",
+      "That stops just this one. Stop all affects other tasks too."
+    ],
+    "withoutHud": [
+      "Back to the glass",
+      "We’ll skip the task panel. In regular use, click × on a task row to stop just that task."
+    ],
+    "choice": [
+      "Your turn to answer",
+      "Speak for the glass or take a sip?"
+    ]
+  },
+  "labels": {
+    "practice": "Local practice",
+    "task": "Practice · Write 30 water reminders",
+    "line": "1. Dear glass of water, please hand…",
+    "report": "Glass reporting in. Still full!",
+    "toast": "How about a sip together?"
+  }
+}

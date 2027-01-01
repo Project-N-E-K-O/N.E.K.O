@@ -462,6 +462,7 @@ jobs:
             bash scripts/verify_frontend_build.sh
             exit 0
           fi
+          uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py
           uv run --no-sync python scripts/unpack_builtin_pngtuber.py
           # 内置 Live2D 模型：Linux 分支由 build_frontend.sh 解压，这里是绕过那个脚本
           # 的 Windows/macOS 路径，必须自己解一次，否则 --include-data-dir=static 打进
@@ -472,6 +473,7 @@ jobs:
             test -f "static/$model/$model.moc3"
           done
           npm ci
+          export NEKO_TUTORIAL_AUDIO_READY=1
           npm run build
           bash scripts/verify_frontend_build.sh
 
@@ -673,7 +675,8 @@ jobs:
           echo "$NUITKA_OPTS" | tr ' ' '\n'
           echo "======================"
 
-          .venv/bin/python -m nuitka $NUITKA_OPTS build_nuitka_launcher.py
+          # Ship the extracted static audio only. Quote the pattern for Nuitka.
+          .venv/bin/python -m nuitka $NUITKA_OPTS '--noinclude-data-files=assets/tutorial-audio/*' build_nuitka_launcher.py
 
       - name: Build with Nuitka (Windows)
         if: runner.os == 'Windows'
@@ -698,6 +701,7 @@ jobs:
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=config/changelog=config/changelog
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=config/surveys=config/surveys
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=assets=assets
+          set NUITKA_OPTS=%NUITKA_OPTS% --noinclude-data-files=assets/tutorial-audio/*
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=templates=templates
           rem Agent kit staged by prepare_nuitka_plugins.py prepare; the frozen
           rem CLI copies it into every scaffolded plugin (see templates/agent_kit.py).
@@ -1001,6 +1005,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test ! -e "$NEKO_NUITKA_RUNTIME_DIR/assets/tutorial-audio"
+          uv run --no-sync python -I -X utf8 scripts/tutorial_audio.py --check --static-root "$NEKO_NUITKA_RUNTIME_DIR/static"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             uv run --no-sync python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins --frontend-source .
             .venv/Scripts/python.exe scripts/check_frozen_media.py dist/Xiao8

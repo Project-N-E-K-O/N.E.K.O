@@ -1,0 +1,56 @@
+{
+  "title": "Alô? Almoço?",
+  "intro": "Clique na patinha pra dizer “Alô?” e ofereça um doce. A mensagem fica só aqui. Se ajustar o tamanho com a rodinha do mouse, ele será salvo. Você pode pular essa etapa.",
+  "outro": "Abra “+” pra pegar um item e clique no mesmo ícone pra soltá-lo. Pra mudar o tamanho, role a rodinha sobre a Yui.",
+  "steps": {
+    "send": [
+      "Clique na patinha pra dizer “Alô?”",
+      "A mensagem de exemplo já está no campo de conversa."
+    ],
+    "plus": [
+      "Abra “+” ou o menu de itens",
+      "Veja o que você pode dar pra ela comer."
+    ],
+    "sugar": [
+      "Pegue o “Pirulito”",
+      "Use o mouse pra levar o doce até ela."
+    ],
+    "feed": [
+      "Leve o doce até a boca dela e clique",
+      "Dá pra dar até três bocados. Clique no pirulito de novo pra soltá-lo quando quiser."
+    ],
+    "eat": [
+      "Mais um pouquinho?",
+      "Clique no pirulito pra soltá-lo"
+    ],
+    "lastBite": [
+      "Só mais um pouquinho?",
+      "Pra soltar o pirulito, clique nele de novo."
+    ],
+    "drop": [
+      "Três mordidas! Guarde o resto pra depois.",
+      "Clique no pirulito pra soltá-lo"
+    ],
+    "zoom": [
+      "Sobre a Yui, role o mouse pra baixo",
+      "Role pra baixo sobre a personagem desbloqueada. O novo tamanho vai ficar salvo."
+    ],
+    "choice": [
+      "O que você quis dizer com “Alô?”",
+      "Escolha uma resposta ou pule."
+    ],
+    "noTarget": [
+      "A Yui está fora de alcance",
+      "Tente de novo quando o rosto dela estiver todo visível."
+    ],
+    "noZoom": [
+      "O tamanho não mudou",
+      "Role pra baixo sobre a personagem desbloqueada. O novo tamanho vai ficar salvo."
+    ]
+  },
+  "labels": {
+    "draft": "Alô?",
+    "A": "O que mais seria? Você entendeu desde o começo!",
+    "B": "Uhum. Yui?"
+  }
+}

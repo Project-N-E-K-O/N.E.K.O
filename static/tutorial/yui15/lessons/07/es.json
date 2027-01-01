@@ -1,0 +1,77 @@
+{
+  "title": "¡Era conmigo!",
+  "intro": "Corrige un mensaje de práctica y decide si quieres una foto con tu avatar de perfil. No hace falta cámara.",
+  "outro": "Para corregir un mensaje más adelante, ve al visor de memoria y abre los chats recientes. Guardar cambia la memoria real sin reenviar el mensaje.",
+  "steps": {
+    "text": [
+      "Lee el mensaje de práctica",
+      "¡Hazme una foto!"
+    ],
+    "quick": [
+      "Abre los ajustes junto al personaje",
+      "Busca «Memoria»."
+    ],
+    "memory": [
+      "Elige «Memoria»",
+      "Solo se abrirá la práctica. No se cargarán tus conversaciones."
+    ],
+    "recent": [
+      "Elige «Chats recientes»",
+      "Solo hay un mensaje de ejemplo."
+    ],
+    "edit": [
+      "Cámbialo por «¡Hazte una foto conmigo!»",
+      "Pulsa el lápiz, corrige el texto y elige «Listo» y luego «Guardar». Solo cuenta para esta práctica."
+    ],
+    "compare": [
+      "Cambia la invitación",
+      "Si cambias «¡Hazme una foto!» por «¡Hazte una foto conmigo!», salís en la foto los dos. No se guardó ningún cambio."
+    ],
+    "choice": [
+      "¿Una foto con tu avatar de perfil?",
+      "Al elegir la pose se carga tu avatar actual. La foto se crea en este dispositivo. Puedes saltarte este paso."
+    ],
+    "noAvatar": [
+      "Dejemos la foto para otro día",
+      "No se pudo cargar tu avatar. Puedes elegir uno en Mi perfil."
+    ],
+    "count": [
+      "¿Todo listo?",
+      "Tras la cuenta atrás, tu avatar y el personaje saldrán en la misma foto."
+    ],
+    "photo": [
+      "¿Quieres una copia?",
+      "Puedes descargar un PNG. Al salir de la práctica no quedará ninguna copia aquí."
+    ],
+    "noSave": [
+      "No se pudo descargar",
+      "Puedes volver a intentarlo más tarde."
+    ]
+  },
+  "labels": {
+    "before": "¡Hazme una foto!",
+    "after": "¡Hazte una foto conmigo!",
+    "heart": "Hazme un corazón con las manos.",
+    "fierce": "¡Pon tu cara más feroz!",
+    "skip": "Sin foto",
+    "shoot": "Iniciar cuenta atrás",
+    "save": "Descargar foto",
+    "done": "No guardar",
+    "captionA": "Uno para ti. Y los demás también.",
+    "captionB": "¡Íbamos a poner cara de fieras y ya nos estamos riendo otra vez!",
+    "download": "Foto con Lin Youyi.png"
+  },
+  "editor": {
+    "recentEditLine": "Editar",
+    "recentEditDone": "Listo",
+    "me": "Yo:",
+    "recentDiscard": "Descartar",
+    "tabRecent": "Chats recientes",
+    "cancel": "Cancelar",
+    "save": "Guardar",
+    "doubleClickToEditBubble": "Doble clic para editar este mensaje",
+    "recentEditLineAria": "Editar el mensaje {{position}} de {{speaker}}",
+    "recentChanged": "Editado",
+    "recentChanges": "Cambios sin guardar: {{count}}"
+  }
+}

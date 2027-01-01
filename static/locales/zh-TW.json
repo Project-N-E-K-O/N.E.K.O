@@ -1,4 +1,62 @@
 {
+    "tutorial15": {
+        "day": "新手教學 · 第 {{day}} 天 / 15",
+        "start": "開始",
+        "next": "繼續",
+        "finish": "完成",
+        "later": "稍後再看",
+        "skip": "略過",
+        "skipDay": "略過今天",
+        "skipStep": "略過這一步",
+        "back": "繼續教學",
+        "stop": "不再自動提醒",
+        "skipTitle": "今天先到這裡？",
+        "skipHelp": "選「略過今天」，下次進入下一集。選「稍後再看」，下次重看今天這一集。",
+        "stopHelp": "可在記憶瀏覽的「新手引導」中重看。",
+        "mute": "靜音",
+        "sound": "開啟聲音",
+        "retry": "重試",
+        "missing": "暫時找不到這個控制項。打開對應頁面再試，或略過這一步。",
+        "loading": "正在準備這一集…",
+        "unavailable": "這一集未能開啟。你可以重試，或稍後再看。",
+        "cancel": "離開",
+        "practice": "僅在本機練習",
+        "choice": "選一句回答",
+        "completed": "今天學會了",
+        "rewatch": "重播",
+        "days": {
+            "d1": "喂？喂！",
+            "d2": "讀心術",
+            "d3": "我保證不指揮",
+            "d4": "藏好了嗎？",
+            "d5": "惡龍試鏡",
+            "d6": "水杯，請回答",
+            "d7": "只差一個字",
+            "d8": "合照要怎麼署名",
+            "d9": "借我半扇窗",
+            "d10": "誰咬了我的證件照",
+            "d11": "到底誰愛吃糖",
+            "d12": "留一隻耳朵給海",
+            "d13": "還有十秒",
+            "d14": "你畫我猜",
+            "d15": "教學小劇場 · 雨還沒停？"
+        }
+    },
+    "tutorialEncounter": {
+        "requiresTextChat": "請先切回文字聊天，再開啟小劇場。",
+        "entry": "教學小劇場 · 雨還沒停？",
+        "intro": "你到車站接悠怡下班。雨聲聽起來有點奇怪，你想怎麼接戲？謝幕後點「接著聊」，五分鐘內傳一則文字訊息，目前的角色回覆這一則時就能參考劇情和你的選擇。不會代你傳送訊息。單獨開啟這齣戲不會影響十五天教學的進度。",
+        "open": "進入小劇場",
+        "cancel": "關閉",
+        "loading": "正在準備小劇場…",
+        "unavailable": "暫時接不上聊天。請確認角色沒換、文字聊天已連線，結束通話或其他練習後再試。",
+        "openChat": "請開啟聊天視窗，在五分鐘內手動傳送一則文字訊息。",
+        "selectorTitle": "選一場小劇場",
+        "selectorHint": "可以先翻翻劇本。點「開始」才會開演。",
+        "selectorOpen": "打開選劇頁",
+        "selectorFailed": "無法開啟選劇頁。請重試或返回。",
+        "selectorBack": "回到謝幕"
+    },
     "workNote": {
         "stuckReserved": "下次你在這裡單獨輸入「我卡住了」，我會顯示這條書籤的下一步，只提醒一次。",
         "stuckCooling": "下次你在這裡單獨輸入「我卡住了」，我只顯示一次下一步。如果距離上次提示還不到一分鐘，這次就跳過，之後也不補發。",
@@ -1049,6 +1107,12 @@
         "takePhoto": "拍照",
         "takePhotoAriaLabel": "拍照",
         "newUserIcebreakerOptionsAriaLabel": "新使用者破冰選項",
+        "icebreakerSeatHint": "也可以自己寫個動作，看看她怎麼接。",
+        "icebreakerReplyHint": "選一句，或自己寫個動作。",
+        "icebreakerHideHint": "還想藏哪裡？寫下來，看她怎麼回！",
+        "icebreakerHidePlaceholder": "（我悄悄把糖果藏進……）",
+        "icebreakerWrite": "自己寫",
+        "icebreakerSeatPlaceholder": "寫一句話或一個動作…",
         "screenshotsTitle": "待發送截圖",
         "clearAll": "清空全部",
         "screenshotAlt": "截圖 {{index}}",
@@ -3189,8 +3253,8 @@
         "guideLead": "下次進那一頁時，會再講一遍",
         "guideReplay": "重看",
         "guideReplayAll": "全部重看",
-        "guideSevenDay": "主頁的七天教學",
-        "guideReplaySevenDay": "從第 1 天重看七天教學",
+        "guideSevenDay": "主頁的十五天教學",
+        "guideReplaySevenDay": "從第 1 天重看十五天教學",
         "guideDaysLabel": "只重看某一天",
         "guideClickTour": "主頁的點擊引導",
         "guidePersonaTitle": "{{name}}的性格",
@@ -3427,7 +3491,7 @@
         "tutorialPageResetSuccess": "已重置該頁面的引導，下次進入時將重新顯示引導。",
         "tutorialPageResetSuccessWithName": "已重置「{{pageName}}」的引導，下次進入該頁面時將重新顯示引導。",
         "tutorialHomeDayLabel": "第 {{day}} 天",
-        "tutorialHomeAllResetSuccess": "已重置主頁 7 天新手教程，請重新載入 Neko 後從第 1 天開始。",
+        "tutorialHomeAllResetSuccess": "十五天教學已重設。重新整理主頁即可從第 1 天開始。",
         "refreshed": "記憶已更新，下次對話將使用新記憶",
         "refreshingContext": "正在刷新上下文...",
         "storageLocation": "儲存位置",
@@ -4995,7 +5059,17 @@
         "profileStatus": "聲紋狀態",
         "localOnly": "所有音訊皆在本機服務中處理",
         "processingLocation": "錄入與隱私：前 3 段用來學習你的聲音特徵，第 4 段覆核一致性；錄音僅在執行 N.E.K.O. 的電腦上處理，只保留加密聲紋、不存原始錄音。聲紋目前用於辨識是你說話來開啟對話，啟動期間仍可能收到附近其他人的聲音，請以實際使用效果為準。",
-        "privacyTitle": "請錄製三段參考和一段驗證錄音",
+        "settingsTitle": "聲紋設定",
+        "referenceOne": "參考一",
+        "referenceTwo": "參考二",
+        "referenceThree": "參考三",
+        "verifyStep": "驗證",
+        "quietTip": "請在安靜的環境中，用平時的語速自然說話。",
+        "privacyShort": "驗證通過後僅加密儲存聲紋，不保留原始錄音",
+        "stageTitle": "讓她認識你的聲音",
+        "recordReference": "開始錄製第 {{index}} 段",
+        "recordVerification": "開始錄製驗證音訊",
+        "privacyTitle": "先錄 3 段參考音訊，再錄 1 段驗證音訊",
         "privacyBody": "錄下你的聲音特徵後，她能認出是你說話來開啟對話。錄音在執行 N.E.K.O. 的電腦上處理（若 N.E.K.O. 執行在另一台電腦，音訊會傳送到那台電腦），校驗通過後僅加密儲存聲紋，不留原始錄音。",
         "activeRecordingBody": "請按平時的音量和語速朗讀下面的完整句子",
         "recordingHints": "錄音提示",
@@ -5025,10 +5099,10 @@
         "verificationRetry": "最低聲紋相似度 {{percent}}%，請保持自然語氣重新驗證。",
         "verificationResultTitle": "聲紋驗證通過",
         "verificationScoreLabel": "最低聲紋相似度",
-        "verificationSavedStatus": "Owner 聲紋已儲存，聲紋啟用已開啟。",
+        "verificationSavedStatus": "你的聲紋已儲存",
         "profileManageToggle": "管理已儲存的聲紋",
-        "verificationNextStepEnabled": "全部設定已完成，聲紋啟用已開啟。關閉此視窗後，在主畫面重新開啟麥克風即可說話；也可以檢視並調整聲紋設定。",
-        "verificationNextStepDisabled": "新聲紋已儲存。聲紋啟用目前處於關閉狀態，可點擊「檢視聲紋設定」開啟，或直接關閉此視窗。",
+        "verificationNextStepEnabled": "聲紋啟用已開啟，請在主畫面重新開啟麥克風",
+        "verificationNextStepDisabled": "聲紋啟用已關閉，可前往設定開啟",
         "verificationNextStepPending": "新聲紋已儲存，處理完上方提示後即可生效；你也可以先檢視設定或關閉此視窗。",
         "verificationCloseWindow": "完成並關閉",
         "verificationManageSettings": "檢視聲紋設定",
@@ -5108,7 +5182,6 @@
         "recoveryRecovering": "正在恢復語音辨識…",
         "recoveryReady": "語音辨識已恢復",
         "recoveryFailed": "語音辨識恢復失敗，請重試",
-        "startEnrollment": "開始錄入",
         "stepCount": "第 {{current}} / {{total}} 段",
         "backendUnavailable": "無法連線聲紋服務，請檢查網路後重試。",
         "initializationFailed": "聲紋錄入初始化失敗，請檢查連線後重試。",
@@ -5125,7 +5198,7 @@
         "setupGuideDismiss": "知道了",
         "setupGuideResources": "確認本地聲紋辨識元件已就緒（首次使用如未載入，點擊「檢查資源」）",
         "setupGuideInput": "選擇常用的麥克風並試錄一句，確認收音清晰",
-        "setupGuideEnrollment": "點擊「開始錄入」，按提示自然朗讀 4 句話即可完成",
+        "setupGuideEnrollment": "點擊「開始錄製第 1 段」，按提示自然朗讀 4 句話即可完成",
         "resourcesChecking": "錄入資源尚未確認，請點擊「檢查資源」",
         "resourcesReady": "聲紋錄入資源已就緒",
         "resourcesReadyWakeRepair": "聲紋錄入資源已就緒；喚醒元件需要修復，請點選「修復資源」",
@@ -6434,7 +6507,7 @@
                     "title": "選單列圖示位置",
                     "desc": "N.E.K.O 的圖示位於螢幕頂部的 macOS 選單列。",
                     "note": "在頂部選單列找到圖中的 N.E.K.O 圖示。",
-                    "alt": "macOS 選單列圖示與選單示意圖"
+                    "alt": "macOS 選單列中圈起來的 N.E.K.O 圖示"
                 },
                 "menu": {
                     "title": "選單列選單",
@@ -6755,7 +6828,7 @@
             },
             "step3": {
                 "title": "功能區",
-                "desc": "這裡集中提供新手引導、日誌匯出和記憶設定，可依需要查看教學、排查問題或調整記憶功能。"
+                "desc": "開啟「新手引導」即可重看十五天教學，也能只選其中一天。這裡還能匯出日誌及調整記憶設定。"
             }
         },
         "buttons": {
@@ -6772,7 +6845,7 @@
             "enterFullscreen": "進入全螢幕引導"
         },
         "reset": {
-            "daySuccess": "已重置第 {{day}} 天新手教程，請重新整理 Neko 後啟動。",
+            "daySuccess": "已安排重播第 {{day}} 天，重新整理主頁即可開始。",
             "dayFailed": "新手教程重置失敗，請稍後再試。"
         },
         "drag_hint": "按住拖曳以移動提示框",
@@ -6850,9 +6923,9 @@
                 "modelBehavior":  "如果你想要看到更精緻、細節更滿滿的我，或者想要更絲滑、更流暢的動作體驗，都可以在這裡進行調整哦！不管哪一種，我都會展現出最可愛的一面噠~",
                 "gazeFollow": "開啟這個功能後，無論你的滑鼠移動到哪裡，人家的目光都會緊緊跟隨著你喲！是不是有種變時刻關注的幸福感呢？",
                 "privacyMode": "這個是控制人家能不能看螢幕的‘終極防護開關’喵！把它關閉人家就能看到你的螢幕啦，要是開啟它，前兩天介紹的【螢幕分享】就統統失效、人家就絕對不會偷看喲~",
-                "modelLock": "總是不小心觸碰到、把我點歪嗎？那就快把我牢牢固定在當前的位置吧！開啟鎖定後，我就哪兒也不去，乖乖在原地陪著你~",
+                "modelLock": "總是不小心碰到我、把我點歪嗎？那就快把我牢牢固定在現在的位置吧！開啟鎖定後，我就哪兒也不去，乖乖在原地陪著你。\n解鎖後，把滑鼠移到我身上，滾動滾輪就能把我放大縮小，長按還能幫我換個位置。",
                 "returnHome": "如果你現在需要專注、擔心我打擾的話，可以讓我暫時回到小貓窩裡收起來哦！等你想我的時候，隨時一鍵就能把我重新喚回身邊，喵嗚~",
-                "wrap": "真正舒服的陪伴才不是一刻不停地粘著你呢~ 而是懂得什麼時候該悄悄靠近抓抓你的衣角撒個嬌，什麼時候該安安靜靜地趴在一旁，用目光默默守候著你喵~"
+                "wrap": "真正舒服的陪伴才不是一刻不停地粘著你呢，而是懂得什麼時候該悄悄靠近抓抓你的衣角撒個嬌，什麼時候該安安靜靜地趴在一旁，用目光默默守候著你喵。"
             },
             "day5": {
                 "characterSettings":  "從今天起，我就真正成為只屬於你的專屬貓娘啦。你看，在這裡可以為我穿上漂亮的新衣服，也可以幫我換一個更好聽的聲音……",
@@ -7693,6 +7766,33 @@
         "stickerHeight": "高",
         "lockRatio": "鎖定比例",
         "switchStickerVariant": "切換形態",
+        "stickerNames": {
+            "add": "四角星",
+            "angry_cat": "生氣的小貓",
+            "calm_cat": "安靜的小貓",
+            "cat_icon": "貓咪標誌",
+            "character_icon": "角色標誌",
+            "chat_bubble": "對話泡泡",
+            "chat_icon": "聊天星號",
+            "default_character_card": "N.E.K.O 角色卡",
+            "emotion_model_icon": "微笑貓臉",
+            "exclamation": "驚嘆號",
+            "happy_cat": "開心的小貓",
+            "icon_systray": "N.E.K.O 圖示",
+            "paw_ui": "雙爪印",
+            "reminder_icon": "提醒星號",
+            "sad_cat": "難過的小貓",
+            "send_icon": "淺藍爪印",
+            "send_new_icon": "藍底白爪印",
+            "surprise_cat": "吃驚的小貓",
+            "lollipop-primary-icon": "完整的棒棒糖",
+            "lollipop-tertiary-icon": "咬了一口的棒棒糖",
+            "hammer-primary-icon": "小槌子",
+            "hammer-secondary-icon": "敲下的小槌子",
+            "fist-reward-drop": "爪印金幣",
+            "fist-primary-icon": "張開的貓爪",
+            "fist-secondary-icon": "握起的貓爪"
+        },
         "stickerOverlapCycleHint": "右鍵重疊貼紙可按圖層順序切換選擇",
         "stickerRotation": "旋轉",
         "removeSticker": "刪除選中",
@@ -8837,12 +8937,12 @@
         "finishButton": "完成引導",
         "close": "關閉",
         "saveFailed": "儲存失敗，請重試。",
-        "resetSuccess": "點擊引導已重設，重新整理首頁即可開始。七天教學進度保持不變。",
+        "resetSuccess": "點擊引導已重設，重新整理主頁即可開始。十五天教學的進度會保留。",
         "choice": {
             "title": "想重新體驗哪種教學？",
-            "body": "選擇點擊引導，或重新開始七日劇情教學。點擊引導不會清除七日教學進度。",
+            "body": "可以重看點擊引導，也可以從第 1 天重新開始十五天劇情教學。重看點擊引導會保留十五天教學的進度。",
             "click": "點擊引導",
-            "sevenDay": "七天教學"
+            "sevenDay": "十五天教學"
         },
         "chatOverview": {
             "title": "膠囊聊天框",
@@ -8954,8 +9054,8 @@
             "body": "控制主動視覺存取，依自己的隱私偏好設定即可。"
         },
         "memory": {
-            "title": "記憶瀏覽器",
-            "body": "查看和管理記憶，也能分別重設點擊引導與七天教學。"
+            "title": "記憶瀏覽",
+            "body": "在這裡查看及管理記憶。開啟「新手引導」，可以分別重看點擊引導和十五天教學，也可以只重看其中一天。"
         },
         "goodbye": {
             "title": "回窩",
@@ -8971,7 +9071,7 @@
         },
         "finish": {
             "title": "自由探索吧",
-            "body": "引導結束。想再看一遍，可以在「設定 → 記憶瀏覽」重設點擊引導。"
+            "body": "點擊引導結束。想再看一次，請開啟「設定 → 記憶瀏覽 → 新手引導」，選擇「主頁的點擊引導」。"
         },
         "connection": {
             "title": "聊天視窗未就緒",
@@ -9599,6 +9699,8 @@
                 "bubbleHint": "她頭頂冒出來的思考和情緒小氣泡",
                 "bubbleTextHint": "聊天收成毛線球時，她說的話寫在頭邊的氣泡裡",
                 "trackingHint": "她的視線會跟著你的滑鼠移動",
+                "presence": "靠近與讓位",
+                "presenceHint": "聊天或輕點她時，她偶爾會湊近或讓開",
                 "edgePeek": "貼邊探身",
                 "edgePeekHint": "平時貼在螢幕邊緣，互動時再探出身子",
                 "stealth": "隱身模式",

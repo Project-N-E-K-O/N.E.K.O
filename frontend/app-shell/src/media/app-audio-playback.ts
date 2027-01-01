@@ -22,7 +22,7 @@ declare function decodeOggOpusChunk(bytes: Uint8Array, identity: DecoderIdentity
 declare function flushOggOpusDecoder(identity: DecoderIdentity): Promise<DecodedAudio | null>;
 
 type CloseReason = 'completed' | 'error' | 'fallback';
-type TurnEvent = Event & { detail?: { turnId?: InputId; source?: string } };
+type TurnEvent = Event & { detail?: { turnId?: InputId; source?: string; icebreakerRequestId?: string } };
 type VolumeEvent = Event & { detail?: { channel: string; settled?: boolean } };
 type FinalizeOptions = { force?: boolean; lipSyncOwner?: object };
 
@@ -958,7 +958,7 @@ export function init(): void {
         return incomingBlobTurnId;
     }
 
-    function dispatchAssistantSpeechCancel(source: string) {
+    function dispatchAssistantSpeechCancel(source: string, icebreakerRequestId?: string) {
         var normalizedTurnId = resolveAssistantSpeechCancelTurnId();
         if (!normalizedTurnId) {
             logAudioLifecycle('dispatchAssistantSpeechCancel:skip', {
@@ -977,7 +977,8 @@ export function init(): void {
         });
         emitAssistantSpeechLifecycleEvent('neko-assistant-speech-cancel', {
             turnId: normalizedTurnId,
-            source: source || 'audio_playback'
+            source: source || 'audio_playback',
+            ...(icebreakerRequestId ? { icebreakerRequestId } : {})
         });
         // Cancel/interruption also means audio playback has stopped → open
         // the proactive gate (same as a natural end).
@@ -1034,10 +1035,103 @@ export function init(): void {
         return normalizeAssistantTurnId(S.assistantAudioStreamClosedTurnId) === normalizedTurnId;
     }
 
+    // A story /speak request has no mirrored text turn. Its HTTP response
+    // authenticates the speech id, but only a real WS header opens the stream.
+    // Both transports may win, including audio_done before the HTTP response.
+    const STORY_SPEECH = 'icebreaker_speech';
+    interface StorySpeech {
+        signal: AbortSignal;
+        requestId?: string;
+        socket: WebSocket | null;
+        character: string | undefined;
+        confirmed?: string;
+        header?: string;
+        release(): void;
+    }
+    let storySpeech: StorySpeech | null = null;
+
+    function currentStorySpeech() {
+        const pending = storySpeech;
+        if (pending && (pending.signal.aborted || pending.socket !== S.socket || pending.character !== S.lanlan_name
+            || S.isSwitchingCatgirl || S.assistantTurnId || S.assistantPendingTurnServerId
+            || (pending.header && (S.currentPlayingSpeechId !== pending.header || !hasAssistantAudioHeader(pending.header))))) {
+            pending.release();
+            return null;
+        }
+        return pending;
+    }
+
+    function bindStorySpeech() {
+        // HTTP can win the race against this request's own user_activity.
+        // Only evaluate turn ownership once the actual WS header has arrived.
+        if (!storySpeech?.header || !storySpeech.confirmed) return;
+        const pending = currentStorySpeech();
+        const sid = pending?.confirmed;
+        if (!pending || !sid || !pending.header) return;
+        const header = audioStreamHeaders.get(sid);
+        if (pending.header !== sid || header?.speechId !== sid || header.epoch !== S.incomingAudioEpoch
+            || S.currentPlayingSpeechId !== sid || isAssistantSpeechInterrupted(sid)
+            || resolveAssistantAudioTurnId(null, sid) !== sid) {
+            pending.release();
+            return;
+        }
+        S.assistantTurnCompletedId = sid;
+        S.assistantTurnCompletionSource = STORY_SPEECH;
+        maybeFinalizeAssistantSpeech(sid);
+    }
+
+    function expectIcebreakerSpeech(signal: AbortSignal, requestId?: string) {
+        storySpeech?.release();
+        const pending: StorySpeech = {
+            signal, requestId, socket: S.socket, character: S.lanlan_name,
+            release() {
+                if (storySpeech !== pending) return;
+                storySpeech = null;
+                signal.removeEventListener('abort', pending.release);
+                // A rejected or aborted HTTP request can leave an accepted
+                // header behind. Retire only this speech's fallback mapping.
+                const sid = pending.header;
+                if (sid && audioStreamHeaders.get(sid)?.speechId === sid) {
+                    audioStreamHeaders.delete(sid);
+                    if (S.assistantAudioTurnBySpeechId[sid] === sid) delete S.assistantAudioTurnBySpeechId[sid];
+                    if (S.assistantAudioStreamClosedTurnId === sid) {
+                        S.assistantAudioStreamClosedTurnId = null;
+                        S.assistantAudioStreamClosedEpoch = -1;
+                    }
+                    if (playbackClosedObservation?.turnId === sid) playbackClosedObservation = null;
+                }
+                if (pending.header && S.assistantTurnCompletedId === pending.header
+                    && S.assistantTurnCompletionSource === STORY_SPEECH) {
+                    S.assistantTurnCompletedId = null;
+                    S.assistantTurnCompletionSource = null;
+                }
+            }
+        };
+        if (!signal.aborted) {
+            storySpeech = pending;
+            signal.addEventListener('abort', pending.release, { once: true });
+        }
+        return (speechId: string | null) => {
+            if (storySpeech !== pending || pending.confirmed) return;
+            if (typeof speechId !== 'string' || !speechId.trim()) return pending.release();
+            pending.confirmed = speechId;
+            bindStorySpeech();
+        };
+    }
+
     // audio_done 按 speech_id 对账，所以在音频头到达时记下当时解析出的 turnId。
     function rememberAssistantAudioSpeechTurn(speechId: InputId, turnId: InputId, audioDoneTimeoutMs?: number) {
         var sid = normalizeAssistantTurnId(speechId);
         var normalizedTurnId = normalizeAssistantTurnId(turnId);
+        const pending = currentStorySpeech();
+        if (pending && sid) {
+            if ((pending.header && pending.header !== sid) || (pending.confirmed && pending.confirmed !== sid)
+                || (normalizedTurnId && normalizedTurnId !== pending.header) || isAssistantSpeechInterrupted(sid)) {
+                pending.release();
+            } else if (!normalizedTurnId && resolveAssistantAudioTurnId(null, sid) === sid) {
+                pending.header = normalizedTurnId = sid;
+            }
+        }
         if (!sid || !normalizedTurnId) {
             return;
         }
@@ -1080,6 +1174,7 @@ export function init(): void {
             S.assistantAudioStreamClosedTurnId = null;
             S.assistantAudioStreamClosedEpoch = -1;
         }
+        if (pending?.header === sid) bindStorySpeech();
     }
 
     function hasAssistantAudioHeader(turnId: InputId) {
@@ -1440,6 +1535,13 @@ export function init(): void {
             });
             return false;
         }
+        if (S.assistantTurnCompletionSource === STORY_SPEECH) {
+            // Ordinary speech can time out an absent audio_done after a gap.
+            // A story has its own abort deadline and needs a real close.
+            const pending = currentStorySpeech();
+            if (pending?.header !== normalizedTurnId || S.currentPlayingSpeechId !== normalizedTurnId
+                || !isAssistantAudioStreamClosed(normalizedTurnId)) return false;
+        }
         if (!isAssistantTurnPlaybackDrained(normalizedTurnId)) {
             logAudioLifecycle('maybeFinalizeAssistantSpeech:skip_not_drained', {
                 requestedTurnId: normalizedTurnId
@@ -1466,6 +1568,7 @@ export function init(): void {
         S.isPlaying = false;
         dispatchAssistantSpeechEnd(normalizedTurnId);
         var completionSource = S.assistantTurnCompletionSource;
+        if (completionSource === STORY_SPEECH) storySpeech?.release();
         const header = audioStreamHeaders.get(normalizedTurnId);
         const timedOut = isAssistantAudioStreamClosed(normalizedTurnId) &&
             playbackClosedObservation?.reason === 'fallback';
@@ -1507,12 +1610,14 @@ export function init(): void {
         _assistantSpeechLifecycleEventsBound = true;
 
         window.addEventListener('pagehide', function () {
+            storySpeech?.release();
             if (_live2dLipSyncSession) {
                 stopLipSync(_live2dLipSyncSession.model, _live2dLipSyncSession.owner);
             }
         });
 
         window.addEventListener('neko-assistant-turn-start', function () {
+            storySpeech?.release();
             clearAssistantTurnCompletion();
             logAudioLifecycle('event:turn-start');
         });
@@ -1529,6 +1634,7 @@ export function init(): void {
             if (!turnId) {
                 return;
             }
+            storySpeech?.release();
             // Some flows only emit the agent callback turn-end before audio drains.
             S.assistantTurnCompletedId = turnId;
             S.assistantTurnCompletionSource = source || null;
@@ -1558,6 +1664,11 @@ export function init(): void {
         });
 
         window.addEventListener('neko-assistant-speech-cancel', function (event: TurnEvent) {
+            // The request's own handoff clears old audio before its first
+            // header. A subsequent interruption cancels this request as well.
+            const pending = storySpeech;
+            if (pending && (pending.header || !pending.requestId ||
+                event.detail?.icebreakerRequestId !== pending.requestId)) pending.release();
             const cancelledTurnId = normalizeAssistantTurnId(event.detail && event.detail.turnId);
             if (_live2dLipSyncSession && _live2dLipSyncSession.turnId && cancelledTurnId &&
                 _live2dLipSyncSession.turnId !== cancelledTurnId) return;
@@ -1620,6 +1731,7 @@ export function init(): void {
      * and reset the OGG Opus decoder.
      */
     async function clearAudioQueue() {
+        storySpeech?.release();
         // Invalidate in-flight Blob/decode work before synchronous cancellation callbacks.
         S.incomingAudioEpoch += 1;
         invalidateIncomingAudioReceives();
@@ -1659,7 +1771,9 @@ export function init(): void {
      * synchronously reset/free the decoder. Retire its generation immediately;
      * physical disposal waits for its current owner to finish.
      */
-    function clearAudioQueueWithoutDecoderReset() {
+    function clearAudioQueueWithoutDecoderReset(icebreakerRequestId?: string) {
+        if (storySpeech && (storySpeech.header || !icebreakerRequestId ||
+            icebreakerRequestId !== storySpeech.requestId)) storySpeech.release();
         // Invalidate in-flight Blob/decode work before synchronous cancellation callbacks.
         S.incomingAudioEpoch += 1;
         invalidateIncomingAudioReceives();
@@ -1667,7 +1781,7 @@ export function init(): void {
         // Retire cached tail/parser state as well as in-flight output. A later
         // speech can arrive without the websocket's user_activity reset latch.
         if (typeof invalidateOggOpusDecoder === 'function') invalidateOggOpusDecoder();
-        dispatchAssistantSpeechCancel('clear_audio_queue_without_decoder_reset');
+        dispatchAssistantSpeechCancel('clear_audio_queue_without_decoder_reset', icebreakerRequestId);
         clearActiveAudioSpeechGeneration();
         clearAssistantTurnCompletion();
         clearPendingAudioMetaStallTimer();
@@ -2757,6 +2871,7 @@ export function init(): void {
     mod.enqueueIncomingAudioBlob = enqueueIncomingAudioBlob;
     mod.processIncomingAudioBlobQueue = processIncomingAudioBlobQueue;
     mod.schedulePendingAudioMetaStallCheck = schedulePendingAudioMetaStallCheck;
+    mod.expectIcebreakerSpeech = expectIcebreakerSpeech;
     mod.rememberAssistantAudioSpeechTurn = rememberAssistantAudioSpeechTurn;
     mod.noteAssistantAudioStreamClosed = noteAssistantAudioStreamClosed;
     mod.pendingAudioCountForSpeech = pendingAudioCountForSpeech;

@@ -1167,11 +1167,38 @@
         return (TOOLBAR_LOCK_SIZE + TOOLBAR_LOCK_GAP) * factor;
     }
 
+    // 临时构图可把形象移过中线。只保留原侧，圆钮和锁仍按每帧的真实边界定位。
+    const toolbarSidePins = new WeakMap();
+
+    function pinToolbarSide(host, originalCenterX, viewportWidth) {
+        if (!host?.dataset) return () => {};
+        let pin = toolbarSidePins.get(host);
+        if (!pin) {
+            let side = host.dataset.nkSide;
+            if (side !== 'left' && side !== 'right') {
+                if (!Number.isFinite(originalCenterX) || !(viewportWidth > 0)) return () => {};
+                side = resolveToolbarSide(host, originalCenterX, viewportWidth);
+            }
+            pin = { side, count: 0 };
+            toolbarSidePins.set(host, pin);
+        }
+        pin.count++;
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            if (--pin.count === 0) toolbarSidePins.delete(host);
+        };
+    }
+
     function resolveToolbarSide(host, modelCenterX, viewportWidth) {
         const previous = host && host.dataset ? host.dataset.nkSide : '';
         const ratio = viewportWidth > 0 ? modelCenterX / viewportWidth : 0.5;
+        const pin = toolbarSidePins.get(host);
         let side = previous;
-        if (side !== 'left' && side !== 'right') {
+        if (pin) {
+            side = pin.side;
+        } else if (side !== 'left' && side !== 'right') {
             side = ratio >= 0.5 ? 'left' : 'right';
         } else if (side === 'right' && ratio > 0.5 + TOOLBAR_SIDE_HYSTERESIS) {
             side = 'left';
@@ -1260,6 +1287,7 @@
         isRectOverlappedByVisibleOverlay,
         getToolbarScale,
         getToolbarLockReserve,
+        pinToolbarSide,
         resolveToolbarSide,
         resolveToolbarLeft,
         resolveToolbarHeight,

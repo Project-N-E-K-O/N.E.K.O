@@ -1,0 +1,12 @@
+{
+  "water": "Recordatorio de agua",
+  "waterDescription": "Te recuerda que bebas agua a la hora que elijas.",
+  "helper": "Asistente diario",
+  "helperDescription": "Previsión del tiempo, consejos de viaje y lugares cercanos.",
+  "task": "Práctica · 30 avisos para beber agua",
+  "line": "1. Estimado vaso, entrega…",
+  "powerFrame": "NekoPower · Práctica sin conexión",
+  "powerError": "NekoPower aún no está listo.",
+  "hudFrame": "Tareas de NekoPower · Práctica",
+  "hudError": "No se pudo cargar el panel de tareas."
+}

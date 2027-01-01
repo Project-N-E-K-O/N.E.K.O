@@ -1,0 +1,96 @@
+/* The launcher is outside the existing grid so the three quick actions keep their positions. */
+.nk-quick .nk-quick__encounter { width:100%; margin-top:6px; white-space:normal; height:auto; min-height:34px; }
+#neko-encounter-entry { position:fixed; top:18px; left:18px; z-index:1000; pointer-events:auto; }
+#neko-encounter { position:fixed; inset:0; margin:auto; border:0; padding:0; color:inherit; background:transparent;
+  width:min(460px,94vw); max-width:100vw; max-height:100dvh; overflow:auto; pointer-events:auto; }
+#neko-encounter::backdrop { background:rgba(24,45,71,.5); }
+#neko-encounter [hidden] { display:none!important; }
+#neko-encounter .nk-popup { position:relative; width:100%; max-width:100%; max-height:none; margin:0; }
+#neko-encounter .nk-popup__head { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
+#neko-encounter .nk-popup__title { white-space:normal; line-height:1.45; }
+#neko-encounter p { margin:0; font-size:15px; line-height:1.6; text-wrap:pretty; }
+#neko-encounter .nk-popup__foot { display:flex; flex-wrap:wrap; gap:12px; justify-content:flex-end; }
+#neko-encounter .nk-btn { white-space:normal; height:auto; min-height:36px; }
+#neko-encounter.playing { width:100vw; height:100dvh; background:#eaf3f7; overflow:clip; }
+#neko-encounter iframe { position:absolute; inset:40px 0 0; visibility:hidden; border:0; width:100%; height:calc(100% - 40px); }
+#neko-encounter.playing iframe { visibility:visible; }
+#neko-encounter.playing .nk-popup { position:absolute; inset:0; margin:auto; width:min(460px,94vw); height:fit-content; z-index:1; }
+#neko-encounter .encounter-close { position:absolute; top:2px; right:6px; z-index:2; background:#fffc; color:#385872;
+  border-radius:50%; width:36px; height:36px; line-height:1; border:none; font-size:22px; cursor:pointer; }
+#neko-encounter.playing.selector-retry iframe { visibility:hidden; }
+#neko-encounter.playing.selector-retry .nk-popup { max-height:calc(100dvh - 80px); overflow:auto; }
+@media (max-height:520px) {
+  #neko-encounter .encounter-close { width:28px; height:28px; top:3px; right:3px; }
+}
+
+/* The host owns the exit. The player keeps the original pause and audio
+   controls outside its scaled scene, on the same viewport baseline. */
+#neko-encounter.encounter-finale iframe { inset:0; height:100%; }
+/* The stage covers the whole viewport. Never reveal the normal dark
+   dialog scrim as it hands the scene back to the desktop. */
+@media (prefers-reduced-motion: no-preference) {
+  #neko-encounter.encounter-finale.encounter-returning::backdrop { background:transparent; }
+}
+#neko-encounter.encounter-finale, #tools.encounter-tools {
+  --episode-inset:max(clamp(12px,2vw,20px),env(safe-area-inset-right));
+  --episode-top:max(clamp(8px,2vh,16px),env(safe-area-inset-top));
+  --episode-gap:clamp(6px,.6vw,12px);
+}
+#tools.encounter-tools {
+  position:fixed; z-index:10; display:flex; align-items:center; gap:var(--episode-gap);
+  top:var(--episode-top);
+  right:calc(var(--episode-inset) + var(--exit-width,100px) + var(--episode-gap));
+}
+#tools.encounter-tools :is([hidden],#choose,#again) { display:none; }
+#neko-encounter.encounter-finale .encounter-close {
+  top:var(--episode-top); right:var(--episode-inset);
+}
+#neko-encounter.encounter-finale .encounter-close, #tools.encounter-tools .nk-btn {
+  box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center;
+  margin:0; gap:8px; padding:0 clamp(12px,1.2vw,22px);
+  width:auto; min-width:clamp(82px,9vmin,100px); height:clamp(40px,4.5vmin,48px);
+  border-radius:999px; border:1px solid var(--nk-edge);
+  font:600 clamp(15px,1.75vmin,19px)/1.2 system-ui,sans-serif; white-space:nowrap;
+  color:var(--nk-primary-ink-base); background:var(--nk-surface-solid);
+  box-shadow:var(--nk-shadow-1); -webkit-app-region:no-drag;
+}
+#neko-encounter .encounter-skip::after {
+  content:""; width:14px; height:11px; background:currentColor;
+  clip-path:polygon(0 0,50% 50%,50% 0,100% 50%,50% 100%,50% 50%,0 100%);
+}
+#neko-encounter.encounter-finale .encounter-close:hover, #tools.encounter-tools .nk-btn:hover {
+  box-shadow:var(--nk-hover-ring),var(--nk-shadow-1);
+}
+#neko-encounter.encounter-finale .encounter-close:focus-visible, #tools.encounter-tools .nk-btn:focus-visible {
+  outline:2px solid currentColor; outline-offset:3px;
+}
+@media (max-width:760px), (max-height:510px) {
+  #neko-encounter.encounter-finale .encounter-close, #tools.encounter-tools .nk-btn {
+    min-width:0; height:34px; padding-inline:10px; font-size:14px;
+  }
+}
+@media (max-width:520px) {
+  #neko-encounter .encounter-skip::after { display:none; }
+  #neko-encounter.encounter-finale .encounter-close, #tools.encounter-tools .nk-btn {
+    height:32px; padding-inline:7px; font-size:13px;
+  }
+}
+
+/* Keep the episode's camera and controls. Bring each primary action toward
+   the centre without covering her face on the right. */
+#desk.encounter-finale #cover { left:224px; top:50%; transform:scale(1.43) translateY(-50%); }
+#desk.encounter-finale #help.prompt { left:279px; top:155px; }
+#desk.encounter-finale #help.invite { left:244px; top:50%; transform:scale(1.32) translateY(-50%); }
+#desk.encounter-finale #finish { left:246px; top:50%; transform:scale(1.28) translateY(-50%); }
+/* The clipped practice frame occupies x=70..710 in the 1600-wide scene. */
+#desk.encounter-finale #iceHost { transform:translate(410px,100px); }
+#desk.encounter-finale.encounter-input #caption { display:none; }
+
+#desk.encounter-finale #caption {
+  box-sizing:border-box; top:572px; bottom:auto; left:1066px;
+  max-width:664px; padding:9px 22px; line-height:1.38; overflow-wrap:anywhere;
+}
+#desk.encounter-finale #caption[data-line="1502"] { left:966px; }
+#desk.encounter-finale #caption:is([data-line="1503"],[data-line="1504"]) { left:865px; }
+/* The ears dip through the old subtitle position when she hides. */
+#desk.encounter-finale.peek #caption { left:1070px; top:720px; max-width:420px; font-size:30px; transform:none; }

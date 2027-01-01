@@ -1,0 +1,65 @@
+{
+  "title": "Ready or Not?",
+  "intro": "Play hide-and-seek with Youyi. Try the position lock, call her back after a cat nap and find the planet for nekoverse.",
+  "outro": "When you need desk space, let her take a break. Click the kitten or breathing orb to bring her back.",
+  "steps": {
+    "lock": [
+      "Click the lock to keep her in place",
+      "The buttons beside her disappear."
+    ],
+    "fade": [
+      "Hover over her for a second",
+      "On desktop, enable fading on hover while locked to see what’s behind her."
+    ],
+    "unlock": [
+      "Click the lock again to unlock",
+      "The buttons beside her come back."
+    ],
+    "rest": [
+      "Click Take a Break (the sleeping cat)",
+      "This really puts her into cat mode. Skip this step to keep her here."
+    ],
+    "busy": [
+      "Save the cat nap for later",
+      "Keep the current lock, call or screen share in place. Try again when you’re ready."
+    ],
+    "kitty": [
+      "Found her? Click the kitten to call her back",
+      "If you chose Breathing orb, click the orb instead."
+    ],
+    "choice": [
+      "How did you spot her?",
+      "Pick the clue that gave her away."
+    ],
+    "offer": [
+      "Click the planet to open nekoverse",
+      "Just look around. You don’t need to sign in or send an invite."
+    ],
+    "charging": [
+      "The planet is still charging",
+      "Come back when the planet lights up to open nekoverse."
+    ],
+    "login": [
+      "Wait by the door",
+      "Sign in later to invite friends over. We can stop here for now."
+    ],
+    "community": [
+      "Meet your friends",
+      "You can visit a friend if you follow each other and they accept your request."
+    ],
+    "offline": [
+      "The friends list hasn’t loaded",
+      "Try the planet again when the connection is back."
+    ],
+    "closeSocial": [
+      "Click the planet again to close the panel",
+      "You can find your friends here next time."
+    ]
+  },
+  "labels": {
+    "home": "Box Flats",
+    "kitten": "Only kittens",
+    "meow": "You meowed as soon as you got in.",
+    "tail": "Your tail’s sticking out."
+  }
+}

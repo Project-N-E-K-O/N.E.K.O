@@ -1,0 +1,313 @@
+{
+  "episodes": {
+    "8": {
+      "topic": "Mi perfil",
+      "intro": "Falta un nombre detrás de la foto.\n¿Cómo quieres que te llame Youyi?",
+      "note": "Abre «Ajustes → Personaje → Tarjeta de personaje». Usaremos Xiaoman de ejemplo.",
+      "button": "Dar la vuelta a la foto",
+      "finish": "Un sitio para tu nombre",
+      "lesson": "Todos los personajes comparten «Mi perfil». En «Apodo», escribe cómo quieres que te llame. Si ya tienes un perfil, los cambios pueden guardarse al salir del campo.",
+      "choice": [
+        "¿Cómo quieres firmar?",
+        "También puedes pensarlo un poco más."
+      ],
+      "profile": [
+        "Abre «Mi perfil»",
+        "Busca el campo «Apodo»."
+      ],
+      "nickname": [
+        "Pulsa «Apodo»",
+        "Se escribirá «Xiaoman». Si no ves «Apodo», usa «Agregar campo»."
+      ],
+      "save": [
+        "Guarda el apodo de ejemplo",
+        "En la aplicación, todos los personajes comparten tu perfil."
+      ],
+      "close": [
+        "Busca «Apodo» y pulsa la × de arriba a la derecha",
+        "Puedes dejarlo en blanco y volver cuando se te ocurra un nombre."
+      ]
+    },
+    "9": {
+      "topic": "Asomarse por el borde",
+      "intro": "¿A qué hora salía el tren?\nYouyi tapa justo la última columna.",
+      "note": "Ejemplo de Live2D en escritorio. Desactivamos «Bloquear y atenuar al pasar el cursor» para que puedas moverla.",
+      "button": "Ver el itinerario",
+      "finish": "El tren sale a las 9:40",
+      "lesson": "En «Ajustes → Avatar», activa «Asomarse por el borde» y arrástrala hasta el borde. Si está bloqueada, desbloquéala para traerla de vuelta.",
+      "peek": [
+        "Activa «Asomarse por el borde»",
+        "Está en «Ajustes → Avatar»."
+      ],
+      "close": [
+        "Cierra los ajustes",
+        "Pulsa la × de arriba a la derecha. Luego podrás mover a Youyi."
+      ],
+      "drag": [
+        "Arrastra a Youyi hasta el borde derecho y suéltala",
+        "Intenta dejar a la vista la última columna."
+      ],
+      "choice": [
+        "¿Ya ves bien?",
+        "Ahora puedes pedirle que vuelva."
+      ],
+      "pull": [
+        "Arrástrala hacia el centro",
+        "Tira de la parte de su carita que aún se ve."
+      ]
+    },
+    "11": {
+      "topic": "El origen de un recuerdo",
+      "intro": "¿Cómo se volvieron tus favoritos\nlos caramelos de fresa que le compraste a Youyi?",
+      "note": "Abre «Memoria». Vamos a aclarar una impresión de ejemplo.",
+      "button": "Investigar",
+      "finish": "Ahora sí, todo claro",
+      "lesson": "En «Cómo te recuerda», abre una impresión y pulsa «¿Por qué lo recuerda?». Algunas impresiones no tienen una fuente que puedas consultar y otras no se pueden editar.",
+      "profile": [
+        "Abre «Cómo te recuerda»",
+        "Mira qué impresión tiene de ti."
+      ],
+      "entry": [
+        "Abre la impresión de los caramelos de fresa",
+        "¿Qué le hizo pensar eso?"
+      ],
+      "why": [
+        "Pulsa «¿Por qué lo recuerda?»",
+        "Si hay una fuente, podrás ver qué se dijo en ese momento."
+      ],
+      "choice": [
+        "¿Quién se comió el caramelo?",
+        "Quizá les gustan a los dos."
+      ],
+      "dismiss": [
+        "Cierra el panel de la fuente",
+        "Pulsa la × de arriba a la derecha del panel."
+      ],
+      "edit": [
+        "Pulsa «Editar» en esta impresión",
+        "Una cosa es quién lo compró y otra quién se lo comió."
+      ],
+      "fill": [
+        "Pulsa el campo de texto",
+        "Aparecerá el ejemplo corregido."
+      ],
+      "save": [
+        "Pulsa «Guardar»",
+        "Solo se cambia el ejemplo de esta práctica."
+      ]
+    },
+    "12": {
+      "topic": "Marcador temporal",
+      "intro": "Estás haciendo la maleta\ny suena el timbre.",
+      "note": "Chat de texto local. El temporizador de concentración está activado. Ya dijiste «Trabajemos juntos». No hace falta iniciar la cuenta.",
+      "button": "Seguir empacando",
+      "finish": "¿Dónde me quedé?",
+      "lesson": "Al confirmar, el marcador dura hasta que termine esta sesión de trabajo, con un máximo de 8 horas. Al salir o perder la conexión, se borra el marcador y se conserva el chat.",
+      "send": [
+        "Envía este mensaje de ejemplo",
+        "Indica qué vas a hacer después."
+      ],
+      "confirm": [
+        "Para guardar el marcador, pulsa «Sí, adelante»",
+        "Si eliges «No», la práctica termina sin guardarlo."
+      ],
+      "choice": [
+        "Ya estás de vuelta",
+        "Para retomar la tarea, pregunta en un mensaje aparte «¿Dónde me quedé?»."
+      ]
+    },
+    "13": {
+      "topic": "Exportar el chat",
+      "intro": "Son las 17:59. Te escribe dos veces seguidas.\nQuieres guardar ese momento.",
+      "note": "Dos mensajes de ejemplo. Solo verás la vista previa, sin descargar ni enviar nada.",
+      "button": "Ver los mensajes",
+      "finish": "Ahí están los dos",
+      "lesson": "Pulsa «＋» en la barra de chat y elige «Exportar». Marca los mensajes y pulsa «Exportar» otra vez. Revisa la vista previa y podrás guardarlos como PNG.",
+      "export": [
+        "Elige «Exportar»",
+        "¿No aparece? Pulsa «＋» en el chat y añádelo desde «Organizar»."
+      ],
+      "all": [
+        "Son solo dos. Pulsa «Seleccionar todo»",
+        "También puedes marcar solo los mensajes que quieras guardar."
+      ],
+      "preview": [
+        "Pulsa «Exportar» en la barra de selección",
+        "Solo verás una vista previa de la imagen."
+      ],
+      "choice": [
+        "¿Qué mensaje te quedarías?",
+        "No apartaba la vista del reloj."
+      ]
+    },
+    "14": {
+      "topic": "Dibuja y adivina",
+      "intro": "Te toca dibujar un pez.\nCon dos trazos, ella ya quiere adivinar.",
+      "note": "En la barra de chat, abre «＋ → Jugar juntos → Dibuja y adivina». Primero dibuja ella y tú adivinas. Aquí ya te toca dibujar.",
+      "button": "¡Me toca dibujar!",
+      "finish": "¡Ahora les toca improvisar!",
+      "lesson": "Añade «Jugar juntos» a tus herramientas desde «Organizar». Antes de empezar puedes elegir «Sin memoria». Pulsa «Listo» para pasarle el dibujo. A los 5 minutos se envía solo.",
+      "done": [
+        "Pulsa «Listo» para que Youyi adivine",
+        "La palabra es «Pez». A ver qué dice."
+      ],
+      "choice": [
+        "¿Qué pista quieres darle?",
+        "Aquí ensayamos una respuesta. En la partida puedes escribir la tuya."
+      ]
+    }
+  },
+  "voice": {
+    "801": [
+      "Ya firmé. ¿Qué pongo al lado?",
+      "No voy a poner «quien tomó la foto», ¿verdad?"
+    ],
+    "802": [
+      "Xiaoman.",
+      "¡Xiaoman!",
+      "… Je, je. La segunda vez fue por el gusto de llamarte."
+    ],
+    "803": [
+      "Entonces escribo mi nombre más chiquito.",
+      "¿Y si se te ocurre uno larguísimo?"
+    ],
+    "804": [
+      "¿Puedo llamarte así de ahora en adelante?"
+    ],
+    "805": [
+      "Cuando lo sepas, escríbelo aquí."
+    ],
+    "901": [
+      "¿Ya ves bien?",
+      "Digo, la tabla…",
+      "¡A mí no!"
+    ],
+    "902": [
+      "Entonces me quedo con un pelín más de espacio.",
+      "… ¡Mira! Ya cabe la otra oreja."
+    ],
+    "903": [
+      "Espera un poquito.",
+      "Escondí tan bien la cola que se me durmió."
+    ],
+    "904": [
+      "¿A qué hora salimos?",
+      "… Uy, ¿te estoy tapando la tabla?"
+    ],
+    "905": [
+      "Me hago a un lado."
+    ],
+    "1001": [
+      "La pegatina cambió solita.",
+      "¡Ni moví la boca!",
+      "… ¿Por qué me miras así?"
+    ],
+    "1002": [
+      "Vale.",
+      "¿Eh?",
+      "¡Puedo darle otro mordisco!",
+      "… Yo no dije nada."
+    ],
+    "1003": [
+      "Si los demás ponen un sello, yo…",
+      "¿lo sello de un mordisco?"
+    ],
+    "1004": [
+      "A mi foto de carnet le falta algo.",
+      "¿Me pegas una piruleta?"
+    ],
+    "1005": [
+      "Te prometo",
+      "que no lo voy a morder."
+    ],
+    "1006": [
+      "Al ladito de la boca.",
+      "Un poco más cerca…",
+      "¡Ahí!"
+    ],
+    "1101": [
+      "Recuerdo que tú lo compraste.",
+      "Espera, quien lo compró…",
+      "y quien se lo comió…"
+    ],
+    "1102": [
+      "Ah…",
+      "Con razón se me pegaba a los dientes."
+    ],
+    "1103": [
+      "¡No pongas que lo compartimos a medias!",
+      "Ya me lo comí entero."
+    ],
+    "1104": [
+      "¡Te guardé un caramelo de fresa!",
+      "¿No era tu favorito?"
+    ],
+    "1105": [
+      "¿Lo recordé mal? A ver."
+    ],
+    "1201": [
+      "Ve a abrir. Yo me acuerdo de lo que falta.",
+      "¡Ponme a prueba!"
+    ],
+    "1202": [
+      "¡Los auriculares!",
+      "Ya está el cable. Solo faltan los auriculares."
+    ],
+    "1203": [
+      "¡Sí! Hoy me quedo a vivir en tu oído izquierdo.",
+      "El derecho se lo dejo al mar."
+    ],
+    "1204": [
+      "El cable de carga ya está.",
+      "Ahora van los…",
+      "¡auriculares!"
+    ],
+    "1205": [
+      "¿Ya volviste?",
+      "¿Te acuerdas de qué ibas a buscar?"
+    ],
+    "1301": [
+      "¡Espera!",
+      "Si vas a hacer una captura…",
+      "¿dejas solo la primera frase?"
+    ],
+    "1302": [
+      "Espera, me faltó decirte algo.",
+      "… Hoy te esforzaste un montón."
+    ],
+    "1303": [
+      "Contemos juntos los últimos tres segundos.",
+      "Tres,",
+      "dos,",
+      "¡uno!",
+      "¡Se acabó el trabajo!"
+    ],
+    "1304": [
+      "¡Que no estaba esperando a que salieras del trabajo!"
+    ],
+    "1305": [
+      "Faltan diez segundos."
+    ],
+    "1401": [
+      "¡Gato!",
+      "… ¿No?",
+      "A ver, dale la vuelta al papel."
+    ],
+    "1402": [
+      "¡Ah! Dos peces.",
+      "Entonces el gato que dije…",
+      "está esperando fuera del dibujo."
+    ],
+    "1403": [
+      "Y ese espacio tan grande que dejaste al lado…",
+      "¿es para ti?"
+    ],
+    "1404": [
+      "¡Ahora dibujas tú!",
+      "No voy a mirar la palabra, de verdad."
+    ],
+    "1405": [
+      "¿Eh? Esas dos puntitas…"
+    ]
+  }
+}

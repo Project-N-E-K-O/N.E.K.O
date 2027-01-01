@@ -1,0 +1,1330 @@
+{
+  "zh-CN": {
+    "both": {
+      "A": {
+        "line": "我也有份呀。……哎，我刚才还想说什么来着？",
+        "pose": "shy",
+        "replies": [
+          "（在你旁边坐下，等你慢慢想）",
+          "那换我补一句。"
+        ]
+      },
+      "B": {
+        "line": "第三句有颗星星呀。那前两句呢？",
+        "pose": "peek",
+        "replies": [
+          "第一句嘛，得打个问号。",
+          "（画一对猫耳朵，一边藏一句）"
+        ]
+      },
+      "AA": {
+        "line": "……想起来了。你刚说的那句，能再说一遍吗？",
+        "pose": "ask",
+        "replies": [
+          "辛苦啦，悠怡。",
+          "（只做口型，慢慢说了一遍）"
+        ]
+      },
+      "AB": {
+        "line": "好，等一下……两只耳朵都转过来啦。",
+        "pose": "listen",
+        "replies": [
+          "你到底等了我多久呀？",
+          "（小声说）我回来了。"
+        ]
+      },
+      "BA": {
+        "line": "我才没等你下班？……咦，怎么变成我问你了？",
+        "pose": "surprise",
+        "replies": [
+          "我作证，你只是在看表。",
+          "（把问号画成一条猫尾巴）"
+        ]
+      },
+      "BB": {
+        "line": "两只耳朵都有字了。……猫脸还空着呢。",
+        "pose": "lean",
+        "replies": [
+          "（画上一双盯着钟的眼睛）",
+          "（给它画个大大的哈欠）"
+        ]
+      },
+      "AAA": {
+        "line": "……这回还带名字的。这句我也要。",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "奇怪……你没出声，我怎么也听见了呀。",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "十秒。……前面那会儿，我没看表。",
+        "pose": "aside"
+      },
+      "ABB": {
+        "line": "……欢迎回来。啊，我想说的就是这句。",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "对。……我就是想看看，六点怎么还不到。",
+        "pose": "aside"
+      },
+      "BAB": {
+        "line": "再往上翘一点儿……嗯，像我的了。",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "怎么连画出来的我，都在等六点呀。",
+        "pose": "blush"
+      },
+      "BBB": {
+        "line": "好大一个哈欠……我光看着都困了。",
+        "pose": "giggle"
+      }
+    },
+    "one": {
+      "A": {
+        "line": "好。……咦，谁还在一下、一下地敲呀？",
+        "pose": "listen",
+        "replies": [
+          "（悄悄按住自己打拍子的手指）",
+          "你尾巴尖儿在敲椅子呢。"
+        ]
+      },
+      "B": {
+        "line": "来啦！你举得好高呀，我踮脚……还差一点儿。",
+        "pose": "bounce",
+        "replies": [
+          "（把手放低一点）",
+          "（又往上举了一点点）"
+        ]
+      },
+      "AA": {
+        "line": "原来是你。一停下来……好安静啊。",
+        "pose": "lean",
+        "replies": [
+          "（像敲门那样，在桌上敲两下）",
+          "（把食指竖在嘴边，静静听）"
+        ]
+      },
+      "AB": {
+        "line": "还真是。你看，它又抬起来了，还想敲一下。",
+        "pose": "peek",
+        "replies": [
+          "（摊开手心，接住那一下）",
+          "让它敲吧，我都听困了。"
+        ]
+      },
+      "BA": {
+        "line": "够得着啦。咱俩试试不出声的击掌？",
+        "pose": "ask",
+        "replies": [
+          "（只用小指尖碰一碰）",
+          "（隔空轻轻一拍）"
+        ]
+      },
+      "BB": {
+        "line": "你还往上举！那你喊三，我就跳。",
+        "pose": "bounce",
+        "replies": [
+          "一、二……（把手往下一落）",
+          "三！（我也跟着跳起来）"
+        ]
+      },
+      "AAA": {
+        "line": "请进。……咦，你明明就坐在这儿。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "……刚才那一小声，是我耳朵动了。",
+        "pose": "listen"
+      },
+      "ABA": {
+        "line": "咦？一挨着你的手心，它就不动了。",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "那就……再慢一点儿，再轻一点儿。",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "嗯，听不见。可是小指头知道下班了。",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "没碰着也算。刚才那阵风先拍到我了。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "哎，二就拍到啦。那三……还数不数呀？",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "你怎么也跳呀！这不还是差一点点嘛。",
+        "pose": "bounce"
+      }
+    }
+  },
+  "zh-TW": {
+    "both": {
+      "A": {
+        "line": "我也有份喔。……欸，我剛剛還想說什麼啊？",
+        "pose": "shy",
+        "replies": [
+          "（在她旁邊坐下，等她慢慢想）",
+          "那換我補一句。"
+        ]
+      },
+      "B": {
+        "line": "第三句有星星耶。那前面兩句呢？",
+        "pose": "peek",
+        "replies": [
+          "第一句嘛，要打個問號。",
+          "（畫一對貓耳朵，兩邊各藏一句）"
+        ]
+      },
+      "AA": {
+        "line": "……想起來了。你剛才那句，可以再說一次嗎？",
+        "pose": "ask",
+        "replies": [
+          "辛苦了，悠怡。",
+          "（只動嘴唇，慢慢再說一次）"
+        ]
+      },
+      "AB": {
+        "line": "好，等我一下……兩隻耳朵都轉過來囉。",
+        "pose": "listen",
+        "replies": [
+          "妳到底等了我多久啊？",
+          "（小小聲地說）我回來了。"
+        ]
+      },
+      "BA": {
+        "line": "我才沒有在等你下班？……咦，怎麼變成我在問你了？",
+        "pose": "surprise",
+        "replies": [
+          "我可以作證，妳只是在看時間。",
+          "（把問號畫成一條貓尾巴）"
+        ]
+      },
+      "BB": {
+        "line": "兩隻耳朵裡都有字了。……貓咪的臉還空著耶。",
+        "pose": "lean",
+        "replies": [
+          "（畫上一雙盯著時鐘的眼睛）",
+          "（幫牠畫個大大的呵欠）"
+        ]
+      },
+      "AAA": {
+        "line": "……這次還有叫我的名字。這句我也要。",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "奇怪……你沒出聲，我怎麼也聽到了呢？",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "十秒。……那之前，我沒看時間。",
+        "pose": "aside"
+      },
+      "ABB": {
+        "line": "……歡迎回來。啊，我剛剛想說的就是這句。",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "對啊。……我只是想看，怎麼還沒六點。",
+        "pose": "aside"
+      },
+      "BAB": {
+        "line": "再往上翹一點點……嗯，這樣就像我的了。",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "怎麼連你畫的那個我，都在等六點啊。",
+        "pose": "blush"
+      },
+      "BBB": {
+        "line": "好大一個呵欠……看得我都想睡了。",
+        "pose": "giggle"
+      }
+    },
+    "one": {
+      "A": {
+        "line": "好啊。……咦？誰還在那邊一下、一下地敲啊？",
+        "pose": "listen",
+        "replies": [
+          "（偷偷按住自己打拍子的手指）",
+          "是妳的尾巴尖在敲椅子啦。"
+        ]
+      },
+      "B": {
+        "line": "來了！你舉好高喔，我踮腳……還差一點點。",
+        "pose": "bounce",
+        "replies": [
+          "（把手放低一點）",
+          "（又往上舉了一點點）"
+        ]
+      },
+      "AA": {
+        "line": "原來是你喔。一停下來……好安靜。",
+        "pose": "lean",
+        "replies": [
+          "（像敲門那樣，在桌上敲兩下）",
+          "（食指放到嘴邊，靜靜地聽）"
+        ]
+      },
+      "AB": {
+        "line": "還真的是耶。你看，它又翹起來了，還想再敲一下。",
+        "pose": "peek",
+        "replies": [
+          "（攤開手心，接住那一下）",
+          "讓它敲吧，我都聽到想睡了。"
+        ]
+      },
+      "BA": {
+        "line": "碰得到囉。要不要試試看，擊掌不出聲？",
+        "pose": "ask",
+        "replies": [
+          "（只用小指尖輕輕碰一下）",
+          "（隔空輕輕一拍）"
+        ]
+      },
+      "BB": {
+        "line": "你還往上舉！那你數到三，我就跳喔。",
+        "pose": "bounce",
+        "replies": [
+          "一、二……（手突然往下一放）",
+          "三！（我也跟著跳起來）"
+        ]
+      },
+      "AAA": {
+        "line": "請進。……咦，你明明就坐在這裡啊。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "……剛剛那一小聲，是我的耳朵動了一下。",
+        "pose": "listen"
+      },
+      "ABA": {
+        "line": "咦？一碰到你的手心，它就不動了。",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "那就……再慢一點，再輕一點。",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "嗯，沒聲音。不過，小指頭知道下班了。",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "沒碰到也算。剛剛那陣風先拍到我了。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "欸，才數到二就拍到了。那三……還要不要數啊？",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "你怎麼也跟著跳啦！這樣還是差一點點嘛。",
+        "pose": "bounce"
+      }
+    }
+  },
+  "en": {
+    "both": {
+      "A": {
+        "line": "Oh, I get one too. …Wait, what was I about to say?",
+        "pose": "shy",
+        "replies": [
+          "(I sit down beside you and give you time to think.)",
+          "My turn to add a line."
+        ]
+      },
+      "B": {
+        "line": "A star for the third line. What do the first two get?",
+        "pose": "peek",
+        "replies": [
+          "That first one needs a question mark.",
+          "(I draw a pair of cat ears and tuck a line inside each one.)"
+        ]
+      },
+      "AA": {
+        "line": "…I remember now. Could you say that last bit again?",
+        "pose": "ask",
+        "replies": [
+          "You did good today, Youyi.",
+          "(I mouth the words again, slowly.)"
+        ]
+      },
+      "AB": {
+        "line": "Okay, hang on… Both ears are facing you now.",
+        "pose": "listen",
+        "replies": [
+          "How long were you really waiting for me?",
+          "(Quietly) I’m home."
+        ]
+      },
+      "BA": {
+        "line": "I wasn’t waiting for you to get off work? …Wait, why am I asking you?",
+        "pose": "surprise",
+        "replies": [
+          "I can vouch for you. You were just checking the time.",
+          "(I turn the question mark into a cat’s tail.)"
+        ]
+      },
+      "BB": {
+        "line": "A line in each ear… That leaves a whole cat face to fill in.",
+        "pose": "lean",
+        "replies": [
+          "(I draw two eyes fixed on the clock.)",
+          "(I give the cat a great big yawn.)"
+        ]
+      },
+      "AAA": {
+        "line": "…That one’s got my name in it. I want to keep that one, too.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Funny… You didn’t make a sound. How come I could hear you?",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "Ten seconds. …I wasn’t watching the clock before that.",
+        "pose": "aside"
+      },
+      "ABB": {
+        "line": "…Welcome home. Oh. That’s what I wanted to say.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Right. …I was just checking what was taking six o’clock so long.",
+        "pose": "aside"
+      },
+      "BAB": {
+        "line": "Curl the tip up just a little more… Yeah. Now it looks like mine.",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "How come even the drawing of me is waiting for six o’clock?",
+        "pose": "blush"
+      },
+      "BBB": {
+        "line": "That’s a big yawn… I’m getting sleepy just looking at it.",
+        "pose": "giggle"
+      }
+    },
+    "one": {
+      "A": {
+        "line": "Okay. …Hey, who’s still tapping out the seconds?",
+        "pose": "listen",
+        "replies": [
+          "(I put my other hand over my tapping finger.)",
+          "The tip of your tail’s tapping the chair."
+        ]
+      },
+      "B": {
+        "line": "Here I come! Wow, that’s high. Even on tiptoe… I’m just a little short.",
+        "pose": "bounce",
+        "replies": [
+          "(I lower my hand a bit.)",
+          "(I raise it a tiny bit higher.)"
+        ]
+      },
+      "AA": {
+        "line": "So it was you. Now that you’ve stopped… it’s so quiet.",
+        "pose": "lean",
+        "replies": [
+          "(I knock twice on the table, like it’s a door.)",
+          "(I put a finger to my lips and listen.)"
+        ]
+      },
+      "AB": {
+        "line": "It is! Look, it’s lifting up again. I think it wants one last tap.",
+        "pose": "peek",
+        "replies": [
+          "(I hold out my palm to catch that last tap.)",
+          "Let it tap. It’s putting me to sleep."
+        ]
+      },
+      "BA": {
+        "line": "I can reach now. Wanna try a silent high five?",
+        "pose": "ask",
+        "replies": [
+          "(I touch just the tip of my pinky to hers.)",
+          "(I give her a gentle air high five.)"
+        ]
+      },
+      "BB": {
+        "line": "Even higher? Okay, you say three and I’ll jump.",
+        "pose": "bounce",
+        "replies": [
+          "One, two… (I drop my hand.)",
+          "Three! (I jump too.)"
+        ]
+      },
+      "AAA": {
+        "line": "Come in. …Wait, you’re already sitting right here.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "…That tiny sound just now was my ear twitching.",
+        "pose": "listen"
+      },
+      "ABA": {
+        "line": "Oh. The second it touched your palm, it went still.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "Then maybe… a little slower. A little softer.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Silent. But my pinky knows we’re off the clock.",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "Still counts. That little puff of air high-fived me first.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Hey, we high-fived on two. Do we still say three?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "You jumped too? Now I’m still just a little short!",
+        "pose": "bounce"
+      }
+    }
+  },
+  "ja": {
+    "both": {
+      "A": {
+        "line": "私にも言ってくれるんだ。……あれ、私、あと何て言おうとしてたんだっけ？",
+        "pose": "shy",
+        "replies": [
+          "（隣に座って、思い出すまでのんびり待つ）",
+          "じゃ、こっちからもひとこと。"
+        ]
+      },
+      "B": {
+        "line": "三行目にお星さまだ。じゃ、最初の二行は？",
+        "pose": "peek",
+        "replies": [
+          "一行目には、はてなマークかな。",
+          "（猫耳を一対描いて、一行ずつ隠す）"
+        ]
+      },
+      "AA": {
+        "line": "……思い出した。さっきの、もう一回言ってくれる？",
+        "pose": "ask",
+        "replies": [
+          "お疲れさま、ユーイ。",
+          "（声を出さずに、ゆっくりもう一度口を動かす）"
+        ]
+      },
+      "AB": {
+        "line": "うん、ちょっと待ってね……はい、両耳ともそっち向いたよ。",
+        "pose": "listen",
+        "replies": [
+          "ほんとはどれくらい待っててくれたの？",
+          "（小声で）ただいま。"
+        ]
+      },
+      "BA": {
+        "line": "仕事が終わるの、待ってたわけじゃないからね？……あれ、私が聞くの？",
+        "pose": "surprise",
+        "replies": [
+          "証言します。時計を見てただけです。",
+          "（はてなマークを猫のしっぽに描き変える）"
+        ]
+      },
+      "BB": {
+        "line": "両耳とも文字が入ったね。……猫の顔、まだまっさらだよ。",
+        "pose": "lean",
+        "replies": [
+          "（時計をじっと見つめる目を描く）",
+          "（大きなあくびを描いてあげる）"
+        ]
+      },
+      "AAA": {
+        "line": "……最後にユーイって呼ぶのもいいね。うん、今のも取っとこ。",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "おかしいな……声、出てないのに、ちゃんと聞こえたよ。",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "十秒。……その前は、時計見てなかったから。",
+        "pose": "aside"
+      },
+      "ABB": {
+        "line": "……おかえり。あ、私、これが言いたかったんだ。",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "そう。……なかなか六時にならないなあって、見てただけ。",
+        "pose": "aside"
+      },
+      "BAB": {
+        "line": "もうちょっと先っぽをくるんって……うん、私のに似てきた。",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "なんで絵の中の私まで、六時になるの待ってるの？",
+        "pose": "blush"
+      },
+      "BBB": {
+        "line": "ふわあ、大きなあくび……見てるだけで眠くなっちゃう。",
+        "pose": "giggle"
+      }
+    },
+    "one": {
+      "A": {
+        "line": "うん。……あれ？まだトン、トンってやってるの、誰？",
+        "pose": "listen",
+        "replies": [
+          "（リズムを刻んでいた指をそっと押さえる）",
+          "しっぽの先が椅子をたたいてるよ。"
+        ]
+      },
+      "B": {
+        "line": "いくよー！わっ、高いなあ。背伸びしても……あとちょっと。",
+        "pose": "bounce",
+        "replies": [
+          "（少し手を下げる）",
+          "（もうほんの少し手を上げる）"
+        ]
+      },
+      "AA": {
+        "line": "あ、そっちかあ。止まったら……こんなに静かなんだね。",
+        "pose": "lean",
+        "replies": [
+          "（ドアをノックするように、机を二回たたく）",
+          "（唇に人差し指を当てて、そっと耳を澄ます）"
+        ]
+      },
+      "AB": {
+        "line": "ほんとだ。ほら、また上がった。もう一回たたきたいんだね。",
+        "pose": "peek",
+        "replies": [
+          "（手のひらを広げて、次の一回を受け止める）",
+          "そのままでいいよ。なんだか眠くなってきた。"
+        ]
+      },
+      "BA": {
+        "line": "届いた！ねえ、音のしないハイタッチ、やってみる？",
+        "pose": "ask",
+        "replies": [
+          "（小指の先だけ、ちょんと合わせる）",
+          "（空中でそっとハイタッチする）"
+        ]
+      },
+      "BB": {
+        "line": "まだ上げるの？じゃあ「さん」って言ったら、私、跳ぶね。",
+        "pose": "bounce",
+        "replies": [
+          "いち、に……（手をぱっと下げる）",
+          "さん！（一緒に跳び上がる）"
+        ]
+      },
+      "AAA": {
+        "line": "どうぞー。……あれ、もうここに座ってるのに。",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "……今、ちょっとだけ音がしたの、私の耳が動いたからだよ。",
+        "pose": "listen"
+      },
+      "ABA": {
+        "line": "あれ？手のひらに触れたとたん、ぴたっと止まっちゃった。",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "じゃあ……もうちょっとゆっくり、もうちょっと、そっとね。",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "うん、聞こえない。でも小指には、お仕事おしまいって伝わったね。",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "届かなくても成功だよ。手より先に、風がタッチしてくれたから。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "あっ、「に」でタッチできちゃった。「さん」も……数えとく？",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "どうして一緒に跳んじゃうの！これじゃ、あとちょっとが届かないままだよ。",
+        "pose": "bounce"
+      }
+    }
+  },
+  "ko": {
+    "both": {
+      "A": {
+        "line": "나한테도 해 주는구나… 어, 나 방금 무슨 말 하려고 했더라?",
+        "pose": "shy",
+        "replies": [
+          "(옆에 앉아 천천히 생각날 때까지 기다린다)",
+          "그럼 이번엔 내가 한마디 더 할게."
+        ]
+      },
+      "B": {
+        "line": "세 번째 줄엔 별이네. 그럼 앞에 두 줄은?",
+        "pose": "peek",
+        "replies": [
+          "첫 줄엔 아무래도 물음표가 있어야겠어.",
+          "(고양이 귀를 그려 한 줄씩 숨겨 넣는다)"
+        ]
+      },
+      "AA": {
+        "line": "…생각났다. 방금 그 말, 한 번만 더 해 줄래?",
+        "pose": "ask",
+        "replies": [
+          "고생했어, 유이야.",
+          "(소리 없이 입 모양으로만 천천히 되풀이한다)"
+        ]
+      },
+      "AB": {
+        "line": "응, 잠깐만… 귀 두 쪽 다 네 쪽으로 돌렸어.",
+        "pose": "listen",
+        "replies": [
+          "대체 얼마나 기다린 거야?",
+          "(작은 목소리로) 나 왔어."
+        ]
+      },
+      "BA": {
+        "line": "나 너 퇴근하길 기다린 거 아니거든? …어, 왜 내가 너한테 묻고 있지?",
+        "pose": "surprise",
+        "replies": [
+          "내가 증인이야. 넌 시계만 봤지.",
+          "(물음표를 고양이 꼬리로 바꿔 그린다)"
+        ]
+      },
+      "BB": {
+        "line": "양쪽 귀에 글씨가 다 들어갔네. …고양이 얼굴은 아직 비어 있어.",
+        "pose": "lean",
+        "replies": [
+          "(시계를 빤히 보는 눈을 그려 준다)",
+          "(입이 찢어져라 하품하는 모습을 그린다)"
+        ]
+      },
+      "AAA": {
+        "line": "…이번엔 이름도 붙었네. 나 이 말도 갖고 싶어.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "이상하다… 소리도 안 냈는데 왜 다 들렸지?",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "십 초. …그전엔 시계 안 봤어.",
+        "pose": "aside"
+      },
+      "ABB": {
+        "line": "…어서 와. 아, 내가 하고 싶었던 말이 이거였어.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "맞아. …여섯 시가 왜 이렇게 안 되나 궁금해서.",
+        "pose": "aside"
+      },
+      "BAB": {
+        "line": "끝을 조금만 더 올려 봐… 응, 내 꼬리 같다.",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "그림 속 나까지 여섯 시를 기다리고 있잖아.",
+        "pose": "blush"
+      },
+      "BBB": {
+        "line": "하품 한번 크게 하네… 보기만 했는데 나도 졸려.",
+        "pose": "giggle"
+      }
+    },
+    "one": {
+      "A": {
+        "line": "응. …어? 누가 아직도 톡, 톡, 두드리고 있지?",
+        "pose": "listen",
+        "replies": [
+          "(박자를 타던 손가락을 슬쩍 누른다)",
+          "네 꼬리 끝이 의자를 두드리고 있어."
+        ]
+      },
+      "B": {
+        "line": "간다! 손 진짜 높이 들었다. 까치발을 해도… 조금 모자라.",
+        "pose": "bounce",
+        "replies": [
+          "(손을 살짝 낮춘다)",
+          "(손을 아주 조금 더 높이 든다)"
+        ]
+      },
+      "AA": {
+        "line": "너였구나. 멈추니까… 되게 조용하다.",
+        "pose": "lean",
+        "replies": [
+          "(노크하듯 책상을 두 번 두드린다)",
+          "(입술에 검지를 대고 가만히 듣는다)"
+        ]
+      },
+      "AB": {
+        "line": "정말이네. 봐, 또 올라갔어. 한 번 더 치고 싶나 봐.",
+        "pose": "peek",
+        "replies": [
+          "(손바닥을 펴서 꼬리 끝을 받는다)",
+          "그냥 두자. 듣다 보니 잠이 솔솔 와."
+        ]
+      },
+      "BA": {
+        "line": "닿는다! 우리 소리 안 나는 하이파이브 해 볼까?",
+        "pose": "ask",
+        "replies": [
+          "(새끼손가락 끝만 살짝 맞댄다)",
+          "(허공에다 가볍게 손뼉을 친다)"
+        ]
+      },
+      "BB": {
+        "line": "거기서 더 올려? 그럼 네가 셋 하면 나 뛴다!",
+        "pose": "bounce",
+        "replies": [
+          "하나, 둘… (손을 툭 내린다)",
+          "셋! (나도 같이 뛴다)"
+        ]
+      },
+      "AAA": {
+        "line": "들어오세요. …어? 넌 이미 여기 앉아 있잖아.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "…방금 그 작은 소리, 내 귀가 움직인 거야.",
+        "pose": "listen"
+      },
+      "ABA": {
+        "line": "어? 네 손바닥에 닿자마자 꼼짝도 안 하네.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "그럼… 조금만 더 천천히, 조금만 더 살살.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "응, 아무 소리도 안 나. 그래도 새끼손가락은 퇴근한 거 알아.",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "안 닿아도 인정! 방금 바람이 먼저 내 손을 쳤어.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "어, 둘에 벌써 손이 닿았네. 그럼 셋은… 셀까 말까?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "너까지 뛰면 어떡해! 그럼 또 요만큼 모자라잖아.",
+        "pose": "bounce"
+      }
+    }
+  },
+  "ru": {
+    "both": {
+      "A": {
+        "line": "И мне отдохнуть? …Ой, я ведь ещё что-то хотела сказать…",
+        "pose": "shy",
+        "replies": [
+          "(Сажусь рядом с тобой и жду, пока ты вспомнишь.)",
+          "А давай я тоже добавлю строчку."
+        ]
+      },
+      "B": {
+        "line": "Третьей строчке досталась звёздочка. А первым двум?",
+        "pose": "peek",
+        "replies": [
+          "У первой точно должен быть вопросительный знак.",
+          "(Рисую кошачьи ушки, прячу в каждом по строчке.)"
+        ]
+      },
+      "AA": {
+        "line": "…Вспомнила. А можешь ещё раз сказать мне то же самое?",
+        "pose": "ask",
+        "replies": [
+          "И ты отдохни, Юи.",
+          "(Медленно повторяю одними губами.)"
+        ]
+      },
+      "AB": {
+        "line": "Да, погоди секунду… Всё, оба уха в твою сторону.",
+        "pose": "listen",
+        "replies": [
+          "И сколько ты меня ждала?",
+          "(Тихо.) Я дома."
+        ]
+      },
+      "BA": {
+        "line": "Да не жду я тебя с работы? …Ой, а почему это я у тебя спрашиваю?",
+        "pose": "surprise",
+        "replies": [
+          "Подтверждаю. Ты просто смотрела на часы.",
+          "(Превращаю вопросительный знак в кошачий хвост.)"
+        ]
+      },
+      "BB": {
+        "line": "В обоих ушках теперь по строчке… А мордочка-то пустая.",
+        "pose": "lean",
+        "replies": [
+          "(Рисую глаза, которые не отрываются от часов.)",
+          "(Рисую, как кошка широко зевает.)"
+        ]
+      },
+      "AAA": {
+        "line": "…А теперь ещё и по имени. Эту строчку я тоже себе оставлю.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Странно… Ни звука. А я всё равно услышала.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "Десять секунд. …А до этого я на часы не смотрела.",
+        "pose": "aside"
+      },
+      "ABB": {
+        "line": "…С возвращением. Вот. Именно это я и хотела сказать.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Да. …Я просто смотрела, скоро ли уже шесть.",
+        "pose": "aside"
+      },
+      "BAB": {
+        "line": "Загни кончик ещё немножко кверху… Вот, теперь как мой.",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "Даже на рисунке я жду, когда же пробьёт шесть.",
+        "pose": "blush"
+      },
+      "BBB": {
+        "line": "Вот это зевок… Я только смотрю, а уже спать хочется.",
+        "pose": "giggle"
+      }
+    },
+    "one": {
+      "A": {
+        "line": "Давай. …Ой, а кто это всё ещё стучит? Тук… тук…",
+        "pose": "listen",
+        "replies": [
+          "(Тихонько придерживаю палец, которым отбиваю ритм.)",
+          "Это у тебя кончик хвоста по стулу стучит."
+        ]
+      },
+      "B": {
+        "line": "Сейчас! Ой, как высоко! Я уже на цыпочках… Ещё чуть-чуть бы.",
+        "pose": "bounce",
+        "replies": [
+          "(Опускаю руку чуть ниже.)",
+          "(Поднимаю руку ещё чуточку выше.)"
+        ]
+      },
+      "AA": {
+        "line": "А, это ты. Без этого стука… так тихо.",
+        "pose": "lean",
+        "replies": [
+          "(Дважды стучу по столу, как в дверь.)",
+          "(Подношу палец к губам и прислушиваюсь.)"
+        ]
+      },
+      "AB": {
+        "line": "И правда. Смотри, опять приподнялся. Ещё разок хочет стукнуть.",
+        "pose": "peek",
+        "replies": [
+          "(Подставляю под хвост раскрытую ладонь.)",
+          "Пусть стучит. Меня уже в сон клонит."
+        ]
+      },
+      "BA": {
+        "line": "Теперь достану! А давай дадим пять без единого звука?",
+        "pose": "ask",
+        "replies": [
+          "(Едва касаюсь твоей руки кончиком мизинца.)",
+          "(Слегка хлопаю ладонью по воздуху.)"
+        ]
+      },
+      "BB": {
+        "line": "Куда ещё выше! Тогда считай. На «три» я подпрыгну.",
+        "pose": "bounce",
+        "replies": [
+          "Раз, два… (Резко опускаю ладонь.)",
+          "Три! (Тоже подпрыгиваю.)"
+        ]
+      },
+      "AAA": {
+        "line": "Входите. …Ой, а ты же уже тут сидишь.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "…Вот это сейчас еле слышно было. Это я ухом повела.",
+        "pose": "listen"
+      },
+      "ABA": {
+        "line": "Ой, хвостик только коснулся ладони и сразу затих.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "Тогда пусть… чуть помедленнее. И ещё чуточку тише.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Угу, не слышно. Зато мизинец знает, что работа на сегодня закончена.",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "Даже если не коснулись, считается. До меня ветерок от ладони долетел.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Ой, мы уже на «два» хлопнули. А «три»… будем говорить?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Эй, а ты-то зачем прыгаешь? Мне же опять чуть-чуть не хватает!",
+        "pose": "bounce"
+      }
+    }
+  },
+  "es": {
+    "both": {
+      "A": {
+        "line": "¿También me toca a mí?… Ay, ¿qué te iba a decir?",
+        "pose": "shy",
+        "replies": [
+          "(Me siento a su lado y espero a que se acuerde.)",
+          "Entonces me toca a mí añadir una frase."
+        ]
+      },
+      "B": {
+        "line": "Una estrellita para la tercera… ¿Y las dos primeras?",
+        "pose": "peek",
+        "replies": [
+          "A la primera le hace falta un signo de interrogación.",
+          "(Dibujo dos orejitas de gato y escondo una frase en cada una.)"
+        ]
+      },
+      "AA": {
+        "line": "… Ya me acordé. Eso que acabas de decirme, ¿me lo repites?",
+        "pose": "ask",
+        "replies": [
+          "Hoy le echaste muchas ganas, Youyi.",
+          "(Lo repito despacio, solo moviendo los labios.)"
+        ]
+      },
+      "AB": {
+        "line": "Va, espera un poquito… Ya tengo las dos orejas apuntando hacia ti.",
+        "pose": "listen",
+        "replies": [
+          "¿Cuánto tiempo llevabas esperándome?",
+          "(En voz baja) Ya volví."
+        ]
+      },
+      "BA": {
+        "line": "¿Que no estaba esperando a que salieras del trabajo?… ¿Por qué te lo pregunto yo a ti?",
+        "pose": "surprise",
+        "replies": [
+          "Doy fe de que solo mirabas el reloj.",
+          "(Convierto el signo de interrogación en una cola de gato.)"
+        ]
+      },
+      "BB": {
+        "line": "Ya hay una frase en cada oreja… Todavía nos falta la carita del gato.",
+        "pose": "lean",
+        "replies": [
+          "(Le dibujo dos ojos fijos en el reloj.)",
+          "(Le dibujo un bostezo enorme.)"
+        ]
+      },
+      "AAA": {
+        "line": "… Esta vez hasta dijiste mi nombre. Esa frase también la quiero.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Qué raro… No dijiste nada y aun así te oí.",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "Diez segundos… Antes de eso no miré el reloj.",
+        "pose": "aside"
+      },
+      "ABB": {
+        "line": "… Qué bueno que volviste. Ah, eso era lo que quería decirte.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Exacto… Solo quería saber por qué tardaban tanto en dar las seis.",
+        "pose": "aside"
+      },
+      "BAB": {
+        "line": "Un poquito más hacia arriba la punta… Ahí, ya se parece a la mía.",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "¿Hasta en el dibujo estoy esperando a que den las seis?",
+        "pose": "blush"
+      },
+      "BBB": {
+        "line": "Qué bostezo tan grande… De solo verlo ya me dio sueño.",
+        "pose": "giggle"
+      }
+    },
+    "one": {
+      "A": {
+        "line": "Sí… Oye, ¿quién sigue dando golpecitos, uno tras otro?",
+        "pose": "listen",
+        "replies": [
+          "(Sujeto el dedo con el que marcaba el ritmo.)",
+          "Tu cola. Estás golpeando la silla con la puntita."
+        ]
+      },
+      "B": {
+        "line": "¡Ya voy! Qué alto pusiste la mano. Me pongo de puntillas y… casi llego.",
+        "pose": "bounce",
+        "replies": [
+          "(Bajo la mano un poco.)",
+          "(La levanto un poquitito más.)"
+        ]
+      },
+      "AA": {
+        "line": "Ah, eras tú. Ahora que paraste… Qué silencio.",
+        "pose": "lean",
+        "replies": [
+          "(Toco dos veces la mesa como si llamara a la puerta.)",
+          "(Me llevo un dedo a los labios y escucho en silencio.)"
+        ]
+      },
+      "AB": {
+        "line": "Es cierto. Mira, ahí va otra vez. Ya se levantó para dar otro golpecito.",
+        "pose": "peek",
+        "replies": [
+          "(Abro la mano para que el golpecito caiga en la palma.)",
+          "Déjala, que ya me está dando sueño."
+        ]
+      },
+      "BA": {
+        "line": "¡Ya alcanzo! ¿Probamos a chocar los cinco sin hacer ruido?",
+        "pose": "ask",
+        "replies": [
+          "(Le rozo el meñique con la punta del mío.)",
+          "(Le choco los cinco en el aire, sin tocarla.)"
+        ]
+      },
+      "BB": {
+        "line": "¡Y la subes más! Bueno, cuando digas «tres», salto.",
+        "pose": "bounce",
+        "replies": [
+          "Uno, dos… (Bajo la mano de golpe.)",
+          "¡Tres! (Salto yo también.)"
+        ]
+      },
+      "AAA": {
+        "line": "Adelante… Ah, pero si ya estás aquí, a mi lado.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "… Ese ruidito de hace un momento fue mi oreja, que se movió.",
+        "pose": "listen"
+      },
+      "ABA": {
+        "line": "¿Eh? En cuanto tocó la palma de tu mano, se quedó quieta.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "Entonces… más despacito. Y cada vez más suave.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Sí, no se oyó nada. Pero mi meñique ya se enteró de que terminó la jornada.",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "Aunque no me tocaras, cuenta. Sentí el aire de tu mano antes de que llegara.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "¡Ay, ya chocamos en el dos! Entonces el tres… ¿lo contamos o no?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "¡Pero si tú también saltaste! Ahora me sigue faltando un poquitito.",
+        "pose": "bounce"
+      }
+    }
+  },
+  "pt": {
+    "both": {
+      "A": {
+        "line": "Pra mim também?… Peraí, o que é que eu ia dizer mesmo?",
+        "pose": "shy",
+        "replies": [
+          "(Sento do seu lado e espero você lembrar.)",
+          "Então deixa eu acrescentar uma coisinha também."
+        ]
+      },
+      "B": {
+        "line": "Uma estrela pra terceira frase? E as duas primeiras?",
+        "pose": "peek",
+        "replies": [
+          "A primeira merece um ponto de interrogação.",
+          "(Desenho orelhas de gato e escondo uma frase em cada uma.)"
+        ]
+      },
+      "AA": {
+        "line": "… Lembrei. Aquilo que você acabou de dizer… diz de novo?",
+        "pose": "ask",
+        "replies": [
+          "Você deu duro hoje, Yui.",
+          "(Repito devagar, só mexendo os lábios.)"
+        ]
+      },
+      "AB": {
+        "line": "Tá, peraí… Pronto, virei as duas orelhas pra você.",
+        "pose": "listen",
+        "replies": [
+          "Quanto tempo você ficou me esperando, afinal?",
+          "(Digo baixinho.) Cheguei."
+        ]
+      },
+      "BA": {
+        "line": "Eu nem tava esperando você sair do trabalho?… Ué, agora sou eu que tô te perguntando?",
+        "pose": "surprise",
+        "replies": [
+          "Eu vi. Você só tava olhando o relógio.",
+          "(Transformo o ponto de interrogação numa cauda de gato.)"
+        ]
+      },
+      "BB": {
+        "line": "As duas orelhas já têm letrinhas… Mas a carinha do gato ainda tá em branco.",
+        "pose": "lean",
+        "replies": [
+          "(Desenho dois olhinhos vidrados no relógio.)",
+          "(Desenho um bocejo enorme.)"
+        ]
+      },
+      "AAA": {
+        "line": "… Dessa vez veio até com meu nome. Quero essa também.",
+        "pose": "shy"
+      },
+      "AAB": {
+        "line": "Que estranho… Você não fez barulho nenhum. Como é que eu ouvi?",
+        "pose": "lean"
+      },
+      "ABA": {
+        "line": "Dez segundos… Antes disso eu não tava olhando o relógio.",
+        "pose": "aside"
+      },
+      "ABB": {
+        "line": "… Que bom que você voltou. Ah, era isso que eu queria dizer.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Isso… Eu só queria saber por que demorava tanto pra dar seis horas.",
+        "pose": "aside"
+      },
+      "BAB": {
+        "line": "Levanta mais um pouquinho a pontinha… Agora parece a minha.",
+        "pose": "peek"
+      },
+      "BBA": {
+        "line": "Até no desenho eu tô esperando dar seis horas?",
+        "pose": "blush"
+      },
+      "BBB": {
+        "line": "Que bocejo enorme… Só de olhar já fiquei com sono.",
+        "pose": "giggle"
+      }
+    },
+    "one": {
+      "A": {
+        "line": "Bora… Ué, quem é que ainda tá batucando no ritmo do relógio?",
+        "pose": "listen",
+        "replies": [
+          "(Seguro o dedo que tava marcando o ritmo.)",
+          "É a ponta da sua cauda batendo na cadeira."
+        ]
+      },
+      "B": {
+        "line": "Lá vou eu! Você levantou tanto a mão… Tô na ponta dos pés e ainda falta um tiquinho.",
+        "pose": "bounce",
+        "replies": [
+          "(Abaixo a mão um pouco.)",
+          "(Levanto só mais um tiquinho.)"
+        ]
+      },
+      "AA": {
+        "line": "Ah, era você. Foi só parar e… que silêncio, né?",
+        "pose": "lean",
+        "replies": [
+          "(Bato duas vezes na mesa como quem bate à porta.)",
+          "(Ponho o dedo nos lábios e fico só ouvindo.)"
+        ]
+      },
+      "AB": {
+        "line": "É mesmo. Olha, ela já levantou a ponta de novo. Quer bater mais uma vez.",
+        "pose": "peek",
+        "replies": [
+          "(Recebo a batidinha na palma da mão.)",
+          "Deixa bater. Já tá até me dando sono."
+        ]
+      },
+      "BA": {
+        "line": "Alcancei! Vamos tentar bater aqui sem fazer barulho?",
+        "pose": "ask",
+        "replies": [
+          "(Encosto só a pontinha do dedo mindinho.)",
+          "(Bato de leve no ar, sem encostar.)"
+        ]
+      },
+      "BB": {
+        "line": "E você ainda levanta mais! Então quando você falar três eu pulo.",
+        "pose": "bounce",
+        "replies": [
+          "Um, dois… (Abaixo a mão de repente.)",
+          "Três! (Pulo também.)"
+        ]
+      },
+      "AAA": {
+        "line": "Pode entrar… Ué, mas você já tá aqui do meu lado.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "… Aquele barulhinho agora foi a minha orelha que mexeu.",
+        "pose": "listen"
+      },
+      "ABA": {
+        "line": "Ué, foi só encostar na sua mão que ela ficou quietinha.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "Então… mais devagarinho e mais de leve.",
+        "pose": "nod"
+      },
+      "BAA": {
+        "line": "Não ouvi nada. Mas meu dedinho já sabe que acabou o expediente.",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "Mesmo sem encostar, vale. O ventinho da sua mão bateu aqui primeiro.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Ih, já bateu no dois! E o três… a gente ainda conta?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Por que você pulou também? Agora continua faltando aquele tiquinho!",
+        "pose": "bounce"
+      }
+    }
+  }
+}

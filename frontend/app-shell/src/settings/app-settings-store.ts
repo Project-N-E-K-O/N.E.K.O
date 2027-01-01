@@ -12,6 +12,7 @@ interface PageState extends Values {
     voiceSettingsPendingUntilEpoch?: number | null;
     voiceInputResourceOptimizationEnabled?: boolean;
     coreApiSupportsIndependentAsr?: boolean | null;
+    readonly coreApiDisableTts?: boolean | null;
     localAsrAvailable?: boolean | null;
     asrSlotActive?: boolean | null;
     asrSlotProvider?: string;
@@ -277,6 +278,10 @@ declare const window: Pick<Window, 'addEventListener' | 'dispatchEvent'> & Parti
     saveNoiseReductionSetting?(): void;
     refreshCoreApiCapability?(options: { force: boolean }): Promise<unknown>;
     live2dManager?: { setMouseTrackingEnabled?(value: boolean): void; setFullscreenTrackingEnabled?(value: boolean): void };
+    NekoPresence?: { apply?: unknown };
+    NekoLive2DPresenceMotion?: { create?: unknown };
+    NekoEveryday?: { create?: unknown };
+    NekoFaceBridge?: { readonly presenceReady?: boolean };
     vrmManager?: { setMouseTrackingEnabled?(value: boolean): void; _cursorFollow?: Tracking };
     mmdManager?: { cursorFollow?: Tracking };
     NekoAvatarClickShake?: { isEnabled?(): boolean };
@@ -353,6 +358,7 @@ export function init(): void {
     if (typeof window === 'undefined' || window.NekoSettingsStore) return;
 
     const CHANGE_EVENT = 'neko:settings-changed';
+    const PRESENCE_STORAGE_KEY = 'neko.live2d.presence.enabled';
     const SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY = 'nekoScreenshotLocalSaveSync';
     const SETTINGS_SYNC_BUS_TOPIC = 'settings-sync';
     const STORE_SYNC_BUS_KIND = 'store-sync';
@@ -578,6 +584,13 @@ export function init(): void {
         if (type === 'vrm') return 'vrm';
         return type === 'live2d' ? 'live2d' : '';
     }
+
+    // 仅本机的表现偏好。动画每帧取值，只有启动和其他页面改动时才读存储。
+    function readPresenceEnabled() {
+        try { return localStorage.getItem(PRESENCE_STORAGE_KEY) !== '0'; }
+        catch (_) { return true; }
+    }
+    let presenceEnabled = readPresenceEnabled();
     // 串门的发布总闸：visit-settings.js 探过后端、明确说开着才算。没加载那个模块的页面一律不可用
     const visitReleased = () => has(window.nekoVisitSettings, 'isReleased') && window.nekoVisitSettings.isReleased() === true;
 
@@ -1487,6 +1500,19 @@ export function init(): void {
         avatarBubbleTextEnabled: flag('avatarBubbleTextEnabled', true, (next) => {
             emit('neko-avatar-bubble-text-setting-changed', { enabled: next, timestamp: Date.now() });
         }),
+        live2dPresenceEnabled: {
+            available: () => avatarKind() === 'live2d' && window.NekoFaceBridge?.presenceReady === true
+                && has(window.NekoPresence, 'apply') && has(window.NekoLive2DPresenceMotion, 'create')
+                && has(window.NekoEveryday, 'create'),
+            get: () => presenceEnabled,
+            set: (value) => {
+                if (typeof value !== 'boolean') return false;
+                presenceEnabled = value;
+                try { localStorage.setItem(PRESENCE_STORAGE_KEY, value ? '1' : '0'); }
+                catch (_) { /* 禁用存储时仍尊重本次会话的选择。 */ }
+                return true;
+            }
+        },
         mouseTrackingEnabled: {
             get: () => (has(boundManager, '_getMouseTrackingState')
                 ? boundManager._getMouseTrackingState() !== false
@@ -1827,9 +1853,9 @@ export function init(): void {
         },
 
         // ── 要问后端才知道的 ──
-        // 关闭语音播报：读要等 read()；写优先走不重置页面的那个接口，后端还没有它时退回整份配置的接口
+        // 首次打开设置前借用启动时的只读快照。后续读写和跨窗口同步确认过的值优先，包括 false。
         disableTts: {
-            get: () => backendCache.disableTts,
+            get: () => backendCache.disableTts ?? appState().coreApiDisableTts ?? undefined,
             set: (value, ctx) => postTtsMute(value === true, ctx)
         },
         memoryAutoReview: {
@@ -2632,6 +2658,9 @@ export function init(): void {
     // 有几项的值是别的模块管的，它们变了会发自己的事件：转成读写层的「变了」，界面只用听一处。
     // 对话设置从服务器、别的窗口同步过来以后哪几项变了说不准，按「全部重画」处理
     const externalEvents: [string, (string | null)[]][] = [
+        ['live2d-model-ready', ['avatarKind']],
+        ['vrm-model-loaded', ['avatarKind']],
+        ['mmd-model-loaded', ['avatarKind']],
         ['neko:autostart-status-changed', ['autostartEnabled', 'autostartSupported']],
         ['neko:widget-mode-state-changed', ['edgePeekEnabled', 'edgePeekStealthEnabled']],
         ['neko:core-api-capability-changed', ['asrState']],
@@ -2812,6 +2841,14 @@ export function init(): void {
 
     window.addEventListener('storage', (event) => {
         if (provider !== pageProvider) return;
+        if (event && (event.key === PRESENCE_STORAGE_KEY || event.key === null)) {
+            const next = readPresenceEnabled();
+            if (next !== presenceEnabled) {
+                presenceEnabled = next;
+                notify({ key: 'live2dPresenceEnabled', value: next, ok: true, external: true });
+            }
+            return;
+        }
         if (!event || event.key !== SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY) return;
         let noticeId: string | null = null;
         if (typeof event.newValue === 'string' && event.newValue) {

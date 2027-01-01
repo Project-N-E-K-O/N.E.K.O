@@ -3218,14 +3218,20 @@
     function isPetHost() {
         return !!document.querySelector('script[data-init-domain="pet-all"]');
     }
-    var FILES = ['neko-face-adapter.js', 'neko-face.js', 'neko-face-bridge.js'];
+    var FILES = ['face/neko-face-adapter.js', 'face/neko-face.js',
+        'face/neko-presence.js', 'live2d-presence-motion.js', 'face/neko-everyday.js',
+        'face/neko-face-bridge.js'];
     function load(i) {
         if (i >= FILES.length) return;
         var s = document.createElement('script');
-        s.src = '/static/live2d/face/' + FILES[i] + (version ? '?v=' + encodeURIComponent(version) : '');
+        s.src = '/static/live2d/' + FILES[i] + (version ? '?v=' + encodeURIComponent(version) : '');
         s.async = false;
         s.onload = function () { load(i + 1); };
-        s.onerror = function () { console.warn('[NekoFace] 加载失败：' + FILES[i]); };
+        s.onerror = function () {
+            console.warn('[NekoFace] 加载失败：' + FILES[i]);
+            // A missing optional gesture must not prevent the original face bridge from starting.
+            if (i >= 2 && i < FILES.length - 1) load(i + 1);
+        };
         (document.head || document.documentElement).appendChild(s);
     }
     function start() {

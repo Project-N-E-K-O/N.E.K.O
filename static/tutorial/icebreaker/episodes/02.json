@@ -1,0 +1,674 @@
+{
+  "zh-CN": {
+    "default": {
+      "A": {
+        "line": "左边也……这回我可只说了半句哦。",
+        "pose": "peek",
+        "replies": [
+          "（轻轻挠挠你的左耳根）这儿？",
+          "（捂住自己的左耳）这边？"
+        ]
+      },
+      "B": {
+        "line": "我才没往上蹭。是你偷偷把手放低了吧？",
+        "pose": "blush",
+        "replies": [
+          "（把手抬高一点）那现在呢？",
+          "没动。我在心里叫了你一声。"
+        ]
+      },
+      "AA": {
+        "line": "唔，就是这儿……谁偷偷告诉你的？",
+        "pose": "lean",
+        "replies": [
+          "你左耳朵呀，直往我手心里钻。",
+          "你都开始呼噜了，还用猜？"
+        ]
+      },
+      "AB": {
+        "line": "是我的左耳朵！你就等着我自己说，是吧？",
+        "pose": "surprise",
+        "replies": [
+          "那，后半句呢？",
+          "那你猜猜，我这只耳朵在想什么？"
+        ]
+      },
+      "BA": {
+        "line": "够不着了……我是说，你这么举着不累吗？",
+        "pose": "shy",
+        "replies": [
+          "（把手搭在你头顶）借我歇会儿。",
+          "（摊开手）够得着就击个掌？"
+        ]
+      },
+      "BB": {
+        "line": "叫我？那我把耳朵捂上，你再试一次。",
+        "pose": "listen",
+        "replies": [
+          "（在心里大喊一声）悠怡！",
+          "（故意什么都不想）"
+        ]
+      },
+      "AAA": {
+        "line": "我跟它说好要保密的。哎，怎么又钻过去了！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "那是读心术发动的声音！你再挠一下试试。",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "左边也想让你摸摸。右边的，我可不替它说了。",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "它说，快把手拿开，我也想听后半句！",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "你歇着，剩下的我自己蹭。",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "那我用耳朵碰你手心，算不算击掌呀？",
+        "pose": "bounce"
+      },
+      "BBA": {
+        "line": "哎！……都捂住了，怎么还这么响呀？",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "你没叫我呀？我都在心里答应三声了。",
+        "pose": "shy"
+      }
+    }
+  },
+  "zh-TW": {
+    "default": {
+      "A": {
+        "line": "左邊也……這次我只說了半句喔。",
+        "pose": "peek",
+        "replies": [
+          "（輕輕搔搔她左耳根）這裡？",
+          "（摀住自己的左耳）這邊？"
+        ]
+      },
+      "B": {
+        "line": "我哪有往上蹭。是你偷偷把手放低了吧？",
+        "pose": "blush",
+        "replies": [
+          "（把手抬高一點）那現在呢？",
+          "我沒動。剛剛在心裡叫了妳一聲。"
+        ]
+      },
+      "AA": {
+        "line": "嗯，就是這裡……誰偷偷跟你講的？",
+        "pose": "lean",
+        "replies": [
+          "妳左耳啊，一直往我手心鑽。",
+          "妳都呼嚕起來了，還用猜嗎？"
+        ]
+      },
+      "AB": {
+        "line": "是我的左耳啦！你就等著我自己說，對不對？",
+        "pose": "surprise",
+        "replies": [
+          "那，後半句呢？",
+          "那妳猜，我這隻耳朵在想什麼？"
+        ]
+      },
+      "BA": {
+        "line": "碰不到了……我是說，你手舉那麼高不痠嗎？",
+        "pose": "shy",
+        "replies": [
+          "（把手靠在她頭上）借我休息一下。",
+          "（攤開手掌）碰得到就擊個掌？"
+        ]
+      },
+      "BB": {
+        "line": "叫我？那我把耳朵摀起來，你再試一次。",
+        "pose": "listen",
+        "replies": [
+          "（在心裡大喊一聲）悠怡！",
+          "（故意什麼都不想）"
+        ]
+      },
+      "AAA": {
+        "line": "明明說好要保密的。欸，怎麼又鑽過去了啦！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "那是讀心術發動的聲音！不信你再搔一下。",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "左邊也想讓你摸摸。右邊那隻，我可不幫它講喔。",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "它說，手快拿開啦，我也想聽後半句！",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "好，你休息。剩下的我自己蹭。",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "那我用耳朵碰你的手心，這樣也算擊掌嗎？",
+        "pose": "bounce"
+      },
+      "BBA": {
+        "line": "欸！……我都摀住了，怎麼還這麼大聲啊？",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "你沒叫我喔？我都在心裡應了三聲了。",
+        "pose": "shy"
+      }
+    }
+  },
+  "en": {
+    "default": {
+      "A": {
+        "line": "On the left, too… There. I only said half of it this time.",
+        "pose": "peek",
+        "replies": [
+          "(I scratch gently at the base of your left ear.) Here?",
+          "(I cover my own left ear.) This side?"
+        ]
+      },
+      "B": {
+        "line": "I didn’t nuzzle up to your hand. You lowered it when I wasn’t looking, didn’t you?",
+        "pose": "blush",
+        "replies": [
+          "(I raise my hand a little.) How about now?",
+          "Didn’t move a muscle. I called your name in my head."
+        ]
+      },
+      "AA": {
+        "line": "Mmm, right there… Who tipped you off?",
+        "pose": "lean",
+        "replies": [
+          "Your left ear. It keeps burrowing into my palm.",
+          "With you purring like that, who needs to guess?"
+        ]
+      },
+      "AB": {
+        "line": "My left ear! You were waiting for me to say it myself, weren’t you?",
+        "pose": "surprise",
+        "replies": [
+          "And the second half?",
+          "Bet you can’t guess what my ear’s thinking."
+        ]
+      },
+      "BA": {
+        "line": "I can’t reach… I mean, isn’t your arm getting tired?",
+        "pose": "shy",
+        "replies": [
+          "(I rest my hand on your head.) I’ll take a little break.",
+          "(I open my palm.) High five, if you can reach?"
+        ]
+      },
+      "BB": {
+        "line": "You called me? Okay, I’ll cover my ears. Try it again.",
+        "pose": "listen",
+        "replies": [
+          "(As loud as I can, in my head) Youyi!",
+          "(I make a point of thinking about absolutely nothing.)"
+        ]
+      },
+      "AAA": {
+        "line": "I told that ear to keep it a secret. Hey, there it goes again!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "That’s the sound my mind-reading powers make. Scratch again and see!",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "My left ear would like a pat, too. The right one can speak for itself.",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "It’s thinking, “Get that hand off me! I wanna hear the second half!”",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "You rest. I’ll do the rubbing.",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "Does it count as a high five if I tap your palm with my ear?",
+        "pose": "bounce"
+      },
+      "BBA": {
+        "line": "Yeah? …How are you still that loud with both my ears covered?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "You didn’t call me? I’ve said “I’m here” three times in my head already.",
+        "pose": "shy"
+      }
+    }
+  },
+  "ja": {
+    "default": {
+      "A": {
+        "line": "左も……今度は半分しか言ってないよ？",
+        "pose": "peek",
+        "replies": [
+          "（左耳の付け根をそっとかく）ここ？",
+          "（自分の左耳をふさぐ）こっち？"
+        ]
+      },
+      "B": {
+        "line": "自分からすり寄ってないもん。こっそり手を下げたでしょ？",
+        "pose": "blush",
+        "replies": [
+          "（手を少し上げる）じゃあ、今は？",
+          "動かしてないよ。心の中で名前を呼んだだけ。"
+        ]
+      },
+      "AA": {
+        "line": "ん、そこそこ……誰にこっそり教えてもらったの？",
+        "pose": "lean",
+        "replies": [
+          "左耳だよ。手のひらにぐいぐい来るから。",
+          "もうゴロゴロいってるもん。すぐわかるよ。"
+        ]
+      },
+      "AB": {
+        "line": "私の左耳だよ！……あ、わざと言わせたでしょ。",
+        "pose": "surprise",
+        "replies": [
+          "で、さっきの続きは？",
+          "じゃあ、この耳は今、何考えてると思う？"
+        ]
+      },
+      "BA": {
+        "line": "届かない……じゃなくて、ずっと手、上げてたら疲れない？",
+        "pose": "shy",
+        "replies": [
+          "（頭に手をのせる）ちょっと休ませて。",
+          "（手のひらを向ける）届いたらハイタッチ！"
+        ]
+      },
+      "BB": {
+        "line": "私のこと？じゃ、耳ふさぐから、もう一回呼んでみて。",
+        "pose": "listen",
+        "replies": [
+          "（心の中で思いっきり叫ぶ）ユーイ！",
+          "（わざと何も考えない）"
+        ]
+      },
+      "AAA": {
+        "line": "内緒ねって約束したのに。こら、またそっちに行かないの！",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "あれはね、読心術を使うときの音だよ！もう一回かいてみて？",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "左も、なでてほしいな。右の子には、自分で言ってもらうからね。",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "早く手、どけてよ。続き、聞きたいんだけど！……だって。",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "うん、手はそのままでいいよ。あとは私がすりすりするから。",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "耳の先でもいい？手のひらにタッチできたら、ハイタッチだよね？",
+        "pose": "bounce"
+      },
+      "BBA": {
+        "line": "はーい！……耳ふさいでるのに、なんでそんなに大声なの？",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "あれ、呼んでないの？私、心の中でもう三回も返事しちゃったよ。",
+        "pose": "shy"
+      }
+    }
+  },
+  "ko": {
+    "default": {
+      "A": {
+        "line": "왼쪽도… 분명히 이번엔 반만 말했어.",
+        "pose": "peek",
+        "replies": [
+          "(왼쪽 귀 밑을 살살 긁어 준다) 여기?",
+          "(내 왼쪽 귀를 가린다) 이쪽?"
+        ]
+      },
+      "B": {
+        "line": "내가 위로 비빈 거 아니야. 네가 슬쩍 손 내렸지?",
+        "pose": "blush",
+        "replies": [
+          "(손을 살짝 올린다) 그럼 지금은?",
+          "안 움직였어. 마음속으로 널 불렀지."
+        ]
+      },
+      "AA": {
+        "line": "으응, 거기야… 누가 몰래 알려 줬어?",
+        "pose": "lean",
+        "replies": [
+          "네 왼쪽 귀. 자꾸 내 손바닥에 파고들던데.",
+          "벌써 골골거리는데 뭘 더 맞혀?"
+        ]
+      },
+      "AB": {
+        "line": "내 왼쪽 귀 말이야! 일부러 내 입으로 말하게 하려고 그러지?",
+        "pose": "surprise",
+        "replies": [
+          "그래서 뒷말은?",
+          "그럼 이 귀는 무슨 생각 하는지 맞혀 봐."
+        ]
+      },
+      "BA": {
+        "line": "안 닿잖아… 아니, 그렇게 들고 있으면 팔 안 아파?",
+        "pose": "shy",
+        "replies": [
+          "(머리 위에 손을 얹는다) 좀 쉬어 갈게.",
+          "(손을 쫙 편다) 닿으면 하이파이브!"
+        ]
+      },
+      "BB": {
+        "line": "날 불렀어? 그럼 귀 막을게. 한 번 더 해 봐.",
+        "pose": "listen",
+        "replies": [
+          "(마음속으로 크게 외친다) 유이야!",
+          "(일부러 아무 생각도 안 한다)"
+        ]
+      },
+      "AAA": {
+        "line": "비밀로 하기로 했는데. 앗, 또 네 손에 파고드네!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "그건 독심술 쓸 때 나는 소리야! 한 번 더 긁어 봐.",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "왼쪽도 쓰다듬어 줬으면 좋겠어. 오른쪽은 직접 말하라고 할래.",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "손 좀 치워 봐, 나도 뒷말이 궁금해! 이러는데?",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "넌 쉬어. 나머진 내가 알아서 비빌게.",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "내 귀로 네 손바닥을 톡 쳐도 하이파이브로 쳐 줘?",
+        "pose": "bounce"
+      },
+      "BBA": {
+        "line": "응! …귀를 꼭 막았는데도 왜 이렇게 크게 들려?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "안 불렀어? 난 벌써 속으로 세 번이나 대답했는데.",
+        "pose": "shy"
+      }
+    }
+  },
+  "ru": {
+    "default": {
+      "A": {
+        "line": "А слева тоже… В этот раз я только полфразы сказала!",
+        "pose": "peek",
+        "replies": [
+          "(Чешу за твоим левым ухом.) Тут?",
+          "(Прикрываю своё левое ухо.) С этой стороны?"
+        ]
+      },
+      "B": {
+        "line": "Я вовсе не тянулась к руке! Это твоя ладонь сама опустилась, да?",
+        "pose": "blush",
+        "replies": [
+          "(Приподнимаю ладонь.) А сейчас?",
+          "Рука на месте. Я просто зову тебя мысленно."
+        ]
+      },
+      "AA": {
+        "line": "М-м, вот тут… Кто тебе подсказал?",
+        "pose": "lean",
+        "replies": [
+          "Твоё левое ухо. Так и лезет мне под ладонь.",
+          "Да ты уже мурлычешь! Чего тут гадать?"
+        ]
+      },
+      "AB": {
+        "line": "Да моё левое ухо! Ты же нарочно ждёшь, пока я сама всё скажу?",
+        "pose": "surprise",
+        "replies": [
+          "Так что там за вторая половина фразы?",
+          "А угадаешь, о чём сейчас думает моё ухо?"
+        ]
+      },
+      "BA": {
+        "line": "Не достаю… В смысле, тебе не тяжело так руку держать?",
+        "pose": "shy",
+        "replies": [
+          "(Кладу руку тебе на макушку.) Дай отдохнуть.",
+          "(Раскрываю ладонь.) Дотянешься — дай пять!"
+        ]
+      },
+      "BB": {
+        "line": "Зовёшь? А ну-ка, я уши закрою, а ты попробуй ещё раз.",
+        "pose": "listen",
+        "replies": [
+          "(Во весь голос, но про себя.) Юи!",
+          "(Нарочно ни о чём не думаю.)"
+        ]
+      },
+      "AAA": {
+        "line": "Мы же с ним договорились молчать! Ой, опять под ладонь лезет.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "Это так мысли читаются! Почеши ещё раз, послушай.",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "Слева тоже погладь, пожалуйста. А за правое ухо я говорить не буду.",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "«Скорей убери руку, я тоже хочу дослушать!» Вот что оно думает.",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Отдыхай. Дальше я сама об ладонь потрусь.",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "А если я ушком по ладони хлопну, это считается за «дай пять»?",
+        "pose": "bounce"
+      },
+      "BBA": {
+        "line": "Да! …Я же уши закрыла, откуда так громко?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "А ты меня не зовёшь? Я у себя в голове уже три раза отозвалась.",
+        "pose": "shy"
+      }
+    }
+  },
+  "es": {
+    "default": {
+      "A": {
+        "line": "Y del lado izquierdo… Esta vez solo dije media frase, ¿eh?",
+        "pose": "peek",
+        "replies": [
+          "(Le rasco suavemente la base de la oreja izquierda.) ¿Aquí?",
+          "(Me tapo la oreja izquierda.) ¿De este lado?"
+        ]
+      },
+      "B": {
+        "line": "¡Yo no levanté la cabeza! Más bien tú bajaste la mano a escondidas, ¿no?",
+        "pose": "blush",
+        "replies": [
+          "(Levanto un poco la mano.) ¿Y ahora?",
+          "Ni la moví. Te llamé con el pensamiento."
+        ]
+      },
+      "AA": {
+        "line": "Mmm, justo ahí… ¿Quién te dio el dato?",
+        "pose": "lean",
+        "replies": [
+          "Tu oreja izquierda. No hacía más que buscar mi mano.",
+          "Si hasta ronroneas. ¿Qué hay que adivinar?"
+        ]
+      },
+      "AB": {
+        "line": "¡Mi oreja izquierda! Querías que lo dijera yo, ¿verdad?",
+        "pose": "surprise",
+        "replies": [
+          "¿Y la otra mitad de la frase?",
+          "A ver, ¿qué está pensando mi oreja?"
+        ]
+      },
+      "BA": {
+        "line": "Ya no alcanzo… Digo, ¿no se te cansa el brazo así?",
+        "pose": "shy",
+        "replies": [
+          "(Apoyo la mano en su cabeza.) Aquí la dejo descansar.",
+          "(Abro la mano.) Si alcanzas, ¡choca esos cinco!"
+        ]
+      },
+      "BB": {
+        "line": "¿Me llamaste? A ver, me tapo las orejas y lo intentas otra vez.",
+        "pose": "listen",
+        "replies": [
+          "(Grito por dentro.) ¡Youyi!",
+          "(Pongo la mente en blanco a propósito.)"
+        ]
+      },
+      "AAA": {
+        "line": "¡Quedamos en que sería un secreto! Ay, ya se te volvió a meter en la mano.",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "¡Así suena mi poder de leer la mente cuando se activa! Ráscame otra vez y verás.",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "La izquierda también quiere caricias. De la derecha… que te lo diga ella.",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "Dice que quites la mano, ¡que también quiere oír cómo acaba la frase!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Descansa, que para frotarme contra tu mano me las arreglo sola.",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "Si te toco la palma con la oreja, ¿cuenta como chocar los cinco?",
+        "pose": "bounce"
+      },
+      "BBA": {
+        "line": "¡Aquí estoy!… ¿Cómo se oye tan fuerte si me tapé las dos?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "¿No me llamaste? Y yo ya te había contestado tres veces con el pensamiento.",
+        "pose": "shy"
+      }
+    }
+  },
+  "pt": {
+    "default": {
+      "A": {
+        "line": "Do lado esquerdo também… Dessa vez só falei metade, hein!",
+        "pose": "peek",
+        "replies": [
+          "(Coço de levinho a base da sua orelha esquerda.) Aqui?",
+          "(Tampo minha orelha esquerda.) Desse lado?"
+        ]
+      },
+      "B": {
+        "line": "Eu nem me estiquei! Foi você que abaixou a mão sem eu ver, né?",
+        "pose": "blush",
+        "replies": [
+          "(Levanto a mão mais um pouco.) E agora?",
+          "Nem mexi. Só te chamei em pensamento."
+        ]
+      },
+      "AA": {
+        "line": "Hum, bem aí… Quem te contou?",
+        "pose": "lean",
+        "replies": [
+          "Sua orelha esquerda. Veio se aconchegar na minha mão.",
+          "Com esse ronrom todo, precisava adivinhar?"
+        ]
+      },
+      "AB": {
+        "line": "A minha orelha esquerda! Você só queria me ouvir dizer, né?",
+        "pose": "surprise",
+        "replies": [
+          "E a outra metade da frase?",
+          "Adivinha o que a minha orelha tá pensando?"
+        ]
+      },
+      "BA": {
+        "line": "Não alcanço… Quer dizer, seu braço não cansa aí no alto?",
+        "pose": "shy",
+        "replies": [
+          "(Descanso a mão na sua cabeça.) Só um pouquinho.",
+          "(Abro a mão.) Se alcançar, bate aqui!"
+        ]
+      },
+      "BB": {
+        "line": "Me chamou? Vou tapar as orelhas. Tenta outra vez.",
+        "pose": "listen",
+        "replies": [
+          "(Grito em pensamento.) Yui!",
+          "(De propósito, não penso em nada.)"
+        ]
+      },
+      "AAA": {
+        "line": "Ela prometeu guardar segredo. Ei, olha ela indo de novo!",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "É o barulhinho que eu faço pra ler mentes! Coça mais um pouquinho pra ver.",
+        "pose": "aside"
+      },
+      "ABA": {
+        "line": "A esquerda também quer carinho. Mas pela direita eu não falo mais nada.",
+        "pose": "blush"
+      },
+      "ABB": {
+        "line": "Tá pensando… tira essa mão daí, eu também quero ouvir o resto!",
+        "pose": "giggle"
+      },
+      "BAA": {
+        "line": "Pode descansar. Deixa que eu me esfrego na sua mão.",
+        "pose": "lean"
+      },
+      "BAB": {
+        "line": "Se eu encostar a orelha na palma da sua mão, também vale?",
+        "pose": "bounce"
+      },
+      "BBA": {
+        "line": "Oi!… Como é que eu ouvi tão alto com as orelhas tapadas?",
+        "pose": "surprise"
+      },
+      "BBB": {
+        "line": "Não me chamou? E eu já respondi três vezes na minha cabeça.",
+        "pose": "shy"
+      }
+    }
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "title": "No Backseat Gaming",
+  "intro": "Play a round with Youyi. Find screen sharing and the setting for how often she chats. Would you rather hear a cheer or footsteps?",
+  "outro": "For quieter games, lower the chat frequency in Settings under Chat. Start screen sharing yourself during a call.",
+  "steps": {
+    "mic": [
+      "Click the arrow next to the mic",
+      "The mic starts a call. We’re just opening the menu."
+    ],
+    "showMic": [
+      "Screen Share",
+      "This preview won’t turn on your mic, list your devices or share your screen."
+    ],
+    "closeMic": [
+      "Click the arrow again to close",
+      "You only opened the menu. Nothing was shared."
+    ],
+    "star": [
+      "Click the four-pointed star by Youyi",
+      "Open the quick panel."
+    ],
+    "proactive": [
+      "Find Proactive Chat",
+      "This switch lets her start a conversation."
+    ],
+    "settings": [
+      "Click Settings at the bottom",
+      "Open Settings at the bottom of the panel to find the chat controls."
+    ],
+    "chat": [
+      "Open Chat",
+      "Choose how often she starts a conversation and which topics she brings up."
+    ],
+    "few": [
+      "How often · Rarely",
+      "A lower frequency means fewer interruptions. This preview leaves your settings alone."
+    ],
+    "topics": [
+      "Paw prints mark selected topics",
+      "Screen Share here is a topic. Start sharing during a call."
+    ],
+    "back": [
+      "Close Settings",
+      "You can come back and change this any time."
+    ],
+    "choice": [
+      "She gets one line this round",
+      "Pick a reply and see if she keeps her promise."
+    ]
+  },
+  "labels": {
+    "cheer": "Cheer me on!",
+    "hush": "Shh! I’m listening for footsteps."
+  }
+}

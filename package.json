@@ -13,6 +13,7 @@
     "node": "^22.12.0 || >=24.0.0"
   },
   "scripts": {
+    "prebuild": "node frontend/app-shell/scripts/prepare-tutorial-audio.mjs",
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspace=frontend/app-shell && npm run test --workspace=frontend/react-neko-chat && npm run test:unit --workspace=frontend/plugin-manager",
     "typecheck": "npm run typecheck --workspace=frontend/app-shell && npm run typecheck --workspace=frontend/react-neko-chat && npm run type-check --workspace=frontend/plugin-manager"

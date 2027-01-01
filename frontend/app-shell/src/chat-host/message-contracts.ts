@@ -5,7 +5,7 @@ import type { CompactChatState } from '@neko/shared-contracts/chat-surface-proto
 import type { AssistantTurnPipeline, CompactCaption, MessageBlock, QueueItem, TrackedBubble } from '../chat/adapter-contracts';
 import type { AudioMessage, Emotion, HistoryDrop, SendOptions, StickerBatch, SubmissionResult } from '../media/app-buttons-contracts';
 import type {
-    Attachments, AvatarInteraction, AvatarToolRequests, AvatarToolState, BubbleWait, ChoicePrompt,
+    Attachments, AvatarInteraction, AvatarToolRequests, AvatarToolState, BubbleWait, ChoicePrompt, StoryNode,
     ChromeSlice, GalgameOption, GalgameOptions, HostMessage, HostState, IncomingMessage, MessageAction,
     SurfaceRect, TurnLifecycle, ViewProps,
 } from './host-contracts';
@@ -70,8 +70,9 @@ export interface ExtensionsSlice {
 }
 
 type MinimizedMessage = { key: string; text: string };
-type IcebreakerText = { sessionId: string; text: string; requestId: string };
-type IcebreakerChoice = { sessionId: string; gameType: string; choice: string; label: string; option: PromptOption };
+type IcebreakerTurn = { sessionId: string; storyNode?: StoryNode; storyTurn?: number };
+type IcebreakerText = IcebreakerTurn & { text: string; requestId: string };
+type IcebreakerChoice = IcebreakerTurn & { gameType: string; choice: string; label: string; option: PromptOption };
 type EmptyDetail = Record<string, never>;
 
 /** Event names are relative to the host prefix. Keep each payload paired with its consumer. */
@@ -112,7 +113,9 @@ export interface HostEventMap {
 
 export interface MessageHandlers {
     handleMessageAction(message: HostMessage, action: MessageAction): void;
-    handleComposerSubmit(payload: Partial<ComposerDetail>): SubmitResult;
+    handleComposerSubmit(payload: Partial<ComposerDetail> & {
+        sessionId?: string; storyNode?: StoryNode; storyTurn?: number; storyEnding?: boolean;
+    }): SubmitResult;
     handleComposerImportImage(): void;
     handleComposerScreenshot(): boolean;
     handleComposerAudioMessage(payload: AudioMessage): Promise<boolean>;
@@ -209,7 +212,8 @@ export interface MessageWindow extends Pick<Window, 'document' | 'innerWidth' | 
     console?: Console;
     reactChatWindowHost?: { removeMessage?(id: string): void; maxMessages?: number };
     NekoChatWindow?: ChatBundle;
-    nekoChatWindow?: { requestAutoCollapseAfterEnter?(detail: { requestId: string }): void };
+    nekoChatWindow?: { requestAutoCollapseAfterEnter?(detail: { requestId: string }): void; isCollapsed?(): boolean };
+    __NEKO_IS_ELECTRON_PET__?: boolean;
     nekoChatHistory?: { publish(): void };
     AssistantTurnPipeline?: Partial<Pick<AssistantTurnPipeline, 'whenDrained' | 'getSnapshot'>> & {
         getTurnBubbles?(): LiveBubble[];

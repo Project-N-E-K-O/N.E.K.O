@@ -8,6 +8,38 @@ const cardMakerSource = fs.readFileSync(
     'utf8'
 );
 
+test('built-in sticker names follow the active variant in every language', () => {
+    const catalog = cardMakerSource.slice(
+        cardMakerSource.indexOf('    const STICKER_LIBRARY_ITEMS ='),
+        cardMakerSource.indexOf('    const STICKER_VARIANT_ICON =')
+    );
+    const helpers = cardMakerSource.slice(
+        cardMakerSource.indexOf('    function iconStickerPath('),
+        cardMakerSource.indexOf('    function createStickerLibraryItem(')
+    );
+    for (const lang of ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW']) {
+        const dict = JSON.parse(fs.readFileSync(`static/locales/${lang}.json`, 'utf8'));
+        const t = key => key.split('.').reduce((part, id) => part?.[id], dict);
+        const { keys, setStickerImage } = vm.runInNewContext(
+            `${catalog}\n${helpers}\n({ keys: STICKER_NAME_KEYS, setStickerImage })`, { t }
+        );
+        const img = { setAttribute(attr, value) { this[attr] = value; } };
+        assert.equal(keys.size, Object.keys(dict.cardExport.stickerNames).length, lang);
+        const labels = new Set();
+        for (const [src, key] of keys) {
+            setStickerImage(img, src);
+            assert.equal(img['data-i18n-alt'], key);
+            assert.ok(img.alt?.trim(), `${lang}: ${src}`);
+            assert.equal(img.alt, t(key));
+            labels.add(img.alt);
+        }
+        assert.equal(labels.size, keys.size, `${lang}: stickers must be distinguishable`);
+        setStickerImage(img, 'data:image/png;base64,AA==');
+        assert.equal(img.alt, dict.cardExport.sticker);
+        assert.equal(img['data-i18n-alt'], 'cardExport.sticker');
+    }
+});
+
 function loadCardMakerRendering({ layered = true, manager = {} } = {}) {
     const sourceHelpers = cardMakerSource.slice(
         cardMakerSource.indexOf('    function getDrawableSourceSize(source) {'),
@@ -225,6 +257,83 @@ test('reuses a valid layered snapshot and its measured bounds for every render',
     assert.equal(reads, 1);
     assert.equal(calls.length, 3);
     assert.deepEqual(calls[0].slice(1, 5), [5, 5, 50, 70]);
+});
+
+async function openLive2DPreview(embed, scale, viewport = {}, adjustments = {}) {
+    const model = {
+        anchor: { set() {} },
+        scale: { x: scale, y: scale, set(x, y = x) { this.x = x; this.y = y; } },
+        get height() { return this.scale.y * 7000; }
+    };
+    const screen = {};
+    const renderer = {
+        screen, view: { style: {} },
+        resize(width, height) { Object.assign(screen, { width, height }); }
+    };
+    let options;
+    const manager = {
+        async initPIXI(canvas, container, init) {
+            options = init;
+            this.pixi_app = { renderer };
+        },
+        async loadModel() { this.currentModel = model; }
+    };
+    const loading = cardMakerSource.slice(
+        cardMakerSource.indexOf('    async function loadLive2DModel('),
+        cardMakerSource.indexOf('    async function loadVRMModel(')
+    );
+    const resizing = cardMakerSource.slice(
+        cardMakerSource.indexOf('    function resizeModelRendererForCard('),
+        cardMakerSource.indexOf('    function syncEmbedModelViewport(')
+    );
+    const api = vm.runInNewContext(loading + resizing + '\n({loadLive2DModel, resizeModelRendererForCard})', {
+        window: { live2dManager: manager, innerWidth: 1600, innerHeight: 900, ...viewport },
+        composition: Object.freeze({ scale: 100, rotation: 0, offsetX: 0, offsetY: 0, ...adjustments }),
+        isEmbedMode: embed, MODEL_PREVIEW_SOURCE_SCALE: 2, CARD_BASE_WIDTH: 600, CARD_BASE_HEIGHT: 800,
+        activeModelSourceScale: 2, frameLive2DModelForEmbed() {}
+    });
+    await api.loadLive2DModel('/test.model3.json');
+    return { options, model, renderer, resize: api.resizeModelRendererForCard };
+}
+
+test('Live2D card source stays fixed across host resizes and pixel density changes without resetting custom scale', async () => {
+    for (const scale of [0.096, 0.15]) {
+        const { options, model, renderer, resize } = await openLive2DPreview(false, scale);
+        assert.equal(options.resizeMode, 'fixed');
+        assert.equal(options.width, 600);
+        assert.equal(options.height, 800);
+        assert.equal(options.preserveDrawingBuffer, true);
+        for (const ratio of [2, 3, 5, 2]) {
+            resize('live2d', ratio);
+            assert.deepEqual(renderer.screen, { width: 600, height: 800 });
+            assert.equal(renderer.resolution, ratio);
+            assert.deepEqual([model.x, model.y], [300, 400]);
+            assert.deepEqual([model.scale.x, model.scale.y], [scale, scale]);
+        }
+    }
+});
+
+test('only a fresh oversized default model is fitted, never a user scale or adjusted composition', async () => {
+    const desktop = { innerWidth: 2560, innerHeight: 1440 };
+    const initial = 1080 / 7000;
+    const card = await openLive2DPreview(false, initial, desktop);
+    assert.ok(Math.abs(card.model.height - 800) < 1e-6);
+    card.model.scale.set(0.16);
+    card.resize('live2d', 3);
+    assert.equal(card.model.scale.x, 0.16);
+    for (const adjustment of [{ scale: 135 }, { offsetX: 9 }, { offsetY: -32 }, { rotation: 15 }]) {
+        const adjusted = await openLive2DPreview(false, initial, desktop, adjustment);
+        assert.equal(adjusted.model.scale.x, initial);
+    }
+    const custom = await openLive2DPreview(false, 0.17, desktop);
+    assert.equal(custom.model.scale.x, 0.17);
+});
+
+test('embedded Live2D preview still uses the host viewport', async () => {
+    const { options, renderer } = await openLive2DPreview(true, 0.096);
+    assert.equal(options.resizeMode ?? 'host-window', 'host-window');
+    assert.equal(options.preserveDrawingBuffer, false);
+    assert.deepEqual(renderer.screen, { width: 1600, height: 900 });
 });
 
 async function loadMMDPreview(mode, idleAnimation, overrides = {}) {

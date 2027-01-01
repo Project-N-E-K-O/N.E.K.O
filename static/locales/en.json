@@ -1,4 +1,62 @@
 {
+    "tutorial15": {
+        "day": "Tutorial · Day {{day}} of 15",
+        "start": "Start",
+        "next": "Next",
+        "finish": "Done",
+        "later": "Later",
+        "skip": "Skip",
+        "skipDay": "Skip today",
+        "skipStep": "Skip this step",
+        "back": "Resume",
+        "stop": "Stop reminders",
+        "skipTitle": "Take a break?",
+        "skipHelp": "Skip today to move on next time. Choose Later to keep this lesson for another visit.",
+        "stopHelp": "Replay lessons from the tutorial section in Memory.",
+        "mute": "Mute",
+        "sound": "Sound on",
+        "retry": "Retry",
+        "missing": "This control isn’t visible. Open the relevant page and try again, or skip this step.",
+        "loading": "Getting this lesson ready…",
+        "unavailable": "This lesson couldn’t open. Try again now or come back later.",
+        "cancel": "Exit",
+        "practice": "Local practice",
+        "choice": "Choose a reply",
+        "completed": "Today’s lesson",
+        "rewatch": "Replay",
+        "days": {
+            "d1": "Hey? Hey!",
+            "d2": "Mind Reader",
+            "d3": "No Backseat Gaming",
+            "d4": "Ready or Not?",
+            "d5": "Dragon Auditions",
+            "d6": "Water Glass, Come In!",
+            "d7": "One Word Off",
+            "d8": "Who took the photo?",
+            "d9": "Just a sliver of the window",
+            "d10": "Who bit my ID photo?",
+            "d11": "Who loves candy, really?",
+            "d12": "One ear for the sea",
+            "d13": "Ten Seconds to Go",
+            "d14": "You draw, I guess",
+            "d15": "Tutorial Theater · Still Raining?"
+        }
+    },
+    "tutorialEncounter": {
+        "requiresTextChat": "Switch back to text chat to open the theater.",
+        "entry": "Tutorial Theater · Still Raining?",
+        "intro": "You’re meeting Youyi at the station after work. That rain sounds a little odd. What’s your line? Choose “Keep chatting” at the end and send a text within five minutes. Your character can use the scene and your choice in the next reply. Nothing is sent for you. Opening this scene on its own won’t affect your progress in the 15-day tutorial.",
+        "open": "Enter the theater",
+        "cancel": "Close",
+        "loading": "Getting the scene ready…",
+        "unavailable": "Chat isn’t ready. Check that you’re still with the same character and connected to text chat. Finish any calls or other activities and try again.",
+        "openChat": "Open the chat and send a text message yourself within five minutes.",
+        "selectorTitle": "Pick a story",
+        "selectorHint": "Browse the scripts. The story only begins when you choose Start.",
+        "selectorOpen": "Browse stories",
+        "selectorFailed": "Couldn’t open the story list. Try again or go back.",
+        "selectorBack": "Back to the curtain call"
+    },
     "workNote": {
         "stuckReserved": "Next time you type “I’m stuck” on its own here, I’ll show the next step in this bookmark once.",
         "stuckCooling": "Next time you type “I’m stuck” on its own here, I’ll show the next step once. If it’s been less than a minute since my last hint, I’ll skip it and won’t send it later.",
@@ -1049,6 +1107,12 @@
         "takePhoto": "Take Photo",
         "takePhotoAriaLabel": "Take photo",
         "newUserIcebreakerOptionsAriaLabel": "New user icebreaker options",
+        "icebreakerSeatHint": "Try writing your own action and see how she reacts.",
+        "icebreakerReplyHint": "Pick a reply or write your own action.",
+        "icebreakerHideHint": "Try another spot. See how she reacts!",
+        "icebreakerHidePlaceholder": "(I slip the candy into…)",
+        "icebreakerWrite": "Write my own",
+        "icebreakerSeatPlaceholder": "Say something or describe what you do…",
         "screenshotsTitle": "Pending Screenshots",
         "clearAll": "Clear All",
         "screenshotAlt": "Screenshot {{index}}",
@@ -3189,8 +3253,8 @@
         "guideLead": "It plays again the next time you open that page",
         "guideReplay": "Replay",
         "guideReplayAll": "Replay all",
-        "guideSevenDay": "Home: seven-day tutorial",
-        "guideReplaySevenDay": "Replay the seven-day tutorial from day 1",
+        "guideSevenDay": "Home · 15-day tutorial",
+        "guideReplaySevenDay": "Replay the 15-day tutorial from Day 1",
         "guideDaysLabel": "Replay a single day",
         "guideClickTour": "Home: click guide",
         "guidePersonaTitle": "{{name}}'s personality",
@@ -3427,7 +3491,7 @@
         "tutorialPageResetSuccess": "Tutorial for this page has been reset. It will be shown again when you visit.",
         "tutorialPageResetSuccessWithName": "Tutorial for \"{{pageName}}\" has been reset. It will be shown again when you visit that page.",
         "tutorialHomeDayLabel": "Day {{day}}",
-        "tutorialHomeAllResetSuccess": "Home seven-day tutorial has been reset. Reload Neko to start again from Day 1.",
+        "tutorialHomeAllResetSuccess": "The 15-day tutorial has been reset. Reload the home page to start again from Day 1.",
         "refreshed": "Memory updated, new memory will be used in the next conversation",
         "refreshingContext": "Refreshing context...",
         "storageLocation": "Storage Location",
@@ -4995,7 +5059,17 @@
         "profileStatus": "Voice profile status",
         "localOnly": "All audio is processed by the local service",
         "processingLocation": "Enrollment & privacy: The first 3 samples learn your voice and the 4th verifies consistency. Audio is processed on the computer running N.E.K.O., and only an encrypted voiceprint is kept. Voice recognition currently activates conversation when you speak—nearby voices may still be picked up while active, so please judge by your real-world environment.",
-        "privacyTitle": "Please record 3 reference and 1 verification clip",
+        "settingsTitle": "Voiceprint settings",
+        "referenceOne": "Sample 1",
+        "referenceTwo": "Sample 2",
+        "referenceThree": "Sample 3",
+        "verifyStep": "Verify",
+        "quietTip": "Speak at your usual pace in a quiet place.",
+        "privacyShort": "After verification, only the encrypted voiceprint is saved. Recordings are discarded.",
+        "stageTitle": "Let her learn your voice",
+        "recordReference": "Record sample {{index}}",
+        "recordVerification": "Record verification",
+        "privacyTitle": "Record 3 reference clips, then 1 verification clip",
         "privacyBody": "Enrolling your voice lets her recognize you to activate conversation. Audio is processed on the computer running N.E.K.O. (if it runs on another computer, audio is sent there), and only an encrypted voice profile is saved—raw audio is not kept.",
         "activeRecordingBody": "Read the complete sentence below at your normal volume and pace",
         "recordingHints": "Recording tips",
@@ -5025,10 +5099,10 @@
         "verificationRetry": "Lowest voice similarity: {{percent}}%. Please keep your natural tone and verify again.",
         "verificationResultTitle": "Voice verification passed",
         "verificationScoreLabel": "Lowest voice similarity",
-        "verificationSavedStatus": "Owner voice profile is saved and voice filtering is enabled.",
+        "verificationSavedStatus": "Your voiceprint has been saved",
         "profileManageToggle": "Manage saved voiceprint",
-        "verificationNextStepEnabled": "All set. Close this window and turn your main chat microphone back on to start speaking, or review your voice settings.",
-        "verificationNextStepDisabled": "Voiceprint saved. Voice activation is currently off — open “Voice settings” to turn it on, or close this window.",
+        "verificationNextStepEnabled": "Voice activation is on. Turn your microphone back on in the main window.",
+        "verificationNextStepDisabled": "Voice activation is off. You can turn it on in voice settings.",
         "verificationNextStepPending": "Voiceprint saved. Follow the notice above to finish activating it, or review settings or close this window.",
         "verificationCloseWindow": "Done & close",
         "verificationManageSettings": "Voice settings",
@@ -5108,7 +5182,6 @@
         "recoveryRecovering": "Restoring voice recognition…",
         "recoveryReady": "Voice recognition restored",
         "recoveryFailed": "Voice recognition recovery failed; please try again",
-        "startEnrollment": "Start enrollment",
         "stepCount": "Segment {{current}} of {{total}}",
         "backendUnavailable": "The voice service is unavailable. Check your connection and try again.",
         "initializationFailed": "Voice enrollment could not be initialized. Check your connection and try again.",
@@ -5125,7 +5198,7 @@
         "setupGuideDismiss": "Got it",
         "setupGuideResources": "Confirm local voice components are ready (click “Check resources” if not loaded yet)",
         "setupGuideInput": "Pick your microphone and record a short test line to make sure you sound clear",
-        "setupGuideEnrollment": "Select “Start enrollment” and read 4 short sentences naturally to finish",
+        "setupGuideEnrollment": "Select “Record sample 1” and read 4 short sentences naturally to finish",
         "resourcesChecking": "Enrollment resources are unchecked — click “Check resources”",
         "resourcesReady": "Voice enrollment resources are ready",
         "resourcesReadyWakeRepair": "Voice enrollment resources are ready; wake word components need repair — select “Repair resources”",
@@ -6434,7 +6507,7 @@
                     "title": "Menu bar icon location",
                     "desc": "The N.E.K.O icon appears in the macOS menu bar at the top of your screen.",
                     "note": "Look for the N.E.K.O icon shown in the image in the top menu bar.",
-                    "alt": "N.E.K.O icon and menu in the macOS menu bar"
+                    "alt": "Circled N.E.K.O icon in the macOS menu bar"
                 },
                 "menu": {
                     "title": "Menu bar menu",
@@ -6755,7 +6828,7 @@
             },
             "step3": {
                 "title": "Actions",
-                "desc": "Use this area to reopen the tutorial, export diagnostic logs, and adjust memory settings."
+                "desc": "Open Guide to replay the 15-day tutorial or choose a single day. You can also export logs and adjust memory settings here."
             }
         },
         "buttons": {
@@ -6772,7 +6845,7 @@
             "enterFullscreen": "Enter Fullscreen Tutorial"
         },
         "reset": {
-            "daySuccess": "Day {{day}} novice tutorial has been reset. Refresh Neko to start it again.",
+            "daySuccess": "Day {{day}} is queued for replay. Reload the home page to start.",
             "dayFailed": "Failed to reset the novice tutorial. Please try again later."
         },
         "drag_hint": "Hold and drag to move the tooltip",
@@ -6850,9 +6923,9 @@
                 "modelBehavior":  "If you want to see a more detailed, high-quality me, or want a smoother, ultra-fluid motion experience, you can adjust everything right here! No matter what you choose, I'll always show you my absolute cutest side~",
                 "gazeFollow": "After turning this on, no matter where your mouse moves, my eyes will closely follow you! Hehe, doesn't it feel wonderful to be watched all the time?",
                 "privacyMode": "This is the 'Ultimate Privacy Switch' that controls whether I can look at your screen, meow! If you turn it off, I can see your screen, but if you turn it on, the [Screen Share] from before will be disabled and I won't peek at all~",
-                "modelLock": "Do you always accidentally click me and nudge me out of place? Then quickly lock me down to my current position! Once locked, I won't go anywhere and will stay right here to keep you company~",
+                "modelLock": "Do you always accidentally click me and nudge me out of place? Then quickly lock me down to my current position! Once locked, I won’t go anywhere and will stay right here to keep you company.\nAfter unlocking, move your mouse over me and scroll the wheel to make me bigger or smaller. Press and hold to move me somewhere else.",
                 "returnHome": "If you need to focus right now and worry I might distract you, you can let me head back to my little cat bed for a bit! Whenever you miss me, just one click will bring me right back to your side, meowww~",
-                "wrap": "True, comfortable companionship isn't about clinging to Master every single second~ It's knowing when to sneak close, tug on your sleeve, and act cute, and when to lie down quietly beside you, watching over Master silently, meow~"
+                "wrap": "Sometimes I like to sneak up and give your sleeve a little tug. Just to get you to smile. And when you’re busy, I’m happy to curl up beside you and keep you company. Meow!"
             },
             "day5": {
                 "characterSettings":  "Starting from today, I am officially your very own exclusive neko! Look, here you can dress me up in pretty new clothes, or change my voice to one you like better...",
@@ -7693,6 +7766,33 @@
         "stickerHeight": "Height",
         "lockRatio": "Lock Ratio",
         "switchStickerVariant": "Switch Variant",
+        "stickerNames": {
+            "add": "Four-pointed star",
+            "angry_cat": "Angry kitten",
+            "calm_cat": "Calm kitten",
+            "cat_icon": "Cat symbol",
+            "character_icon": "Character symbol",
+            "chat_bubble": "Speech bubble",
+            "chat_icon": "Chat star",
+            "default_character_card": "N.E.K.O character card",
+            "emotion_model_icon": "Smiling cat face",
+            "exclamation": "Exclamation mark",
+            "happy_cat": "Happy kitten",
+            "icon_systray": "N.E.K.O icon",
+            "paw_ui": "Two paw prints",
+            "reminder_icon": "Reminder star",
+            "sad_cat": "Sad kitten",
+            "send_icon": "Light blue paw print",
+            "send_new_icon": "White paw print on blue",
+            "surprise_cat": "Surprised kitten",
+            "lollipop-primary-icon": "Whole lollipop",
+            "lollipop-tertiary-icon": "Lollipop with a bite taken out",
+            "hammer-primary-icon": "Toy hammer",
+            "hammer-secondary-icon": "Hammer striking",
+            "fist-reward-drop": "Gold paw coin",
+            "fist-primary-icon": "Open cat paw",
+            "fist-secondary-icon": "Curled cat paw"
+        },
         "stickerOverlapCycleHint": "Right-click overlapping stickers to cycle selection by layer order",
         "stickerRotation": "Rotation",
         "removeSticker": "Remove Selected",
@@ -8837,12 +8937,12 @@
         "finishButton": "Finish",
         "close": "Close",
         "saveFailed": "Could not save. Please try again.",
-        "resetSuccess": "Click guide reset. Reload the home page to start. Your seven-day progress is unchanged.",
+        "resetSuccess": "Click guide reset. Reload the home page to start. Your progress in the 15-day tutorial is unchanged.",
         "choice": {
             "title": "Which tutorial would you like to replay?",
-            "body": "Choose the click guide or restart the seven-day story tutorial. The click guide keeps your seven-day progress.",
+            "body": "Replay the click guide or restart the 15-day story tutorial from Day 1. Replaying the click guide keeps your tutorial progress.",
             "click": "Click guide",
-            "sevenDay": "Seven-day tutorial"
+            "sevenDay": "15-day tutorial"
         },
         "chatOverview": {
             "title": "Capsule chat",
@@ -8954,8 +9054,8 @@
             "body": "Control proactive visual access here. Keep your preferred privacy setting."
         },
         "memory": {
-            "title": "Memory browser",
-            "body": "View and manage memories here. This is also where you can reset either tutorial separately."
+            "title": "Memory Browser",
+            "body": "View and manage memories here. Open Guide to replay the click guide, restart the 15-day tutorial, or replay a single day."
         },
         "goodbye": {
             "title": "Go home",
@@ -8971,7 +9071,7 @@
         },
         "finish": {
             "title": "Ready to explore",
-            "body": "That’s the tour. To see it again, reset the click guide in Settings → Memory Browser."
+            "body": "That’s the end of the click guide. To replay it, go to Settings → Memory Browser → Guide and choose the home page click guide."
         },
         "connection": {
             "title": "Chat window unavailable",
@@ -9599,6 +9699,8 @@
                 "bubbleHint": "Her thought and mood bubbles",
                 "bubbleTextHint": "While the chat is a yarn ball, her words appear beside her head",
                 "trackingHint": "Her eyes follow your mouse pointer",
+                "presence": "Lean in and step aside",
+                "presenceHint": "She may lean in or move aside when you chat or tap her",
                 "edgePeek": "Edge Peek",
                 "edgePeekHint": "Stay at the screen edge, and peek out when you interact",
                 "stealth": "Stealth Mode",

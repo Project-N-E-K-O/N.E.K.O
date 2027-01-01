@@ -39,7 +39,8 @@ test('F0486: safeEscapeHtml escapes quotes and HTML delimiters in attributes and
     createElement() { return overlay; },
     body: { appendChild() {}, classList: { add() {} } },
   };
-  const window = { homeTutorialPlatformCapabilities: { detectPlatform: () => 'windows' } };
+  const window = new EventTarget();
+  window.homeTutorialPlatformCapabilities = { detectPlatform: () => 'windows' };
   const manager = new Function('window', 'document', `return ({${safeEscapeSrc},\n${modalSrc}});`)(window, document);
 
   assert.equal(manager.safeEscapeHtml('a"b\'c<d>e&f'), 'a&quot;b&#39;c&lt;d&gt;e&amp;f');

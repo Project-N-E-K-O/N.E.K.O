@@ -554,23 +554,18 @@ export function createAssistantTurn(
         return S.assistantTurnId;
     }
 
-    function emitAssistantSpeechCancel(source: string) {
+    function emitAssistantSpeechCancel(source: string, icebreakerRequestId?: string) {
         var currentTurnId = resolveAssistantLifecycleTurnId();
         S.assistantSpeechActiveTurnId = null;
         logAssistantLifecycle('emitAssistantSpeechCancel', {
             source: source,
             turnId: currentTurnId
         });
-        if (currentTurnId) {
-            emitAssistantLifecycleEvent('neko-assistant-speech-cancel', {
-                turnId: currentTurnId,
-                source: source
-            });
-        } else {
-            emitAssistantLifecycleEvent('neko-assistant-speech-cancel', {
-                source: source
-            });
-        }
+        emitAssistantLifecycleEvent('neko-assistant-speech-cancel', {
+            ...(currentTurnId ? { turnId: currentTurnId } : {}),
+            source,
+            ...(icebreakerRequestId ? { icebreakerRequestId } : {})
+        });
     }
 
     function notifyStickerTurnState() {
@@ -592,12 +587,14 @@ export function createAssistantTurn(
         }
     }
 
-    function applyUserActivityCancel(interruptedSpeechId: unknown, source: string) {
+    function applyUserActivityCancel(interruptedSpeechId: unknown, source: string, icebreakerRequestId?: string) {
         clearPendingUserActivityCancel();
         if (S.socket && S.isSwitchingCatgirl) {
             S.socket._nekoDroppedTurnTerminal = true;
         }
-        emitAssistantSpeechCancel(source || 'user_activity');
+        // A queued clip can also emit a cancel below. Keep the handoff identity
+        // on this call only, even when the old turn has already been cleared.
+        emitAssistantSpeechCancel(source || 'user_activity', icebreakerRequestId);
         S.assistantTurnId = null;
         S.activeAudioSpeechGenerationId = null;
         if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.setTurnId === 'function') {
@@ -613,7 +610,7 @@ export function createAssistantTurn(
         S.pendingAudioChunkMetaQueue = [];
 
         if (typeof window.clearAudioQueueWithoutDecoderReset === 'function') {
-            window.clearAudioQueueWithoutDecoderReset();
+            window.clearAudioQueueWithoutDecoderReset(icebreakerRequestId);
         }
     }
 
@@ -638,12 +635,12 @@ export function createAssistantTurn(
         return normalizeAssistantTurnId(S.assistantTurnCompletedId) === normalizedTurnId;
     }
 
-    function scheduleUserActivityCancel(turnId: unknown, interruptedSpeechId: unknown) {
+    function scheduleUserActivityCancel(turnId: unknown, interruptedSpeechId: unknown, icebreakerRequestId?: string) {
         clearPendingUserActivityCancel();
 
         var normalizedTurnId = normalizeAssistantTurnId(turnId);
         if (!normalizedTurnId) {
-            applyUserActivityCancel(interruptedSpeechId, 'user_activity');
+            applyUserActivityCancel(interruptedSpeechId, 'user_activity', icebreakerRequestId);
             return;
         }
 
@@ -672,7 +669,7 @@ export function createAssistantTurn(
                 return;
             }
 
-            applyUserActivityCancel(interruptedSpeechId, 'user_activity_delayed');
+            applyUserActivityCancel(interruptedSpeechId, 'user_activity_delayed', icebreakerRequestId);
         }, USER_ACTIVITY_CANCEL_GRACE_MS);
     }
 

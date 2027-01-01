@@ -38,6 +38,8 @@
     }
 
     function computePredictedRound() {
+        // The fifteen-day runner uses the mounted host. Never skip the user's normal model boot.
+        if (window.NekoYui15Schedule) return null;
         const clickGuide = window.NekoClickGuideState;
         const progress = loadGuideState();
         const guideState = clickGuide?.projectSevenDay?.(progress) || progress;

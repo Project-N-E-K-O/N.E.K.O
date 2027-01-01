@@ -1,0 +1,37 @@
+{
+  "title": "One ear for the sea",
+  "intro": "The doorbell rings while you’re packing. Practice leaving a work bookmark so you can pick up where you left off. The example stays in this exercise.",
+  "outro": "Once confirmed, the bookmark lasts for this work session, up to 8 hours. Leaving work mode or disconnecting clears it. Your chat history stays.",
+  "steps": {
+    "send": [
+      "Send the packing example",
+      "In local text chat, enable the focus timer feature and say “Let's work together”. No need to start a timer. For now, use the practice box."
+    ],
+    "confirm": [
+      "Practice confirming a bookmark",
+      "Choose “Yes, go ahead” to continue or “No” to finish. Neither choice saves a real bookmark."
+    ],
+    "declined": [
+      "Leave it for now",
+      "Go get the door. Nothing was saved and no reminder was set."
+    ],
+    "skipped": [
+      "Skip the bookmark",
+      "Nothing was saved. Back to packing. Can you remember what goes in next?"
+    ],
+    "choice": [
+      "Welcome back",
+      "To resume, send “Where did I leave off?” on its own. Or ask Youyi about the trip."
+    ]
+  },
+  "labels": {
+    "yes": "Yes, go ahead",
+    "no": "No",
+    "one": "Where did I leave off?",
+    "two": "You want to come too?"
+  },
+  "start": "Let's work together",
+  "reply": "Sure, let's pack together!",
+  "draft": "Bookmark my progress: Charging cable packed. Next step: Pack the headphones.",
+  "question": "Save the text you just sent as a temporary work bookmark?"
+}

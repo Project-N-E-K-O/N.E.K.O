@@ -1,0 +1,64 @@
+{
+  "title": "Como vamos assinar a foto?",
+  "intro": "Imagine assinar o verso de uma foto. Use Xiaoman como exemplo ou deixe um espaço em branco. Não precisa ter a foto.",
+  "outro": "Todos os personagens compartilham Meu perfil. Para mudar como chamam você, procure o apelido em Configurações → Personagem → Cartões de personagem.",
+  "steps": {
+    "choice": [
+      "O que escrevo ao lado?",
+      "A assinatura só aparece no cartão de treino. Seu perfil não muda."
+    ],
+    "visit": [
+      "Quer ver onde fica o apelido?",
+      "Agora você vai abrir seu perfil de verdade. É só olhar. Ao sair de um campo, as mudanças podem ser salvas automaticamente."
+    ],
+    "quick": [
+      "Abra as configurações ao lado da personagem",
+      "Ajustes"
+    ],
+    "settings": [
+      "Ajustes",
+      "Personagem → Cartão de personagem"
+    ],
+    "character": [
+      "Personagem",
+      "Cartão de personagem"
+    ],
+    "card": [
+      "Cartão de personagem",
+      "Seu perfil também fica aqui."
+    ],
+    "profile": [
+      "Abra “Meu perfil”",
+      "Não precisa preencher nada."
+    ],
+    "nickname": [
+      "Procure “Apelido”",
+      "Só veja onde fica."
+    ],
+    "missing": [
+      "Não achou o campo?",
+      "Você pode adicioná-lo depois em Meu perfil."
+    ],
+    "back": [
+      "Feche os cartões de personagem",
+      "Volte pelo botão de fechar a janela."
+    ],
+    "route": [
+      "Pode ser depois",
+      "Meu perfil fica em Configurações → Personagem → Cartões de personagem."
+    ],
+    "closeSettings": [
+      "Feche os ajustes",
+      "Você pode voltar aqui quando quiser."
+    ]
+  },
+  "labels": {
+    "one": "Escreve Xiaoman.",
+    "two": "Deixa em branco. Vou pensar num nome bonito.",
+    "open": "Ver onde fica",
+    "later": "Outra hora",
+    "card": "Assinatura de treino",
+    "actor": "Lin Youyi",
+    "sample": "Xiaoman"
+  }
+}

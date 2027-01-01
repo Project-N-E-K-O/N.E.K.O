@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "要是有人问起糖上的牙印……你帮我圆一下？",
+    "replies": [
+      "这可是糖果试吃员的工作证。",
+      "（一本正经）牙印？哪儿有牙印？"
+    ],
+    "context": "悠怡想在证件照上贴颗棒棒糖，还保证不咬。"
+  },
+  "zh-TW": {
+    "line": "要是有人問起糖上的牙印……你會幫我打掩護吧？",
+    "replies": [
+      "這可是糖果試吃員的工作證耶。",
+      "（一臉正經）牙印？哪裡有牙印？"
+    ],
+    "context": "悠怡想在證件照上貼一支棒棒糖，還保證不咬。"
+  },
+  "en": {
+    "line": "If anyone asks about the bite mark on the lollipop… cover for me?",
+    "replies": [
+      "That’s her work ID. She tastes candy for a living.",
+      "(With a straight face) What bite mark?"
+    ],
+    "context": "Youyi wanted a lollipop sticker on her ID photo and promised not to bite it."
+  },
+  "ja": {
+    "line": "飴についた歯形、誰かに見つかったら……かばってくれる？",
+    "replies": [
+      "だって、飴の味見係の社員証だもん。",
+      "（真顔で）歯形？ どこに？"
+    ],
+    "context": "ユーイは証明写真に飴のシールを貼りたいと言い、かじらないと約束した。"
+  },
+  "ko": {
+    "line": "사탕에 난 이빨 자국, 누가 물어보면…… 잘 좀 둘러대 줄래?",
+    "replies": [
+      "이거 사탕 시식 담당자 사원증이잖아.",
+      "(시치미를 떼며) 이빨 자국? 어디?"
+    ],
+    "context": "유이는 증명사진에 막대사탕 스티커를 붙이고 싶어 했고, 깨물지 않겠다고 약속했다."
+  },
+  "ru": {
+    "line": "Если спросят, кто надкусил леденец… прикроешь меня?",
+    "replies": [
+      "Так это же пропуск дегустатора конфет!",
+      "(С серьёзным видом) А где тут следы зубов?"
+    ],
+    "context": "Юи хотела наклеить леденец на фото для документов и обещала его не кусать."
+  },
+  "es": {
+    "line": "Si alguien pregunta por el mordisco en la piruleta… ¿me cubres?",
+    "replies": [
+      "¡Es su carnet de catadora de dulces!",
+      "(Con cara seria) ¿Qué mordisco? ¿Dónde?"
+    ],
+    "context": "Youyi quería una pegatina de piruleta en su foto de carnet y prometió no morderla."
+  },
+  "pt": {
+    "line": "Se alguém perguntar quem mordeu o pirulito… você me dá uma força?",
+    "replies": [
+      "É o crachá de provadora de doces dela!",
+      "(Com a maior seriedade) Mordida? Que mordida?"
+    ],
+    "context": "Yui queria um adesivo de pirulito na foto 3×4 e prometeu não dar nenhuma mordida."
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "water": "Lembrete de beber água",
+  "waterDescription": "Lembra você de beber água no horário que escolher.",
+  "helper": "Assistente do dia a dia",
+  "helperDescription": "Previsão do tempo, dicas de viagem e lugares por perto.",
+  "task": "Ensaio · 30 lembretes de beber água",
+  "line": "1. Prezado copo, por favor…",
+  "powerFrame": "NekoPower · Ensaio offline",
+  "powerError": "O NekoPower ainda não está pronto.",
+  "hudFrame": "Tarefas do NekoPower · Ensaio",
+  "hudError": "Não foi possível abrir o painel de tarefas."
+}

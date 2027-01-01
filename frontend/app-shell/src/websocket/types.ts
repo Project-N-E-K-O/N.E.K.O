@@ -73,6 +73,7 @@ interface OptionalKeys {
     conversation_settings_changed: 'ui_language' | 'ui_language_revision';
     chat_sync_history_changed: 'memoryEditedName';
     user_transcript_preview: 'asr_turn_id';
+    user_activity: 'icebreaker_request_id';
     user_transcript: 'request_id' | 'source' | 'game_type' | 'session_id' | 'sdk_route_instance_id';
     audio_chunk: 'sdk_speech_correlation_id' | 'turn_id' | 'request_id' | 'playback_gain' | 'audio_done_timeout_ms';
     cozy_audio: 'isNewMessage' | 'format' | 'audioData';

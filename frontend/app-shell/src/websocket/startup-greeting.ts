@@ -11,6 +11,7 @@ export function createStartupGreeting(
     const GREETING_CHECK_RETRY_MAX_MS = 5000;
     const STARTUP_GREETING_RELEASE_FALLBACK_MS = 65000;
     const STARTUP_GREETING_RELEASE_EVENT = 'neko:startup-greeting-release';
+    const AFTER_CHAT_REASON = 'yui15-after-chat';
     // Every cat-form return keeps the same minimum dwell time. Cat Mind
     // activity never bypasses this return-conversation gate.
     const CAT_GREETING_SILENT_BELOW_SECONDS = 180;
@@ -62,6 +63,9 @@ export function createStartupGreeting(
         if (hasCompletedNewUserIcebreaker()) return false;
         for (var day = 1; day <= 7; day += 1) {
             var entry = days[String(day)];
+            // Leaving the seat does not complete the lesson, but it does
+            // release the greeting when no live session owns it.
+            if (day === 1 && (entry?.seatSkipped === true || entry?.seatInterrupted === true)) continue;
             if (isNewUserIcebreakerEntryBlocking(entry)) {
                 return true;
             }
@@ -177,6 +181,8 @@ export function createStartupGreeting(
 
     function isStartupTutorialActiveForGreeting() {
         try {
+            // The finale owns the stage without locking the ordinary manager.
+            if (window.NekoYui15?.active === true) return true;
             var manager = window.universalTutorialManager || null;
             if (manager && manager.isTutorialRunning === true) return true;
             if (manager && manager.activeAvatarFloatingGuideRound) return true;
@@ -234,7 +240,29 @@ export function createStartupGreeting(
         _sendGreetingCheckIfReady();
     }
 
+    // Completion releases the startup gate before the native composer is
+    // restored. Wait for the actual handoff, not an arbitrary playback delay.
+    function deferForAfterChat() {
+        if (S._greetingCheckIsSwitch) return false;
+        const chat = window.Yui15AfterChat;
+        if (chat?.suppressGreeting === true || chat?.presented === true) S._greetingCheckReason = AFTER_CHAT_REASON;
+        if (chat?.pending !== true || S._greetingCheckReason === AFTER_CHAT_REASON) return false;
+        if (!S._greetingCheckRetryTimer) {
+            S._greetingCheckRetryTimer = setTimeout(() => {
+                S._greetingCheckRetryTimer = 0;
+                // A long tray visit must not block session setup indefinitely
+                // or introduce a second voice while the scene is still open.
+                if (S._greetingCheckPending && !S._greetingCheckIsSwitch && window.Yui15AfterChat?.pending === true) {
+                    S._greetingCheckReason = AFTER_CHAT_REASON;
+                }
+                _sendGreetingCheckIfReady();
+            }, STARTUP_GREETING_RELEASE_FALLBACK_MS);
+        }
+        return true;
+    }
+
     function _deferGreetingCheckForNewUserIcebreaker() {
+        if (!S._greetingCheckIsSwitch && S._greetingCheckReason === AFTER_CHAT_REASON) return false;
         if (!isNewUserIcebreakerBlockingGreeting(S._greetingCheckReason)) return false;
         _scheduleGreetingCheckRetry();
         console.log('[greeting_check] deferred by active new-user icebreaker');
@@ -251,6 +279,7 @@ export function createStartupGreeting(
         if (S._startupGreetingReleasePending) {
             return;
         }
+        if (deferForAfterChat()) return;
         if (_deferGreetingCheckForNewUserIcebreaker()) {
             return;
         }
@@ -317,6 +346,8 @@ export function createStartupGreeting(
     window.addEventListener('neko:new-user-icebreaker-ended', function () {
         _sendGreetingCheckIfReady();
     });
+
+    window.addEventListener('neko:yui15-after-chat-settled', _sendGreetingCheckIfReady);
 
     window.addEventListener(STARTUP_GREETING_RELEASE_EVENT, function (event: CustomEvent) {
         var detail = event && event.detail ? event.detail : {};

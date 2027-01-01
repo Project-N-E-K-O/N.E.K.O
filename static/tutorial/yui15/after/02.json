@@ -1,0 +1,66 @@
+{
+  "zh-CN": {
+    "line": "咦？「再摸一会儿」……我说出声啦？",
+    "replies": [
+      "那你现在在想什么？",
+      "（手停在半空）还想让我摸摸头？"
+    ],
+    "context": "悠怡玩读心术，猜对方还想摸摸她的头。"
+  },
+  "zh-TW": {
+    "line": "咦？「再摸一下」……我有說出來喔？",
+    "replies": [
+      "那你現在在想什麼？",
+      "（手停在半空）還想讓我摸摸頭？"
+    ],
+    "context": "悠怡玩讀心術，猜對方還想摸摸她的頭。"
+  },
+  "en": {
+    "line": "Wait… did I say “one more pat” out loud?",
+    "replies": [
+      "So what are you thinking right now?",
+      "(I pause mid-pat.) Want one more?"
+    ],
+    "context": "Youyi guessed you wanted to give her another pat on the head."
+  },
+  "ja": {
+    "line": "あれ？「もうちょっとなでて」って……声に出てた？",
+    "replies": [
+      "じゃあ、今は何考えてるの？",
+      "（頭の上で手を止める）もっとなでてほしい？"
+    ],
+    "context": "ユーイは、相手がもう少し頭をなでたいと思っていると予想した。"
+  },
+  "ko": {
+    "line": "어? 「조금만 더 쓰다듬어 줘」…… 나, 소리 내서 말했어?",
+    "replies": [
+      "그럼 지금은 무슨 생각 해?",
+      "(손을 멈춘다) 더 쓰다듬어 줄까?"
+    ],
+    "context": "독심술 놀이에서 유이는 상대가 유이의 머리를 더 쓰다듬고 싶어 한다고 짐작했다."
+  },
+  "ru": {
+    "line": "Ой… Я что, вслух сказала «ещё чуть-чуть»?",
+    "replies": [
+      "А о чём ты сейчас думаешь?",
+      "(Замираю, не убирая руки.) Ещё погладить?"
+    ],
+    "context": "Юи предположила, что тебе хочется ещё погладить её по голове."
+  },
+  "es": {
+    "line": "Uy… ¿dije «unas caricias más» en voz alta?",
+    "replies": [
+      "¿Y en qué estás pensando ahora?",
+      "(Dejo la mano en el aire) ¿Otra caricia?"
+    ],
+    "context": "Youyi supuso que querías seguir acariciándole la cabeza."
+  },
+  "pt": {
+    "line": "Ih… eu falei “mais carinho” em voz alta?",
+    "replies": [
+      "E agora, tá pensando em quê?",
+      "(Paro com a mão no ar) Quer mais um carinho?"
+    ],
+    "context": "Yui achou que você queria fazer mais um carinho na cabeça dela."
+  }
+}

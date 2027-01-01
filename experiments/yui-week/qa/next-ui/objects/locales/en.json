@@ -1,0 +1,27 @@
+{
+  "sample": "Xiaoman",
+  "profile": "Practice",
+  "exercise": "Sign the photo",
+  "trip": {
+    "title": "A day by the sea",
+    "headings": [
+      "Plan",
+      "Place",
+      "Time"
+    ],
+    "rows": [
+      [
+        "Train departs",
+        "South Station\nPlatform 3"
+      ],
+      [
+        "Seaside walk",
+        "Harbor boardwalk"
+      ],
+      [
+        "Sunset",
+        "White lighthouse"
+      ]
+    ]
+  }
+}

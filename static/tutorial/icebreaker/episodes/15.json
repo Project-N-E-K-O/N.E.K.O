@@ -1,0 +1,1330 @@
+{
+  "zh-CN": {
+    "A": {
+      "A": {
+        "line": "怎么又是它俩呀！我可是演了半天的雨呢。",
+        "pose": "aside",
+        "replies": [
+          "（给这场雨单独鼓了鼓掌）",
+          "那我跟耳朵说句悄悄话。"
+        ]
+      },
+      "B": {
+        "line": "好，收工！……一下子好安静啊。",
+        "pose": "listen",
+        "replies": [
+          "（走着走着，随口哼了两句）",
+          "走，顺路吃点东西。"
+        ]
+      },
+      "AA": {
+        "line": "谢谢！咦，你听，掌声也像下雨。",
+        "pose": "surprise",
+        "replies": [
+          "（越拍越轻，只剩最后一滴）",
+          "（搓搓手，添一点风声）"
+        ]
+      },
+      "AB": {
+        "line": "好呀，你挑一只。另一只我帮你捂着。",
+        "pose": "lean",
+        "replies": [
+          "（凑到左耳边）辛苦啦。",
+          "（小声对右耳说）开饭啦。"
+        ]
+      },
+      "BA": {
+        "line": "哎，你哼慢一点，我差点就跟上了。",
+        "pose": "bounce",
+        "replies": [
+          "（放慢了，等你跟上来）",
+          "我现编的，后半段归你。"
+        ]
+      },
+      "BB": {
+        "line": "想吃烤红薯。热乎乎的，还能捂手。",
+        "pose": "nod",
+        "replies": [
+          "掰开吧，咱俩一人一半。",
+          "我倒是想吃碗热汤面。"
+        ]
+      },
+      "AAA": {
+        "line": "偏偏是最后这一滴，落我鼻尖上了。",
+        "pose": "peek"
+      },
+      "AAB": {
+        "line": "风一吹，耳朵又竖起来了。说好给雨鼓掌的呀！",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "……右边这只也想听。我把手拿开啦。",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "我明明捂好了呀，左边这只怎么也竖起来了？",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "跟上啦。你发现没？咱俩走路都一个拍子了。",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "滴答，滴答……完了，我就会这一首。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "烫烫烫……你拿这半边，这边烤出糖来了。",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "那我抱着红薯，能蹭你一口汤吗？",
+        "pose": "ask"
+      }
+    },
+    "B": {
+      "A": {
+        "line": "……嗯。那我也先不走。",
+        "pose": "blush",
+        "replies": [
+          "（低头看了看地上的影子）",
+          "站累了，坐一会儿吧。"
+        ]
+      },
+      "B": {
+        "line": "打雷的辛苦啦。刚才那一下，我耳朵都吓直了。",
+        "pose": "giggle",
+        "replies": [
+          "（改用指尖，轻轻敲两下）",
+          "打雷的有饭吃吗？"
+        ]
+      },
+      "AA": {
+        "line": "你看，我的影子头顶上有两座小山。",
+        "pose": "peek",
+        "replies": [
+          "（也用两根手指比了对耳朵）",
+          "（挪了半步，让两道影子挨在一起）"
+        ]
+      },
+      "AB": {
+        "line": "好，我坐这儿。尾巴，往里收一收呀。",
+        "pose": "aside",
+        "replies": [
+          "让它也坐，咱们仨。",
+          "累了就靠一会儿吧。"
+        ]
+      },
+      "BA": {
+        "line": "这回不吓人了。听着像有人敲门……哪位呀？",
+        "pose": "ask",
+        "replies": [
+          "你好，来送雨的。",
+          "是我，回来拿伞。"
+        ]
+      },
+      "BB": {
+        "line": "有！其实你打雷的时候，我肚子也叫了一声。",
+        "pose": "shy",
+        "replies": [
+          "怪不得，刚才是双声道。",
+          "那还等什么，走，吃点热的。"
+        ]
+      },
+      "AAA": {
+        "line": "你这两座山好高啊。等一下，你是兔子吧？",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "……我不动啦。让它俩再靠一会儿。",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "那它要坐中间。刚才谢幕都没带上它呢。",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "好呀。……这只耳朵没蹭得你痒吧？",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "雨放门口就行。你进来歇会儿呀。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "伞就在门边。哎，咱俩刚才怎么没想起来拿？",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "我这边明明小声多了！……哎，又来了。",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "想吃小馄饨，汤里多撒点虾皮。你呢？",
+        "pose": "ask"
+      }
+    }
+  },
+  "zh-TW": {
+    "A": {
+      "A": {
+        "line": "怎麼又是它們兩個啦！我可是演了好久的雨耶。",
+        "pose": "aside",
+        "replies": [
+          "（特地為這場雨鼓掌）",
+          "那我跟耳朵說句悄悄話。"
+        ]
+      },
+      "B": {
+        "line": "好，收工！……突然好安靜喔。",
+        "pose": "listen",
+        "replies": [
+          "（走著走著，隨口哼了兩句）",
+          "走吧，順路去吃點東西。"
+        ]
+      },
+      "AA": {
+        "line": "謝謝！咦，你聽，掌聲也好像下雨喔。",
+        "pose": "surprise",
+        "replies": [
+          "（越拍越輕，只剩最後一滴）",
+          "（搓搓手，加一點風聲）"
+        ]
+      },
+      "AB": {
+        "line": "好啊，你挑一隻。另一隻我幫你摀著。",
+        "pose": "lean",
+        "replies": [
+          "（湊到左耳邊）辛苦囉。",
+          "（小聲對右耳說）吃飯囉。"
+        ]
+      },
+      "BA": {
+        "line": "欸，你哼慢一點嘛，我差一點就跟上了。",
+        "pose": "bounce",
+        "replies": [
+          "（放慢了速度，等她跟上來）",
+          "我隨口編的，後面換妳接。"
+        ]
+      },
+      "BB": {
+        "line": "想吃烤地瓜。熱呼呼的，還可以暖手。",
+        "pose": "nod",
+        "replies": [
+          "掰開來吧，我們一人一半。",
+          "我倒是想吃碗熱騰騰的湯麵。"
+        ]
+      },
+      "AAA": {
+        "line": "偏偏最後這一滴，滴在我鼻尖上。",
+        "pose": "peek"
+      },
+      "AAB": {
+        "line": "風一吹，耳朵又豎起來了。說好要幫雨鼓掌的耶！",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "……右邊這隻也想聽。我把手拿開囉。",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "我明明就摀好了，左邊這隻怎麼也豎起來了？",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "跟上了。你有沒有發現？我們連走路都同一個拍子了。",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "滴答，滴答……怎麼辦，我只會這一首。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "燙燙燙……這一半給你，這邊烤到流蜜了。",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "那我抱著地瓜，跟你討一口湯喝好不好？",
+        "pose": "ask"
+      }
+    },
+    "B": {
+      "A": {
+        "line": "……嗯。那我也先不走。",
+        "pose": "blush",
+        "replies": [
+          "（低頭看看地上的影子）",
+          "站累了，坐一下吧。"
+        ]
+      },
+      "B": {
+        "line": "打雷的辛苦囉。剛剛那一下，嚇得我耳朵都豎起來了。",
+        "pose": "giggle",
+        "replies": [
+          "（改用指尖，輕輕敲兩下）",
+          "打雷的有飯吃嗎？"
+        ]
+      },
+      "AA": {
+        "line": "你看，我的影子頭上有兩座小山耶。",
+        "pose": "peek",
+        "replies": [
+          "（也用兩根手指比了對耳朵）",
+          "（挪了半步，讓兩個影子靠在一起）"
+        ]
+      },
+      "AB": {
+        "line": "好，我坐這裡。尾巴，收進來一點啦。",
+        "pose": "aside",
+        "replies": [
+          "讓它也坐，我們三個一起。",
+          "累了就靠一下吧。"
+        ]
+      },
+      "BA": {
+        "line": "這次不嚇人了。聽起來好像有人在敲門……哪位呀？",
+        "pose": "ask",
+        "replies": [
+          "你好，來送雨的。",
+          "是我，回來拿傘。"
+        ]
+      },
+      "BB": {
+        "line": "有！其實剛剛你在打雷的時候，我肚子也叫了一聲。",
+        "pose": "shy",
+        "replies": [
+          "難怪，剛剛是雙聲道。",
+          "那還等什麼？走，去吃點熱的。"
+        ]
+      },
+      "AAA": {
+        "line": "你那兩座山好高喔。等一下，你是兔子吧？",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "……我不動了。讓它們兩個再靠一下。",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "那它要坐中間。剛剛謝幕都沒讓它上場耶。",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "好啊。……這隻耳朵有沒有蹭得你癢癢的？",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "雨放門口就好。你進來休息一下嘛。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "傘就在門邊。欸，我們剛剛怎麼沒想到要拿？",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "我這邊明明就小聲很多！……啊，又來了。",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "我想吃小餛飩，湯裡多加點蝦米。你呢？",
+        "pose": "ask"
+      }
+    }
+  },
+  "en": {
+    "A": {
+      "A": {
+        "line": "Those two again? I spent all that time playing the rain!",
+        "pose": "aside",
+        "replies": [
+          "(I give the rain a round of applause all its own.)",
+          "Then I’ve got a secret for one of your ears."
+        ]
+      },
+      "B": {
+        "line": "Okay, that’s a wrap! …It got quiet all of a sudden.",
+        "pose": "listen",
+        "replies": [
+          "(I hum a few bars as we walk.)",
+          "Come on, let’s grab a bite on the way."
+        ]
+      },
+      "AA": {
+        "line": "Thank you! Hey, listen. Applause sounds like rain, too.",
+        "pose": "surprise",
+        "replies": [
+          "(I clap more and more softly, down to one last drop.)",
+          "(I rub my hands together to add a little wind.)"
+        ]
+      },
+      "AB": {
+        "line": "Okay, pick an ear. I’ll cover the other one.",
+        "pose": "lean",
+        "replies": [
+          "(I lean in by the left ear.) Nice work today.",
+          "(I whisper to the right one.) Dinner’s ready."
+        ]
+      },
+      "BA": {
+        "line": "Hey, hum it a little slower. I almost had it.",
+        "pose": "bounce",
+        "replies": [
+          "(I slow down and wait for you to join in.)",
+          "I’m making it up as I go. You get the second half."
+        ]
+      },
+      "BB": {
+        "line": "I want a roasted sweet potato. Nice and hot, so I can warm my hands on it.",
+        "pose": "nod",
+        "replies": [
+          "Let’s break it in half. One for each of us.",
+          "I was thinking a hot bowl of noodle soup."
+        ]
+      },
+      "AAA": {
+        "line": "Of course that last drop had to land right on the tip of my nose.",
+        "pose": "peek"
+      },
+      "AAB": {
+        "line": "My ears perked up in the breeze. Hey, I thought the applause was for the rain!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "…The right one wants to hear it, too. I’ll move my hand.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "I had the left one covered. How come it perked up too?",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "Got it! Did you notice? Even our feet are keeping the same beat.",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "Drip, drop, drip, drop… Oh no. That’s the only tune I know.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Hot, hot, hot… Here, take this half. It’s got all the caramelized bits.",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "Think I could hang on to my sweet potato and sneak a sip of your soup?",
+        "pose": "ask"
+      }
+    },
+    "B": {
+      "A": {
+        "line": "…Okay. I’ll stay, too.",
+        "pose": "blush",
+        "replies": [
+          "(I look down at our shadows.)",
+          "My feet are tired. Wanna sit for a bit?"
+        ]
+      },
+      "B": {
+        "line": "Nice work on the thunder. That last one made my ears stand straight up!",
+        "pose": "giggle",
+        "replies": [
+          "(I switch to two soft taps with my fingertips.)",
+          "Does thunder get dinner?"
+        ]
+      },
+      "AA": {
+        "line": "Look, my shadow’s got two little mountains on its head.",
+        "pose": "peek",
+        "replies": [
+          "(I make a pair of ears with two fingers.)",
+          "(I move half a step so our shadows touch.)"
+        ]
+      },
+      "AB": {
+        "line": "Okay, I’ll sit here. Tail, scoot in a little, will you?",
+        "pose": "aside",
+        "replies": [
+          "Let your tail have a seat too. All three of us.",
+          "You can lean on me for a bit if you’re tired."
+        ]
+      },
+      "BA": {
+        "line": "That one wasn’t scary. Sounds like someone at the door… Who is it?",
+        "pose": "ask",
+        "replies": [
+          "Hi, I’ve got a delivery of rain for you.",
+          "It’s me. I came back for my umbrella."
+        ]
+      },
+      "BB": {
+        "line": "Of course! Actually, right when you did the thunder, my stomach rumbled too.",
+        "pose": "shy",
+        "replies": [
+          "So that’s why it was in stereo.",
+          "What are we waiting for? Let’s get something hot."
+        ]
+      },
+      "AAA": {
+        "line": "Your mountains are so tall! Hang on, are you a bunny?",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "…I’ll stay still. Let those two lean on each other a bit longer.",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "Then it wants the middle seat. We left it out of the curtain call.",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "Okay… My ear’s not tickling you, is it?",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "You can leave the rain by the door. Come on in and take a break.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "It’s right by the door. Hey, why didn’t we think to grab it earlier?",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "My side was way quieter! …Oh, there it goes again.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "I’d go for little wontons with extra dried shrimp in the broth. What about you?",
+        "pose": "ask"
+      }
+    }
+  },
+  "ja": {
+    "A": {
+      "A": {
+        "line": "またこの子たち？私、あんなに一生懸命、雨の役やったのに！",
+        "pose": "aside",
+        "replies": [
+          "（雨の演技だけに、改めて拍手を送る）",
+          "じゃ、耳にちょっと内緒話してもいい？"
+        ]
+      },
+      "B": {
+        "line": "うん、お疲れさま！……急に静かになったね。",
+        "pose": "listen",
+        "replies": [
+          "（歩きながら、ふと鼻歌を口ずさむ）",
+          "帰りに何か食べていこうよ。"
+        ]
+      },
+      "AA": {
+        "line": "ありがとう！あれ、聞いて。拍手も雨の音みたい。",
+        "pose": "surprise",
+        "replies": [
+          "（だんだん拍手を弱めて、最後のひとしずく）",
+          "（手をすり合わせて、少し風の音を足す）"
+        ]
+      },
+      "AB": {
+        "line": "いいよ、どっちの耳にする？もう片方は私がふさいどくね。",
+        "pose": "lean",
+        "replies": [
+          "（左耳にそっと）お疲れさま。",
+          "（右耳に小声で）ごはんだよ。"
+        ]
+      },
+      "BA": {
+        "line": "あ、もうちょっとゆっくり歌って。あと少しで一緒に歌えそう。",
+        "pose": "bounce",
+        "replies": [
+          "（少しゆっくりにして、追いつくのを待つ）",
+          "今、適当に歌ったんだ。続きは任せたよ。"
+        ]
+      },
+      "BB": {
+        "line": "焼きいも食べたいな。ほかほかで、手もあっためられるし。",
+        "pose": "nod",
+        "replies": [
+          "ふたつに割って、半分こしよっか。",
+          "こっちはあったかいラーメンが食べたいな。"
+        ]
+      },
+      "AAA": {
+        "line": "よりによって最後のひとしずく、鼻の先に落ちてきた。",
+        "pose": "peek"
+      },
+      "AAB": {
+        "line": "風が吹いて、また耳がぴんって。もう、せっかく雨だけに拍手してくれたのに！",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "……右の子も聞きたいって。手、離すね。",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "ちゃんとふさいでたのに、なんで左の子までぴんってなってるの？",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "追いついた！ねえ、気づいた？歩くのまでおんなじリズムになってるよ。",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "ぽつん、ぽつん……どうしよう、私、この歌しか出てこない。",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "あちちっ……はい、こっちの半分どうぞ。ほら、蜜が出てるよ。",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "じゃ、焼きいも抱えて行くから、スープひと口もらってもいい？",
+        "pose": "ask"
+      }
+    },
+    "B": {
+      "A": {
+        "line": "……うん。じゃ、私もまだここにいるね。",
+        "pose": "blush",
+        "replies": [
+          "（足元の影に目を落とす）",
+          "立ちっぱなしで疲れたね。ちょっと座ろうか。"
+        ]
+      },
+      "B": {
+        "line": "雷役、お疲れさま。さっきの一発、びっくりして耳がぴんって立っちゃった。",
+        "pose": "giggle",
+        "replies": [
+          "（今度は指先で、そっと二回たたく）",
+          "雷役にもごはん、出る？"
+        ]
+      },
+      "AA": {
+        "line": "見て。私の影、頭の上に小さな山がふたつあるよ。",
+        "pose": "peek",
+        "replies": [
+          "（同じように指を二本立てて、耳を作る）",
+          "（半歩寄って、影と影をくっつける）"
+        ]
+      },
+      "AB": {
+        "line": "うん、私、ここに座るね。こら、しっぽ。もうちょっと詰めてよ。",
+        "pose": "aside",
+        "replies": [
+          "しっぽも座ればいいよ。三人で。",
+          "疲れたら、ちょっと寄りかかっていいよ。"
+        ]
+      },
+      "BA": {
+        "line": "今のは怖くない。誰かがドアをノックしてるみたい……どちらさま？",
+        "pose": "ask",
+        "replies": [
+          "こんにちは。雨のお届けです。",
+          "ただいま。傘、取りに戻ったよ。"
+        ]
+      },
+      "BB": {
+        "line": "出るよ！実はね、さっき雷が鳴ったとき、私のおなかも一回鳴ったの。",
+        "pose": "shy",
+        "replies": [
+          "なるほど、さっきのはステレオだったんだ。",
+          "じゃ、もう行こうよ。あったかいもの食べに。"
+        ]
+      },
+      "AAA": {
+        "line": "そっちの山、ずいぶん高いね。……ちょっと待って、うさぎでしょ？",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "……私、動かないでおくね。もうちょっと、くっつけといてあげよ。",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "じゃ、真ん中はしっぽね。最後のおじぎ、一緒にできなかったもんね。",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "うん。……こっちの耳、当たってくすぐったくない？",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "雨は玄関に置いといて。中に入って、ちょっと休んでいってよ。",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "傘ならドアの横だよ。あれ、さっき、なんでふたりとも持ってくの忘れたんだろ。",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "私のほう、ずっと小さな音だったよ！……あ、また鳴った。",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "小さなワンタンが食べたいな。スープに干しエビ、たっぷり入れて。そっちは？",
+        "pose": "ask"
+      }
+    }
+  },
+  "ko": {
+    "A": {
+      "A": {
+        "line": "왜 또 걔네 둘이야! 비 연기는 내가 실컷 했는데.",
+        "pose": "aside",
+        "replies": [
+          "(비한테만 따로 박수를 쳐 준다)",
+          "그럼 귀한테 귓속말 하나만 할게."
+        ]
+      },
+      "B": {
+        "line": "그래, 막 내리자! …갑자기 조용해졌네.",
+        "pose": "listen",
+        "replies": [
+          "(길을 걷다가 무심코 한 소절 흥얼거린다)",
+          "가자, 가는 길에 뭐 좀 먹자."
+        ]
+      },
+      "AA": {
+        "line": "고마워! 어? 들어 봐. 박수 소리도 비 오는 소리 같아.",
+        "pose": "surprise",
+        "replies": [
+          "(점점 작게 박수를 쳐 마지막 한 방울만 남긴다)",
+          "(손을 비벼 바람 소리를 조금 보탠다)"
+        ]
+      },
+      "AB": {
+        "line": "좋아, 한쪽 골라 봐. 다른 쪽은 내가 막아 줄게.",
+        "pose": "lean",
+        "replies": [
+          "(왼쪽 귀에 다가가) 고생했어.",
+          "(오른쪽 귀에 소곤댄다) 밥 먹자."
+        ]
+      },
+      "BA": {
+        "line": "어, 조금만 천천히 불러 봐. 거의 따라잡았는데.",
+        "pose": "bounce",
+        "replies": [
+          "(천천히 흥얼거리며 유이를 기다린다)",
+          "방금 지어낸 거야. 뒷부분은 네가 해 봐."
+        ]
+      },
+      "BB": {
+        "line": "군고구마 먹고 싶어. 따끈따끈하고 손도 녹일 수 있잖아.",
+        "pose": "nod",
+        "replies": [
+          "쪼개서 우리 반씩 먹자.",
+          "난 뜨끈한 국수 한 그릇 먹고 싶은데."
+        ]
+      },
+      "AAA": {
+        "line": "하필 마지막 한 방울이 내 코끝에 떨어졌어.",
+        "pose": "peek"
+      },
+      "AAB": {
+        "line": "바람 부니까 귀가 또 쫑긋 섰잖아. 비한테 박수 쳐 주기로 했는데!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "…오른쪽 귀도 듣고 싶대. 손 뗐어.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "분명히 잘 막았는데 왼쪽 귀까지 왜 쫑긋 섰지?",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "따라잡았다! 너도 눈치챘어? 우리 발걸음까지 박자가 딱 맞아.",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "똑, 똑… 큰일 났네. 나 이 곡밖에 몰라.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "앗, 뜨거워! 자, 이쪽 먹어. 여긴 꿀이 배어 나왔어.",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "그럼 나 고구마 들고 가서 국물 한 숟갈만 얻어먹어도 돼?",
+        "pose": "ask"
+      }
+    },
+    "B": {
+      "A": {
+        "line": "…응. 그럼 나도 아직 안 갈래.",
+        "pose": "blush",
+        "replies": [
+          "(고개를 숙여 발밑의 그림자를 본다)",
+          "서 있느라 다리 아프다. 좀 앉을까?"
+        ]
+      },
+      "B": {
+        "line": "천둥도 고생했어. 아깐 나 깜짝 놀라서 귀가 바짝 섰잖아.",
+        "pose": "giggle",
+        "replies": [
+          "(이번엔 손끝으로 살살 두 번 두드린다)",
+          "천둥도 밥 줘?"
+        ]
+      },
+      "AA": {
+        "line": "봐, 내 그림자 머리 위엔 조그만 산이 두 개나 있어.",
+        "pose": "peek",
+        "replies": [
+          "(나도 손가락 두 개로 귀를 만든다)",
+          "(반 걸음 다가가 두 그림자를 나란히 붙인다)"
+        ]
+      },
+      "AB": {
+        "line": "응, 난 여기 앉을게. 꼬리야, 좀 안쪽으로 들어와 봐.",
+        "pose": "aside",
+        "replies": [
+          "꼬리도 앉으라고 해. 우리 셋이.",
+          "피곤하면 잠깐 기대도 돼."
+        ]
+      },
+      "BA": {
+        "line": "이번엔 안 무서워. 꼭 누가 문 두드리는 것 같아… 누구세요?",
+        "pose": "ask",
+        "replies": [
+          "안녕하세요, 비 배달 왔어요.",
+          "나야, 우산 가지러 왔어."
+        ]
+      },
+      "BB": {
+        "line": "그럼! 사실은 네가 천둥 칠 때 내 배도 한 번 울렸어.",
+        "pose": "shy",
+        "replies": [
+          "어쩐지, 아까 스테레오로 들리더라.",
+          "그럼 얼른 가자. 따뜻한 거 먹으러."
+        ]
+      },
+      "AAA": {
+        "line": "네 산 두 개는 엄청 높네. 잠깐, 너 토끼지?",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "…나 안 움직일래. 둘이 조금만 더 붙어 있게.",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "꼬린 가운데 앉겠대. 아까 무대 인사할 땐 얘만 쏙 빼놨잖아.",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "응. …이쪽 귀가 살짝 닿았는데 간지럽진 않아?",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "비는 문 앞에 두면 돼. 넌 들어와서 좀 쉬어.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "우산은 문 옆에 있어. 어? 아까는 왜 챙길 생각을 못 했지?",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "내 쪽은 훨씬 작았거든! …어라, 또 울리네.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "난 따끈한 완탕국! 건새우도 듬뿍 넣고. 넌?",
+        "pose": "ask"
+      }
+    }
+  },
+  "ru": {
+    "A": {
+      "A": {
+        "line": "Опять они! А я тут, между прочим, полсцены дождь изображала.",
+        "pose": "aside",
+        "replies": [
+          "(Аплодирую отдельно дождю.)",
+          "Тогда я кое-что шепну ушкам."
+        ]
+      },
+      "B": {
+        "line": "Всё, снято! …Как сразу тихо стало.",
+        "pose": "listen",
+        "replies": [
+          "(По дороге вполголоса напеваю пару тактов.)",
+          "Пойдём перекусим по пути."
+        ]
+      },
+      "AA": {
+        "line": "Спасибо! Слышишь? Аплодисменты тоже на дождь похожи.",
+        "pose": "surprise",
+        "replies": [
+          "(Хлопаю всё тише, пока не остаётся одна капля.)",
+          "(Потираю ладони, добавляю шум ветра.)"
+        ]
+      },
+      "AB": {
+        "line": "Выбирай ушко. А второе я пока прикрою.",
+        "pose": "lean",
+        "replies": [
+          "(Шепчу левому ушку.) Спасибо за игру. Отдыхай.",
+          "(Шепчу правому уху.) Кушать подано!"
+        ]
+      },
+      "BA": {
+        "line": "Ой, напевай чуть медленнее, я уже почти подхватила.",
+        "pose": "bounce",
+        "replies": [
+          "(Замедляю темп и жду, пока ты подхватишь.)",
+          "Я на ходу сочиняю. Дальше твоя очередь."
+        ]
+      },
+      "BB": {
+        "line": "Хочется печёного батата. Горячего, чтоб ещё и руки погреть.",
+        "pose": "nod",
+        "replies": [
+          "Давай пополам? Половинку тебе, половинку мне.",
+          "А мне бы горячей лапши с бульоном."
+        ]
+      },
+      "AAA": {
+        "line": "Ну надо же, самая последняя капля — и та мне на кончик носа.",
+        "pose": "peek"
+      },
+      "AAB": {
+        "line": "Ветер подул, а ушки опять торчком. Мы же дождю хлопали!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "…Правое тоже хочет послушать. Всё, я руку убрала.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "Я же левое ухо прикрыла. Почему оно тоже навострилось?",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "Всё, подхватила! Слышишь, мы теперь даже шагаем в такт.",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "Кап-кап, кап-кап… Ну вот, я только эту и знаю.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Ой, горячо! Бери вот эту половинку. Тут корочка как карамель.",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "А можно я пока подержу батат и хлебну у тебя чуточку бульона?",
+        "pose": "ask"
+      }
+    },
+    "B": {
+      "A": {
+        "line": "…Угу. Тогда я тоже пока побуду тут.",
+        "pose": "blush",
+        "replies": [
+          "(Опускаю взгляд на наши тени.)",
+          "Ноги устали. Давай присядем."
+        ]
+      },
+      "B": {
+        "line": "Спасибо за гром! Как громыхнуло, у меня аж уши торчком встали.",
+        "pose": "giggle",
+        "replies": [
+          "(Теперь только дважды тихонько стучу пальцами.)",
+          "А за гром тут кормят?"
+        ]
+      },
+      "AA": {
+        "line": "Смотри, у моей тени на макушке две горки.",
+        "pose": "peek",
+        "replies": [
+          "(Делаю себе ушки из двух пальцев.)",
+          "(Подвигаюсь на полшага, чтобы наши тени соприкоснулись.)"
+        ]
+      },
+      "AB": {
+        "line": "Ладно, я вот сюда. Эй, хвост, подвинься немножко.",
+        "pose": "aside",
+        "replies": [
+          "Пусть тоже садится, будем втроём.",
+          "Если устала, можешь на меня облокотиться."
+        ]
+      },
+      "BA": {
+        "line": "Так уже не страшно. Как будто в дверь стучат… Кто там?",
+        "pose": "ask",
+        "replies": [
+          "Здравствуйте, вам дождь. Куда поставить?",
+          "Это я. Мне бы зонтик забрать."
+        ]
+      },
+      "BB": {
+        "line": "Кормят! У меня, если честно, вместе с громом и в животе заурчало.",
+        "pose": "shy",
+        "replies": [
+          "А я-то думаю, откуда стереозвук!",
+          "Чего тогда ждём? Пойдём поедим горячего."
+        ]
+      },
+      "AAA": {
+        "line": "У тебя такие высокие горки! Погоди, это у нас что, заячьи уши?",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "…Всё, я не двигаюсь. Пусть ещё немножко побудут рядышком.",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "Тогда он сядет в серединке. А то на поклон мы его с собой не взяли.",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "Давай… А тебе от моего уха не щекотно?",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "Дождь можно у двери оставить. А ты заходи, передохни.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "Зонтик у двери. Ой, а почему мы с тобой раньше про него не вспомнили?",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "У меня-то гораздо тише было! …Ой, опять.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "Мне бы маленьких вонтонов в бульоне. И побольше сушёных креветок. А тебе?",
+        "pose": "ask"
+      }
+    }
+  },
+  "es": {
+    "A": {
+      "A": {
+        "line": "¿Otra vez se llevaron los aplausos? ¡Con lo que me esforcé haciendo de lluvia!",
+        "pose": "aside",
+        "replies": [
+          "(Le doy un aplauso solo a la lluvia.)",
+          "Entonces déjame decirles un secreto a tus orejitas."
+        ]
+      },
+      "B": {
+        "line": "¡Fin de la función!… Qué silencio se hizo de golpe.",
+        "pose": "listen",
+        "replies": [
+          "(Me pongo a tararear mientras caminamos.)",
+          "Vamos a comer algo de camino."
+        ]
+      },
+      "AA": {
+        "line": "¡Gracias! Oye, escucha… Los aplausos también suenan a lluvia.",
+        "pose": "surprise",
+        "replies": [
+          "(Aplaudo cada vez más suave, hasta que solo queda una gota.)",
+          "(Me froto las manos para añadir un poquito de viento.)"
+        ]
+      },
+      "AB": {
+        "line": "Va, tú escoge una. Yo me tapo la otra.",
+        "pose": "lean",
+        "replies": [
+          "(Me acerco a la izquierda.) Hoy lo hiciste muy bien.",
+          "(Le susurro a la derecha.) ¡A comer!"
+        ]
+      },
+      "BA": {
+        "line": "Oye, tararea un poquito más despacio. Ya casi te sigo.",
+        "pose": "bounce",
+        "replies": [
+          "(Bajo el ritmo y espero a que me siga.)",
+          "Me lo acabo de inventar. Te toca la segunda parte."
+        ]
+      },
+      "BB": {
+        "line": "Se me antoja un camote asado. De esos que te calientan hasta las manos.",
+        "pose": "nod",
+        "replies": [
+          "Pártelo en dos. Una mitad para cada quien.",
+          "A mí se me antoja una sopa de fideos bien caliente."
+        ]
+      },
+      "AAA": {
+        "line": "Justo esa última gotita me vino a caer en la punta de la nariz.",
+        "pose": "peek"
+      },
+      "AAB": {
+        "line": "Con el viento se me pararon las orejas otra vez. ¡Que los aplausos eran para la lluvia!",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "… La derecha también quiere oírlo. Ya quité la mano.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "Pero si me la tapé bien… ¿Cómo es que la izquierda también se levantó?",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "¡Ya te sigo! ¿Te diste cuenta? Hasta caminamos al mismo ritmo.",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "Plin, plin, plin… Ay, creo que solo me sé esa.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "¡Ay, quema, quema! Toma esta mitad, que de este lado se caramelizó.",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "Entonces, mientras me caliento las manos con el camote, ¿me das un sorbito de caldo?",
+        "pose": "ask"
+      }
+    },
+    "B": {
+      "A": {
+        "line": "… Sí. Entonces yo tampoco me voy todavía.",
+        "pose": "blush",
+        "replies": [
+          "(Bajo la mirada hacia nuestras sombras.)",
+          "Ya me cansé de estar de pie. ¿Nos sentamos?"
+        ]
+      },
+      "B": {
+        "line": "¡Buen trabajo con ese trueno! Del susto se me pusieron las orejas tiesas.",
+        "pose": "giggle",
+        "replies": [
+          "(Doy dos golpecitos suaves con la punta de los dedos.)",
+          "¿Le dan de comer a quien hace los truenos?"
+        ]
+      },
+      "AA": {
+        "line": "Mira, mi sombra tiene dos montañitas en la cabeza.",
+        "pose": "peek",
+        "replies": [
+          "(También me hago dos orejas con los dedos.)",
+          "(Doy medio paso para que nuestras sombras se junten.)"
+        ]
+      },
+      "AB": {
+        "line": "Sí, me siento aquí. Colita, hazte un poquito para allá.",
+        "pose": "aside",
+        "replies": [
+          "Que se siente también. Así somos tres.",
+          "Si te cansaste, puedes recargarte en mí un rato."
+        ]
+      },
+      "BA": {
+        "line": "Ahora ya no asusta. Suena como si tocaran a la puerta… ¿Quién es?",
+        "pose": "ask",
+        "replies": [
+          "Buenas, traigo un pedido de lluvia.",
+          "Soy yo. Volví por el paraguas."
+        ]
+      },
+      "BB": {
+        "line": "¡Sí! La verdad, cuando hiciste de trueno, a mí también me rugió la panza.",
+        "pose": "shy",
+        "replies": [
+          "Con razón se oía en estéreo.",
+          "¿Qué esperamos? Vamos por algo calentito."
+        ]
+      },
+      "AAA": {
+        "line": "¡Qué altas tus montañas! Un momento… ¿tú tienes orejas de conejo?",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "… Ya no me muevo. Que se queden así de cerquita otro ratito.",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "Entonces pide el asiento de en medio. Ni siquiera la dejamos salir a saludar al final.",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "Sí… Oye, ¿no te hago cosquillas con esta oreja?",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "La lluvia la puedes dejar en la puerta. Tú pasa a descansar un rato.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "El paraguas está junto a la puerta. Oye… ¿cómo no se nos ocurrió llevarlo?",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "¡Lo mío se oyó mucho más bajito!… Ay, ahí va otra vez.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "Se me antoja una sopita de wontón con bastante camarón seco. ¿Y a ti?",
+        "pose": "ask"
+      }
+    }
+  },
+  "pt": {
+    "A": {
+      "A": {
+        "line": "As duas de novo? E eu aqui esse tempo todo fazendo o papel da chuva!",
+        "pose": "aside",
+        "replies": [
+          "(Bato palmas só pra chuva.)",
+          "Então deixa eu contar um segredo pra uma orelhinha."
+        ]
+      },
+      "B": {
+        "line": "Tá bom, fim de cena!… Ficou tão quieto de repente.",
+        "pose": "listen",
+        "replies": [
+          "(Vou andando e cantarolo um trechinho.)",
+          "Bora comer alguma coisa no caminho?"
+        ]
+      },
+      "AA": {
+        "line": "Obrigada! Ué, escuta… as palmas também parecem chuva.",
+        "pose": "surprise",
+        "replies": [
+          "(Bato palmas cada vez mais de leve, até sobrar só uma gota.)",
+          "(Esfrego as mãos pra fazer um barulhinho de vento.)"
+        ]
+      },
+      "AB": {
+        "line": "Tá, escolhe uma. Eu tapo a outra pra você.",
+        "pose": "lean",
+        "replies": [
+          "(Chego perto da esquerda.) Você deu duro hoje.",
+          "(Sussurro na direita.) A comida tá na mesa!"
+        ]
+      },
+      "BA": {
+        "line": "Ei, canta um pouquinho mais devagar. Eu quase consegui te acompanhar.",
+        "pose": "bounce",
+        "replies": [
+          "(Vou mais devagar pra você me acompanhar.)",
+          "Inventei na hora. O resto é com você."
+        ]
+      },
+      "BB": {
+        "line": "Tô com vontade de comer batata-doce assada. Bem quentinha, pra esquentar as mãos.",
+        "pose": "nod",
+        "replies": [
+          "Que tal dividir meio a meio?",
+          "Eu queria era uma sopa de macarrão bem quente."
+        ]
+      },
+      "AAA": {
+        "line": "Logo a última gotinha foi cair na ponta do meu nariz.",
+        "pose": "peek"
+      },
+      "AAB": {
+        "line": "Bateu um ventinho e as orelhas já levantaram. As palmas não eram pra chuva?",
+        "pose": "giggle"
+      },
+      "ABA": {
+        "line": "… A direita também quer ouvir. Já tirei a mão.",
+        "pose": "shy"
+      },
+      "ABB": {
+        "line": "Mas eu tapei direitinho… Como é que a esquerda levantou também?",
+        "pose": "surprise"
+      },
+      "BAA": {
+        "line": "Consegui! Reparou que até os nossos passos tão no mesmo ritmo?",
+        "pose": "bounce"
+      },
+      "BAB": {
+        "line": "Plic, ploc, plic, ploc… Ih, só sei cantar essa.",
+        "pose": "giggle"
+      },
+      "BBA": {
+        "line": "Ai, tá quente! Pega essa metade, o açúcar até caramelizou desse lado.",
+        "pose": "bounce"
+      },
+      "BBB": {
+        "line": "Então eu fico aqui com a minha batata-doce… Posso provar um golinho do seu caldo?",
+        "pose": "ask"
+      }
+    },
+    "B": {
+      "A": {
+        "line": "… Tá. Então eu também fico mais um pouquinho.",
+        "pose": "blush",
+        "replies": [
+          "(Olho pras sombras no chão.)",
+          "Cansei de ficar de pé. Vamos sentar um pouquinho?"
+        ]
+      },
+      "B": {
+        "line": "Valeu pelo trovão! Levei um susto tão grande que minhas orelhas ficaram em pé.",
+        "pose": "giggle",
+        "replies": [
+          "(Dou duas batidinhas de leve com a ponta do dedo.)",
+          "Tem comida pra quem fez o trovão?"
+        ]
+      },
+      "AA": {
+        "line": "Olha, a minha sombra tem duas montanhinhas na cabeça.",
+        "pose": "peek",
+        "replies": [
+          "(Faço um par de orelhas com dois dedos.)",
+          "(Dou meio passo pra juntar as duas sombras.)"
+        ]
+      },
+      "AB": {
+        "line": "Tá, vou sentar aqui. Ei, cauda, chega mais pra cá.",
+        "pose": "aside",
+        "replies": [
+          "Deixa ela sentar também. Aí somos três.",
+          "Se quiser descansar, pode se encostar."
+        ]
+      },
+      "BA": {
+        "line": "Agora não assustou. Parece que tem alguém batendo na porta… Quem é?",
+        "pose": "ask",
+        "replies": [
+          "Oi! Vim entregar a chuva.",
+          "Sou eu, voltei pra pegar o guarda-chuva."
+        ]
+      },
+      "BB": {
+        "line": "Tem! Na hora que você fez o trovão, minha barriga roncou também.",
+        "pose": "shy",
+        "replies": [
+          "Ah, então foi por isso que saiu em estéreo.",
+          "Tá esperando o quê? Bora comer alguma coisa quente!"
+        ]
+      },
+      "AAA": {
+        "line": "Que montanhas altas! Peraí, você tá fazendo orelhas de coelho, né?",
+        "pose": "giggle"
+      },
+      "AAB": {
+        "line": "… Não vou me mexer. Deixa as duas assim juntinhas mais um pouco.",
+        "pose": "shy"
+      },
+      "ABA": {
+        "line": "Então ela quer o lugar do meio. Nem chamaram a coitada pra receber os aplausos!",
+        "pose": "nod"
+      },
+      "ABB": {
+        "line": "Tá bom… Essa orelhinha aqui não tá te fazendo cócegas, né?",
+        "pose": "lean"
+      },
+      "BAA": {
+        "line": "Pode deixar a chuva na porta. Entra um pouquinho pra descansar.",
+        "pose": "giggle"
+      },
+      "BAB": {
+        "line": "Tá ali na porta. Ué, por que a gente não lembrou de pegar antes?",
+        "pose": "surprise"
+      },
+      "BBA": {
+        "line": "O meu foi bem mais baixinho!… Ih, lá vem outro.",
+        "pose": "aside"
+      },
+      "BBB": {
+        "line": "Tô com vontade de tomar sopa de wonton com bastante camarão seco. E você?",
+        "pose": "ask"
+      }
+    }
+  }
+}

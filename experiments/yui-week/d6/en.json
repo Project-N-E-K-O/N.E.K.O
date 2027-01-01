@@ -1,0 +1,12 @@
+{
+  "water": "Water reminder",
+  "waterDescription": "Get a reminder to drink water at the time you choose.",
+  "helper": "Daily helper",
+  "helperDescription": "Weather forecasts, travel tips and places nearby.",
+  "task": "Practice · Write 30 water reminders",
+  "line": "1. Dear glass of water, please hand…",
+  "powerFrame": "NekoPower · Offline practice",
+  "powerError": "NekoPower is not ready.",
+  "hudFrame": "NekoPower tasks · Practice",
+  "hudError": "The task panel could not load."
+}

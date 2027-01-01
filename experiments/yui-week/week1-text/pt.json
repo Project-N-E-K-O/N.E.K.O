@@ -1,0 +1,553 @@
+{
+  "chapters": [
+    null,
+    [
+      "Alô? Almoço?",
+      "Dê um oi pra Yui",
+      "Mande uma mensagem, dê um doce e use a rodinha do mouse pra mudar o tamanho dela.",
+      "Leva uns 30 segundos. A mensagem fica só neste ensaio."
+    ],
+    [
+      "Leitura de mente",
+      "Um carinho e ela lê sua mente?",
+      "Abra o histórico na barra azul, faça um carinho e responda com “Ideias”.",
+      "É um ensaio. Nenhuma mensagem real será lida ou enviada."
+    ],
+    [
+      "Prometo que não dou palpite!",
+      "A Yui quer jogar com você",
+      "Veja onde compartilhar a tela e reduza a frequência com que ela puxa assunto.",
+      "O microfone e o compartilhamento ficam desligados. Seus ajustes não mudam."
+    ],
+    [
+      "Já se escondeu?",
+      "Brinque de esconde-esconde com a Yui",
+      "Trave a posição dela, veja como ela vira gatinha, chame-a de volta e conheça o Universo Miau.",
+      "Você pode pular o ensaio a qualquer momento."
+    ],
+    [
+      "Teste pro papel de dragão",
+      "Você salva o dia",
+      "Abra “Aparência de Chara” e escolha uma expressão pra Yui fazer o papel de dragão.",
+      "É só uma prévia. Nenhum ajuste será salvo."
+    ],
+    [
+      "Copo, responda!",
+      "É tão difícil tomar água?",
+      "Confira os plugins e interrompa uma tarefa em andamento.",
+      "O ensaio não inicia plugins nem interfere nas tarefas reais do computador."
+    ],
+    [
+      "Uma palavra faz diferença",
+      "Uma foto minha ou comigo?",
+      "Edite uma mensagem de exemplo e tire uma foto com a Yui usando a imagem do seu perfil.",
+      "Você pode pular a foto. Só o que está na moldura aparece. A câmera fica desligada."
+    ]
+  ],
+  "iceOptions": {
+    "1": [
+      112,
+      "O que mais seria? Você entendeu desde o começo!",
+      "Uhum. Yui?"
+    ],
+    "2": [
+      205,
+      "Era você que tava pensando nisso, né?",
+      "Adivinha o que eu tô pensando agora."
+    ],
+    "3": [
+      306,
+      "Torça por mim!",
+      "Psiu! Quero ouvir os passos."
+    ],
+    "4": [
+      405,
+      "Você miou assim que entrou na caixa.",
+      "O rabinho ficou de fora."
+    ],
+    "5": [
+      506,
+      "Tá bom. Pode encostar só um pouquinho.",
+      "Dragão, você não passou no teste."
+    ],
+    "6": [
+      607,
+      "Aqui é o copo. Continuo cheio!",
+      "Toma um gole comigo?"
+    ],
+    "7": [
+      707,
+      "Faz um coração pra mim?",
+      "Faz a sua cara mais assustadora!"
+    ]
+  },
+  "actions": {
+    "1": {
+      "send": [
+        "Clique na patinha pra dizer “Alô?”",
+        "A mensagem de exemplo já está no campo de conversa."
+      ],
+      "plus": [
+        "Clique em “+” pra abrir as ferramentas",
+        "Veja o que você pode dar pra ela comer."
+      ],
+      "sugar": [
+        "Pegue o “Pirulito”",
+        "Use o mouse pra levar o doce até ela."
+      ],
+      "feed": [
+        "Leve o doce até a boca dela e clique",
+        "Uma vez basta. Dê mais um pouco e veja se ela tenta pegar o doce."
+      ],
+      "eat": [
+        "Dê mais um pouco ou solte o pirulito",
+        "Pra soltar, clique no pirulito ou aperte Esc."
+      ],
+      "lastBite": [
+        "Só mais um pouquinho?",
+        "Pra soltar o pirulito, clique nele de novo."
+      ],
+      "drop": [
+        "Clique no pirulito pra soltá-lo",
+        "Se preferir, aperte Esc."
+      ],
+      "zoom": [
+        "Sobre a Yui, role o mouse pra baixo",
+        "Diminua o tamanho da Yui até ver as duas orelhas."
+      ],
+      "choice": [
+        "O que você quis dizer com “Alô?”",
+        "Escolha uma resposta ou pule."
+      ]
+    },
+    "2": {
+      "openHistory": [
+        "Clique na barra azul pra abrir o histórico",
+        "Leia as duas mensagens que ela acabou de mandar."
+      ],
+      "foldHistory": [
+        "Clique na barra azul pra fechar o histórico",
+        "Agora é sua vez."
+      ],
+      "toolMenu": [
+        "Clique em “+” pra abrir as ferramentas",
+        "Procure uma patinha."
+      ],
+      "paw": [
+        "Pegue a “Pata de gato”",
+        "Pense numa frase, sem digitar."
+      ],
+      "pet": [
+        "Dê um toque no alto da cabeça dela",
+        "Use a patinha. Será que a Yui vai adivinhar?"
+      ],
+      "againPet": [
+        "Faça mais um carinho ou solte a patinha",
+        "Clique na pata ou aperte Esc pra soltar."
+      ],
+      "pawDrop": [
+        "Clique na patinha pra soltá-la",
+        ""
+      ],
+      "inspire": [
+        "Clique em “Ideias” pra ver as respostas",
+        "Fora do ensaio, escolher uma resposta já envia a mensagem."
+      ],
+      "choice": [
+        "Ela acertou?",
+        "Escolha uma resposta."
+      ],
+      "mindRule": [
+        "Depois do carinho, ela diz que lê mentes",
+        "A Yui acha que você tá pensando em…"
+      ],
+      "againTools": [
+        "Clique em “+” pra tentar outra resposta",
+        ""
+      ]
+    },
+    "3": {
+      "mic": [
+        "Clique na seta ao lado do microfone",
+        "O microfone é pra chamadas. Aqui, só vamos abrir o menu."
+      ],
+      "showMic": [
+        "Veja “Compartilhamento de tela” no topo",
+        "Aqui você escolhe a fonte. Na chamada, use o ícone do monitor pra compartilhar."
+      ],
+      "closeMic": [
+        "Clique na seta de novo pra fechar",
+        "Só abrimos o menu. A tela não foi compartilhada."
+      ],
+      "star": [
+        "Clique na estrela de quatro pontas",
+        "Ela fica ao lado da Yui e abre o painel de atalhos."
+      ],
+      "proactive": [
+        "Veja “Bate-papo proativo”",
+        "Essa opção permite que ela puxe assunto."
+      ],
+      "settings": [
+        "Clique em “Ajustes” na parte de baixo",
+        "Abra “Conversa” pra ajustar a frequência."
+      ],
+      "few": [
+        "Em “Frequência”, escolha “Pouco”",
+        "A mudança só vale neste ensaio."
+      ],
+      "topics": [
+        "As patinhas marcam os assuntos ativos",
+        "Aqui, “Compartilhamento de tela” é um assunto. Você compartilha a tela na chamada."
+      ],
+      "back": [
+        "Feche os ajustes",
+        "Você pode voltar aqui quando quiser."
+      ],
+      "choice": [
+        "Ela só pode falar uma vez nesta partida",
+        "Escolha uma resposta e veja se ela cumpre a promessa."
+      ]
+    },
+    "4": {
+      "note": [
+        "A Yui achou um esconderijo",
+        "As orelhas dela cobriram a placa da caixa."
+      ],
+      "lock": [
+        "Clique no cadeado pra fixar a posição",
+        "Os botões ao lado dela vão se recolher."
+      ],
+      "fade": [
+        "Deixe o cursor sobre a Yui por um segundo",
+        "Com a transparência ativa no computador, dá pra ler a placa atrás dela."
+      ],
+      "away": [
+        "Afaste o cursor pra ver a Yui de novo",
+        "Na caixa só moram gatinhos."
+      ],
+      "unlock": [
+        "Clique no cadeado de novo pra destravar",
+        "Os botões voltam a aparecer ao lado dela."
+      ],
+      "rest": [
+        "Clique em “Fazer uma pausa”",
+        "O gato dormindo encerra chamadas e compartilhamento. Aqui, a Yui só vira gatinha."
+      ],
+      "kitty": [
+        "Achou? Clique na gatinha pra chamar a Yui",
+        "Se usar a esfera respirante, clique na esfera pra chamar a Yui."
+      ],
+      "choice": [
+        "Ela se escondeu bem?",
+        "Escolha a pista que entregou o esconderijo."
+      ],
+      "offer": [
+        "O Universo Miau acendeu. Clique no planeta",
+        "Veja como é quando ele é liberado. Você também pode deixar pra depois."
+      ],
+      "community": [
+        "Aqui ficam “Cartas · Forja · DMs”",
+        "Pra uma visita, vocês precisam se seguir e a outra pessoa precisa aceitar."
+      ],
+      "closeSocial": [
+        "Clique no planeta pra fechar o Universo Miau",
+        "Só demos uma olhada. Você não entrou na conta nem enviou convite."
+      ],
+      "kittyShort": [
+        "Ela virou gatinha e entrou na caixa",
+        "Clique na gatinha pra chamar a Yui."
+      ]
+    },
+    "5": {
+      "star": [
+        "Clique na estrela de quatro pontas",
+        "Ela fica ao lado da Yui e abre o painel de atalhos."
+      ],
+      "settings": [
+        "Clique em “Ajustes” na parte de baixo",
+        "Abra “Personagem” pra encontrar a aparência."
+      ],
+      "character": [
+        "Abra “Personagem” à esquerda",
+        "O cartão, a aparência e a voz têm ajustes separados."
+      ],
+      "model": [
+        "Clique em “Aparência de Chara”",
+        "A personalidade fica em “Cartão de personagem” e a voz em “Clone de voz”."
+      ],
+      "chooseExpr": [
+        "Clique na linha com o rosto sorridente",
+        "Em “Pré-visualização de movimento”, teste uma expressão da Yui."
+      ],
+      "xxy": [
+        "Escolha “xxy”",
+        "Os nomes das expressões variam conforme o modelo."
+      ],
+      "play": [
+        "Clique em reproduzir, à direita",
+        "Observe os olhos dela."
+      ],
+      "spark": [
+        "Olha as estrelinhas nos olhos da Yui!",
+        "A expressão volta ao normal em uns cinco segundos."
+      ],
+      "revert": [
+        "Feche a prévia pra voltar à área de trabalho",
+        "A expressão já voltou ao normal."
+      ],
+      "choice": [
+        "O dragão quer a sua joia",
+        "Deixa a Yui encostar um pouquinho?"
+      ]
+    },
+    "6": {
+      "star": [
+        "Clique na estrela de quatro pontas",
+        "Ela fica ao lado da Yui e abre o painel de atalhos."
+      ],
+      "power": [
+        "Clique no nome “NekoPower”",
+        "O nome abre o painel. A estrela à direita liga ou desliga tudo."
+      ],
+      "plugins": [
+        "Clique em “Plugins” à esquerda",
+        "Procure “Lembrete de beber água”."
+      ],
+      "installed": [
+        "O lembrete está instalado, mas parado",
+        "Confira o estado no canto inferior esquerdo do cartão."
+      ],
+      "exitConsole": [
+        "Feche o painel",
+        "O lembrete de beber água não foi iniciado."
+      ],
+      "sill": [
+        "Clique na estrelinha perto da janela",
+        "Abra o painel flutuante de tarefas pra ler o que ela escreveu."
+      ],
+      "letter": [
+        "Ela quer escrever 30 lembretes de água",
+        "Escute o primeiro."
+      ],
+      "stop": [
+        "Clique no × à direita da tarefa",
+        "Pare só esta tarefa. “Parar tudo” também afeta as outras."
+      ],
+      "choice": [
+        "Sua vez de responder",
+        "Fale pelo copo ou tome logo um gole."
+      ]
+    },
+    "7": {
+      "text": [
+        "Você mandou “Tira uma foto minha!”",
+        "Essa é a mensagem de exemplo de hoje."
+      ],
+      "miss": [
+        "Ops! Você queria uma foto com ela",
+        "Troque “minha” por “comigo” pra chamar a Yui pra foto."
+      ],
+      "star": [
+        "Clique na estrela de quatro pontas",
+        "Ela fica ao lado da Yui e abre o painel de atalhos."
+      ],
+      "memory": [
+        "Clique em “Memória”",
+        "Procure a mensagem de exemplo que acabou de mandar."
+      ],
+      "recent": [
+        "Abra “Conversas recentes”",
+        "São mensagens de exemplo. Suas conversas privadas ficam de fora."
+      ],
+      "response": [
+        "Passe o cursor sobre “Tira uma foto minha!”",
+        "A mensagem à direita vai mostrar as opções de edição e exclusão."
+      ],
+      "edit": [
+        "Clique no lápis “Editar”",
+        "Só essa mensagem vai mudar."
+      ],
+      "fill": [
+        "Troque “minha” por “comigo”",
+        "Clique no campo pra preencher ou digite a mensagem."
+      ],
+      "confirm": [
+        "Confira “Tira uma foto comigo!”",
+        "Clique em “Pronto”."
+      ],
+      "saveMemory": [
+        "Clique em “Salvar” na parte de baixo",
+        "Só o histórico de exemplo muda. A mensagem não será reenviada."
+      ],
+      "back7": [
+        "Clique no × no canto superior direito",
+        "De volta à área de trabalho, é hora da foto."
+      ],
+      "choice": [
+        "Uma foto com a Yui?",
+        "Escolha uma pose ou pule a foto."
+      ],
+      "pose": [
+        "Clique no seu avatar pra preparar a foto",
+        "Na foto só aparecem a Yui e o seu avatar."
+      ],
+      "count": [
+        "Contagem regressiva pra foto",
+        "Pra cancelar, clique em “Sem foto”."
+      ]
+    },
+    "gaze": {
+      "demoLeft": [
+        "Mova o cursor pra esquerda da Yui",
+        "Vamos ver se ela resiste."
+      ],
+      "demoRight": [
+        "Agora, pra direita",
+        "Os olhos vão na frente. A cabeça vem logo depois."
+      ],
+      "gazeStar": [
+        "Clique na estrela de quatro pontas",
+        "Seguir o cursor não exige compartilhar a tela."
+      ],
+      "settings": [
+        "Abra “Ajustes” na parte de baixo",
+        "Procure “Avatar” à esquerda."
+      ],
+      "shape": [
+        "Abra “Avatar”",
+        "Procure as opções de “Expressão”."
+      ],
+      "switch": [
+        "Desmarque “Rastreamento do mouse”",
+        "Só a Yui deste ensaio vai mudar."
+      ],
+      "off": [
+        "Feche os ajustes e tente de novo",
+        ""
+      ],
+      "noLeft": [
+        "Mova o cursor pra esquerda dela de novo",
+        "Agora ela só pisca."
+      ],
+      "noRight": [
+        "Mais uma vez pra direita",
+        "Pra voltar ao normal, marque a mesma opção."
+      ]
+    },
+    "replay": {
+      "star": [
+        "Clique na estrela de quatro pontas",
+        "Por aqui dá pra brincar de novo."
+      ],
+      "memory": [
+        "Clique em “Memória”",
+        "O guia também fica aqui."
+      ],
+      "guide": [
+        "Clique em “Guia” lá em cima",
+        "Só vamos olhar a opção. Seu progresso continua igual."
+      ],
+      "expand": [
+        "Expanda “Início: tutorial de sete dias”",
+        "Por enquanto, é só localizar os números."
+      ],
+      "dismiss": [
+        "Clique no × no canto superior direito",
+        "Fora do ensaio, clicar no número reinicia o progresso daquele dia."
+      ],
+      "back7": [
+        "Feche a janela de memória",
+        ""
+      ]
+    }
+  },
+  "voice": {
+    "101": "Alô? Aqui é a Lin Youyi!",
+    "102": "Almoço? Vai me dar comida?",
+    "103": "Oba! Quero esse pirulito!",
+    "104": "Hum, é de morango!",
+    "105": "Ei, não mexe! Tem doce na ponta do cursor.",
+    "106": "Ai, meu nariz!",
+    "108": "Mas você me deu um doce de verdade!",
+    "109": "Oi! Tô aqui!",
+    "111": "Viu? Eu resisti!",
+    "112": "Então… você só tava me chamando?",
+    "201": "Aprendi um truque novo. Ler mentes!",
+    "202": "Te mandei as regras. Quer ver?",
+    "203": "Psiu, não fala em voz alta, hein!",
+    "204": "Hum… já sei!",
+    "205": "Você tá pensando… mais carinho!",
+    "208": "Não tira a mão!",
+    "211": "Peraí, como é que você tá lendo a minha mente?",
+    "212": "Ué, perdi o sinal?",
+    "302": "Esquerda! Esquerda!",
+    "303": "Hã? Nem começou?",
+    "304": "Tô só… treinando.",
+    "305": "Tá, vou falar menos.",
+    "306": "Só uma frase! O que você quer ouvir?",
+    "307": "Vaaai com tudo!",
+    "308": "Uma frase só. Cumpri!",
+    "309": "Posso jogar com você? Prometo que não dou palpite!",
+    "401": "Esconde-esconde! Eu começo.",
+    "402": "Essa caixa… Ei, quem tá na frente da placa?",
+    "403": "Gatinhos? Ué, eu sou uma gatinha!",
+    "404": "Miau!",
+    "405": "Eu me escondi tão bem! Como você me achou?",
+    "406": "Ai! Só lembrei de esconder as orelhas.",
+    "407": "Quem miou foi… a caixa.",
+    "408": "De novo! Vou me esconder naquele planeta!",
+    "411": "Ué? Precisa entrar na conta?",
+    "412": "Então vou me esconder aqui na porta. Psiu!",
+    "501": "Você salva o dia e eu faço o dragão!",
+    "502": "Vai, rouba a minha joia.",
+    "503": "Peraí! Preciso fazer uma cara de má.",
+    "504": "Largue essa joia!",
+    "505": "Uau… que brilho!",
+    "506": "Posso só encostar?",
+    "507": "Obrigada!",
+    "508": "Ei, peraí. A joia já era minha!",
+    "509": "E… ainda tem vaga pro papel de joia?",
+    "510": "Eu sei brilhar!",
+    "601": "Bebe água!",
+    "602": "Ih… fui meio brava?",
+    "603": "Deixa eu espiar como o lembrete de beber água faz.",
+    "604": "Tá desligado. Eu mesma escrevo!",
+    "605": "Prezado copo, por favor, dê a água à pessoa ao seu lado…",
+    "606": "Eu tô falando com um copo? Para!",
+    "607": "Me diz, por onde eu começo?",
+    "610": "Vem brindar comigo.",
+    "611": "Um gole pra mim.",
+    "612": "Até o seu copo tá reclamando de você!",
+    "613": "Entendido!",
+    "702": "Tá bom! Fica no meio que eu tiro!",
+    "703": "Ué? Quer que eu saia na foto também?",
+    "704": "Mas você pediu uma foto sua!",
+    "705": "Uma foto comigo…",
+    "706": "Ah! Então abre um espacinho pra mim!",
+    "707": "Que pose a gente faz?",
+    "709": "Uma cara assustadora? Deixa comigo.",
+    "710": "Três, dois, um!",
+    "711": "Olha como a gente ficou pertinho!",
+    "712": "Quero uma cópia também.",
+    "713": "Tá, a foto fica pra depois.",
+    "714": "Ah, eu ri de novo!",
+    "715": "Só um coração? Olha isso!",
+    "716": "Você disse “Tira uma foto minha”?",
+    "801": "Quer apostar?",
+    "802": "Pode mexer o cursor. Dessa vez não vou olhar!",
+    "803": "Ai, meus olhos não me obedecem.",
+    "804": "De novo.",
+    "805": "Hehe, não caí nessa!",
+    "806": "Na verdade… eu gosto de ficar olhando pra você.",
+    "807": "Quer brincar de novo? Sei de um lugar!",
+    "808": "Escolha um dia.",
+    "809": "Ei, não vale só os meus micos!",
+    "901": "Devagar, meu rosto já tá virando uma bola!",
+    "902": "Hehe, aperta desse lado também.",
+    "903": "Ué, por que eu ainda tô quicando?",
+    "904": "Pff, hahaha!",
+    "1204": "Tô olhando pra você, ué.",
+    "1301": "Hum? Me chamou?",
+    "1303": "Tô te ouvindo."
+  }
+}

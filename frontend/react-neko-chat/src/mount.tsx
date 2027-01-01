@@ -1,4 +1,5 @@
 import React from 'react';
+import { PracticeRoot } from './practice';
 import ReactDOM from 'react-dom/client';
 import { StoreChatWindowRoot, type ChatWindowProps } from './App';
 import AvatarToolStandaloneEditor from './avatar-tools/manager/AvatarToolStandaloneEditor';
@@ -62,7 +63,9 @@ function renderStoreTree(
   const tree = (
     <React.StrictMode>
       <StoreErrorBoundaryHost store={store}>
-        <StoreChatWindowRoot store={store} legacyWindowCaptionFallback={ownsStore} />
+        <PracticeRoot.Provider value={container}>
+          <StoreChatWindowRoot store={store} legacyWindowCaptionFallback={ownsStore} />
+        </PracticeRoot.Provider>
       </StoreErrorBoundaryHost>
     </React.StrictMode>
   );

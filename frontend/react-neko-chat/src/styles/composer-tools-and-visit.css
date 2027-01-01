@@ -434,6 +434,62 @@
   min-width: 0;
 }
 
+/* The first sofa prompt keeps both original choices. The smaller action below
+   simply opens the composer. Let long translations wrap inside the same slot. */
+.composer-choice-slot.is-open:has(.icebreaker-reply-hint) {
+  max-height: none;
+}
+
+.icebreaker-reply-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  padding: 3px 6px;
+  text-align: start;
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.45 var(--nk-font);
+}
+
+.icebreaker-reply-hint > span {
+  flex: 1 1 8em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.icebreaker-reply-hint > button {
+  flex: none;
+  min-height: 32px;
+  margin-inline-start: auto;
+  padding: 4px 12px;
+  color: var(--nk-primary-ink-base);
+  font: inherit;
+  background: var(--nk-surface-solid);
+  border: var(--nk-stroke) solid var(--nk-primary);
+  border-radius: var(--nk-r-pill);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.icebreaker-reply-hint > button:hover {
+  filter: var(--nk-hover);
+}
+
+.icebreaker-reply-hint > button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+.compact-chat-choice-anchor .icebreaker-reply-hint {
+  padding: 7px 10px 7px 14px;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-1);
+  pointer-events: auto;
+}
+
 .chat-window.chat-surface-mode-compact {
   height: auto;
   grid-template-rows: auto auto;

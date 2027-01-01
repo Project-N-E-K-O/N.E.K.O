@@ -1,0 +1,16 @@
+{
+  "intro": "Youyi wants a lollipop on her card.\nPick a sticker, then try “{variant}”.",
+  "note": "Start in “{card}” → “{edit}”. This demo puts the sticker in place for you and leaves your real card untouched.",
+  "begin": "Add a lollipop",
+  "sugar": "Pick the pink lollipop",
+  "sugarNote": "It’ll go right beside her lips. In the editor, you can drag it anywhere.",
+  "change": "Click “{variant}”",
+  "changeNote": "What’ll happen to the lollipop?",
+  "choice": "What do you say?",
+  "choiceNote": "Pick a reply. Let’s see how long she can resist.",
+  "second": "Click “{variant}” again",
+  "secondNote": "Make the lollipop whole again.",
+  "endA": "It’s back! How long will it last?",
+  "endB": "Youyi’s signature bite mark",
+  "finish": "In “{card}”, select {name} and click “{edit}”. Pick the lollipop sticker, then click “{variant}”. Like the result? Click “{save}”."
+}
