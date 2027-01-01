@@ -628,6 +628,31 @@ it('drops an unfinished archive read when the chat folds without blocking the ne
   expect(button('show_archive')).toBeEnabled();
 });
 
+it.each(['timeout', 'stale'])('drops an unusable archive cursor after a page turn (%s)', reason => {
+  vi.useFakeTimers();
+  try {
+    push(archived);
+    render(<LifeSurface messages={[]} />);
+    click('toggle');
+    click('archive');
+    push({ ...archived, op: 'archive', archive_request: archiveToken(), archive: newer, result: 'ok' });
+    click('archive_older');
+    const pending = archiveToken();
+    if (reason === 'timeout') act(() => vi.advanceTimersByTime(15_001));
+    else push({ ...archived, op: 'archive', archive_request: pending, result: 'stale' });
+    expect(button('show_archive')).toBeNull();
+    expect(button('archive')).toBeEnabled();
+    click('archive');
+    const next = archiveToken();
+    push({ ...archived, op: 'archive', archive_request: pending, archive: older, result: 'ok' });
+    expect(button('show_archive')).toBeNull();
+    push({ ...archived, op: 'archive', archive_request: next, archive: newer, result: 'ok' });
+    expect(button('show_archive')).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('ignores dismissed, superseded and stale archive responses without opening history', () => {
   const openHistory = vi.fn();
   push(archived);
@@ -794,6 +819,7 @@ it.each(['pending', 'ok', 'unavailable', 'send failure', 'timeout', 'revision', 
 
 it.each([
   ['show_book', 'unavailable'], ['show_book', 'ok'], ['archive', 'unavailable'], ['archive', 'ok'],
+  ['archive', 'dismissed'],
 ] as const)('keeps a loading original only if %s does not replace it (%s)', (op, result) => {
   push(archived);
   const id = 'hobby:life:loading';
@@ -809,15 +835,19 @@ it.each([
   click('toggle');
   click(op);
   if (op === 'archive') {
-    push({ ...archived, op, result, archive_request: archiveToken(), archive: result === 'ok' ? newer : undefined });
+    const archive_request = archiveToken();
+    if (result === 'dismissed') click('close');
+    push({ ...archived, op, result: result === 'dismissed' ? 'ok' : result, archive_request,
+      archive: result === 'unavailable' ? undefined : newer });
+    if (result === 'dismissed') expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
   } else {
     push({ ...archived, op, result, request_id: result === 'ok' ? 'hobby:life:book' : undefined });
   }
   Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 300 } });
   fireEvent.load(image);
   observe(true);
-  expect(ops()).toEqual(result === 'ok' ? ['show_work', op] : ['show_work', op, 'opened']);
-  if (result !== 'ok') expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
+  expect(ops()).toEqual(result === 'unavailable' ? ['show_work', op, 'opened'] : ['show_work', op]);
+  if (result === 'unavailable') expect(send).toHaveBeenLastCalledWith(expect.anything(), { op: 'opened', request_id: id });
 });
 
 it('waits for the matching cover to be visible after changing layouts', () => {

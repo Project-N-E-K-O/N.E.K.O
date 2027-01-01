@@ -379,6 +379,29 @@ async def test_book_replaces_cover_feedback_only_after_delivery(window, work_clo
 
 
 @pytest.mark.asyncio
+async def test_delivered_book_retires_old_cover_even_when_the_desk_changes_during_send(window, work_clock, monkeypatch):
+    async with window() as (owner, studio):
+        assert (await _action(owner, "work"))["working"]
+        work_clock.seconds += 2700
+        assert (await _action(owner, "leisure"))["discover"]
+        await _open_original(owner, studio.work, "show_work")
+        render = owner.manager.render_chat_blocks
+
+        async def send_then_change_mode(*args, **kwargs):
+            sent = await render(*args, **kwargs)
+            studio.desk.select("work")
+            return sent
+
+        monkeypatch.setattr(owner.manager, "render_chat_blocks", send_then_change_mode)
+        reply = await _action(owner, "show_book")
+        assert len(_frames(owner, "chat_blocks")) == 2
+        assert reply["mode"] == "work" and "request_id" not in reply
+        await studio.settle()
+        await _send_text(owner, "这次标题很好下次用蓝色")
+        assert HobbyLedger(*studio.identity, create=False).preferences() == {}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("op", ["choose_journal", "work", "sync"])
 async def test_only_passive_window_updates_preserve_feedback_on_an_opened_cover(window, work_clock, op):
     async with window() as (owner, studio):

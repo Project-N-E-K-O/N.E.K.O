@@ -1268,6 +1268,9 @@ class Studio:
                 writer.handoff = ()
             while self._queue:
                 change = self._queue[0]
+                # A resting desk has no work ticks to restore its view after
+                # a failed command. Only remember the lifetime, not a stale plan.
+                resting = self.owner.reload_generation if self._rest_deadline() is not None else None
                 try:
                     if not change.disabled() and (change.receipt is None or not (change.receipt.done() or self._closed)):
                         await self._perform(change)
@@ -1320,6 +1323,13 @@ class Studio:
                         and not change.disabled()):
                     # Rearm only after releasing the visit and any uncommitted choice.
                     self.resume_rest(after_attempt=True)
+                elif (resting is not None and resting == self.owner.reload_generation
+                      and change.command not in _CLOCK_WRITES and change.command != "refresh"
+                      and self._motivation is None and self._outcome == "unavailable"
+                      and not change.disabled() and self._in_work() and not self.session.ended()):
+                    # Read the committed deadline once. Neither the failed command
+                    # nor a failed recovery read may enqueue another attempt.
+                    self.request_refresh()
                 if change.receipt is not None and not change.receipt.done():
                     change.receipt.set_result(change.edit is not None and change.edit.committed)
         finally:
