@@ -10,7 +10,7 @@ import pytest
 from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import install_work, life_surface
 from tests.support.loop_waits import wait_until
-from tests.unit.test_installed_life import desk  # noqa: F401
+from tests.unit.test_installed_life import _locked_book, desk  # noqa: F401
 from tests.unit.test_installed_work import _say
 from utils import preferences
 
@@ -41,6 +41,24 @@ def pages(desk, monkeypatch):
         return_value=SimpleNamespace(revision=1, settings=settings),
     ))
     return open_role, settings, now, day
+
+
+async def test_leisure_page_retains_draft_after_a_failed_chat_preference(pages, monkeypatch):
+    open_role, _, _, _ = pages
+    owner, studio = open_role()
+    try:
+        await _act(owner, "sync")
+        await _act(owner, "choose_cover")
+        before = await _act(owner, "leisure")
+        book = HobbyLedger(*studio.identity, create=False)
+        with _locked_book(book, monkeypatch):
+            result = _say(owner, "/neko cover blue")
+            await studio.settle()
+        assert not book.preferences() and "unavailable" in result()
+        assert studio.work == book.read() and not studio.working
+        assert _frames(owner.manager.websocket)[-1]["work"] == before["work"]
+    finally:
+        await owner.aclose()
 
 
 async def test_work_to_leisure_distinguishes_sent_displayed_opened_and_feedback(pages):

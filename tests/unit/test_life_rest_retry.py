@@ -1,6 +1,8 @@
 """Only a committed break can rearm the studio after a refused operation."""
 
 import asyncio
+import json
+import sqlite3
 from functools import partial
 from unittest.mock import AsyncMock, Mock
 
@@ -38,9 +40,10 @@ async def test_resting_desk_recovers_after_a_failed_chat_command_once(desk, monk
             patch.setattr(HobbyLedger, "snapshot", read)
             if failure == "preference":
                 with _locked_book(book, monkeypatch):
-                    _say(owner, "/neko cover blue")
+                    result = _say(owner, "/neko cover blue")
                     await studio.settle()
                 assert not book.preferences()
+                assert json.loads(result()) == {"studio": "unavailable"}
             else:
                 await _show(owner, "/neko show")
                 assert owner.manager.render_chat_blocks.await_count == 1
@@ -55,6 +58,41 @@ async def test_resting_desk_recovers_after_a_failed_chat_command_once(desk, monk
         await studio.settle()
         assert studio.working and studio.pending_seconds() == 0
         assert book.read().seconds == original.seconds
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("command", ["wake", "button", "chat"])
+async def test_broken_visit_recovers_only_the_persisted_break(desk, monkeypatch, command):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        book = await _rest(studio, now, day)
+        original, deadline = book.read(), studio._rest_deadline()
+        error = OSError if command == "wake" else sqlite3.OperationalError
+        with monkeypatch.context() as patch:
+            visit = Mock(side_effect=error("cannot write"))
+            patch.setattr(HobbyLedger, "visit", visit)
+            if command == "wake":
+                now[0] += deadline - studio.wall_time()
+                studio._rest_due(studio._rest_key)
+            elif command == "button":
+                assert not await studio.choose("journal", authorized=owner.current)
+            else:
+                result = _say(owner, "/neko journal")
+            await studio.settle()
+            visit.assert_called_once()
+        assert studio._rest_wake and studio._rest_deadline() == deadline
+        assert studio.work == original and not studio.working and not studio.writing
+        if command == "chat":
+            assert json.loads(result()) == {"studio": "unavailable"}
+        wait = install_life._HEARTBEAT if command == "wake" else deadline - studio.wall_time()
+        assert studio._rest_wake.when() - asyncio.get_running_loop().time() == pytest.approx(wait, abs=2)
+        now[0] += wait
+        studio._rest_due(studio._rest_key)
+        await studio.settle()
+        assert studio.working and studio.pending_seconds() == 0
+        assert book.read() == original
     finally:
         await owner.aclose()
 

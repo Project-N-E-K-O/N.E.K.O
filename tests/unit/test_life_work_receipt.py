@@ -8,11 +8,35 @@ import pytest
 from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import install_life
 from tests.support.loop_waits import wait_until
-from tests.unit.test_installed_life import _locked_book, desk  # noqa: F401
+from tests.unit.test_installed_life import _locked_book, _waiting_writer, desk  # noqa: F401
 from tests.unit.test_installed_stage import work_clock  # noqa: F401
 from tests.unit.test_installed_work import _say
 from tests.unit.test_life_journey import _action, window  # noqa: F401
 from tests.unit.test_life_surface import _act, _frames, pages  # noqa: F401
+
+
+async def test_withdrawn_page_pick_preserves_a_later_explicit_work_request(desk, monkeypatch):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    try:
+        _say(owner, "/neko cover")
+        await studio.settle()
+        book = HobbyLedger(*studio.identity, create=False)
+        original, page = book.read(), owner.manager.websocket
+        with _waiting_writer(book, monkeypatch) as waiting:
+            pick = asyncio.create_task(studio.choose("journal", authorized=lambda: owner.manager.websocket is page))
+            await asyncio.wait_for(waiting.wait(), 2)
+            _say(owner, "/neko work")
+            opening = studio.active_opening
+            assert opening
+            owner.manager.websocket = object()
+            now[0] += 20
+        assert not await pick
+        await studio.settle()
+        assert studio.confirmed_opening(opening) and studio.working
+        assert studio.pending_seconds() == 0 and book.read() == original
+    finally:
+        await owner.aclose()
 
 
 @pytest.mark.parametrize("order", ["two_picks", "pick_then_work"])

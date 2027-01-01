@@ -188,7 +188,7 @@ function Studio({ channel, view, request, error, card, archive, messages, openHi
 
   useEffect(() => {
     // Compact history replaces its DOM after closing, often without a new message.
-    if (!historyOpen || !card || card.revision !== revision) return;
+    if (!historyOpen || !card?.id || card.revision !== revision) return;
     // The existing adapter assigns system posts plugin-blocks-<request_id>-<time>-<seq>.
     const prefix = 'plugin-blocks-' + card.id + '-';
     const item = messages.find(message => message.role === 'system' && message.id.startsWith(prefix));

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from threading import Event
+from typing import Literal
 from uuid import uuid4
 
 from main_logic import desk_intent, hobby_life, hobby_motivation, hobby_preview
@@ -145,9 +146,9 @@ class _CommittedWithoutView:
 
 @dataclass(slots=True)
 class _PickResult:
-    """The result of the pick stays independent of any subsequent opening."""
+    """Only a definite refusal permits a deferred opening to take over."""
 
-    refused: bool = False
+    failure: Literal["refused", "unknown"] | None = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +206,7 @@ class Studio:
         self._worker = self._timer = self._retry = None
         self._rest_wake: asyncio.TimerHandle | None = None
         self._rest_key: tuple[int, float] | None = None
+        self._rest_retry = False
         self._working = False
         self._visit = None
         # One request to start work can span any number of pending draft picks.
@@ -290,6 +292,7 @@ class Studio:
         if self._rest_wake is not None:
             self._rest_wake.cancel()
             self._rest_wake = self._rest_key = None
+            self._rest_retry = False
 
     def _rest_deadline(self):
         state = self._motivation and self._motivation[0]
@@ -305,11 +308,16 @@ class Studio:
                 return
             self.withdraw_opening()  # The old controller lost an in-flight wake at reload.
         key = self.owner.reload_generation, deadline
-        if self._rest_key == key:
-            return  # A reread cannot move a scheduled decision.
-        self._cancel_rest()
         remaining = deadline - self.wall_time()
-        if not 0 < remaining <= hobby_motivation.MAX_REST_SECONDS:
+        overdue = not 0 < remaining <= hobby_motivation.MAX_REST_SECONDS
+        if self._rest_key == key:
+            if not overdue or self._rest_retry:
+                return
+            # The event loop can pause during system sleep. Catch up once on
+            # reconnect or refresh, without bypassing a failed visit's backoff.
+            after_attempt = False
+        self._cancel_rest()
+        if overdue:
             # A reattached controller can reclaim the timer while an old
             # selection drains, but must not open work ahead of that choice.
             if not after_attempt and not any(j.command in _CHOOSE for j in self._queue):
@@ -319,6 +327,7 @@ class Studio:
             # append another immediate visit to the running writer.
             remaining = _HEARTBEAT
         self._rest_key = key
+        self._rest_retry = overdue
         self._rest_wake = asyncio.get_running_loop().call_later(remaining, self._rest_due, key)
 
     def _rest_due(self, key):
@@ -537,7 +546,7 @@ class Studio:
     def _after_pick(self, change: _Change) -> None:
         if change.disabled():
             return
-        if change.pick.refused and self._in_work() and self._rest_deadline() is None:
+        if change.pick.failure == "refused" and self._in_work() and self._rest_deadline() is None:
             if self._waiting_for_pick():
                 return
             # A running clock already owns the draft. Restoring its view
@@ -778,7 +787,7 @@ class Studio:
         def read():
             if not turn.current() or self._closed:
                 return None
-            if change.pick and change.pick.refused:
+            if change.pick and change.pick.failure:
                 return '{"studio":"unavailable"}'
             active = self._worker is not None or self._retry is not None
             if scope:
@@ -1229,6 +1238,11 @@ class Studio:
     def _write_failed(self, change, *, refused=False):
         if change.disabled():
             return
+        # A later snapshot describes the desk, never the result of this command.
+        if isinstance(change.edit, _PreferenceEdit) and not change.edit.committed:
+            change.edit.status = "unavailable"
+        if change.pick is not None:
+            change.pick.failure = "refused" if refused else "unknown"
         if change.credit_for is not None:
             # A successful reread can restore the draft, not the missing interval.
             self.last_credit_failure = change.event_id
@@ -1238,8 +1252,6 @@ class Studio:
             # An uncertain write cannot be replayed. Finish the original page receipt.
             self._opening_result = opening, "failed"
         refused_pick = refused and change.pick is not None
-        if refused_pick:
-            change.pick.refused = True
         if refused and change.rest_generation is not None:
             # Nothing committed. Keep the resting work and its decision,
             # never a refused user selection or an assumed new clock.
@@ -1276,6 +1288,22 @@ class Studio:
                                for change in self._queue if change.command == "credit")
         self._queue.clear()
 
+    def _recover_view(self, change, generation, was_resting):
+        """Restore a lost snapshot once, without replaying a write or its receipt."""
+        if change.disabled() or generation != self.owner.reload_generation or change.command == "refresh":
+            return
+        if change.rest_generation is not None and self._rest_deadline() is not None:
+            self.resume_rest(after_attempt=True)
+            return
+        # A pending opening already owns the next snapshot. A redundant read
+        # behind it could discard the deadline it just recovered.
+        if (self._motivation is not None or self._outcome != "unavailable"
+                or self._visit is not None or self.session.ended()):
+            return
+        lost_rest = (was_resting or change.rest_generation is not None) and self._in_work() and not self.working
+        if lost_rest or (isinstance(change.edit, _PreferenceEdit) and life_surface.visible(self)):
+            self.request_refresh()
+
     async def _run(self, writer, prior, attempt, recover_through: _Change | None):
         refresh = False
         agenda_changed = False
@@ -1287,9 +1315,10 @@ class Studio:
                 writer.handoff = ()
             while self._queue:
                 change = self._queue[0]
-                # A resting desk has no work ticks to restore its view after
-                # a failed command. Only remember the lifetime, not a stale plan.
-                resting = self.owner.reload_generation if self._rest_deadline() is not None else None
+                generation = change.rest_generation
+                if generation is None:
+                    generation = self.owner.reload_generation
+                was_resting = self._rest_deadline() is not None
                 try:
                     if not change.disabled() and (change.receipt is None or not (change.receipt.done() or self._closed)):
                         await self._perform(change)
@@ -1298,10 +1327,12 @@ class Studio:
                     elif change.pick is not None:
                         # A receipt can already have failed behind a busy credit.
                         # This pick never entered the ledger, so it cannot replace the draft.
-                        change.pick.refused = True
+                        change.pick.failure = "refused"
                 except VisitWithdrawn:
-                    # A withdrawn visit does not invalidate earlier, confirmed work.
-                    pass
+                    # The transaction rolled back. A separate request to work
+                    # may still own the opening even though the pick is gone.
+                    if change.pick is not None:
+                        change.pick.failure = "refused"
                 except _WriteBusy:
                     if not change.disabled() and (change.command != "visit" or self._can_open(change)):
                         if change.command == "visit" and change.rest_generation is None:
@@ -1338,17 +1369,7 @@ class Studio:
                     self._visit = None
                     if self._since is None:
                         self._leave()
-                if (change.rest_generation is not None and change.rest_generation == self.owner.reload_generation
-                        and not change.disabled()):
-                    # Rearm only after releasing the visit and any uncommitted choice.
-                    self.resume_rest(after_attempt=True)
-                elif (resting is not None and resting == self.owner.reload_generation
-                      and change.command not in _CLOCK_WRITES and change.command != "refresh"
-                      and self._motivation is None and self._outcome == "unavailable"
-                      and not change.disabled() and self._in_work() and not self.session.ended()):
-                    # Read the committed deadline once. Neither the failed command
-                    # nor a failed recovery read may enqueue another attempt.
-                    self.request_refresh()
+                self._recover_view(change, generation, was_resting)
                 if change.receipt is not None and not change.receipt.done():
                     change.receipt.set_result(change.edit is not None and change.edit.committed)
         finally:

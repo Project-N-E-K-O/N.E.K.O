@@ -84,6 +84,22 @@ async def test_running_timer_reschedules_after_the_wall_clock_is_corrected(desk)
         await owner.aclose()
 
 
+async def test_reconnect_after_sleep_rechecks_a_missed_deadline_once(desk):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        book = await _rest(studio, now, day)
+        original, wake, key = book.read(), studio._rest_wake, studio._rest_key
+        now[0] += 3 * 3600  # Wall time moved, the event loop did not.
+        await install_work.send_action_state(owner.manager, owner.manager.websocket)
+        await studio.settle()
+        assert wake.cancelled() and studio.working and studio.pending_seconds() == 0
+        studio._rest_due(key)
+        assert not studio.writing and book.read() == original
+    finally:
+        await owner.aclose()
+
+
 async def test_legacy_reenable_reconsiders_yesterdays_rest_without_crediting_the_gap(desk):
     open_role, settings, now, day = desk
     owner, studio = open_role()

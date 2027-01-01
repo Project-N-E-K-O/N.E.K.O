@@ -920,6 +920,38 @@ it('counts a visible quiet discovery, never a hidden/minimized one', () => {
   expect(toggle).toHaveAttribute('aria-expanded', 'false');
 });
 
+it.each(['compact', 'full'] as const)('shows a delivered %s original without granting feedback during a save', mode => {
+  push({});
+  const work: ChatMessage = { id: 'plugin-blocks-hobby:life:original-1-1', role: 'system', author: 'N.E.K.O.', time: '',
+    blocks: [{ type: 'image', alt: 'Saved original', url: 'data:image/svg+xml;base64,PHN2Zy8+' }] };
+  const { rerender } = render(<App chatSurfaceMode={mode} messages={[]} />);
+  click('toggle');
+  click('show_work');
+  rerender(<App chatSurfaceMode={mode} messages={[work]} />);
+  if (mode === 'compact') expect(screen.queryByAltText('Saved original')).toBeNull();
+  push({ op: 'show_work', result: 'ok', revision: 'saving' });
+  expect(button('toggle')).toHaveAttribute('aria-expanded', 'false');
+  const original = screen.getByAltText('Saved original');
+  expect(watched.has(original)).toBe(false);
+  fireEvent.load(original);
+  expect(ops()).toEqual(['show_work']);
+});
+
+it.each(['saved', 'switched'] as const)('reveals a delivery once, only on the requesting page (%s)', next => {
+  const openHistory = vi.fn();
+  push({});
+  render(<LifeSurface messages={[]} openHistory={openHistory} />);
+  click('toggle');
+  click('show_book');
+  act(() => {
+    push({ op: 'show_book', result: 'ok', revision: 'saving', work: null });
+    push({ revision: 'saved', lanlan_name: next === 'switched' ? 'B' : 'A' });
+  });
+  push({ revision: 'updated' });
+  expect(openHistory).toHaveBeenCalledTimes(next === 'switched' ? 0 : 1);
+  expect(ops()).toEqual(['show_book']);
+});
+
 it.each(['compact', 'full'] as const)('acknowledges only the matching rendered %s original after image load', mode => {
   push({});
   const id = 'hobby:life:ab12';
